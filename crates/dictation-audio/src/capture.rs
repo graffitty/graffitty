@@ -108,9 +108,8 @@ pub fn run(
                     .into(),
             );
         }
-        if delivered >= (RATE * 600) as u64 {
-            control.stop(source.now());
-            continue;
+        if delivered >= crate::MAX_RECORDING_SAMPLES as u64 {
+            break;
         }
         let count = source.read(&mut frame[used..used + limit])?;
         if count > limit {

@@ -22,6 +22,7 @@ var queued_routes: Dictionary = {}
 var blink_time := 0.0
 const QueueInspector := preload("res://scenes/GraphQueueInspector.gd")
 const Geometry := preload("res://scenes/GraphLinkGeometry.gd")
+const RECEIPT_DURATION := 1.2
 const MESSAGE_SPEED := 220.0 # Maximum screen pixels per second.
 const MIN_FLOW_DURATION := 1.2 # Short links must remain visible too.
 var links: Array:
@@ -483,7 +484,8 @@ func edge_tooltip(key: String) -> String:
 	for i in range(graph.receipts.size() - 1, -1, -1):
 		var receipt: Dictionary = graph.receipts[i]
 		if receipt.get("edge") != key or int(receipt.get("edge_revision", -1)) < created_revision: continue
-		text += "\n" + tr("Last delivery: %s") % QueueInspector.status_label(str(receipt.get("status", "unknown")))
+		var row: Dictionary = graph.queue_log.entries.get(receipt.get("event_id", ""), {})
+		text += "\n" + tr("Last delivery: %s") % QueueInspector.status_label(str(row.get("status", receipt.get("status", "unknown"))))
 		if not str(receipt.get("message", "")).is_empty(): text += "\n" + str(receipt.message)
 		break
 	return text
@@ -594,8 +596,14 @@ func _message_transferred(source: String, target: String, event_id: String) -> v
 	var revision = graph.queue_log.entries.get(event_id, {}).get("edge_revision")
 	var link := _sheet_link(source, target, key)
 	if not is_visible_in_tree() or link.is_empty() or link.revision != revision: return
-	# Flow means sent/received by the adapter, or dequeued by Codex, not model completion.
-	pulses.append({"source": source, "target": target, "event_id": event_id, "key": key, "revision": revision, "distance": 0.0, "age": 0.0})
+	var confirmed: bool = graph.queue_log.entries.get(event_id, {}).get("status") == "received in conversation"
+	if confirmed:
+		for pulse in pulses:
+			if pulse.event_id == event_id:
+				pulse.confirmed = true
+				return
+	var duration := maxf(MIN_FLOW_DURATION, _screen_link(link).lengths[-1] / MESSAGE_SPEED)
+	pulses.append({"source": source, "target": target, "event_id": event_id, "key": key, "revision": revision, "confirmed": confirmed, "duration": duration, "distance": 0.0, "age": 0.0})
 	if pulses.size() > 64: pulses.pop_front()
 	set_process(true)
 	marker_layer.queue_redraw()
@@ -643,7 +651,9 @@ func _refresh_waiting() -> void:
 		for row in graph.queue_log.entries.values():
 			if row.pending and row.status == "queued in Codex": _add_waiting(row)
 	set_process(not pulses.is_empty() or not waiting.is_empty())
-	marker_layer.queue_redraw()
+	# A world switch frees the workspace canvas, and the marker layer drawn on
+	# it, before this overlay leaves the tree and drops its graph.
+	if is_instance_valid(marker_layer): marker_layer.queue_redraw()
 
 
 func _add_waiting(event: Dictionary) -> void:
@@ -656,7 +666,7 @@ func _add_waiting(event: Dictionary) -> void:
 	queued_routes[event.event_id] = link
 	if queued_routes.size() > 256: queued_routes.erase(queued_routes.keys()[0])
 	var failed: bool = event.get("progress", {}).get("status", "") == "failed"
-	var received: bool = failed or event.get("progress", {}).get("status", "") == "pending"
+	var received: bool = event.get("status") == "queued in Codex" or failed or event.get("progress", {}).get("status", "") == "pending"
 	var group := key + (":failed" if failed else (":received" if received else ""))
 	if not waiting.has(group): waiting[group] = {"source": event.source, "target": event.target, "key": key, "revision": link.revision, "ids": {}, "received": received, "failed": failed}
 	waiting[group].ids[event.event_id] = true
@@ -676,14 +686,14 @@ func _process_body(dt: float) -> void:
 			pulses.erase(pulse)
 			continue
 		var total: float = route.link.lengths[-1]
-		var duration: float = pulse.get("duration", maxf(MIN_FLOW_DURATION, total / MESSAGE_SPEED))
+		var duration: float = pulse.duration
 		pulse.age += dt
 		# One traversal, without wrapping. Distance-based sampling keeps its speed
 		# steady through bends; short links move more slowly so the send is visible.
 		pulse.distance = total * minf(pulse.age / duration, 1.0)
 		if pulse.age > duration:
 			pulse.distance = total + 24.0 * (pulse.age - duration) / 0.12
-		if pulse.age >= duration + 0.12:
+		if pulse.age >= duration + (RECEIPT_DURATION if pulse.get("confirmed", false) else 0.12):
 			pulses.erase(pulse)
 	set_process(not pulses.is_empty() or not waiting.is_empty())
 	marker_layer.queue_redraw()
@@ -776,14 +786,25 @@ func draw_markers(painter: Node2D) -> void:
 		if not point.is_finite(): continue
 		var alpha := 0.35 + 0.65 * (0.5 + 0.5 * cos(blink_time / 1.2 * TAU))
 		var indicator := Color(1.0, 0.3, 0.3, alpha) if queued.get("failed", false) else Color(1.0, 0.76, 0.35, alpha)
-		painter.circle(point, 4.0, indicator, true, -1.0, true)
-		indicator.a *= 0.4
+		if queued.received:
+			painter.circle(point, 4.0, indicator, true, -1.0, true)
+			indicator.a *= 0.4
+		else:
+			painter.circle(point, 6.5, Color("#14212a"), true, -1.0, true)
+			painter.polyline(PackedVector2Array([point + Vector2(0, -4), point, point + Vector2(3, 2)]), indicator, 1.5)
 		painter.arc(point, 6.5, 0, TAU, 24, indicator, 1.0, true)
 	for pulse in pulses:
 		var route := _pulse_route(pulse)
 		if route.is_empty(): continue
 		var link: Dictionary = route.link
 		var total: float = link.lengths[-1]
+		if pulse.get("confirmed", false) and pulse.age >= pulse.duration:
+			var center := Geometry.at_distance(link.points, link.lengths, total - minf(18.0, total * 0.5))
+			var tick := PackedVector2Array([center + Vector2(-5, 0), center + Vector2(-1, 4), center + Vector2(6, -5)])
+			var alpha := clampf((pulse.duration + RECEIPT_DURATION - float(pulse.age)) / 0.2, 0.0, 1.0)
+			painter.polyline(tick, Color(Color("#14212a"), alpha), 5.0)
+			painter.polyline(tick, Color(Color("#89ddbd"), alpha), 2.5)
+			continue
 		if pulse.get("failed", false):
 			# Sample the same sheet polyline that the wire renderer paints. Even
 			# a disconnected route remains on that sheet throughout camera motion.

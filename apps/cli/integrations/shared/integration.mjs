@@ -206,7 +206,7 @@ export class Session {
     if (typeof result?.ready !== "boolean") throw new Error("Invalid delivery readiness response");
     return result.ready;
   }
-  ack(event_id) { return this.rpc("graph.ack", { event_id, status: "delivered" }); }
+  ack(event_id) { return this.rpc("graph.ack", { event_id, status: "received in conversation" }); }
   progress(event_id, status, message) { return this.rpc("graph.progress", { event_id, status, message, details: {} }); }
   close() { this.closed = true; return this.event("SessionEnd"); }
 }

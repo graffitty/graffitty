@@ -432,13 +432,18 @@ pub struct Reroute {
 impl GraphVisual {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.routes.len() <= 4096 && self.reroutes.len() <= 4096, "Too many graph routes");
+        self.validate_entries(true)
+    }
+    /// Each entry on its own, without the count limits; route references to
+    /// reroutes only when `references`. For checks partway through an edit.
+    pub fn validate_entries(&self, references: bool) -> Result<()> {
         for (id, point) in &self.reroutes {
             ensure!(!id.is_empty() && id.len() <= 128, "Invalid reroute ID");
             ensure!(point.position.iter().all(|n| n.is_finite() && n.abs() <= 1_000_000.), "Invalid reroute position");
         }
         for (edge, route) in &self.routes {
             ensure!(edge.len() <= 1024 && route.len() <= 256, "Invalid graph route");
-            ensure!(route.iter().all(|id| self.reroutes.contains_key(id)), "Unknown reroute");
+            ensure!(!references || route.iter().all(|id| self.reroutes.contains_key(id)), "Unknown reroute");
         }
         Ok(())
     }

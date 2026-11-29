@@ -1,9 +1,11 @@
-"""Two frontends on one workspace: the latest claim sizes the shared main area."""
+"""Two frontends on one workspace: the latest claim sizes the shared main area,
+unless the owner is still using it."""
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,14 +60,32 @@ class SizeClaimTests(unittest.TestCase):
                     claim(phone, wide, claim=False)
                     phone.send({"type": "sync", "session": -1, "request": 999})
                     self.assertEqual(tab_role(phone.until(lambda m: m.get("type") == "topology")), "other")
-                    # Hold focus on different real panes, then submit an already queued resize.
+                    # The latest input wins even while the desktop focuses another pane.
                     split = desktop.action("create", phone.topology["panes"][0]["id"], kind="pane")
                     other = "t" + str(split["created"])
                     desktop.action("main_view", tab=tab, pane=other)
                     claim(phone, narrow)
+                    seen(phone, "self", narrow)
+                    seen(desktop, "other", narrow)
+                    # Overview cannot fit; the area stays with the phone.
+                    desktop.action("main_view", tab=tab, pane="")
+                    claim(desktop, wide)
+                    state = desktop.action("workspace_get")["workspace_state"]
+                    self.assertEqual(state["tabs"][str(tab)]["area"], narrow)
+                    desktop.action("main_view", tab=tab, pane=other)
+                    claim(desktop, wide)
+                    seen(phone, "other", wide)
+                    # Terminal input alone does not hold; the owner's reported window input does.
+                    self.assertEqual(desktop.action("text", int(other[1:]), text=" ")["type"], "ack")
+                    claim(phone, narrow)
+                    seen(phone, "self", narrow)
+                    claim(desktop, wide)
+                    seen(desktop, "self", wide)
+                    self.assertEqual(desktop.action("main_view", tab=tab, pane=other, active=True)["type"], "ack")
+                    claim(phone, narrow)
                     state = phone.action("workspace_get")["workspace_state"]
-                    self.assertEqual(state["tabs"][str(tab)]["area"], wide)
-                    desktop.action("main_view", tab=tab, pane=focus)
+                    self.assertEqual(state["tabs"][str(tab)]["area"], wide, "An active owner keeps its area")
+                    time.sleep(3.2)
                     claim(phone, narrow)
                     seen(phone, "self", narrow)
                     claim(desktop, wide)

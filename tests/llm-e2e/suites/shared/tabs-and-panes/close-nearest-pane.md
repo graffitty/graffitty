@@ -6,7 +6,7 @@
 3. Close the focused pane through its close control.
 4. Keyboard focus moves to the spatially nearest visible pane. The pointer
    stays where the user left it.
-5. From these manually zoomed views, the camera pans to that pane. Check the
+5. From these manually zoomed views, the camera pans only as far as needed to reveal that pane. If it already fits inside the navigation margins, the camera stays still. Check the
    zoom throughout the animation, not only at the end: it must stay unchanged.
    Closing from Main View to another pane inside it keeps Main View instead,
    as covered by [Main View pane close](main-view-pane-close.md).

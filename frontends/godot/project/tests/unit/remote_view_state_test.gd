@@ -40,7 +40,7 @@ func test_restart_restores_owner_ids_camera_and_pane_without_sharing_geometry() 
 	var host := Host.new()
 	host.workspace_layout.tabs.assign([group(10, 10), group(11, 12)])
 	host.workspace_layout.active = 11
-	var navigation := {"overview": true, "center": [-320.0, 980.0], "zoom": 0.65}
+	var navigation := {"overview": true, "center": [-320.0, 980.0], "zoom": 0.65, "pan_only": true}
 	host.workspace_layout.tab(11).navigation = navigation.duplicate(true)
 	views.capture(host, [connection])
 	var reopened := Views.new(views.path)
@@ -65,7 +65,7 @@ func test_server_session_and_epoch_isolate_views_and_removed_targets_fall_back()
 	var host := Host.new()
 	host.workspace_layout.tabs.assign([group(10, 10), group(11, 12)])
 	host.workspace_layout.active = 11
-	host.workspace_layout.tab(11).navigation = {"overview": false, "center": [0, 0], "zoom": 1.0}
+	host.workspace_layout.tab(11).navigation = {"overview": false, "center": [0, 0], "zoom": 1.0, "pan_only": false}
 	views.capture(host, [connection])
 	for property in ["url", "workspace", "epoch"]:
 		var original: String = connection.get(property)
@@ -87,7 +87,7 @@ func test_server_session_and_epoch_isolate_views_and_removed_targets_fall_back()
 func test_malformed_navigation_and_obsolete_documents_are_ignored() -> void:
 	var views := store()
 	var connection := transport()
-	for navigation in [{"overview": true, "center": [0], "zoom": 1}, {"overview": true, "center": [0, 0], "zoom": 0}, {"overview": true, "center": [NAN, 0], "zoom": 1}, {"overview": true, "center": [0, 0], "zoom": "large"}]:
+	for navigation in [{"overview": true, "center": [0], "zoom": 1}, {"overview": true, "center": [0, 0], "zoom": 0}, {"overview": true, "center": [NAN, 0], "zoom": 1}, {"overview": true, "center": [0, 0], "zoom": "large"}, {"overview": true, "center": [0, 0], "zoom": 1, "pan_only": "yes"}]:
 		views.entries[Views._key(connection)] = {"epoch": connection.epoch, "active": "invalid", "tabs": {"1": {"navigation": navigation, "focused": []}}}
 		var restored := group(11, 12)
 		views.restore_tab(connection, restored)
@@ -118,7 +118,7 @@ func test_window_views_are_private_and_switch_autosave_cannot_relabel_old_tabs()
 	var host := Host.new()
 	host.workspace_layout.tabs.assign([group(10, 10)])
 	host.workspace_layout.active = 10
-	host.workspace_layout.tab(10).navigation = {"overview": true, "center": [70, -20], "zoom": 0.7}
+	host.workspace_layout.tab(10).navigation = {"overview": true, "center": [70, -20], "zoom": 0.7, "pan_only": false}
 	views.capture(host, [connection])
 	expect(views.active_tab(connection) == 10, "The departing window captures its tab")
 	expect(other_window.active_tab(connection) == -1, "Another window has an independent view")

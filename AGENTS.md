@@ -97,7 +97,7 @@ Don't:
 
 Do:
 
-- `gft checkpoint save` first.
+- `gft checkpoint save --tag auto` first for an automated restart.
 - Restart with `gft server restart` (also after installing a new binary).
 - Verify restart succeeded and sessions survived.
 - If it fails/unsupported: report and ask before any session-closing restart.

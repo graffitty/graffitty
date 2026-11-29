@@ -714,10 +714,31 @@ fn native_prompt_start_is_receiver_scoped_and_wins_a_late_queue_ack() {
     .unwrap();
     assert_eq!(
         g.journal.snapshot("")["events"][0]["status"],
-        "sent to receiver"
+        "received in conversation"
     );
     assert_eq!(g.journal.snapshot("")["pending"], 0);
     assert!(!g.native_pending(sent["event_id"].as_str().unwrap()));
+}
+
+#[test]
+fn confirmed_receipt_survives_late_failure_or_disconnect() {
+    for disconnect in [false, true] {
+        let mut g = graph();
+        let sent = send(&mut g, "run").unwrap();
+        let prompt = g.delivery_prompt(&g.queues["t2"][0]);
+        g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"UserPromptSubmit","prompt":prompt})).unwrap();
+        if disconnect {
+            let wire = json!({"from":"t1","to":"t2","from_port":"out","to_port":"in"});
+            g.dispatch(1, "graph.disconnect", &wire).unwrap();
+            g.dispatch(1, "graph.connect", &wire).unwrap();
+        } else {
+            g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"failed: response lost"})).unwrap();
+        }
+        assert!(g.queues.get("t2").is_none_or(Vec::is_empty));
+        let journal = g.journal.snapshot("");
+        assert_eq!(journal["events"][0]["status"], "received in conversation");
+        assert_eq!(journal["pending"], 0);
+    }
 }
 
 #[test]

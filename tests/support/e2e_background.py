@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -178,3 +179,18 @@ def background_failures(evidence: Path, pid: int | None = None) -> list[str]:
                 f"{path.name}: test app was active in {report['active_samples']} native samples"
             )
     return failures
+
+
+def exit_problem(returncode: int) -> str | None:
+    """How a Godot run ended badly by signal, without guessing who sent it.
+
+    A crash (SIGSEGV, SIGABRT) and an outside kill (SIGTERM) look alike here.
+    """
+    if returncode >= 0:
+        return None
+    number = -returncode
+    try:
+        name = signal.Signals(number).name
+    except ValueError:
+        name = "unknown signal"
+    return f"Godot was terminated by signal {number} ({name})"

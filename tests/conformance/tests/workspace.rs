@@ -1,5 +1,5 @@
 use graffitty_client_core::server::{AttachOptions, Connection, Launch};
-use graffitty_workspace_core::{merge::TabPatch, state::{Edit, Snapshot}};
+use graffitty_workspace_core::{layout_ops::{diff, replay}, state::{Edit, Snapshot}};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -34,13 +34,15 @@ fn two_frontend_clients_share_layout_reconnect_and_server_undo() {
     assert_eq!(before.layout.tabs[&tab].windows.len(), 2);
     let mut intended = before.layout.tabs[&tab].clone();
     intended.windows[0].rect[0] = 325.;
-    let pending = TabPatch::between(&before.layout.tabs[&tab], &intended).unwrap();
+    let pending = diff(&before.layout.tabs[&tab], &intended).unwrap();
     let mut concurrent = before.layout.tabs[&tab].clone();
     concurrent.windows[1].rect[1] = 450.;
     let latest = edit(&mut second, before.revision, Edit::Tab { tab, layout: concurrent, settings: None });
     assert!(first.client.request(json!({"type":"workspace_edit","expected_revision":before.revision,
         "edit":{"op":"tab","tab":tab,"layout":intended,"settings":null}}),Duration::from_secs(10), |_| {}).is_err());
-    let rebased = pending.rebase(&latest.layout.tabs[&tab]).unwrap();
+    let rebased = replay(&latest.layout.tabs[&tab], &[], &pending).unwrap();
+    assert!(rebased.conflicts.is_empty());
+    let rebased = rebased.layout;
     let saved = edit(&mut first, latest.revision, Edit::Tab { tab, layout: rebased, settings: None });
     assert_eq!(saved.layout.tabs[&tab].windows[0].rect[0], 325.);
     assert_eq!(saved.layout.tabs[&tab].windows[1].rect[1], 450.);

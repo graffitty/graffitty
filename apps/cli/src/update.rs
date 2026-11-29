@@ -36,7 +36,7 @@ fn record_path() -> Result<PathBuf> {
 fn save_checkpoint() {
     let saved = std::env::current_exe().and_then(|exe| {
         std::process::Command::new(exe)
-            .args(["checkpoint", "save"])
+            .args(["checkpoint", "save", "--tag", "auto"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .status()
@@ -46,16 +46,27 @@ fn save_checkpoint() {
     }
 }
 
+/// Whether a session server holds the descriptor's lock. It holds the lock until
+/// it exits, whereas a server that crashed or was ended with the computer
+/// leaves its descriptor behind.
+fn server_running() -> Result<bool> {
+    let lock = descriptor()?.with_extension("lock");
+    Ok(fs::OpenOptions::new().read(true).write(true).open(&lock).is_ok_and(|file| {
+        let free = fs2::FileExt::try_lock_exclusive(&file).is_ok();
+        let _ = fs2::FileExt::unlock(&file);
+        !free
+    }))
+}
+
+/// Whether a live session server answers at the descriptor.
+fn server_present() -> bool {
+    context().is_ok() && server_running().unwrap_or(false)
+}
+
 /// Waits until the old server has exited. It holds a lock on the descriptor until then.
 fn wait_for_exit(deadline: Instant) -> Result<()> {
-    let lock = descriptor()?.with_extension("lock");
     loop {
-        let free = fs::OpenOptions::new().read(true).write(true).open(&lock).is_ok_and(|file| {
-            let free = fs2::FileExt::try_lock_exclusive(&file).is_ok();
-            let _ = fs2::FileExt::unlock(&file);
-            free
-        });
-        if free {
+        if !server_running()? {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -66,7 +77,7 @@ fn wait_for_exit(deadline: Instant) -> Result<()> {
 }
 
 pub fn prepare() -> Result<()> {
-    if context().is_err() {
+    if !server_present() {
         println!("No session server is running");
         return Ok(());
     }
@@ -108,7 +119,7 @@ pub fn prepare() -> Result<()> {
 pub fn finish() -> Result<()> {
     let record = record_path()?;
     let Ok(bytes) = fs::read(&record) else {
-        if context().is_err() {
+        if !server_present() {
             println!("No session server is running");
             return Ok(());
         }

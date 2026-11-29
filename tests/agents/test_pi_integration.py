@@ -121,7 +121,8 @@ class PiIntegration(unittest.TestCase):
         self.assertEqual(request["op"], "snapshot")
         self.queue[0]["sessions"] = [{"provider": "claude", "id": "peer-session"}]
         self.reply(request, self.snapshot([self.message("user", prompt)], idle=False))
-        self.assertEqual([r["params"]["event_id"] for r in self.requests if r["method"] == "graph.ack"], ["live"])
+        self.assertEqual([r["params"] for r in self.requests if r["method"] == "graph.ack"],
+                         [{"event_id": "live", "status": "received in conversation"}])
 
     def test_dispatch_rechecks_busy_state_and_session_switch_ends_old_lifecycle(self):
         request = self.reply(self.start(), self.snapshot())

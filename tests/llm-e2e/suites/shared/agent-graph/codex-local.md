@@ -1,6 +1,6 @@
 # Real native Codex without daemon
 
-Verify no-daemon lifecycle and turn completion notifications to Claude, while incoming native queue delivery fails explicitly without terminal injection.
+Verify no-daemon lifecycle and turn completion notifications to Claude, while incoming native queue delivery reaches the original conversation and preserves the draft.
 
 Run from the repository root:
 
@@ -14,9 +14,9 @@ Use installed Codex and Claude with real provider authentication. Use GPT-6 Luna
 
 Start the installed CLI inside a newly created real Graffitty pane in an empty test directory. Require a fresh session ID, an assistant-only READY response and idle state. Read the recorded model identity; a different model fails. Codex daemon discovery must use its PID-owned listener, with no launch context or title configuration.
 
-## Unavailable queue capability
+## Native queue delivery
 
-Send to the native --no-daemon Codex session. Require an explicit failed receipt and no injected user message. This tests the current unavailable capability; it must not silently route through another daemon.
+Send to the native --no-daemon Codex session. Require queue acceptance, a matching response from the original session and an intact draft.
 
 ## Completion notification and read
 

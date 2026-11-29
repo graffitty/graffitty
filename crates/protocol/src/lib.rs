@@ -22,7 +22,7 @@ pub enum CodexCancelOutcome {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum CodexQueueStatus {
-    Listed { queued_ids: Vec<String> },
+    Listed { submissions: std::collections::BTreeMap<String, String> },
     ProcessEnded,
 }
 

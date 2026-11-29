@@ -16,9 +16,14 @@ Layout changes affect grids; view-only operations do not.
 | Terminal grid | Changes with content-area size or font settings |
 
 A fitting window publishes its visible tab and focused pane to that session’s server.
-It can fit that tab only while all windows displaying it share the same focused
-pane in Main. Inspecting a different pane or using Overview keeps the tab’s
-current area. The server checks again when a queued edit arrives.
+Input sizes only the tab the window shows in Main, whatever pane other windows
+focus. Other tabs keep their areas. Overview keeps the tab’s current area.
+While the owner shows that tab and had input there (key, click, scroll, touch)
+within the last 3 seconds, other windows cannot take it, so two people on two
+devices do not resize each other back and forth. A window shows its own size
+before the server confirms its claim, but resizes terminals only once it owns
+the tab. The server checks again when a queued
+edit arrives.
 
 Only input takes a tab from another window: a key, click, touch or tab switch.
 Attaching, reconnecting, window resizing, rotation and the soft keyboard refit
@@ -28,8 +33,9 @@ frame, and the transition waits for the new size.
 
 The `main_view` message carries the wire tab ID and pane address. An empty pane
 marks an overview, and a null tab clears the presentation when the workspace
-is hidden. Each topology tab lists the other viewers’ distinct pane addresses
-in `other_main_panes`. Disconnecting or switching sessions clears the report.
+is hidden. The owner repeats it with `active: true` at most once a second
+while it has input; that starts the 3-second hold. Disconnecting or switching
+sessions clears the report.
 
 Focusing, raising, moving, or renaming a pane does not resize its terminal.
 Camera zoom changes the preview. World switches preserve shells, panes, and focus.
@@ -67,6 +73,35 @@ fixed. Main tiles stay fixed; stashes stay outside. Physics never resizes termin
 
 Reconnecting restores device preferences against the live layout. Closed targets
 fall back to available panes. Hidden clients stop rendering while processes continue.
+
+### Concurrent layout edits
+
+Each client keeps its unsent layout changes as per-field operations
+(`crates/workspace-core/src/layout_ops.rs`): what the user saw and what they chose.
+Every send and retry replays them on the owner's current layout.
+
+- **Applies:** the field still holds what the user saw, already holds their
+  value, or holds a value this client already sent (the owner applied an
+  in-flight edit before its acknowledgement arrived).
+- **Dropped and reported:** someone else changed that field first, or the pane
+  was closed, or the result would fail the owner's validation (for example a
+  route through a deleted reroute). The user sees the reason; the rest of the
+  edit still applies.
+- **Latest input wins:** focus, and the Main View area a claim sets.
+- **Only sent values count as this client's.** A value it only queued (and
+  coalesced away) never reached the owner, so an owner holding it got it from
+  someone else: a conflict.
+- One operation per field: repeated changes keep the latest value and the
+  first base.
+- The tile tree is one field: a divider drag conflicts with any owner change to
+  the tiling (a split elsewhere included) and is dropped and reported.
+- **A held gesture keeps its starting point.** While a pane drag or resize, a
+  divider drag, a tile move or a graph edit is held, owner updates show
+  around its preview, and the release is compared with what the gesture
+  edits (that pane's rect, the tiles, the graph) as it was when it began.
+  Every other field, the rest of that pane included, follows the owner's
+  latest layout. A divider whose tiles name a pane the owner closed ends
+  the drag and says so.
 
 ## World author opt-in
 

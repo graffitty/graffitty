@@ -42,11 +42,6 @@ func play() -> void:
 			check(graph.nodes[key].get("discovery_transport") == "codex_tui_listener", "Codex daemon is bound through its frontend PID/listener")
 		var original_session: Variant = graph.nodes[key].get("session_id")
 		await owner_graph(shell_key, "graph.connect", {"from": shell_key, "to": key, "send": true})
-		if provider == "codex" and spec.case == "codex-local":
-			var event: Dictionary = await owner_graph(shell_key, "graph.send", {"to": key, "text": "Reply exactly LOCAL_QUEUE_SHOULD_NOT_RUN"})
-			await wait_receipt(event.result.event_id)
-			check(receipt_status(event.result.event_id).begins_with("failed:"), "Native --no-daemon reports unavailable queue without typing a message")
-			continue
 		var term: Node = agents[provider].term
 		term.paste_text("UNSENT_DRAFT_" + str(spec.nonce))
 		await hold(0.3)

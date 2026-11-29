@@ -484,7 +484,7 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
             import uiautomator2 as u2
             device = u2.connect(adb[adb.index("-s") + 1])
             selection = state_until(lambda s: "Native message selection ready" in s.get("checks", []))["published"]["native_selection"]
-            label = device(className="android.widget.TextView", textStartsWith="Error: Clipboard")
+            label = device(className="android.widget.TextView", text=selection["message"])
             assert label.wait(timeout=10), "Native selectable diagnostic missing"
             # The selectable TextView fills the panel. Its centre can be blank
             # on a tablet; long-press the first printed word instead.

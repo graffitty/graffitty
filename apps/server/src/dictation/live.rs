@@ -197,7 +197,7 @@ impl Service {
                 let pcm = session.decoder.decode(audio)
                     .map_err(|e| api::error("dictation_upload", &e))?;
                 let samples = pcm.len() / 2;
-                if session.samples + samples > graffitty_dictation_audio::RATE * 600 {
+                if session.samples + samples > graffitty_dictation_audio::MAX_RECORDING_SAMPLES {
                     session.finishing = true;
                     session.canceled.store(true, Ordering::Release);
                     return Err(api::error("dictation_upload", "Live audio exceeds ten minutes"));

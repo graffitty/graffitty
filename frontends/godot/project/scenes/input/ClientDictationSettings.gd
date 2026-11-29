@@ -10,7 +10,7 @@ func _ready() -> void:
 	var column := VBoxContainer.new()
 	add_child(column)
 	var help := Label.new()
-	help.text = tr("After Stop, audio goes directly to the selected provider (maximum 60 seconds). Leave the key blank to reuse its saved key.")
+	help.text = tr("After Stop, audio goes directly to the selected provider (maximum 10 minutes). Leave the key blank to reuse its saved key.")
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(help)
 	provider.add_item(tr("Gemini"))

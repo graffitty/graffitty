@@ -23,6 +23,8 @@ func run() -> void:
 	await settled(target)
 	for kind in ["tab", "pane", "collision", "pane_collision", "tiled_stash"]:
 		await target.create_native_window()
+		deadline = Time.get_ticks_msec() + 10000
+		while app.hosts.size() < 2 and Time.get_ticks_msec() < deadline: await process_frame
 		var source: Node = app.hosts.back()
 		await settled(source)
 		if kind == "tiled_stash":
@@ -112,7 +114,7 @@ func run() -> void:
 	check(error_watch.errors.is_empty(), "No engine or script errors: " + str(error_watch.errors))
 	print("TAB_TRANSFER_PLACEMENT failures=", JSON.stringify(failures))
 	for live in app.hosts.duplicate():
-		live.get_parent().connection.disconnect_remote()
-		live.get_parent().queue_free()
+		live.session_backend.connection.disconnect_remote()
+		preload("res://scenes/remote/DesktopPresentation.gd").owner_of(live).queue_free()
 	await process_frame
 	quit(0 if failures.is_empty() else 1)

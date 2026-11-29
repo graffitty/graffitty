@@ -63,7 +63,7 @@ func run() -> void:
 	if not is_instance_valid(target):
 		quit(1)
 		return
-	check(await wait_for(func(): return target.get_parent().connection.connected and target.sessions.has(tab)), "Destination attaches")
+	check(await wait_for(func(): return target.session_backend.connection.connected and target.sessions.has(tab)), "Destination attaches")
 	check(await wait_for(func(): return agents_panel.source == target and agents_panel._props().window == target.get_instance_id()),
 		"The docked Agents panel follows the destination presentation")
 	var session: String = target.session_backend.connection.workspace
@@ -119,7 +119,7 @@ func run() -> void:
 		if candidate != source: target = candidate
 	check(is_instance_valid(target) and target.sessions.has(pane), "Pane drop creates a session with the carried pane")
 	if is_instance_valid(target) and target.sessions.has(pane):
-		check(await wait_for(func(): return target.get_parent().connection.connected), "Pane destination attaches")
+		check(await wait_for(func(): return target.session_backend.connection.connected), "Pane destination attaches")
 		check(target.sessions[pane].term.get_shell_pid() == pane_pid and source.sessions.has(first), "Pane transfer preserves both running processes")
 		check(renders(target.sessions[pane].vp), "Pane moved into a new session renders there")
 		state = {"source": target, "id": target.workspace_layout.containing(pane_key), "kind": "pane", "pane": pane_key, "session_drop": {"session": original}}

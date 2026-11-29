@@ -170,10 +170,10 @@ func _process(dt: float) -> void:
 		surface.mesh = preload("res://scenes/ChromiumTransition.gd").mesh(size, chrome_fraction)
 		surface.extra_cull_margin = size.length() * 0.5
 	material.set_shader_parameter("surface_size", size)
-	# Same authored plane and camera as the terminal, slightly lifted off masonry.
+	# Same drawn plane and camera as the terminal, just in front of its page.
 	global_transform = Transform3D(
 		Basis(right, up, normal),
-		world.uv_origin + world.uv_du * uv_center.x + world.uv_dv * uv_center.y + normal * 0.09,
+		world.uv_origin + world.uv_du * uv_center.x + world.uv_dv * uv_center.y + normal * 0.03,
 	)
 	heading.pixel_size = width / 900.0
 	heading.position = Vector3(0, size.y * 0.5 + width * 0.035, 0.01)

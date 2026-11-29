@@ -128,7 +128,7 @@ func refresh() -> void:
 				live[scoped] = _domain(owner)
 				if key in found.visible: visible_views.get_or_add(owner, []).append(key)
 	# Parked connections can still confirm or retry a receipt after a session switch.
-	for group in preload("res://scenes/session/SessionsList.gd").collect(application.hosts, []):
+	for group in application.agent_catalog_groups():
 		if is_instance_valid(group.get("peer")): peers[group.peer] = true
 	# A delayed socket can deliver an old full inventory after another socket
 	# has already reported a removal or transfer in the same server epoch.

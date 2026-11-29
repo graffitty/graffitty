@@ -23,7 +23,7 @@ func test_cli_output_decodes_as_utf8_and_drains_both_pipes() -> void:
 
 func test_a_versioned_installation_is_addressed_through_its_current_link() -> void:
 	if OS.get_name() == "Windows": return
-	var root := OS.get_cache_dir().path_join("graffitty-executables-test-%d" % OS.get_process_id())
+	var root := cache_directory().path_join("graffitty-executables-test-%d" % OS.get_process_id())
 	for version in ["0.1.0", "0.2.0"]:
 		DirAccess.make_dir_recursive_absolute(root.path_join(version).path_join("tools"))
 		FileAccess.open(root.path_join(version).path_join("tools/gft"), FileAccess.WRITE).close()

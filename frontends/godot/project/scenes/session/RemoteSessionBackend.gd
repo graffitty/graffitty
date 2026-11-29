@@ -8,6 +8,11 @@ var pending_edit := -1
 var pending_tab_edit: Dictionary = {}
 var tab_edit_retries := 0
 var queued_edits: Dictionary = {}
+## Per tab, the layout and area the user last saw: the base new local
+## operations are recorded against. Set when a layout is presented
+## (note_presented) and when a local edit is committed.
+var _seen_layouts: Dictionary = {}
+var _layout_bridge: RefCounted
 ## Membership transfers can take several requests before one final layout.
 var layout_batch_depth := 0
 var editing_host: WeakRef
@@ -56,6 +61,7 @@ func _session_switched() -> void:
 	pending_tab_edit.clear()
 	pending_operations.clear()
 	queued_edits.clear()
+	_seen_layouts.clear()
 	requested_grids.clear()
 	claiming.clear()
 	area_backends.clear()
@@ -250,14 +256,20 @@ func sync_window_area(host: Node) -> void:
 	if not stale.is_empty(): claim_area(host, stale)
 
 
-## The latest input on a fitting client takes the main area back.
-func note_activity(host: Node) -> void:
+## The latest input on a fitting client takes the main area back, unless its
+## owner is still active there. Input on the owner keeps it held. `claim` is
+## false for drags: they keep a hold but never take the area mid-gesture.
+func note_activity(host: Node, claim := true) -> void:
 	if "connections" in connection:
-		for backend in _area_backends(): backend.note_activity(host)
+		for backend in _area_backends(): backend.note_activity(host, claim)
 		return
-	if not fit_main_view or not claiming.is_empty() or not authoritative() or not connection.connected:
+	if not fit_main_view or not authoritative() or not connection.connected:
 		return
-	for id in _presented_tabs(host):
+	var tabs := _presented_tabs(host)
+	if not tabs.is_empty() and size_owner(tabs[0]) == "self" and connection.has_method("report_main_activity"):
+		connection.report_main_activity()
+	if not claim or not claiming.is_empty(): return
+	for id in tabs:
 		if size_owner(id) != "self":
 			claim_area(host)
 			return
@@ -345,12 +357,20 @@ func _can_fit(host: Node, id: int) -> bool:
 		_area_backends()
 		var owner: Node = connection.owners.get(id)
 		return area_backends.has(owner) and area_backends[owner]._can_fit(host, id)
-	var pane := _main_pane(host)
-	if pane.is_empty(): return false
-	for tab in connection.topology.get("tabs", []):
-		if int(tab.id) == id:
-			return tab.get("other_main_panes", []).all(func(other): return other == pane)
-	return false
+	# Overview cannot fit. Other windows' focused panes never block: the
+	# latest input sizes Main.
+	if _main_pane(host).is_empty(): return false
+	return connection.topology.get("tabs", []).any(func(tab): return int(tab.id) == id)
+
+
+## This window lays the tab out at its own size before the server names it owner.
+func _claim_unconfirmed(id: int) -> bool:
+	if "connections" in connection:
+		_area_backends()
+		var owner: Node = connection.owners.get(id)
+		return area_backends.has(owner) and area_backends[owner]._claim_unconfirmed(id)
+	_settle_claims()
+	return claiming.has(id) and size_owner(id) != "self"
 
 
 func _presented_tabs(host: Node) -> Array:
@@ -383,6 +403,9 @@ static func _same_rect(a: Rect2, b: Rect2) -> bool:
 
 func resize_pane(host: Node, key: String, rect: Rect2) -> void:
 	if host.workspace_layout.containing(key) != _visible_tab(host): return
+	# A provisional layout must not resize the owner's terminals: the server can
+	# still refuse the claim (its owner is active). Accepting it resizes them.
+	if _claim_unconfirmed(host.workspace_layout.active): return
 	if not host.is_terminal_pane(key) or not host.workspace_view.panes.has(key):
 		return
 	var id := PaneAddress.id(key)
@@ -478,45 +501,46 @@ func commit_workspace(host: Node) -> void:
 		var id := int(group.id)
 		if not canonical.has(str(id)): continue
 		if area_claims_only and not claiming.has(id): continue
-		var layout: Dictionary = canonical[str(id)].duplicate(true) if area_claims_only else ServerWorkspace.encode_tab(group)
+		var key := "tab:%d" % id
+		# The layout the user saw: the owner's, with this client's pending
+		# operations on top, as last presented or committed.
+		var seen: Dictionary = _seen_layouts.get(id, {"layout": canonical[str(id)], "settings": _layout_settings(snapshot, id)}).duplicate(true)
+		if group.has("_graph_base"):
+			seen.layout.graph_visual = ServerWorkspace.encode_graph(group._graph_base)
+		var layout: Dictionary = seen.layout.duplicate(true) if area_claims_only else ServerWorkspace.encode_tab(group)
 		# Unrelated metadata/area updates must never publish a drag preview.
 		if "workspace_view" in host and is_instance_valid(host.workspace_view):
 			var view: Node = host.workspace_view
 			if ("moving" in view and not view.moving.is_empty()) or ("tile_resize" in view and not view.tile_resize.is_empty()) \
 					or (view.has_method("resizing_window") and view.resizing_window()):
-				layout = canonical[str(id)].duplicate(true)
+				layout = seen.layout.duplicate(true)
 		var tools: Node = host.workspace_view.agent_links.tools if "workspace_view" in host and is_instance_valid(host.workspace_view) and "agent_links" in host.workspace_view and is_instance_valid(host.workspace_view.agent_links) else null
 		if tools != null and tools.tab_id == id and not tools.before.is_empty():
 			layout.graph_visual = ServerWorkspace.encode_graph(tools.before.visual)
 		var settings := _layout_settings(snapshot, id)
 		var can_fit := _can_fit(host, id)
-		if not can_fit and layout.get("windows", []).any(func(item): return item.key == canonical[str(id)].get("focused", "")):
-			layout.focused = canonical[str(id)].focused
+		# Focus is published only by a window that sizes Main.
+		if not can_fit and layout.get("windows", []).any(func(item): return item.key == seen.layout.get("focused", "")):
+			layout.focused = seen.layout.focused
 		if can_fit and drives_area(id):
 			var rect: Rect2 = claiming[id].rect if claiming.has(id) else fit_rect(host, host.workspace_view.viewport_content_rect())
 			settings.area = [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
 		# A claim is sent even when the area already matches, to take ownership.
 		var claim: bool = can_fit and claiming.has(id) and not claiming[id].sent
-		var key := "tab:%d" % id
-		var before_settings := _layout_settings(snapshot, id)
-		var before_layout: Dictionary = canonical[str(id)].duplicate(true)
-		if group.has("_graph_base"):
-			before_layout.graph_visual = ServerWorkspace.encode_graph(group._graph_base)
-		var changed_layout: bool = layout != presentation_layout(id, canonical[str(id)])
-		# Reversing a gesture while it is in flight is an edit even when the desired
-		# result matches an older server snapshot.
-		#
-		# Keep the in-flight result as its base, or the original base of a queued
-		# edit.
-		if queued_edits.has(key):
-			before_settings = queued_edits[key].before.settings.duplicate(true)
-			before_layout = queued_edits[key].before.layout.duplicate(true)
-		elif int(pending_tab_edit.get("tab", -1)) == id:
-			before_settings = pending_tab_edit.settings.duplicate(true)
-			before_layout = pending_tab_edit.layout.duplicate(true)
-		if claim or layout != canonical[str(id)] or settings != _layout_settings(snapshot, id) or changed_layout:
-			queued_edits[key] = {"op": "tab", "tab": id, "layout": layout, "settings": settings, "claim": claim,
-				"before": {"layout": before_layout, "settings": before_settings}}
+		var queued: Dictionary = queued_edits.get(key, {"op": "tab", "tab": id, "ops": [], "claim": false, "area": null})
+		var ops := _layout_operations(queued.ops, seen.layout, layout)
+		# The area this window sizes is its own (latest input wins); a claim
+		# always carries it, even when it already matches the owner's.
+		var area: Variant = settings.area if claim or settings.get("area") != seen.settings.get("area") else null
+		if claim or ops != queued.ops or area != null:
+			queued.ops = ops
+			queued.claim = bool(queued.get("claim", false)) or claim
+			if area != null: queued.area = area
+			queued.layout = layout
+			queued.settings = settings
+			queued_edits[key] = queued
+			# A deep copy: the live tree's tile dictionary changes in place.
+			_seen_layouts[id] = {"layout": layout.duplicate(true), "settings": settings.duplicate(true)}
 	if area_claims_only or layouts_only:
 		_send_workspace_edit()
 		return
@@ -557,38 +581,37 @@ func _send_workspace_edit() -> void:
 			_send_workspace_edit()
 			return
 		var host: Node = editing_host.get_ref() if editing_host != null else null
-		if host != null and not _can_fit(host, int(edit.tab)):
+		var can_fit: bool = host == null or _can_fit(host, int(edit.tab))
+		if not can_fit:
 			claim = false
 			claiming.erase(int(edit.tab))
-			edit.settings = _layout_settings(snapshot, int(edit.tab))
-			before.settings = edit.settings.duplicate()
-			if edit.layout == before.layout:
-				_send_workspace_edit()
-				return
-		if claim:
-			# The latest activity takes the area, whatever another client set meanwhile.
-			before = {"layout": before.layout, "settings": _layout_settings(snapshot, int(edit.tab))}
-		var bridge: RefCounted = ClassDB.instantiate("SessionClient")
-		var merged: Dictionary = JSON.parse_string(bridge.rebase_workspace_tab(JSON.stringify({
-			"before": before, "after": {"layout": edit.layout, "settings": edit.settings},
-			"current": {"layout": current, "settings": snapshot.get("tabs", {}).get(id, {})}})))
-		if merged.has("error"):
-			# This tab's edit cannot be placed on the owner's layout: its panes
-			# changed there, or another client edited the same thing. Drop it
-			# alone. Edits waiting for other tabs stand on their own bases; a
-			# group just moved into a new tab must not lose its placement
-			# because the tab it left still had an edit queued.
-			tab_edit_retries = 0
-			claiming.erase(int(edit.tab))
-			connection.state_changed.emit(str(merged.error))
+		# Rebuild from the owner's current layout and replay every pending
+		# operation in order. Operations on panes the owner closed drop out
+		# one by one; the rest, including ones on panes the owner changed
+		# meanwhile, apply (the latest local input wins).
+		var replayed := _replay_layout_operations(current, [], edit.ops)
+		if not replayed.conflicts.is_empty():
+			# Someone else changed what these operations would overwrite; theirs
+			# stands and the user is told. The rest of the edit still applies.
+			connection.state_changed.emit("; ".join(replayed.conflicts))
 			workspace_rejected.emit()
 			connection.changed.emit()
+		# Shared layout metadata only (the area); the owner keeps the rest.
+		var settings := _layout_settings(snapshot, int(edit.tab))
+		if can_fit and edit.get("area") != null: settings.area = edit.area
+		if not replayed.changed and settings == _layout_settings(snapshot, int(edit.tab)) and not claim:
+			tab_edit_retries = 0
 			_send_workspace_edit()
 			return
-		edit.layout = ServerWorkspace.map_value(merged.layout, connection.wire_id)
-		edit.settings = merged.settings
-		pending_tab_edit = {"tab": int(edit.tab), "layout": merged.layout.duplicate(true), "settings": edit.settings.duplicate(true), "claim": claim}
-		pending_tab_edit.before = {"layout": current.duplicate(true), "settings": _layout_settings(snapshot, int(edit.tab))}
+		# The wire form: JSON numbers, as the owner will store them.
+		replayed.layout = JSON.parse_string(JSON.stringify(replayed.layout))
+		edit.layout = ServerWorkspace.map_value(replayed.layout, connection.wire_id)
+		edit.settings = settings
+		# Only what this request carries out counts as sent (layout_ops):
+		# dropped operations and values coalesced away never reach the owner.
+		pending_tab_edit = {"tab": int(edit.tab), "layout": replayed.layout.duplicate(true), "settings": settings.duplicate(true), "claim": claim, "ops": replayed.get("applied", []), "area": edit.get("area")}
+		edit.erase("ops")
+		edit.erase("area")
 		edit.tab = connection.wire_id(int(edit.tab))
 	elif edit.op == "defaults":
 		var current: bool = snapshot.layout.default_enabled
@@ -641,9 +664,15 @@ func _workspace_ack(message: Dictionary) -> void:
 			if not attempted.is_empty():
 				tab_edit_retries += 1
 				var key := "tab:%d" % int(attempted.tab)
-				var retry: Dictionary = queued_edits.get(key, attempted).duplicate(true)
-				retry.op = "tab"
-				retry.before = attempted.before
+				# Replay the rejected operations, then any queued after them,
+				# on the owner's new layout. The owner never applied the
+				# rejected ones, so they are queued (unsent) again.
+				var queued: Dictionary = queued_edits.get(key, {})
+				# A claim stays a claim, with its area.
+				var retry := {"op": "tab", "tab": int(attempted.tab), "ops": attempted.get("ops", []) + queued.get("ops", []),
+					"claim": bool(attempted.get("claim", false)) or bool(queued.get("claim", false)),
+					"area": queued.get("area") if queued.get("area") != null else attempted.get("area"),
+					"layout": queued.get("layout", attempted.layout), "settings": queued.get("settings", attempted.settings)}
 				queued_edits[key] = retry
 			# A rejected intermediate activation/reorder must not discard a queued
 			# drop. Each queued operation validates its own base against the owner.
@@ -669,19 +698,74 @@ func presentation_layout(tab: int, canonical: Dictionary) -> Dictionary:
 		for backend in _area_backends():
 			if backend.connection == connection.owners.get(tab): return backend.presentation_layout(tab, canonical)
 		return canonical
-	# An older acknowledgement must not erase a newer local gesture while its
-	# compare-and-swap edit waits in the queue. Membership remains owner-only.
-	var pending: Dictionary = queued_edits.get("tab:%d" % tab, {})
-	if pending.is_empty() and int(pending_tab_edit.get("tab", -1)) == tab:
-		pending = pending_tab_edit
-	if pending.is_empty() or not pending.has("layout"):
-		return canonical
-	var wanted: Dictionary = pending.layout
-	var before_keys: Array = canonical.get("windows", []).map(func(item): return str(item.key))
-	var wanted_keys: Array = wanted.get("windows", []).map(func(item): return str(item.key))
-	before_keys.sort()
-	wanted_keys.sort()
-	return wanted if before_keys == wanted_keys else canonical
+	# Show the owner's layout with this client's pending operations replayed
+	# on it, so an older acknowledgement or another client's split never
+	# erases a newer local gesture. A pure read; see note_presented().
+	var sent: Array = pending_tab_edit.get("ops", []) if int(pending_tab_edit.get("tab", -1)) == tab else []
+	var queued: Array = queued_edits.get("tab:%d" % tab, {}).get("ops", [])
+	return canonical if sent.is_empty() and queued.is_empty() else _replay_layout_operations(canonical, sent, queued).layout
+
+
+## The client now shows `layout` for `tab`: the base for the next local edit.
+## A held gesture's preview is not committed: what it edits (`held`, from
+## WorkspaceView.held_layout: the rects of its windows, and whole fields)
+## stays as it was when the gesture began, so an owner change to it is a
+## conflict on release. Everything else, the rest of a held window
+## included, follows the owner's latest layout.
+func note_presented(tab: int, layout: Dictionary, held: Dictionary = {}) -> void:
+	if "connections" in connection:
+		for backend in _area_backends():
+			if backend.connection == connection.owners.get(tab): backend.note_presented(tab, layout, held)
+		return
+	var snapshot: Dictionary = connection.topology.get("workspace_state", {})
+	var pending: Dictionary = queued_edits.get("tab:%d" % tab, pending_tab_edit if int(pending_tab_edit.get("tab", -1)) == tab else {})
+	var area: Variant = pending.get("area")
+	var base: Dictionary = layout.duplicate(true)
+	# No base yet: the owner's layout, as commit_workspace assumes too.
+	var previous: Dictionary = _seen_layouts.get(tab, {}).get("layout", snapshot.get("layout", {}).get("tabs", {}).get(str(tab), {}))
+	if not held.is_empty() and not previous.is_empty():
+		for field in held.get("fields", []):
+			if previous.has(field): base[field] = previous[field].duplicate(true) if previous[field] is Dictionary else previous[field]
+			else: base.erase(field)
+		# A held window's rect only: a drag or resize edits nothing else of it.
+		for key in held.get("windows", []):
+			var before: Dictionary = {}
+			for window in previous.get("windows", []):
+				if str(window.key) == str(key): before = window
+			for window in base.get("windows", []):
+				if str(window.key) == str(key) and before.has("rect"): window.rect = before.rect.duplicate()
+	_seen_layouts[tab] = {"layout": base, "settings": {"area": area if area != null else _layout_settings(snapshot, tab).area}}
+
+
+## Tells the user a local gesture was dropped because of an owner change.
+func report_dropped(reason: String) -> void:
+	connection.state_changed.emit(reason)
+	workspace_rejected.emit()
+	connection.changed.emit()
+
+
+## `pending` plus the per-field operations from `seen` to `after`, one per
+## field (workspace-core layout_ops).
+func _layout_operations(pending: Array, seen: Dictionary, after: Dictionary) -> Array:
+	var result: Variant = JSON.parse_string(_bridge().layout_operations(JSON.stringify(pending), JSON.stringify(seen), JSON.stringify(after)))
+	if result is Array: return result
+	push_warning("Layout edit not recorded: %s" % (result.get("error", "invalid") if result is Dictionary else "invalid"))
+	return pending
+
+
+## The in-flight request's `sent` operations, then the `queued` ones,
+## replayed on the owner's `current` layout: {layout, changed, conflicts,
+## applied}.
+func _replay_layout_operations(current: Dictionary, sent: Array, queued: Array) -> Dictionary:
+	var result: Variant = JSON.parse_string(_bridge().replay_layout_operations(JSON.stringify(current), JSON.stringify(sent), JSON.stringify(queued)))
+	if result is Dictionary and result.has("layout"): return result
+	var error := str(result.get("error", "invalid")) if result is Dictionary else "invalid"
+	return {"layout": current, "changed": false, "conflicts": ["Pending layout edits no longer apply: " + error], "applied": []}
+
+
+func _bridge() -> RefCounted:
+	if _layout_bridge == null: _layout_bridge = ClassDB.instantiate("SessionClient")
+	return _layout_bridge
 
 
 func set_default_tiling(host: Node, enabled: bool) -> void:

@@ -35,8 +35,13 @@ class FittedView extends View:
 		var region := preload("res://scenes/WorkspaceRegion.gd").new()
 		region.configure(size, Vector4(visible.position.x, visible.position.y, size.x - visible.end.x, size.y - visible.end.y))
 		return region
+class ActivityBackend extends RefCounted:
+	var claims := 0
+	func note_activity(_host: Node, claim := true) -> void: if claim: claims += 1
 class NavigationHost extends Node:
 	var workspace_layout := preload("res://scenes/WorkspaceLayout.gd").new()
+	var pane_focus := ""
+	var session_backend := ActivityBackend.new()
 	var world: Node
 	## Where the window's own chrome ends, in window pixels; the fixtures draw none.
 	func workspace_chrome_bottom() -> float: return 0.0
@@ -62,7 +67,9 @@ func test_unsaved_tabs_fit_main_but_explicit_navigation_is_preserved() -> void:
 class RevealView extends View:
 	var destination := {}
 	var visible_area := Rect2(0, 34, 1000, 700)
-	func content_rect() -> Rect2: return Rect2(0, 34, 1000, 700)
+	## Another client's claim can resize Main under this window.
+	var main_area := Rect2(0, 34, 1000, 700)
+	func content_rect() -> Rect2: return main_area
 	func viewport_content_rect() -> Rect2: return visible_area
 	## The usable region the fixture declares through viewport_content_rect().
 	func workspace_region() -> RefCounted:
@@ -72,6 +79,8 @@ class RevealView extends View:
 		return region
 	func canvas_point_at(point: Vector2) -> Vector2:
 		return navigation_center + (point - size * .5) / navigation_zoom
+	## The render-target hold needs a Timer in the tree; gestures here need none.
+	func begin_navigation_render() -> void: pass
 	func _animate_inspection(center: Vector2, zoom: float, main: bool) -> void:
 		destination = {"center": center, "zoom": zoom, "main": main}
 		navigation_center = center
@@ -214,3 +223,183 @@ func test_close_reveals_the_survivor_like_keyboard_focus() -> void:
 		expect(closing.visible_area.grow(.001).encloses(shown), "The %s survivor is not cut off by the side panel" % outside)
 		for view in [keyboard, closing]:
 			view.host.free(); view.free()
+
+
+func test_typing_returns_a_reveal_excursion_to_main() -> void:
+	for outside in ["below", "above", "right", "left"]:
+		var view := reveal_fixture()
+		var main := view.main_frame()
+		view.reveal_navigation_target(outside)
+		expect(view.overview, "Revealing %s pans away from Main View" % outside)
+		# Focus came back by pointer, which does not reveal.
+		view.host.pane_focus = "inside"
+		view.destination = {}
+		view._return_to_main_for_typing()
+		expect(view.destination.get("main", false), "Typing in Main after the %s reveal returns to Main View" % outside)
+		expect(view.destination.get("center") == main.center and view.destination.get("zoom") == main.zoom, "The return uses Main's exact frame")
+		view.host.free(); view.free()
+
+
+func test_typing_returns_a_pan_nudge_to_main() -> void:
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	# A hand or trackpad pan leaves Main at the shown zoom, then moves a little.
+	view._begin_navigation()
+	view.navigation_center += Vector2(30, -12)
+	expect(view.overview and view.main_boundary_visible(), "The nudge shows the Main border while it lasts")
+	view._return_to_main_for_typing()
+	expect(view.destination.get("main", false), "Typing returns a pan-only nudge to Main View")
+	view.host.free(); view.free()
+
+
+func test_typing_refits_main_claimed_by_another_client() -> void:
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	view._begin_navigation()
+	view.navigation_center += Vector2(10, 10)
+	# A phone claims a narrow Main while this window pans.
+	view.main_area = Rect2(0, 34, 480, 860)
+	view.pane_rects.inside = Rect2(8, 42, 400, 350)
+	var main := view.main_frame()
+	expect(not is_equal_approx(view.navigation_zoom, main.zoom), "The claim changed Main's zoom")
+	view._return_to_main_for_typing()
+	expect(view.destination.get("main", false) and view.destination.get("zoom") == main.zoom, "Typing fits the newly claimed Main, not the old zoom")
+	view.host.free(); view.free()
+
+
+func test_typing_keeps_deliberate_overview() -> void:
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	view._begin_navigation()
+	# A pinch or wheel changed the zoom: Overview was chosen.
+	view.navigation_zoom = .6
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "A zoomed Overview stays while typing")
+	view.host.free(); view.free()
+	view = reveal_fixture()
+	view.host.pane_focus = "inside"
+	var tab: int = view.host.workspace_layout.active
+	view.host.workspace_layout.tab(tab).navigation = {"overview": true, "center": [500, 300], "zoom": .5}
+	view.restore_navigation(tab)
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "A restored zoomed Overview stays while typing")
+	view.host.free(); view.free()
+
+
+func test_typing_keeps_deliberate_overview_at_mains_zoom() -> void:
+	# After another client resizes Main, an Overview's zoom can equal Main's fit.
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	var main := view.main_frame()
+	view.enter_overview()
+	view.navigation_zoom = main.zoom
+	view.navigation_center = main.center + Vector2(40, 20)
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "Overview chosen outright stays while typing, even at Main's zoom")
+	view.host.free(); view.free()
+	view = reveal_fixture()
+	view.host.pane_focus = "inside"
+	var tab: int = view.host.workspace_layout.active
+	view.host.workspace_layout.tab(tab).navigation = {"overview": true, "center": [main.center.x + 30, main.center.y], "zoom": main.zoom}
+	view.restore_navigation(tab)
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "A restored Overview at Main's zoom stays while typing")
+	view.host.free(); view.free()
+
+
+func test_zooming_back_to_the_departure_scale_is_still_a_chosen_view() -> void:
+	for gesture in ["wheel", "pinch"]:
+		var view := reveal_fixture()
+		view.host.pane_focus = "inside"
+		view._begin_navigation()
+		view.navigation_center += Vector2(60, -30)
+		# Zoom out, then back to exactly the scale the pan left Main at.
+		for factor in [.5, 2.0]:
+			if gesture == "wheel": view.zoom_workspace(factor, view.size * .5)
+			else: view.pinch_workspace(view.size * .5, view.size * .5, factor)
+		var center := view.navigation_center
+		expect(view.overview and is_equal_approx(view.navigation_zoom, view.main_frame().zoom), "%s: back at the departure scale, off-centre" % gesture)
+		view._return_to_main_for_typing()
+		expect(view.overview and view.destination.is_empty() and view.navigation_center == center, "%s: typing keeps a view the user zoomed" % gesture)
+		expect(view.host.session_backend.claims == 0, "%s: and claims nothing" % gesture)
+		view.host.free(); view.free()
+
+
+func test_a_pan_only_excursion_survives_a_tab_switch() -> void:
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	var tab: int = view.host.workspace_layout.active
+	view._begin_navigation()
+	view.navigation_center += Vector2(40, 0)
+	view.save_navigation()
+	expect(view.host.workspace_layout.tab(tab).navigation.pan_only, "The saved view records a pan-only excursion")
+	# Another tab, then back.
+	view.host.workspace_layout.ensure_terminal(2)
+	view.host.workspace_layout.active = view.host.workspace_layout.containing("t2")
+	view.restore_navigation(view.host.workspace_layout.active)
+	expect(not view.overview, "The other tab opens in Main View")
+	view.host.workspace_layout.active = tab
+	view.restore_navigation(tab)
+	view._return_to_main_for_typing()
+	expect(view.destination.get("main", false), "Typing after switching back still returns to Main")
+	view.host.free(); view.free()
+	view = reveal_fixture()
+	view.host.pane_focus = "inside"
+	tab = view.host.workspace_layout.active
+	view._begin_navigation()
+	view.navigation_center += Vector2(40, 0)
+	view.zoom_workspace(.5, view.size * .5)
+	view.save_navigation()
+	expect(not view.host.workspace_layout.tab(tab).navigation.pan_only, "A zoomed view is saved as chosen")
+	view.restore_navigation(tab)
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "Typing after switching back keeps the chosen view")
+	view.host.free(); view.free()
+
+
+func test_a_saved_view_without_pan_only_restores_as_chosen() -> void:
+	expect(preload("res://scenes/remote/RemoteViewState.gd")._navigation({"overview": true, "center": [10, 20], "zoom": 1.0}), "A saved view without pan_only is still valid")
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	var tab: int = view.host.workspace_layout.active
+	var main := view.main_frame()
+	view.host.workspace_layout.tab(tab).navigation = {"overview": true, "center": [main.center.x + 30, main.center.y], "zoom": main.zoom}
+	view.restore_navigation(tab)
+	expect(view.overview and is_nan(view._departure_zoom), "It restores in Overview with pan_only false")
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "Typing keeps that Overview, as before")
+	view.host.free(); view.free()
+
+
+func test_reveal_records_the_zoom_it_left_main_at() -> void:
+	var view := reveal_fixture()
+	var main := view.main_frame()
+	view.navigation_zoom = 3.0 # A stale value; Main View ignores it.
+	view.reveal_navigation_target("below")
+	expect(is_equal_approx(view._departure_zoom, main.zoom), "The excursion leaves at Main's zoom, not the value before the reveal")
+	view.host.free(); view.free()
+
+
+func test_one_keystroke_returns_to_main_and_claims_it() -> void:
+	var view := reveal_fixture()
+	view.host.pane_focus = "inside"
+	view._begin_navigation()
+	view.navigation_center += Vector2(20, 0)
+	view._return_to_main_for_typing()
+	expect(view.destination.get("main", false), "The keystroke returns to Main")
+	expect(view.host.session_backend.claims == 0, "No claim while the window is still in Overview")
+	view._finish_inspection(true)
+	expect(not view.overview and view.host.session_backend.claims == 1, "Arriving in Main claims it as the keystroke would have")
+	view._finish_inspection(true)
+	expect(view.host.session_backend.claims == 1, "Only the typed return claims")
+	view.host.free(); view.free()
+
+
+func test_typing_outside_main_keeps_overview() -> void:
+	var view := reveal_fixture()
+	view.reveal_navigation_target("right")
+	view.host.pane_focus = "right"
+	view.destination = {}
+	view._return_to_main_for_typing()
+	expect(view.overview and view.destination.is_empty(), "Typing in a pane outside Main keeps the view on it")
+	view.host.free(); view.free()

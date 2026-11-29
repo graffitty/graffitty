@@ -5,8 +5,15 @@ func play() -> void:
 	await camera_at_rest()
 	var graph: Node = app.agent_api.graph
 	var first: int = host.active_session_id
+	var previous: Array = host.sessions.keys()
 	host.create_terminal_window(PaneAddress.key(first))
-	var second: int = host.active_session_id
+	await owner_at_rest()
+	var creation_deadline := Time.get_ticks_msec() + 10000
+	while host.sessions.keys() == previous and Time.get_ticks_msec() < creation_deadline:
+		await hold(0.1)
+	var added: Array = host.sessions.keys().filter(func(id): return id not in previous)
+	if not check(added.size() == 1, "The sender and receiver use separate fixture panes"): return
+	var second: int = int(added[0])
 	await hold(2.0)
 	var mode := OS.get_environment("GRAFFITTY_CODEX_TEST_MODE")
 	var work := OS.get_environment("GRAFFITTY_CODEX_TEST_WORK")
@@ -30,7 +37,7 @@ func play() -> void:
 		print("DISCOVERY_STATE ", state)
 		print(host.sessions[second].term.get_text(false))
 		return
-	check(state.get("provider_home") == OS.get_environment("CODEX_HOME"), "Process-owned files identify the custom account home")
+	check(not state.has("provider_home"), "Snapshots keep the provider home private")
 	var command: Array = []
 	OS.execute("ps", ["-p", str(int(state.pid)), "-o", "args="], command)
 	check(not command.is_empty() and not "--remote" in str(command[0]), "Codex launch arguments are not rewritten")
@@ -58,29 +65,35 @@ func play() -> void:
 			check(response is Dictionary and response.get("result", {}).get("self") == target, "Thread routing selects the correct pane with %s environment" % ("absent" if clear_context else "another pane's"))
 
 	await graph.dispatch(first, "agent.event", {"provider": "adapter", "event": "SessionStart"})
-	await graph.dispatch(first, "agent.register", {"inputs": [], "outputs": [{"id": "send"}]})
-	graph.connect_nodes({"from": source, "to": target, "send": true})
+	await graph.dispatch(first, "agent.register", {"inputs": [], "outputs": [{"id": "send", "mode":"send"}]})
+	await graph.dispatch(first, "graph.connect", {"from": source, "to": target, "send": true})
 	host.sessions[second].term.paste_text("unfinished draft")
-	await graph.dispatch(first, "graph.send", {"to": target, "text": "Do not inject into the terminal"})
+	var sent: Dictionary = await graph.dispatch(first, "graph.send", {"to": target, "text": "Do not inject into the terminal"})
+	if not check(sent.has("result"), "Fixture sends a graph event: " + str(sent.get("error", ""))): return
+	var event_id: String = sent.result.event_id
 	deadline = Time.get_ticks_msec() + 10000
 	while graph.receipts.is_empty() and Time.get_ticks_msec() < deadline:
 		await hold(0.2)
 	check(not graph.receipts.is_empty(), "Native delivery resolves explicitly")
 	if not graph.receipts.is_empty():
-		if mode == "daemon":
-			check(graph.receipts[-1].get("status") == "queued in Codex", "Discovered daemon accepts native queue delivery")
-		else:
-			check(str(graph.receipts[-1].get("status")).begins_with("failed:") and "no external queue endpoint" in str(graph.receipts[-1]), "Local delivery fails explicitly without converting Codex to remote mode")
-	deadline = Time.get_ticks_msec() + 20000
-	while mode == "daemon" and Time.get_ticks_msec() < deadline:
-		var transcript: String = graph.nodes.get(target, {}).get("transcript_path", "")
-		if not transcript.is_empty() and FileAccess.file_exists(transcript) and FileAccess.get_file_as_string(transcript).contains("Do not inject into the terminal"):
-			break
+		check(graph.receipts[-1].get("status") == "queued in Codex", "Native queue accepts the message")
+	var rollout_files: Array = []
+	OS.execute("/usr/bin/find", [OS.get_environment("CODEX_HOME").path_join("sessions"), "-name", "*-" + session_id + ".jsonl"], rollout_files)
+	var transcript := str(rollout_files[0]).strip_edges() if not rollout_files.is_empty() else ""
+	var delivered := false
+	deadline = Time.get_ticks_msec() + 25000
+	while Time.get_ticks_msec() < deadline:
+		if FileAccess.file_exists(transcript):
+			for line in FileAccess.get_file_as_string(transcript).split("\n", false):
+				var record: Variant = JSON.parse_string(line)
+				if record is Dictionary and record.get("type") == "event_msg":
+					var item: Dictionary = record.payload.get("item", {})
+					if item.get("type") == "UserMessage" and str(item.get("client_id", "")).replace("-", "") == event_id: delivered = true
+		if delivered and (mode == "daemon" or graph.queue_log.entries.get(event_id, {}).get("status") == "received in conversation"): break
 		await hold(0.2)
-	var transcript: String = graph.nodes.get(target, {}).get("transcript_path", "")
-	check(not transcript.is_empty() and FileAccess.file_exists(transcript), "PID discovery resolves the real session file")
-	var delivered := not transcript.is_empty() and FileAccess.get_file_as_string(transcript).contains("Do not inject into the terminal")
-	check(delivered == (mode == "daemon"), "Only an available native queue delivers a message")
+	check(delivered, "The original Codex thread records the matching provider message ID")
+	if mode != "daemon":
+		check(graph.queue_log.entries.get(event_id, {}).get("status") == "received in conversation", "The hookless receiver confirms this graph event")
 	check("unfinished draft" in host.sessions[second].term.get_text(false).get("text", ""), "Discovery and native delivery preserve the input draft")
 
 	# Exit only the test-owned TUI and inspect its real native resume guidance.

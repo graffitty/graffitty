@@ -1,5 +1,7 @@
 extends Node
 
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
+
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## Version-1 checkpoint import/export translates presentations into owner actions.
 ## The Checkpoints menu lists saved history directly, like tmux-restore-agents.
@@ -194,7 +196,7 @@ static func graph_checkpoint(graph: Dictionary, panes: Array) -> Dictionary:
 ## launch arguments (`application.restore_checkpoint`), or in the app's
 ## command line for the first window.
 func prepare_startup(host: Node) -> void:
-	var client: Node = host.get_parent()
+	var client: Node = DesktopView.owner_of(host)
 	var args: Variant = client.get("launch_args") if client != null else null
 	if args == null:
 		if startup_loaded:
@@ -309,7 +311,7 @@ func _import_shared(first: Node) -> void:
 			if pane.has("filetree"): continue
 			var id: int
 			var home: Variant = homes.get(int(pane.id))
-			if initial and first.get_parent().settings.get("restore_seed", false):
+			if initial and DesktopView.owner_of(first).settings.get("restore_seed", false):
 				id = seed
 				if home != null: restored_tabs[home] = _tab_of(connection, seed)
 			else:
@@ -387,7 +389,7 @@ func _import_shared(first: Node) -> void:
 		for tab in saved.tabs:
 			if restored_tabs.has(int(tab.id)): tabs.append(int(restored_tabs[int(tab.id)]))
 		var session := await _split_session(first, tabs)
-		var link: Node = null if session.is_empty() else await _session_link(first.get_parent(), session)
+		var link: Node = null if session.is_empty() else await _session_link(DesktopView.owner_of(first), session)
 		if link == null:
 			_close_links(hidden)
 			_abort_import("could not restore a saved session")
@@ -449,7 +451,7 @@ func _import_shared(first: Node) -> void:
 ## Move a saved session's restored tabs out of the restore window into one
 ## new session that no window shows. Returns its ID, or "" on failure.
 func _split_session(first: Node, tabs: Array) -> String:
-	var client: Node = first.get_parent()
+	var client: Node = DesktopView.owner_of(first)
 	var connection: Node = first.session_backend.connection
 	var deadline := Time.get_ticks_msec() + 10000
 	while first.session_backend.work_pending() and Time.get_ticks_msec() < deadline:

@@ -1,5 +1,7 @@
 extends Node
 
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
+
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## Presentation and sounds for the Herdr-derived Rust model. Read receipts come
 ## from the session server; one application instance owns all windows' alerts.
@@ -17,6 +19,8 @@ var trees: Dictionary = {}
 var _core: RefCounted = ClassDB.instantiate("AgentsCore")
 var _owners: Dictionary = {}
 var _selected: Dictionary = {}
+var _focus_generation := 0
+var _focus_hint_host: WeakRef
 
 func selected_id(host: Node) -> String:
 	return _selected.get(host.get_instance_id(), "") if is_instance_valid(host) else ""
@@ -56,7 +60,8 @@ func refresh_body() -> void:
 	var host_trees: Array = []
 	var catalog_views := {}
 	var selected := {}
-	var groups := preload("res://scenes/session/SessionsList.gd").collect(application.hosts, [])
+	var listed: Array = application.session_hosts()
+	var groups: Array = application.agent_catalog_groups()
 	var membership := {}
 	var connected_scopes := {}
 	for group in groups:
@@ -64,7 +69,7 @@ func refresh_body() -> void:
 		var peer: Node = group.peer
 		connected_scopes[[peer.url, peer.epoch]] = true
 	# Sessions groups by URL. Two live windows may still present different epochs.
-	for host in application.hosts:
+	for host in listed:
 		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
 		var backend: Variant = host.get("session_backend")
 		if backend == null or not backend.is_remote or not is_instance_valid(backend.connection): continue
@@ -193,7 +198,7 @@ func _add_away(input: Dictionary, remotes: Dictionary, sessions: Dictionary, cat
 	_away.clear()
 	for group in groups:
 		var peer: Node = group.get("peer")
-		if not group.connected or not is_instance_valid(peer) or not is_instance_valid(group.get("host")): continue
+		if not group.connected or not is_instance_valid(peer): continue
 		# The peer publishes other sessions' agents through its live catalog.
 		for value in application.agent_attention.catalog_snapshot(peer).sessions:
 			if not value is Dictionary: continue
@@ -204,7 +209,7 @@ func _add_away(input: Dictionary, remotes: Dictionary, sessions: Dictionary, cat
 				var id := JSON.stringify([peer.url, peer.epoch, pane])
 				if pane < 0 or input.has(id): continue
 				var view: Dictionary = catalog_views.get([peer.url, peer.epoch, value.id, pane], {})
-				_away[id] = {"host": view.get("host", group.host), "peer": view.get("peer", peer), "session": str(value.id), "pane": pane}
+				_away[id] = {"client":group.get("client"), "host": view.get("host", group.host), "peer": view.get("peer", peer), "session": str(value.id), "pane": pane}
 				remotes[id] = "" if group.local else str(group.name)
 				sessions[id] = label if not label.is_empty() else str(value.id).trim_prefix("$")
 				var program: Variant = agent.get("program")
@@ -235,7 +240,7 @@ func _add_away(input: Dictionary, remotes: Dictionary, sessions: Dictionary, cat
 				var entry: Dictionary = scoped_nodes.get(wire, {"key":wire,"title":row.get("title","")}).duplicate()
 				if _classify_agent(entry,row): scoped_nodes[wire] = entry
 			topologies[[peer.url, peer.epoch, value.id]] = {"nodes":scoped_nodes, "edges":topology.edges.duplicate(),
-				"graph_revision":int(topology.graph_revision), "routes":{}, "host":group.host, "peer":peer, "session":str(value.id)}
+				"graph_revision":int(topology.graph_revision), "routes":{}, "host":group.host, "client":group.get("client"), "peer":peer, "session":str(value.id)}
 	return topologies
 
 ## Server-owned session label (manual or automatic name), falling back to its ID.
@@ -390,7 +395,7 @@ func _build_trees(host_trees: Array, topologies: Dictionary, input: Dictionary) 
 					sub.merge(topology.routes[sub.key],true)
 				else:
 					sub.away_id = id
-					_away.get_or_add(id, {"host":topology.host,"peer":peer,"session":topology.session,"pane":pane})
+					_away.get_or_add(id, {"host":topology.host,"client":topology.client,"peer":peer,"session":topology.session,"pane":pane})
 				if sub.kind == "agent": sub.row_id = id
 				if input.has(id):
 					sub.title = input[id].title
@@ -398,8 +403,18 @@ func _build_trees(host_trees: Array, topologies: Dictionary, input: Dictionary) 
 			result[root_id] = tree.rows
 	return result
 
+func _new_focus_request() -> void:
+	_focus_generation += 1
+	if _focus_hint_host != null:
+		var prior: Node = _focus_hint_host.get_ref()
+		if is_instance_valid(prior) and prior.has_meta("session_switch_focus"): prior.remove_meta("session_switch_focus")
+		_focus_hint_host = null
+
 func focus_key(host_id: int, key: String) -> void:
-	var host: Object = instance_from_id(host_id)
+	_new_focus_request()
+	var host: Node = instance_from_id(host_id)
+	if not is_instance_valid(host): return
+	host = _present(host)
 	if not is_instance_valid(host): return
 	var window: Window = host.get_window() if host.is_inside_tree() else null
 	if window != null: window.grab_focus()
@@ -438,6 +453,7 @@ func step(direction: int) -> void:
 	else: focus(str(target.get("away_id", target.get("id", ""))))
 
 func focus(id: String) -> void:
+	_new_focus_request()
 	if _away.has(id) and not _owners.has(id):
 		_focus_away(_away[id])
 		return
@@ -451,7 +467,7 @@ func focus(id: String) -> void:
 ## The shared host of several servers decides whether this crosses to another
 ## server's session (a flight) or stays a tab switch.
 func _reveal(host: Node, key: String) -> void:
-	var client: Node = host.get_parent()
+	var client: Node = DesktopView.owner_of(host)
 	if is_instance_valid(client) and client.get("federated") == true:
 		client.get_parent().reveal_pane(key)
 	else:
@@ -466,20 +482,38 @@ func _reveal(host: Node, key: String) -> void:
 func _focus_away(target: Dictionary) -> void:
 	var peer: Node = target.peer
 	var host: Node = target.host
-	if not is_instance_valid(peer) or not peer.connected or not is_instance_valid(host): return
+	if not is_instance_valid(peer) or not peer.connected: return
+	var client: Node = target.get("client")
+	var generation := _focus_generation
+	if not is_instance_valid(client) and is_instance_valid(host) and is_instance_valid(DesktopView.owner_of(host)) and "federated" in DesktopView.owner_of(host) and not DesktopView.owner_of(host).federated:
+		client = DesktopView.owner_of(host)
+	if not is_instance_valid(host) and not is_instance_valid(client): return
 	if peer.workspace != target.session:
 		# Land the session's one flight on this agent, not on its last tab
 		# followed by a second tab switch mid-transition.
-		host.set_meta("session_switch_focus", target.pane)
+		if is_instance_valid(host):
+			_focus_hint_host = weakref(host)
+			host.set_meta("session_switch_focus", target.pane)
 		var result: Dictionary = await peer.request_action("session_switch", {"name": target.session})
+		if generation != _focus_generation: return
 		if result.get("type") == "error":
 			if is_instance_valid(host): host.remove_meta("session_switch_focus")
 			push_warning("Could not switch to session " + target.session)
 			return
 	var deadline := Time.get_ticks_msec() + 5000
-	while is_instance_valid(host) and is_instance_valid(peer) and peer.connected and Time.get_ticks_msec() < deadline:
+	while generation == _focus_generation and is_instance_valid(peer) and peer.connected and Time.get_ticks_msec() < deadline:
 		var key := PaneAddress.key((peer.local_id(target.pane) if peer.has_method("local_id") else target.pane))
-		if peer.session_view_ready(target.session) and host.workspace_layout.containing(key) >= 0:
+		if not peer.session_view_ready(target.session):
+			await get_tree().process_frame
+			continue
+		if is_instance_valid(client):
+			if application.desktop_presentation(client).parked: application.present_desktop_client(client, true, target.pane)
+			host = client.host
+		if not is_instance_valid(host):
+			if not is_instance_valid(client): return
+			await get_tree().process_frame
+			continue
+		if host.workspace_layout.containing(key) >= 0:
 			if host.is_inside_tree():
 				host.get_window().show()
 				host.get_window().grab_focus()
@@ -489,6 +523,14 @@ func _focus_away(target: Dictionary) -> void:
 				host.workspace_view.reveal_navigation_target(key)
 			return
 		await get_tree().process_frame
+
+## Restore the desktop presentation that owns `host` if another computer's
+## view replaced it in this window.
+func _present(host: Node) -> Node:
+	var client: Node = DesktopView.owner_of(host)
+	if not is_instance_valid(client) or not "federated" in client or client.federated or not application.opens_windows(): return host
+	if application.desktop_presentation(client).parked: application.present_desktop_client(client)
+	return client.host
 
 func open(host: Node) -> void:
 	refresh()

@@ -18,6 +18,7 @@ struct Request {
 }
 
 struct Job {
+    queue_add: bool,
     child: Child,
     input: PathBuf,
     output: PathBuf,
@@ -39,8 +40,13 @@ impl Job {
             options
                 .open(&input)?
                 .write_all(body.to_string().as_bytes())?;
-            Command::new(cli)
-                .args(["internal", "agent-worker", "--request"])
+            let mut worker = Command::new(cli);
+            #[cfg(unix)]
+            if body["op"] == "codex_queue" {
+                use std::os::unix::process::CommandExt;
+                worker.process_group(0);
+            }
+            worker.args(["internal", "agent-worker", "--request"])
                 .arg(&input)
                 .stdin(Stdio::null())
                 .stdout(options.open(&output)?)
@@ -49,6 +55,7 @@ impl Job {
         };
         match launch() {
             Ok(child) => Ok(Self {
+                queue_add: body["op"] == "codex_queue",
                 child,
                 input,
                 output,
@@ -63,18 +70,23 @@ impl Job {
     }
 
     fn result(&mut self, settings: &crate::settings::Workers) -> io::Result<Option<Value>> {
-        match self.child.try_wait()? {
-            // The CLI also returns a structured error on a nonzero exit.
-            Some(_) => (),
-            None if self.started.elapsed() < Duration::from_secs(settings.timeout_seconds) => {
-                return Ok(None);
-            }
-            None => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Agent helper timed out",
-                ));
-            }
+        #[cfg(unix)]
+        let exited = if self.queue_add {
+            // Keep the group leader waitable through cleanup. Reaping here
+            // would allow the kernel to reuse its PID before we signal the group.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let status = unsafe {
+                libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT)
+            };
+            if status == -1 { return Err(io::Error::last_os_error()); }
+            unsafe { info.si_pid() != 0 }
+        } else { self.child.try_wait()?.is_some() };
+        #[cfg(not(unix))]
+        let exited = self.child.try_wait()?.is_some();
+        if !exited {
+            if self.started.elapsed() < Duration::from_secs(settings.timeout_seconds) { return Ok(None); }
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Agent helper timed out"));
         }
         let mut bytes = vec![];
         fs::File::open(&self.output)?
@@ -85,14 +97,26 @@ impl Job {
         }
         Ok(Some(serde_json::from_slice(&bytes)?))
     }
-}
 
-impl Drop for Job {
-    fn drop(&mut self) {
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if self.queue_add {
+            // The unreaped leader pins the private group even if it crashed.
+            unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL); }
+            let _ = self.child.wait();
+            self.queue_add = false;
+            return;
+        }
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
         let _ = fs::remove_file(&self.input);
         let _ = fs::remove_file(&self.output);
     }
@@ -133,8 +157,10 @@ fn manage(
             let result = match job.result(&settings) {
                 Ok(None) => return true,
                 Ok(Some(value)) => value,
+                Err(_) if job.queue_add => json!({"acceptanceUnconfirmed":true}),
                 Err(e) => error(e),
             };
+            if job.queue_add { job.stop(); }
             let _ = replies.send((key.clone(), result));
             false
         });
@@ -320,6 +346,20 @@ mod tests {
             run(&mut workers)["error"]["message"],
             "Agent helper timed out"
         );
+        for parent_exit in ["wait", "exit 1"] {
+            let script = format!("#!/bin/sh\n(cp \"$4\" \"$0.admitted\"; while [ ! -f \"$0.release\" ]; do sleep .02; done; touch \"$0.committed\") &\nwhile [ ! -f \"$0.admitted\" ]; do sleep .02; done\n{parent_exit}\n");
+            fs::write(&cli, script).unwrap();
+            let context = json!({"event":{"event_id":"tracked"}});
+            assert!(workers.start(cli.to_str().unwrap(), "deliver:2".into(), json!({"op":"codex_queue","event_id":"tracked"}), context.clone()));
+            let (_, original, result) = reply(&mut workers);
+            assert_eq!(result, json!({"acceptanceUnconfirmed":true}));
+            let admitted: Value = serde_json::from_slice(&fs::read(cli.with_extension("admitted")).unwrap()).unwrap();
+            assert_eq!(admitted["event_id"], original["event"]["event_id"]);
+            fs::write(cli.with_extension("release"), "").unwrap();
+            thread::sleep(Duration::from_millis(150));
+            assert!(!cli.with_extension("committed").exists(), "surviving add helper after {parent_exit}");
+            for suffix in ["admitted", "release"] { fs::remove_file(cli.with_extension(suffix)).unwrap(); }
+        }
         drop(workers);
         let pid: i32 = fs::read_to_string(cli.with_extension("pid"))
             .unwrap()

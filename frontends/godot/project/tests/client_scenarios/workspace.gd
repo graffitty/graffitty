@@ -965,6 +965,9 @@ func close_nearest() -> void:
 	host._refresh_workspace_layout()
 	host.focus_pane(closing)
 	await camera(view.pane_rects[closing].get_center(), .6)
+	var before: Vector2 = view.navigation_center
+	var viewport: Rect2 = view.workspace_region().canvas_rect(before, .6)
+	var reveal: Vector2 = Layout._core().navigation_reveal(viewport, view.pane_rects[near], Rect2(), 24.0 / .6)
 	var typed: float = host.world.fx_last_key
 	var typing_events := [0]
 	var on_typed := func(): typing_events[0] += 1
@@ -979,7 +982,7 @@ func close_nearest() -> void:
 		# old animation. A typing event or a newer timestamp would activate it.
 		expect(typing_events[0] == 0 and host.world.fx_last_key <= typed, "Close does not trigger typing effects")
 	host.world.workspace_typed.disconnect(on_typed)
-	expect(view.navigation_center.distance_to(view.pane_rects[near].get_center())<3, "Camera centers nearest survivor")
+	expect(view.navigation_center.distance_to(before + reveal)<3, "Camera reveals the nearest survivor with the smallest necessary pan")
 
 func fit_restore() -> void:
 	var k: String = host.pane_focus
@@ -1496,7 +1499,7 @@ func messages_copy() -> void:
 		var bridge: Object = Engine.get_singleton("JavaClassWrapper")
 		var activity: Variant = Engine.get_singleton("AndroidRuntime").getActivity()
 		var strings: Variant = bridge.wrap("android.R$string")
-		published["native_selection"] = {"select_all": str(activity.getString(strings.selectAll)),
+		published["native_selection"] = {"message": panel.messages.text, "select_all": str(activity.getString(strings.selectAll)),
 			"copy": str(activity.getString(strings.copy))}
 		expect(true, "Native message selection ready")
 		await until(func(): return DisplayServer.clipboard_get() == panel.messages.text, "Android contextual Copy preserves complete Unicode message", 60.0)

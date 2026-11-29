@@ -90,8 +90,9 @@ pub(super) fn validate(value: &Value) -> Result<Option<AgentAttention>> {
     Ok(attention)
 }
 
-/// Only the attention baseline needed when the same live process is adopted.
-/// This does not recover graph delivery queues or provider transcript access.
+/// The attention baseline and process identity needed when the same live
+/// process is adopted after a server restart. This does not recover graph
+/// delivery queues; discovery finds transcripts and sockets again.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttentionState {
@@ -104,6 +105,10 @@ pub struct AttentionState {
     pid: Option<u64>,
     started: Option<String>,
     session_id: Option<String>,
+    /// The agent's own config home (CLAUDE_CONFIG_DIR, CODEX_HOME). An idle
+    /// agent sends no hook after a restart; without this, discovery looks in
+    /// the default home and loses its messaging socket and thread store.
+    provider_home: Option<String>,
     integrated: Option<bool>,
     transport: Option<String>,
     status_source: Option<String>,
@@ -124,6 +129,7 @@ impl Graph {
             activity_revision: node["activity_revision"].as_u64(),
             status: string(node, "status").into(), provider: text("provider"), kind: text("kind"),
             pid: node["pid"].as_u64(), started: text("started"), session_id: text("session_id"),
+            provider_home: text("provider_home"),
             integrated: node["integrated"].as_bool(), transport: text("transport"),
             status_source: text("status_source"),
             timed_out_status: self.timed_out_status.get(&key).and_then(Value::as_str).map(str::to_owned),
@@ -275,6 +281,20 @@ mod tests {
         let before = fresh.nodes["t1"]["status_history"].clone();
         fresh.restore_attention_state(1, &legacy).unwrap();
         assert_eq!(fresh.nodes["t1"]["status_history"], before, "a state saved without history leaves the node's own");
+    }
+
+    #[test]
+    fn a_restart_keeps_the_agents_own_config_home() {
+        let mut original = Graph::default();
+        original.add(1, "Agent".into());
+        original.dispatch(1, "agent.event", &json!({"provider":"claude","event":"SessionStart",
+            "pid":10,"session_id":"conversation","integrated":true,"provider_home":"/home/a/.alt/claude"})).unwrap();
+        let saved: AttentionState = serde_json::from_slice(&serde_json::to_vec(&original.attention_state(1).unwrap()).unwrap()).unwrap();
+        let mut adopted = Graph::default();
+        adopted.add(1, "Adopted".into());
+        adopted.restore_attention_state(1, &saved).unwrap();
+        assert_eq!(adopted.nodes["t1"]["provider_home"], "/home/a/.alt/claude",
+            "an idle agent in a non-default home keeps its socket and thread store after a restart");
     }
 
     #[test]

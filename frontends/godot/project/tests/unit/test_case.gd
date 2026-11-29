@@ -6,11 +6,19 @@ var failures: Array[String] = []
 var expected_errors: Array[String] = []
 var rng := RandomNumberGenerator.new()
 
+## The run's cache folder: tests/run.gd makes a new one for every run (under
+## its own XDG folders) and removes it at the end.
 func cache_directory() -> String:
 	var directory := OS.get_environment("XDG_CACHE_HOME")
 	if directory.is_empty(): directory = OS.get_cache_dir()
 	DirAccess.make_dir_recursive_absolute(directory)
 	return directory
+
+
+static func remove_tree(path: String) -> void:
+	for folder in DirAccess.get_directories_at(path): remove_tree(path.path_join(folder))
+	for file in DirAccess.get_files_at(path): DirAccess.remove_absolute(path.path_join(file))
+	DirAccess.remove_absolute(path)
 
 
 ## Write a client.toml overlay for this test and return its --config argument.

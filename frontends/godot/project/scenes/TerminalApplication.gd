@@ -1,5 +1,7 @@
 extends Node
 
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
+
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## Application windows present sessions owned by the common server.
 ## Hosts own window presentation and reference their assigned live sessions.
@@ -27,7 +29,9 @@ var fit_main_view := true
 var terminal_touch_scroll_fingers := 1
 
 var owners: Dictionary = { }
-var mounted_packs: Dictionary[String, bool] = { }
+## Mounted world packs by path: {stamp, world, files}. Mounting cannot be
+## undone, so TerminalHost checks each pack against these before mounting.
+var mounted_packs: Dictionary[String, Dictionary] = { }
 var next_chromium_id := PaneAddress.CHROMIUM_BASE + 1
 var next_id := 1
 var _reserved_ids := {}
@@ -57,18 +61,54 @@ func session_hosts() -> Array:
 			result.append(view.client.host)
 	return result
 
-func present_desktop_client(client: Node) -> void:
+## Catalogs can arrive before an empty desktop connection gets its first host.
+func session_groups(saved: Array = [], include_local := false) -> Array:
+	var listed := session_hosts()
+	var parked := []
+	for view in desktop_presentations:
+		if is_instance_valid(view.client) and view.parked and not is_instance_valid(view.client.host):
+			parked.append(view.client)
+	return preload("res://scenes/session/SessionsList.gd").collect(listed, saved, include_local,
+		listed.filter(func(host): return host not in hosts), parked)
+
+func agent_catalog_groups() -> Array:
+	return session_groups()
+
+func present_desktop_client(client: Node, flight := true, focus_wire := -1) -> void:
 	var view := desktop_presentation(client)
+	var window: Window = view.window if view.parked and is_instance_valid(view.window) else client.get_window()
+	if window.has_meta("desktop_pending_client") and window.get_meta("desktop_pending_client") != client:
+		var pending = window.get_meta("desktop_pending_client")
+		window.remove_meta("desktop_pending_client")
+		if is_instance_valid(pending) and pending.desktop_connecting:
+			pending.desktop_connecting = false
+			pending.applying = true
+	if view.parked and not client.connection.session_view_ready(client.connection.workspace) and not is_instance_valid(client.host):
+		window.set_meta("desktop_pending_client", client)
+		client.desktop_connecting = true
+		client.applying = false
+		client._remote_sessions_changed(true)
+		return
 	if view.parked:
-		var target: Window = view.window
-		if not is_instance_valid(target): target = get_tree().root
-		for candidate in get_tree().get_nodes_in_group("shared_presentations"):
-			if candidate == client or candidate.get_window() != target: continue
-			var other := desktop_presentation(candidate)
-			if not other.parked and (is_instance_valid(candidate.host) or candidate.connection.connected):
-				other.park(candidate)
-		view.restore(target)
-	var window: Window = client.get_window()
+		var shared: Node
+		for active in hosts.duplicate():
+			if active.get_window() != window: continue
+			var source := DesktopView.owner_of(active)
+			if source == client: continue
+			var prior := desktop_presentation(source)
+			if not is_instance_valid(client.host) and active.has_meta("desktop_client"):
+				var order := session_groups().map(func(group): return group.id)
+				var side := 1.0 if order.find(client.connection.url) >= order.find(source.connection.url) else -1.0
+				shared = source.release_desktop_view()
+				prior.park(source, true)
+				view.restore(window, false)
+				if focus_wire >= 0: shared.set_meta("session_switch_focus", focus_wire)
+				client.bind_desktop_view(shared, flight, side)
+				if agent_attention != null: agent_attention.refresh()
+			else:
+				prior.park(source, true)
+			break
+		if shared == null: view.restore(window)
 	var servers := window.get_node_or_null("Servers")
 	if servers != null: servers.bind_client(client)
 	window.show()
@@ -141,9 +181,7 @@ func open_remote_server(source: Node, settings: Dictionary, in_new_window := fal
 		add_child(target)
 		configure_window_scale(target)
 		window = target
-	elif is_instance_valid(source.host) or source.connection.connected:
-		desktop_presentation(source).park(source)
-	else:
+	elif not is_instance_valid(source.host) and not source.connection.connected:
 		# A failed/unsubmitted login has no presentation to retain.
 		source.connection.disconnect_remote()
 		if window.close_requested.is_connected(source.request_close_window): window.close_requested.disconnect(source.request_close_window)
@@ -152,8 +190,21 @@ func open_remote_server(source: Node, settings: Dictionary, in_new_window := fal
 	client.managed = true
 	client.local_return = context
 	client.settings = settings.duplicate(true)
+	if is_instance_valid(source.host): client.settings.startup_world = source.host.current_plugin
+	elif window.has_meta("desktop_world"): client.settings.startup_world = window.get_meta("desktop_world")
 	client.server_chooser = func(): show_servers(client)
-	client.detached.connect(_close_shared_presentation.bind(client, window))
+	client.detached.connect(_close_shared_presentation.bind(client))
+	if not in_new_window and hosts.any(func(active): return active.get_window() == window):
+		var view := desktop_presentation(client)
+		view.window = window
+		view.parked = true
+		if window.has_meta("desktop_pending_client"):
+			var previous = window.get_meta("desktop_pending_client")
+			if is_instance_valid(previous) and previous.desktop_connecting:
+				previous.desktop_connecting = false
+				previous.applying = true
+		window.set_meta("desktop_pending_client", client)
+		client.desktop_connecting = true
 	window.add_child(client)
 	window.show()
 	window.grab_focus()
@@ -341,6 +392,8 @@ func _finish_android_launch() -> void:
 
 
 func _exit_tree() -> void:
+	# This launch's world pack copies (a crash leaves them to the next launch).
+	ClassDB.class_call_static("WorldPack", "remove_copies")
 	# Cached DPI textures must be released while the renderer still exists.
 	pane_icon_cache.clear()
 
@@ -761,8 +814,8 @@ func _compatible_shared_hosts(source: Node, target: Node) -> bool:
 	if source == target: return true
 	if not source.session_backend.is_remote and not target.session_backend.is_remote: return true
 	if not source.session_backend.is_remote or not target.session_backend.is_remote: return false
-	var a: Node = source.get_parent()
-	var b: Node = target.get_parent()
+	var a: Node = DesktopView.owner_of(source)
+	var b: Node = DesktopView.owner_of(target)
 	return not a.federated and not b.federated and not a.connection.epoch.is_empty() and a.connection.epoch == b.connection.epoch and a.connection.url == b.connection.url
 
 
@@ -777,7 +830,7 @@ func _compatible_tab_owners(source: Node, id: int, target: Node, destination: in
 
 
 func _transfer_tab(source: Node, id: int, target: Node = null) -> Dictionary:
-	var client: Node = source.get_parent()
+	var client: Node = DesktopView.owner_of(source)
 	if client.transferring: return {"type": "error", "message": "Tab transfer already in progress"}
 	# Finish pending geometry edits before transferring the persisted tab.
 	var deadline := Time.get_ticks_msec() + 10000
@@ -795,7 +848,7 @@ func _transfer_tab(source: Node, id: int, target: Node = null) -> Dictionary:
 		# translates source-local IDs back to server IDs.
 		if target.workspace_layout.active >= 0:
 			request.destination_tab = client.connection.local_id(target.session_backend.connection.wire_id(target.workspace_layout.active))
-		target.get_parent().applying = true
+		DesktopView.owner_of(target).applying = true
 	var response: Dictionary = await client.connection.request_action("session_transfer", request)
 	if response.get("type") != "error" and target != null:
 		# Keep `applying` true until the destination has read through the server's
@@ -805,7 +858,7 @@ func _transfer_tab(source: Node, id: int, target: Node = null) -> Dictionary:
 		if synced.get("type") == "error": response = synced
 	if response.get("type") == "error":
 		_finish_transfer(client)
-		if target != null: _finish_transfer(target.get_parent())
+		if target != null: _finish_transfer(DesktopView.owner_of(target))
 		push_warning(str(response.get("message", "Tab transfer failed")))
 	return response
 
@@ -820,7 +873,8 @@ func _finish_transfer(client: Node) -> void:
 	client.workspace_signature = ""
 	if client.connection.connected and not parked: client._refresh.call_deferred()
 
-func _close_shared_presentation(client: Node, window: Window) -> void:
+func _close_shared_presentation(client: Node) -> void:
+	var window: Window = client.get_window()
 	if is_instance_valid(client): client.queue_free()
 	# Detaching the root window's session used to leave that window open and
 	# empty: only other windows were closed here.
@@ -856,7 +910,7 @@ func open_local_session(args: PackedStringArray, directory: String) -> void:
 	client.launch_args = args
 	client.launch_directory = directory
 	client.managed = true
-	client.detached.connect(_close_shared_presentation.bind(client, window))
+	client.detached.connect(_close_shared_presentation.bind(client))
 	window.add_child(client)
 	window.show()
 	window.grab_focus()
@@ -865,7 +919,7 @@ func open_local_session(args: PackedStringArray, directory: String) -> void:
 func _session_client(source_client: Node, workspace: String, independent: bool, id: int) -> Node:
 	var client: Node = preload("res://scenes/remote/RemoteClient.gd").new()
 	client.settings = source_client.settings.duplicate(true)
-	client.local_return = source_client.local_return
+	if is_instance_valid(source_client.host): client.settings.startup_world = source_client.host.current_plugin
 	if not client.settings.get("shared_local", false):
 		client.settings.url = source_client.connection.url
 		client.settings.token = source_client.connection.token
@@ -913,7 +967,7 @@ func _session_window(source: Node, position: Vector2i, preview: Window) -> Windo
 ## window's view still so the temporary tab stays hidden.
 func open_session_window(source: Node) -> bool:
 	if not opens_windows() or not is_instance_valid(source) or source.close_dialog != null: return false
-	var source_client: Node = source.get_parent()
+	var source_client: Node = DesktopView.owner_of(source)
 	if source_client.federated or source_client.transferring: return false
 	var backend: RefCounted = source.session_backend
 	var deadline := Time.get_ticks_msec() + 10000
@@ -936,7 +990,7 @@ func open_session_window(source: Node) -> bool:
 	client.host_ready.connect(func():
 		client.host.session_backend.apply_new_tab_gap.call_deferred(weakref(client.host), client.host.workspace_layout.active, gap), CONNECT_ONE_SHOT)
 	var window := _session_window(source, Vector2i(-1, -1), null)
-	client.detached.connect(_close_shared_presentation.bind(client, window))
+	client.detached.connect(_close_shared_presentation.bind(client))
 	window.add_child(client)
 	_finish_transfer(source_client)
 	window.show()
@@ -951,7 +1005,7 @@ func opens_windows() -> bool:
 
 func detach_workspace(source: Node, id: int, position := Vector2i(-1, -1), preview: Window = null, force_session := false) -> Node:
 	if not opens_windows(): return null
-	if is_instance_valid(source) and source.session_backend.is_remote and source.get_parent().federated: return null
+	if is_instance_valid(source) and source.session_backend.is_remote and DesktopView.owner_of(source).federated: return null
 	if (
 		not is_instance_valid(source) or source.workspace_layout.tab(id).is_empty()
 		or source.close_dialog != null
@@ -962,7 +1016,7 @@ func detach_workspace(source: Node, id: int, position := Vector2i(-1, -1), previ
 			NativeFrame.move_window(source.get_window(), position)
 		source.get_window().grab_focus()
 		return source
-	var source_client: Node = source.get_parent()
+	var source_client: Node = DesktopView.owner_of(source)
 	# Local and authenticated remote windows both get a new server session.
 	# A browser may live in a different presentation tab from its terminal.
 	# Keep that lifetime dependency in one owner workspace when detaching it.
@@ -992,7 +1046,7 @@ func detach_workspace(source: Node, id: int, position := Vector2i(-1, -1), previ
 		#
 		# The new session still exists: its window builds a host from the server
 		# topology, as a launch does.
-		client.detached.connect(_close_shared_presentation.bind(client, window))
+		client.detached.connect(_close_shared_presentation.bind(client))
 		window.add_child(client)
 		_finish_transfer(source_client)
 		if is_instance_valid(preview): preview.complete_handoff()
@@ -1008,8 +1062,9 @@ func detach_workspace(source: Node, id: int, position := Vector2i(-1, -1), previ
 	target.current_plugin = source.current_plugin if not bundle.terminals.is_empty() else ""
 	_receive_group(target, bundle, false)
 	client.host = target
-	client.add_child(target)
-	client.detached.connect(_close_shared_presentation.bind(client, window))
+	target.set_meta("desktop_client", client)
+	window.add_child(target)
+	client.detached.connect(_close_shared_presentation.bind(client))
 	window.add_child(client)
 	target.select_workspace(id)
 	_finish_transfer(source_client)
@@ -1033,8 +1088,8 @@ func move_workspace(source: Node, target: Node, id: int, index := -1, select := 
 		or source.close_dialog != null or target.close_dialog != null
 	):
 		return false
-	var source_client: Node = source.get_parent()
-	var target_client: Node = target.get_parent()
+	var source_client: Node = DesktopView.owner_of(source)
+	var target_client: Node = DesktopView.owner_of(target)
 	if source_client.connection.workspace != target_client.connection.workspace:
 		var response := await _transfer_tab(source, id, target)
 		if response.get("type") == "error": return false
@@ -1170,7 +1225,7 @@ func move_pane(
 			if split.get("type") == "error": return false
 			transfer_tab = int(split.tab)
 			await connection.request_action("sync")
-			_apply_topology(source.get_parent())
+			_apply_topology(DesktopView.owner_of(source))
 		# Into an existing tab: keep showing it while the pane arrives.
 		if not await move_workspace(source, target, transfer_tab, -1, destination < 0):
 			if transfer_tab != from:
@@ -1188,7 +1243,7 @@ func move_pane(
 		return false
 	var id := int(response.get("tab", response.get("result", {}).get("tab", -1)))
 	if id < 0: return false
-	var target_client: Node = target.get_parent()
+	var target_client: Node = DesktopView.owner_of(target)
 	if not target_client.primary_presentation and id not in target_client.presentation_tabs: target_client.presentation_tabs.append(id)
 	var deadline := Time.get_ticks_msec() + 10000
 	while is_instance_valid(target) and target.workspace_layout.containing(key) != id and Time.get_ticks_msec() < deadline:
@@ -1240,13 +1295,24 @@ func retire_empty_host(host: Node, detach_session := false) -> void:
 		or (not detach_session and not host.get_tabs().is_empty())
 	):
 		return
-	var parked: bool = host.session_backend.is_remote and desktop_presentation(host.get_parent()).parked
+	var parked: bool = host.session_backend.is_remote and desktop_presentation(DesktopView.owner_of(host)).parked
 	var window: Window = host.get_window()
+	if host.has_meta("desktop_client") and not parked:
+		for view in desktop_presentations:
+			if not view.parked or view.window != window or not is_instance_valid(view.client) or not view.client.connection.connected: continue
+			if not view.client.connection.session_view_ready(view.client.connection.workspace) or view.client.connection.topology.tabs.is_empty(): continue
+			var retired := DesktopView.owner_of(host)
+			present_desktop_client(view.client, false)
+			if retired.host == null:
+				retired.connection.disconnect_remote()
+				retired.queue_free()
+				return
 	unregister_host(host)
 	host.process_mode = Node.PROCESS_MODE_DISABLED
-	var retired_client: Node = host.get_parent() if host.session_backend.is_remote else null
+	var retired_client: Node = DesktopView.owner_of(host) if host.session_backend.is_remote else null
 	if retired_client != null:
 		retired_client.connection.disconnect_remote()
+		if host.get_parent() != retired_client: host.queue_free()
 		retired_client.host = null
 		retired_client.queue_free()
 	else:
@@ -1271,6 +1337,9 @@ func _vacate_window(window: Window) -> void:
 		# and the persistent session through the move.
 		var survivor: Node = hosts.back()
 		var old_window: Window = survivor.get_window()
+		if old_window.has_meta("desktop_pending_client"):
+			window.set_meta("desktop_pending_client", old_window.get_meta("desktop_pending_client"))
+			old_window.remove_meta("desktop_pending_client")
 		if old_window.close_requested.is_connected(survivor.request_close_window): old_window.close_requested.disconnect(survivor.request_close_window)
 		old_window.size_changed.disconnect(survivor._refresh_workspace_layout)
 		old_window.size_changed.disconnect(survivor.world._on_window_size_changed)
@@ -1278,10 +1347,22 @@ func _vacate_window(window: Window) -> void:
 		survivor.moving_window = true
 		survivor.world_viewport.set_block_signals(true)
 		if survivor.session_backend.is_remote:
-			var client: Node = survivor.get_parent()
+			var client: Node = DesktopView.owner_of(survivor)
 			if old_window.close_requested.is_connected(client.request_close_window): old_window.close_requested.disconnect(client.request_close_window)
+			client.moving_presentation = true
 			client.reparent(window)
-			client.managed = false
+			client.moving_presentation = false
+			for view in desktop_presentations:
+				if not view.parked or view.window != old_window or not is_instance_valid(view.client): continue
+				view.window = window
+				if view.client.get_parent() == old_window:
+					view.client.moving_presentation = true
+					view.client.reparent(window)
+					view.client.moving_presentation = false
+			if survivor.get_parent() == old_window: survivor.reparent(window)
+			client.managed = true
+			if not client.detached.is_connected(_close_shared_presentation.bind(client)):
+				client.detached.connect(_close_shared_presentation.bind(client))
 			client.primary_presentation = true
 			window.close_requested.connect(client.request_close_window)
 		else:
@@ -1306,9 +1387,9 @@ func _vacate_window(window: Window) -> void:
 		old_window.hide()
 		old_window.queue_free()
 		window.grab_focus()
-	elif desktop_presentations.any(func(view): return view.parked and is_instance_valid(view.client) and is_instance_valid(view.client.host)):
+	elif desktop_presentations.any(func(view): return view.parked and is_instance_valid(view.client) and view.client.connection.connected):
 		for view in desktop_presentations:
-			if view.parked and is_instance_valid(view.client) and is_instance_valid(view.client.host):
+			if view.parked and is_instance_valid(view.client) and view.client.connection.connected:
 				view.restore(window)
 				break
 	elif not _closing:
@@ -1835,7 +1916,7 @@ func _finish_detach(source: Node, id: int, key: String, is_tab: bool, position: 
 
 
 func _dock_pane(source: Node, target: Node, key: String, index: int, rectangles: Dictionary = {}) -> void:
-	var client: Node = target.get_parent()
+	var client: Node = DesktopView.owner_of(target)
 	# The topology broadcast can arrive before the regroup acknowledgement.
 	# Select the new tab in the same layout pass that removes the pane.
 	client.docking_panes[key] = source.workspace_layout.containing(key)
@@ -1878,6 +1959,9 @@ func _drag_input(event: InputEvent, viewport: Viewport) -> void:
 	if event.device == -1 and preload("res://scenes/input/InteractionProfile.gd").touch_controls(): return
 	var point := screen_point(viewport, event.position)
 	var strip: Control = drag.strip
+	# Captured here before the host sees it: keep the owner's Main View hold.
+	if event is InputEventMouseMotion and "session_backend" in drag.source:
+		drag.source.session_backend.note_activity(drag.source, false)
 	if drag.kind == "pane":
 		# Pane moves also update the canvas model. Forward the captured event to
 		# its original pane after a spring-loaded tab hides that pane's controls.

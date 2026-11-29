@@ -184,7 +184,7 @@ func test_same_ports_reconnected() -> void:
 	var pending := journal_row("old-pending", 1, "queued in Codex", true)
 	snapshot.journal.events = [pending, journal_row("in-flight", 1, "delivered")]
 	graph.import_remote(owner, snapshot)
-	check(overlay.waiting.size() == 1 and overlay.pulses.size() == 1, "The original wire has a pending indicator and a moving delivery")
+	check(overlay.waiting.size() == 1 and overlay.pulses.size() == 2, "The original wire has a pending indicator and a moving delivery")
 
 	# One snapshot can coalesce removal and reconnect before the next frame.
 	# Move the receiver to give its replacement a visibly different path.
@@ -201,10 +201,12 @@ func test_same_ports_reconnected() -> void:
 	graph.import_remote(owner, snapshot)
 	check(overlay.waiting.size() == 1 and overlay.waiting.values()[0].ids.keys() == ["fresh"],
 		"Only the new revision's pending event contributes a queue indicator")
-	check(overlay.pulses.is_empty(), "Late unseen outcomes cannot animate the same ports' replacement wire")
+	check(overlay.pulses.size() == 1 and overlay.pulses[0].event_id == "fresh" and not overlay.pulses[0].confirmed, "Only the new handoff animates, without a conversation checkmark")
 
+	overlay._process(0.3)
+	var handoff_distance: float = overlay.pulses[0].distance
 	snapshot.queues = {}
-	snapshot.journal.events = [journal_row("old-pending", 1, "failed: delayed"), journal_row("fresh", 2, "delivered")]
+	snapshot.journal.events = [journal_row("old-pending", 1, "failed: delayed"), journal_row("fresh", 2, "received in conversation")]
 	graph.import_remote(owner, snapshot)
 	var failures_on_old := overlay.pulses.filter(func(p): return p.event_id == "old-pending" and p.get("failed", false))
 	var successes_on_new := overlay.pulses.filter(func(p): return p.event_id == "fresh" and not p.get("failed", false))
@@ -214,8 +216,23 @@ func test_same_ports_reconnected() -> void:
 		var route: Dictionary = overlay._pulse_route(failures_on_old[0])
 		check(route.detached and route.link.points == old_path, "The delayed failure follows its original detached geometry")
 	if successes_on_new.size() == 1:
+		check(successes_on_new[0].get("confirmed", false), "Matched conversation receipt shows a check on the receiving end")
 		var route: Dictionary = overlay._pulse_route(successes_on_new[0])
 		check(route.link.points == overlay.links[0].points and route.link.points != old_path, "The new success follows the replacement wire")
+		var painter := preload("res://scenes/GraphWireLayer.gd").new()
+		painter.frozen = true
+		overlay.draw_markers(painter)
+		check(handoff_distance > 0 and is_equal_approx(successes_on_new[0].distance, handoff_distance), "An early receipt preserves the moving handoff")
+		var early_ticks := painter.commands.filter(func(cmd): return cmd[0] == "draw_polyline" and cmd[1][0].size() == 3)
+		check(early_ticks.is_empty(), "The receipt waits for the pulse to traverse the wire")
+		overlay._process(successes_on_new[0].duration - successes_on_new[0].age + 0.01)
+		painter.commands.clear()
+		overlay.draw_markers(painter)
+		var tip: Vector2 = route.link.points[-1]
+		var ticks := painter.commands.filter(func(cmd): return cmd[0] == "draw_polyline" and cmd[1][0].size() == 3)
+		check(ticks.size() == 2 and ticks[1][1][0][1].distance_to(tip) < 25.0,
+			"The outlined check is drawn just before the receiving port")
+		painter.free()
 	overlay.free()
 	graph.free()
 	owner.free()

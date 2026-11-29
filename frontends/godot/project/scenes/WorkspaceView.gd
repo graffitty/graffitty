@@ -98,6 +98,12 @@ const PINCH_IDLE_MSEC := 350
 var overview := false
 var navigation_center := Vector2.ZERO
 var navigation_zoom := 1.0
+## The zoom a navigation excursion left Main View at; NAN when Overview was
+## chosen outright or restored. While the zoom is unchanged the excursion only
+## panned, and typing in Main returns there (`_return_to_main_for_typing`).
+var _departure_zoom := NAN
+## Typing started a return to Main; claim Main as that input would once there.
+var _claim_on_main := false
 ## How far Android's keyboard and compact chrome moved this view's centre on
 ## screen. Saved navigation leaves it out, as if the keyboard were closed.
 var inset_shift := Vector2.ZERO
@@ -387,6 +393,16 @@ func divider_cursor(dividers: Array[Dictionary], point: Vector2) -> int:
 			return Control.CURSOR_FDIAGSIZE if delta.x * delta.y >= 0 else Control.CURSOR_BDIAGSIZE
 		return Control.CURSOR_FDIAGSIZE
 	return Control.CURSOR_HSIZE if dividers[0].axis == "h" else Control.CURSOR_VSIZE
+
+
+## Ends a divider drag on `tab` without restoring its starting tiles (the
+## owner's newer layout is already shown).
+func drop_tile_resize(tab: int) -> void:
+	if not tile_resize.is_empty() and int(tile_resize.get("tab", -1)) == tab:
+		tile_resize = { }
+		agent_links.tools.before = {}
+		_held = 0
+		pointer.mouse_default_cursor_shape = Control.CURSOR_ARROW
 
 
 func cancel_tile_resize() -> void:
@@ -712,7 +728,10 @@ func refresh() -> void:
 	# scale squeezes the entire workspace into the newly sized viewport.
 	_sync_status_sources()
 	# Another client can resize Main while this window's typing camera sleeps.
-	# Project the new layout before measuring which part of it to rasterize.
+	# Refit the sheet to the new area, then project the new layout before
+	# measuring which part of it to rasterize.
+	if is_instance_valid(host.world) and host.world.has_method("sync_sheet_window") and host.world.sync_sheet_window():
+		main_frame_changed = true
 	if main_frame_changed and is_instance_valid(host.world):
 		host.world._apply_camera_fx()
 	update_raster_region()
@@ -1255,8 +1274,11 @@ func _finish_inspection(main_view: bool) -> void:
 		_status_layout_snapshot = _status_motion.snapshot
 	_status_motion = {}
 	_inspect_tween = null
+	var claim := _claim_on_main and main_view
+	_claim_on_main = false
 	if main_view: show_main(true)
 	else: _invalidate_headers()
+	if claim and not overview: host.session_backend.note_activity(host)
 
 
 ## Transition captures share the sheet coordinates of baked controls. Fixed
@@ -1320,6 +1342,7 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 	_cancel_main_magnet()
 	var was_main := not overview
 	_begin_navigation()
+	_zoomed_by_user()
 	_fit_return = { }
 	if (
 			previous.get("key", "") == key and previous.get("tab", -1) == tab \
@@ -1403,9 +1426,9 @@ func reveal_navigation_target(key: String, instant := false) -> void:
 	if delta.is_zero_approx(): return
 	_fit_return = {}
 	_cancel_main_magnet()
-	overview = true
 	navigation_center = stable.center
 	navigation_zoom = stable_zoom
+	_leave_main(stable_zoom)
 	if instant: _jump_inspection(navigation_center + delta, navigation_zoom, false)
 	else: _animate_inspection(navigation_center + delta, navigation_zoom, false)
 
@@ -1417,6 +1440,7 @@ func inspect_pane(key: String) -> void:
 		return
 	host.focus_pane(key)
 	_begin_navigation()
+	_zoomed_by_user()
 	var target := _inspection_target(key)
 	_animate_inspection(target.center, target.zoom, target.main)
 
@@ -1441,6 +1465,7 @@ func pan_after_close(key: String, origin: Dictionary) -> void:
 		_apply_navigation()
 		return
 	if origin.overview:
+		# Closing keeps the excursion's kind: a pan-only one may still return.
 		overview = true
 		navigation_center = origin.center
 		navigation_zoom = origin.zoom
@@ -1595,6 +1620,7 @@ func _flush_presentation_updates() -> void:
 func _typing_started() -> void:
 	_typing_tab = host.workspace_layout.active
 	_typing_timer.start()
+	_return_to_main_for_typing()
 	if is_instance_valid(host.world) and host.world.fx_enabled and host.effect_control.allows("pane_zoom") and panes.has(host.pane_focus) and host.world.fx_cfg.typing_settings().pane_zoom > 1.0:
 		if _pane_zoom_tab != host.workspace_layout.active: _reset_pane_zoom()
 		_pane_zoom_tab = host.workspace_layout.active
@@ -1604,6 +1630,29 @@ func _typing_started() -> void:
 	if not physics_typing:
 		physics_typing = true
 		wake_pane_physics()
+
+
+## Typing in a pane inside Main returns a pan-only excursion to Main View.
+##
+## Result: a focus reveal, a trackpad nudge or a hand pan never leaves the
+## window in Overview for good, where it would stop sizing Main. Only an
+## excursion that left Main and only panned counts: any wheel, pinch, keyboard
+## zoom or fit since then makes it a chosen view. Overview chosen outright
+## (the Overview action, pinch, wheel, fit, a restored tab) stays until Fit to
+## Main Area, even when its zoom happens to equal Main's.
+##
+## Once back, the window claims Main as the keystroke would have in Main View
+## (in Overview the claim was refused), so one keystroke is enough.
+func _return_to_main_for_typing() -> void:
+	if not overview or navigation_in_progress() or not pane_rects.has(host.pane_focus): return
+	if not content_rect().grow(1.0).encloses(pane_rects[host.pane_focus]): return
+	# NAN after any user zoom; a pan keeps the zoom it left at.
+	if not is_equal_approx(navigation_zoom, _departure_zoom): return
+	var main := main_frame()
+	_fit_return = {}
+	_cancel_main_magnet()
+	_animate_inspection(main.center, main.zoom, true)
+	_claim_on_main = true
 
 
 func _typing_finished() -> void:
@@ -2289,6 +2338,8 @@ func _input(event: InputEvent) -> void:
 					get_global_transform_with_canvas().affine_inverse() * event.position
 				)
 			)
+			# Handled here, before the host sees it: keep the owner's Main View hold.
+			host.session_backend.note_activity(host, false)
 			get_viewport().set_input_as_handled()
 			return
 		if (
@@ -2430,6 +2481,37 @@ func resizing_window() -> bool:
 	return panes.values().any(func(pane: Control) -> bool: return pane._resizing)
 
 
+## What a held gesture on `tab` (a tab dictionary, which need not be in
+## workspace_layout any more) is editing, as owner layout fields:
+## {"windows": [keys whose rect it edits], "fields": [names]}; empty when
+## nothing is held.
+func held_layout(tab: Dictionary) -> Dictionary:
+	return held_fields(tab, panes, tile_resize, moving)
+
+
+## See held_layout(). A pane drag holds that window and the physics anchor,
+## a pane resize that window, a divider drag the tiles, a tile move its
+## window, the tiles and the anchor.
+static func held_fields(tab: Dictionary, held_panes: Dictionary, divider: Dictionary, moved: String) -> Dictionary:
+	var keys: Array[String] = Layout.keys(tab.get("tree", {}))
+	var windows: Array[String] = []
+	var fields: Array[String] = []
+	if not divider.is_empty() and int(divider.get("tab", -1)) == int(tab.get("id", -2)): fields.append("tiles")
+	if not moved.is_empty() and moved in keys:
+		windows.append(moved)
+		fields.append_array(["tiles", "physics_anchor"])
+	for key in held_panes:
+		var pane: Object = held_panes[key]
+		if key not in keys or not (pane._dragging or pane._resizing): continue
+		if key not in windows: windows.append(key)
+		if pane._dragging: fields.append("physics_anchor")
+	var unique: Array[String] = []
+	for field in fields:
+		if field not in unique: unique.append(field)
+	fields = unique
+	return {} if windows.is_empty() and fields.is_empty() else {"windows": windows, "fields": fields}
+
+
 func raise_window(key: String) -> void:
 	if panes.has(key):
 		canvas_root.move_child(panes[key], canvas_root.get_child_count() - 1)
@@ -2538,15 +2620,41 @@ func split_window(axis: String, beside := "", before := false) -> void:
 	host.create_terminal_window(beside, axis, before)
 
 
+## Zooms out just far enough to show every pane of the tab; again, back to
+## the view before.
+func toggle_fit_all() -> void:
+	var tree: Dictionary = host.workspace_layout.tab(host.workspace_layout.active).get("tree", {})
+	var bounds := Rect2()
+	for key in Layout.keys(tree, true):
+		if not pane_rects.has(key): continue
+		bounds = pane_rects[key] if bounds.size == Vector2.ZERO else bounds.merge(pane_rects[key])
+	if bounds.size == Vector2.ZERO: return
+	var target := fit_frame(bounds, viewport_content_rect(), size, 0.92)
+	target.main = false
+	_toggle_fit_frame("*all", bounds, target)
+
+
 func show_overview() -> void:
 	_fit_return = { }
 	_cancel_main_magnet()
 	var region := overview_region()
 	navigation_center = region.get_center()
 	navigation_zoom = minf(size.x / region.size.x, size.y / region.size.y)
-	overview = true
+	enter_overview()
 	_apply_navigation()
 	refresh()
+
+
+## Overview chosen outright, not reached by panning: typing keeps it.
+func enter_overview() -> void:
+	overview = true
+	_departure_zoom = NAN
+
+
+## A wheel, pinch, keyboard zoom or fit changed the scale on purpose: even
+## zooming back to the departure scale is no longer a pan-only excursion.
+func _zoomed_by_user() -> void:
+	_departure_zoom = NAN
 
 
 func _begin_navigation() -> void:
@@ -2554,8 +2662,16 @@ func _begin_navigation() -> void:
 		return
 	navigation_center = canvas_point_at(size * 0.5)
 	navigation_zoom = (host.world._navigation_camera_zoom() if uses_navigation_camera() else host.world.fx_cam_zoom * host.world.gesture_zoom) if host.world != null else 1.0
-	overview = true
+	_leave_main(navigation_zoom)
 	_apply_navigation()
+
+
+## Navigation (a pan, gesture or focus reveal) leaves Main View; `departure`
+## is the zoom it leaves at. Already in Overview, the excursion keeps its kind.
+## Overview chosen outright uses `enter_overview()`.
+func _leave_main(departure: float) -> void:
+	if not overview: _departure_zoom = departure
+	overview = true
 
 
 ## Store intentional navigation, never an in-flight camera sample. Keeping it on
@@ -2568,6 +2684,9 @@ func save_navigation() -> void:
 			"overview": overview,
 			"center": [center.x, center.y],
 			"zoom": navigation_zoom,
+			# A pan-only excursion still returns to Main on typing after a tab
+			# switch or reconnect.
+			"pan_only": overview and is_equal_approx(navigation_zoom, _departure_zoom),
 		}
 		if group.get("navigation") != navigation:
 			group.navigation = navigation
@@ -2590,6 +2709,7 @@ func restore_navigation(tab_id: int) -> void:
 	_cancel_main_magnet()
 	var saved: Dictionary = host.workspace_layout.tab(tab_id).get("navigation", { })
 	overview = saved.get("overview", false)
+	_departure_zoom = NAN
 	# A new tab starts at the same fitted Main Area as Cmd+Enter, including
 	# when the owner's sheet differs from this frontend's viewport.
 	var main := main_frame()
@@ -2599,6 +2719,7 @@ func restore_navigation(tab_id: int) -> void:
 		return
 	var center: Array = saved.get("center", [main.center.x, main.center.y])
 	navigation_zoom = saved.get("zoom", main.zoom)
+	if saved.get("pan_only", false): _departure_zoom = navigation_zoom
 	navigation_center = Vector2(center[0], center[1]) + inset_shift / maxf(navigation_zoom, .01)
 
 
@@ -2639,6 +2760,7 @@ func pinch_workspace(previous_center: Vector2, center: Vector2, factor: float) -
 	# new centroid after scaling, then apply the same Main detent as pan/wheel.
 	var anchor := canvas_point_at(previous_center)
 	navigation_zoom = clampf(navigation_zoom * factor, 0.05, 6.0)
+	if not is_equal_approx(factor, 1.0): _zoomed_by_user()
 	# Only update the camera for the anchor calculation. Allocate and draw once
 	# after both zoom and translation have been resolved.
 	if host.world != null: host.world._apply_camera_fx()
@@ -2660,6 +2782,7 @@ func _zoom_about(factor: float, at: Vector2, magnetize: bool) -> void:
 	_begin_magnetic_navigation()
 	var anchor := canvas_point_at(at)
 	navigation_zoom = clampf(navigation_zoom * factor, 0.05, 6.0)
+	if not is_equal_approx(factor, 1.0): _zoomed_by_user()
 	if host.world != null: host.world._apply_camera_fx()
 	# Keep the point under the fingers fixed instead of snapping to the main area.
 	navigation_center += anchor - canvas_point_at(at)
@@ -2676,6 +2799,7 @@ func _cancel_main_magnet() -> void:
 
 
 func _cancel_inspect() -> void:
+	_claim_on_main = false
 	if _inspect_tween != null:
 		_inspect_tween.kill()
 		_inspect_tween = null
@@ -2690,7 +2814,7 @@ func _begin_magnetic_navigation() -> void:
 	if host.world != null and host.world.has_method("interrupt_adaptive_camera") and host.world.interrupt_adaptive_camera():
 		# Keep the reference already under the frozen adaptive correction.
 		# Adopting the displayed zoom here would apply that correction twice.
-		overview = true
+		_leave_main(navigation_zoom)
 	# Accumulate finger movement behind the detent so small events can escape it.
 	# A new gesture starts from the visible view, never an old hidden offset.
 	var now := Time.get_ticks_msec()
@@ -2698,7 +2822,8 @@ func _begin_magnetic_navigation() -> void:
 		_main_magnet_held = false
 	_main_magnet_input_ms = now
 	if _main_magnet_held:
-		overview = true
+		# The detent was showing Main; the excursion leaves from Main's zoom.
+		_leave_main(navigation_zoom)
 		navigation_center = _main_magnet_raw_center
 		navigation_zoom = _main_magnet_raw_zoom
 		_apply_navigation()

@@ -271,7 +271,7 @@ Cases:
 | `codex-daemon` | PID/listener discovery, native queue, draft preservation, mute/disconnect/reconnect |
 | `claude` | Registry discovery, authenticated native delivery, draft preservation, mute/disconnect/reconnect |
 | `cross` | Both providers above, bidirectional replies, real Codex stop → Claude response, read reference |
-| `codex-local` | Real `--no-daemon` lifecycle, explicit unavailable queue result, real stop → Claude response |
+| `codex-local` | Real `--no-daemon` lifecycle, native queue delivery, real stop → Claude response |
 
 Paired Markdown/TOML specifications live in `suites/shared/agent-graph/`. The
 `disconnect-reroutes` visual case has a deterministic replay in the real app:

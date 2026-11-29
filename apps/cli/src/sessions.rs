@@ -185,6 +185,13 @@ fn read(path: &Path) -> Result<Value> {
     validate(&value)?;
     Ok(value)
 }
+// List and numeric restore share the same ordering of restorable entries.
+fn restorable_history(dir: &Path) -> Result<impl Iterator<Item = (PathBuf, Value)>> {
+    Ok(history(dir)?.into_iter().filter_map(|path| {
+        let value = read(&path).ok()?;
+        Some((path, value))
+    }))
+}
 pub use crate::checkpoint::validate;
 fn output(program: &str, args: &[&str]) -> Option<String> {
     output_with(program, args, &[])
@@ -966,8 +973,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             let dir = directory(&args.tag)?;
             let _history_lock = lock_history(&dir)?;
             let mut entries = vec![];
-            for path in history(&dir)? {
-                let v = read(&path)?;
+            for (path, v) in restorable_history(&dir)? {
                 // One Graffitty window is one session; tabs and panes (terminals
                 // and chromiums) are summed across them, as tmux-restore-agents lists.
                 let windows = v["windows"].as_array().unwrap();
@@ -981,8 +987,8 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             let dir = directory(&args.selection.tag)?;
             let (v, trusted, path) = if let Ok(index) = args.checkpoint.parse::<usize>() {
                 let _history_lock = lock_history(&dir)?;
-                let path = history(&dir)?.get(index).cloned().ok_or("checkpoint index not found")?;
-                (read(&path)?, true, path)
+                let (path, value) = restorable_history(&dir)?.nth(index).ok_or("checkpoint index not found")?;
+                (value, true, path)
             } else {
                 let path = PathBuf::from(args.checkpoint);
                 let trusted = fs::canonicalize(&path).ok().zip(fs::canonicalize(root()).ok())

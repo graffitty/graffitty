@@ -105,6 +105,8 @@ static func _id(value: Variant) -> bool:
 
 static func _navigation(value: Variant) -> bool:
 	if not value is Dictionary or not value.get("overview") is bool: return false
+	# Optional: a view saved without it restores as a chosen Overview.
+	if value.has("pan_only") and not value.pan_only is bool: return false
 	var center: Variant = value.get("center")
 	var zoom: Variant = value.get("zoom")
 	if not center is Array or center.size() != 2: return false

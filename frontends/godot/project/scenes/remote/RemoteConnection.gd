@@ -85,6 +85,8 @@ var session_restored := false
 var namespace_ids := false
 var _mapped_topology_parts := {}
 var _main_view: Dictionary = {}
+const MAIN_ACTIVITY_MSEC := 1000
+var _main_activity_at := -MAIN_ACTIVITY_MSEC
 var _core: RefCounted = ClassDB.instantiate("RemoteClientCore")
 var local_ids: Dictionary[int, int]:
 	get: return _core.local_ids()
@@ -789,6 +791,17 @@ func report_main_view(tab: int, pane: String) -> void:
 	if send_action("main_view", -1, view) >= 0: _main_view = view
 
 
+## Input on the window that owns its tab's area holds it against other
+## clients for the server's quiet period (3 s). Throttled well inside it.
+func report_main_activity() -> void:
+	if not connected or _main_view.get("tab") == null: return
+	var now := Time.get_ticks_msec()
+	if now - _main_activity_at < MAIN_ACTIVITY_MSEC: return
+	var view := _main_view.duplicate()
+	view.active = true
+	if send_action("main_view", -1, view) >= 0: _main_activity_at = now
+
+
 func send_action(kind: String, id: int, values: Dictionary = { }) -> int:
 	# Worker completions and GPU fallback requests can arrive after a tab switch.
 	# The owner only accepts scene requests for currently subscribed terminals.
@@ -892,7 +905,6 @@ func _map_topology(message: Dictionary) -> Dictionary:
 		chromium.tab = local_id(int(chromium.tab))
 	for tab in message.tabs:
 		tab.id = local_id(int(tab.id))
-		if tab.has("other_main_panes"): tab.other_main_panes = preload("res://scenes/session/ServerWorkspace.gd").map_value(tab.other_main_panes, local_id)
 		tab.sessions = tab.sessions.map(
 			func(id):
 				return local_id(int(id)),

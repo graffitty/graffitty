@@ -113,12 +113,13 @@ impl Flow {
             if id.is_empty() {
                 continue;
             }
+            let handoff = matches!(status, "queued in Codex" | "pending: queued in OpenCode" | "pending: waiting for Pi to admit the message");
             if self.initialized
-                && row["pending"] != true
+                && (row["pending"] != true || handoff)
                 && self.known.get(id).map(String::as_str) != Some(status)
             {
                 let failed = status.starts_with("failed") || status.starts_with("cancel");
-                if failed || matches!(status, "sent to receiver" | "submitted" | "delivered" | "transcript read") {
+                if failed || handoff || matches!(status, "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "transcript read") {
                     self.pulses.retain(|pulse| pulse.event_id != id);
                     let edge = event_edge(row);
                     if failed || live.contains(&edge) {
@@ -255,7 +256,7 @@ mod tests {
         graph["journal"]["events"] = json!([event("queued in Codex", true)]);
         flow.update(&graph, 0., 100.);
         assert_eq!(flow.waiting.len(), 1);
-        assert!(flow.pulses.is_empty());
+        assert_eq!(flow.pulses.len(), 1);
         graph["edges"] = json!([]);
         graph["journal"]["events"] = json!([event("cancelled: connection changed", false)]);
         flow.update(&graph, 0., 100.);

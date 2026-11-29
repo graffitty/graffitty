@@ -11,7 +11,7 @@ func play() -> void:
 	host.show_messages()
 	await hold(.3)
 	var panel = host.diagnostic_panel
-	var label: RichTextLabel = panel.messages
+	var label: TextEdit = panel.messages.view
 	var shortcut := "cmd+c" if OS.get_name() == "macOS" else "ctrl+c"
 	# Messages open in a window embedded in the replay's window: offset into it.
 	var origin := Vector2(label.get_window().position)
@@ -19,9 +19,10 @@ func play() -> void:
 	check(label.has_focus(), "Clicking the messages focuses them")
 	DisplayServer.clipboard_set("NOT_COPIED")
 	await keys(shortcut)
-	# The Windows clipboard exposes CRLF text; RichTextLabel stores LF.
-	check(DisplayServer.clipboard_get().replace("\r\n", "\n") == label.get_parsed_text(), "Click then copy copies all messages")
-	await point_at(origin + on(label, Vector2.ZERO) + Vector2(85, 12))
+	# The Windows clipboard exposes CRLF text; TextEdit stores LF.
+	check(DisplayServer.clipboard_get().replace("\r\n", "\n") == label.text, "Click then copy copies all messages")
+	var word := label.get_rect_at_line_column(0, label.get_line(0).find("Clipboard") + 2)
+	await point_at(origin + label.get_global_transform_with_canvas() * Vector2(word.get_center()))
 	var double_click := InputEventMouseButton.new()
 	double_click.device = REPLAY_POINTER_DEVICE
 	double_click.position = overlay.pointer

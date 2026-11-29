@@ -68,6 +68,7 @@ static func page(source: Viewport, surfaces: Array[Node], dependencies: Array[No
 ## transition still shows its last frame.
 static func control(source: Control, sources: Array = []) -> Control:
 	var capture := new()
+	capture._index(source)
 	for node in sources: capture._index(node)
 	var copy := capture._copy_node(source) as Control
 	for retained in capture._nodes.values():

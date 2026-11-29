@@ -8,6 +8,10 @@ const PROVIDERS := ["gemini", "openai"]
 var provider := ""
 var audio := PackedByteArray()
 var api_key := ""
+var protocol: RefCounted = ClassDB.instantiate("ClientDictationProtocol")
+var limit_bytes: int = protocol.recording_limit_bytes()
+var offset := 0
+var transcript := ""
 var request: HTTPRequest
 var canceled := false
 var stopping := false
@@ -57,7 +61,7 @@ func start(config: Dictionary) -> void:
 
 func accept(pcm: PackedByteArray) -> void:
 	if canceled or stopping: return
-	if audio.size() + pcm.size() > 48000 * 2 * 60:
+	if audio.size() + pcm.size() > limit_bytes:
 		cancel()
 		failed.emit(tr("Client dictation failed"))
 		return
@@ -66,26 +70,30 @@ func accept(pcm: PackedByteArray) -> void:
 func stop() -> void:
 	if canceled or stopping: return
 	stopping = true
-	var protocol: RefCounted = ClassDB.instantiate("ClientDictationProtocol")
-	var upload: Dictionary = protocol.prepare_request(provider, api_key, audio)
-	api_key = ""
-	audio.clear()
+	_send_next()
+
+func _send_next() -> void:
+	var end: int = protocol.upload_end(audio, offset)
+	var upload: Dictionary = protocol.prepare_request(provider, api_key, audio.slice(offset, end))
+	offset = end
 	if upload.has("error"):
 		failed.emit(tr(upload.error))
 		return
-	_upload(upload, protocol)
+	_upload(upload)
 
-func _upload(upload: Dictionary, protocol: RefCounted) -> void:
+func _upload(upload: Dictionary) -> void:
 	request = HTTPRequest.new()
-	request.timeout = 30
+	request.timeout = 120
 	request.max_redirects = 0
 	request.body_size_limit = 1024 * 1024
 	add_child(request)
-	request.request_completed.connect(_completed.bind(protocol))
+	request.request_completed.connect(_completed)
 	var error := request.request_raw(upload.url, upload.headers, HTTPClient.METHOD_POST, upload.body)
 	if error != OK: failed.emit(tr("Client dictation failed"))
 
-func _completed(result: int, status: int, _headers: PackedStringArray, body: PackedByteArray, protocol: RefCounted) -> void:
+func _completed(result: int, status: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	request.queue_free()
+	request = null
 	if canceled: return
 	if result != HTTPRequest.RESULT_SUCCESS:
 		failed.emit(tr("Client dictation failed"))
@@ -94,7 +102,16 @@ func _completed(result: int, status: int, _headers: PackedStringArray, body: Pac
 	if response.has("error"):
 		failed.emit(tr(response.error))
 		return
-	changed.emit(str(response.get("text", "")))
+	var text := str(response.get("text", "")).strip_edges()
+	if not text.is_empty():
+		transcript = text if transcript.is_empty() else transcript + " " + text
+	changed.emit(transcript)
+	if canceled: return
+	if offset < audio.size():
+		_send_next()
+		return
+	audio.clear()
+	api_key = ""
 	finished.emit()
 
 func cancel() -> void:

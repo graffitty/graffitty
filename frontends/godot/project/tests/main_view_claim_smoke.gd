@@ -38,7 +38,7 @@ func phone_claims(phone: Node) -> void:
 
 
 func play() -> void:
-	var desktop: Node = host.get_parent().connection
+	var desktop: Node = host.session_backend.connection
 	var fitted: Rect2 = host.workspace_view.window_fit_rect()
 	check(await until(func(): return owner_of(desktop) == "self" and area_of(desktop).is_equal_approx(fitted)),
 		"Attaching claims the main area for this window")

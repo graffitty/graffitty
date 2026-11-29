@@ -42,6 +42,8 @@ class API extends RefCounted:
 class Application extends Node:
 	var agents: Node
 	var hosts: Array = []
+	func agent_catalog_groups() -> Array: return preload("res://scenes/session/SessionsList.gd").collect(hosts, [])
+	func session_hosts() -> Array: return hosts
 	var agent_api := API.new()
 	var agent_attention := preload("res://scenes/AgentAttention.gd").new()
 	func _init() -> void:

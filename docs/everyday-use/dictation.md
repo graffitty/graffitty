@@ -16,7 +16,7 @@
 - Text goes to the original terminal or browser field without pressing Enter.
 - Errors or backgrounding preserve received text as a draft.
 - Edit the draft or stop again to cancel a pending final result.
-- The recording limit is ten minutes for server dictation and 60 seconds for client-side dictation.
+- The recording limit is ten minutes for both server and client-side dictation.
 - On Android, allow microphone access in **Settings → Apps → Graffitty → Permissions → Microphone**.
 
 ## Set up transcription
