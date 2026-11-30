@@ -301,8 +301,11 @@ class OpenCodeIntegration(unittest.TestCase):
         message_id = request["messageID"]
         prompt = request["text"]
         request = self.reply(request, {})
+        request = self.reply(request, self.snapshot([{"id": "manual-copy", "type": "user", "text": prompt}], status="running"))
+        self.assertFalse(any(r["method"] == "graph.ack" for r in self.requests))
         request = self.reply(request, self.snapshot([{"id": message_id, "type": "user", "text": prompt}], status="running"))
-        self.assertEqual([r["params"]["event_id"] for r in self.requests if r["method"] == "graph.ack"], ["next-event"])
+        self.assertEqual([r["params"] for r in self.requests if r["method"] == "graph.ack"],
+                         [{"event_id": "next-event", "status": "received in conversation"}])
 
     def test_session_switch_ends_old_binding_and_does_not_replay_history(self):
         request = self.reply(self.start(), self.snapshot([]))

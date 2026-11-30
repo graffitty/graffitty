@@ -52,7 +52,7 @@ Paths below are relative to the Codex repository:
 | Several main threads share a listener | Ambiguous; reject |
 | Tools disabled / metadata unavailable | Cannot establish delivery binding |
 | Remote daemon | Outside local discovery |
-| `--no-daemon` | PID-owned rollout/locks can identify it; no native incoming queue |
+| `--no-daemon` | PID-owned rollout/locks identify it; its native queue accepts messages once the first turn has written a rollout. Before that, messages wait in Graffitty. |
 | Daemon restart loses per-thread MCP config | TUI survives but binding cannot be proved |
 
 For lost configuration, exit the affected TUI and `codex resume <thread-id>` in

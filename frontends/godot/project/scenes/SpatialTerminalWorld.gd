@@ -37,9 +37,10 @@ func _new_terminal_surface_source(tab_ordinal := -1) -> int:
 	return ordinal % maxi(mini(authored_surface_count, surfaces.size()), 1)
 
 
-func _load_navgraph() -> void:
+func _load_navgraph(graph_file: String) -> void:
 	## Graph nodes and edges are generated visibility data. Authored scene
 	## surfaces match destination nodes by their stable source names.
+	## `camera_routes.json` beside `graph_file` adds authored routes.
 	nav_nodes.clear()
 	_navigation_graph.clear()
 	nav_node_for_surface.clear()
@@ -47,7 +48,7 @@ func _load_navgraph() -> void:
 	_normal_routes.clear()
 	_resting_place = -1
 	_flight_endpoints = Vector2i(-1, -1)
-	var txt := FileAccess.get_file_as_string(world_dir + "/navgraph.json")
+	var txt := FileAccess.get_file_as_string(graph_file)
 	if txt.is_empty():
 		push_warning("no navigation graph; flights will be straight lines and clip geometry")
 		return
@@ -71,7 +72,7 @@ func _load_navgraph() -> void:
 		adjacency[i].append([j, d])
 		adjacency[j].append([i, d])
 	_navigation_graph.replace(adjacency)
-	var routes_file := world_dir.path_join("camera_routes.json")
+	var routes_file := graph_file.get_base_dir().path_join("camera_routes.json")
 	if FileAccess.file_exists(routes_file):
 		_load_authored_routes(JSON.parse_string(FileAccess.get_file_as_string(routes_file)))
 

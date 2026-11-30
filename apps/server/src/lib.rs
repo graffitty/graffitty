@@ -223,6 +223,8 @@ struct Server {
     app_groups: HashMap<u64, Option<i32>>,
     foreground_apps: HashMap<u64, Value>,
     native_pending: HashMap<String, native_delivery::Submission>,
+    /// Embedded Codex targets whose thread had no stored rollout yet, by workspace/pane.
+    codex_not_started: HashMap<String, Instant>,
     completions: agent_completion::Completions,
     agent_contexts: HashMap<String, mpsc::SyncSender<Value>>,
     pane_claims: pane_claim::Claims,
@@ -560,7 +562,13 @@ impl Server {
             } else if key.starts_with("cancel:") {
                 native_delivery::finish_cancel(&mut self.native_pending, &mut self.graphs, &context, &result);
             } else if key.starts_with("deliver:") {
-                native_delivery::finish_submit(&mut self.native_pending, &mut self.graphs, context, &result);
+                if result["threadNotStarted"] == true {
+                    // Still queued here; retry after the thread's first turn.
+                    let target = format!("{}/{}", context["workspace"].as_str().unwrap_or(""), pane_address(context["id"].as_u64().unwrap_or(0)));
+                    self.codex_not_started.insert(target, Instant::now());
+                } else {
+                    native_delivery::finish_submit(&mut self.native_pending, &mut self.graphs, context, &result);
+                }
             }
         }
         self.completions.advance(&mut self.graphs);
@@ -570,7 +578,7 @@ impl Server {
             }
         }
         for (id, record) in native_delivery::cancellations(&mut self.native_pending, &self.graphs) {
-            if self.workers.start(&self.cli,format!("cancel:{id}"),json!({"op":"codex_cancel","target":record["target"],"submission_id":record["submission_id"]}),record.clone()) { self.native_pending.get_mut(&id).unwrap().cancelling = true; }
+            if self.workers.start(&self.cli,format!("cancel:{id}"),json!({"op":"codex_cancel","target":record["target"],"submission_id":record["submission_id"],"event_id":id}),record.clone()) { self.native_pending.get_mut(&id).unwrap().cancelling = true; }
         }
         let groups: HashMap<_, _> = self.sessions.values_mut().filter(|s| !s.exited)
             .map(|s| {
@@ -624,6 +632,7 @@ impl Server {
             }
             self.scan_at = Instant::now();
         }
+        self.codex_not_started.retain(|_, at| at.elapsed() < Duration::from_secs(2));
         for (workspace, graph) in &self.graphs {
             for (key, queue) in &graph.queues {
                 let Some(event) = queue.first() else {
@@ -638,6 +647,14 @@ impl Server {
                     continue;
                 }
                 if provider == "codex" && !native_delivery::has_capacity(&self.native_pending) {
+                    continue;
+                }
+                // An embedded (--no-daemon) TUI keeps its thread in process. Until its
+                // first turn stores a rollout, no other process can queue into it: the
+                // worker reports threadNotStarted, the message waits here, and the next
+                // attempt follows after a short backoff.
+                if provider == "codex" && self.codex_not_started.get(&format!("{workspace}/{key}"))
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
                     continue;
                 }
                 if provider == "claude" && node["socket_path"].as_str().unwrap_or("").is_empty() {
@@ -1376,7 +1393,12 @@ impl Server {
                     (c.workspace.clone(), tab, focused.to_owned())
                 })
             };
+            let shown = view.is_some();
+            if value["active"] != true {
+                eprintln!("[main-view] client {} ({}) shows {:?}", c.frontend_client, if c.socket.is_local() { "local" } else { "network" }, view);
+            }
             self.size_claims.present(c.frontend_client, view);
+            if shown && value["active"] == true { self.size_claims.activity(c.frontend_client, Instant::now()); }
             return send(c, json!({"type":"ack","request":value["request"]}));
         }
         if matches!(kind, "workspace_get" | "workspace_edit") {
@@ -1386,13 +1408,20 @@ impl Server {
                     let revision = value["expected_revision"].as_u64().ok_or("Expected workspace revision")?;
                     let mut edit = serde_json::from_value::<graffitty_workspace_core::state::Edit>(value["edit"].clone())?;
                     // A frontend fitting the main view to its window claims the
-                    // tab's area. The latest claim wins (see size_claims).
-                    // A queued fit can arrive after another window moved to a different pane.
+                    // tab's area. The latest claim wins unless the owner is still active (see size_claims).
+                    // A queued fit can arrive after this window left the tab or opened Overview.
                     let mut fit_allowed = true;
                     if let graffitty_workspace_core::state::Edit::Tab { tab, settings, .. } = &mut edit {
-                        fit_allowed = self.size_claims.can_fit(&c.workspace, *tab, c.frontend_client);
+                        fit_allowed = self.size_claims.can_fit(&c.workspace, *tab, c.frontend_client, Instant::now());
                         if !fit_allowed && (value["claim"] == true || self.size_claims.owns(&c.workspace, *tab, c.frontend_client)) {
                             *settings = None;
+                        }
+                    }
+                    if value["claim"] == true {
+                        if let graffitty_workspace_core::state::Edit::Tab { tab, .. } = &edit {
+                            eprintln!("[main-view] client {} ({}) claims {}/{} area {}: {}", c.frontend_client,
+                                if c.socket.is_local() { "local" } else { "network" }, c.workspace, tab,
+                                value["edit"]["settings"]["area"], if fit_allowed { "accepted" } else { "refused (not shown in Main, or the owner is active)" });
                         }
                     }
                     let claimed = match &edit {
@@ -2336,6 +2365,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         app_groups: HashMap::new(),
         foreground_apps: HashMap::new(),
         native_pending: HashMap::new(),
+        codex_not_started: HashMap::new(),
         completions: agent_completion::Completions::default(),
         agent_contexts: HashMap::new(),
         pane_claims: Default::default(),

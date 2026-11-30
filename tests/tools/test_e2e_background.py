@@ -258,6 +258,14 @@ int main(void) {
                     (evidence / "native.json").write_text(value)
                     self.assertTrue(background.background_failures(evidence))
 
+    def test_a_signal_exit_is_named_not_blamed(self):
+        self.assertIsNone(background.exit_problem(0))
+        self.assertIsNone(background.exit_problem(1))
+        self.assertEqual(background.exit_problem(-11), "Godot was terminated by signal 11 (SIGSEGV)")
+        self.assertEqual(background.exit_problem(-6), "Godot was terminated by signal 6 (SIGABRT)")
+        self.assertEqual(background.exit_problem(-15), "Godot was terminated by signal 15 (SIGTERM)")
+        self.assertNotIn("external", background.exit_problem(-15))
+
 
 if __name__ == "__main__":
     unittest.main()

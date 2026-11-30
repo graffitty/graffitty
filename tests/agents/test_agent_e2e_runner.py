@@ -49,7 +49,10 @@ class RunnerTests(unittest.TestCase):
                 result=runner.run_live_case('cross',args,evidence,runtime)
             self.assertEqual(result['status'],'PASS')
             execute.assert_not_called()
-            self.assertEqual([call.args[0][0] for call in run.call_args_list],[str(args.server_binary)]*2)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                [str(args.server_binary), "integrate", "agent", provider, "--apply"]
+                for provider in ("codex", "claude")
+            ])
 
     def test_agents_do_not_inherit_the_session_that_launched_the_runner(self):
         env=runner.live_environment({

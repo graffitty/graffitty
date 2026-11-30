@@ -11,7 +11,7 @@ func test_four_distinct_fold_and_orientation_profiles() -> void:
 	expect(Profiles.path("user://buttons.conf", Vector2i.ZERO) == "user://buttons.conf", "Desktop retains its regular layout file")
 
 func test_profiles_restore_anchors_and_cancel_cross_screen_drag() -> void:
-	var base := OS.get_cache_dir().path_join("floating-profile-unit-%d-%d.conf" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var base := cache_directory().path_join("floating-profile-unit-%d-%d.conf" % [OS.get_process_id(), Time.get_ticks_usec()])
 	var config := ConfigFile.new()
 	config.set_value("layout", "reference_size", Vector2(800, 600))
 	config.set_value("anchors", "keyboard", Vector2(.8, .9))

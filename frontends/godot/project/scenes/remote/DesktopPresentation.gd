@@ -9,13 +9,18 @@ var process_mode: int
 var disable_3d: bool
 var connection_process_mode: int
 
+static func owner_of(host: Node) -> Node:
+	return host.get_meta("desktop_client") if host.has_meta("desktop_client") else host.get_parent()
+
 func park(source: Node, retain_parent := false) -> void:
 	if parked: return
 	client = source
 	parked = true
 	var host: Node = client.host
 	window = client.get_window()
-	if is_instance_valid(host): host.workspace_view.save_navigation()
+	if is_instance_valid(host):
+		window.set_meta("desktop_world", host.current_plugin)
+		host.workspace_view.save_navigation()
 	for signal_info in window.get_signal_list():
 		for entry in window.get_signal_connection_list(signal_info.name):
 			# CanvasItem/Control retarget their own native hooks on reparent.
@@ -52,7 +57,7 @@ func park(source: Node, retain_parent := false) -> void:
 		host.world_viewport.disable_3d = true
 		host.moving_window = false
 
-func restore(target: Window) -> bool:
+func restore(target: Window, refresh := true) -> bool:
 	if not parked or not is_instance_valid(client): return false
 	var saved: Node = client
 	parked = false
@@ -72,16 +77,19 @@ func restore(target: Window) -> bool:
 		if entry.callable.is_valid() and not window.is_connected(entry.signal, entry.callable):
 			window.connect(entry.signal, entry.callable, entry.flags)
 	connections.clear()
+	if not window.close_requested.is_connected(saved.request_close_window): window.close_requested.connect(saved.request_close_window)
 	saved.process_mode = process_mode
 	saved.connection.process_mode = connection_process_mode
-	saved.applying = false
+	if window.has_meta("desktop_world"): saved.settings.startup_world = window.get_meta("desktop_world")
 	if is_instance_valid(host):
 		host.application.hosts.append(host)
 		if host.application.mods != null: host.application.mods.queue_refresh()
+		if window.has_meta("desktop_world"): host.switch_world(window.get_meta("desktop_world"))
 		host.layout_root.show()
 		host._refresh_workspace_layout()
 		host._build_menu.call_deferred()
-	saved._refresh.call_deferred()
+	saved.applying = false
+	if refresh: saved._refresh()
 	saved._remote_sessions_changed.call_deferred(true)
 	window.title = "Graffitty"
 	window.show()

@@ -83,7 +83,7 @@ func _ready() -> void:
 	get_window().title = "Graffitty"
 
 func _refresh() -> void:
-	if transferring or closing_window: return
+	if applying or transferring or closing_window: return
 	# Recover an empty workspace only on initial attachment. Once presented,
 	# closing its last pane/tab retires the window instead of spawning a shell.
 	if connection.connected and connection.topology.tabs.is_empty():

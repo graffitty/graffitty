@@ -1,5 +1,7 @@
 extends Node
 
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
+
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## The application's mod host: publishes live data to JavaScript mods and runs
 ## what they ask for.
@@ -28,6 +30,7 @@ var host: RefCounted
 var available := false
 var _sessions_signature := ""
 var _pending_selections := {}
+var _peer_switch_requests := {}
 var _refresh_pending := false
 var _saved_dirty := true
 var _saved_connections: Array = []
@@ -489,8 +492,7 @@ func _publish_sessions() -> void:
 		_saved_dirty = false
 	var saved := _saved_connections
 	var saved_urls := saved.map(func(entry): return str(entry.get("url", "")))
-	var listed: Array = application.session_hosts()
-	var groups := SessionsModel.collect(listed, saved, application.opens_windows(), listed.filter(func(candidate): return candidate not in application.hosts))
+	var groups: Array = application.session_groups(saved, application.opens_windows())
 	# Each window's list marks only the session that window shows (`sessions@<window>`);
 	# the plain key, for views without a window, marks every shown session.
 	var texts := {"sessions": JSON.stringify(SessionsModel.rows(groups, saved_urls, null))}
@@ -578,15 +580,18 @@ func run(terminal_host: Node, name: String, args: Variant, origin: Node = null) 
 			if group.get("local", false) and not group.get("connected", false):
 				application.open_local_session(PackedStringArray(["--new-session"]), "")
 			elif group.get("connected", false) and is_instance_valid(group.get("peer")):
-				_focus_session(group.host, group.peer)
-				Live.create(group.host, group.peer)
+				if is_instance_valid(group.get("client")): application.present_desktop_client(group.client)
+				var owner: Node = group.client.host if is_instance_valid(group.get("client")) else group.host
+				if is_instance_valid(owner):
+					_focus_session(owner, group.peer)
+					Live.create(owner, group.peer)
 		"RenameSession":
-			if is_instance_valid(group.get("peer")): Live.rename(group.host, group.peer, str(params.get("session", "")))
+			if is_instance_valid(group.get("peer")): Live.rename(group.host if is_instance_valid(group.host) else terminal_host, group.peer, str(params.get("session", "")))
 		"ConnectServer":
 			# Connect with the saved password; the manager opens only when the
 			# server needs one or the attempt fails.
 			if not is_instance_valid(terminal_host): return
-			var client: Node = terminal_host.get_parent()
+			var client: Node = DesktopView.owner_of(terminal_host)
 			var url := str(params.get("server", ""))
 			if "federated" in client and client.federated: client.get_parent().connect_server(url)
 			else: application.connect_server(client, url)
@@ -605,8 +610,24 @@ func run(terminal_host: Node, name: String, args: Variant, origin: Node = null) 
 func _select_session(row: Dictionary, group: Dictionary, source: Node = null) -> void:
 	var peer: Node = row.get("peer", group.peer)
 	var terminal_host: Node = row.get("host", group.host)
-	if not is_instance_valid(peer) or not peer.connected or not is_instance_valid(terminal_host): return
-	var scope := "@" + str((source if is_instance_valid(source) else terminal_host).get_instance_id())
+	var client: Node = row.get("client", group.get("client"))
+	if not is_instance_valid(peer) or not peer.connected: return
+	if is_instance_valid(source) and not row.get("viewing", false):
+		var candidates := [DesktopView.owner_of(source)]
+		for view in application.desktop_presentations:
+			if view.parked and view.window == source.get_window(): candidates.append(view.client)
+		for candidate in candidates:
+			if not is_instance_valid(candidate) or not "connection" in candidate or candidate.federated: continue
+			var window_peer: Node = candidate.connection
+			if not window_peer.connected or window_peer.url != peer.url or window_peer.epoch != peer.epoch: continue
+			if not window_peer.available_sessions.any(func(item): return item.id == row.id): continue
+			client = candidate
+			peer = window_peer
+			terminal_host = client.host
+			break
+	if not is_instance_valid(terminal_host) and not is_instance_valid(client): return
+	var scope_host := source if is_instance_valid(source) else (terminal_host if is_instance_valid(terminal_host) else client)
+	var scope := "@" + str(scope_host.get_instance_id())
 	var previous: Dictionary = _pending_selections.get(scope, {})
 	var selection := {"server": group.id, "session": row.id}
 	_pending_selections[scope] = selection
@@ -614,11 +635,16 @@ func _select_session(row: Dictionary, group: Dictionary, source: Node = null) ->
 	host.publish("sessions_status" + scope, JSON.stringify(""))
 	# A second click can return to the current session before the first request arrives.
 	var opened := true
-	if not peer.session_view_ready(row.id) or previous.get("server") == group.id:
+	if not peer.session_view_ready(row.id) or previous.get("server") == group.id or _peer_switch_requests.has(peer):
 		# Like herdr's Spaces sidebar, the highlighted row is the only feedback
 		# while switching; only a failure gets a message.
+		_peer_switch_requests[peer] = selection
 		opened = await _request_session_view(peer, scope, selection)
+		if is_same(_peer_switch_requests.get(peer), selection): _peer_switch_requests.erase(peer)
 		if not is_same(_pending_selections.get(scope), selection): return
+	if opened and is_instance_valid(client):
+		application.present_desktop_client(client)
+		terminal_host = client.host
 	if opened and is_instance_valid(terminal_host):
 		_focus_session(terminal_host, peer)
 	_pending_selections.erase(scope)
@@ -640,7 +666,7 @@ func _request_session_view(peer: Node, scope: String, selection: Dictionary) -> 
 
 ## Restore the selected computer's presentation while retaining every connection.
 func _focus_session(terminal_host: Node, peer: Node) -> void:
-	var client: Node = terminal_host.get_parent()
+	var client: Node = DesktopView.owner_of(terminal_host)
 	if application.opens_windows() and not client.federated:
 		application.present_desktop_client(client)
 	if "federated" in client and client.federated:

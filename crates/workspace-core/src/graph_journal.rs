@@ -22,7 +22,7 @@ impl Journal {
     pub fn native_pending(&self, id: &str) -> bool {
         self.entries
             .get(id)
-            .is_some_and(|row| row["pending"] == true && row["status"] == "queued in Codex")
+            .is_some_and(|row| row["pending"] == true && matches!(row["status"].as_str(), Some("queued in Codex" | "queue acceptance unconfirmed")))
     }
     /// Keep pending native submissions and queued events with their receiver.
     /// A queued event may already have a prompt-start transition before RPC ack.
@@ -62,13 +62,16 @@ impl Journal {
         else {
             return;
         };
+        self.confirm(target, id);
+    }
+    pub fn confirm(&mut self, target: &str, id: &str) {
         if let Some(row) = self
             .entries
             .get(id)
             .filter(|row| row["target"] == target)
             .cloned()
         {
-            self.record(&row, "sent to receiver", false);
+            self.record(&row, "received in conversation", false);
         }
     }
     pub fn record(&mut self, event: &Value, status: &str, pending: bool) {
@@ -86,7 +89,7 @@ impl Journal {
             })
         });
         // The prompt-start hook can arrive before the queue RPC finishes.
-        if status == "queued in Codex" && entry["status"] == "sent to receiver" {
+        if entry["status"] == "received in conversation" {
             return;
         }
         let status: String = status.chars().take(256).collect();

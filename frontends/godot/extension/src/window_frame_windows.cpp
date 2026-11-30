@@ -3,6 +3,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -185,14 +186,74 @@ static LRESULT CALLBACK dpi_proc(HWND window, UINT message, WPARAM wparam, LPARA
         graffitty_dpi_changed(static_cast<int64_t>(receiver));
         return 0;
     }
-    if (message == WM_NCDESTROY)
+    if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, dpi_proc, id);
+        RemovePropW(window, L"Graffitty.IconAdopted");
+    }
     return DefSubclassProc(window, message, wparam, lparam);
 }
+
+// Godot's exporter (4.6 and later) writes the icon group under an unreadable
+// name, so the engine's LoadIconW(L"GODOT_ICON") fails and every window class
+// starts with the generic Windows icon. Godot sends the real icon only after
+// the main scene loads, while its thread is still busy, and Explorer keeps the
+// class icon on the taskbar button. Use the executable's first icon group by
+// position, then send it again once the window processes messages.
+namespace {
+constexpr UINT_PTR icon_timer_first = 0x47494331;
+constexpr UINT_PTR icon_timer_second = 0x47494332;
+constexpr wchar_t icon_property[] = L"Graffitty.IconAdopted";
+HICON app_icon_big = nullptr;
+HICON app_icon_small = nullptr;
+
+void load_app_icons(HWND window) {
+    static bool attempted = false;
+    if (attempted)
+        return;
+    attempted = true;
+    wchar_t path[MAX_PATH * 4];
+    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (length == 0 || length >= ARRAYSIZE(path))
+        return;
+    const UINT dpi = GetDpiForWindow(window);
+    const int big_size = GetSystemMetricsForDpi(SM_CXICON, dpi);
+    const int small_size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    if (FAILED(SHDefExtractIconW(path, 0, 0, &app_icon_big, &app_icon_small, MAKELONG(big_size, small_size)))) {
+        app_icon_big = app_icon_small = nullptr;
+        return;
+    }
+    // The class is Godot's, shared by every window it creates in this process.
+    SetClassLongPtrW(window, GCLP_HICON, reinterpret_cast<LONG_PTR>(app_icon_big));
+    SetClassLongPtrW(window, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(app_icon_small));
+}
+
+void CALLBACK send_app_icon(HWND window, UINT, UINT_PTR timer, DWORD) {
+    KillTimer(window, timer);
+    // A changed icon is what Explorer redraws, so send this process's own
+    // handles rather than repeating Godot's.
+    if (app_icon_big)
+        SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(app_icon_big));
+    if (app_icon_small)
+        SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(app_icon_small));
+}
+
+void adopt_app_icon(HWND window) {
+    if (GetPropW(window, icon_property))
+        return;
+    SetPropW(window, icon_property, reinterpret_cast<HANDLE>(1));
+    load_app_icons(window);
+    if (!app_icon_big)
+        return;
+    // Timers fire from the message loop, after startup work stops blocking it.
+    SetTimer(window, icon_timer_first, 1000, send_app_icon);
+    SetTimer(window, icon_timer_second, 4000, send_app_icon);
+}
+} // namespace
 
 extern "C" uint32_t graffitty_watch_dpi(uint64_t handle, int64_t receiver) {
     HWND window = reinterpret_cast<HWND>(handle);
     SetWindowSubclass(window, dpi_proc, 1, static_cast<DWORD_PTR>(receiver));
+    adopt_app_icon(window);
     return GetDpiForWindow(window);
 }
 

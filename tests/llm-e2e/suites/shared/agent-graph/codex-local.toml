@@ -2,7 +2,7 @@ required_frontends = ["godot"]
 
 name = "codex-local"
 instructions = "codex-local.md"
-goal = "Verify no-daemon lifecycle and turn completion notifications to Claude, while incoming native queue delivery fails explicitly without terminal injection."
+goal = "Verify no-daemon lifecycle and turn completion notifications to Claude, while incoming native queue delivery reaches the original conversation and preserves the draft."
 verify = "real_agent_transcript_and_graph_state"
 tool_budget = 60
 turn_timeout_seconds = 480
@@ -12,7 +12,7 @@ name = "Launch and identify"
 tools = []
 
 [[stages]]
-name = "Unavailable queue capability"
+name = "Native queue delivery"
 tools = []
 
 [[stages]]

@@ -32,6 +32,8 @@ func start(sample_rate: int) -> void:
 		direct.finished.connect(func(): ended = true; finished.emit())
 		direct.failed.connect(func(message: String): _fail(message))
 		direct.start(client_config)
+		while not canceled and not ended:
+			await get_tree().process_frame
 		return
 	if not is_instance_valid(connection) or not connection.connected:
 		_fail("The dictation server is disconnected.")

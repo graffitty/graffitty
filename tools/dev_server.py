@@ -104,7 +104,7 @@ def restart_if_requested(binary, descriptor, env):
     for key in ("GRAFFITTY_SOCKET", "GRAFFITTY_TOKEN"):
         command_env.pop(key, None)
     before = session_ids(binary, command_env)
-    checkpoint = cli(binary, command_env, "checkpoint", "save")
+    checkpoint = cli(binary, command_env, "checkpoint", "save", "--tag", "auto")
     print("[dev] Checkpoint saved: " + checkpoint, flush=True)
     if running_server(binary, descriptor, env) != previous:
         raise RuntimeError("Server changed while saving the checkpoint; launch canceled.")

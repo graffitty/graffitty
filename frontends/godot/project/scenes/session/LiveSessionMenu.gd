@@ -1,4 +1,6 @@
 extends RefCounted
+
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 ## Named server sessions, independent of the tabs inside each session.
 
 static func transport(host: Node) -> Node:
@@ -14,7 +16,7 @@ static func signature(host: Node) -> String:
 
 static func entries(host: Node) -> Array[Dictionary]:
 	var result: Array[Dictionary] = [{"label": "Sessions::All Sessions…", "action": "AllSessions"}]
-	var client: Node = host.get_parent()
+	var client: Node = DesktopView.owner_of(host)
 	if host.server_chooser.is_valid():
 		result.append({"label": "Sessions::Servers…", "action": func(h): h.server_chooser.call()})
 	if client != null and "local_return" in client and client.local_return != null and is_instance_valid(client.local_return.client):

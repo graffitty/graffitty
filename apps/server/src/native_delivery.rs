@@ -65,7 +65,8 @@ pub(super) fn finish_submit(pending: &mut Pending, graphs: &mut HashMap<String, 
     let authorized = graph.filter(|g| allowed(g, &record)
         && g.queues.get(&pane_address(id)).is_some_and(|q| q.iter().any(|e| e["event_id"] == event_id)));
     let submission = result["queuedSubmission"]["id"].as_str();
-    if let Some(submission) = submission {
+    let uncertain = result["acceptanceUnconfirmed"] == true;
+    if submission.is_some() || uncertain {
         // Even a late acceptance of a revoked event needs its original target for cancellation.
         record["submission_id"] = json!(submission);
         pending.insert(event_id.as_str().unwrap_or("").to_owned(), Submission {
@@ -75,7 +76,7 @@ pub(super) fn finish_submit(pending: &mut Pending, graphs: &mut HashMap<String, 
     if let Some(graph) = authorized {
         let status = if result.get("error").is_some() {
             format!("failed: {}", result["error"]["message"].as_str().unwrap_or("delivery failed"))
-        } else if submission.is_some() { "queued in Codex".into() } else { "submitted".into() };
+        } else if uncertain { "queue acceptance unconfirmed".into() } else if submission.is_some() { "queued in Codex".into() } else { "submitted".into() };
         let _ = graph.dispatch(id, "graph.ack", &json!({"event_id":event_id,"status":status}));
     }
 }
@@ -87,7 +88,7 @@ pub(super) fn finish_poll(pending: &mut Pending, graphs: &mut HashMap<String, Gr
     for sampled in context["records"].as_array().into_iter().flatten() {
         let Some(id) = sampled["event"]["event_id"].as_str() else { continue; };
         let Some(submission) = pending.get_mut(id) else { continue; };
-        let current = &submission.record;
+        let current = &mut submission.record;
         if current["submission_id"] != sampled["submission_id"] { continue; }
         // An earlier queue poll may finish while the delete RPC is still
         // running. Its process observation cannot settle the provider's reply.
@@ -97,10 +98,19 @@ pub(super) fn finish_poll(pending: &mut Pending, graphs: &mut HashMap<String, Gr
         }
         let graph = graphs.get_mut(current["workspace"].as_str().unwrap_or(""));
         let final_status = match &status {
-            CodexQueueStatus::Listed { queued_ids } => {
-                if queued_ids.iter().any(|id| current["submission_id"] == *id)
-                    || !graph.as_deref().is_some_and(|g| allowed(g, current)) { continue; }
-                "started or removed in Codex"
+            CodexQueueStatus::Listed { submissions } => {
+                let Some(g) = graph.filter(|g| allowed(g, current)) else { continue; };
+                if let Some(provider_id) = submissions.get(id) {
+                    if current["submission_id"].is_null() {
+                        current["submission_id"] = json!(provider_id);
+                        g.record_delivery(&current["event"], "queued in Codex", true);
+                    }
+                    continue;
+                }
+                let status = if current["submission_id"].is_null() { "delivery unconfirmed" } else { "started or removed in Codex" };
+                g.record_delivery(&current["event"], status, false);
+                pending.remove(id);
+                continue;
             }
             CodexQueueStatus::ProcessEnded if submission.retry_at.is_some()
                 || !graph.as_deref().is_some_and(|g| allowed(g, current)) =>
@@ -140,12 +150,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ambiguous_add_is_cancellable_before_or_after_reconciliation() {
+        for poll_first in [false, true] {
+            let mut g = Graph::default();
+            for id in [1,2] {
+                g.add(id, "Agent".into());
+                g.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart","pid":id})).unwrap();
+            }
+            let wire = g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+            g.dispatch(1, "graph.send", &json!({"to":"t2","text":"test"})).unwrap();
+            let event = g.queues["t2"][0].clone();
+            let id = event["event_id"].as_str().unwrap();
+            let record = json!({"workspace":"one","id":2,"event":event,"inbox_generation":g.inbox_generation("t2")});
+            let mut graphs = HashMap::from([("one".into(), g)]);
+            let mut pending = HashMap::new();
+            finish_submit(&mut pending, &mut graphs, record, &json!({"acceptanceUnconfirmed":true}));
+            assert!(graphs["one"].native_pending(id));
+            if poll_first {
+                let sample = json!({"records":[pending[id].record]});
+                finish_poll(&mut pending, &mut graphs, &sample, &json!({"outcome":"listed","submissions":{(id):"provider-id"}}));
+                assert_eq!(pending[id].record["submission_id"], "provider-id");
+            }
+            let mut muted = wire;
+            muted["muted"] = json!(true);
+            graphs.get_mut("one").unwrap().dispatch(1, "graph.connect", &muted).unwrap();
+            let (_, cancel) = cancellations(&mut pending, &graphs).pop().unwrap();
+            assert_eq!(cancel["event"]["event_id"], id);
+            finish_cancel(&mut pending, &mut graphs, &cancel, &json!(CodexCancelOutcome::Deleted));
+            assert!(pending.is_empty());
+        }
+    }
+
+    #[test]
     fn cancel_reply_settles_the_submission_when_a_process_exit_poll_races_it() {
         for poll_first in [false, true] {
             for (reply, expected) in [
                 (json!(CodexCancelOutcome::Deleted), "cancelled in Codex"),
                 (json!(CodexCancelOutcome::Absent), "already started or removed in Codex; cannot recall"),
-                (json!(CodexCancelOutcome::Absent), "sent to receiver"),
+                (json!(CodexCancelOutcome::Absent), "received in conversation"),
                 (json!(CodexCancelOutcome::ProcessEnded), "cancellation unconfirmed: original Codex process ended"),
                 (json!({"error":{"message":"lost reply"}}), "cancellation unconfirmed: original Codex process ended"),
             ] {
@@ -178,7 +220,7 @@ mod tests {
                 graphs.get_mut("one").unwrap().transfer_nodes_to(&moved, &mut destination);
                 graphs.insert("two".into(), destination);
                 move_record(&mut pending.get_mut(id).unwrap().record, "one", "two", &moved);
-                if expected == "sent to receiver" {
+                if expected == "received in conversation" {
                     let hook = json!({"provider":"codex","event":"UserPromptSubmit","session_id":"s2","pid":2,"prompt":cancel["text"]});
                     pending.retain(|_, submission| !prompt_started(submission, 2, &hook));
                     graphs.get_mut("two").unwrap().dispatch(2, "agent.event", &hook).unwrap();
@@ -346,9 +388,9 @@ mod tests {
             if scenario == "prompt_before_ack" { assert!(pending.is_empty()); continue; }
             assert!(graphs[owner].native_pending(id));
             if scenario == "poll_in_flight" {
-                finish_poll(&mut pending, &mut graphs, &poll, &json!({"outcome":"listed","queued_ids":["submission-A"]}));
+                finish_poll(&mut pending, &mut graphs, &poll, &json!({"outcome":"listed","submissions":{(id):"submission-A"}}));
                 assert!(graphs[owner].native_pending(id));
-                finish_poll(&mut pending, &mut graphs, &poll, &json!({"outcome":"listed","queued_ids":[]}));
+                finish_poll(&mut pending, &mut graphs, &poll, &json!({"outcome":"listed","submissions":{}}));
                 assert!(pending.is_empty());
                 assert_eq!(graphs[owner].receipts.last().unwrap()["status"], "started or removed in Codex");
             }

@@ -1,4 +1,6 @@
 extends RefCounted
+
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 ## Candidates, ranking and actions for the prefix command line; CommandLine.gd
 ## draws them.
 ##
@@ -242,12 +244,20 @@ func execute(row: Dictionary) -> void:
 
 
 func _switch_session(candidate: Dictionary) -> void:
+	var desktop: Node = candidate.get("client")
+	if is_instance_valid(desktop):
+		var peer: Node = candidate.peer
+		if peer.workspace != candidate.name:
+			var response: Dictionary = await peer.request_action("session_switch", {"name":candidate.name})
+			if response.get("type") == "error": return
+		if is_instance_valid(desktop): host.application.present_desktop_client(desktop)
+		return
 	var target_host: Node = candidate.get("host", host)
 	if not is_instance_valid(target_host):
 		target_host = host
 	var peer: Node = candidate.peer
 	preload("res://scenes/session/LiveSessionMenu.gd").switch_to(target_host, peer, str(candidate.name))
-	var client: Node = target_host.get_parent()
+	var client: Node = DesktopView.owner_of(target_host)
 	if client != null and "application" in host and host.application != null:
 		var federated: bool = "federated" in client and bool(client.federated)
 		if host.application.has_method("opens_windows") and host.application.opens_windows() and not federated:
@@ -288,7 +298,7 @@ func _connected_peers() -> Array[Dictionary]:
 	for index in hosts.size():
 		var candidate: Node = hosts[index]
 		if not is_instance_valid(candidate): continue
-		var client: Node = candidate.get_parent()
+		var client: Node = DesktopView.owner_of(candidate)
 		if client != null and "local_return" in client and client.local_return != null and is_instance_valid(client.local_return.client):
 			var parked: Node = client.local_return.client.host
 			if is_instance_valid(parked) and parked not in hosts:
@@ -308,6 +318,11 @@ func _connected_peers() -> Array[Dictionary]:
 			if is_instance_valid(peer) and peer.connected and not seen.has(peer):
 				seen[peer] = true
 				peers.append({"peer": peer, "host": owner, "server": _server_name(peer)})
+	if "application" in host and is_instance_valid(host.application) and host.application.has_method("session_groups"):
+		for group in host.application.session_groups():
+			if not group.connected or seen.has(group.peer): continue
+			seen[group.peer] = true
+			peers.append({"peer":group.peer, "host":group.host, "client":group.get("client"), "server":_server_name(group.peer)})
 	return peers
 
 
@@ -329,7 +344,7 @@ func _sessions() -> Array[Dictionary]:
 			var label := "%s/%s" % [server, display] if qualified else display
 			var detail := server if (multi and not server.is_empty()) else "Session"
 			result.append({
-				"kind": "session", "peer": peer, "host": item.host, "name": session,
+				"kind": "session", "peer": peer, "host": item.host, "client":item.get("client"), "name": session,
 				"session_name": session_name, "display": display, "server": server,
 				"label": label, "title": display, "detail": detail,
 				"checked": peer == active and session == peer.workspace, "hidden": false,

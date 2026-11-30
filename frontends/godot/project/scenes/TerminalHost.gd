@@ -113,7 +113,7 @@ var native_menu_items: Array[Dictionary] = []
 var menu_entries: Array[Dictionary] = []
 var server_chooser: Callable
 var floating_controls: CanvasLayer
-var mounted_packs: Dictionary[String, bool] = { }
+var mounted_packs: Dictionary[String, Dictionary] = { }
 var close_dialog: ConfirmationDialog
 var application: Node
 ## Remote presentation reuses this host, with no local PTYs.
@@ -172,11 +172,15 @@ func _ready() -> void:
 		plugin = resolve_world(plugin)
 	if no_plugin or plugin.is_empty():
 		plugin = default_world()
+	_world_pack_copies() # Removes pack copies left by ended runs.
 	world = _load_plugin(plugin)
+	var waiting := _pack_waiting
 	if world == null:
 		plugin = default_world()
 		world = _load_plugin(plugin)
 	current_plugin = plugin
+	# A world whose pack is still being copied opens when the copy is ready.
+	if not waiting.is_empty(): _await_world.call_deferred(waiting)
 	world.set("host", self)
 	world.set("effect_control", effect_control)
 	world.name = "World"
@@ -312,17 +316,17 @@ func _plugin_entry(path: String) -> String:
 		push_warning("Unsupported plugin API; world not loaded")
 		return ""
 	var entry := str(manifest.get("entry", ""))
-	if not entry.begins_with("res://worlds/"):
-		push_warning("Plugin entry must be under res://worlds/; world not loaded")
+	var world := str(manifest.get("id", ""))
+	if world.is_empty() or not entry.begins_with("res://worlds/%s/" % world):
+		push_warning("Plugin entry must be under res://worlds/<id>/ of the manifest's id; world not loaded")
 		return ""
-	# The configured pack is the world. Packed files are read before loose
-	# project files, so a linked source checkout never stands in for it, and
-	# a pack never replaces host resources.
-	if not mounted_packs.has(path):
-		if not ProjectSettings.load_resource_pack(path, false):
-			push_warning("Cannot mount plugin pack; keeping current world")
-			return ""
-		mounted_packs[path] = true
+	var refused := _mount_world_pack(path, world)
+	if not refused.is_empty():
+		# A copy still being made is said once; switch_world retries.
+		if _pack_waiting.is_empty() or not _pack_copies.get(path, {}).get("said", false):
+			push_warning(refused + "; world not loaded" if _pack_waiting.is_empty() else refused)
+		if not _pack_waiting.is_empty(): _pack_copies[path].said = true
+		return ""
 	# Imported scenes refer to texture UIDs as well as paths. Register only
 	# missing IDs, preserving every resource already owned by the host.
 	var uid_value = manifest.get("resource_uids", { })
@@ -344,6 +348,12 @@ func _load_plugin(path: String) -> Node:
 
 func _instantiate_world(entry: String) -> Node:
 	var resource = load(entry)
+	var script := world_entry_script(resource)
+	if script != null and not script.can_instantiate():
+		# A pack's scripts extend this build's world kit; one built against an
+		# older kit no longer compiles here.
+		push_warning("World script %s does not compile with this Graffitty; rebuild this world pack for this Graffitty version. World not loaded" % script.resource_path)
+		return null
 	var instance: Node
 	if resource is PackedScene:
 		instance = resource.instantiate()
@@ -357,6 +367,173 @@ func _instantiate_world(entry: String) -> Node:
 		push_warning("Plugin must expose a host property; world not loaded")
 		return null
 	return instance
+
+
+## Where this process keeps its own copies of mounted world packs; empty:
+## this launch's locked folder under the cache folder's world-packs/.
+var world_pack_copies := ""
+## Tests set false to take the full-copy path a clone-less file system takes.
+var world_pack_clones := true
+## A pack whose copy is being made on a worker (another volume, no clones),
+## by path: {"job", "world"}. switch_world waits for it.
+var _pack_copies: Dictionary[String, Dictionary] = { }
+## The pack _mount_world_pack last left waiting for its copy.
+var _pack_waiting := ""
+
+
+## Mounts the world pack at `path` once, or explains why not.
+##
+## Godot cannot unmount a pack, and a mounted pack never replaces a file
+## already provided (host resources, an earlier pack). So each pack may hold
+## only its own `res://worlds/<world>/` files and their imported resources,
+## never a file another mounted pack provides, and one world comes from one
+## pack. A pack changed on disk after mounting would keep serving its old
+## files: it is refused until restart.
+##
+## The checks read the installed pack's directory; only an accepted pack is
+## copied. Godot reads a mounted pack by path all session, so it mounts this
+## process's own copy (WorldPack.snapshot): a clone when the file system
+## has one, else a full copy made on a worker while the world waits
+## (`_pack_waiting`). Nothing is hashed here: the copy's hash runs on a
+## worker and is needed only once the installed file changes.
+func _mount_world_pack(path: String, world: String) -> String:
+	_pack_waiting = ""
+	var file := ProjectSettings.globalize_path(path)
+	if mounted_packs.has(path): return _check_mounted_pack(path, file)
+	var listed: Dictionary = ClassDB.class_call_static("WorldPack", "directory", file)
+	if listed.has("error"): return "World pack %s cannot be checked: %s" % [path, listed.error]
+	var root := "res://worlds/%s/" % world
+	for mounted in mounted_packs:
+		if mounted_packs[mounted].world == world:
+			return "World %s is already loaded from %s; remove one of the two packs" % [world, mounted]
+	# The files this pack provides; identical copies of host files stay the
+	# host's, so another pack may carry the same copy.
+	var provides: Array[String] = []
+	for index in listed.paths.size():
+		var entry: String = listed.paths[index]
+		if not entry.begins_with(root) and not entry.begins_with("res://.godot/imported/"):
+			return "World pack %s holds %s, outside its own %s" % [path, entry, root]
+		for mounted in mounted_packs:
+			if entry in mounted_packs[mounted].files:
+				return "World pack %s would shadow %s from %s" % [path, entry, mounted]
+		# The host's own files and imports (and a loose source checkout of
+		# this world in a development tree) win over a pack's copy. An
+		# identical copy (the project the pack was built in) changes nothing.
+		if FileAccess.file_exists(entry) or ResourceLoader.exists(entry):
+			if FileAccess.get_md5(entry) != listed.md5[index]:
+				return "World pack %s would shadow %s, which this Graffitty already provides differently" % [path, entry]
+			continue
+		provides.append(entry)
+	var copy := _pack_copy(path, file)
+	if copy.is_empty():
+		_pack_waiting = path
+		return "World pack %s is being copied; it opens when ready" % path
+	if copy.has("error"): return "World pack %s cannot be copied: %s" % [path, copy.error]
+	var changed := "World pack %s changed on disk while it was loaded; restart Graffitty to use it" % path
+	# The copy is what gets mounted: it must hold what was checked.
+	if copy.paths != listed.paths or copy.md5 != listed.md5 \
+			or ClassDB.class_call_static("WorldPack", "stamp", copy.path) != copy.stamp:
+		DirAccess.remove_absolute(copy.path)
+		return changed
+	if not ProjectSettings.load_resource_pack(copy.path, false):
+		DirAccess.remove_absolute(copy.path)
+		return "Cannot mount world pack %s" % path
+	var mounted := {"copy": copy.path, "stamp": copy.stamp, "source_stamp": copy.source_stamp, "world": world, "files": provides,
+		"fingerprint_job": ClassDB.class_call_static("WorldPack", "hash_start", copy.path)}
+	mounted_packs[path] = mounted
+	# Mounted now (Godot keeps reading the copy): one changed after all is
+	# refused from here on.
+	if ClassDB.class_call_static("WorldPack", "stamp", copy.path) != copy.stamp:
+		mounted.broken = true
+		return changed
+	return ""
+
+
+## This process's copy of the pack: a clone at once, else the result of a
+## worker's full copy; empty while that copy runs.
+func _pack_copy(path: String, file: String) -> Dictionary:
+	if _pack_copies.has(path):
+		var done: Dictionary = ClassDB.class_call_static("WorldPack", "snapshot_poll", _pack_copies[path].job)
+		if not done.is_empty(): _pack_copies.erase(path)
+		return done
+	var copy: Dictionary = ClassDB.class_call_static("WorldPack", "snapshot", file, _world_pack_copies(), true)
+	if world_pack_clones and not copy.get("needs_copy", false): return copy
+	if copy.has("path"): DirAccess.remove_absolute(copy.path)
+	_pack_copies[path] = {"job": ClassDB.class_call_static("WorldPack", "snapshot_start", file, _world_pack_copies())}
+	return {}
+
+
+## A mounted pack asked for again: still the bytes that were mounted?
+func _check_mounted_pack(path: String, file: String) -> String:
+	var mounted: Dictionary = mounted_packs[path]
+	var changed := "World pack %s changed on disk since it was loaded; restart Graffitty to use the new version" % path
+	if mounted.get("broken", false): return changed
+	if ClassDB.class_call_static("WorldPack", "stamp", mounted.copy) != mounted.stamp:
+		mounted.broken = true
+		return changed
+	var stamp: String = ClassDB.class_call_static("WorldPack", "stamp", file)
+	if stamp == mounted.source_stamp: return ""
+	if stamp.is_empty():
+		# Removed (or unreadable): the mounted copy still serves this world.
+		_cancel_job(mounted, "source_job")
+		if not mounted.get("removed", false):
+			mounted.removed = true
+			push_warning("World pack %s was removed; its loaded copy stays in use until restart" % path)
+		return ""
+	mounted.erase("removed")
+	# The installed file changed. Unchanged bytes (a touch, an identical
+	# reinstall) still load; both hashes run on worker threads.
+	if mounted.get("checking", "") != stamp:
+		_cancel_job(mounted, "source_job")
+		mounted.checking = stamp
+		mounted.erase("source_fingerprint")
+		mounted.source_job = ClassDB.class_call_static("WorldPack", "hash_start", file)
+	var own := _finished_hash(mounted, "fingerprint", "fingerprint_job")
+	var installed := _finished_hash(mounted, "source_fingerprint", "source_job")
+	if own.is_empty() or installed.is_empty():
+		return "World pack %s changed on disk; it is being checked, try again in a moment" % path
+	if own != installed: return changed
+	mounted.source_stamp = stamp
+	return ""
+
+
+static func _cancel_job(entry: Dictionary, job: String) -> void:
+	if entry.has(job): ClassDB.class_call_static("WorldPack", "job_cancel", entry[job])
+	entry.erase(job)
+
+
+## The finished hash in `entry[key]`, collecting `entry[job]`; empty while
+## it runs. A failed hash reads as a change.
+static func _finished_hash(entry: Dictionary, key: String, job: String) -> String:
+	if not entry.has(key) and entry.has(job):
+		var result: Dictionary = ClassDB.class_call_static("WorldPack", "hash_poll", entry[job])
+		if result.is_empty(): return ""
+		entry.erase(job)
+		entry[key] = result.get("fingerprint", "unreadable: %s" % result.get("error", ""))
+	return entry.get(key, "")
+
+
+## This launch's copy folder (made and locked once; folders of ended runs
+## are removed first).
+func _world_pack_copies() -> String:
+	if not world_pack_copies.is_empty(): return world_pack_copies
+	return ClassDB.class_call_static("WorldPack", "copies_folder", UserConfig.stdpath("cache").path_join("world-packs"))
+
+
+## The script a world entry runs: a script entry itself, or the root
+## node's script of a scene entry, following inherited scenes (an entry that
+## inherits TerminalWorld3D.tscn or a pack's own base scene); null when none.
+static func world_entry_script(resource: Resource) -> Script:
+	if resource is Script: return resource
+	if not resource is PackedScene: return null
+	var state: SceneState = resource.get_state()
+	if state.get_node_count() == 0: return null
+	for i in state.get_node_property_count(0):
+		if state.get_node_property_name(0, i) == &"script":
+			var value = state.get_node_property_value(0, i)
+			return value if value is Script else null
+	# An inherited scene sets its root's script in the base scene.
+	return world_entry_script(state.get_node_instance(0))
 
 
 ## Validate local directories only; OSC 7 may describe a remote SSH directory.
@@ -1081,14 +1258,25 @@ func visible_chromium() -> Node:
 	return null
 
 
-## Presses, touches and gestures mean this window is the one in use, so a main
-## view that fits its client may take the shared size back. Hovering does not.
-static func _is_user_activity(event: InputEvent) -> bool:
+enum Activity { NONE, HOLD, CLAIM }
+
+## Key presses, clicks and touches mean this window is the one in use: a main
+## view that fits its client may take the shared size back. Continuous input
+## (drags, scrolling, pinches, Android momentum, which arrives as pan gestures)
+## only keeps an owner's hold, so the area never changes mid-gesture or after
+## the finger lifts. Hovering is not activity.
+static func _user_activity(event: InputEvent) -> Activity:
 	if event is InputEventKey:
-		return event.pressed and not event.echo
-	if event is InputEventMouseButton or event is InputEventScreenTouch:
-		return event.pressed
-	return event is InputEventGesture
+		return Activity.CLAIM if event.pressed and not event.echo else Activity.NONE
+	if event is InputEventMouseButton:
+		if not event.pressed: return Activity.NONE
+		var wheel: bool = event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]
+		return Activity.HOLD if wheel else Activity.CLAIM
+	if event is InputEventScreenTouch:
+		return Activity.CLAIM if event.pressed else Activity.NONE
+	if event is InputEventGesture or event is InputEventScreenDrag or (event is InputEventMouseMotion and event.button_mask != 0):
+		return Activity.HOLD
+	return Activity.NONE
 
 
 func _input(event: InputEvent) -> void:
@@ -1097,8 +1285,9 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION:
 		pointer_can_hover = true
 	if is_instance_valid(dictation_preview) and dictation_preview.visible: return
-	if _is_user_activity(event):
-		session_backend.note_activity(self)
+	var activity := _user_activity(event)
+	if activity != Activity.NONE:
+		session_backend.note_activity(self, activity == Activity.CLAIM)
 	if touch_keybar != null and event is InputEventKey:
 		touch_keybar.apply_modifiers(event)
 	if event is InputEventKey and get_viewport().gui_get_focus_owner() is SessionNameEdit:
@@ -1378,11 +1567,41 @@ func _configure_terminal_space(presenter: Node) -> void:
 	_sync_world_chrome_clip()
 
 
+## A browser-focused tab still needs a terminal of its own bound so the world
+## shows its workspace sheet. Bind the tab's first terminal while keeping focus
+## on the browser. After a session switch the terminals can arrive after focus
+## is restored, so layout refreshes retry.
+func _bind_sheet_carrier() -> void:
+	if world == null or not world.has_method("_first_terminal"): return
+	var key := pane_focus
+	if not _sheet_carried(key): return
+	var group: int = workspace_layout.containing(key)
+	if group < 0: return
+	var bound: bool = sessions.has(active_session_id) and workspace_layout.containing(PaneAddress.key(active_session_id)) == group \
+		and world.active >= 0 and world._surface_for_session(active_session_id) == world.active
+	if bound: return
+	var carrier: int = world._first_terminal(workspace_layout.tab(group))
+	if carrier < 0 or not sessions.has(carrier): return
+	var previous_transaction := layout_transaction
+	layout_transaction = true
+	select_session(carrier)
+	layout_transaction = previous_transaction
+	pane_focus = key
+	workspace_layout.active = group
+	workspace_layout.tab(group).focused = key
+
+
+## Focused panes that are not terminals but live on a terminal's sheet.
+func _sheet_carried(key: String) -> bool:
+	return self.is_chromium_pane(key)
+
+
 func _refresh_workspace_layout() -> void:
 	if is_inside_tree() and get_window().has_meta(&"list_dock_space"):
 		get_window().get_meta(&"list_dock_space").queue_reflow()
 	if not presentation_active or layout_transaction or is_queued_for_deletion() or not is_inside_tree():
 		return
+	_bind_sheet_carrier()
 	if workspace_view != null and workspace_view.is_inside_tree():
 		workspace_view.refresh()
 	elif is_instance_valid(chromium_panel):
@@ -1448,10 +1667,13 @@ func switch_world(path: String) -> bool:
 	if path.is_empty():
 		return false
 	if path == current_plugin:
+		_awaited_world = ""
 		return true
 	# Validate cheap metadata first; missing/bad manifests leave the live world intact.
 	var entry := _plugin_entry(path)
 	if entry.is_empty():
+		# The pack is being copied on a worker: keep this world until it is ready.
+		if _pack_waiting == path: _await_world(path)
 		return false
 	var previous_path := current_plugin
 	selected_session = int(world.active) if world != null and "active" in world else 0
@@ -1476,6 +1698,9 @@ func switch_world(path: String) -> bool:
 			next = _load_plugin(previous_path)
 	world = next
 	current_plugin = path if loaded else previous_path
+	if loaded: _awaited_world = "" # A switch that lands supersedes a waiting one.
+	if self in application.hosts:
+		get_window().set_meta("desktop_world", current_plugin)
 	world.set("host", self)
 	world.set("effect_control", effect_control)
 	world.name = "World"
@@ -1494,6 +1719,24 @@ func switch_world(path: String) -> bool:
 	else:
 		_update_menu()
 	return loaded
+
+
+## Switches to `path` once its pack copy is ready, unless another switch
+## lands first. Polled, so the window keeps drawing meanwhile.
+var _awaited_world := ""
+var _awaiting := false
+func _await_world(path: String) -> void:
+	_awaited_world = path
+	if _awaiting or not is_inside_tree(): return
+	_awaiting = true
+	while not _awaited_world.is_empty():
+		await get_tree().create_timer(0.1).timeout
+		if not is_instance_valid(self): return
+		var awaited := _awaited_world
+		# Loaded, or refused for another reason than the copy: stop waiting.
+		if not switch_world(awaited) and _pack_waiting != awaited and _awaited_world == awaited:
+			_awaited_world = ""
+	_awaiting = false
 
 
 func available_worlds() -> Array[Dictionary]:
@@ -1627,6 +1870,7 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		["View::Notifications", "Notifications"],
 		["View::Fit to Pane", "FitToPane"],
 		["View::Fit to Main Area", "FitToMainArea"],
+		["View::Fit to All Panes", "FitToAllPanes"],
 	]:
 		var entry := {"label": spec[0], "action": spec[1], "enabled": available}
 		if spec[1] == "Notifications":
@@ -2454,7 +2698,7 @@ func detach_session(id := -1) -> void:
 
 func request_close_window() -> void:
 	if session_backend.is_remote:
-		get_parent().request_close_window()
+		preload("res://scenes/remote/DesktopPresentation.gd").owner_of(self).request_close_window()
 		return
 	if close_dialog != null:
 		return
@@ -2589,18 +2833,7 @@ func focus_pane(key: String) -> void:
 		if not pair.is_empty():
 			pair.term.grab_focus()
 	elif self.is_chromium_pane(key):
-		# A browser-focused tab still needs to navigate its workspace sheet.
-		# Preserve browser focus while binding the terminal that carries it;
-		# about:blank has no bearing on whether this is an animated tab switch.
-		var carrier: int = world._first_terminal(workspace_layout.tab(group))
-		if carrier >= 0 and world._surface_for_session(carrier) != world.active:
-			var previous_transaction := layout_transaction
-			layout_transaction = true
-			select_session(carrier)
-			layout_transaction = previous_transaction
-			pane_focus = key
-			workspace_layout.active = group
-			workspace_layout.tab(group).focused = key
+		_bind_sheet_carrier()
 	_refresh_workspace_layout()
 	ui_changed.emit()
 

@@ -1,4 +1,4 @@
-//! Queue delivery to verified existing Codex sessions. Never launches or rewrites Codex.
+//! Queue delivery to verified existing Codex sessions. Preserves the original thread owner.
 use crate::agent_bridge::Result;
 use graffitty_protocol::{CodexCancelOutcome, CodexQueueStatus};
 use serde_json::{Value, json};
@@ -9,7 +9,17 @@ pub fn queue(target: &Value, text: &str, event_id: &str) -> Result<Value> {
     queue_request(target, "thread/queue/add", json!({"input":[{"type":"text","text":text,"text_elements":[]}],"clientUserMessageId":uuid::Uuid::parse_str(event_id)?.to_string()}))
 }
 
-pub fn cancel_queue(target: &Value, submission_id: &str) -> Result<Value> {
+pub fn cancel_queue(target: &Value, id: Option<&str>, event: &str) -> Result<Value> {
+    let resolved;
+    let submission_id = if let Some(id) = id { id } else {
+        resolved = match queued_ids(target) {
+            Ok(map) => map,
+            Err(e) if e.is::<ProcessEnded>() => return Ok(json!(CodexCancelOutcome::ProcessEnded)),
+            Err(e) => return Err(e),
+        };
+        let Some(id) = resolved.get(event) else { return Ok(json!(CodexCancelOutcome::Absent)); };
+        id
+    };
     let deletion = queue_request(target, "thread/queue/delete", json!({"queuedSubmissionId":submission_id}));
     match &deletion {
         Ok(reply) if reply["deleted"] == true => return Ok(json!(CodexCancelOutcome::Deleted)),
@@ -20,7 +30,7 @@ pub fn cancel_queue(target: &Value, submission_id: &str) -> Result<Value> {
     // A lost reply can follow an effective delete. Only a complete queue
     // listing for this same verified target can establish absence.
     match queued_ids(target) {
-        Ok(ids) if ids.iter().all(|id| id != submission_id) => return Ok(json!(CodexCancelOutcome::Absent)),
+        Ok(ids) if ids.values().all(|id| id != submission_id) => return Ok(json!(CodexCancelOutcome::Absent)),
         Err(error) if error.is::<ProcessEnded>() => return Ok(json!(CodexCancelOutcome::ProcessEnded)),
         _ => {}
     }
@@ -29,21 +39,24 @@ pub fn cancel_queue(target: &Value, submission_id: &str) -> Result<Value> {
 
 pub fn queue_status(target: &Value) -> Result<Value> {
     match queued_ids(target) {
-        Ok(queued_ids) => Ok(json!(CodexQueueStatus::Listed { queued_ids })),
+        Ok(submissions) => Ok(json!(CodexQueueStatus::Listed { submissions })),
         Err(error) if error.is::<ProcessEnded>() => Ok(json!(CodexQueueStatus::ProcessEnded)),
         Err(error) => Err(error),
     }
 }
 
 /// Return a complete queue snapshot; errors must never be treated as an empty queue.
-fn queued_ids(target: &Value) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
+fn queued_ids(target: &Value) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut ids = std::collections::BTreeMap::new();
     let mut cursor = Value::Null;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..128 {
         let page = queue_request(target, "thread/queue/list", json!({"cursor":cursor,"limit":100}))?;
         for item in page["data"].as_array().ok_or("Invalid Codex queue response")? {
-            ids.push(item["id"].as_str().ok_or("Missing queued submission ID")?.to_owned());
+            let client_id = item["clientUserMessageId"].as_str().ok_or("Missing queued message identity")?;
+            let key = uuid::Uuid::parse_str(client_id).map(|id| id.simple().to_string()).unwrap_or_else(|_| client_id.into());
+            ids.insert(key,
+                item["id"].as_str().ok_or("Missing queued submission ID")?.into());
         }
         cursor = page["nextCursor"].clone();
         if cursor.is_null() { return Ok(ids); }
@@ -91,62 +104,133 @@ fn verified_owner(target: &Value) -> Result<crate::sessions::Process> {
 }
 
 fn queue_request(target: &Value, method: &str, mut params: Value) -> Result<Value> {
-    #[cfg(unix)]
-    use std::os::unix::net::UnixStream;
-    #[cfg(windows)]
-    use uds_windows::UnixStream;
-    use tungstenite::Message;
     let thread = target["session_id"].as_str().ok_or("Codex thread not resolved from process evidence")?;
     uuid::Uuid::parse_str(thread)?;
     let owner = verified_owner(target)?;
-    if target["discovery_transport"] == "codex_tui_listener" {
-        let home = Path::new(target["provider_home"].as_str().ok_or("Codex home missing")?);
-        let mut rpc = crate::codex_discovery::verify(target, home, owner.pid)?;
-        params["threadId"] = json!(thread);
-        return rpc.call(method, params);
-    }
-    let endpoint = {
-        if let Some(reason) = target["queue_error"].as_str() { return Err(reason.into()); }
-        if target["integrated"] != true {
-            return Err("Codex thread has no verified queue binding; no message was sent".into());
-        }
-        let home = Path::new(target["provider_home"].as_str().ok_or("Codex home not discovered")?);
-        let owned_lock = home.join("thread-writer-locks").join(format!("{thread}.lock"));
-        if crate::sessions::open_paths(owner.pid).contains(&owned_lock) {
-            return Err("Codex --no-daemon has no external queue endpoint; no message was sent".into());
-        }
-        home.join("app-server-control/app-server-control.sock")
-    };
-    // Connect only to an existing server. Never start/resume a second writer.
-    let stream = UnixStream::connect(endpoint)?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-    let (mut client, _) = tungstenite::client("ws://localhost/", stream)?;
+    let home = Path::new(target["provider_home"].as_str().ok_or("Codex home missing")?);
     params["threadId"] = json!(thread);
-    for request in [
-        json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"graffitty","version":env!("GRAFFITTY_VERSION")},"capabilities":{"experimentalApi":true}}}),
-        json!({"id":2,"method":method,"params":params}),
-    ] {
-        client.send(Message::Text(request.to_string().into()))?;
-        loop {
-            if let Message::Text(text) = client.read()? {
-                let response: Value = serde_json::from_str(&text)?;
-                if response["id"] == request["id"] {
-                    if response.get("error").is_some() { return Err(response["error"].to_string().into()); }
-                    if request["id"] == 2 { return Ok(response["result"].clone()); }
-                    client.send(Message::Text(json!({"method":"initialized"}).to_string().into()))?;
+    if target["discovery_transport"] == "codex_tui_listener" {
+        return crate::codex_discovery::verify(target, home, owner.pid)?.call(method, params);
+    }
+    let paths = crate::sessions::open_paths(owner.pid);
+    let lock = home.join("thread-writer-locks").join(format!("{thread}.lock"));
+    if target["discovery_transport"] == "codex_embedded" || paths.contains(&lock) {
+        let identity = crate::agent_bridge::codex_identity(&paths);
+        if identity["session_id"] != thread || identity["provider_home"] != target["provider_home"]
+            || !paths.contains(&lock) || crate::sessions::agent_name(&owner.executable) != Some("codex")
+            || !Path::new(&owner.executable).is_absolute() {
+            return Err("Embedded Codex thread ownership could not be verified".into());
+        }
+        // Codex stores the thread at its first turn; until then no other process
+        // can queue into it. Nothing was sent: the server keeps the message.
+        if method == "thread/queue/add" && !rollout_open(&paths, thread) {
+            return Ok(json!({"threadNotStarted":true}));
+        }
+        let mut stores = paths.iter().filter(|p| p.file_name().is_some_and(|name| name == "queue_1.sqlite"))
+            .filter_map(|p| p.parent()).collect::<Vec<_>>();
+        stores.sort();
+        stores.dedup();
+        let [store] = stores.as_slice() else { return Err("Embedded Codex queue store could not be verified".into()); };
+        return embedded_queue(&owner.executable, home, store, method, params);
+    }
+    if let Some(reason) = target["queue_error"].as_str() { return Err(reason.into()); }
+    if target["integrated"] != true {
+        return Err("Codex thread has no verified queue binding; no message was sent".into());
+    }
+    crate::codex_discovery::Rpc::connect(home)?.call(method, params)
+}
+
+/// Codex keeps a thread's rollout open once its first turn stores it. Only the
+/// file name is needed: the first record can be larger than discovery reads.
+fn rollout_open(paths: &[std::path::PathBuf], thread: &str) -> bool {
+    let suffix = format!("-{thread}.jsonl");
+    paths.iter().any(|p| p.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix)))
+}
+
+/// A short-lived app server opens the same durable queue. Only the original TUI
+/// has the thread loaded and can dispatch it. Never start or resume a thread here.
+fn embedded_queue(executable: &str, home: &Path, store: &Path, method: &str, params: Value) -> Result<Value> {
+    use std::{io::{BufRead, BufReader, Write}, process::{Command, Stdio}, sync::mpsc, time::Duration};
+    let mut child = Command::new(executable).args(["app-server", "--listen", "stdio://"])
+        .env("CODEX_HOME", home).env("CODEX_SQLITE_HOME", store).current_dir(home)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let request = json!({"id":2,"method":method,"params":params});
+    let (done, reply) = mpsc::sync_channel(1);
+    let writing_add = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ambiguous = writing_add.clone();
+    std::thread::spawn(move || {
+        let exchange = || -> Result<Value> {
+            let mut lines = BufReader::new(output).lines();
+            for message in [
+                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"graffitty","version":env!("GRAFFITTY_VERSION")},"capabilities":{"experimentalApi":true}}}),
+                json!({"method":"initialized"}), request,
+            ] {
+                if message["method"] == "thread/queue/add" {
+                    writing_add.store(true, std::sync::atomic::Ordering::Release);
+                }
+                writeln!(input, "{message}")?;
+                if message.get("id").is_none() { continue; }
+                loop {
+                    let line = lines.next().ok_or("Codex queue helper closed its output")??;
+                    let response: Value = serde_json::from_str(&line)?;
+                    if response["id"] != message["id"] { continue; }
+                    if let Some(error) = response.get("error") {
+                        writing_add.store(false, std::sync::atomic::Ordering::Release);
+                        return Err(error.to_string().into());
+                    }
+                    if message["id"] == 2 { return Ok(response["result"].clone()); }
                     break;
                 }
             }
-        }
+            Err("Codex queue helper returned no response".into())
+        };
+        let _ = done.send(exchange().map_err(|e| e.to_string()));
+    });
+    let result = reply.recv_timeout(Duration::from_secs(10));
+    let _ = child.kill();
+    let _ = child.wait();
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        _ if ambiguous.load(std::sync::atomic::Ordering::Acquire) => Ok(json!({"acceptanceUnconfirmed":true})),
+        Ok(Err(error)) => Err(error.into()),
+        Err(_) => Err("Codex queue helper timed out".into()),
     }
-    Err("Codex queue did not respond".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{io, process::{Command, Stdio}};
+
+    #[test]
+    fn only_this_threads_open_rollout_marks_it_started() {
+        let thread = "00000000-0000-4000-8000-000000000001";
+        let home = std::path::Path::new("codex-home");
+        let lock = home.join(format!("thread-writer-locks/{thread}.lock"));
+        let rollout = home.join(format!("sessions/2000/01/01/rollout-2000-01-01T00-00-00-{thread}.jsonl"));
+        let other = home.join("sessions/2000/01/01/rollout-2000-01-01T00-00-00-00000000-0000-4000-8000-000000000002.jsonl");
+        assert!(!rollout_open(&[lock.clone()], thread), "a fresh thread holds only its writer lock");
+        assert!(!rollout_open(&[lock.clone(), other], thread), "another thread's rollout does not count");
+        assert!(rollout_open(&[lock, rollout], thread), "a stored thread keeps its rollout open");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_add_with_a_lost_reply_retains_its_tracking_identity() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("queue-helper");
+        std::fs::write(&helper, "#!/bin/sh\nread -r init\necho '{\"id\":1,\"result\":{}}'\nread -r initialized\nread -r add\nprintf '%s' \"$add\" > admitted\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let params = json!({"clientUserMessageId":uuid::Uuid::new_v4().to_string()});
+        let reply = embedded_queue(helper.to_str().unwrap(), dir.path(), dir.path(), "thread/queue/add", params.clone()).unwrap();
+        assert_eq!(reply, json!({"acceptanceUnconfirmed":true}));
+        let admitted: Value = serde_json::from_slice(&std::fs::read(dir.path().join("admitted")).unwrap()).unwrap();
+        assert_eq!(admitted["params"], params);
+    }
 
     #[test]
     fn cancellation_distinguishes_retired_processes_from_unavailable_identity_evidence() {
@@ -158,14 +242,14 @@ mod tests {
         #[cfg(unix)]
         assert!(!definitely_missing(pid, &io::ErrorKind::NotFound.into()), "hidden process metadata cannot prove exit");
         target["started"] = Value::Null;
-        assert!(cancel_queue(&target, "submission").is_err());
+        assert!(cancel_queue(&target, Some("submission"), "").is_err());
         target["started"] = json!("different birth");
         assert_eq!(queue_status(&target).unwrap(), json!(CodexQueueStatus::ProcessEnded));
-        assert_eq!(cancel_queue(&target, "submission").unwrap(), json!(CodexCancelOutcome::ProcessEnded));
+        assert_eq!(cancel_queue(&target, Some("submission"), "").unwrap(), json!(CodexCancelOutcome::ProcessEnded));
         let mut child = Command::new(std::env::current_exe().unwrap()).arg("--list")
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         target["pid"] = json!(child.id());
         child.wait().unwrap();
-        assert_eq!(cancel_queue(&target, "submission").unwrap(), json!(CodexCancelOutcome::ProcessEnded));
+        assert_eq!(cancel_queue(&target, Some("submission"), "").unwrap(), json!(CodexCancelOutcome::ProcessEnded));
     }
 }

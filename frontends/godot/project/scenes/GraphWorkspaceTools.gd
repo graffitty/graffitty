@@ -74,7 +74,11 @@ func related(link: Dictionary) -> bool:
 
 func clean_edges() -> Dictionary:
 	var result: Dictionary = overlay.graph.edges.duplicate(true)
-	for edge in result.values(): edge.erase("revision")
+	# Undo compares editable wire settings. Recreating the same wire assigns
+	# fresh server revisions for its event history.
+	for edge in result.values():
+		edge.erase("revision")
+		edge.erase("created_revision")
 	return result
 
 func begin_edit() -> void:
@@ -418,7 +422,7 @@ func frame_keys(keys: Array) -> void:
 		bounds = bounds.grow_individual(bounds.size.y * aspect / 4.0, 0, bounds.size.y * aspect / 4.0, 0)
 	bounds = Rect2(bounds.get_center() - bounds.size * 0.55, bounds.size * 1.1)
 	view._cancel_main_magnet()
-	view.overview = true
+	view.enter_overview()
 	var center := bounds.get_center()
 	var zoom := clampf(minf(view.size.x / bounds.size.x, view.size.y / bounds.size.y), 0.05, 6.0)
 	if camera_tween != null: camera_tween.kill()

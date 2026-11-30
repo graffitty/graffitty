@@ -6,6 +6,12 @@ signal workspace_typed
 
 var _workspace_projection: Array = []
 var _workspace_clip_top := 0.0
+## The sheet window the mesh, projection and shader were last fitted to.
+var _sheet_window_applied := Rect2()
+## The active surface's drawn plane (uv_basis(), lift included) at that fit.
+var _sheet_basis_applied := {}
+## The surface whose plane_changed refits the sheet.
+var _watched_surface: WeakRef
 const ViewportUpdates := preload("res://scenes/TerminalViewportUpdates.gd")
 const RenderUpdates := preload("res://scenes/RenderUpdates.gd")
 ## Optional all-in-one workspace presenter. Basic worlds own their own UI.
@@ -78,9 +84,6 @@ const TERMINAL_FRAME_FRACTION := 0.90
 # 1.0 covers the window exactly. Larger pulls the camera back and lets the world
 # show around the canvas, which is a letterbox by another name.
 const CANVAS_COVER_MARGIN := 1.0
-# The terminal surface is a decal over the corresponding world wall. Keep it
-# a few centimetres toward the viewer to avoid coplanar depth fighting.
-const TERMINAL_SURFACE_LIFT := 0.06
 
 ## Every destination in this world, in tab order. Elements are
 ## [TerminalSurface3D] nodes living in the scene tree — an authored world
@@ -1613,6 +1616,8 @@ func _fit_uv_basis() -> void:
 	uv_origin = Vector3.ZERO
 	uv_du = Vector3.ZERO
 	uv_dv = Vector3.ZERO
+	_sheet_window_applied = Rect2()
+	_sheet_basis_applied = {}
 	if active < 0 or active >= surfaces.size():
 		return
 	# Flat2D shares viewport/session synchronization but has no world-space
@@ -1620,8 +1625,11 @@ func _fit_uv_basis() -> void:
 	var surface := surfaces[active] as TerminalSurface3D
 	if surface == null:
 		return
+	_watch_plane(surface)
 	var frame := surface.uv_basis()
 	var window := _sheet_window()
+	_sheet_window_applied = window
+	_sheet_basis_applied = frame
 	uv_origin = frame.origin + frame.du * window.position.x + frame.dv * window.position.y
 	uv_du = frame.du * window.size.x
 	uv_dv = frame.dv * window.size.y
@@ -1634,6 +1642,42 @@ func _fit_uv_basis() -> void:
 			var region: Rect2 = host.workspace_view.raster_region
 			var sheet := _sheet_size()
 			set_workspace_render_region(Rect2(region.position / sheet, region.size / sheet))
+
+
+## Refits the sheet when its window or drawn plane changed since the last fit:
+## another client resized the shared Main area, or the surface moved, resized
+## or changed surface_lift. The mesh, projection, pointer rays and shader page
+## must use one window and one plane, or they part.
+func sync_sheet_window() -> bool:
+	# Only a 3D surface has a sheet window; 2D surfaces lay out directly.
+	if active < 0 or active >= surfaces.size() or not surfaces[active] is TerminalSurface3D:
+		return false
+	if _sheet_window().is_equal_approx(_sheet_window_applied) and _same_basis(surfaces[active].uv_basis(), _sheet_basis_applied):
+		return false
+	_fit_uv_basis()
+	return true
+
+
+## Refit as soon as the active surface's drawn plane changes, not at the next
+## workspace refresh: an idle workspace would keep stale pointer and IME
+## coordinates.
+func _watch_plane(surface: TerminalSurface3D) -> void:
+	var watched: Object = _watched_surface.get_ref() if _watched_surface != null else null
+	if watched == surface: return
+	if is_instance_valid(watched) and watched.plane_changed.is_connected(_surface_plane_changed):
+		watched.plane_changed.disconnect(_surface_plane_changed)
+	_watched_surface = weakref(surface)
+	surface.plane_changed.connect(_surface_plane_changed)
+
+
+func _surface_plane_changed() -> void:
+	if not sync_sheet_window(): return
+	_apply_camera_fx()
+	if is_instance_valid(host) and is_instance_valid(host.workspace_view): host.workspace_view.update_raster_region()
+
+
+static func _same_basis(a: Dictionary, b: Dictionary) -> bool:
+	return a.size() == 3 and b.size() == 3 and a.origin.is_equal_approx(b.origin) and a.du.is_equal_approx(b.du) and a.dv.is_equal_approx(b.dv)
 
 
 ## The part of the active surface the sheet occupies, in its UV.
@@ -2218,6 +2262,14 @@ func _clear_switch_visuals() -> void:
 		entry.layer.queue_free()
 	tab_fx_stale.clear()
 
+## Whether session switches fly with the current effect settings and holds.
+func session_flight_allowed() -> bool:
+	return fx_cfg.scene.session_switch.effect != "none" and fx_enabled and effect_control.allows("session_switch")
+
+## Seconds the departing view takes to leave in the current switch.
+func session_departure_seconds() -> float:
+	return _switch_timeline().departure_duration(_transition_duration())
+
 ## `side` 1 flies left (to a later session); -1 flies right (to an earlier one).
 func begin_session_transition(animate := true, side := 1.0) -> void:
 	session_flight_side = side
@@ -2239,7 +2291,7 @@ func begin_session_transition(animate := true, side := 1.0) -> void:
 	for layer in session_transition_capture.get("layers", []): layer.queue_free()
 	for entry in session_transition_capture.get("retiring", []): entry.layer.queue_free()
 	session_transition_capture.clear()
-	_set_session_transition_active(animate and fx_cfg.scene.session_switch.effect != "none" and fx_enabled and effect_control.allows("session_switch"))
+	_set_session_transition_active(animate and session_flight_allowed())
 	if not session_transition_active or not _floating() or active < 0:
 		for entry in retiring: entry.layer.queue_free()
 		return
@@ -2880,12 +2932,8 @@ func _effect_surface_frame(uv: Vector2) -> Transform3D:
 	var right := uv_du.normalized()
 	var up := -uv_dv.normalized()
 	var normal := right.cross(up).normalized()
-	# uv_origin describes the authored wall; the rendered terminal mesh is
-	# lifted off it. Effects must start on that mesh, not behind its depth.
-	var lift := Vector3.ZERO
-	if active >= 0 and active < surfaces.size():
-		lift = surfaces[active].global_basis.z * surfaces[active].surface_lift
-	return Transform3D(Basis(right, up, normal), uv_origin + uv_du * uv.x + uv_dv * uv.y + lift)
+	# uv_origin is the drawn terminal mesh, so effects start on it.
+	return Transform3D(Basis(right, up, normal), uv_origin + uv_du * uv.x + uv_dv * uv.y)
 
 
 func _saddle_uv(uv: Vector2, inverse := false) -> Vector2:
@@ -3633,15 +3681,11 @@ func title_navigation_scale(point: Vector2) -> float:
 	var view: Control = host.workspace_view
 	if view.uses_navigation_camera():
 		value = _navigation_frame(value, view.navigation_zoom, view.navigation_center)
-	# Titles are drawn on the lifted terminal mesh, not the authored wall;
-	# Flat 2D applies the same lift (Flat2DWorld.title_navigation_scale).
-	var lift := Vector3.ZERO
-	if active >= 0 and active < surfaces.size():
-		lift = surfaces[active].global_basis.z * surfaces[active].surface_lift
+	# Titles are drawn on the terminal mesh, the plane uv_origin describes.
 	var projected: Array[Vector2] = []
 	for offset in [Vector2.ZERO, Vector2(0, 20)]:
 		var uv := _saddle_uv((point + offset) / _sheet_size())
-		var delta: Vector3 = uv_origin + uv_du * uv.x + uv_dv * uv.y + lift - value.transform.origin
+		var delta: Vector3 = uv_origin + uv_du * uv.x + uv_dv * uv.y - value.transform.origin
 		var depth: float = delta.dot(-value.transform.basis.z)
 		if depth <= .0001: return 1.0
 		projected.append(Vector2(delta.dot(value.transform.basis.x) / depth / value.rect.z,
@@ -5832,11 +5876,8 @@ func set_workspace_render_region(region: Rect2) -> void:
 
 
 func _terminal_depth_plane() -> Vector3:
-	var lift := Vector3.ZERO
-	if active >= 0 and active < surfaces.size():
-		lift = surfaces[active].global_basis.z * surfaces[active].surface_lift
 	var axis := -cam.global_basis.z
-	return Vector3((uv_origin + lift - cam.global_position).dot(axis), uv_du.dot(axis), uv_dv.dot(axis))
+	return Vector3((uv_origin - cam.global_position).dot(axis), uv_du.dot(axis), uv_dv.dot(axis))
 
 
 func _sync_terminal_defocus_tint() -> void:

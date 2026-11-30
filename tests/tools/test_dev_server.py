@@ -69,7 +69,7 @@ class DevServerTests(unittest.TestCase):
     def test_safe_restart_saves_checkpoint_and_never_closes_sessions(self):
         self.invoke(["invalid", "2"])
         self.assertEqual(self.commands, [
-            ("session", "list", "--json"), ("checkpoint", "save"),
+            ("session", "list", "--json"), ("checkpoint", "save", "--tag", "auto"),
             ("server", "restart"), ("session", "list", "--json"),
         ])
 
@@ -81,7 +81,7 @@ class DevServerTests(unittest.TestCase):
     def test_reset_creates_fresh_session_before_closing_only_original_sessions(self):
         self.invoke(["3", "RESTART"])
         self.assertEqual(self.commands, [
-            ("session", "list", "--json"), ("checkpoint", "save"),
+            ("session", "list", "--json"), ("checkpoint", "save", "--tag", "auto"),
             ("server", "restart"), ("session", "list", "--json"),
             ("session", "new", "-d"), ("session", "kill", "-t", "$1"),
             ("session", "list", "--json"),

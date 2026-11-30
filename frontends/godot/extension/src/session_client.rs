@@ -59,19 +59,33 @@ impl SessionClient {
 }
 #[godot_api]
 impl SessionClient {
+    /// `pending` plus the per-field operations from the layout the user saw
+    /// to the one they made, coalesced to one per field (see
+    /// `workspace_core::layout_ops`). JSON in, JSON array out, or `{"error"}`.
     #[func]
-    fn rebase_workspace_tab(&self, input: GString) -> GString {
+    fn layout_operations(&self, pending: GString, seen: GString, after: GString) -> GString {
         let result = (|| -> Result<Value> {
-            use graffitty_workspace_core::{merge::{TabPatch, rebase_settings}, state::TabSettings, tiling::TabLayout};
-            let value: Value = serde_json::from_str(&input.to_string())?;
-            let before: TabLayout = serde_json::from_value(value["before"]["layout"].clone())?;
-            let after: TabLayout = serde_json::from_value(value["after"]["layout"].clone())?;
-            let current: TabLayout = serde_json::from_value(value["current"]["layout"].clone())?;
-            let layout = TabPatch::between(&before, &after)?.rebase(&current)?;
-            let before_settings: TabSettings = serde_json::from_value(value["before"]["settings"].clone())?;
-            let after_settings: TabSettings = serde_json::from_value(value["after"]["settings"].clone())?;
-            let current_settings: TabSettings = serde_json::from_value(value["current"]["settings"].clone())?;
-            Ok(json!({"layout":layout,"settings":rebase_settings(&before_settings,&after_settings,&current_settings)?}))
+            use graffitty_workspace_core::{layout_ops::{LayoutOp, coalesce, diff}, tiling::TabLayout};
+            let mut ops: Vec<LayoutOp> = serde_json::from_str(&pending.to_string()).context("Pending operations")?;
+            let seen: TabLayout = serde_json::from_str(&seen.to_string()).context("Seen layout")?;
+            let after: TabLayout = serde_json::from_str(&after.to_string()).context("Edited layout")?;
+            ops.extend(diff(&seen, &after)?);
+            Ok(serde_json::to_value(coalesce(&ops))?)
+        })();
+        match result { Ok(value) => value, Err(error) => json!({"error":format!("{error:#}")}) }.to_string().as_str().into()
+    }
+
+    /// This client's operations replayed on the owner's current layout:
+    /// `sent` (the in-flight request's `applied`), then `queued`. Returns
+    /// `{"layout", "changed", "conflicts", "applied"}`, or `{"error"}`.
+    #[func]
+    fn replay_layout_operations(&self, current: GString, sent: GString, queued: GString) -> GString {
+        let result = (|| -> Result<Value> {
+            use graffitty_workspace_core::{layout_ops::{LayoutOp, replay}, tiling::TabLayout};
+            let current: TabLayout = serde_json::from_str(&current.to_string()).context("Owner layout")?;
+            let sent: Vec<LayoutOp> = serde_json::from_str(&sent.to_string()).context("Sent layout operations")?;
+            let queued: Vec<LayoutOp> = serde_json::from_str(&queued.to_string()).context("Queued layout operations")?;
+            Ok(serde_json::to_value(replay(&current, &sent, &queued)?)?)
         })();
         match result { Ok(value) => value, Err(error) => json!({"error":format!("{error:#}")}) }.to_string().as_str().into()
     }

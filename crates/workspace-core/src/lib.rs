@@ -1,7 +1,7 @@
 //! Engine-independent workspace layout, tiling and graph policy.
 pub mod graph;
 mod graph_journal;
-pub mod merge;
+pub mod layout_ops;
 pub mod navigation;
 pub mod pane_id;
 pub mod checkpoint;

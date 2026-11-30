@@ -39,3 +39,21 @@ func test_retained_pane_keeps_its_own_page_view() -> void:
 	expect(retained != null and retained.get_size() == Vector2(8, 4), "A freed page view leaves the retained copy drawable")
 	copy.free()
 	pane.free()
+
+func test_departing_pane_keeps_its_own_model_view() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	var pane := Control.new()
+	tree.root.add_child(pane)
+	var picture := TextureRect.new()
+	pane.add_child(picture)
+	var model := SubViewport.new()
+	model.size = Vector2i(24, 32)
+	pane.add_child(model)
+	picture.texture = model.get_texture()
+	var copy := preload("res://scenes/RetainedPresentation.gd").control(pane)
+	pane.free()
+	var retained := copy.get_child(0) as TextureRect
+	var view := copy.get_child(1) as SubViewport
+	expect(retained.texture == view.get_texture(), "The departing picture samples its own model viewport")
+	expect(retained.texture.get_size() == Vector2(24, 32), "The model picture survives the session switch")
+	copy.free()

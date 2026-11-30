@@ -195,6 +195,28 @@
         return Join-Path $state 'graffitty\server.update.json'
     }
 
+    # Whether a session server runs. It locks server.lock until it exits. A
+    # server that crashed or ended with Windows leaves its server.json behind,
+    # which gft 0.0.6 and earlier take for a running server.
+    function Test-GraffittyServerRunning {
+        $lock = Join-Path (Split-Path -Parent (Get-GraffittyParkedRecord)) 'server.lock'
+        if (-not [IO.File]::Exists($lock)) { return $false }
+        try {
+            $stream = [IO.FileStream]::new($lock, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+        } catch {
+            return $true
+        }
+        try {
+            $stream.Lock(0, 1)
+            $stream.Unlock(0, 1)
+            return $false
+        } catch [IO.IOException] {
+            return $true
+        } finally {
+            $stream.Dispose()
+        }
+    }
+
     function Expand-GraffittyArchive {
         param([string]$Archive, [string]$Staging)
         # Expand-Archive takes minutes on an archive of this size in 5.1.
@@ -351,7 +373,7 @@
             # installed gft first saves a checkpoint, closes the windows,
             # leaves the terminals running in their holder processes and moves
             # aside the files a holder still runs from.
-            if (Test-Path -LiteralPath $gft -PathType Leaf) {
+            if ((Test-Path -LiteralPath $gft -PathType Leaf) -and (Test-GraffittyServerRunning)) {
                 $code = Invoke-GraffittyTool $gft @('internal', 'update', 'prepare')
                 # 0 = done, 2 = this gft is too old to know the command (carry
                 # on without it), anything else = failed.

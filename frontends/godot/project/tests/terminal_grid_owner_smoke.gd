@@ -7,7 +7,7 @@ func expected_grid(terminal) -> Vector2i:
 	return Vector2i(clampi(int(usable.x / cell.x), 20, 500), clampi(int(usable.y / cell.y), 5, 300))
 
 func synchronized(terminal, expected: Vector2i) -> bool:
-	var connection = host.get_parent().connection
+	var connection = host.session_backend.connection
 	var id: int = host.active_session_id
 	for pane in connection.topology.panes:
 		if int(pane.id) == id:
@@ -32,7 +32,7 @@ func play() -> void:
 	terminal.set_live_font_config(PackedStringArray(["/missing/client-only-font.ttf"]), "Missing client font", PackedStringArray())
 	terminal.set_live_cell_metrics(32.0, 2.0, 2.0)
 	check(terminal.get_live_font_size() == original_font and terminal.get_cell_size() == original_cell, "Client font configuration cannot override owner fonts or metrics")
-	var connection = host.get_parent().connection
+	var connection = host.session_backend.connection
 	var faces: Array = connection.fonts_for(host.active_session_id).faces
 	var manifest: Array = connection.topology.terminal_font.faces
 	for index in faces.size():

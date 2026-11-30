@@ -121,6 +121,15 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(newest.parent.stat().st_mode & 0o777, 0o700)
         self.assertFalse(list(self.state.rglob("*.tmp")))
 
+    def test_unreadable_checkpoint_does_not_hide_restorable_entries(self):
+        good = self.save("--tag", "auto")
+        broken = good.with_name("checkpoint-zzz.json")
+        broken.write_text("{}")
+        self.assertEqual([item["path"] for item in self.run_cli("list", "--tag", "auto")], [str(good)])
+        self.run_cli("restore", "--tag", "auto", "--checkpoint", "0", "--prepare-only")
+        self.run_cli("restore", "--tag", "auto", "--checkpoint", str(broken), "--prepare-only", success=False)
+        self.assertTrue(broken.exists())
+
     def test_invalid_capture_does_not_prune_good_history(self):
         good = self.save()
         self.document["windows"] = []

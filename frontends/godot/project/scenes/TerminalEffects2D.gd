@@ -6,6 +6,9 @@ const Config := preload("res://scenes/Effects.gd")
 const Particles := preload("res://scenes/TerminalParticles2D.gd")
 const Trail := preload("res://scenes/CursorTrail2D.gd")
 signal typed(uv: Vector2)
+## Every keystroke, with effects off or no cursor cell too: workspace
+## interaction (typing returns to Main View) must not depend on effects.
+signal input_activity
 var effect_control := preload("res://scenes/EffectControl.gd").new()
 var enabled := true
 var automatic := true
@@ -96,7 +99,10 @@ func bind_terminal(node: Node, supplied_material: ShaderMaterial, mapping: Calla
 
 
 func _on_keystroke(cell: Vector2i, _unicode: int) -> void:
-	if not enabled or not is_instance_valid(terminal):
+	if not is_instance_valid(terminal):
+		return
+	input_activity.emit()
+	if not enabled:
 		return
 	var grid: Vector2i = terminal.get_grid_size()
 	if grid.x <= 0 or grid.y <= 0 or cell.x < 0 or cell.y < 0:

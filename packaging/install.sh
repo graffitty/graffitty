@@ -414,7 +414,7 @@ finish_update() {
   else
     warn "the running Graffitty was not restarted: $result
   Its terminals keep running on the previous version. To move them to this one:
-    gft checkpoint save && gft server restart"
+    gft checkpoint save --tag auto && gft server restart"
   fi
 }
 

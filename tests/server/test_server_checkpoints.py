@@ -343,7 +343,7 @@ class ServerCheckpoints(unittest.TestCase):
                     move(root / "session-owner")
                     event("SessionEnd")
                     deadline = time.monotonic() + 4
-                    while newest_directory() != str(root / "session-owner"):
+                    while Path(newest_directory()).resolve() != owner.directory.resolve():
                         self.assertLess(time.monotonic(), deadline, "the session's end was not saved promptly")
                         time.sleep(.05)
                     # Entries closer together than the interval replace each other.

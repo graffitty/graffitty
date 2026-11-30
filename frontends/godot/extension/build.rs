@@ -87,6 +87,7 @@ fn main() {
         .compile("graffitty-window-frame");
     println!("cargo:rustc-link-lib=comctl32");
     println!("cargo:rustc-link-lib=dwmapi");
+    println!("cargo:rustc-link-lib=shell32");
     println!("cargo:rustc-link-lib=user32");
     println!("cargo:rerun-if-changed=src/window_frame_windows.cpp");
     if target.ends_with("windows-msvc") {

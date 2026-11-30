@@ -29,6 +29,7 @@ var applying := false
 var closing_window := false
 var transferring := false
 var moving_presentation := false
+var desktop_connecting := false
 var presentation_tabs: Array = []
 var primary_presentation := true
 var host_bound := false
@@ -81,7 +82,7 @@ func _ready() -> void:
 	view_save_timer.wait_time = .4
 	view_save_timer.timeout.connect(_save_view)
 	add_child(view_save_timer)
-	get_window().close_requested.connect(request_close_window)
+	if not desktop_connecting: get_window().close_requested.connect(request_close_window)
 	get_window().focus_entered.connect(_follow_server_language)
 	if not federated: connection.authenticated.connect(_follow_server_language)
 	get_node("/root/Localization").changed.connect(_refresh_localized_status)
@@ -285,7 +286,7 @@ func _refresh_localized_status() -> void:
 ## restores a parked remote view, or quits.
 func _local_session_closed() -> void:
 	var target := ""
-	if not transferring and not closing_window and is_instance_valid(host):
+	if not transferring and not closing_window:
 		target = _local_fallback_session()
 	if not target.is_empty():
 		fallback_target = target
@@ -346,7 +347,7 @@ func _remote_sessions_changed(reopen := false) -> void:
 		if not creating_session:
 			_empty_session_attempted = false
 			_empty_session_failed = false
-	if get_node("/root/TerminalApplication").desktop_presentation(self).parked:
+	if get_node("/root/TerminalApplication").desktop_presentation(self).parked and not desktop_connecting:
 		_hide_empty_session()
 		return
 	if connection.connected and connection.sessions_known and connection.workspace.is_empty() and connection.available_sessions.is_empty():
@@ -429,6 +430,55 @@ func _status(message: String) -> void:
 		_show_remote_unavailable.call_deferred()
 
 
+func release_desktop_view() -> Node:
+	var departing: Node = host
+	view_state.capture(host, [connection])
+	view_save_timer.stop()
+	connection.subscribe([])
+	for object in [host, host.workspace_view]:
+		for info in object.get_signal_list():
+			for entry in object.get_signal_connection_list(info.name):
+				if entry.callable.get_object() == self:
+					object.disconnect(info.name, entry.callable)
+	host = null
+	host_bound = false
+	return departing
+
+func bind_desktop_view(shared: Node, fly: bool, side: float) -> void:
+	host = shared
+	host.set_meta("desktop_client", self)
+	host.server_chooser = server_chooser
+	host.session_switch_in_progress = true
+	host.world.begin_session_transition(fly and host.presentation_active, side)
+	applying = true
+	_clear_desktop_mirrors()
+	applying = false
+	host.session_backend = preload("res://scenes/session/RemoteSessionBackend.gd").new(connection)
+	host.session_backend.fit_main_view = host.application.fit_main_view
+	host.session_backend.workspace_rejected.connect(func():
+		workspace_signature = ""
+		topology_signature = "")
+	server_epoch = connection.epoch
+	switching_peer = connection
+	switching_topology_generation = -1
+	topology_signature = ""
+	workspace_signature = ""
+	_bind_host()
+	_refresh()
+
+func _clear_desktop_mirrors() -> void:
+	# IDs on different PCs can overlap. Drop the old mirrors after capturing
+	# their pixels and before binding any destination input or layout.
+	host.layout_transaction = true
+	for id in host.sessions.keys(): host._remove_session_mirror(id)
+	for chromium in host.chromiums.values():
+		chromium.release_rendering()
+		chromium.queue_free()
+	host.chromiums.clear()
+	host.workspace_view._sync_video_layers()
+	host.workspace_layout.tabs.clear()
+	host.layout_transaction = false
+
 func _bind_host() -> void:
 	if host_bound: return
 	host_bound = true
@@ -447,7 +497,7 @@ func _bind_host() -> void:
 	host.session_added.connect(_bind_terminal_input)
 	for id in host.sessions: _bind_terminal_input(id)
 	host.ui_changed.connect(_follow_server_language)
-	host.ui_changed.connect(host.refresh_sessions_menu.call_deferred)
+	if not host.ui_changed.is_connected(host.refresh_sessions_menu.call_deferred): host.ui_changed.connect(host.refresh_sessions_menu.call_deferred)
 	host.ui_changed.connect(func():
 		settings.startup_world = host.current_plugin
 		if not applying: host.session_backend.commit_workspace(host)
@@ -517,6 +567,17 @@ func _refresh() -> void:
 
 
 func _refresh_body() -> void:
+	if desktop_connecting:
+		var window := get_window()
+		if not window.has_meta("desktop_pending_client") or window.get_meta("desktop_pending_client") != self:
+			desktop_connecting = false
+			applying = true
+			return
+		if connection.fonts_ready() and connection.session_view_ready(connection.workspace) and not connection.topology.tabs.is_empty():
+			desktop_connecting = false
+			get_window().remove_meta("desktop_pending_client")
+			get_node("/root/TerminalApplication").present_desktop_client(self)
+		return
 	# Session-list and font updates may arrive before the new topology. Keep
 	# the departing capture until the selected session's panes actually arrive.
 	if federated and switching_peer not in connection.connections:
@@ -554,7 +615,14 @@ func _refresh_body() -> void:
 			host.application.retire_empty_host.call_deferred(host, true)
 			applying = false
 			return
-		_release_host()
+		if is_instance_valid(host) and host.has_meta("desktop_client"):
+			host.session_switch_in_progress = true
+			_clear_desktop_mirrors()
+			host.session_switch_in_progress = false
+			host.layout_root.hide()
+			topology_signature = ""
+			workspace_signature = ""
+		else: _release_host()
 		status.text = "Workspace is empty — connect to open a terminal"
 		if federated:
 			host_empty.emit()
@@ -568,7 +636,10 @@ func _refresh_body() -> void:
 		server_epoch = connection.epoch
 		topology_signature = ""
 		workspace_signature = ""
-		_release_host()
+		if is_instance_valid(host) and host.has_meta("desktop_client"):
+			host.session_switch_in_progress = true
+			_clear_desktop_mirrors()
+		else: _release_host()
 	# A parked view (for example the source of a Sessions-panel drop preview)
 	# can still apply topology, but must not draw over the view replacing it.
 	if not federated and connection.connected and is_instance_valid(host) and not host.application.desktop_presentation(self).parked:
@@ -601,7 +672,10 @@ func _refresh_body() -> void:
 		# A server supplies sessions and layout, never this window's renderer.
 		host.current_plugin = str(settings.get("startup_world", preload("res://config/UserConfig.gd").world_path(OS.get_cmdline_user_args())))
 		_install_layout(state, false, switch_tab)
-		add_child(host)
+		if not federated and host.application.opens_windows() and (managed or settings.get("shared_local", false)):
+			host.set_meta("desktop_client", self)
+			get_window().add_child(host)
+		else: add_child(host)
 		_bind_host()
 		# Fresh client navigation already fits Main View. Inspecting a pane here
 		# enters overview during startup and can land before layout is ready.
@@ -794,6 +868,36 @@ static func terminal_definitions(state: Dictionary) -> Array[Dictionary]:
 	return definitions
 
 
+## Keeps a held gesture's preview in `tree` (the owner's incoming layout):
+## the held windows' rectangles, the physics anchor, and the tiles while
+## every pane they hold is still in the tab (a pane the owner added stays
+## untiled until release, when the resize meets the owner's new split and is
+## reported). Released, the preview is committed against the gesture's base
+## (RemoteSessionBackend.note_presented). False: held tiles could not be
+## kept (the owner closed a pane in them).
+static func keep_held_preview(previous_tree: Dictionary, tree: Dictionary, held: Dictionary) -> bool:
+	for key in held.get("windows", []):
+		var retained := Layout.find(previous_tree, key)
+		var incoming := Layout.find(tree, key)
+		if retained.is_empty() or incoming.is_empty(): continue
+		incoming.rect = retained.rect
+	var fields: Array = held.get("fields", [])
+	if "physics_anchor" in fields and previous_tree.has("physics_anchor"): tree.physics_anchor = previous_tree.physics_anchor
+	if "tiles" not in fields or not previous_tree.get("tiles") is Dictionary: return true
+	var present := Layout.keys(tree)
+	if not tile_panes(previous_tree.tiles).all(func(key): return key in present): return false
+	tree.tiles = previous_tree.tiles.duplicate(true)
+	return true
+
+
+static func tile_panes(node: Dictionary) -> Array[String]:
+	var result: Array[String] = []
+	if node.has("pane"): result.append(str(node.pane))
+	for child in node.get("children", []): result.append_array(tile_panes(child))
+	result.sort()
+	return result
+
+
 func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> void:
 	var authoritative: bool = state.get("authoritative_layout", false)
 	var snapshot: Dictionary = state.get("workspace_state", {})
@@ -846,6 +950,10 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 		for id in ids:
 			if host.world._surface_for_session(id) < 0:
 				host.world.add_terminal_window(id, int(tab_ordinals.get(id, -1)))
+	# What each tab's held gesture edits, read while the tabs still exist.
+	var held := {}
+	if preserve and is_instance_valid(host.workspace_view):
+		for id in previous: held[id] = host.workspace_view.held_layout(previous[id])
 	host.set_tabs(definitions)
 	host.workspace_layout.tabs.clear()
 	var ordered: Array = state.tabs.duplicate()
@@ -877,19 +985,23 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 		var editing_graph: bool = tools != null and tools.tab_id == int(tab.id) and not tools.before.is_empty()
 		if preserve and editing_graph and previous.has(int(tab.id)) and previous[int(tab.id)].has("graph_visual"):
 			layout.graph_visual = previous[int(tab.id)].graph_visual
+		# A held gesture (pane drag or resize, divider, tile move, graph edit)
+		# commits on release, against what it edits as it was when it began.
+		var holding: Dictionary = held.get(int(tab.id), {}).duplicate(true)
+		if editing_graph:
+			if holding.is_empty(): holding = {"windows": [], "fields": []}
+			holding.fields.append("graph_visual")
 		if preserve and previous.has(int(tab.id)) and not host.application.checkpoints.importing:
 			var local_focus: String = str(previous[int(tab.id)].get("focused", ""))
 			if local_focus in Layout.keys(layout.tree, true): layout.focused = local_focus
 			# Geometry is committed on release. An unrelated topology update
-			# during a held drag must not move the pane out from under the hand.
-			for key in host.workspace_view.panes:
-				var pane: Control = host.workspace_view.panes[key]
-				if not (pane._dragging or pane._resizing): continue
-				var retained := Layout.find(previous[int(tab.id)].tree, key)
-				var incoming := Layout.find(layout.tree, key)
-				if retained.is_empty() or incoming.is_empty(): continue
-				incoming.rect = retained.rect
-				if pane._dragging: layout.tree.physics_anchor = key
+			# during a held gesture must not undo its preview.
+			if not keep_held_preview(previous[int(tab.id)].tree, layout.tree, holding):
+				# The divider's tiles name a pane the owner closed: the drag
+				# ends here and says so, instead of releasing into nothing.
+				host.workspace_view.drop_tile_resize(int(tab.id))
+				if host.session_backend.has_method("report_dropped"):
+					host.session_backend.report_dropped("tiles were changed elsewhere; the divider drag is dropped")
 		if preserve and not authoritative and Layout.keys(layout.tree).has(focused):
 			layout.focused = focused
 		if mirrors.has(int(tab.id)):
@@ -897,6 +1009,10 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			mirror.clear()
 			mirror.merge(layout)
 			layout = mirror
+		# What this window now shows, with its own focus, is the base of its
+		# next layout edit; a held gesture keeps the base it began from.
+		if host.session_backend.has_method("note_presented"):
+			host.session_backend.note_presented(int(tab.id), preload("res://scenes/session/ServerWorkspace.gd").encode_tab(layout), holding)
 		host.workspace_layout.tabs.append(layout)
 		host.application.reserve_id(int(tab.id))
 	if authoritative:
@@ -931,7 +1047,8 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 		host.select_workspace(host.workspace_layout.active, true)
 	elif preserve:
 		var wanted: String = str(host.workspace_layout.tab(host.workspace_layout.active).get("focused", ""))
-		if host.pane_focus != wanted:
+		# Identical pane keys on two computers still refer to different live mirrors.
+		if host.session_switch_in_progress or host.pane_focus != wanted:
 			host.select_workspace(host.workspace_layout.active, true)
 		else:
 			host._refresh_workspace_layout()
@@ -1368,12 +1485,23 @@ func close_ssh_tunnel() -> void:
 
 func detach() -> void:
 	close_ssh_tunnel()
+	var app: Node = get_node("/root/TerminalApplication")
+	if app.desktop_presentation(self).parked and not is_instance_valid(host):
+		var window := get_window()
+		if window.has_meta("desktop_pending_client") and window.get_meta("desktop_pending_client") == self:
+			window.remove_meta("desktop_pending_client")
+		connection.disconnect_remote()
+		queue_free()
+		return
 	if local_return != null and local_return.parked and is_instance_valid(local_return.client):
 		var window := get_window()
+		if is_instance_valid(host) and host.has_meta("desktop_client"):
+			get_node("/root/TerminalApplication").present_desktop_client(local_return.client)
+
 		connection.disconnect_remote()
 		_release_host()
 		if window.close_requested.is_connected(request_close_window): window.close_requested.disconnect(request_close_window)
-		local_return.restore(window)
+		if local_return.parked: local_return.restore(window)
 		queue_free()
 		return
 	connection.disconnect_remote()
@@ -1389,6 +1517,12 @@ func _exit_tree() -> void:
 	# transport and signals connected while the host changes native windows.
 	if moving_presentation or (is_instance_valid(host) and host.moving_window): return
 	close_ssh_tunnel()
+	if is_instance_valid(host) and host.has_meta("desktop_client") and host.is_inside_tree() and is_queued_for_deletion():
+		# The Window is removing this client. Retire its sibling after the
+		# tree unlocks, before it can render against the released transport.
+		host.process_mode = Node.PROCESS_MODE_DISABLED
+		host.queue_free()
+		host = null
 	connection.set_block_signals(true)
 	connection.disconnect_remote()
 	# Startup validation can exit before _ready attaches these owned nodes.

@@ -123,6 +123,7 @@ func _ready() -> void:
 	_foreground_canvas_2d.add_child(effects_2d)
 	effects_2d.configure(fx_cfg)
 	effects_2d.typed.connect(_typed_2d)
+	effects_2d.input_activity.connect(func(): workspace_typed.emit())
 	flight_overlay = preload("res://scenes/FlightOverlay3D.gd").new(_foreground_clip_2d)
 	flight_overlay.name = "FlightOverlay3D"
 	add_child(flight_overlay)
@@ -248,22 +249,24 @@ func _clear_switch_visuals() -> void:
 
 func begin_session_transition(animate := true, side := 1.0) -> void:
 	session_flight_side = side
-	_end_transition_2d(true)
+	var capture_sheet := sheet_2d.visible
+	if animate: _retire_displayed_layers()
+	_end_transition_2d(not animate)
 	if session_transition_capture.has("layer"):
 		session_transition_capture.layer.queue_free()
 	session_transition_capture.clear()
-	_set_session_transition_active(animate and fx_cfg.scene.session_switch.effect != "none" and fx_enabled and effect_control.allows("session_switch"))
+	_set_session_transition_active(animate and session_flight_allowed())
 	if not session_transition_active or active < 0: return
 	var snapshot := Transition2D.new()
 	_foreground_canvas_2d.add_child(snapshot)
-	snapshot.build(self)
+	if capture_sheet: snapshot.build(self)
 	snapshot.hide()
 	session_transition_capture = {"layer": snapshot,
 		"camera": _canvas_camera_frame(camera_2d.position, camera_2d.zoom)}
 
 func finish_session_transition() -> void:
 	if session_transition_capture.is_empty(): return
-	_end_transition_2d(true)
+	_end_transition_2d()
 	session_transition_active = true
 	_transition_out = session_transition_capture.layer
 	camera_motion.reset(session_transition_capture.camera)
@@ -291,7 +294,7 @@ func _goto(index: int, instant: bool) -> void:
 	if not host.session_switch_in_progress: _set_session_transition_active(false)
 	tab_fx_direction = _tab_direction(previous, index)
 	var animate: bool = previous >= 0 and not instant and not host.session_switch_in_progress and tab_fx and effect_control.allows("tab_switch") and fx_enabled
-	if not animate: _end_transition_2d(true)
+	if not animate: _end_transition_2d(not host.session_switch_in_progress)
 	# Retarget from the displayed pose and velocity, including an interrupted
 	# flight or typing zoom. Depth, rather than magnification, matches Flat 3D.
 	camera_motion.frame = _canvas_camera_frame(camera_2d.position, camera_2d.zoom)
@@ -374,13 +377,12 @@ func _canvas_camera_target() -> Dictionary:
 		center = _navigation_camera_center()
 		reference_zoom = view.navigation_zoom
 		reference_center = view.navigation_center
-	# Flat's decal sits 0.06 units ahead of its reference plane. Preserve that
-	# small apparent magnification so the same pane edges land on the same pixels.
-	var flat_distance := 20.0 * maxf(logical.x / logical.y,1.0)
-	var apparent_zoom := maxf(zoom,0.01) / maxf(1.0 - TERMINAL_SURFACE_LIFT * zoom / flat_distance,0.01)
+	# Flat 3D fits its camera to the drawn sheet, so the same pane edges land
+	# on the same pixels at the plain zoom.
+	var apparent_zoom := maxf(zoom,0.01)
 	var candidate := _canvas_camera_frame(center, physical * apparent_zoom)
 	if not adaptive: return candidate
-	var reference_apparent := maxf(reference_zoom, .01) / maxf(1.0 - TERMINAL_SURFACE_LIFT * reference_zoom / flat_distance, .01)
+	var reference_apparent := maxf(reference_zoom, .01)
 	var reference := _canvas_camera_frame(reference_center, physical * reference_apparent)
 	# Keep a stable depth and express the entire zoom in the lens. Only the
 	# final fitted destination is eased, not a correction to an easing camera.
@@ -429,9 +431,7 @@ func _workspace_projection_frame() -> Array:
 func title_navigation_scale(_point: Vector2) -> float:
 	var view: Control = host.workspace_view
 	var zoom: float = view.navigation_zoom if view.uses_navigation_camera() else 1.0
-	var logical := _sheet_size()
-	var distance := 20.0 * maxf(logical.x / logical.y, 1.0)
-	return maxf(1.0 - TERMINAL_SURFACE_LIFT * zoom / distance, .01) / maxf(zoom, .01)
+	return 1.0 / maxf(zoom, .01)
 
 
 func sheet_point_at(fraction: Vector2) -> Vector2:
@@ -448,7 +448,6 @@ func _typed_2d(_uv: Vector2) -> void:
 	fx_camera.resume_projection()
 	effect_control.pulse()
 	fx_last_key = fx_time
-	workspace_typed.emit()
 	var frame: Dictionary = fx_cfg.frame(str(fx_cfg.behavior.active_state))
 	if effect_control.allows("camera.shake"):
 		fx_camera.typed(float(frame["camera.shake_px"]),float(frame["camera.shake_seconds"]))
@@ -509,8 +508,7 @@ func _terminal_presentation_frame(point: Vector2) -> Variant:
 		return null
 	return _terminal_sheet_origin() + point * _terminal_sheet_scale()
 
-func _start_transition_2d() -> void:
-	var capture_live_sheet := sheet_2d.visible
+func _retire_displayed_layers() -> void:
 	# An interrupted flight keeps its visible layers and retires them smoothly.
 	for layer in [_transition_out, _transition_in]:
 		if is_instance_valid(layer):
@@ -521,6 +519,10 @@ func _start_transition_2d() -> void:
 		_transition_stale.pop_front().queue_free()
 	_transition_out = null
 	_transition_in = null
+
+func _start_transition_2d() -> void:
+	var capture_live_sheet := sheet_2d.visible
+	_retire_displayed_layers()
 	if capture_live_sheet:
 		_transition_out = Transition2D.new()
 		_foreground_canvas_2d.add_child(_transition_out)

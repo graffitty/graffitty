@@ -283,7 +283,7 @@ static func status_text(row: Dictionary) -> String:
 		return "[!] " + label
 	if status.begins_with("cancelled"): return "[-] " + label
 	if row.pending: return ("[ ] " if status == "queued in Graffitty" else "[~] ") + label
-	if status in ["sent to receiver", "submitted", "delivered"]: return "[x] " + label
+	if status in ["sent to receiver", "submitted", "delivered", "received in conversation"]: return "[x] " + label
 	return "[?] " + label
 
 static func status_label(status: String) -> String:

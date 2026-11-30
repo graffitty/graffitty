@@ -40,7 +40,7 @@ static func applicable(host: Node, action: String) -> bool:
 	match action:
 		"NewWindow":
 			return not preload("res://scenes/input/InteractionProfile.gd").touch_controls()
-		"NewPaneLeft", "NewPaneRight", "NewPaneAbove", "NewPaneBelow", "ResizeToFitMain", "FitToMainArea", "Overview", "ToggleTiling", "RenamePane", "ClosePane":
+		"NewPaneLeft", "NewPaneRight", "NewPaneAbove", "NewPaneBelow", "ResizeToFitMain", "FitToMainArea", "FitToAllPanes", "Overview", "ToggleTiling", "RenamePane", "ClosePane":
 			return view
 		"FitToPane":
 			return view and host.workspace_view.pane_rects.has(host.pane_focus)
@@ -131,6 +131,7 @@ static func run(host: Node, action: String, params: Dictionary = {}) -> bool:
 		"ResizeToFitMain": host.workspace_view.resize_to_fit_main()
 		"FitToPane": host.workspace_view.toggle_fit_pane(host.pane_focus)
 		"FitToMainArea": host.workspace_view.fit_to_main_area()
+		"FitToAllPanes": host.workspace_view.toggle_fit_all()
 		"Overview": host.workspace_view.show_overview()
 		"ToggleTiling": host.workspace_view.toggle_tiling()
 		"ToggleFiletree": host.prefix_commands.filetree.toggle(host)

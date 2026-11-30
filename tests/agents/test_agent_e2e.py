@@ -278,7 +278,7 @@ def run_live_case(case, args, directory, runtime):
         private_json(claude_home / 'settings.json', {'model': args.claude_model, 'fallbackModel': [],
                      'availableModels': [args.claude_model], 'enforceAvailableModels': True})
         for provider in ('codex', 'claude'):
-            result = subprocess.run([str(server), 'integrate', provider, '--apply'],
+            result = subprocess.run([str(server), 'integrate', 'agent', provider, '--apply'],
                                     cwd=work, env=env, capture_output=True, timeout=20)
             if result.returncode:
                 return {'status': 'FAIL', 'reason': f'{provider} isolated integration setup failed'}

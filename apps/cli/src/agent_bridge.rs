@@ -90,7 +90,7 @@ fn find_transcript(dir: &Path, name: &str, depth: u8) -> Option<PathBuf> {
 }
 /// Bind only files open in this process. A shared daemon's files identify
 /// the daemon, so they cannot establish which frontend owns a thread.
-fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
+pub(crate) fn codex_identity(paths: &[PathBuf]) -> Value {
     let mut threads = std::collections::BTreeMap::<String, (PathBuf, Option<PathBuf>)>::new();
     let mut subagents = std::collections::HashSet::new();
     for path in paths {
@@ -102,7 +102,8 @@ fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
         } else if name.starts_with("rollout-") && name.ends_with(".jsonl") {
             use std::io::BufRead;
             let record = fs::File::open(path).ok().and_then(|f| {
-                std::io::BufReader::new(f.take(65536)).lines().next()?.ok()
+                // The first record carries the full instructions (tens of KiB).
+                std::io::BufReader::new(f.take(4 << 20)).lines().next()?.ok()
             }).and_then(|line| serde_json::from_str::<Value>(&line).ok());
             let Some(id) = record.as_ref().filter(|v| v["type"] == "session_meta")
                 .and_then(|v| v["payload"]["id"].as_str())
@@ -132,13 +133,21 @@ fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
     }
     let (id, (home, path)) = threads.into_iter().next().unwrap();
     let mut result = json!({"session_id":id,"provider_home":home,
-        "queue_error":"This Codex process owns its session locally and has no external queue endpoint (local mode, e.g. --no-daemon or incompatible command-line config overrides). Detection and transcript reading work; native message delivery is unavailable."});
+        "discovery_transport":"codex_embedded","queue_error":null});
     if let Some(path) = path {
         result["transcript_path"] = json!(path);
+    }
+    result
+}
+
+fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
+    let mut result = codex_identity(paths);
+    if let Some(path) = result["transcript_path"].as_str().map(PathBuf::from) {
+        let id = &result["session_id"];
         // A long turn can put its start outside the bounded text preview.
         // Reconstruct lifecycle facts independently, including after restart.
         let baseline = root.get("rollout_scan").filter(|scan| scan.is_object()).or(root.get("observed_turn"))
-            .filter(|_| root["session_id"] == id);
+            .filter(|_| &root["session_id"] == id);
         match codex_lifecycle(&path, baseline) {
             Ok(lifecycle) => result.as_object_mut().unwrap().extend(lifecycle.as_object().unwrap().clone()),
             Err(error) => result["discovery_note"] = json!(error.to_string()),
@@ -333,6 +342,7 @@ fn scan_rollout(path: &Path, baseline: Option<&Value>, mut expired: impl FnMut()
     let mut position = offset;
     let mut line = Vec::new();
     let mut outcomes = Vec::new();
+    let mut received = Vec::new();
     while position < end {
         let chunk = reader.fill_buf()?;
         if chunk.is_empty() { break; }
@@ -344,6 +354,11 @@ fn scan_rollout(path: &Path, baseline: Option<&Value>, mut expired: impl FnMut()
         reader.consume(used);
         if newline.is_some() {
             if !skip && let Ok(record) = serde_json::from_slice::<Value>(&line) && record["type"] == "event_msg" {
+                let payload = &record["payload"];
+                if payload["type"] == "item_completed" && payload["item"]["type"] == "UserMessage"
+                    && let Some(id) = payload["item"]["client_id"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                    received.push(id.simple().to_string());
+                }
                 let prior_id = turn["id"].clone();
                 let prior_status = turn["status"].clone();
                 if update_local_turn(&mut turn, &record["payload"], position) {
@@ -368,12 +383,12 @@ fn scan_rollout(path: &Path, baseline: Option<&Value>, mut expired: impl FnMut()
         if expired() { break; }
     }
     if attaching && position < end {
-        return Ok(json!({"rollout_scan":{"attachment_end":end,"rollout_offset":offset,"skip_record":skip,"turn":turn}}));
+        return Ok(json!({"rollout_scan":{"attachment_end":end,"rollout_offset":offset,"skip_record":skip,"turn":turn},"received_event_ids":received}));
     }
     turn["rollout_offset"] = json!(offset);
     if skip { turn["skip_record"] = json!(true); }
     else { turn.as_object_mut().unwrap().remove("skip_record"); }
-    let mut state = json!({"observed_turn":turn,"rollout_scan":null,"turn_outcomes":outcomes});
+    let mut state = json!({"observed_turn":turn,"rollout_scan":null,"turn_outcomes":outcomes,"received_event_ids":received});
     if turn["completion_checkpoint"].is_u64() { state["completion_checkpoint"] = turn["completion_checkpoint"].clone(); }
     if turn["status"].is_string() {
         state["status"] = json!(if turn["status"] == "inProgress" { "busy" } else { "idle" });
@@ -682,7 +697,7 @@ pub fn worker(request: &str) -> Result<Value> {
         "scan" => Ok(scan(&v["roots"])),
         "codex_queue_status" => crate::codex_transport::queue_status(&v["target"]),
         "codex_cancel" => crate::codex_transport::cancel_queue(
-            &v["target"], v["submission_id"].as_str().ok_or("Missing submission ID")?,
+            &v["target"], v["submission_id"].as_str(), v["event_id"].as_str().ok_or("Missing event ID")?,
         ),
         "codex_queue" => crate::codex_transport::queue(
             &v["target"], v["text"].as_str().ok_or("Missing text")?,
@@ -1085,13 +1100,29 @@ mod codex_discovery_tests {
     }
 
     #[test]
+    fn first_graph_message_receipt_survives_initial_rollout_attachment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut file = fs::File::create(&path).unwrap();
+        let id = uuid::Uuid::new_v4();
+        writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":"item_completed",
+            "item":{"type":"UserMessage","client_id":id.to_string()}}})).unwrap();
+        writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"first"}})).unwrap();
+        let partial = scan_rollout(&path, None, || true).unwrap();
+        assert_eq!(partial["received_event_ids"], json!([id.simple().to_string()]));
+        let complete = scan_rollout(&path, partial.get("rollout_scan"), || false).unwrap();
+        assert_eq!(complete["received_event_ids"], json!([]));
+        assert_eq!(complete["turn_outcomes"], json!([]));
+    }
+
+    #[test]
     fn lock_identifies_thread_before_transcript_exists() {
         let id = "11111111-1111-4111-8111-111111111111";
         let v = codex_files(&[PathBuf::from(format!("/custom/codex/thread-writer-locks/{id}.lock"))], &Value::Null);
         assert_eq!(v["session_id"], id);
         assert_eq!(v["provider_home"], "/custom/codex");
         assert!(v.get("transcript_path").is_none());
-        assert!(v["queue_error"].as_str().unwrap().contains("no external queue endpoint"));
+        assert_eq!(v["discovery_transport"], "codex_embedded");
     }
     #[test]
     fn multiple_threads_and_missing_evidence_never_guess() {

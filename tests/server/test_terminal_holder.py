@@ -514,6 +514,17 @@ class TerminalHolderTests(unittest.TestCase):
         self.assertIn("No session server is running", self.gft("internal", "update", "finish"))
         self.assertEqual(self.processes(), set())
 
+    def test_update_steps_ignore_the_descriptor_a_crashed_server_left(self):
+        # A server ended with the computer, or killed, keeps its descriptor.
+        # The installer must not report a running Graffitty because of it.
+        self.start_server()
+        stale = self.descriptor.read_text()
+        self.server.kill()
+        self.server.wait(timeout=10)
+        self.descriptor.write_text(stale)
+        self.assertIn("No session server is running", self.gft("internal", "update", "prepare"))
+        self.assertIn("No session server is running", self.gft("internal", "update", "finish"))
+
     def test_creation_and_close_commit_before_reply(self):
         self.start_server()
         owner = self.descriptor.with_name("server.owner.json")

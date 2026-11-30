@@ -49,7 +49,7 @@ def worker(folder, request):
             queue = folder / active
             entries = json.loads(queue.read_text())
             if op == "codex_queue_status":
-                result = {"outcome":"listed","queued_ids":entries}
+                result = {"outcome":"listed","submissions":{item.removeprefix("submission-"): item for item in entries}}
             else:
                 submission = request["submission_id"]
                 result = {"outcome":"deleted" if submission in entries else "absent"}

@@ -8,6 +8,23 @@ const QUOTA: &str = "Check your API quota and retry later.";
 const MODEL: &str = "Check that your API key can access the transcription model.";
 const FAILED: &str = "Client dictation failed";
 
+// A 150-second WAV stays below both providers' request limits, including base64.
+const MAX_UPLOAD_BYTES: usize = 150 * graffitty_dictation_audio::RATE * 2;
+
+fn next_upload_bytes(pcm: &[u8]) -> usize {
+    if pcm.len() <= MAX_UPLOAD_BYTES {
+        return pcm.len();
+    }
+    // Split at the quietest 20 ms in the last three seconds of the upload.
+    let frame_bytes = graffitty_dictation_audio::FRAME * 2;
+    let start = MAX_UPLOAD_BYTES - 3 * graffitty_dictation_audio::RATE * 2;
+    let frames = pcm[start..MAX_UPLOAD_BYTES].chunks_exact(frame_bytes);
+    let quietest = frames.enumerate().min_by_key(|(_, frame)| {
+        frame.chunks_exact(2).map(|s| i64::from(i16::from_le_bytes([s[0], s[1]])).pow(2)).sum::<i64>()
+    }).unwrap().0;
+    start + quietest * frame_bytes + frame_bytes / 2
+}
+
 struct Request {
     url: &'static str,
     authorization: String,
@@ -16,7 +33,7 @@ struct Request {
 }
 
 fn request(provider: &str, key: &str, pcm: &[u8]) -> Result<Request, &'static str> {
-    if pcm.len() > 48000 * 2 * 60 || pcm.len() % 2 != 0 {
+    if pcm.len() > MAX_UPLOAD_BYTES || pcm.len() % 2 != 0 {
         return Err(FAILED);
     }
     if key.trim().is_empty() || key.chars().any(char::is_control) {
@@ -114,6 +131,18 @@ pub struct ClientDictationProtocol {
 #[godot_api]
 impl ClientDictationProtocol {
     #[func]
+    fn recording_limit_bytes(&self) -> i64 {
+        (graffitty_dictation_audio::MAX_RECORDING_SAMPLES * 2) as i64
+    }
+
+    #[func]
+    fn upload_end(&self, pcm: PackedByteArray, offset: i64) -> i64 {
+        let bytes = pcm.as_slice();
+        let start = (offset as usize).min(bytes.len());
+        (start + next_upload_bytes(&bytes[start..])) as i64
+    }
+
+    #[func]
     fn prepare_request(
         &self,
         provider: GString,
@@ -182,10 +211,25 @@ mod tests {
         assert!(!body.contains("fixture"));
         for provider in ["openai", "gemini"] {
             assert!(request(provider, "fixture", &[1]).is_err());
-            assert!(request(provider, "fixture", &vec![0; 48000 * 2 * 60 + 2]).is_err());
+            assert!(request(provider, "fixture", &vec![0; 48000 * 2 * 150 + 2]).is_err());
             assert!(request(provider, "invalid\r\nheader", &pcm).is_err());
         }
         assert!(request("unknown", "fixture", &pcm).is_err());
+    }
+
+    #[test]
+    fn ten_minutes_are_uploaded_in_order_without_losing_the_tail() {
+        let mut pcm = vec![1; graffitty_dictation_audio::MAX_RECORDING_SAMPLES * 2];
+        let quiet = MAX_UPLOAD_BYTES - 2 * graffitty_dictation_audio::RATE;
+        pcm[quiet..quiet + 2 * graffitty_dictation_audio::FRAME].fill(0);
+        assert_eq!(next_upload_bytes(&pcm), quiet + graffitty_dictation_audio::FRAME);
+        let mut offset = 0;
+        while offset < pcm.len() {
+            let size = next_upload_bytes(&pcm[offset..]);
+            assert!(size > 0 && size <= MAX_UPLOAD_BYTES && size % 2 == 0);
+            offset += size;
+        }
+        assert_eq!(offset, pcm.len());
     }
 
     #[test]

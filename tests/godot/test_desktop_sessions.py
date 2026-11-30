@@ -26,7 +26,7 @@ class DesktopSessionsTests(unittest.TestCase):
                 env[f"XDG_{kind}_HOME"] = str(directory / kind.lower())
             config = directory / "config/graffitty/client.toml"
             config.parent.mkdir(parents=True)
-            config.write_text('[world]\npath="flat-2d"\n[power]\nenabled=false\n[effects]\nprofile="off"\n')
+            config.write_text('[world]\npath="flat-2d"\n[power]\nenabled=false\n[effects]\nprofile="world"\n')
             stack.enter_context(PrivateServer(env, directory, "/bin/sh"))
             connections = []
             for _ in range(2):

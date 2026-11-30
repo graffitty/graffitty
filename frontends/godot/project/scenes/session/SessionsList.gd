@@ -1,4 +1,6 @@
 extends RefCounted
+
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 ## Presentation model only; server-provided named sessions remain authoritative.
 const Authentication := preload("res://scenes/remote/ClientAuthentication.gd")
 const Names := preload("res://scenes/remote/ConnectionName.gd")
@@ -8,12 +10,12 @@ static func icon_path(group: Dictionary) -> String:
 	return "res://scenes/icons/%s.svg" % ("os-" + platform if platform in ["macos", "windows", "linux"] else "monitor")
 
 ## `hidden` hosts hold a session without any window showing it.
-static func collect(hosts: Array, saved: Array, include_local := false, hidden: Array = []) -> Array:
+static func collect(hosts: Array, saved: Array, include_local := false, hidden: Array = [], parked_clients: Array = []) -> Array:
 	var groups := {}
 	var candidates := hosts.duplicate()
 	for host in hosts:
 		if not is_instance_valid(host): continue
-		var client: Node = host.get_parent()
+		var client: Node = DesktopView.owner_of(host)
 		if client != null and "local_return" in client and client.local_return != null and is_instance_valid(client.local_return.client):
 			var parked: Node = client.local_return.client.host
 			if parked not in candidates: candidates.append(parked)
@@ -23,7 +25,7 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 		if not backend.is_remote or not "connection" in backend: continue
 		var connection: Node = backend.connection
 		if not is_instance_valid(connection): continue
-		var client: Node = host.get_parent()
+		var client: Node = DesktopView.owner_of(host)
 		var peers: Array = connection.connections if "connections" in connection else [connection]
 		# A window showing several servers views one of them: its active tab's.
 		var viewed: Node = connection
@@ -45,6 +47,8 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 			if not peer.connected: continue
 			group.peer = peer
 			group.host = host
+			var desktop: Node = client if is_instance_valid(client) and "federated" in client and not client.federated else null
+			group.client = desktop
 			for value in peer.available_sessions:
 				var session := str(value.id)
 				var existing := -1
@@ -55,13 +59,25 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 				# Attached: a connection holds this session. Viewing: a window shows it
 				# now; `viewers` are those windows, so each highlights only its own.
 				var shown: bool = attached and peer == viewed and host not in hidden
-				var row := {"id": session, "name": label, "peer": peer, "host": host, "attached": attached, "viewing": shown, "viewers": [host] if shown else []}
+				var row := {"id": session, "name": label, "peer": peer, "host": host, "client": desktop, "attached": attached, "viewing": shown, "viewers": [host] if shown else []}
 				if existing < 0: group.sessions.append(row)
 				else:
 					var viewers: Array = group.sessions[existing].viewers + row.viewers
 					if row.viewing or (attached and not group.sessions[existing].viewing): group.sessions[existing] = row
 					group.sessions[existing].viewers = viewers
 					group.sessions[existing].viewing = not viewers.is_empty()
+	for client in parked_clients:
+		var peer: Node = client.connection
+		if not peer.connected: continue
+		var key: String = Authentication.profile_url(client.settings) if client.settings.get("transient", false) else peer.url
+		if groups.has(key) and groups[key].connected: continue
+		var local := key == "shared://local"
+		var rows := []
+		for descriptor in peer.available_sessions:
+			rows.append({"id":str(descriptor.id), "name":preload("res://scenes/session/SessionLabel.gd").name_of(descriptor),
+				"peer":peer, "host":null, "client":client, "attached":descriptor.id == peer.workspace, "viewing":false, "viewers":[]})
+		groups[key] = {"id":key,"local":local,"name":"This computer" if local else Names.display({"name":peer.display_name,"hostname":peer.server_hostname,"url":key}),
+			"connected":true,"sessions":rows,"peer":peer,"client":client,"host":null,"platform":peer.server_platform}
 	for settings in saved:
 		var key := str(settings.get("url", ""))
 		if key.is_empty() or (not include_local and key.begins_with("ssh://")): continue
@@ -83,7 +99,8 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 		var ai := order.find(a.id)
 		var bi := order.find(b.id)
 		if ai != bi: return ai >= 0 and (bi < 0 or ai < bi)
-		return a.name.naturalnocasecmp_to(b.name) < 0)
+		var by_name: int = a.name.naturalnocasecmp_to(b.name)
+		return by_name < 0 if by_name != 0 else a.id < b.id)
 	return result
 
 

@@ -47,7 +47,7 @@ func sync_window_area(_host: Node) -> void:
 	pass
 
 
-func note_activity(_host: Node) -> void:
+func note_activity(_host: Node, _claim := true) -> void:
 	pass
 
 

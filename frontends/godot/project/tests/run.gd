@@ -29,7 +29,9 @@ func _initialize() -> void:
 	# Localization tests explicitly switch languages and restore this locale.
 	TranslationServer.set_locale("en_US")
 	# Unit fixtures must not load a developer's startup script or remote server.
-	var isolated := OS.get_cache_dir().path_join("graffitty-unit-%d" % OS.get_process_id())
+	# New on every run and removed at the end: a run with a reused process
+	# id never finds an earlier run's remembered settings.
+	var isolated := OS.get_cache_dir().path_join("graffitty-unit-%d-%d" % [OS.get_process_id(), int(Time.get_unix_time_from_system() * 1000000.0)])
 	for kind in ["CONFIG", "STATE", "DATA", "CACHE"]:
 		OS.set_environment("XDG_%s_HOME" % kind, isolated.path_join(kind.to_lower()))
 	var filter := ""
@@ -96,4 +98,5 @@ func _initialize() -> void:
 		"%d passed, %d failed in %.1f s"
 		% [passed, failed.size(), (Time.get_ticks_msec() - started) / 1000.0]
 	)
+	preload("res://tests/unit/test_case.gd").remove_tree(isolated)
 	quit(0 if failed.is_empty() else 1)

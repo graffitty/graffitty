@@ -15,7 +15,9 @@ class Transport extends Node:
 	var topology_generation := 0
 	var topology_received_revision := 1
 	var sent: Array[Dictionary] = []
+	var activity := 0
 	func wire_id(id: int) -> int: return id
+	func report_main_activity() -> void: activity += 1
 	func send_action(_kind: String, _id: int, values: Dictionary) -> int:
 		sent.append(values.duplicate(true))
 		return 40 + sent.size()
@@ -25,6 +27,7 @@ class View extends Control:
 	var fit := Rect2(0, 34, 1280, 766)
 	var visible_area := Rect2(0, 34, 1280, 766)
 	var panes := {}
+	var pane_rects := {}
 	func window_fit_rect() -> Rect2: return fit
 	func viewport_content_rect() -> Rect2: return visible_area
 
@@ -33,16 +36,28 @@ class Federation extends Node:
 	var connections: Array[Node] = []
 	var owners: Dictionary = {}
 
+class LayoutStub extends RefCounted:
+	var active := 1
+	var tabs := [{"id": 1, "focused": "t1",
+		"tree": {"windows": [{"pane": "t1", "rect": Rect2(8, 42, 1000, 700)}]}}]
+	func containing(_key: String) -> int: return 1
+
 class Host extends Node:
 	var sessions := {}
 	var layout_transaction := false
 	var application := {"checkpoints": {"importing": false}}
 	var workspace_view := View.new()
-	var workspace_layout := {"active": 1, "tabs": [{"id": 1, "focused": "t1",
-		"tree": {"windows": [{"pane": "t1", "rect": Rect2(8, 42, 1000, 700)}]}}]}
+	var workspace_layout := LayoutStub.new()
+	func is_terminal_pane(_key: String) -> bool: return true
 
 
-class TerminalStub extends Node:
+class PaneStub extends Control:
+	var body := Control.new()
+	func _init() -> void:
+		size = Vector2(1000, 700)
+		body.size = Vector2(976, 650)
+
+class TerminalStub extends Control:
 	var grid := Vector2i(80, 24)
 	func get_grid_size() -> Vector2i: return grid
 
@@ -346,15 +361,81 @@ func test_newer_owner_settles_claim_without_a_geometry_refresh() -> void:
 	expect(f.transport.sent.size() == 1, "An unrelated UI refresh cannot overwrite the newer owner's area")
 	release(f)
 
-func test_different_pane_blocks_fit_until_both_clients_show_the_same_pane() -> void:
+func test_an_unconfirmed_claim_never_resizes_the_owners_terminals() -> void:
+	var f := fixture("other")
+	f.backend.attach_claim = false
+	var pane := PaneStub.new()
+	f.host.workspace_view.panes["t1"] = pane
+	f.host.workspace_view.pane_rects["t1"] = Rect2(8, 42, 1000, 700)
+	var terminal := TerminalStub.new()
+	f.host.sessions[1] = {"term": terminal}
+	f.backend.note_activity(f.host)
+	f.backend.sync_pane_grid(f.host, "t1")
+	expect(f.transport.sent.all(func(message): return not message.has("width")), "A claim the server may refuse leaves the owner's grids alone")
+	accept(f)
+	f.backend.sync_pane_grid(f.host, "t1")
+	expect(f.transport.sent.any(func(message): return message.has("width")), "Once this window owns the tab, its layout sizes the grids")
+	terminal.free()
+	pane.body.free()
+	pane.free()
+	release(f)
+
+
+func test_input_on_the_owner_holds_the_area_and_never_claims_again() -> void:
 	var f := fixture("self")
-	f.transport.topology.tabs[0].other_main_panes = ["t2"]
+	f.backend.attach_claim = false
+	f.backend.note_activity(f.host)
+	expect(f.transport.activity == 1 and claims(f).is_empty(), "The owner reports its input instead of claiming")
+	var other := fixture("other")
+	other.backend.attach_claim = false
+	other.backend.note_activity(other.host)
+	expect(other.transport.activity == 0 and claims(other).size() == 1, "A non-owner claims and reports no hold")
+	release(f)
+	release(other)
+
+
+func test_only_discrete_input_claims_main_view() -> void:
+	var Host := preload("res://scenes/TerminalHost.gd")
+	var key := InputEventKey.new(); key.pressed = true
+	var click := InputEventMouseButton.new(); click.pressed = true; click.button_index = MOUSE_BUTTON_LEFT
+	var wheel := InputEventMouseButton.new(); wheel.pressed = true; wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	var touch := InputEventScreenTouch.new(); touch.pressed = true
+	var pan := InputEventPanGesture.new()
+	var drag := InputEventScreenDrag.new()
+	var held := InputEventMouseMotion.new(); held.button_mask = MOUSE_BUTTON_MASK_LEFT
+	var hover := InputEventMouseMotion.new()
+	for event in [key, click, touch]:
+		expect(Host._user_activity(event) == Host.Activity.CLAIM, "%s claims" % event.get_class())
+	for event in [wheel, pan, drag, held]:
+		expect(Host._user_activity(event) == Host.Activity.HOLD, "%s only holds" % event.get_class())
+	expect(Host._user_activity(hover) == Host.Activity.NONE, "Hovering is not activity")
+
+
+func test_a_drag_keeps_the_owners_hold_but_never_claims() -> void:
+	var owner := fixture("self")
+	owner.backend.attach_claim = false
+	owner.backend.note_activity(owner.host, false)
+	expect(owner.transport.activity == 1 and claims(owner).is_empty(), "A drag on the owner keeps its hold")
+	var other := fixture("other")
+	other.backend.attach_claim = false
+	for i in 5: other.backend.note_activity(other.host, false)
+	expect(claims(other).is_empty(), "A drag on another client never takes the area mid-gesture")
+	other.backend.note_activity(other.host)
+	expect(claims(other).size() == 1, "A press does")
+	release(owner)
+	release(other)
+
+
+func test_overview_blocks_fit_until_a_pane_is_back_in_main() -> void:
+	var f := fixture("other")
+	f.backend.attach_claim = false
+	f.host.workspace_layout.tabs[0].focused = ""
 	f.backend.sync_window_area(f.host)
 	f.backend.note_activity(f.host)
 	f.backend.commit_workspace(f.host)
-	expect(f.transport.sent.is_empty(), "Different panes preserve the shared area even for its previous owner")
-	expect(f.backend.content_rect(f.host, FIT) == SERVER, "A different pane uses the stable area")
-	f.transport.topology.tabs[0].other_main_panes = ["t1"]
-	f.backend.sync_window_area(f.host)
-	expect(claims(f).size() == 1, "The same visible pane permits fitting again")
+	expect(f.transport.sent.is_empty(), "Input in Overview leaves the shared area alone")
+	expect(f.backend.content_rect(f.host, FIT) == SERVER, "Overview letterboxes the shared area")
+	f.host.workspace_layout.tabs[0].focused = "t1"
+	f.backend.note_activity(f.host)
+	expect(claims(f).size() == 1, "Input with a pane in Main takes the area, whatever pane another client focuses")
 	release(f)

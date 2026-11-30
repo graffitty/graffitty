@@ -22,6 +22,12 @@ extends MeshInstance3D
 ## curvature, ripple and splash per fragment, and its `vertex()` only carries
 ## depth. Tessellating the screen buys nothing.
 
+## The drawn plane (uv_basis()) moved: canvas, surface_lift or transform
+## changed. Emitted once per frame at most; the world refits its projection.
+signal plane_changed
+
+var _plane_change_queued := false
+
 ## Name the rest of the world knows this surface by.
 ##
 ## Empty means the node's own name, which is what you want unless the node
@@ -46,6 +52,7 @@ extends MeshInstance3D
 	set(value):
 		canvas = Vector2(maxf(value.x, 0.01), maxf(value.y, 0.01))
 		_rebuild_mesh()
+		_queue_plane_changed()
 
 ## Offset the screen mesh along its normal to prevent z-fighting
 ## with coplanar geometry.
@@ -56,6 +63,7 @@ extends MeshInstance3D
 	set(value):
 		surface_lift = value
 		_rebuild_mesh()
+		_queue_plane_changed()
 
 
 ## Which host session draws here. Assigned by the kit when the world is bound
@@ -108,6 +116,22 @@ func _init() -> void:
 
 func _ready() -> void:
 	_rebuild_mesh()
+	set_notify_transform(true)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_TRANSFORM_CHANGED: _queue_plane_changed()
+
+
+func _queue_plane_changed() -> void:
+	if _plane_change_queued or not is_inside_tree(): return
+	_plane_change_queued = true
+	_emit_plane_changed.call_deferred()
+
+
+func _emit_plane_changed() -> void:
+	_plane_change_queued = false
+	plane_changed.emit()
 
 
 ## Where the terminal's uv (0,0) corner lands in world space, and the two edge
@@ -117,14 +141,25 @@ func _ready() -> void:
 ## out of 2400 vertices on every tab change; a quad with a transform simply
 ## knows.
 ##
-## The lift is excluded: this is the authored plane. Rendered effects add
-## surface_lift so their geometry meets the visible terminal mesh exactly.
+## This is the plane actually drawn, [member surface_lift] included, so the
+## camera fit, pointer rays, overlays and effects all meet the visible mesh.
+## Callers never add the lift again.
 func uv_basis() -> Dictionary:
+	var local := local_uv_basis()
+	return {
+		"origin": global_transform * Vector3(local.origin),
+		"du": global_basis * Vector3(local.du),
+		"dv": global_basis * Vector3(local.dv),
+	}
+
+
+## [method uv_basis] in this node's own space, where the mesh is built.
+func local_uv_basis() -> Dictionary:
 	var half := canvas * 0.5
 	return {
-		"origin": global_transform * Vector3(-half.x, half.y, 0.0),
-		"du": global_basis * Vector3(canvas.x, 0.0, 0.0),
-		"dv": global_basis * Vector3(0.0, -canvas.y, 0.0),
+		"origin": Vector3(-half.x, half.y, surface_lift),
+		"du": Vector3(canvas.x, 0.0, 0.0),
+		"dv": Vector3(0.0, -canvas.y, 0.0),
 	}
 
 
@@ -140,8 +175,15 @@ func focus_point() -> Vector3:
 	return origin + direction * maxf((global_position - origin).dot(direction), 0.1)
 
 
+## A new canvas or lift rebuilds the mesh at once. An expanded render region
+## is rebuilt with it: the world's deferred refit may find the plane
+## unchanged (a lift set and restored in one frame) and not set it again.
 func _rebuild_mesh() -> void:
+	var region: Rect2 = get_meta("render_region", Rect2())
 	remove_meta("render_region")
+	if region.has_area():
+		set_render_region(region)
+		return
 	var quad := mesh as QuadMesh
 	if quad == null:
 		quad = QuadMesh.new()
@@ -168,7 +210,8 @@ func _get_configuration_warnings() -> PackedStringArray:
 
 
 ## Extend only the display geometry. The authored canvas, camera and UV basis
-## continue to define the main area; out-of-frame windows share its plane.
+## continue to define the main area; out-of-frame windows share its drawn
+## plane, the one [method uv_basis] reports.
 func set_render_region(region: Rect2) -> void:
 	if get_meta("render_region", Rect2()) == region:
 		return

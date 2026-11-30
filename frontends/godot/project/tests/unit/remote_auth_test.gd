@@ -11,6 +11,9 @@ func test_server_address_normalization_is_shared_with_connection_persistence() -
 
 
 func test_heartbeat_survives_paused_polling_but_closes_a_silent_peer() -> void:
+	# Polls are counted, not timed, and every wait is a lower bound or a
+	# generous deadline on the condition: a loaded machine only makes the
+	# pauses longer, which the test wants.
 	var listener := TCPServer.new()
 	expect(listener.listen(0, "127.0.0.1") == OK, "Loopback listener starts")
 	var client := preload("res://scenes/remote/SecureWebSocketPeer.gd").new()
@@ -18,25 +21,25 @@ func test_heartbeat_survives_paused_polling_but_closes_a_silent_peer() -> void:
 	client.peer.heartbeat_interval = 0.05
 	client.connect_to_url("ws://127.0.0.1:%d" % listener.get_local_port())
 	var server := WebSocketPeer.new()
-	var deadline := Time.get_ticks_msec() + 2000
+	var deadline := Time.get_ticks_msec() + 10000
 	while client.get_ready_state() != WebSocketPeer.STATE_OPEN and Time.get_ticks_msec() < deadline:
 		client.poll()
 		if listener.is_connection_available(): server.accept_stream(listener.take_connection())
 		server.poll()
 		OS.delay_msec(1)
 	expect(client.get_ready_state() == WebSocketPeer.STATE_OPEN, "Native WebSocket handshake succeeds")
-	# First drain any initial heartbeat, then send a fresh ping and leave its
-	# pong queued while the app's event loop is suspended past the timeout.
-	deadline = Time.get_ticks_msec() + 100
-	while Time.get_ticks_msec() < deadline:
+	# Answer any initial heartbeat.
+	for i in 100:
 		client.poll()
 		server.poll()
 		OS.delay_msec(1)
+	# Past the interval, the next poll sends a fresh ping; the server answers
+	# it, and the pong waits unread while the app's event loop is suspended
+	# past the timeout.
 	OS.delay_msec(60)
 	client.poll()
 	client.poll()
-	deadline = Time.get_ticks_msec() + 20
-	while Time.get_ticks_msec() < deadline:
+	for i in 50:
 		server.poll()
 		OS.delay_msec(1)
 	OS.delay_msec(100)
@@ -45,7 +48,7 @@ func test_heartbeat_survives_paused_polling_but_closes_a_silent_peer() -> void:
 	expect(client.get_ready_state() == WebSocketPeer.STATE_OPEN, "Resume reads a queued pong before checking its expired deadline")
 	# Stop polling the server without closing TCP. Writes can still succeed,
 	# but no pong arrives, just like a silently dropped mobile connection.
-	deadline = Time.get_ticks_msec() + 500
+	deadline = Time.get_ticks_msec() + 10000
 	while client.get_ready_state() == WebSocketPeer.STATE_OPEN and Time.get_ticks_msec() < deadline:
 		client.poll()
 		OS.delay_msec(1)

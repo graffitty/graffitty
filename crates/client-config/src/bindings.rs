@@ -51,7 +51,7 @@ actions! {
     SelectSession1, SelectSession2, SelectSession3, SelectSession4, SelectSession5,
     SelectSession6, SelectSession7, SelectSession8, SelectSession9,
     NextAgent, PreviousAgent,
-    ResizeToFitMain, FitToPane, FitToMainArea, Overview,
+    ResizeToFitMain, FitToPane, FitToMainArea, FitToAllPanes, Overview,
     ToggleTiling, ToggleSidePanels, ToggleFiletree, ToggleFiletreeFocus,
     SendPrefix, TogglePrefix, SendLiteral, SettleEffects, ReleaseEffectHolds, SetEffectsProfile, ToggleEffect,
     PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, Info, Agents, AllSessions,

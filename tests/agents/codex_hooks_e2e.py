@@ -126,7 +126,7 @@ if "--graph" in sys.argv:
     import subprocess
 
     (d / "bin").mkdir()
-    (d / "bin/gft").symlink_to(repo / "dist/bin/gft")
+    (d / "bin/gft").symlink_to(Path(os.environ.get("GRAFFITTY_TEST_SERVER", repo / "target/debug/gft")).resolve())
     shell_config = d / "zsh"
     shell_config.mkdir()
     (shell_config / ".zshrc").write_text(
@@ -149,7 +149,10 @@ if "--graph" in sys.argv:
     from e2e_server import PrivateServer
 
     try:
-        with PrivateServer(env, d, "/bin/zsh"):
+        with PrivateServer(env, d, "/bin/zsh") as owner:
+            default_state = Path(env["XDG_STATE_HOME"]) / "graffitty"
+            default_state.mkdir(parents=True, exist_ok=True)
+            (default_state / "server.json").hardlink_to(owner.descriptor)
             result = subprocess.run(
                 ["godot", "--headless", "--path", str(repo / "frontends/godot/project"), "--script",
                  "tests/codex_graph_e2e.gd", "--", "--shell=/bin/zsh"],

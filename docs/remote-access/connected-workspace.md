@@ -50,6 +50,7 @@ A running `gft remote connect --no-gui --alias build` checks for silent connecti
 - External keyboards use **Ctrl+Shift+C/V** for copy/paste; **Ctrl+C** remains terminal interrupt.
 - Changing servers or hiding the keyboard clears modifiers.
 - Your phone's world and camera are independent of the desktop view.
+- Touching or typing on the phone fits Main View to the phone's screen, for the tab it shows only. The desktop letterboxes that tab until you use the desktop again. While someone uses the desktop, it stays theirs; 3 seconds after their last key, click or scroll, your next touch or keystroke fits it.
 
 ## Upload files and paste images
 

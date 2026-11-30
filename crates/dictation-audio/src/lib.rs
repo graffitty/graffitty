@@ -22,6 +22,7 @@ use opus::{Application, Bitrate, Channels, Decoder, Encoder, Signal};
 use std::io::Cursor;
 
 pub const RATE: usize = 48_000;
+pub const MAX_RECORDING_SAMPLES: usize = RATE * 600;
 pub const FRAME: usize = 960;
 pub const MAX_SAMPLES: usize = RATE * 10;
 pub const MAX_OPUS_BYTES: usize = 256 * 1024;

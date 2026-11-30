@@ -676,18 +676,18 @@
       "sv": "Kan inte spara klientens dikteringsnyckel",
       "da": "Kan ikke gemme klientens dikteringsnøgle"
     },
-    "After Stop, audio goes directly to the selected provider (maximum 60 seconds). Leave the key blank to reuse its saved key.": {
-      "en-US": "After Stop, audio goes directly to the selected provider (maximum 60 seconds). Leave the key blank to reuse its saved key.",
-      "fr": "Après l’arrêt, l’audio est envoyé directement au fournisseur choisi (60 secondes maximum). Laissez la clé vide pour réutiliser la clé enregistrée.",
-      "pt-BR": "Ao parar, o áudio é enviado diretamente ao provedor escolhido (até 60 segundos). Deixe a chave em branco para reutilizar a chave salva.",
-      "es": "Al detener la grabación, el audio se envía directamente al proveedor elegido (máximo 60 segundos). Deja la clave en blanco para usar la guardada.",
-      "it": "Dopo lo stop, l’audio viene inviato direttamente al fornitore selezionato (massimo 60 secondi). Lascia vuoto il campo per riutilizzare la chiave salvata.",
-      "ko": "중지를 누르면 녹음한 오디오가 선택한 제공업체에 직접 전송됩니다(최대 60초). 저장된 키를 사용하려면 키 입력란을 비워 두세요.",
-      "ja": "停止すると、録音した音声（最大60秒）が選択したプロバイダーに直接送られます。保存済みのキーを使うには、キー欄を空にしてください。",
-      "de": "Nach dem Stoppen wird die Aufnahme (maximal 60 Sekunden) direkt an den gewählten Anbieter gesendet. Lassen Sie das Schlüsselfeld leer, um den gespeicherten Schlüssel zu verwenden.",
-      "nb": "Når du stopper, sendes lyden direkte til den valgte leverandøren (maks. 60 sekunder). La nøkkelfeltet stå tomt for å bruke den lagrede nøkkelen.",
-      "sv": "När du stoppar inspelningen skickas ljudet direkt till den valda leverantören (högst 60 sekunder). Lämna nyckelfältet tomt för att använda den sparade nyckeln.",
-      "da": "Når du stopper, sendes lyden direkte til den valgte udbyder (højst 60 sekunder). Lad nøglefeltet stå tomt for at bruge den gemte nøgle."
+    "After Stop, audio goes directly to the selected provider (maximum 10 minutes). Leave the key blank to reuse its saved key.": {
+      "en-US": "After Stop, audio goes directly to the selected provider (maximum 10 minutes). Leave the key blank to reuse its saved key.",
+      "fr": "Après l’arrêt, l’audio est envoyé directement au fournisseur choisi (10 minutes maximum). Laissez la clé vide pour réutiliser la clé enregistrée.",
+      "pt-BR": "Ao parar, o áudio é enviado diretamente ao provedor escolhido (até 10 minutos). Deixe a chave em branco para reutilizar a chave salva.",
+      "es": "Al detener la grabación, el audio se envía directamente al proveedor elegido (máximo 10 minutos). Deja la clave en blanco para usar la guardada.",
+      "it": "Dopo lo stop, l’audio viene inviato direttamente al fornitore selezionato (massimo 10 minuti). Lascia vuoto il campo per riutilizzare la chiave salvata.",
+      "ko": "중지를 누르면 녹음한 오디오가 선택한 제공업체에 직접 전송됩니다(최대 10분). 저장된 키를 사용하려면 키 입력란을 비워 두세요.",
+      "ja": "停止すると、録音した音声（最大10分）が選択したプロバイダーに直接送られます。保存済みのキーを使うには、キー欄を空にしてください。",
+      "de": "Nach dem Stoppen wird die Aufnahme (maximal 10 Minuten) direkt an den gewählten Anbieter gesendet. Lassen Sie das Schlüsselfeld leer, um den gespeicherten Schlüssel zu verwenden.",
+      "nb": "Når du stopper, sendes lyden direkte til den valgte leverandøren (maks. 10 minutter). La nøkkelfeltet stå tomt for å bruke den lagrede nøkkelen.",
+      "sv": "När du stoppar inspelningen skickas ljudet direkt till den valda leverantören (högst 10 minuter). Lämna nyckelfältet tomt för att använda den sparade nyckeln.",
+      "da": "Når du stopper, sendes lyden direkte til den valgte udbyder (højst 10 minutter). Lad nøglefeltet stå tomt for at bruge den gemte nøgle."
     },
     "Adaptive zoom": {
       "en-US": "Adaptive zoom",
@@ -7527,6 +7527,45 @@
       "sv": "köad i Codex",
       "da": "i kø i Codex"
     },
+    "queue acceptance unconfirmed": {
+      "en-US": "queue acceptance unconfirmed",
+      "fr": "mise en file non confirmée",
+      "pt-BR": "entrada na fila não confirmada",
+      "es": "entrada en cola sin confirmar",
+      "it": "inserimento in coda non confermato",
+      "ko": "대기열 등록 미확인",
+      "ja": "キューへの登録未確認",
+      "de": "Aufnahme in die Warteschlange unbestätigt",
+      "nb": "opptak i køen ubekreftet",
+      "sv": "köplacering obekräftad",
+      "da": "placering i kø ubekræftet"
+    },
+    "delivery unconfirmed": {
+      "en-US": "delivery unconfirmed",
+      "fr": "réception non confirmée",
+      "pt-BR": "entrega não confirmada",
+      "es": "entrega sin confirmar",
+      "it": "consegna non confermata",
+      "ko": "전달 미확인",
+      "ja": "配信未確認",
+      "de": "Zustellung unbestätigt",
+      "nb": "levering ubekreftet",
+      "sv": "leverans obekräftad",
+      "da": "levering ubekræftet"
+    },
+    "received in conversation": {
+      "en-US": "received in conversation",
+      "fr": "reçu dans la conversation",
+      "pt-BR": "recebida na conversa",
+      "es": "recibido en la conversación",
+      "it": "ricevuto nella conversazione",
+      "ko": "대화에서 수신됨",
+      "ja": "会話で受信済み",
+      "de": "im Gespräch empfangen",
+      "nb": "mottatt i samtalen",
+      "sv": "mottaget i konversationen",
+      "da": "modtaget i samtalen"
+    },
     "sent to receiver": {
       "en-US": "sent to receiver",
       "fr": "envoyé au destinataire",
@@ -14234,6 +14273,19 @@
       "nb": "Kunne ikke lime inn filene",
       "sv": "Det gick inte att klistra in filerna",
       "da": "Filerne kunne ikke indsættes"
+    },
+    "Fit to All Panes": {
+      "en-US": "Fit to All Panes",
+      "fr": "Ajuster à tous les volets",
+      "pt-BR": "Ajustar a todos os painéis",
+      "es": "Ajustar a todos los paneles",
+      "it": "Adatta a tutti i pannelli",
+      "ko": "모든 패널에 맞추기",
+      "ja": "すべてのペインに合わせる",
+      "de": "An alle Bereiche anpassen",
+      "nb": "Tilpass til alle ruter",
+      "sv": "Anpassa till alla paneler",
+      "da": "Tilpas til alle ruder"
     }
   }
 }

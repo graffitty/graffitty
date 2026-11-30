@@ -35,6 +35,8 @@ func play() -> void:
 			await camera_at_rest()
 			var pid: int = terminal(near).get_shell_pid()
 			var before: Vector2 = view.navigation_center
+			var viewport: Rect2 = view.workspace_region().canvas_rect(before, zoom)
+			var reveal: Vector2 = Layout._core().navigation_reveal(viewport, view.pane_rects[near], Rect2(), 24.0 / zoom)
 			var typed: float = host.world.fx_last_key
 			var camera_zoom: float = host.world._navigation_camera_zoom()
 			# Invoke the same close action as the pane chrome. Idle fixture shells
@@ -61,12 +63,7 @@ func play() -> void:
 					"Rendered camera zoom stays unchanged",
 				)
 			check(
-				view.navigation_center.distance_to(before) > 20,
-				"Camera moves to the surviving pane",
-			)
-			var pane_center: Vector2 = view.view_point(view.pane_rects[near].get_center())
-			check(
-				pane_center.distance_to(view.size * .5) < 3,
-				"Nearest pane is centered without fitting or zooming",
+				view.navigation_center.distance_to(before + reveal) < 3,
+				"Closing reveals the nearest pane with the smallest necessary pan",
 			)
 			check(terminal(near).get_shell_pid() == pid, "Surviving terminal is not restarted")

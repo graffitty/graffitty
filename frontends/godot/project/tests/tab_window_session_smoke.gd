@@ -297,8 +297,8 @@ func run() -> void:
 		if not output.is_empty(): picture.save_png(output.path_join('world-tabs.png'))
 	print('TAB_WINDOW_SESSION failures=', JSON.stringify(failures))
 	for live in app.hosts.duplicate():
-		live.get_parent().connection.disconnect_remote()
-		live.get_parent().queue_free()
+		live.session_backend.connection.disconnect_remote()
+		preload("res://scenes/remote/DesktopPresentation.gd").owner_of(live).queue_free()
 	await process_frame
 	quit(0 if failures.is_empty() else 1)
 

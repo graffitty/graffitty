@@ -380,9 +380,20 @@ Repeat with B's first automatic attachment. Explicitly choosing B must still
 switch normally. Repeat through app background/resume with several servers.
 
 With two clients, rotate or type on the phone while the desktop shows a different
-server, session, tab, or focused pane. Verify the desktop keeps its tab, focus,
-main area and terminal grid. Repeat with both clients in Main on the same pane
-and verify the active fitting client can resize it.
+server, session or tab. Verify the desktop keeps its tab, focus, main area and
+terminal grid. Then show the same tab on both, each focused on a different pane.
+Connecting or rotating the phone keeps the desktop's area. Typing or touching on the
+phone fits only that tab to the phone; other tabs keep their areas and the desktop
+letterboxes it. Input on the desktop takes it back. While someone keeps typing,
+clicking or scrolling on the owning client, input on the other client keeps the
+owner's area and the owner's terminal grids do not change; three seconds after
+that input stops, the next input takes it. In Overview, input on
+either client keeps the current area.
+Pan the desktop a little at Main's zoom (trackpad, hand gesture, or a focus
+jump to a pane outside Main and a click back), then type in a pane inside Main:
+the window returns to Main View, claims the area again, and every tiling gap
+matches the configured gap. Zoom out first instead and type: the window stays
+in Overview with the blue Main border shown.
 
 Agents' elapsed times use the server-recorded status transition, including agents
 in unshown sessions. Reconnect after an agent completed while this client was

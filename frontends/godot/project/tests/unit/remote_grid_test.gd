@@ -122,18 +122,21 @@ func test_local_divider_changes_do_not_mutate_owner_compare_and_swap_base() -> v
 func test_older_ack_preserves_newer_layout_intent_without_reviving_closed_panes() -> void:
 	var transport := Transport.new()
 	var backend := preload("res://scenes/session/RemoteSessionBackend.gd").new(transport)
-	var canonical := {"windows":[{"key":"t7"},{"key":"t8"}],
+	var window := func(key: String) -> Dictionary: return {"key": key, "shown": true, "stashed": false, "graph_floating": false, "rect": [0.0, 0.0, 100.0, 100.0]}
+	var canonical := {"focused": "t7", "enabled": true, "windows":[window.call("t7"), window.call("t8")],
 		"tiles":{"axis":"h","children":[{"pane":"t7"},{"pane":"t8"}]}}
 	var in_flight := canonical.duplicate(true)
 	in_flight.tiles.children[0].weight = 1.2
 	var later := canonical.duplicate(true)
 	later.tiles.children[0].weight = 1.6
 	backend.pending_edit = 42
-	backend.pending_tab_edit = {"tab":1,"layout":in_flight}
-	backend.queued_edits["tab:1"] = {"layout":later}
-	expect(backend.presentation_layout(1, canonical) == later, "An older owner snapshot cannot replace a newer queued divider gesture")
-	var closed := {"windows":[{"key":"t7"}],"tiles":{"pane":"t7"}}
-	expect(backend.presentation_layout(1, closed) == closed, "Owner membership wins when a pane is closed while a layout is pending")
+	backend.pending_tab_edit = {"tab":1,"layout":in_flight,"ops":backend._layout_operations([], canonical, in_flight)}
+	backend.queued_edits["tab:1"] = {"layout":later,"ops":backend._layout_operations([], in_flight, later)}
+	var weight: float = backend.presentation_layout(1, canonical).tiles.children[0].get("weight", 1.0)
+	expect(is_equal_approx(weight, 1.6), "An older owner snapshot cannot replace a newer queued divider gesture")
+	var closed := {"focused": "t7", "enabled": true, "windows":[window.call("t7")],"tiles":{"pane":"t7"}}
+	var shown: Dictionary = backend.presentation_layout(1, closed)
+	expect(shown.windows.size() == 1 and shown.tiles == closed.tiles, "Owner membership wins when a pane is closed while a layout is pending")
 	backend._workspace_ack({"type":"error","request":42,"message":"conflicting layout"})
 	expect(backend.presentation_layout(1, canonical) == canonical, "A rejected gesture restores the authoritative layout instead of retaining stale preview geometry")
 

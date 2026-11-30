@@ -138,15 +138,16 @@ impl GraphState {
                 .map(|row| (&row.delivery.event_id, &row.status))
                 .collect();
             for row in &next.journal.events {
-                if row.pending || previous.get(&row.delivery.event_id).copied() == Some(&row.status)
+                let handoff = matches!(row.status.as_str(), "queued in Codex" | "pending: queued in OpenCode" | "pending: waiting for Pi to admit the message");
+                if (row.pending && !handoff) || previous.get(&row.delivery.event_id).copied() == Some(&row.status)
                 {
                     continue;
                 }
                 let failed = row.status.starts_with("failed") || row.status.starts_with("cancel");
-                if failed
+                if failed || handoff
                     || matches!(
                         row.status.as_str(),
-                        "sent to receiver" | "submitted" | "delivered" | "transcript read"
+                        "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "transcript read"
                     )
                 {
                     changes.transfers.push(Transfer {
@@ -309,6 +310,19 @@ mod tests {
     fn row(status: &str, pending: bool) -> Value {
         json!({"event_id":"e","source":"t1","target":"t2","edge_revision":1,"edge":"t1/send>t2/in", "pending":pending,
         "status":status,"queued_at":1.,"updated_at":2.})
+    }
+    #[test]
+    fn pi_handoff_then_confirmed_receipt_each_animate_once() {
+        let mut state = GraphState::default();
+        let mut graph = snapshot();
+        state.receive(1, graph.clone()).unwrap();
+        for (status, pending) in [("pending: waiting for Pi to admit the message", true), ("received in conversation", false)] {
+            graph["journal"]["events"] = json!([row(status, pending)]);
+            let changes = state.receive(1, graph.clone()).unwrap();
+            assert_eq!(changes.transfers.len(), 1);
+            assert_eq!(changes.transfers[0].status, status);
+            assert!(state.receive(1, graph.clone()).unwrap().transfers.is_empty());
+        }
     }
     #[test]
     fn transcript_read_pulses_once_and_imported_history_stays_quiet() {

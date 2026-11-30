@@ -1,19 +1,29 @@
 //! Track which client last sized each tab's shared main area.
-//! A frontend can claim the tabs it presents when it fits the main
-//! view to its window. The latest claim wins.
+//! A frontend can claim the tab it shows in Main when it fits the main
+//! view to its window. The latest claim wins, whatever pane other
+//! clients focus, once the owner showing that tab has had no input
+//! (key, click, scroll, touch) for `typing_guard::QUIET`. Two people
+//! on two devices therefore cannot resize each other's terminals back
+//! and forth.
 //!
 //! Other clients letterbox that area. Closing the claimant ends the
 //! claim and preserves the last size.
+use crate::typing_guard::Gate;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Instant};
 
 #[derive(Default)]
 pub struct Claims {
     views: BTreeMap<u64, (String, u64, String)>,
     owners: BTreeMap<(String, u64), u64>,
+    activity: BTreeMap<u64, Gate>,
 }
 
 impl Claims {
+    /// Input on this client's window holds its claims for `QUIET`.
+    pub fn activity(&mut self, client: u64, now: Instant) {
+        self.activity.entry(client).or_default().human(now);
+    }
     pub fn claim(&mut self, workspace: &str, tab: u64, client: u64) {
         self.owners.insert((workspace.into(), tab), client);
     }
@@ -24,20 +34,23 @@ impl Claims {
             self.views.remove(&client);
         }
     }
-    fn other_panes<'a>(&'a self, workspace: &'a str, tab: u64, client: u64) -> impl Iterator<Item = &'a String> {
-        self.views.iter().filter_map(move |(peer, (name, id, pane))|
-            (*peer != client && name == workspace && *id == tab).then_some(pane))
-    }
     pub fn owns(&self, workspace: &str, tab: u64, client: u64) -> bool {
         self.owners.get(&(workspace.to_owned(), tab)) == Some(&client)
     }
-    pub fn can_fit(&self, workspace: &str, tab: u64, client: u64) -> bool {
-        let Some((name, id, focus)) = self.views.get(&client) else { return false };
-        name == workspace && *id == tab && !focus.is_empty()
-            && self.other_panes(workspace, tab, client).all(|pane| focus == pane)
+    /// The client shows this tab with a pane in Main (not Overview), and no
+    /// other owner showing it had input within `QUIET`.
+    pub fn can_fit(&self, workspace: &str, tab: u64, client: u64, now: Instant) -> bool {
+        let shows = |peer: &u64| self.views.get(peer)
+            .is_some_and(|(name, id, focus)| name == workspace && *id == tab && !focus.is_empty());
+        let held = self.owners.get(&(workspace.to_owned(), tab))
+            .filter(|owner| **owner != client && shows(owner))
+            .and_then(|owner| self.activity.get(owner))
+            .is_some_and(|gate| !gate.remaining(now).is_zero());
+        shows(&client) && !held
     }
     pub fn release(&mut self, client: u64) {
         self.views.remove(&client);
+        self.activity.remove(&client);
         self.owners.retain(|_, owner| *owner != client);
     }
     /// Mark each topology tab "self", "other" or "none" for the receiving client,
@@ -48,7 +61,6 @@ impl Claims {
         self.owners.retain(|(name, tab), _| name != workspace || live.contains(tab));
         for tab in tabs {
             let Some(id) = tab["id"].as_u64() else { continue };
-            tab["other_main_panes"] = serde_json::json!(self.other_panes(workspace, id, client).collect::<std::collections::BTreeSet<_>>());
             tab["size_owner"] = match self.owners.get(&(workspace.to_string(), id)) {
                 Some(owner) if *owner == client => "self",
                 Some(_) => "other",
@@ -94,18 +106,45 @@ mod tests {
     }
 
     #[test]
-    fn only_other_presentations_of_the_same_tab_can_block_a_fit() {
+    fn a_client_fits_only_the_tab_it_shows_in_main_whatever_others_focus() {
         let mut claims = Claims::default();
-        claims.present(10, Some(("a".into(), 1, "t2".into())));
+        let now = Instant::now();
+        assert!(!claims.can_fit("a", 1, 10, now), "an unreported client cannot fit");
         for (workspace, tab, pane, allowed) in [
-            ("b", 1, "t1", true), ("a", 2, "t1", true), ("a", 1, "t1", false),
-            ("a", 1, "", false), ("a", 1, "t2", true),
+            ("b", 1, "t1", false), ("a", 2, "t1", false), ("a", 1, "", false), ("a", 1, "t2", true),
         ] {
-            claims.present(11, Some((workspace.into(), tab, pane.into())));
-            assert_eq!(claims.can_fit("a", 1, 10), allowed);
+            claims.present(10, Some((workspace.into(), tab, pane.into())));
+            assert_eq!(claims.can_fit("a", 1, 10, now), allowed, "{workspace}:{tab} {pane:?}");
         }
-        claims.release(11);
-        assert!(claims.can_fit("a", 1, 10));
+        for pane in ["t1", "t2", ""] {
+            claims.present(11, Some(("a".into(), 1, pane.into())));
+            assert!(claims.can_fit("a", 1, 10, now), "another client on {pane:?} cannot block the fit");
+        }
+        claims.present(10, None);
+        assert!(!claims.can_fit("a", 1, 10, now), "a hidden workspace cannot fit");
+    }
+
+    #[test]
+    fn an_active_owner_on_the_tab_holds_it_until_quiet() {
+        use crate::typing_guard::QUIET;
+        use std::time::Duration;
+        let mut claims = Claims::default();
+        let now = Instant::now();
+        claims.present(10, Some(("a".into(), 1, "t1".into())));
+        claims.present(11, Some(("a".into(), 1, "t2".into())));
+        claims.claim("a", 1, 10);
+        claims.activity(10, now);
+        assert!(!claims.can_fit("a", 1, 11, now + Duration::from_secs(1)), "the active owner keeps its area");
+        assert!(claims.can_fit("a", 1, 10, now), "the owner itself can refit");
+        assert!(claims.can_fit("a", 1, 11, now + QUIET), "input after the owner goes quiet takes the area");
+        claims.claim("a", 2, 10);
+        claims.present(12, Some(("a".into(), 2, "t3".into())));
+        assert!(claims.can_fit("a", 2, 12, now), "an owner active in another tab holds nothing here");
+        claims.present(10, Some(("a".into(), 2, "t3".into())));
+        assert!(claims.can_fit("a", 1, 11, now), "an owner that left the tab cannot hold it");
+        assert!(!claims.can_fit("a", 2, 12, now), "it holds the tab it now shows");
+        claims.release(10);
+        assert!(claims.can_fit("a", 2, 12, now), "a departed owner holds nothing");
     }
 
     #[test]

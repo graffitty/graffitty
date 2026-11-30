@@ -10,6 +10,7 @@ On desktop, open **Sessions**:
 
 - **Save checkpoint** saves all windows and their positions.
 - **Resume manual checkpoint** opens the saved workspace in one new window.
+- **Resume auto checkpoint** lists restorable automatic saves, including agent session starts and ends.
 - **Save checkpoint and quit** quits after saving successfully.
 
 Restore opens one window, whatever the checkpoint holds:

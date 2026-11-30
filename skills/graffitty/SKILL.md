@@ -40,9 +40,7 @@ gft pane run --agent pi --name review --side right --cwd /path/to/repo --wire se
   mode (`pi -p`, `claude -p`): the agent must stay watchable and steerable.
 - Children are not told your model. Pass `--model <id>` when a child should
   match you (Codex receives it as `-m`). Use `--agent-arg=<flag>` for extra arguments.
-- For Codex reviewers that receive graph messages, launch with the local daemon.
-  Omit `--no-daemon`. That flag keeps the thread inside the terminal process:
-  Graffitty can read its transcript, but incoming Send deliveries fail.
+- Codex reviewers can use the shared daemon or `--no-daemon`. An embedded TUI with a verified native queue store receives messages in its original conversation, but only after its first turn: until then Codex has no stored thread to queue into, and messages wait in Graffitty. Give a `--no-daemon` child its first task at launch (`--agent-arg='<task>'`), then send later messages through the graph.
 - Give each agent a name and one exact scope. Do not let children start more
   agents unless you assign that explicitly.
 - The command returns `result.pane` (`t7`), `result.spawned_by` (you), the
@@ -138,9 +136,15 @@ graph.
 
 Every pane has a rectangle in workspace coordinates. Viewers zoom out to see
 the whole tab as a graph, with wires from you to the panes you started, to
-chromium windows and filetrees, and along agent connections. Plan positions
-before you start several panes: information should flow left to right (or
-top to bottom) and related panes should touch.
+chromium windows and filetrees, and along agent connections.
+
+Plan the layout around the workflow before starting several panes.
+Place the coordinator on the left and each later stage one column to the
+right. Stack parallel workers from the same stage vertically in that column,
+centered on the coordinator. For three independent reviewers, all three
+Turn completed wires feed back left to the coordinator. Reserve the next
+column for work that depends on the review. Leave enough space to trace
+each wire at overview zoom.
 
 Keep the user's main tiles in place. Check `gft tiling status` before
 placing children. In a tiled tab, start the graph outside Main View:
@@ -150,8 +154,9 @@ placing children. In a tiled tab, start the graph outside Main View:
   Main View, for example X = the rightmost tile's `x + width + 40` in
   `tiling status`. It waits there as a stashed pane.
 
-Place later reviewers beside the first one with `--side --of`. To move an
-existing reviewer out of the main tiles, use `gft pane place --target
+For a reviewer column, place the first reviewer to the right of Main View
+with `--at`. Use `--side below --of <previous-reviewer>` for each sibling.
+To move an existing reviewer out of the main tiles, use `gft pane place --target
 <reviewer> --side right --of <stashed-pane>` or `--at` outside Main View.
 Verify that `tiles` still lists the user's original panes. Ask before
 splitting a main tile or changing the tab layout. In a floating tab, use

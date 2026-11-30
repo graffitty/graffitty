@@ -453,6 +453,11 @@ impl Graph {
                 found.remove(field);
             }
         }
+        if let Some(ids) = found.remove("received_event_ids") && !replaced && same_session && state["provider"] == "codex" {
+            for event in ids.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                self.journal.confirm(&key, event);
+            }
+        }
         let outcomes = found.remove("turn_outcomes").unwrap_or(Value::Null);
         let turn = &state["observed_turn"];
         let prompt_turn = node["codex_prompt_turn"].as_str();
@@ -1161,7 +1166,9 @@ impl Graph {
                         // Identical scripted replies in separate turns are distinct completions.
                         self.seen.remove(&key);
                     }
-                    self.journal.started(&key, string(p, "prompt"));
+                    if node["provider"] != "opencode" && node["provider"] != "pi" {
+                        self.journal.started(&key, string(p, "prompt"));
+                    }
                     let header = string(p, "prompt").lines().next().unwrap_or("");
                     let run = header.strip_prefix("[Graffitty ")
                         .and_then(|value| value.rsplit_once("; run "))
@@ -1310,7 +1317,7 @@ impl Graph {
                     queue[index]["progress"]["status"] = status.clone();
                 }
                 let status_text = status.as_str().unwrap_or("delivered");
-                let pending = method == "graph.progress" || status_text == "queued in Codex";
+                let pending = method == "graph.progress" || matches!(status_text, "queued in Codex" | "queue acceptance unconfirmed");
                 let journal_status = if method == "graph.progress" {
                     format!("{}: {}", status_text, string(p, "message"))
                 } else if ["delivered", "submitted"].contains(&status_text) {

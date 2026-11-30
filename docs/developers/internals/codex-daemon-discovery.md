@@ -13,9 +13,11 @@ It uses the existing local daemon and native queue, without wrapping ordinary la
 Ambiguous or missing matches fail closed. Titles and the newest transcript are
 not sufficient proof of identity.
 
+Embedded sessions use a short-lived stdio app server and the queue database opened by the verified TUI process. The helper only adds, lists, or deletes queued messages. The original TUI dispatches them.
+
 ## When incoming delivery is unavailable
 
-- Local `--no-daemon` sessions have no external queue endpoint.
+- Embedded sessions without a verifiable thread lock or native queue store.
 - Remote daemons and incompatible configurations are outside this local path.
 - Daemon recovery can restore a conversation without restoring its TUI metadata.
 

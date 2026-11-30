@@ -7,6 +7,7 @@ mod agent_socket;
 mod app_instance;
 mod session_transport;
 mod session_client;
+mod world_pack;
 mod terminal_scene;
 mod terminal_snapshot;
 mod flight_grid;

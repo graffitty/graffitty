@@ -1,4 +1,6 @@
 extends RefCounted
+
+const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 ## Desktop presentation routing only. Regroup/transfer validation and process
 ## ownership stay on the server.
 ##
@@ -41,7 +43,7 @@ static func update(app: Node, point: Vector2) -> bool:
 		return false
 	var source: Node = app.drag.source
 	var connection: Node = source.session_backend.connection
-	var valid: bool = not source.get_parent().federated and target.server == connection.url
+	var valid: bool = not DesktopView.owner_of(source).federated and target.server == connection.url
 	app._clear_drop_hints()
 	app._hover_tab(null, -1)
 	if is_instance_valid(app.drag_preview): app.drag_preview.hide()
@@ -82,14 +84,14 @@ static func presentation(app: Node, source: Node, session: String) -> Node:
 	var connection: Node = source.session_backend.connection
 	for candidate in app.session_hosts():
 		if not is_instance_valid(candidate) or not app._compatible_shared_hosts(source, candidate): continue
-		var view: RefCounted = app.desktop_presentation(candidate.get_parent())
+		var view: RefCounted = app.desktop_presentation(DesktopView.owner_of(candidate))
 		if not view.parked and candidate.get_window() != source.get_window(): continue
-		if candidate.session_backend.connection.workspace == session: return candidate.get_parent()
+		if candidate.session_backend.connection.workspace == session: return DesktopView.owner_of(candidate)
 	var previews: Array = app.get_meta(&"session_drag_presentations", [])
 	for client in previews:
 		if is_instance_valid(client) and str(client.settings.get("workspace", client.settings.get("initial_session", ""))) == session: return client
 	var client: Node = load("res://scenes/remote/RemoteClient.gd").new()
-	client.settings = source.get_parent().settings.duplicate(true)
+	client.settings = DesktopView.owner_of(source).settings.duplicate(true)
 	if client.settings.get("shared_local", false): client.settings.workspace = session
 	else: client.settings.initial_session = session
 	client.settings.get_or_add("capabilities", {}).erase("new_session")
@@ -98,7 +100,7 @@ static func presentation(app: Node, source: Node, session: String) -> Node:
 		client.settings.url = connection.url
 		client.settings.token = connection.token
 	client.managed = true
-	client.local_return = source.get_parent().local_return
+	client.local_return = DesktopView.owner_of(source).local_return
 	client.server_epoch = connection.epoch
 	client.connection.epoch = connection.epoch
 	client.connection.local_ids = connection.local_ids
@@ -112,7 +114,7 @@ static func presentation(app: Node, source: Node, session: String) -> Node:
 
 ## The window whose view a dragged-over session replaces.
 static func stage(app: Node, source: Node) -> Window:
-	var origin: Node = app.get_meta(&"session_drag_origin", source.get_parent())
+	var origin: Node = app.get_meta(&"session_drag_origin", DesktopView.owner_of(source))
 	app.set_meta(&"session_drag_origin", origin)
 	var view: RefCounted = app.desktop_presentation(origin)
 	return view.window if view.parked else origin.get_window()
@@ -126,8 +128,8 @@ static func settle(app: Node, window: Window, client: Node) -> void:
 
 static func reveal(app: Node, window: Window, client: Node) -> void:
 	for candidate in app.hosts.duplicate():
-		if candidate.get_parent() != client and candidate.get_window() == window:
-			app.desktop_presentation(candidate.get_parent()).park(candidate.get_parent(), true)
+		if DesktopView.owner_of(candidate) != client and candidate.get_window() == window:
+			app.desktop_presentation(DesktopView.owner_of(candidate)).park(DesktopView.owner_of(candidate), true)
 	var view: RefCounted = app.desktop_presentation(client)
 	if view.parked:
 		view.restore(window)
@@ -142,7 +144,7 @@ static func clear(app: Node, keep: Node = null) -> void:
 	app.set_meta(&"session_drag_presentations", [])
 	app.set_meta(&"session_drag_wanted", null)
 	if is_instance_valid(origin) and keep == null:
-		app.present_desktop_client(origin)
+		app.present_desktop_client(origin, false)
 
 static func finish(app: Node) -> void:
 	var state: Dictionary = app.drag.duplicate()
@@ -167,12 +169,12 @@ static func commit(app: Node, state: Dictionary, client: Node) -> void:
 			if not await app.move_pane(source, source, key, -1, "", "right", true, rectangles): return
 			id = source.workspace_layout.containing(key)
 		var response: Dictionary = await app._transfer_tab(source, id)
-		app._finish_transfer(source.get_parent())
+		app._finish_transfer(DesktopView.owner_of(source))
 		if response.get("type") == "error":
 			if id != state.id and is_instance_valid(source):
 				await source.session_backend.connection.request_action("regroup", {"pane": key, "tab": state.id, "restore": true})
 			return
-		source.get_parent()._refresh()
+		DesktopView.owner_of(source)._refresh()
 		client = presentation(app, source, str(response.workspace))
 		var ready_by := Time.get_ticks_msec() + 10000
 		while is_instance_valid(client) and not is_instance_valid(client.host) and Time.get_ticks_msec() < ready_by:
