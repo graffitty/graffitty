@@ -64,8 +64,10 @@ pub fn paste(local: bool) -> anyhow::Result<Paste> {
             if local { return Ok(Paste::NativeImage); }
             return Ok(Paste::File(Attachment::image(bytes)?));
         }
+        // iOS read its pasteboard image above; Godot's iOS display server has
+        // no image clipboard and reports every query as an error.
+        #[cfg(not(target_os = "ios"))]
         if ds.clipboard_has_image() {
-            #[cfg(not(target_os = "ios"))]
             if local { return Ok(Paste::NativeImage); }
             let image = ds.clipboard_get_image().ok_or_else(|| anyhow::anyhow!("Cannot read clipboard image"))?;
             let bytes = image.save_png_to_buffer().to_vec();

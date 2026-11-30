@@ -217,7 +217,10 @@ func _ready() -> void:
 	var restoring_row := HBoxContainer.new()
 	restoring_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	restoring_row.add_theme_constant_override("separation", 10)
-	restoring_row.add_child(preload("res://scenes/BusySpinner.gd").new(20.0, Color("d8dde6")))
+	var restoring_spinner := preload("res://scenes/BusySpinner.gd").new(20.0, Color("d8dde6"))
+	# Opening the workspace blocks the frame loop while this cover is up.
+	restoring_spinner.survives_stalls = true
+	restoring_row.add_child(restoring_spinner)
 	restoring_row.add_child(restoring_label)
 	restore_cover.add_child(restoring_row)
 	restore_cover.hide()

@@ -90,7 +90,8 @@ impl Session {
     }
     fn snapshot(&self) -> Value {
         let state = self.state.lock().unwrap();
-        json!({"text":state.text(), "done":state.done, "error":state.error, "received":self.offset})
+        json!({"text":state.text(), "done":state.done, "error":state.error, "received":self.offset,
+            "needs_key":state.error.as_deref().is_some_and(|error| error.starts_with(provider::NO_KEY))})
     }
 }
 impl Service {

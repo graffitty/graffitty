@@ -14286,6 +14286,19 @@
       "nb": "Tilpass til alle ruter",
       "sv": "Anpassa till alla paneler",
       "da": "Tilpas til alle ruder"
+    },
+    "Dictation needs a Gemini or OpenAI API key. Save one here to use the microphone.": {
+      "en-US": "Dictation needs a Gemini or OpenAI API key. Save one here to use the microphone.",
+      "fr": "La dictée nécessite une clé API Gemini ou OpenAI. Enregistrez-en une ici pour utiliser le microphone.",
+      "pt-BR": "O ditado precisa de uma chave de API do Gemini ou da OpenAI. Salve uma aqui para usar o microfone.",
+      "es": "El dictado necesita una clave de API de Gemini u OpenAI. Guarda una aquí para usar el micrófono.",
+      "it": "La dettatura richiede una chiave API Gemini o OpenAI. Salvane una qui per usare il microfono.",
+      "ko": "받아쓰기에는 Gemini 또는 OpenAI API 키가 필요합니다. 마이크를 사용하려면 여기에 키를 저장하세요.",
+      "ja": "音声入力には Gemini または OpenAI の API キーが必要です。マイクを使うには、ここにキーを保存してください。",
+      "de": "Für das Diktat wird ein Gemini- oder OpenAI-API-Schlüssel benötigt. Speichern Sie hier einen, um das Mikrofon zu verwenden.",
+      "nb": "Diktering krever en API-nøkkel fra Gemini eller OpenAI. Lagre en her for å bruke mikrofonen.",
+      "sv": "Diktering kräver en API-nyckel från Gemini eller OpenAI. Spara en här för att använda mikrofonen.",
+      "da": "Diktering kræver en API-nøgle fra Gemini eller OpenAI. Gem en her for at bruge mikrofonen."
     }
   }
 }

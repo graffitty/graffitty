@@ -3,12 +3,19 @@ const Provider := preload("res://scenes/input/ClientDictation.gd")
 var provider := OptionButton.new()
 var key: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var message := Label.new()
+## Why the dialog opened by itself, shown above the help text.
+var reason := ""
 
 func _ready() -> void:
 	title = tr("Client-side dictation")
 	min_size = Vector2i(540, 320)
 	var column := VBoxContainer.new()
 	add_child(column)
+	if not reason.is_empty():
+		var why := Label.new()
+		why.text = tr(reason)
+		why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		column.add_child(why)
 	var help := Label.new()
 	help.text = tr("After Stop, audio goes directly to the selected provider (maximum 10 minutes). Leave the key blank to reuse its saved key.")
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

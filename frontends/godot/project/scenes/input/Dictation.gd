@@ -19,6 +19,11 @@ var discard_button := Button.new()
 var slide_hint := Label.new()
 var capture := Capture.new()
 var active_client: Node
+## The client-side key dialog, while a missing key has it open.
+var key_settings: AcceptDialog
+## The next failure is the missing key the dialog already explains.
+var key_offered := false
+const KEY_REASON := "Dictation needs a Gemini or OpenAI API key. Save one here to use the microphone."
 var server_connection: Node
 var server_owner := -1
 var server_epoch := ""
@@ -287,7 +292,13 @@ func start() -> void:
 		applying_transcript = false
 		_fit_preview())
 	client.failed.connect(func(message):
-		if current == generation: _error(message))
+		if current != generation: return
+		# The server's text tells the reader to edit server files; the dialog
+		# that just opened is what a phone user can act on.
+		_error(tr(KEY_REASON) if key_offered else message)
+		key_offered = false)
+	client.key_needed.connect(func():
+		if current == generation: _offer_key_settings())
 	client.finished.connect(func():
 		if current != generation: return
 		processing = false
@@ -338,6 +349,20 @@ func _maybe_send() -> void:
 	submit_when_done = false
 	if preview.text.strip_edges().is_empty(): discard()
 	else: send()
+
+## A phone or tablet cannot edit the server's key: show where to save one here.
+func _offer_key_settings() -> void:
+	if not OS.has_feature("mobile"): return
+	key_offered = true
+	if is_instance_valid(key_settings): return
+	key_settings = preload("res://scenes/input/ClientDictationSettings.gd").new()
+	key_settings.reason = KEY_REASON
+	add_child(key_settings)
+	key_settings.popup_centered()
+	key_settings.close_requested.connect(key_settings.queue_free)
+	key_settings.visibility_changed.connect(func():
+		if is_instance_valid(key_settings) and not key_settings.visible: key_settings.queue_free())
+
 
 func _error(message: String) -> void:
 	failed = true
