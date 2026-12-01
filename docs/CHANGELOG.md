@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.8] - 2026-11-30
 ### :bug: Bug Fixes
-- **mobile**: keep the connecting spinner turning, open the dictation key dialog when no key is set, and stop the iOS clipboard error ([#9](https://github.com/graffitty/graffitty/pull/9)).
+- keep the connecting spinner turning, open the dictation key dialog, keep desktop notifications arriving and connect to remote hosts on other versions ([#9](https://github.com/graffitty/graffitty/pull/9)).
 
 ## [v0.0.7] - 2026-11-29
 ### :sparkles: New Features

@@ -39,7 +39,7 @@ enabled = true
 
 Clients do not need API keys. Server dictation requires `enabled = true`.
 
-If the server has no provider key, the microphone on a phone or tablet opens [Client-side dictation](client-side-dictation.md), where you can save a Gemini or OpenAI key on that device instead.
+If the server has dictation disabled or has no provider key, the microphone on a phone or tablet opens [Client-side dictation](client-side-dictation.md), where you can save a Gemini or OpenAI key on that device instead.
 
 ## Choose a provider
 

@@ -8,7 +8,7 @@ Use a device-local Gemini or OpenAI key to transcribe audio directly with that p
 2. Choose **Gemini** or **OpenAI**, enter the provider’s API key, and select **Save**. To switch back to a provider whose key is already saved, leave the key field blank.
 3. Record up to ten minutes. Press **Stop** to send the audio and receive the final transcript.
 
-On a phone or tablet, the same dialog opens when you tap the microphone and no key is usable: none on the server, or none saved on the device.
+On a phone or tablet, the same dialog opens when you tap the microphone and no key is usable: dictation is disabled or has no key on the server, or no key is saved on the device.
 
 Each provider has its own key in the device credential store. **Use server** removes the active provider’s local key and returns to server dictation.
 

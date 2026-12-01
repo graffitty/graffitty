@@ -45,7 +45,7 @@ func test_locale_selection_fallback_and_formatted_text() -> void:
 	var label := Label.new()
 	service.set_language("ko", false)
 	service.text(label, "Dictation → %s", ["t12 Settings"])
-	expect(label.text == "받아쓰기 → t12 Settings", "Translate the message, never its supplied pane name")
+	expect(label.text == "음성 입력 → t12 Settings", "Translate the message, never its supplied pane name")
 	service.set_language("ja", false)
 	expect(label.text == "音声入力 → t12 Settings", "Open formatted text updates on language change")
 	expect(TranslationServer.translate("Unknown diagnostic") == "Unknown diagnostic", "Unknown messages stay readable")

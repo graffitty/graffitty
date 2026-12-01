@@ -166,6 +166,11 @@ func _sync_catcher(id: String) -> void:
 	if not catcher.visible: catcher.show()
 
 
+## True while a finger or pointer is down on this button.
+func is_held(id: String) -> bool:
+	return _gesture.get("id") == id
+
+
 func can_reposition() -> bool:
 	return not movement_allowed.is_valid() or movement_allowed.call()
 

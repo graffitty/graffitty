@@ -3,7 +3,7 @@ const Provider := preload("res://scenes/input/ClientDictation.gd")
 var provider := OptionButton.new()
 var key: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var message := Label.new()
-## Why the dialog opened by itself, shown above the help text.
+## Why the dialog opened by itself, shown above the provider.
 var reason := ""
 
 func _ready() -> void:
@@ -15,11 +15,10 @@ func _ready() -> void:
 		var why := Label.new()
 		why.text = tr(reason)
 		why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		# Without a width, a wrapped label asks for one character per row
+		# before its first layout, and the dialog opens that tall.
+		why.custom_minimum_size.x = 500
 		column.add_child(why)
-	var help := Label.new()
-	help.text = tr("After Stop, audio goes directly to the selected provider (maximum 10 minutes). Leave the key blank to reuse its saved key.")
-	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(help)
 	provider.add_item(tr("Gemini"))
 	provider.add_item(tr("OpenAI"))
 	var selected := Provider.PROVIDERS.find(Provider.selected_provider())

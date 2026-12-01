@@ -50,6 +50,8 @@ func start(sample_rate: int) -> void:
 		ended = true
 		return
 	if response.has("error") or job.is_empty():
+		# A server with dictation switched off has no key to offer either.
+		if str(response.get("error", {}).get("code", "")) == "dictation_disabled": key_needed.emit()
 		_fail(str(response.get("error", {}).get("message", "Could not start live transcription.")))
 		return
 	for audio in queued:

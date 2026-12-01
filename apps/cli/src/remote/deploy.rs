@@ -100,14 +100,9 @@ impl Platform {
         }
     }
 
-    fn probe_command(&self, version: &str) -> String {
-        let expected = format!("gft {version}");
+    fn probe_command(&self) -> String {
         if self.windows() {
-            powershell(&format!(
-                "$expected={}\n{}",
-                ps_quote(&expected),
-                include_str!("windows-probe.ps1")
-            ))
+            powershell(include_str!("windows-probe.ps1"))
         } else {
             let other = if self.os == "macos" {
                 r#""${GRAFFITTY_APP_DIR:-/Applications}/Graffitty.app/Contents/Resources/graffitty/tools/gft""#
@@ -115,16 +110,16 @@ impl Platform {
                 r#""${GRAFFITTY_INSTALL_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/graffitty/installs}/current/tools/gft""#
             };
             let script = format!(
-                "expected={}\nset -- \"${{GRAFFITTY_BIN_DIR:-$HOME/.local/bin}}/gft\" {other}\n{}",
-                sh_quote(&expected),
+                "set -- \"${{GRAFFITTY_BIN_DIR:-$HOME/.local/bin}}/gft\" {other}\n{}",
                 include_str!("unix-probe.sh")
             );
             format!("sh -c {}", sh_quote(&script))
         }
     }
 
-    fn probe(&self, host: &str, version: &str) -> Result<Option<Probe>, Error> {
-        let response = output(host, &self.probe_command(version))?;
+    /// Finds the Graffitty already on the host, whatever its version.
+    fn probe(&self, host: &str) -> Result<Option<Probe>, Error> {
+        let response = output(host, &self.probe_command())?;
         if response.is_empty() {
             return Ok(None);
         }
@@ -282,8 +277,9 @@ pub(super) fn resolve(
     if let Some(artifact) = binary {
         return platform.upload_binary(host, artifact);
     }
-    let version = env!("GRAFFITTY_VERSION");
-    if let Some(found) = platform.probe(host, version)? {
+    // A host that already has Graffitty keeps its version. Only a host
+    // without one gets this client's release.
+    if let Some(found) = platform.probe(host)? {
         if let Probe::Executable(path) = found {
             eprintln!("Reusing Graffitty on {host}.");
             return Ok(path);
@@ -294,6 +290,7 @@ pub(super) fn resolve(
             return platform.upload_binary(host, &std::env::current_exe()?);
         }
     }
+    let version = env!("GRAFFITTY_VERSION");
     let tag = format!("v{version}");
     if !installer::valid_tag(&tag) {
         return platform.development(host, &tag);
@@ -301,7 +298,7 @@ pub(super) fn resolve(
 
     let installed = || {
         platform
-            .probe(host, version)?
+            .probe(host)?
             .and_then(|probe| match probe { Probe::Executable(path) => Some(path), Probe::Running => None })
             .ok_or_else(|| format!("The installer on {host} did not provide gft {version}").into())
     };
@@ -366,11 +363,10 @@ mod tests {
     #[test]
     fn windows_probes_the_installed_cli_and_starts_the_resolved_path() {
         let win = platform("windows", "x86_64");
-        let probe = decode_powershell(&win.probe_command("1.2.3"));
-        assert!(probe.contains("$expected='gft 1.2.3'"));
+        let probe = decode_powershell(&win.probe_command());
         assert!(probe.contains(r"Programs\Graffitty\tools\gft.exe"));
         assert!(probe.contains("& $candidate --version"));
-        assert!(probe.contains("$actual -ceq $expected"));
+        assert!(probe.contains("$actual -clike 'gft *'"));
         let online =
             decode_powershell(&win.install_command("v1.2.3", "https://example.invalid/releases"));
         assert!(online.contains("$env:GRAFFITTY_VERSION='v1.2.3'"));
@@ -435,7 +431,7 @@ mod tests {
         }
 
         #[test]
-        fn probes_installer_locations_without_a_login_path_and_checks_exact_version() {
+        fn probes_installer_locations_without_a_login_path_and_accepts_any_version() {
             for (os, relative) in [
                 ("linux", ".local/bin/gft"),
                 ("linux", ".local/share/graffitty/installs/current/tools/gft"),
@@ -451,21 +447,17 @@ mod tests {
                     "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho 'gft 1.2.3'\n",
                 );
                 let platform = platform(os, "aarch64");
-                let probe = |version| {
-                    shell(
-                        home.path(),
-                        &platform.probe_command(version),
-                        Path::new("/bin"),
-                    )
-                };
-                let result = probe("1.2.3");
+                let probe = || shell(home.path(), &platform.probe_command(), Path::new("/bin"));
+                let result = probe();
                 assert!(result.status.success());
                 assert_eq!(
                     String::from_utf8(result.stdout).unwrap(),
                     format!("installed\n{}\n", exe.display())
                 );
-                let mismatch = probe("1.2.30");
-                assert!(mismatch.status.success() && mismatch.stdout.is_empty());
+                // Something else at that path is not taken for Graffitty.
+                executable(&exe, "#!/bin/sh\necho 'other 1.2.3'\n");
+                let other = probe();
+                assert!(other.status.success() && other.stdout.is_empty());
             }
         }
 
@@ -476,7 +468,7 @@ mod tests {
             fs::create_dir_all(&state).unwrap();
             fs::write(state.join("server.json"), "{}").unwrap();
             let lock = fs::File::create(state.join("server.lock")).unwrap();
-            let cmd = platform("linux", "aarch64").probe_command("1.2.3");
+            let cmd = platform("linux", "aarch64").probe_command();
             let probe = || shell(home.path(), &cmd, Path::new("/usr/bin:/bin"));
             fs2::FileExt::lock_exclusive(&lock).unwrap();
             assert_eq!(probe().stdout, b"running\n");

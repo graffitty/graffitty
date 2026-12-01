@@ -71,7 +71,11 @@ fn output(host: &str, script: &str) -> Result<String, Error> {
 fn prepare(host: &str, binary: Option<&Path>) -> Result<Value, Error> {
     let platform = deploy::Platform::detect(host)?;
     let path = deploy::resolve(host, &platform, binary)?;
-    let result = output(host, &platform.start_command(&path))?;
+    // The host keeps whatever Graffitty it has; one too old to start this way
+    // fails here, and only updating it there fixes that.
+    let result = output(host, &platform.start_command(&path)).map_err(|error| {
+        format!("{error}\nIf Graffitty on {host} is older than this one, update it there: gft self update")
+    })?;
     let descriptor: Value = serde_json::from_str(&result)?;
     if descriptor["protocol"] != graffitty_protocol::VERSION || descriptor["token"].as_str().is_none() {
         return Err("Unsupported server descriptor".into());

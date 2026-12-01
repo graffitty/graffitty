@@ -8,6 +8,8 @@ var pending: Array[Dictionary] = []
 var protocols: Dictionary = {}
 var serial := 0
 var focus_bindings: Dictionary = {}
+## Notifications open at once; each one is a running helper process.
+const LIMIT := 32
 
 func native_supported() -> bool:
 	# The helper is a desktop executable; Android/iOS have no native adapter.
@@ -71,10 +73,16 @@ func command(terminal: Control, packet: String) -> void:
 			var ids: PackedStringArray = []
 			for job in pending:
 				if job.id == owner.id and not job.request.id.is_empty() and not job.get("closing", false): ids.append(job.request.id)
+				# One waiting for a slot is as alive to its sender as one on screen.
+				if job.has("successor") and job.successor.id == owner.id and not job.successor.request.id.is_empty(): ids.append(job.successor.request.id)
 			terminal.send_text(Protocol.reply(draft.id, "alive", ",".join(ids)))
 		"close":
 			if draft.id.is_empty(): return
 			for job in pending:
+				# One still waiting for a slot is withdrawn before it shows.
+				if job.has("successor") and job.successor.id == owner.id and job.successor.request.id == draft.id:
+					if job.successor.request.get("close_report", false): terminal.send_text(Protocol.reply(draft.id, "close"))
+					job.erase("successor")
 				if job.id == owner.id and job.request.id == draft.id:
 					job.erase("replacement")
 					_close(job)
@@ -120,14 +128,36 @@ func _show(id: int, terminal: Control, request: Dictionary) -> void:
 		if request.get("close_report", false): terminal.send_text(Protocol.reply(request.id, "close"))
 		return
 	if not request.id.is_empty():
+		# An update to one still waiting for a slot replaces it there.
+		for job in pending:
+			if job.has("successor") and job.successor.id == id and job.successor.request.id == request.id:
+				job.successor.request = request
+				job.successor.terminal = weakref(terminal)
+				return
 		for job in pending:
 			if job.id == id and job.request.id == request.id:
 				job["replacement"] = request
 				_close(job)
 				return
-	if pending.size() >= 32:
+	if pending.size() >= LIMIT:
+		# At the limit, the oldest notification closes and the new one takes
+		# its slot. One left unread in the system's list keeps its helper for
+		# as long as it stays there, so the slots do not free by themselves.
+		# A slot that is already closing is taken before an unread one is closed.
+		for closing in [true, false]:
+			for job in pending:
+				if job.has("successor") or job.get("closing", false) != closing: continue
+				job["successor"] = {"id": id, "terminal": weakref(terminal), "request": request}
+				_close(job)
+				return
+		# Every slot already has an arrival waiting for it.
 		push_warning("System notification limit reached (32 pending)")
 		return
+	_launch(id, terminal, request)
+
+
+## Starts the helper that shows one notification and waits for its outcome.
+func _launch(id: int, terminal: Control, request: Dictionary) -> void:
 	serial += 1
 	var wire := request.duplicate()
 	wire["native_id"] = "graffitty-%d-%d" % [OS.get_process_id(), serial]
@@ -179,13 +209,22 @@ func _process(_dt: float) -> void:
 			job.close_sent = true
 		if job.thread.is_alive(): continue
 		var response: Dictionary = job.thread.wait_to_finish()
-		if job.has("activation"): response = {"clicked":true,"button":job.activation}
-		pending.erase(job)
 		if not job.icon_path.is_empty(): DirAccess.remove_absolute(job.icon_path)
-		var terminal: Control = job.terminal.get_ref()
-		if job.has("replacement"):
-			if terminal != null: _show(job.id, terminal, job.replacement)
-			continue
+		_finished(job, response)
+	for id in protocols.keys():
+		if application.host_for_workspace(id) == null:
+			protocols.erase(id)
+			for job in pending:
+				if job.id == id: _close(job)
+
+## Reports a notification whose helper has ended, then shows what waited for its slot.
+func _finished(job: Dictionary, response: Dictionary) -> void:
+	if job.has("activation"): response = {"clicked":true,"button":job.activation}
+	pending.erase(job)
+	var terminal: Control = job.terminal.get_ref()
+	if job.has("replacement"):
+		if terminal != null: _show(job.id, terminal, job.replacement)
+	else:
 		if response.has("error"): push_warning("System notification: " + str(response.error))
 		var request: Dictionary = job.request
 		if terminal != null:
@@ -195,11 +234,11 @@ func _process(_dt: float) -> void:
 					var button: int = response.get("button", 0)
 					terminal.send_text(Protocol.reply(request.id, "", str(button) if button > 0 else ""))
 			if request.close_report: terminal.send_text(Protocol.reply(request.id, "close"))
-	for id in protocols.keys():
-		if application.host_for_workspace(id) == null:
-			protocols.erase(id)
-			for job in pending:
-				if job.id == id: _close(job)
+	if job.has("successor"):
+		var next: Dictionary = job.successor
+		var next_terminal: Control = next.terminal.get_ref()
+		if next_terminal != null: _show(next.id, next_terminal, next.request)
+
 
 func _exit_tree() -> void:
 	for job in pending:

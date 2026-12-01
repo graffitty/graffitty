@@ -769,6 +769,12 @@ These are not physical-device microphone passes. On Android, repeat short-word,
 stop-during-setup, cancel/restart, and delayed-network cases using actual capture,
 recording build/device and observed transcript/timing outside the repository.
 
+With no usable key (server dictation disabled or keyless, and no device key),
+a tap on the microphone must open **Client-side dictation** on a phone or tablet,
+at its normal size and without a Graffitty message. The dialog waits until the
+button has been left alone for longer than a double-tap: double-tap, hold and
+drag must still move the button, and then no dialog opens.
+
 On iOS/iPadOS 16+, use the same physical-microphone cases and verify the native
 permission prompt (grant, deny, dismiss/cancel while pending, retry after enabling
 Settings permission). Stop/cancel/start must release and reacquire the microphone
