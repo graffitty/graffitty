@@ -4,13 +4,16 @@ const DesktopText := preload("res://scenes/DesktopText.gd")
 var brand: TextureRect
 var bubble := Label.new()
 var bubble_rect := Rect2()
+var pulse: Tween
 var available := false:
 	set(value):
 		available = value
 		disabled = not value
 		bubble.visible = value
 		mouse_filter = Control.MOUSE_FILTER_STOP if value else Control.MOUSE_FILTER_IGNORE
-		if is_node_ready(): _layout()
+		if is_node_ready():
+			_update_pulse()
+			_layout()
 
 func _ready() -> void:
 	custom_minimum_size.y = 88
@@ -27,10 +30,23 @@ func _ready() -> void:
 	bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bubble)
 	bubble.minimum_size_changed.connect(_layout)
+	visibility_changed.connect(_update_pulse)
 	resized.connect(_layout)
 	get_node("/root/Localization").changed.connect(_layout)
 	available = available
+	_update_pulse()
 	_layout()
+
+func _update_pulse() -> void:
+	if available and is_visible_in_tree():
+		if pulse and pulse.is_valid(): return
+		pulse = create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		pulse.tween_property(bubble, "modulate:a", 0.65, 1.4)
+		pulse.tween_property(bubble, "modulate:a", 1.0, 1.4)
+	elif pulse:
+		pulse.kill()
+		pulse = null
+		bubble.modulate.a = 1.0
 
 func _layout() -> void:
 	var logo_width := 96.0 if available and size.x < 480 else 144.0

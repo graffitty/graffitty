@@ -856,7 +856,7 @@ selects another live session without a password error. An empty server remains
 connected and creates a session only after an explicit start/new-session action.
 Closing its last session clears dead panes while preserving the connection.
 
-On mobile, the Graffitty logo stays horizontally centered in the header. Show **Touch to start** once a connected workspace can open, or once
+On mobile, the Graffitty logo stays horizontally centered in the header. The visible **Touch to start** text gently pulses over 2.8 seconds and stays readable. Show it once a connected workspace can open, or once
 session discovery confirms that the user can create the first session. Hide the
 prompt during connection and automatic restore. Disconnect and reconnect, then
 verify that the restored workspace accepts terminal input. The logo and bubble are one start action; both must respond to a tap.
