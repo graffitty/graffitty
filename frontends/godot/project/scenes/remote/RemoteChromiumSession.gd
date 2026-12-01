@@ -44,6 +44,7 @@ var gpu_generation := 0
 ## In-app notices; the application's service unless one is supplied.
 var notifications: Node
 var _nv12_view: SubViewport
+var _nv12_displayed: SubViewport
 var _nv12_planes: Array[ImageTexture] = []
 ## A decoded frame that keeps `texture`, waiting for frame_pre_draw.
 var _held_frame: Dictionary = { }
@@ -345,8 +346,9 @@ func _update_frame() -> void:
 			if _nv12_view != null and _nv12_view.size == frame.size and _hold(frame, previous_format): return
 			_present_nv12(frame.size, frame.y, frame.uv)
 			frames += 1
-			presented.emit()
-			if texture != previous_texture or frame_format != previous_format: changed.emit()
+			if _nv12_displayed == _nv12_view:
+				presented.emit()
+				if frame_format != previous_format: changed.emit()
 			return
 		if not frame.has("rgba"):
 			return
@@ -409,6 +411,7 @@ func _present_held() -> void:
 		if _nv12_view == null or _nv12_view.size != frame.size: return
 		_present_nv12(frame.size, frame.y, frame.uv)
 		frames += 1
+		if _nv12_displayed != _nv12_view: return
 	presented.emit()
 
 
@@ -428,7 +431,8 @@ func _present_nv12(size: Vector2i, luma: PackedByteArray, chroma: PackedByteArra
 	var planes: Array[Image] = [Image.create_from_data(size.x, size.y, false, Image.FORMAT_R8, luma),
 		Image.create_from_data((size.x + 1) >> 1, (size.y + 1) >> 1, false, Image.FORMAT_RG8, chroma)]
 	if _nv12_view == null or _nv12_view.size != size:
-		_release_nv12()
+		if _nv12_view != null and _nv12_view != _nv12_displayed:
+			_nv12_view.queue_free()
 		_nv12_planes = [ImageTexture.create_from_image(planes[0]), ImageTexture.create_from_image(planes[1])]
 		var material := ShaderMaterial.new()
 		material.shader = preload("res://scenes/chromium_nv12.gdshader")
@@ -443,11 +447,23 @@ func _present_nv12(size: Vector2i, luma: PackedByteArray, chroma: PackedByteArra
 		_nv12_view.transparent_bg = false
 		_nv12_view.add_child(page)
 		add_child(_nv12_view)
+		if not RenderingServer.frame_post_draw.is_connected(_publish_nv12):
+			RenderingServer.frame_post_draw.connect(_publish_nv12, CONNECT_ONE_SHOT)
 	else:
 		_update_pixels(_nv12_planes[0], planes[0])
 		_update_pixels(_nv12_planes[1], planes[1])
 	_nv12_view.render_target_update_mode = SubViewport.UPDATE_ONCE
-	texture = _nv12_view.get_texture()
+
+
+## A new render target has no page pixels until its first draw. Keep the last
+## rendered page visible across resizes, including several in the same frame.
+func _publish_nv12() -> void:
+	if _nv12_view == null or _nv12_view == _nv12_displayed: return
+	if _nv12_displayed != null: _nv12_displayed.queue_free()
+	_nv12_displayed = _nv12_view
+	texture = _nv12_displayed.get_texture()
+	changed.emit()
+	presented.emit()
 
 
 ## Same-size pixels only. ImageTexture.update() also emits `changed`, and
@@ -458,6 +474,8 @@ static func _update_pixels(target: ImageTexture, image: Image) -> void:
 
 
 func _release_nv12() -> void:
+	if _nv12_displayed != null and _nv12_displayed != _nv12_view: _nv12_displayed.queue_free()
+	_nv12_displayed = null
 	if _nv12_view == null: return
 	_nv12_view.queue_free()
 	_nv12_view = null

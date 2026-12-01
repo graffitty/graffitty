@@ -81,6 +81,27 @@ func test_ready_transition_has_no_fixed_quiet_time_delay() -> void:
 	host.free()
 	viewport.free()
 
+func test_slow_transition_releases_the_live_workspace_without_ending_a_newer_flight() -> void:
+	var world := World.new()
+	world._begin_transition_preparation()
+	var old_generation := world._tab_fx_generation
+	world._begin_transition_preparation()
+	var current := world._tab_fx_generation
+	world._transition_wait_expired(old_generation, true)
+	expect(world.tab_fx_preparing, "An interrupted flight cannot expire the new one")
+	world._transition_wait_expired(current, true)
+	expect(not world.tab_fx_preparing and world.tab_fx_t < 0, "A missing snapshot releases the live view")
+	world._begin_transition_preparation()
+	current = world._tab_fx_generation
+	world.tab_fx_preparing = false
+	world.tab_fx_t = 0.2
+	world._transition_wait_expired(current, true)
+	expect(world.tab_fx_t == 0.2, "Successful preparation keeps its animation")
+	world._transition_wait_expired(current, false)
+	expect(world.tab_fx_t < 0, "A missing final paint also releases the live view")
+	world.free()
+
+
 class PlacePeer extends Node:
 	var url := "fixture-server"
 	var workspace := "$1"
