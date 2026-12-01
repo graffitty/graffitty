@@ -1,4 +1,13 @@
 //! Session owner implementation, run by `gft server`. No Godot or windowing.
+// stderr may itself be a full server.log. A failed diagnostic must never
+// unwind the owner or its holder while they are handling another failure.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 use graffitty_protocol::pane_id::address as pane_address;
 pub mod fonts;
 use graffitty_platform::process_cwd;
@@ -94,6 +103,7 @@ use tungstenite::{Message, protocol::WebSocketConfig};
 use graffitty_protocol::VERSION;
 use spawn::Prepare as _;
 struct Client {
+    storage_status: graffitty_protocol::storage::StorageStatus,
     frontend_client: u64,
     session_switch: bool,
     last_input: HashMap<u64, Instant>,
@@ -246,6 +256,8 @@ struct Server {
     /// End all local sessions, then drain acknowledgements before exiting.
     closing: bool,
     owner_runtime: PathBuf,
+    storage: graffitty_protocol::storage::StorageStatus,
+    owner_writer: owner_state::Writer,
     saved_owner: Option<owner_state::OwnerState>,
     /// The workspace a frontend showed last: attached at startup or switched to.
     last_viewed: Option<String>,
@@ -340,7 +352,7 @@ impl Server {
         });
         if self.catalog_snapshot != snapshot {
             self.catalog_revision = self.activity_clock.next();
-            self.save_owner_state()?;
+            self.queue_owner_state()?;
             self.catalog_snapshot = snapshot.clone();
         }
         snapshot["revision"] = json!(self.catalog_revision);
@@ -361,14 +373,7 @@ impl Server {
         } else { remote.clone() };
         value["local"]=json!({"url":self.endpoint,"token":self.local_token,"protocol":VERSION});
         value["remote"]=remote;
-        let temporary=self.descriptor.with_extension(format!("{}.tmp",std::process::id()));
-        let mut options=OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-        let mut file=options.open(&temporary)?;
-        file.write_all(value.to_string().as_bytes())?;
-        file.sync_all()?;
-        fs::rename(temporary,&self.descriptor)?;
+        owner_state::write_atomic(&self.descriptor, &serde_json::to_vec(&value)?)?;
         Ok(())
     }
     fn create_with_spawn(
@@ -755,7 +760,7 @@ impl Server {
                 && !self.chromiums.values().any(|b| &b.workspace == *name)
         }).cloned().collect();
         for name in empty {
-            self.workspace_state.remove(&name)?;
+            self.workspace_state.remove_live(&name, true)?;
             self.graphs.remove(&name);
             self.workspaces.remove(&name);
             self.workspace_incarnations.remove(&name);
@@ -1161,7 +1166,7 @@ impl Server {
             holder_upgrade::inherited_target(&self.sessions[&id], &mut params);
             self.request(id, method, &params)
         })();
-        let result = result.and_then(|reply| { self.save_owner_state()?; Ok(reply) });
+        let result = result.and_then(|reply| self.commit_api_reply(value["method"].as_str(), reply));
         match result {
             Ok(reply) => reply,
             Err(error) => {
@@ -1176,7 +1181,7 @@ impl Server {
         topology
     }
     fn topology(&mut self, workspace: &str) -> Value {
-        if let Err(error) = workspace::sync(self, workspace) {
+        if let Err(error) = workspace::reconcile(self, workspace, true) {
             eprintln!("[workspace] {error}");
         }
         let state = self.workspace_state.snapshot(workspace);
@@ -1232,6 +1237,7 @@ impl Server {
             let value = &result["context"];
             // Remote authentication grants access to this server. Selecting a
             // session is a separate authenticated request, never a login input.
+            let mut created_on_attach = None;
             let key = if local {
             let target = value["workspace"].as_str().unwrap_or("");
             let new = local && value["new_session"] == true;
@@ -1258,7 +1264,9 @@ impl Server {
                 let spawn = if local { value.get("spawn").cloned().unwrap_or(json!({})) } else { json!({}) };
                 // A restore's first pane asks for its saved identity.
                 let saved = if local { value.get("saved").cloned().unwrap_or(json!({})) } else { json!({}) };
+                if self.storage.recovery.is_some() { self.save_owner_state()?; }
                 let created = session_management::dispatch(self, &json!({"version":1,"method":"session.new","params":{"name":name,"spawn":spawn,"saved":saved}}))?;
+                created_on_attach = Some(created.clone());
                 self.workspaces.resolve(created["id"].as_str().unwrap())?
             }
             } else { String::new() };
@@ -1284,7 +1292,7 @@ impl Server {
                 c.notifications.insert(s.id, s.notification_sequence);
                 c.input_sequences.insert(s.id, s.input_sequence);
             }
-            self.save_owner_state()?;
+            if let Some(created) = created_on_attach { self.commit_result(&created)?; } else { self.queue_owner_state()?; }
             let selected = if workspace.is_empty() { String::new() } else { self.workspaces.id(workspace) };
             let mut ready = json!({"type":"ready","version":VERSION,"epoch":self.epoch,"workspace":selected,"hostname":identity::hostname(),"platform":std::env::consts::OS,"username":identity::username(),"resource_subscription":true});
             // Only encrypted logins offer datagrams: their key seals them.
@@ -1303,12 +1311,24 @@ impl Server {
             let result = if c.rpc_pending.len() >= 32 {
                 Err(api::error("busy", "Too many pending terminal requests"))
             } else { controller::dispatch(self, &value["call"]) };
-            let result = result.and_then(|reply| { self.save_owner_state()?; Ok(reply) });
+            let result = result.and_then(|reply| self.commit_api_reply(value["call"]["method"].as_str(), reply));
             return match result {
                 Ok(api::Reply::Pending(receiver)) => { c.rpc_pending.push((value["request"].clone(), receiver)); Ok(()) },
                 Ok(api::Reply::Ready(reply)) => send(c, api::rpc_response(value["request"].clone(), reply)),
                 Err(error) => send(c, api::rpc_response(value["request"].clone(), json!({"error":error_details(&error)}))),
             };
+        }
+        if kind == "storage_retry" {
+            if self.storage.checkpoint.is_some() { self.checkpoint_lifecycle.retry_requested = true; }
+            let result = (|| -> Result<(), Error> {
+                if self.workspace_state.fault.is_some() { self.workspace_state.retry()?; }
+                self.save_owner_state()?;
+                Ok(())
+            })();
+            return send(c, match result {
+                Ok(()) => json!({"type":"ack","request":value["request"]}),
+                Err(e) => json!({"type":"error","request":value["request"],"message":e.to_string()}),
+            });
         }
         let server_command = matches!(kind, "session_switch" | "session_new" | "session_rename" | "session_kill"
             | "resource_subscription" | "font_path" | "font_asset" | "font_config"
@@ -1331,7 +1351,7 @@ impl Server {
                     self.request(id, method, &value["params"])
                 }
             })();
-            let result = result.and_then(|reply| { self.save_owner_state()?; Ok(reply) });
+            let result = result.and_then(|reply| self.commit_api_reply(value["method"].as_str(), reply));
             return match result {
                 Ok(api::Reply::Pending(receiver)) => { c.rpc_pending.push((value["request"].clone(), receiver)); Ok(()) },
                 Ok(api::Reply::Ready(reply)) => send(c, api::rpc_response(value["request"].clone(), reply)),
@@ -1403,7 +1423,7 @@ impl Server {
         }
         if matches!(kind, "workspace_get" | "workspace_edit") {
             let result = (|| -> Result<Value, Error> {
-                workspace::sync(self, &c.workspace)?;
+                workspace::reconcile(self, &c.workspace, kind == "workspace_get")?;
                 let state = if kind == "workspace_edit" {
                     let revision = value["expected_revision"].as_u64().ok_or("Expected workspace revision")?;
                     let mut edit = serde_json::from_value::<graffitty_workspace_core::state::Edit>(value["edit"].clone())?;
@@ -1433,7 +1453,7 @@ impl Server {
                     workspace::sync_terminal_geometry(self, &c.workspace)?;
                     state
                 } else { self.workspace_state.snapshot(&c.workspace) };
-                self.save_owner_state()?;
+                if kind == "workspace_edit" { self.save_owner_state()?; }
                 Ok(json!({"type":"ack","request":value["request"],"workspace":self.workspaces.id(&c.workspace),"workspace_state":state}))
             })();
             return send(c, match result {
@@ -1473,7 +1493,7 @@ impl Server {
                     let generation=value["generation"].as_u64().ok_or("Missing frontend generation")?;
                     let owner = self.frontend.register(&c.workspace,c.frontend_client,generation);
                     self.last_viewed = Some(c.workspace.clone());
-                    self.save_owner_state()?;
+                    self.queue_owner_state()?;
                     return Ok(json!({"owner":owner}));
                 }
                 if kind == "frontend_unregister" {
@@ -1808,7 +1828,12 @@ impl Server {
         })();
         let result = result.and_then(|reply| {
             self.retire_empty_workspaces()?;
-            if binary.is_none() { self.save_owner_state()?; }
+            match kind {
+                "text" | "input" | "paste" | "history" | "sync" | "terminal_theme" => {}
+                "session_switch" => self.queue_owner_state()?,
+                _ if binary.is_none() => self.commit_result(&reply)?,
+                _ => {}
+            }
             Ok(reply)
         });
         // Raw input has no acknowledgment; report only delivery failures.
@@ -1830,6 +1855,11 @@ impl Server {
     fn broadcast(&mut self, c: &mut Client) -> Result<(), Error> {
         if !c.authenticated {
             return Ok(());
+        }
+        self.storage.layout = self.workspace_state.fault;
+        if c.storage_status != self.storage {
+            send(c, json!({"type":"storage_status","status":self.storage}))?;
+            c.storage_status = self.storage;
         }
         let catalog = self.session_catalog()?;
         if c.catalog_revision != self.catalog_revision {
@@ -2118,7 +2148,7 @@ mod listener_tests {
 fn new_client(socket: Connection, network_generation: u64) -> Client {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     Client { frontend_client:NEXT.fetch_add(1,Ordering::Relaxed),session_switch:false,last_input:HashMap::new(),auth:Default::default(),socket,network_generation,api_reply:None,api_done:false,api_stream:false,rpc_pending:vec![],
-        authenticated:false,opened:Instant::now(),workspace:String::new(),workspace_incarnation:0,workspace_closed:false,catalog_revision:0,subscribed:vec![],
+        storage_status:Default::default(),authenticated:false,opened:Instant::now(),workspace:String::new(),workspace_incarnation:0,workspace_closed:false,catalog_revision:0,subscribed:vec![],
         revisions:HashMap::new(),topology:String::new(),pane_updates:Default::default(),scenes:Default::default(),font_pending:None,bell_events:false,clipboard_events:false,clipboard_generations:HashMap::new(),
         #[cfg(any(target_os = "macos", windows))]
         gpu: Default::default(),
@@ -2330,6 +2360,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         settings::CpuPercentScale::OneCore => terminal_resource_monitor::CpuScale::OneCore,
         settings::CpuPercentScale::AllCores => terminal_resource_monitor::CpuScale::AllCores,
     });
+    let owner_writer = owner_state::Writer::new(descriptor.clone())?;
     let mut server = Server {
         workspace_state,
         frontend: Default::default(),
@@ -2377,6 +2408,8 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         parked_frontends: Vec::new(),
         closing: false,
         owner_runtime: runtime.clone(),
+        storage: Default::default(),
+        owner_writer,
         saved_owner: None,
         last_viewed: None,
         endpoint: format!("ipc://{}", ipc_path.display()),
@@ -2501,7 +2534,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             }
             if matches!(request.value["method"].as_str(), Some("session.attach" | "session.create")) {
                 let result = session_switch::from_pane(&mut server, &mut clients, &request.value)
-                    .and_then(|reply| { server.save_owner_state()?; Ok(reply) });
+                    .and_then(|reply| { server.commit_result(&reply)?; Ok(reply) });
                 let response = match result {
                     Ok(value) => json!({"result":value}),
                     Err(error) => json!({"error":error_details(&error)}),
@@ -2605,7 +2638,8 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         let exited: Vec<_> = server.sessions.values().filter(|s| s.exited).map(|s| s.id).collect();
         owner_changed |= !exited.is_empty();
         for id in exited { server.close(id); }
-        if owner_changed { server.save_owner_state()?; }
+        server.poll_owner_writer()?;
+        if owner_changed { server.queue_owner_state()?; }
         terminal_waiting.retain(|(request, receiver)| {
             if let Some(mut reply) = api::completed(receiver) {
                 reply["version"] = json!(1);
@@ -2693,7 +2727,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             chromium.poll();
         }
         server.retired_chromiums.retain(|b| !b.finished());
-        if server.agents() { server.save_owner_state()?; }
+        if server.agents() { server.queue_owner_state()?; }
         server.frontend.expire(|id, workspace| server.sessions.get(&id).is_some_and(|s|s.workspace == workspace));
         agent_watch::flush(&server, &mut agent_watches);
         server.datagrams.sync(server.remote_listener.as_ref());
@@ -2831,6 +2865,11 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             wake::precise_timers(clients.iter().any(|c| c.authenticated
                 && c.subscribed.iter().any(|id| c.chromium_flow.contains_key(id) || uses_gpu(c, *id))));
             std::thread::park_timeout(Duration::from_millis(1));
+        }
+    }
+    if server.owner_writer.busy {
+        if let Err(error) = server.finish_owner_write(true) {
+            eprintln!("[recovery] Final background save failed: {error}");
         }
     }
     let handover = server.handover;
@@ -2972,11 +3011,7 @@ impl Server {
             graph.owner_wiring().map(|saved| (workspace.clone(), saved))).collect()
     }
 
-    /// Commit recovery metadata before acknowledging a request or event.
-    /// Skip the write when state is unchanged. Return any commit failure
-    /// so success always means the pane can be recovered.
-    fn save_owner_state(&mut self) -> Result<(), Error> {
-        if self.holders.is_none() { return Ok(()); }
+    fn owner_snapshot(&mut self) -> owner_state::OwnerState {
         let mut state = owner_state::OwnerState::new(&self.epoch, &self.owner_runtime, self.next, self.next_chromium, &self.tab_titles);
         state.workspaces = self.workspaces.clone();
         state.filetrees = self.filetrees.saved();
@@ -2987,12 +3022,98 @@ impl Server {
         state.wiring = self.saved_wiring();
         state.transcripts = self.saved_transcripts();
         state.sessions = self.sessions.values().filter(|s| s.is_held() && !s.exited).map(Session::saved).collect();
-        if self.saved_owner.as_ref() == Some(&state) { return Ok(()); }
+        state
+    }
+
+    fn finish_owner_write(&mut self, wait: bool) -> Result<(), Error> {
+        let (state, result) = if wait {
+            self.owner_writer.completed.recv()?
+        } else {
+            match self.owner_writer.completed.try_recv() {
+                Ok(done) => done,
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        self.owner_writer.busy = false;
+
+        match result {
+            Ok(()) => {
+                self.saved_owner = Some(state);
+                self.storage.recovery = None;
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(fault) = graffitty_protocol::storage::StorageFault::from_error(&error) {
+                    self.storage.recovery = Some(fault);
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    fn poll_owner_writer(&mut self) -> Result<(), Error> {
+        if self.owner_writer.busy {
+            if let Err(e) = self.finish_owner_write(false) {
+                if graffitty_protocol::storage::StorageFault::from_error(e.as_ref()).is_none() { return Err(e); }
+            }
+        }
+        if !self.owner_writer.busy && std::mem::take(&mut self.owner_writer.changed) {
+            self.queue_owner_state()?;
+        }
+        Ok(())
+    }
+
+    fn queue_owner_state(&mut self) -> Result<(), Error> {
+        if self.holders.is_none() { return Ok(()); }
+        if self.owner_writer.busy {
+            self.owner_writer.changed = true;
+            return Ok(());
+        }
+        let state = self.owner_snapshot();
+        if self.saved_owner.as_ref() != Some(&state) || self.storage.recovery.is_some() {
+            self.owner_writer.submit(state)?;
+        }
+        Ok(())
+    }
+
+    fn commit_result(&mut self, reply: &Value) -> Result<(), Error> {
+        self.save_owner_state().map_err(|error| {
+            if let Some(fault) = graffitty_protocol::storage::StorageFault::from_error(error.as_ref()) {
+                return Box::new(DispatchError(json!({"code":"recovery_save_failed","message":error.to_string(),
+                    "storage":fault,"applied":true,"result":reply}))) as Error;
+            }
+            error
+        })
+    }
+
+    fn commit_api_reply(&mut self, method: Option<&str>, reply: api::Reply) -> Result<api::Reply, Error> {
+        // Input delivery and inspection do not mutate the recovery registry.
+        if method.is_some_and(terminal_api::handles)
+            || matches!(method, Some("session.list" | "session.capture" | "pane.list")) {
+            return Ok(reply);
+        }
+        match &reply {
+            api::Reply::Ready(value) => self.commit_result(&value["result"])?,
+            api::Reply::Pending(_) => self.save_owner_state()?,
+        }
+        Ok(reply)
+    }
+
+    fn save_owner_state(&mut self) -> Result<(), Error> {
+        if self.holders.is_none() { return Ok(()); }
+        if self.owner_writer.busy {
+            if let Err(e) = self.finish_owner_write(true) {
+                if graffitty_protocol::storage::StorageFault::from_error(e.as_ref()).is_none() { return Err(e); }
+            }
+        }
+        self.owner_writer.changed = false;
+        let state = self.owner_snapshot();
+        if self.saved_owner.as_ref() == Some(&state) && self.storage.recovery.is_none() { return Ok(()); }
         // Persist even an empty registry: deletion errors must not silently
         // leave stale metadata behind after the last pane closes.
-        owner_state::save(&self.descriptor, &state)?;
-        self.saved_owner = Some(state);
-        Ok(())
+        self.owner_writer.submit(state)?;
+        self.finish_owner_write(true)
     }
 }
 

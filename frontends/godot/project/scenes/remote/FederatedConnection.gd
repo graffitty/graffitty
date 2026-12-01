@@ -6,6 +6,7 @@ signal chromium_video_received(session: int, header: Dictionary, data: PackedByt
 signal chromium_gpu_state_received(session: int, active: bool)
 signal resources_received(session: int, data: Dictionary, interval: float)
 signal changed
+signal storage_changed
 signal panes_updated(ids: Array)
 signal session_switching
 signal session_switched
@@ -46,6 +47,7 @@ func attach(settings: Dictionary) -> Node:
 		transport.display_name = preload("res://scenes/remote/ConnectionName.gd").display(identity)
 		labels[transport] = transport.display_name + " / " + transport.workspace)
 	transport.sessions_changed.connect(func(): changed.emit())
+	transport.storage_changed.connect(func(): storage_changed.emit())
 	transport.changed.connect(_merge)
 	transport.panes_updated.connect(_merge_pane_update.bind(transport))
 	transport.session_switching.connect(_session_switching.bind(transport))
@@ -104,6 +106,7 @@ func attach(settings: Dictionary) -> Node:
 func remove(transport: Node) -> void:
 	transport.disconnect_remote()
 	connections.erase(transport)
+	storage_changed.emit()
 	labels.erase(transport)
 	if selected == transport:
 		selected = connections.front() if not connections.is_empty() else null

@@ -1784,6 +1784,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "fancy-regex 0.20.1",
+ "fs2",
  "graffitty-fuzzy-rank",
  "graffitty-protocol",
  "graffitty-terminal-core",

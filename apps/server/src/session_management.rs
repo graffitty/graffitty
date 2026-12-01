@@ -235,23 +235,11 @@ pub fn descriptions(server: &Server) -> Vec<Value> {
 /// A private file beside the descriptor, never the reply: callers may be
 /// remote, and the environment can hold credentials.
 fn save_environment(server: &Server) -> Result<(), Error> {
-    use std::io::Write;
     let environment: std::collections::BTreeMap<String, String> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
         .collect();
     let path = crate::handover_environment_path(&server.descriptor);
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
-    file.write_all(&serde_json::to_vec(&environment)?)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, &path)?;
+    crate::owner_state::write_atomic(&path, &serde_json::to_vec(&environment)?)?;
     Ok(())
 }
 
@@ -279,6 +267,8 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
                 "Terminals on this platform end with the server; restart is unavailable",
             ));
         }
+        server.save_owner_state()?;
+        save_environment(server)?;
         server.handover = true;
         // `park` is for an installer that must replace locked files. Holders keep
         // the terminals and do not start a new server. Local frontends close.
@@ -292,7 +282,6 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
             .filter(|s| s.is_held() && !s.exited)
             .count();
         let command = server.holders.as_ref().map(|holders| holders.restart_command());
-        save_environment(server)?;
         return Ok(json!({"restarting":true,"terminals":held,"command":command}));
     }
     if method == "server.ssh_attach" {

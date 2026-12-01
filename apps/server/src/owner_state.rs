@@ -136,32 +136,28 @@ fn screen(descriptor: &Path, id: u64) -> PathBuf {
     screens(descriptor).join(format!("{id}.vt"))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    use std::io::Write;
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::rename(temporary, path)?;
+/// Replace a private file only after all bytes are on disk. NamedTempFile
+/// removes our unfinished file on any failure, including on Windows.
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, Write};
+    let context = |operation, e: Error| Error::new(e.kind(), format!("{operation} {}: {e}", path.display()));
+    let directory = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| context("create temporary file for", e))?;
+    file.write_all(bytes).map_err(|e| context("write", e))?;
+    file.as_file().sync_all().map_err(|e| context("sync", e))?;
+    file.persist(path).map_err(|e| context("replace", e.error))?;
     Ok(())
 }
 
 pub fn save(descriptor: &Path, state: &OwnerState) -> Result<(), Error> {
-    write_atomic(&path(descriptor), &serde_json::to_vec(state)?)
+    Ok(write_atomic(&path(descriptor), &serde_json::to_vec(state)?)?)
 }
 
 /// Saves the record an installer needs to start a parked server again:
 /// its command line, the number of terminals its holders keep, and the
 /// frontends that were told to close.
 pub fn save_parked(descriptor: &Path, parked: &serde_json::Value) -> Result<(), Error> {
-    write_atomic(&descriptor.with_extension("update.json"), &serde_json::to_vec(parked)?)
+    Ok(write_atomic(&descriptor.with_extension("update.json"), &serde_json::to_vec(parked)?)?)
 }
 
 /// A planned restart: each screen exactly, as VT that rebuilds it.
@@ -175,7 +171,7 @@ pub fn save_screen(descriptor: &Path, id: u64, vt: &[u8]) -> Result<(), Error> {
         builder.mode(0o700);
     }
     builder.create(&dir)?;
-    write_atomic(&screen(descriptor, id), vt)
+    Ok(write_atomic(&screen(descriptor, id), vt)?)
 }
 
 /// The previous owner's state; a missing, unreadable or other-version file is
@@ -288,5 +284,46 @@ mod tests {
         let empty: OwnerState = serde_json::from_value(empty).unwrap();
         assert!(empty.agent_attention.is_empty());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+/// One owner-file writer. The server coalesces subsequent background changes
+/// in memory and waits for this writer before acknowledging durable commands.
+pub struct Writer {
+    jobs: Option<std::sync::mpsc::SyncSender<OwnerState>>,
+    pub completed: std::sync::mpsc::Receiver<(OwnerState, std::io::Result<()>)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub busy: bool,
+    pub changed: bool,
+}
+
+impl Writer {
+    pub fn new(descriptor: PathBuf) -> std::io::Result<Self> {
+        let (jobs, incoming) = std::sync::mpsc::sync_channel(1);
+        let (finished, completed) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().name("recovery-writer".into()).spawn(move || {
+            for state in incoming {
+                let result = save(&descriptor, &state).map_err(|e| match e.downcast::<std::io::Error>() {
+                    Ok(io) => *io,
+                    Err(other) => std::io::Error::other(other.to_string()),
+                });
+                if finished.send((state, result)).is_err() { break; }
+                crate::wake::notify();
+            }
+        })?;
+        Ok(Self { jobs: Some(jobs), completed, thread: Some(thread), busy: false, changed: false })
+    }
+
+    pub fn submit(&mut self, state: OwnerState) -> Result<(), Error> {
+        self.jobs.as_ref().unwrap().send(state).map_err(|_| "Recovery writer stopped")?;
+        self.busy = true;
+        Ok(())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
     }
 }

@@ -26,6 +26,7 @@ use std::{
 pub struct Lifecycle {
     agents: HashMap<u64, Value>,
     pending: bool,
+    pub(super) retry_requested: bool,
 }
 impl Lifecycle {
     pub fn observe(&mut self, id: u64, state: &Value) {
@@ -413,8 +414,14 @@ impl Automatic {
             {
                 if matches!(status, Ok(Some(status)) if status.success()) {
                     // Count from a completed write, including lifecycle saves.
+                    server.storage.checkpoint = None;
                     self.schedule.saved(Instant::now(), interval);
                 } else {
+                    if let Ok(Some(exit)) = status {
+                        if let Some(fault) = graffitty_protocol::storage::StorageFault::from_exit(exit.code()) {
+                            server.storage.checkpoint = Some(fault);
+                        }
+                    }
                     server.checkpoint_lifecycle.pending = true;
                     self.schedule.attempted(Instant::now(), interval);
                     let mut detail = String::new();
@@ -428,6 +435,10 @@ impl Automatic {
                 }
                 self.job = None;
             }
+        }
+        if std::mem::take(&mut server.checkpoint_lifecycle.retry_requested) && self.job.is_none() {
+            self.schedule.retry_at = Instant::now();
+            server.checkpoint_lifecycle.pending = true;
         }
         if !server.settings.checkpoints.enabled || self.job.is_some() {
             return;
@@ -453,6 +464,9 @@ impl Automatic {
             return;
         }
         if let Err(error) = self.launch(server) {
+            if let Some(fault) = graffitty_protocol::storage::StorageFault::from_error(error.as_ref()) {
+                server.storage.checkpoint = Some(fault);
+            }
             eprintln!("[checkpoints] {error}");
         }
     }

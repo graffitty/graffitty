@@ -14312,6 +14312,71 @@
       "nb": "Flytt den flytende knappen ved å dobbelttrykke, holde og dra.",
       "sv": "Flytta den flytande knappen genom att dubbeltrycka, hålla kvar och dra.",
       "da": "Flyt den flydende knap ved at dobbelttrykke, holde og trække."
+    },
+    "Session recovery": {
+      "en-US": "Session recovery",
+      "fr": "Récupération de session",
+      "pt-BR": "Recuperação da sessão",
+      "es": "Recuperación de sesión",
+      "it": "Ripristino sessione",
+      "ko": "세션 복구",
+      "ja": "セッションの復元",
+      "de": "Sitzungswiederherstellung",
+      "nb": "Øktgjenoppretting",
+      "sv": "Sessionsåterställning",
+      "da": "Sessionsgendannelse"
+    },
+    "Workspace layout": {
+      "en-US": "Workspace layout",
+      "fr": "Disposition de l’espace de travail",
+      "pt-BR": "Layout do espaço de trabalho",
+      "es": "Diseño del espacio de trabajo",
+      "it": "Layout dell’area di lavoro",
+      "ko": "작업 공간 배치",
+      "ja": "ワークスペースの配置",
+      "de": "Arbeitsbereichslayout",
+      "nb": "Arbeidsområdeoppsett",
+      "sv": "Arbetsytans layout",
+      "da": "Arbejdsområdets layout"
+    },
+    "Storage full": {
+      "en-US": "Storage full",
+      "fr": "Stockage plein",
+      "pt-BR": "Armazenamento cheio",
+      "es": "Almacenamiento lleno",
+      "it": "Spazio esaurito",
+      "ko": "저장 공간 부족",
+      "ja": "空き容量がありません",
+      "de": "Speicherplatz erschöpft",
+      "nb": "Lagringsplassen er full",
+      "sv": "Lagringsutrymmet är fullt",
+      "da": "Lagerpladsen er fuld"
+    },
+    "Storage quota exceeded": {
+      "en-US": "Storage quota exceeded",
+      "fr": "Quota de stockage dépassé",
+      "pt-BR": "Cota de armazenamento excedida",
+      "es": "Cuota de almacenamiento superada",
+      "it": "Quota di archiviazione superata",
+      "ko": "저장 용량 할당량 초과",
+      "ja": "ストレージ割り当て超過",
+      "de": "Speicherkontingent überschritten",
+      "nb": "Lagringskvoten er overskredet",
+      "sv": "Lagringskvoten har överskridits",
+      "da": "Lagerkvoten er overskredet"
+    },
+    "Server disconnected": {
+      "en-US": "Server disconnected",
+      "fr": "Serveur déconnecté",
+      "pt-BR": "Servidor desconectado",
+      "es": "Servidor desconectado",
+      "it": "Server disconnesso",
+      "ko": "서버 연결 끊김",
+      "ja": "サーバーとの接続が切れました",
+      "de": "Serververbindung getrennt",
+      "nb": "Serveren er frakoblet",
+      "sv": "Servern är frånkopplad",
+      "da": "Serveren er frakoblet"
     }
   }
 }

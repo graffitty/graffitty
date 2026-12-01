@@ -152,3 +152,45 @@ func test_saved_ssh_password_identity_survives_tunnel_port_changes() -> void:
 	var authentication := preload("res://scenes/remote/ClientAuthentication.gd")
 	expect(authentication.account("ws://127.0.0.1:10001", "ssh:work") == authentication.account("ws://127.0.0.1:29999", "ssh:work"), "SSH host credentials do not depend on tunnel port")
 	expect(authentication.account("ws://127.0.0.1:10001", "ssh:work") != authentication.account("ws://127.0.0.1:10001", "ssh:home"), "Different SSH hosts never share saved credentials")
+
+func test_storage_warning_is_per_connection_deduplicated_and_cleared() -> void:
+	var source := preload("res://scenes/remote/RemoteConnection.gd").new()
+	var other := preload("res://scenes/remote/RemoteConnection.gd").new()
+	source.connected = true
+	var changes := []
+	source.storage_changed.connect(func(): changes.append(source.storage_status.duplicate()))
+	var message := {"type": "storage_status", "status": {"checkpoint": "quota", "recovery": "full", "layout": null}}
+	source._receive(message)
+	source._receive(message)
+	expect(changes.size() == 1 and source.storage_status.size() == 2, "One notification for repeated storage failures")
+	expect(other.storage_status.is_empty(), "Another server keeps its own health")
+	message.status.recovery = null
+	source._receive(message)
+	expect(source.storage_status == {"checkpoint": "quota"}, "Recovery clears only the successful save")
+	source.disconnect_remote()
+	expect(source.storage_status.is_empty(), "Reconnect discards the old server state")
+	source.free()
+	other.free()
+
+func test_storage_banner_names_server_and_affected_save() -> void:
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	client.connection.display_name = "Office"
+	client.connection.storage_status = {"checkpoint": "quota"}
+	client._refresh_storage()
+	var panel: Node = client.storage_rows.get_child(0)
+	var label := panel.find_children("*", "Label", true, false)[0] as Label
+	expect(label.text.contains("Office") and label.text.contains("Checkpoints") and label.text.contains("Storage quota exceeded"),
+		"Banner identifies the host, failed save and quota")
+	expect(panel.find_children("*", "Button", true, false).size() == 1, "The affected server has a retry action")
+	client.connection.lost_connection = true
+	client._refresh_storage()
+	panel = client.storage_rows.get_child(0)
+	label = panel.find_children("*", "Label", true, false)[0]
+	expect(label.text.contains("Server disconnected") and not label.text.contains("quota"),
+		"A disconnected viewer describes its last screen accurately")
+	client.connection.lost_connection = false
+	client.connection.storage_status = {}
+	client._refresh_storage()
+	expect(client.storage_rows.get_child_count() == 0, "Successful saves remove the banner")
+	client._exit_tree()
+	client.free()
