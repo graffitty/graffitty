@@ -1009,7 +1009,7 @@ fn nodes_opt_in_to_checkpoint_recovery_with_private_command_and_state() {
 }
 
 #[test]
-fn osc_7501_status_drives_nodes_without_hooks_but_never_overrides_hooks() {
+fn osc_7501_drives_unintegrated_nodes_and_unrelated_reports_preserve_hook_status() {
     let mut g = Graph::default();
     g.add(1, "Terminal".into());
     g.add(2, "Terminal".into());
