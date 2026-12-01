@@ -65,6 +65,8 @@ var endpoint := LineEdit.new()
 var secret: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var status := Label.new()
 var storage_rows := VBoxContainer.new()
+var resume_banner_timer: Timer
+var defer_disconnect_banner := false
 var loaded_url := ""
 var loaded_secret := ""
 ## Desktop windows remember their own views. RemoteManager supplies its
@@ -158,6 +160,12 @@ func _ready() -> void:
 	overlay.layer = 12
 	add_child(overlay)
 	overlay.add_child(storage_rows)
+	if OS.has_feature("mobile"):
+		resume_banner_timer = Timer.new()
+		resume_banner_timer.one_shot = true
+		resume_banner_timer.wait_time = preload("res://scenes/remote/RemoteConnection.gd").RESUME_GRACE_MSEC / 1000.0
+		add_child(resume_banner_timer)
+		resume_banner_timer.timeout.connect(_set_disconnect_banner_deferred.bind(false))
 	storage_rows.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	storage_rows.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	storage_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -405,12 +413,18 @@ func _show_remote_unavailable() -> void:
 	if is_instance_valid(host): host.layout_root.hide()
 	_show_connection_ui()
 
+func _set_disconnect_banner_deferred(value: bool) -> void:
+	if value == defer_disconnect_banner: return
+	defer_disconnect_banner = value
+	_refresh_storage()
+
 func _refresh_storage() -> void:
 	for row in storage_rows.get_children():
 		storage_rows.remove_child(row)
 		row.queue_free()
 	var peers: Array = connection.connections if federated else [connection]
 	for peer in peers:
+		if peer.lost_connection and defer_disconnect_banner: continue
 		if peer.storage_status.is_empty() and not peer.lost_connection: continue
 		var panel := PanelContainer.new()
 		storage_rows.add_child(panel)
@@ -1677,10 +1691,17 @@ func _notification_body(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_view()
 		stream_background = true
+		if is_instance_valid(resume_banner_timer):
+			resume_banner_timer.stop()
+			_set_disconnect_banner_deferred(true)
 		_release_video_decoders()
 		if is_instance_valid(host): _subscribe()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
 		stream_background = false
+		if is_instance_valid(resume_banner_timer):
+			# A suspended socket may fail on the first poll after unlock.
+			_set_disconnect_banner_deferred(true)
+			resume_banner_timer.start()
 		# Also on resume: a pause notification can be missed, and the
 		# resubscribe below is what restarts every stream at a keyframe.
 		_release_video_decoders()

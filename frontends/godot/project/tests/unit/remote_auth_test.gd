@@ -194,3 +194,22 @@ func test_storage_banner_names_server_and_affected_save() -> void:
 	expect(client.storage_rows.get_child_count() == 0, "Successful saves remove the banner")
 	client._exit_tree()
 	client.free()
+
+func test_unlock_waits_for_reconnect_before_showing_disconnect_rows() -> void:
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	client.connection.lost_connection = true
+	client._set_disconnect_banner_deferred(true)
+	expect(client.storage_rows.get_child_count() == 0, "A sleeping socket does not flash a disconnect row")
+	client.connection.lost_connection = false
+	client.connection.storage_status = {"recovery": "full"}
+	client._refresh_storage()
+	expect(client.storage_rows.get_child_count() == 1, "A connected peer reports full storage immediately after unlock")
+	client.connection.storage_status.clear()
+	client._set_disconnect_banner_deferred(false)
+	expect(client.storage_rows.get_child_count() == 0, "A recovered connection stays quiet when the grace period expires")
+	client.connection.lost_connection = true
+	client._set_disconnect_banner_deferred(true)
+	client._set_disconnect_banner_deferred(false)
+	expect(client.storage_rows.get_child_count() == 1, "A persistent disconnect appears after the grace period")
+	client._exit_tree()
+	client.free()
