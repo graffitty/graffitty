@@ -118,6 +118,8 @@ static func for_window(window: Window) -> Control:
 	if window.has_meta(&"list_dock_space"): return window.get_meta(&"list_dock_space")
 	var layer: CanvasLayer = preload("res://scenes/WorkspaceLayers.gd").for_window(window).create_layer(preload("res://scenes/WorkspaceLayers.gd").Order.DOCK, true)
 	var space: Control = load("res://scenes/ListDockSpace.gd").new()
+	if window.has_meta(&"monitor_dock_state_path"):
+		space.state_path = window.get_meta(&"monitor_dock_state_path")
 	layer.add_child(space)
 	window.set_meta(&"list_dock_space", space)
 	return space

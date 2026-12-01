@@ -96,7 +96,7 @@ func build() -> void:
 	_edge.gui_input.connect(func(event): _handle_press(event, _edge, "band_height" if side in ["top", "bottom"] else "width"))
 	_divider.gui_input.connect(func(event): _handle_press(event, _divider, "band_weight" if side in ["top", "bottom"] else "height"))
 	space.add_panel(self)
-	get_window().focus_exited.connect(func(): finish(true))
+	get_window().focus_exited.connect(_lost_focus)
 	hide()
 
 ## The title row draws at the panel's magnification, like its content.
@@ -108,6 +108,18 @@ func apply_scale() -> void:
 	_close.add_theme_font_size_override("font_size", DesktopText.size(11 * scale))
 	# A bar smaller than one status row may shrink to its own height.
 	custom_minimum_size.y = minf(space.MIN_BAND_HEIGHT, space.bar_height([self])) if dialog.dock_only() else space.MIN_BAND_HEIGHT
+
+func _lost_focus() -> void:
+	finish(true)
+
+func transfer_to(destination: Control) -> void:
+	get_window().focus_exited.disconnect(_lost_focus)
+	minimum_size_changed.disconnect(space.queue_reflow)
+	# _exit_tree releases our old slot before the new dock measures its rows.
+	get_parent().remove_child(self)
+	space = destination
+	space.add_panel(self)
+	get_window().focus_exited.connect(_lost_focus)
 
 func _point(control: Control, point: Vector2) -> Vector2:
 	return space.get_global_transform_with_canvas().affine_inverse() * (control.get_global_transform_with_canvas() * point)

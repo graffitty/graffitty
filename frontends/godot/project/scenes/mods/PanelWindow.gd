@@ -65,6 +65,7 @@ func layout_scale() -> float:
 
 
 func _dock_space() -> Control:
+	if is_instance_valid(_desktop): return _desktop.space
 	return preload("res://scenes/ListDockSpace.gd").for_window(get_parent().get_window())
 
 

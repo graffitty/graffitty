@@ -969,7 +969,10 @@ func pane_in_content(key: String) -> bool:
 	var content := viewport_content_rect()
 	if not content.has_area(): return false
 	var shape := pane.get_transform() * _rect_outline(Rect2(Vector2.ZERO, pane.size))
-	if not _piece_in_content(shape, content): return false
+	var areas: Array[Rect2] = [content]
+	if is_inside_tree() and get_window().has_meta(&"monitor_extension"):
+		areas.append_array(get_window().get_meta(&"monitor_extension").visible_areas())
+	if not areas.any(func(area): return _piece_in_content(shape, area)): return false
 	var bounds := _polygon_bounds(shape)
 	var pieces: Array[PackedVector2Array] = [shape]
 	var overlapped := false
@@ -988,7 +991,7 @@ func pane_in_content(key: String) -> bool:
 	# Most panes have no overlapping siblings and need just the first projection.
 	if not overlapped: return true
 	for piece in pieces:
-		if _piece_in_content(piece, content): return true
+		if areas.any(func(area): return _piece_in_content(piece, area)): return true
 	return false
 
 
@@ -1978,6 +1981,9 @@ func canvas_point_at(local: Vector2) -> Vector2:
 
 ## Window-layout coordinates under a desktop point.
 func layout_point(screen: Vector2) -> Vector2:
+	if get_window().has_meta(&"monitor_extension"):
+		var output = get_window().get_meta(&"monitor_extension").output_at(screen)
+		if output != null: return canvas_point_at(output.view_point(ScreenSpace.into(output, screen)))
 	return canvas_point_at(ScreenSpace.into(self, screen))
 
 
@@ -2108,6 +2114,7 @@ func _forward_pointer(event: InputEvent, replay_click := false) -> void:
 		get_viewport(),
 		pointer.get_global_transform_with_canvas() * event.position,
 	)
+	if event.has_meta(&"monitor_screen_point"): pointer_screen = event.get_meta(&"monitor_screen_point")
 	var command: bool = event.meta_pressed or (OS.get_name() != "macOS" and event.ctrl_pressed)
 	if event is InputEventMouseButton and event.pressed:
 		_pinch_anchor = Vector2.INF
@@ -2216,7 +2223,7 @@ func _forward_pointer(event: InputEvent, replay_click := false) -> void:
 		if host.is_chromium_pane(pointed):
 			var chromium: Node = host.chromiums.get(PaneAddress.id(pointed))
 			if chromium != null:
-				chromium.context_menu_screen = preload("res://scenes/ScreenSpace.gd").of(pointer, event.position)
+				chromium.context_menu_screen = pointer_screen
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 		var pointed := window_at(sheet_point)
 		if panes.has(pointed) and panes[pointed].secondary_split_at(sheet_point):
@@ -2410,7 +2417,12 @@ func workspace_region() -> RefCounted:
 	for chrome in [tab_bar, toolbar]:
 		if chrome != null and chrome.is_visible_in_tree():
 			top = maxf(top, chrome.get_global_rect().end.y - global_position.y)
-	_region.configure(size, Vector4(dock_insets.x, top + dock_insets.z, dock_insets.y, dock_insets.w))
+	var reserved := Vector4(dock_insets.x, top + dock_insets.z, dock_insets.y, dock_insets.w)
+	if is_instance_valid(host) and host.monitor_bounds.has_area():
+		var origin: Vector2 = -host.monitor_bounds.position
+		var margin: Vector2 = size - origin - host.layout_root.size
+		reserved += Vector4(origin.x, 0, margin.x, margin.y)
+	_region.configure(size, reserved)
 	return _region
 
 func viewport_content_rect() -> Rect2:
@@ -2422,7 +2434,11 @@ func viewport_content_rect() -> Rect2:
 ## The active Android client reflows the shared layout into the space above
 ## its keyboard and accessory bar, just as a window resize does.
 func window_fit_rect() -> Rect2:
-	return workspace_region().layout_rect()
+	var main: Rect2 = workspace_region().layout_rect()
+	# Server-owned pane coordinates keep their origin on the principal screen.
+	if is_instance_valid(host) and host.monitor_bounds.has_area():
+		main.position += host.monitor_bounds.position
+	return main
 
 
 func content_rect() -> Rect2:

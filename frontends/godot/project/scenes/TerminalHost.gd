@@ -74,6 +74,7 @@ var pane_focus := "":
 		pane_focus = value
 		refresh_app_context()
 		if application != null and application.get("mods") != null: application.mods.publish_window(self)
+var monitor_bounds := Rect2()
 var world_viewport: SubViewport
 var desktop_blur: Node
 var world_container: SubViewportContainer
@@ -1391,11 +1392,15 @@ func _fit_world_viewport() -> void:
 	# even when the glyph and canvas textures are sharp.
 	var density := get_viewport().get_final_transform().get_scale().abs()
 	density = density.max(Vector2.ONE)
+	var extent := monitor_bounds.size if monitor_bounds.has_area() else layout_root.size
+	if monitor_bounds.has_area():
+		var density_limit := preload("res://scenes/TerminalViewportUpdates.gd").bounded_scale(extent, density.x, 20_000_000)
+		density = Vector2.ONE * density_limit
 	world_container.scale = Vector2.ONE / density
-	world_viewport.size_2d_override = Vector2i(layout_root.size.round())
+	world_viewport.size_2d_override = Vector2i(extent.round())
 	world_viewport.size_2d_override_stretch = true
 	var limit := preload("res://scenes/EffectCaptureBudget.gd").texture_limit()
-	_resize_world_container(world_container, (layout_root.size * density).round(), limit)
+	_resize_world_container(world_container, (extent * density).round(), limit)
 	_sync_world_chrome_clip()
 
 
@@ -1418,7 +1423,7 @@ func _sync_world_chrome_clip() -> void:
 	# The backdrop still fills the window, including gaps between tabs. Worlds
 	# clip their foreground after projection without changing input coordinates.
 	if is_instance_valid(world) and world.has_method("set_workspace_clip_top"):
-		world.set_workspace_clip_top(top)
+		world.set_workspace_clip_top(0.0 if monitor_bounds.has_area() else top)
 
 
 func _install_world_chromium_presenter() -> void:
@@ -1528,6 +1533,7 @@ func _sync_presentation_activity() -> void:
 	var active := not _presentation_suspended and layout_root.is_visible_in_tree() and window.visible and not minimized
 	if active == presentation_active: return
 	presentation_active = active
+	if window.has_meta(&"monitor_extension"): window.get_meta(&"monitor_extension")._check_outputs.call_deferred()
 	# World/effects/chrome are presentation-only. The host and transport stay
 	# alive for session topology, status and lifecycle notifications.
 	layout_root.process_mode = Node.PROCESS_MODE_INHERIT if active else Node.PROCESS_MODE_DISABLED
@@ -1899,6 +1905,11 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		"checked": func(h): return h.application.agents.sounds_enabled(),
 	})
 	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+		entries.append({
+			"label": "View::Monitor Extension",
+			"enabled": func(h): return DisplayServer.get_screen_count() > 1 and is_instance_valid(h.workspace_view),
+			"action": func(h): preload("res://scenes/MonitorExtension.gd").open(h),
+		})
 		entries.append({
 			"label": "Sessions::Remote Access Settings…",
 			"action": func(h):

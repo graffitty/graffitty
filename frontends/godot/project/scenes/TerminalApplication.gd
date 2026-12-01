@@ -1574,7 +1574,9 @@ func _window_at(screen_position: Vector2, ignored: Node = null) -> Node:
 		# An obscured tab strip should never receive drops through a window or popup.
 		var window_id := DisplayServer.get_window_at_screen_position(Vector2i(screen_position))
 		for host in hosts:
-			if host != ignored and host.get_window().get_window_id() == window_id and host.workspace_view != null:
+			if host == ignored or host.workspace_view == null: continue
+			var window: Window = host.get_window()
+			if window.get_window_id() == window_id or (window.has_meta(&"monitor_extension") and window.get_meta(&"monitor_extension").owns_window(window_id)):
 				return host
 		# The moving source window covers the pointer. Look for a destination
 		# underneath it, but never reach through an unrelated application's window.

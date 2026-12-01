@@ -1,5 +1,13 @@
 # Workspace windows
 
+## Extend one workspace across monitors
+
+1. On the display you want to use as the main view, choose **View → Monitor Extension**. Graffitty opens one window on each additional display.
+2. Drag the numbered displays into place. **Snap monitor edges** joins nearby edges. Turn it off to leave a gap. The white bar marks the main view.
+3. Choose a display number beside each open side panel to move it there. Reopen **Monitor Extension** to adjust the arrangement later.
+4. Pan, zoom, or type on either display. The windows share the active session, tab, and focused pane. The main window keeps the tab strip.
+5. Select **Stop extending** or close an extension window to return to one view. Disconnecting a display also ends extension mode. Graffitty remembers your arrangement for the next time you use that display setup.
+
 ## Move work between windows
 
 | Action | How |

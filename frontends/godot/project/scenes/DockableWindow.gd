@@ -251,6 +251,15 @@ func _finish_drag() -> void:
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
 		if not _native_candidate.is_empty(): _desktop.space.commit(_desktop, _native_candidate)
+		elif force_native and get_parent().get_window().has_meta(&"monitor_extension"):
+			var group = get_parent().get_window().get_meta(&"monitor_extension")
+			var at := _screen_pointer()
+			var output: Control = group.output_at(at)
+			var target: Window = output.get_window() if output != null else group.owner_window
+			if target != _desktop.get_window():
+				var destination := preload("res://scenes/ListDockSpace.gd").for_window(target)
+				var plan: Dictionary = destination.plan(_desktop, destination.screen_to_local(at))
+				if not plan.is_empty(): group.move_panel(_desktop, target, true, plan)
 		elif not force_native: _fit()
 		_desktop.space.show_preview({})
 		_desktop.space.save_layout()
@@ -383,6 +392,8 @@ func present() -> void:
 				extent = extent.min(available.size)
 				_native_rect = Rect2i(available.position + (available.size - extent) / 2, extent)
 		if not _desktop.space.restore_panel(_desktop) and not _desktop.space.dock_default(_desktop, default_dock_side()): float_native()
+		var owner := get_parent().get_window()
+		if owner.has_meta(&"monitor_extension"): owner.get_meta(&"monitor_extension").restore_panel.call_deferred(_desktop)
 		_follow_workspace()
 		return
 	var bounds := _available()
@@ -451,7 +462,7 @@ func attach_to_dock() -> void:
 	_title_pressed = false
 	hide()
 	_body.visible = not folded
-	_body.reparent(_desktop.slot)
+	if _body.get_parent() != _desktop.slot: _body.reparent(_desktop.slot)
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	apply_background()
 	_desktop.show()

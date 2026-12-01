@@ -14377,6 +14377,58 @@
       "nb": "Serveren er frakoblet",
       "sv": "Servern är frånkopplad",
       "da": "Serveren er frakoblet"
+    },
+    "Monitor Extension": {
+      "en-US": "Monitor Extension",
+      "fr": "Extension des moniteurs",
+      "pt-BR": "Extensão de monitores",
+      "es": "Extensión de monitores",
+      "it": "Estensione monitor",
+      "ko": "모니터 확장 모드",
+      "ja": "モニター拡張",
+      "de": "Monitorerweiterung",
+      "nb": "Skjermutvidelse",
+      "sv": "Skärmutökning",
+      "da": "Skærmudvidelse"
+    },
+    "Snap monitor edges": {
+      "en-US": "Snap monitor edges",
+      "fr": "Aimanter les bords des moniteurs",
+      "pt-BR": "Alinhar bordas dos monitores",
+      "es": "Ajustar bordes de monitores",
+      "it": "Aggancia i bordi dei monitor",
+      "ko": "모니터 가장자리 자석 정렬",
+      "ja": "モニターの端を吸着",
+      "de": "Monitorkanten einrasten",
+      "nb": "Fest skjermkanter",
+      "sv": "Fäst skärmkanterna",
+      "da": "Fastgør skærmkanter"
+    },
+    "Stop extending": {
+      "en-US": "Stop extending",
+      "fr": "Arrêter l’extension",
+      "pt-BR": "Parar de estender",
+      "es": "Dejar de extender",
+      "it": "Termina estensione",
+      "ko": "확장 모드 종료",
+      "ja": "拡張を終了",
+      "de": "Erweiterung beenden",
+      "nb": "Avslutt utvidelse",
+      "sv": "Avsluta utökning",
+      "da": "Afslut udvidelse"
+    },
+    "Drag displays to arrange them. The white bar marks the main view.": {
+      "en-US": "Drag displays to arrange them. The white bar marks the main view.",
+      "fr": "Faites glisser les écrans pour les disposer. La barre blanche indique la vue principale.",
+      "pt-BR": "Arraste as telas para organizá-las. A barra branca indica a tela principal.",
+      "es": "Arrastra las pantallas para colocarlas. La barra blanca indica la vista principal.",
+      "it": "Trascina gli schermi per disporli. La barra bianca indica la vista principale.",
+      "ko": "모니터를 드래그해 배치하세요. 흰색 막대는 주 화면을 나타냅니다.",
+      "ja": "画面をドラッグして配置します。白いバーはメイン画面を示します。",
+      "de": "Ziehe die Bildschirme an die gewünschte Position. Der weiße Balken markiert die Hauptansicht.",
+      "nb": "Dra skjermene for å plassere dem. Den hvite linjen viser hovedvisningen.",
+      "sv": "Dra skärmarna för att placera dem. Det vita strecket markerar huvudvyn.",
+      "da": "Træk skærmene på plads. Den hvide bjælke markerer hovedvisningen."
     }
   }
 }
