@@ -45,3 +45,6 @@ __pycache__/
 # documentation stay tracked.
 /tests/conformance/reports/
 /docs/developers/internals/benchmarks/scene-*.json
+
+# Cloudflare Wrangler local cache from manual docs deploys
+.wrangler/

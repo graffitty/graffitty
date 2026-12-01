@@ -35,6 +35,31 @@ impl Paths {
     }
 }
 
+/// Diagnose a failed local launch once. A remote peer's storage is unknowable here.
+pub fn exhausted_local_directory(descriptor: &Path) -> Option<PathBuf> {
+    let runtime = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    [descriptor.parent()?, runtime.as_path()].into_iter().find_map(|directory| {
+        let existing = directory.ancestors().find(|path| path.is_dir())?;
+        volume_exhausted(existing).then(|| existing.to_owned())
+    })
+}
+
+#[cfg(unix)]
+fn volume_exhausted(path: &Path) -> bool {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return false };
+    let mut stats = MaybeUninit::uninit();
+    // statvfs initializes stats on success. Both pointers are valid for the call.
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 { return false; }
+    let stats = unsafe { stats.assume_init() };
+    (stats.f_blocks > 0 && stats.f_bavail == 0) || (stats.f_files > 0 && stats.f_favail == 0)
+}
+
+#[cfg(windows)]
+fn volume_exhausted(path: &Path) -> bool {
+    fs2::available_space(path).is_ok_and(|bytes| bytes == 0)
+}
+
 pub fn private_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     ensure!(
@@ -309,6 +334,9 @@ fn spawn(path: &Path, launch: &Launch, persistent: bool) -> Result<Option<Child>
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
+            }
+            if let Some(fault) = graffitty_protocol::storage::StorageFault::from_exit(status.code()) {
+                return Err(fault.io_error()).context("Cannot start session server");
             }
             bail!("Session server exited {status}: {}", written_since(&log_path, logged_before));
         }

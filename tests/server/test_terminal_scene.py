@@ -32,6 +32,7 @@ def png(side=64, red=240):
 class Peer:
     def __init__(self, descriptor, flow=False, network=False):
         self.metadata = {}
+        self.storage = {}
         self.network = network
         self.buffer = bytearray()
         if network:
@@ -82,7 +83,10 @@ class Peer:
         kind, size = struct.unpack("<BI", self.exact(5))
         data = self.exact(size)
         if kind == 1:
-            return json.loads(data), b""
+            header = json.loads(data)
+            if header.get("type") == "storage_status":
+                self.storage = header["status"]
+            return header, b""
         assert data[:4] == b"GRT2"
         length = struct.unpack("<I", data[4:8])[0]
         header, payload = json.loads(data[8:8 + length]), bytes(data[8 + length:])
@@ -109,9 +113,10 @@ class Peer:
 
 
 class Owner:
-    def __init__(self, network=False, empty=False):
+    def __init__(self, network=False, empty=False, checkpoint_interval=None):
         self.network = network
         self.empty = empty
+        self.checkpoint_interval = checkpoint_interval
 
     def __enter__(self):
         evidence = os.environ.get("GRAFFITTY_SCENE_EVIDENCE")
@@ -139,6 +144,8 @@ for number,fd in [(-10,0),(-11,1)]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_",))}
         for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
             env[f"XDG_{kind}_HOME"] = str(self.path / kind.lower())
+        if self.checkpoint_interval is not None:
+            env["GRAFFITTY_SERVER__CHECKPOINTS__INTERVAL_SECONDS"] = str(self.checkpoint_interval)
         self.log = (self.path / "server.log").open("w")
         shell_args = ["--shell", writer]
         if os.name == "nt":
@@ -182,8 +189,16 @@ for number,fd in [(-10,0),(-11,1)]:
 
     def __exit__(self, *_):
         if self.peer is not None:
-            self.peer.socket.close()
-        self.process.terminate()
+            try:
+                if self.process.poll() is None:
+                    self.peer.send(type="close_server")
+                    self.process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                self.peer.socket.close()
+        if self.process.poll() is None:
+            self.process.terminate()
         self.process.wait(timeout=10)
         self.log.close()
         if self.tmp: self.tmp.cleanup()

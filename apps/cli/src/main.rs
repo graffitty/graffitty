@@ -444,6 +444,11 @@ fn installer_exit(command: &str, result: Result<(), Box<dyn std::error::Error>>)
     }
 }
 
+fn storage_exit(error: &(dyn std::error::Error + 'static)) -> ExitCode {
+    graffitty_protocol::storage::StorageFault::from_error(error)
+        .map_or(ExitCode::FAILURE, |fault| ExitCode::from(fault.exit_code()))
+}
+
 fn main() -> ExitCode {
     let argv: Vec<_> = std::env::args_os().collect();
     #[cfg(any(windows, target_os = "linux"))]
@@ -500,8 +505,8 @@ fn main() -> ExitCode {
         WorkspaceCommand::Server(options) => match graffitty_server::run(options, foreground_apps::scan) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("gft server: {error}");
-                ExitCode::FAILURE
+                let _ = writeln!(io::stderr().lock(), "gft server: {error}");
+                storage_exit(error.as_ref())
             }
         },
         WorkspaceCommand::Icat(args) => match icat::run(args) {
@@ -569,13 +574,13 @@ fn main() -> ExitCode {
             NodeCommand::Parallel(args) => integration::exit(parallel::run(args)),
         },
         WorkspaceCommand::Checkpoint(args) => match sessions::run(args.command) {
-            Ok(value) => {
-                println!("{value}");
-                ExitCode::SUCCESS
-            }
+            Ok(value) => match writeln!(io::stdout().lock(), "{value}") {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => storage_exit(&error),
+            },
             Err(e) => {
-                eprintln!("gft checkpoint: {e}");
-                ExitCode::FAILURE
+                let _ = writeln!(io::stderr().lock(), "gft checkpoint: {e}");
+                storage_exit(e.as_ref())
             }
         },
         WorkspaceCommand::Skill(skill) => match skill.name.as_deref() {

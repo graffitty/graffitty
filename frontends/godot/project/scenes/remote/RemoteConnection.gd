@@ -5,6 +5,10 @@ signal chromium_received(session: int, data: PackedByteArray)
 signal chromium_video_received(session: int, header: Dictionary, data: PackedByteArray)
 signal chromium_gpu_state_received(session: int, active: bool)
 signal resources_received(session: int, data: Dictionary, interval: float)
+signal storage_changed
+var storage_status: Dictionary = {}
+var lost_connection := false
+var _diagnosed_local_start := false
 signal notification_received(session: int, event: Dictionary)
 signal clipboard_received(session: int, event: Dictionary)
 signal code_required
@@ -180,6 +184,7 @@ func _open() -> void:
 	if url == "shared://local":
 		socket = preload("res://scenes/session/SharedSessionPeer.gd").new()
 		socket.options = shared_options.duplicate(true)
+		socket.options.diagnose_storage = not _diagnosed_local_start
 		var codecs := preload("res://scenes/remote/ChromiumVideoSupport.gd").codecs()
 		if not codecs.is_empty():
 			var capabilities: Dictionary = socket.options.get("capabilities", {}).duplicate(true)
@@ -198,11 +203,16 @@ func _open() -> void:
 		_set_state("Connecting…")
 	var err: int = socket.connect_to_url(url)
 	if err != OK:
+		if url == "shared://local": _diagnosed_local_start = true
 		var detail: String = socket.get_close_reason()
 		_network_failed(detail if not detail.is_empty() else error_string(err))
 
 
 func disconnect_remote() -> void:
+	storage_status.clear()
+	_diagnosed_local_start = false
+	lost_connection = false
+	storage_changed.emit()
 	_failed_dials = 0
 	transport_generation += 1
 	_subscribed.clear()
@@ -238,6 +248,9 @@ func _set_state(message: String, args: Array = []) -> void:
 
 func _network_failed(reason: String) -> void:
 	var was_connected := connected
+	if connected:
+		lost_connection = true
+		storage_changed.emit()
 	transport_generation += 1
 	_core.controller_stop()
 	connected = false
@@ -628,6 +641,10 @@ func _receive(message: Dictionary) -> void:
 			_selecting_session = -1
 			_failed_dials = 0
 			connected = true
+			_diagnosed_local_start = false
+			lost_connection = false
+			storage_status.clear()
+			storage_changed.emit()
 			if is_inside_tree():
 				get_node("/root/Localization").set_server_language(self, str(message.get("localization", {}).get("language", "auto")))
 			if presents: _begin_terminal_gpu()
@@ -649,6 +666,15 @@ func _receive(message: Dictionary) -> void:
 			if url == "shared://local" and presents:
 				frontend_generation += 1
 				socket.send_text(JSON.stringify({"type": "frontend_register", "generation": frontend_generation}))
+		"storage_status":
+			if not connected or not message.get("status") is Dictionary: return
+			var next := {}
+			for key in ["recovery", "layout", "checkpoint"]:
+				var fault: Variant = message.status.get(key)
+				if fault in ["full", "quota"]: next[key] = fault
+			if next != storage_status:
+				storage_status = next
+				storage_changed.emit()
 		"session_list":
 			if not _valid_session_list(message) or message.revision < catalog_revision: return
 			catalog_revision = int(message.revision)
@@ -1047,7 +1073,7 @@ func request_action(kind: String, values: Dictionary = {}, timeout_msec: int = 1
 	var unavailable := {"type": "error", "code": "owner_unavailable", "message": "Session owner disconnected or timed out"}
 	# Carried controls can be displayed before the destination session attaches.
 	# Keep their explicit UI actions pending until discovery/selection completes.
-	if url.begins_with("ws") and workspace.is_empty() and kind not in ["session_new", "session_switch", "session_rename", "session_kill", "resource_subscription", "font_asset", "controller_rpc"]:
+	if url.begins_with("ws") and workspace.is_empty() and kind not in ["session_new", "session_switch", "session_rename", "session_kill", "resource_subscription", "font_asset", "controller_rpc", "storage_retry"]:
 		var selection_deadline := Time.get_ticks_msec() + timeout_msec
 		while generation == transport_generation and connected and workspace.is_empty() and (not sessions_known or _selecting_session >= 0) and Time.get_ticks_msec() < selection_deadline:
 			await get_tree().process_frame

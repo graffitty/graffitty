@@ -1,7 +1,8 @@
 $candidate = Join-Path $env:LOCALAPPDATA 'Programs\Graffitty\tools\gft.exe'
 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
     $actual = & $candidate --version 2>$null
-    if ($LASTEXITCODE -eq 0 -and $actual -ceq $expected) {
+    # Any installed release is used: both ends are taken to speak one protocol.
+    if ($LASTEXITCODE -eq 0 -and $actual -clike 'gft *') {
         [Console]::WriteLine("installed`n$candidate")
         exit 0
     }

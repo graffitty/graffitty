@@ -21,7 +21,7 @@ const MONITOR = {
   starting: ["loader-circle.svg", "#8ab4f8", true], paused: ["circle-pause.svg", "#ffd078", false],
   unavailable: ["circle-x.svg", "#aab3c2", false], disabled: ["circle-x.svg", "#aab3c2", false],
 };
-const KIND = { terminal: "square-terminal.svg", chromium: "chromium.svg" };
+const KIND = { terminal: "square-terminal.svg", chromium: "chromium-white.svg" };
 
 function duration(seconds) {
   const m = Math.floor(Math.max(seconds, 0) / 60);

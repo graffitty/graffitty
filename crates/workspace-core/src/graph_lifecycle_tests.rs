@@ -13,6 +13,30 @@ fn fixture(provider: &str) -> Graph {
 }
 
 #[test]
+fn codex_osc_clears_busy_without_emitting_a_turn_completion() {
+    for state in ["idle", "done"] {
+        let mut graph = fixture("codex");
+        let prompt = json!({"provider":"codex","event":"UserPromptSubmit","prompt":"review"});
+        let report = json!({"app":"codex","state":state});
+        graph.dispatch(1, "agent.event", &prompt).unwrap();
+        graph.observe_program_status(1, Some(&json!({"app":"cargo","state":"done"})));
+        assert_eq!(graph.nodes["t1"]["status"], "busy");
+        graph.observe_program_status(1, Some(&report));
+        assert_eq!(graph.nodes["t1"]["status"], "idle");
+        assert!(graph.queues.get("t2").is_none_or(Vec::is_empty));
+        let stop = json!({"provider":"codex","event":"Stop","completion_id":"review","text":"Reviewed"});
+        graph.dispatch(1, "agent.event", &stop).unwrap();
+        graph.dispatch(1, "agent.event", &stop).unwrap();
+        assert_eq!(graph.queues["t2"].len(), 1);
+        assert_eq!(graph.queues["t2"][0]["source_port"], "turn_completed");
+
+        graph.dispatch(1, "agent.event", &prompt).unwrap();
+        graph.observe_program_status(1, Some(&report));
+        assert_eq!(graph.nodes["t1"]["status"], "busy", "a cached report cannot end a new turn");
+    }
+}
+
+#[test]
 fn every_provider_has_ordered_distinct_lifecycle_ports() {
     for provider in ["claude", "codex", "pi", "opencode"] {
         let graph = fixture(provider);

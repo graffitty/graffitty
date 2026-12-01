@@ -64,6 +64,7 @@ var _session_request_generation := 0
 var endpoint := LineEdit.new()
 var secret: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var status := Label.new()
+var storage_rows := VBoxContainer.new()
 var loaded_url := ""
 var loaded_secret := ""
 ## Desktop windows remember their own views. RemoteManager supplies its
@@ -153,6 +154,15 @@ func _ready() -> void:
 	connection.terminal_received.connect(_frame)
 	connection.terminal_input_received.connect(_input_activity)
 	connection.resources_received.connect(_resources)
+	var overlay := CanvasLayer.new()
+	overlay.layer = 12
+	add_child(overlay)
+	overlay.add_child(storage_rows)
+	storage_rows.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	storage_rows.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	storage_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	connection.storage_changed.connect(_refresh_storage)
+	get_node("/root/Localization").changed.connect(_refresh_storage)
 	connection.state_changed.connect(_status)
 	if connection.has_signal("video_transport_changed"):
 		# The status line warns while browser video falls back to the WebSocket.
@@ -394,6 +404,36 @@ func _show_remote_unavailable() -> void:
 	if managed: return
 	if is_instance_valid(host): host.layout_root.hide()
 	_show_connection_ui()
+
+func _refresh_storage() -> void:
+	for row in storage_rows.get_children():
+		storage_rows.remove_child(row)
+		row.queue_free()
+	var peers: Array = connection.connections if federated else [connection]
+	for peer in peers:
+		if peer.storage_status.is_empty() and not peer.lost_connection: continue
+		var panel := PanelContainer.new()
+		storage_rows.add_child(panel)
+		var column := VBoxContainer.new()
+		panel.add_child(column)
+		var label := Label.new()
+		column.add_child(label)
+		var lines := PackedStringArray()
+		var name_text := str(peer.display_name)
+		if name_text.is_empty(): name_text = str(peer.server_hostname)
+		if not name_text.is_empty(): lines.append(name_text)
+		if peer.lost_connection:
+			lines.append(tr("Server disconnected"))
+		else:
+			for key in peer.storage_status:
+				var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
+				var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
+				lines.append("%s · %s" % [target, reason])
+			var retry := Button.new()
+			retry.text = tr("Retry")
+			retry.pressed.connect(func(): peer.request_action("storage_retry"))
+			column.add_child(retry)
+		label.text = "\n".join(lines)
 
 func _status(message: String) -> void:
 	if is_instance_valid(host):
@@ -1526,7 +1566,7 @@ func _exit_tree() -> void:
 	connection.set_block_signals(true)
 	connection.disconnect_remote()
 	# Startup validation can exit before _ready attaches these owned nodes.
-	for node in [connection, dialog, empty_session, endpoint, secret, status, remember]:
+	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows]:
 		if is_instance_valid(node) and node.get_parent() == null: node.free()
 
 

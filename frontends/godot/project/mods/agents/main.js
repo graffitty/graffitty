@@ -30,7 +30,7 @@ function duration(seconds) {
 // Provider artwork keeps its own colors; interface glyphs follow the tint.
 function icon(name, size, status) {
   const file = ICONS[name] ?? "square-terminal.svg";
-  return (file.endsWith(".png") || name === "pi" ? image(file) : svg(file).text_color("#ffffff"))
+  return (file.endsWith(".png") || name === "pi" || name === "chromium" ? image(file) : svg(file).text_color("#ffffff"))
     .size(size).flex_none().when(status === "offline", el => el.grayscale().opacity(0.55));
 }
 

@@ -6,6 +6,7 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 const DesktopText := preload("res://scenes/DesktopText.gd")
 const Provider := preload("res://scenes/input/DictationTranscriber.gd")
 const Capture := preload("res://scenes/input/DictationCapture.gd")
+const FloatingButtons := preload("res://scenes/input/FloatingButtons.gd")
 const Icons := preload("res://scenes/PaneIcons.gd")
 var host: Node
 var floating: Node
@@ -19,6 +20,15 @@ var discard_button := Button.new()
 var slide_hint := Label.new()
 var capture := Capture.new()
 var active_client: Node
+## The client-side key dialog, while a missing key has it open.
+var key_settings: AcceptDialog
+## The next failure is the missing key the dialog already explains.
+var key_offered := false
+## Shown on the dictation bar, which has nothing to configure.
+const KEY_STATUS := "Dictation needs an API key."
+## A new user who meant to move the button lands on this error first.
+const MOVE_HINT := "To move the floating button, double-tap, hold, then drag."
+const KEY_REASON := "Configure here (client-side) or in the server (server.toml)"
 var server_connection: Node
 var server_owner := -1
 var server_epoch := ""
@@ -287,7 +297,13 @@ func start() -> void:
 		applying_transcript = false
 		_fit_preview())
 	client.failed.connect(func(message):
-		if current == generation: _error(message))
+		if current != generation: return
+		# The server's text tells the reader to edit server files, which a
+		# phone user cannot do; the key dialog follows.
+		_error("%s\n%s" % [tr(KEY_STATUS), tr(MOVE_HINT)] if key_offered else message)
+		key_offered = false)
+	client.key_needed.connect(func():
+		if current == generation: _offer_key_settings())
 	client.finished.connect(func():
 		if current != generation: return
 		processing = false
@@ -338,6 +354,30 @@ func _maybe_send() -> void:
 	submit_when_done = false
 	if preview.text.strip_edges().is_empty(): discard()
 	else: send()
+
+## A phone or tablet cannot edit the server's key: show where to save one here.
+func _offer_key_settings() -> void:
+	if not OS.has_feature("mobile"): return
+	key_offered = true
+	# The first tap of a double-tap and hold (which moves the button) also
+	# starts dictation. A dialog opened now would take the second tap, so wait
+	# until the button has been left alone for longer than a double-tap.
+	var current := generation
+	var idle_since := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - idle_since <= FloatingButtons.DOUBLE_TAP_MS + 50:
+		await get_tree().process_frame
+		# Moving the button discards the failed recording: nothing to explain.
+		if current != generation or not is_inside_tree(): return
+		if press_started >= 0 or (is_instance_valid(floating) and floating.is_held("microphone")): idle_since = Time.get_ticks_msec()
+	if is_instance_valid(key_settings): return
+	key_settings = preload("res://scenes/input/ClientDictationSettings.gd").new()
+	key_settings.reason = KEY_REASON
+	add_child(key_settings)
+	key_settings.popup_centered()
+	key_settings.close_requested.connect(key_settings.queue_free)
+	key_settings.visibility_changed.connect(func():
+		if is_instance_valid(key_settings) and not key_settings.visible: key_settings.queue_free())
+
 
 func _error(message: String) -> void:
 	failed = true

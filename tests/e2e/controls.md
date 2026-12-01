@@ -769,6 +769,12 @@ These are not physical-device microphone passes. On Android, repeat short-word,
 stop-during-setup, cancel/restart, and delayed-network cases using actual capture,
 recording build/device and observed transcript/timing outside the repository.
 
+With no usable key (server dictation disabled or keyless, and no device key),
+a tap on the microphone must open **Client-side dictation** on a phone or tablet,
+at its normal size and without a Graffitty message. The dialog waits until the
+button has been left alone for longer than a double-tap: double-tap, hold and
+drag must still move the button, and then no dialog opens.
+
 On iOS/iPadOS 16+, use the same physical-microphone cases and verify the native
 permission prompt (grant, deny, dismiss/cancel while pending, retry after enabling
 Settings permission). Stop/cancel/start must release and reacquire the microphone
@@ -850,7 +856,7 @@ selects another live session without a password error. An empty server remains
 connected and creates a session only after an explicit start/new-session action.
 Closing its last session clears dead panes while preserving the connection.
 
-On mobile, the Graffitty logo stays horizontally centered in the header. Show **Touch to start** once a connected workspace can open, or once
+On mobile, the Graffitty logo stays horizontally centered in the header. The visible **Touch to start** text fades from full to 20% opacity and back over 2.8 seconds. Show it once a connected workspace can open, or once
 session discovery confirms that the user can create the first session. Hide the
 prompt during connection and automatic restore. Disconnect and reconnect, then
 verify that the restored workspace accepts terminal input. The logo and bubble are one start action; both must respond to a tap.

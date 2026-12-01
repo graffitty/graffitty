@@ -51,7 +51,7 @@ impl Peer {
 
 /// Video restarts at a keyframe on the new path; frames in flight on the old
 /// one may never be acknowledged.
-fn restart_video(c: &mut Client) {
+pub(super) fn restart_video(c: &mut Client) {
     c.video_cursors.clear();
     for flow in c.chromium_flow.values_mut() {
         flow.restart();

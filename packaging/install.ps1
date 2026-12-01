@@ -373,6 +373,8 @@
             # installed gft first saves a checkpoint, closes the windows,
             # leaves the terminals running in their holder processes and moves
             # aside the files a holder still runs from.
+            # A previous install may have parked the server and exited before finish.
+            $parked = [IO.File]::Exists((Get-GraffittyParkedRecord))
             if ((Test-Path -LiteralPath $gft -PathType Leaf) -and (Test-GraffittyServerRunning)) {
                 $code = Invoke-GraffittyTool $gft @('internal', 'update', 'prepare')
                 # 0 = done, 2 = this gft is too old to know the command (carry

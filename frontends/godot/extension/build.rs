@@ -41,6 +41,7 @@ fn main() {
             .file("src/ios_password_keyboard.m")
             .file("src/ios_terminal_ime.m")
             .file("src/clipboard_ios.m")
+            .file("src/ios_busy_spinner.m")
             .flag("-fobjc-arc")
             .flag("-Werror=unguarded-availability-new")
             .compile("graffitty-ios-renderer");
@@ -52,6 +53,9 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=GameController");
         println!("cargo:rustc-link-lib=framework=UIKit");
         println!("cargo:rerun-if-changed=src/clipboard_ios.m");
+        println!("cargo:rerun-if-changed=src/ios_busy_spinner.m");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
     }
     if target.contains("windows") || (target.contains("linux") && !target.contains("android")) {
         cc::Build::new()

@@ -50,7 +50,7 @@ gft remote connect user@computer
 When you run this on your client computer, `gft` does the following:
 
 1. **Log in over SSH.** OpenSSH checks the remote host key and authenticates your account using your usual SSH settings.
-2. **Find Graffitty on the remote computer.** `gft` detects the OS and CPU and checks the installation. If it needs to install Graffitty, it selects the release matching your client. If the host cannot download it, the client verifies the archive and uploads it over SSH.
+2. **Find Graffitty on the remote computer.** `gft` detects the OS and CPU and checks the installation. An existing installation is used as it is, whatever its version; to upgrade it, run `gft self update` on that computer. If the computer has no Graffitty, `gft` installs the release matching your client. If the host cannot download it, the client verifies the archive and uploads it over SSH.
 3. **Find or start the Graffitty server.** An existing server keeps its live sessions. Through its authenticated local socket, `gft` asks it to open a private loopback listener on a free port. If no server is running, `gft` starts one first. You do not need to enable network access or restart an existing server.
 4. **Read the connection details over SSH.** The remote server reports its listening port and, in temporary-password mode, its generated password. A manually configured password is omitted.
 5. **Open the tunnel.** `gft` picks a free port on your client and runs `ssh -N -T -L 127.0.0.1:CLIENT_PORT:127.0.0.1:SERVER_PORT user@computer` with the actual port numbers. SSH listens on the client port. For each connection there, the SSH service on the remote computer opens a connection to its own server port. Only the SSH port needs to be reachable across the network.

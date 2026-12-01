@@ -179,6 +179,8 @@ mod ios_renderer;
 #[cfg(target_os = "ios")]
 mod ios_password_keyboard;
 #[cfg(target_os = "ios")]
+mod ios_busy_spinner;
+#[cfg(target_os = "ios")]
 mod ios_terminal_ime;
 mod agent_attention;
 mod agents;

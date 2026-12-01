@@ -50,8 +50,9 @@ pub fn apply(server: &mut Server, client: &mut Client, target: &str) -> Result<V
     client.subscribed.clear();
     client.revisions.clear();
     client.scenes.subscribe(&[]);
-    client.video_cursors.clear();
-    client.chromium_flow.clear();
+    // The authenticated datagram receiver keeps its delivered frame numbers
+    // across workspace switches. Resume each pane above its previous number.
+    crate::video_datagram::restart_video(client);
     client.topology.clear();
     client.pane_updates.clear();
     client.notifications.clear();

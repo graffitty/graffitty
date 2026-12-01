@@ -640,7 +640,6 @@ impl Session {
         session.builtin_title.clone_from(&saved.builtin_title);
         session.logical_extent = saved.logical_extent;
         session.layout_extent = saved.layout_extent;
-        session.program_status = saved.program_status.clone();
         session.spawned_by = saved.spawned_by;
         session.inherited_percent_id = saved.inherited_percent_id;
         session.dies_with_parent = saved.dies_with_parent;
@@ -654,6 +653,9 @@ impl Session {
             session.muted.set(true);
             session.feed(&screen);
         }
+        // A reconstructed screen can reset the VT. Only real holder output
+        // after that screen may change the saved OSC 7501 records.
+        session.program_status = saved.program_status.clone();
         session.muted.set(!exact);
         session.feed(&tail);
         session.muted.set(false);

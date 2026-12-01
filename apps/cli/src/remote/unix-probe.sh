@@ -1,10 +1,14 @@
 # The launcher may be outside PATH in a noninteractive SSH session.
 for candidate in "$@"; do
     [ -x "$candidate" ] || continue
-    if actual=$("$candidate" --version 2>/dev/null) && [ "$actual" = "$expected" ]; then
-        printf 'installed\n%s\n' "$candidate"
-        exit 0
-    fi
+    # Any installed release is used: both ends are taken to speak one protocol.
+    actual=$("$candidate" --version 2>/dev/null) || continue
+    case "$actual" in
+        "gft "*)
+            printf 'installed\n%s\n' "$candidate"
+            exit 0
+            ;;
+    esac
 done
 
 # An executable uploaded for an earlier session can already be gone. Check

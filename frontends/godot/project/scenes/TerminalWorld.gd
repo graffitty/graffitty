@@ -134,6 +134,7 @@ var camera_relative_tab_fx := false
 var tab_fx_disabled := false
 var tab_fx := true ## --no-tabfx turns the transition off
 var tab_fx_t := -1.0 ## < 0 when no transition is running
+const TRANSITION_WAIT_SECONDS := 2.0
 var _tab_fx_generation := 0
 var tab_fx_preparing := false
 var _tab_fx_capture_pending := false
@@ -4476,6 +4477,21 @@ func _await_arrival(wall: MeshInstance3D) -> void:
 func _begin_transition_preparation() -> void:
 	_cancel_transition_preparation()
 	tab_fx_preparing = true
+	_bound_transition_wait(true)
+
+
+## A remote pane can stay unpainted while its session is connected. Give the
+## live workspace back when its optional animation cannot acquire a snapshot.
+func _bound_transition_wait(preparing: bool) -> void:
+	if not is_inside_tree(): return
+	get_tree().create_timer(TRANSITION_WAIT_SECONDS).timeout.connect(
+		_transition_wait_expired.bind(_tab_fx_generation, preparing), CONNECT_ONE_SHOT)
+
+
+func _transition_wait_expired(generation: int, preparing: bool) -> void:
+	if generation != _tab_fx_generation or (preparing and not tab_fx_preparing): return
+	print("[workspace transition] showing live panes after snapshot wait, preparing=", preparing)
+	_complete_live_transition()
 
 
 func _release_prepared_viewports() -> void:
@@ -4515,9 +4531,8 @@ func _transition_sources_ready(check_painted := true) -> bool:
 			layout_frame.append([key, pane.position, pane.size, pane.scale])
 			if host.is_terminal_pane(key):
 				pairs.append(host.sessions[PaneAddress.id(key)])
-			elif host.is_chromium_pane(key):
-				var browser: Node = host.chromiums[PaneAddress.id(key)]
-				ready = ready and (browser.texture != null or browser.native_visible or not browser.failure_reason.is_empty())
+			# Chromium may still be negotiating its first video frame. Its panel
+			# can appear with its current content while terminal snapshots land.
 	else:
 		pairs.append({"term": term, "vp": term_vp})
 	for pair in pairs:
@@ -5472,6 +5487,7 @@ func _finish_tab_transition() -> void:
 		host.workspace_view.update_raster_region()
 		host.workspace_view._update_compact_headers()
 		host.workspace_view._sync_chromium_links()
+		_bound_transition_wait(false)
 		_wait_for_live_transition_frame(generation)
 		return
 	_end_tab_transition()

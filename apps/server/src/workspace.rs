@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -21,6 +20,7 @@ struct Document {
     workspaces: BTreeMap<String, Snapshot>,
 }
 pub struct Store {
+    pub fault: Option<graffitty_protocol::storage::StorageFault>,
     path: PathBuf,
     epoch: String,
     workspaces: BTreeMap<String, Authority>,
@@ -66,7 +66,7 @@ impl Store {
                 }
             }
         }
-        let store = Self { path, epoch: epoch.into(), workspaces };
+        let mut store = Self { fault: None, path, epoch: epoch.into(), workspaces };
         if upgraded { store.persist_all(None)?; }
         Ok(store)
     }
@@ -76,6 +76,10 @@ impl Store {
             .map(|v| v.snapshot().clone())
             .unwrap_or_default()
     }
+    #[cfg(test)]
+    fn sync(&mut self, name: &str, live: &[(u64, Window)]) -> Result<(), Error> {
+        self.reconcile(name, live, false)
+    }
     pub fn pane_rect(&self, workspace: &str, tab: u64, key: &str) -> Option<[f64; 4]> {
         let tab = self.workspaces.get(workspace)?.snapshot().layout.tabs.get(&tab)?;
         Some(tab.window(key)?.rect.map(f64::from))
@@ -84,18 +88,27 @@ impl Store {
         self.workspaces.get(workspace).map_or(0, |v| v.snapshot().revision)
     }
     pub fn remove(&mut self, workspace: &str) -> Result<(), Error> {
+        self.remove_live(workspace, false)
+    }
+
+    pub fn remove_live(&mut self, workspace: &str, exited: bool) -> Result<(), Error> {
         let previous = self.workspaces.remove(workspace);
         if let Err(error) = self.persist_all(None) {
+            // The final live pane has already exited. Keep the authoritative
+            // membership in memory and retry the complete layout on the next save.
+            if exited && graffitty_protocol::storage::StorageFault::from_error(error.as_ref()).is_some() { return Ok(()); }
             if let Some(previous) = previous { self.workspaces.insert(workspace.into(), previous); }
             return Err(error);
         }
         Ok(())
     }
-    pub fn sync(&mut self, name: &str, live: &[(u64, Window)]) -> Result<(), Error> {
+    fn reconcile(&mut self, name: &str, live: &[(u64, Window)], background: bool) -> Result<(), Error> {
         let mut next = self.workspaces.get(name).cloned().unwrap_or_default();
         let changed = next.reconcile(live).map_err(|e| e.to_string())?;
         if changed || !self.workspaces.contains_key(name) {
-            self.persist(name, next.snapshot())?;
+            if let Err(e) = self.persist(name, next.snapshot()) {
+                if !background || graffitty_protocol::storage::StorageFault::from_error(e.as_ref()).is_none() { return Err(e); }
+            }
             self.workspaces.insert(name.into(), next);
         }
         Ok(())
@@ -150,10 +163,11 @@ impl Store {
         }
         Ok(())
     }
-    fn persist(&self, name: &str, next: &Snapshot) -> Result<(), Error> {
+    pub fn retry(&mut self) -> Result<(), Error> { self.persist_all(None) }
+    fn persist(&mut self, name: &str, next: &Snapshot) -> Result<(), Error> {
         self.persist_all(Some((name, next)))
     }
-    fn persist_all(&self, update: Option<(&str, &Snapshot)>) -> Result<(), Error> {
+    fn persist_all(&mut self, update: Option<(&str, &Snapshot)>) -> Result<(), Error> {
         let mut workspaces: BTreeMap<_, _> = self
             .workspaces
             .iter()
@@ -166,31 +180,23 @@ impl Store {
             workspaces,
         };
         let bytes = serde_json::to_vec(&document)?;
-        let temporary = self
-            .path
-            .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let result = (|| -> Result<(), Error> {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+        let result = crate::owner_state::write_atomic(&self.path, &bytes);
+        match &result {
+            Ok(()) => self.fault = None,
+            Err(e) => {
+                if let Some(fault) = graffitty_protocol::storage::StorageFault::from_error(e) {
+                    self.fault = Some(fault);
+                }
             }
-            let mut file = options.open(&temporary)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::rename(&temporary, &self.path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
         }
-        result
+        Ok(result?)
     }
 }
 
 pub fn sync(server: &mut Server, name: &str) -> Result<(), Error> {
+    reconcile(server, name, false)
+}
+pub fn reconcile(server: &mut Server, name: &str, background: bool) -> Result<(), Error> {
     let snapshot = server.workspace_state.snapshot(name);
     let live: Vec<_> = server
         .sessions
@@ -221,7 +227,7 @@ pub fn sync(server: &mut Server, name: &str) -> Result<(), Error> {
                 }),
         )
         .collect();
-    server.workspace_state.sync(name, &live)?;
+    server.workspace_state.reconcile(name, &live, background)?;
     sync_terminal_geometry(server, name)
 }
 

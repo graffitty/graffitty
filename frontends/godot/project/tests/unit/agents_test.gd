@@ -184,13 +184,15 @@ func test_catalog_only_agent_keeps_local_focus_and_traversal() -> void:
 	host.workspace_layout.active = 1
 	app.agent_attention.in_view = func(h): return h == host
 	peer.available_sessions = [{"id":"$2","agents":[
-		{"pane":7,"provider":"pi","status":"idle"}, {"pane":8,"provider":"claude","status":"idle"}]}]
+		{"pane":7,"provider":"codex","status":"busy","program":{"state":"idle","app":"codex"}},
+		{"pane":8,"provider":"claude","status":"idle"}]}]
 	var panel := preload("res://scenes/Agents.gd").new()
 	panel.application = app
 	panel._sounds = {"enabled": false}
 	panel.refresh()
 	var focused := panel.rows.filter(func(row): return row.focused)
 	expect(focused.size() == 1 and focused[0].key == "t1", "Wire t7 highlights the locally focused t1 before graph delivery")
+	expect(focused.size() == 1 and focused[0].status == "idle", "A restored Codex root report clears a stale busy spinner on first paint")
 	panel.step(1)
 	expect(host.revealed == "t8", "Keyboard traversal advances from the catalog-only focused pane")
 	panel.free()

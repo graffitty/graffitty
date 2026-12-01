@@ -277,9 +277,13 @@ func _classify_agent(entry: Dictionary, row: Dictionary) -> bool:
 	var provider: String = row.get("provider", "")
 	var status: String = row.get("status", "")
 	var program: Variant = row.get("program")
-	if provider not in ["pi", "claude", "codex", "opencode"]:
-		if not program is Dictionary or program.get("app", "") not in ["pi", "claude", "codex", "opencode"]: return false
-		provider = program.app
+	var providers := ["pi", "claude", "codex", "opencode"]
+	var app := str(program.get("app", "")) if program is Dictionary else ""
+	if app == "claude-code": app = "claude"
+	if provider not in providers:
+		if app not in providers or status == "offline": return false
+		provider = app
+	if app == provider and status != "offline":
 		status = {"working":"busy","blocked":"waiting","error":"waiting"}.get(program.get("state", ""), "idle")
 	entry.kind = "agent"
 	entry.provider = provider

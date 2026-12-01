@@ -93,6 +93,9 @@ def main():
                 # Native resizing must change the page viewport, independent
                 # of stale embedded-pane size requests.
                 native = cdp(main, "Browser.getWindowForTarget", targetId=selected_target)
+                backing = command(main, "chrome-state")["backingScale"]
+                assert evaluate(main, "devicePixelRatio") == backing and backing >= 1, backing
+                print(f"Native page renders at {backing}x display scale", flush=True)
                 native_id = native["windowId"]
                 cdp(main, "Browser.setWindowBounds", windowId=native_id, bounds={"width": 1100, "height": 850})
                 time.sleep(.3)
@@ -158,13 +161,16 @@ def main():
                         evaluate(handle, f"document.body.style.background='{color}'; true")
                         command(handle, "resize", width=size[0], height=size[1])
                         receiver = native.receiver()
-                        bid = int(handle[1:])
+                        bid = primary["id"] if handle == main else secondary["id"]
                         client.action("chromium_gpu_offer", bid, mechanism="mach-iosurface-v1", endpoint=receiver.endpoint)
                         probe = frame(receiver, lambda f: f.probe)
                         probe.prove()
                         assert client.action("chromium_gpu_confirm", bid)["active"]
                         probe.close()
-                        receivers.append((receiver, size, bytes([0, 0, 255, 255]) if color == "red" else bytes([255, 0, 0, 255])))
+                        backing = command(handle, "chrome-state")["backingScale"]
+                        assert evaluate(handle, "devicePixelRatio") == backing, backing
+                        pixel_size = tuple(round(d * backing) for d in size)
+                        receivers.append((receiver, pixel_size, bytes([0, 0, 255, 255]) if color == "red" else bytes([255, 0, 0, 255])))
                     client.send(dict(type="subscribe", sessions=[primary["id"], secondary["id"]]))
                     # Native display color management can slightly shift primaries.
                     # Dimensions and distinct red/blue channels still identify each window.

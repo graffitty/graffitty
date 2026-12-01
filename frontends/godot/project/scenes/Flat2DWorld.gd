@@ -583,6 +583,7 @@ func _finish_transition_2d() -> void:
 	host.workspace_view.update_raster_region()
 	host.workspace_view._update_compact_headers()
 	host.workspace_view._sync_chromium_links()
+	_bound_transition_wait(false)
 	_wait_for_live_transition_frame(generation)
 
 func _complete_live_transition() -> void:

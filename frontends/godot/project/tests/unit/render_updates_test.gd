@@ -68,8 +68,10 @@ func test_layered_page_frames_keep_texture_until_frame_pre_draw() -> void:
 	chromium.video_codec = "hevc"
 	decoder.frames.append(_nv12(64, 48))
 	chromium._update_frame()
+	expect(chromium.texture == null and presented[0] == 0, "A fresh render target is private until drawn")
+	chromium._publish_nv12()
 	var texture: Texture2D = chromium.texture
-	expect(chromium.frames == 1 and texture != null, "The first frame creates the page texture at once")
+	expect(chromium.frames == 1 and texture != null, "The first drawn frame publishes the page texture")
 	chromium.present_at_draw = true
 	decoder.frames.append(_nv12(64, 48))
 	chromium._update_frame()
@@ -79,11 +81,17 @@ func test_layered_page_frames_keep_texture_until_frame_pre_draw() -> void:
 	expect(chromium.frames == 2 and presented[0] == 2 and chromium.texture == texture, "frame_pre_draw presents it in the same texture")
 	decoder.frames.append(_nv12(80, 48))
 	chromium._update_frame()
-	expect(chromium.frames == 3 and chromium.texture != texture, "A new page size replaces the texture at once")
-	chromium.present_at_draw = false
-	decoder.frames.append(_nv12(80, 48))
+	expect(chromium.frames == 3 and chromium.texture == texture, "A resize retains the drawn page")
+	var stale := chromium._nv12_view
+	decoder.frames.append(_nv12(96, 48))
 	chromium._update_frame()
-	expect(chromium.frames == 4, "A page drawn in the canvas presents frames at once")
+	expect(stale.is_queued_for_deletion() and chromium.texture == texture, "A superseded resize cannot publish")
+	chromium._publish_nv12()
+	expect(chromium.texture != texture, "The newest rendered size replaces the previous page")
+	chromium.present_at_draw = false
+	decoder.frames.append(_nv12(96, 48))
+	chromium._update_frame()
+	expect(chromium.frames == 5, "A page drawn in the canvas presents frames at once")
 	chromium.free()
 	OS.low_processor_usage_mode = low_processor
 

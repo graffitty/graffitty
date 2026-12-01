@@ -72,3 +72,17 @@ once more when it shuts down. It keeps 20 entries separately from manual saves.
 See [Checkpoint settings](checkpoint-settings.md) to change those defaults,
 choose older entries, or import a checkpoint file. Imported files reopen saved
 commands as shells; only local history may relaunch commands.
+
+## When server storage fills up
+
+Free space on the server shown in the warning, then select **Retry**. If the
+warning says **Storage quota exceeded**, free space owned by the server user
+or increase that user's quota. The warning names the affected save and clears
+when that save succeeds. Open terminals can continue showing output and
+receiving input while Graffitty's recovery files cannot be written. Programs
+inside a terminal can still fail when they need to write their own files.
+
+A newly attached client sees the current warnings for that server. If the
+connection drops before the server reports a cause, the app shows the
+disconnection. Graffitty detects storage failures during file operations
+without checking free space on a timer.

@@ -172,6 +172,11 @@ try {
         (Join-Path $root 'config\graffitty\server.toml'),
         (Join-Path $root 'data\graffitty\worlds\mine.pck')
     )
+    function Hold-ServerLock {
+        $path = Join-Path (Split-Path $record) 'server.lock'
+        Write-Fixture $path ''
+        return [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+    }
     function Install-Previous {
         # The last five are from an older version: the new archive ships none of them.
         foreach ($relative in @('Graffitty.exe', 'tools\gft.exe', 'tools\gft-gui.cmd', 'tools\gft-gui.exe', 'Graffitty.pck', 'tools\gft.exe.old-1',
@@ -245,7 +250,11 @@ try {
         $script:webRequests = 0
         $script:archiveRequests = 0
         $held = $null
+        $serverLock = $null
         try {
+            if ($case -in @('upgrade-running', 'old-gft', 'prepare-failure', 'locked', 'icacls-failure')) {
+                $serverLock = Hold-ServerLock
+            }
             switch ($case) {
                 'fresh' {
                     Install-Graffitty
@@ -273,6 +282,7 @@ try {
                     Install-Graffitty
                     Assert ($script:calls[-1] -eq 'gft.exe internal update finish') 'A matching receipt stranded a parked session'
                     $script:calls = @()
+                    $serverLock = Hold-ServerLock
                     $script:mode = 'republished'
                     $script:parks = $true
                     Install-Graffitty
@@ -391,6 +401,7 @@ try {
             }
         } finally {
             if ($held) { $held.Dispose() }
+            if ($serverLock) { $serverLock.Dispose() }
         }
         if ($case -notin @('fresh', 'reinstall', 'upgrade-running', 'upgrade-idle', 'old-gft', 'stale-held', 'local-listing')) {
             Assert ($script:integrated.Count -eq 0) "PATH, shortcut or menu changed after failure in $case"

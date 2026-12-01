@@ -144,7 +144,8 @@ static void settleView(const std::shared_ptr<WindowView> &state) {
     // A 0.01% scale change forces one more frame without changing layout; the
     // exact scale is restored on the next tick.
     bool settled = state->captureEnabled && NSEqualSizes(page, preview) && NSEqualSizes(container, preview);
-    bool current = state->frameWidth == (uint32_t)state->previewWidth && state->frameHeight == (uint32_t)state->previewHeight;
+    NSSize pixels = [window.contentView convertSizeToBacking:preview];
+    bool current = state->frameWidth == std::ceil(pixels.width) && state->frameHeight == std::ceil(pixels.height);
     double now = NSProcessInfo.processInfo.systemUptime;
     if (!settled || current) {
         state->settledAt = 0;

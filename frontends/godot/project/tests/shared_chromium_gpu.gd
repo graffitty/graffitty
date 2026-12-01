@@ -127,7 +127,7 @@ func play() -> void:
 			if not diagnostics.has("renderScale"):
 				check(false, "Host reports its actual macOS raster scale")
 				break
-			pixels = (viewport * float(diagnostics.renderScale)).round()
+			pixels = Vector2(diagnostics.previewSize[0], diagnostics.previewSize[1]) * float(diagnostics.backingScale)
 		if chromium.texture.get_size() == pixels and chromium.texture.get_size() != old_size:
 			resized = true
 			break

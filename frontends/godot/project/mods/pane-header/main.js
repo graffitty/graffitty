@@ -12,7 +12,7 @@ import { props, run, tr } from "graffitty";
 const split = (down) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><g fill="none" stroke="white" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/>${down ? '<path d="M3 12h18"/>' : '<path d="M12 3v18"/>'}</g></svg>`;
 const ACTIONS = [
   { id: "filetree", icon: "folder-tree.svg", size: 24 },
-  { id: "chromium", icon: "chromium.svg", size: 24 },
+  { id: "chromium", icon: "chromium-white.svg", size: 24 },
   { id: "split_right", icon: split(false), size: 28 },
   { id: "split_down", icon: split(true), size: 28 },
   { id: "close", icon: "x.svg", size: 24 },

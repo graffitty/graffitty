@@ -13,6 +13,8 @@ use std::cell::RefCell;
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
+/// How often a waiting helper looks for its notification in the system's list.
+const VISIBLE_CHECK: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct State {
     result: RefCell<Option<Value>>,
@@ -143,28 +145,43 @@ pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
     center.deliverNotification(&notification);
     let start = Instant::now();
     let mut seen = false;
+    let mut visible = false;
+    let mut checked: Option<Instant> = None;
     loop {
-        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.025));
-        if let Some(result) = delegate.ivars().result.borrow_mut().take() {
-            center.removeDeliveredNotification(&notification);
-            return Ok(result);
-        }
-        let visible = center.deliveredNotifications().iter().any(|n| {
-            n.identifier()
-                .is_some_and(|id| id.to_string() == r.native_id)
+        // A helper waits as long as its notification stays in the system's
+        // list, which can be hours. Each pass frees what AppKit handed out.
+        let outcome = objc2::rc::autoreleasepool(|_| {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.025));
+            if let Some(result) = delegate.ivars().result.borrow_mut().take() {
+                center.removeDeliveredNotification(&notification);
+                return Some(Ok(result));
+            }
+            // Listing delivered notifications asks the notification service;
+            // once a second notices a cleared notification soon enough.
+            if checked.is_none_or(|at| at.elapsed() >= VISIBLE_CHECK) {
+                checked = Some(Instant::now());
+                visible = center.deliveredNotifications().iter().any(|n| {
+                    n.identifier()
+                        .is_some_and(|id| id.to_string() == r.native_id)
+                });
+                if visible {
+                    seen = true;
+                }
+            }
+            if should_close(&close, start, r.timeout) || (seen && !visible) {
+                center.removeDeliveredNotification(&notification);
+                return Some(Ok(json!({"clicked":false})));
+            }
+            if !seen && start.elapsed() > Duration::from_secs(10) {
+                return Some(Err(
+                    "macOS did not deliver the notification; check Graffitty notification permission"
+                        .into(),
+                ));
+            }
+            None
         });
-        if visible {
-            seen = true;
-        }
-        if should_close(&close, start, r.timeout) || (seen && !visible) {
-            center.removeDeliveredNotification(&notification);
-            return Ok(json!({"clicked":false}));
-        }
-        if !seen && start.elapsed() > Duration::from_secs(10) {
-            return Err(
-                "macOS did not deliver the notification; check Graffitty notification permission"
-                    .into(),
-            );
+        if let Some(outcome) = outcome {
+            return outcome;
         }
     }
 }

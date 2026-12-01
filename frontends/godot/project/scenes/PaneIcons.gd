@@ -47,7 +47,7 @@ static func _rgba(icon: Texture2D) -> Image:
 
 
 static func chromium() -> Texture2D:
-	return _texture("chromium", "res://assets/icons/chromium.svg", 24.0 / 512.0)
+	return _texture("chromium", "res://assets/icons/chromium-white.svg", 24.0 / 512.0)
 
 
 static func monitor() -> Texture2D:

@@ -4,6 +4,8 @@ extends Node
 signal changed(text: String)
 signal finished
 signal failed(message: String)
+## No provider key is usable: none on the server, or none saved on this device.
+signal key_needed
 var connection: Node
 var pane_id := -1
 var job := ""
@@ -31,6 +33,7 @@ func start(sample_rate: int) -> void:
 		direct.changed.connect(func(text: String): changed.emit(text))
 		direct.finished.connect(func(): ended = true; finished.emit())
 		direct.failed.connect(func(message: String): _fail(message))
+		if client_config.has("error"): key_needed.emit()
 		direct.start(client_config)
 		while not canceled and not ended:
 			await get_tree().process_frame
@@ -47,6 +50,8 @@ func start(sample_rate: int) -> void:
 		ended = true
 		return
 	if response.has("error") or job.is_empty():
+		# A server with dictation switched off has no key to offer either.
+		if str(response.get("error", {}).get("code", "")) == "dictation_disabled": key_needed.emit()
 		_fail(str(response.get("error", {}).get("message", "Could not start live transcription.")))
 		return
 	for audio in queued:
@@ -72,6 +77,7 @@ func start(sample_rate: int) -> void:
 		var result: Dictionary = response.get("result", {})
 		changed.emit(str(result.get("text", "")))
 		if result.get("error") != null:
+			if result.get("needs_key", false): key_needed.emit()
 			_fail(str(result.error))
 			return
 		if result.get("done", false):

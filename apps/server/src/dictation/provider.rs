@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How every "no key is configured" error starts; a client offers its own key then.
+pub(super) const NO_KEY: &str = "Microphone transcription has no server API key configured.";
 pub(super) const KEY_REJECTED: &str = "The transcription provider rejected the server's API key. Set a valid key in the server environment or credential source in secrets.toml, using the provider's credential setting in server.toml, and check that the key can access the configured model. Then restart the server and try the microphone again. No API key is needed on this device.";
 
 pub(super) fn http_error(status: u16) -> String {
@@ -160,7 +162,7 @@ pub fn select(
     }
     let names: Vec<_> = candidates.iter().map(|(n, c)| c.credential.as_deref().unwrap_or(super::default_key(n))).collect();
     Err(format!(
-        "Microphone transcription has no server API key configured. Set {} in the Graffitty server's environment or credential source in secrets.toml, then restart the server. Provider settings are in server.toml; no API key is needed on this device.",
+        "{NO_KEY} Set {} in the Graffitty server's environment or credential source in secrets.toml, then restart the server. Provider settings are in server.toml; no API key is needed on this device.",
         names.join(" or ")
     ))
 }
@@ -298,6 +300,17 @@ mod tests {
                 .get("language_codes")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_missing_key_error_starts_with_the_prefix_clients_are_told_about() {
+        let config = super::super::Config::default();
+        let candidates = vec![("openai".to_string(), config.providers["openai"].clone())];
+        let missing = select(&candidates, |_, _| Ok(None)).unwrap_err();
+        assert!(missing.starts_with(NO_KEY), "{missing}");
+        // A key that exists but is unusable is a different problem.
+        let malformed = select(&candidates, |_, _| Ok(Some("bad\nkey".into()))).unwrap_err();
+        assert!(!malformed.starts_with(NO_KEY), "{malformed}");
     }
 
     #[test]

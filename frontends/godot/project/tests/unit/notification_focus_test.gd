@@ -51,3 +51,35 @@ func test_original_sender_and_closed_pane_fallbacks() -> void:
 	service.free()
 	api.free()
 	app.free()
+
+class CountingService extends Service:
+	var launched: Array[String] = []
+	func native_supported() -> bool: return true
+	func _launch(id: int, terminal: Control, request: Dictionary) -> void:
+		launched.append(request.id)
+		pending.append({"id": id, "native_id": request.id, "expires": 0, "terminal": weakref(terminal), "request": request, "icon_path": ""})
+
+func _request(id: String) -> Dictionary:
+	return {"id": id, "focus": false, "report": false, "close_report": true}
+
+func test_the_oldest_notification_makes_room_at_the_limit() -> void:
+	var service := CountingService.new()
+	var terminal := TerminalStub.new()
+	for index in Service.LIMIT: service._show(3, terminal, _request("n%d" % index))
+	expect(service.pending.size() == Service.LIMIT, "The limit's worth of notifications are open")
+	service._show(3, terminal, _request("new"))
+	var oldest: Dictionary = service.pending[0]
+	expect(oldest.get("closing", false) and service.pending.size() == Service.LIMIT, "The oldest is asked to close; no extra helper starts yet")
+	expect("new" not in service.launched, "The new one waits for the slot")
+	service._show(3, terminal, _request("newer"))
+	expect(service.pending[1].get("closing", false) and not service.pending[2].get("closing", false), "A second arrival takes the next oldest")
+	service._show(3, terminal, _request("new"))
+	expect(not service.pending[2].get("closing", false), "An update to a waiting notification takes no further slot")
+	service._finished(oldest, {"clicked": true})
+	service.pending[5].closing = true
+	service._show(3, terminal, _request("third"))
+	expect(service.pending[5].has("successor") and not service.pending[2].get("closing", false), "A slot already closing is used before an unread one is closed")
+	expect(service.launched[-1] == "new" and service.pending.size() == Service.LIMIT, "The new one shows once the slot is free")
+	expect(terminal.replies == [Service.Protocol.reply("n0", "close")], "The one that made room reports a close, not a click")
+	terminal.free()
+	service.free()

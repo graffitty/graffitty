@@ -12,11 +12,12 @@ struct SessionClient {
     base: Base<RefCounted>,
     connection: Option<graffitty_client_core::connection_worker::Worker>,
     error: String,
+    exhausted_directory: Option<PathBuf>,
 }
 #[godot_api]
 impl IRefCounted for SessionClient {
     fn init(base: Base<RefCounted>) -> Self {
-        Self { base, connection: None, error: String::new() }
+        Self { base, connection: None, error: String::new(), exhausted_directory: None }
     }
 }
 
@@ -43,7 +44,12 @@ impl SessionClient {
         if let Some(workspace) = options["workspace"].as_str().filter(|v| !v.is_empty() || resume) { attach.workspace = workspace.into(); }
         let features = attach.capabilities.entry("features").or_insert_with(|| json!([]));
         if let Some(features) = features.as_array_mut() { features.push(json!("clipboard")); }
-        self.connection = Some(graffitty_client_core::connection_worker::Worker::new(Connection::connect_or_start(&descriptor, &launch, &attach)?));
+        let connection = Connection::connect_or_start(&descriptor, &launch, &attach).inspect_err(|_| {
+            if options["diagnose_storage"] == true {
+                self.exhausted_directory = graffitty_client_core::server::exhausted_local_directory(&descriptor);
+            }
+        })?;
+        self.connection = Some(graffitty_client_core::connection_worker::Worker::new(connection));
         Ok(())
     }
     fn packet(packets: &mut Array<VarDictionary>, text: bool, bytes: &[u8]) {
@@ -94,15 +100,28 @@ impl SessionClient {
     fn connect_shared(&mut self, options: GString) -> bool {
         self.connection = None;
         self.error.clear();
+        self.exhausted_directory = None;
         match serde_json::from_str(&options.to_string()).context("Invalid shared session options").and_then(|value| self.connect(value)) {
             Ok(()) => true,
-            Err(error) => { self.error = format!("{error:#}"); false }
+            Err(error) => {
+                use graffitty_protocol::storage::StorageFault;
+                self.error = match StorageFault::from_error(error.as_ref()) {
+                    Some(StorageFault::Full) => "Storage full".into(),
+                    Some(StorageFault::Quota) => "Storage quota exceeded".into(),
+                    None => format!("{error:#}"),
+                };
+                false
+            }
         }
     }
     #[func]
     fn is_open(&self) -> bool { self.connection.is_some() }
     #[func]
     fn last_error(&self) -> GString { self.error.as_str().into() }
+    #[func]
+    fn exhausted_directory(&self) -> GString {
+        self.exhausted_directory.as_ref().map(|path| path.to_string_lossy().as_ref().into()).unwrap_or_default()
+    }
     #[func]
     fn server_pid(&self) -> i64 { self.connection.as_ref().and_then(|c| c.server_pid).map_or(-1, i64::from) }
     #[func]

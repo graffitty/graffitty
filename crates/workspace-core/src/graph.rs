@@ -559,7 +559,8 @@ impl Graph {
     }
     /// Apply the terminal's OSC 7501 root record (`None` once cleared). Every
     /// node keeps the record as `program_status`. A node without lifecycle hooks
-    /// or discovery also takes its status from it; hook status stays authoritative.
+    /// or discovery also takes its status from it. Codex can clear a stale busy
+    /// status at its prompt, and Claude can report a blocked login.
     pub fn observe_program_status(&mut self, id: u64, status: Option<&Value>) {
         let Some(node) = self.nodes.get_mut(&format!("t{id}")) else { return; };
         let previous = node.clone();
@@ -570,7 +571,11 @@ impl Graph {
         // Claude reports authentication failures at its prompt even when no stop hook arrives.
         let claude_blocked = node["provider"] == "claude" && matches!(string(node, "status"), "busy" | "idle")
             && node["program_status"] != previous["program_status"] && node["program_status"]["app"] == "claude-code" && node["program_status"]["state"] == "blocked";
-        if !claude_blocked && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
+        let codex_at_prompt = node["provider"] == "codex" && node["status"] == "busy"
+            && node["program_status"]["app"] == "codex"
+            && matches!(node["program_status"]["state"].as_str(), Some("idle" | "done"))
+            && (previous["program_status"]["app"] != "codex" || previous["program_status"]["state"] != node["program_status"]["state"]);
+        if !claude_blocked && !codex_at_prompt && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
             attention::record_change(&self.activity_clock, node, &previous);
             if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
             return;
@@ -583,10 +588,10 @@ impl Graph {
             Some(_) => "idle",
             None => "unintegrated",
         });
-        if word.is_some() {
-            node["status_source"] = json!("program");
-        } else {
+        if word.is_none() {
             node.as_object_mut().unwrap().remove("status_source");
+        } else if !codex_at_prompt {
+            node["status_source"] = json!("program");
         }
         record_status(node, self.settings.status_history);
         let previous_app = string(&previous["program_status"], "app");

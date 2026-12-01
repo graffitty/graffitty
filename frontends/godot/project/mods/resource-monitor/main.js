@@ -41,7 +41,7 @@ const EASE = 0.35; // share of the remaining distance a column moves per step
 
 function icon(name, size) {
   const file = ICONS[name] ?? "square-terminal.svg";
-  return file.endsWith(".png") || name === "pi" ? image(file).size(size).flex_none() : svg(file).size(size).flex_none().text_color("#ffffff");
+  return file.endsWith(".png") || name === "pi" || name === "chromium" ? image(file).size(size).flex_none() : svg(file).size(size).flex_none().text_color("#ffffff");
 }
 
 const cpuText = (v) => (v == null ? "—" : `${v.toFixed(v < 10 ? 1 : 0)}%`);

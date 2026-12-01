@@ -23,7 +23,11 @@ func connect_to_url(_endpoint: String) -> Error:
 		launch_options.server = preload("res://graffitty/executables.gd").cli()
 	if native.connect_shared(JSON.stringify(launch_options)):
 		return OK
-	reason = native.last_error()
+	reason = tr(native.last_error())
+	var directory: String = native.exhausted_directory()
+	if not directory.is_empty():
+		if reason == tr("Storage full"): reason += " (%s)" % directory
+		else: reason += " · %s (%s)" % [tr("Storage full"), directory]
 	return ERR_CANT_CONNECT
 
 func poll() -> void:
