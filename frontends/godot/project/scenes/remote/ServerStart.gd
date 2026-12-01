@@ -41,7 +41,7 @@ func _update_pulse() -> void:
 	if available and is_visible_in_tree():
 		if pulse and pulse.is_valid(): return
 		pulse = create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		pulse.tween_property(bubble, "modulate:a", 0.65, 1.4)
+		pulse.tween_property(bubble, "modulate:a", 0.20, 1.4)
 		pulse.tween_property(bubble, "modulate:a", 1.0, 1.4)
 	elif pulse:
 		pulse.kill()
