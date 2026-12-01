@@ -36,7 +36,7 @@ const DURATION_REFRESH := 30.0
 static func icon(file: String) -> Texture2D:
 	var textures := _textures()
 	if not textures.has(file):
-		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "python.svg", "chromium.svg"] else "lucide/") + file
+		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "python.svg", "chromium.svg", "chromium-white.svg"] else "lucide/") + file
 		# Standard exports ship imported textures rather than raw SVG sources.
 		if ResourceLoader.exists(path, "Texture2D"):
 			textures[file] = load(path) as Texture2D

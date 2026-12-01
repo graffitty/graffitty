@@ -28,7 +28,7 @@ func test_compressed_import_becomes_black_menu_silhouette() -> void:
 
 
 func test_export_fallback_matches_development_icon_sizes() -> void:
-	var chromium := Icons._imported("res://assets/icons/chromium.svg", 24.0 / 512.0)
+	var chromium := Icons._imported("res://assets/icons/chromium-white.svg", 24.0 / 512.0)
 	expect(chromium.get_size() == Icons.chromium().get_size() and chromium.get_size() == Vector2(24, 24), "The 512 px Chromium import becomes a 24 px icon")
 	expect(not chromium.get_image().is_compressed(), "Scaled imports are plain images for native menus")
 	expect(chromium.get_image().get_size() == Vector2i(48, 48), "Shrunk imports keep 2x pixels for HiDPI screens")
