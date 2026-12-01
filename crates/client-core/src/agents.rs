@@ -99,14 +99,23 @@ impl Agents {
             // A shell/SSH/tmux pane can report an agent through OSC without
             // registering provider hooks. Use its explicit app for this list,
             // without changing the server's graph provider or permissions.
-            if !supported(&item.provider) {
-                let Some(program) = item.program.as_ref().filter(|p| supported(&p.app)) else { continue; };
-                item.provider = program.app.clone();
+            let registered = supported(&item.provider);
+            let report = item.program.as_ref().and_then(|p| {
+                let app = if p.app == "claude-code" { "claude" } else { &p.app };
+                (supported(app) && (!registered || app == item.provider)).then_some((p, app))
+            });
+            if let Some((program, app)) = report.filter(|_| item.status != "offline") {
+                // Herdr's panel follows the terminal's root word, including on first paint.
                 item.status = match program.state.as_str() {
                     "working" => "busy", "blocked" | "error" => "waiting",
                     "idle" | "done" => "idle", _ => continue,
                 }.into();
-                if !program.title.is_empty() { item.title = program.title.clone(); }
+                if !registered {
+                    item.provider = app.into();
+                    if !program.title.is_empty() { item.title = program.title.clone(); }
+                }
+            } else if !registered {
+                continue;
             }
             // Herdr: a row is never blank; without a title it reads as its program.
             if item.title.trim().is_empty() { item.title = app_name(&item.provider).into(); }
@@ -339,6 +348,25 @@ mod tests {
         assert_eq!(sounds, ["done"]);
         assert_eq!(tabs.acknowledgements(), serde_json::json!([]));
     }
+    #[test]
+    fn registered_agent_panel_uses_the_root_word_even_on_first_snapshot() {
+        for (provider, app) in [("codex","codex"), ("claude","claude-code"), ("pi","pi"), ("opencode","opencode")] {
+            let mut model = Agents::default();
+            let mut snapshot = input("busy", false, false);
+            snapshot[0].provider = provider.into();
+            for (state, shown) in [("idle","idle"), ("working","working"), ("blocked","blocked"),
+                                    ("error","blocked"), ("done","idle")] {
+                snapshot[0].program = Some(serde_json::from_value(serde_json::json!({"state":state,"app":app})).unwrap());
+                assert_eq!(model.observe(snapshot.clone(), 1).0[0].status, shown);
+            }
+            snapshot[0].program.as_mut().unwrap().app = "cargo".into();
+            assert_eq!(model.observe(snapshot.clone(), 2).0[0].status, "working");
+            snapshot[0].program.as_mut().unwrap().app = app.into();
+            snapshot[0].status = "offline".into();
+            assert!(model.observe(snapshot, 3).0.is_empty());
+        }
+    }
+
     #[test] fn osc_only_agent_is_listed_and_alerts_without_inventing_graph_identity() {
         let mut model = Agents::default();
         let mut snapshot = input("busy", false, false);

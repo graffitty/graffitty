@@ -208,6 +208,34 @@ class TerminalHolderTests(unittest.TestCase):
         self.assertEqual(len(sessions), 1)
         self.assertNotEqual(sessions[0].get("name"), "one")
 
+    def test_restart_reconciles_busy_reviewer_with_saved_osc_word(self):
+        driver = Path(self.env["SHELL"])
+        # The holder runs this once. It stays alive across restart without sending more OSC.
+        driver.write_text(DRIVER.replace("while IFS=", r"printf '\033]7501;state=done:app=codex\033\\'" + "\nwhile IFS="))
+        self.start_server()
+        pid = self.new_pane("review")
+        sys.path.insert(0, str(ROOT / "tests/support"))
+        from private_session_e2e import PrivateClient
+
+        def reviewer():
+            peer = PrivateClient(json.loads(self.descriptor.read_text())["local"], "review")
+            try:
+                pane = peer.topology["panes"][0]["id"]
+                return next(n for n in peer.topology["graph"]["nodes"] if n["pane"] == f"t{pane}")
+            finally:
+                peer.socket.close()
+
+        self.wait(lambda: reviewer().get("program_status", {}).get("state") == "done", "the original OSC report")
+        # Recreate the observed snapshot: graph busy, terminal already done.
+        event = {"event": "UserPromptSubmit", "provider": "codex", "pid": pid, "integrated": True}
+        self.gft("rpc", "agent.event", "--params", json.dumps(event), pane=pid)
+        self.assertEqual(reviewer()["status"], "busy")
+        self.gft("server", "restart")
+        adopted = reviewer()
+        self.assertEqual(adopted["status"], "idle", {k:adopted.get(k) for k in ("status", "provider", "program_status", "integrated")})
+        self.assertEqual(adopted["program_status"]["state"], "done")
+        self.assertTrue(alive(pid))
+
     def test_restart_preserves_read_wiring(self):
         sys.path.insert(0, str(ROOT / "tests/support"))
         from private_session_e2e import PrivateClient
