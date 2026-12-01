@@ -360,6 +360,7 @@ static NSDictionary *presentationDiagnostics() {
         @"captureWindowId": @(view().id),
         @"captureTargetId": view().active ? (tabPageTargets[@(view().active->GetIdentifier())] ?: @"") : @"",
         @"nativePresented": @(view().nativePresented),
+        @"backingScale": @(alloy() ? 1.0 : windowFor(view().active).backingScaleFactor),
         @"unresponsivePages": unresponsive,
         @"recaptures": @(recaptures),
         @"frameSize": @[@(view().frameWidth), @(view().frameHeight)],
@@ -872,7 +873,8 @@ class App final : public CefApp, public CefBrowserProcessHandler {
     CefRefPtr<CefClient> GetDefaultClient() override { return new Client; }
     // Switch names must match the bundled CEF capture implementation.
     void OnBeforeCommandLineProcessing(const CefString &, CefRefPtr<CefCommandLine> c) override {
-        c->AppendSwitchWithValue("force-device-scale-factor", "1");
+        // Windowed Chrome uses the display backing scale in both presentation modes.
+        if (alloy()) c->AppendSwitchWithValue("force-device-scale-factor", "1");
         c->AppendSwitch("use-mock-keychain");
         if (playwrightRead >= 0) c->AppendSwitch("remote-debugging-pipe");
         // The pipe exists for optional leased automation, but Chromium also
