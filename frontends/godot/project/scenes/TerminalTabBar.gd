@@ -393,7 +393,7 @@ func _show_window_menu(id: int) -> void:
 			window_menu.add_radio_check_item(entry.title, action)
 			var index := window_menu.item_count - 1
 			window_menu.set_item_auto_translate_mode(index, Node.AUTO_TRANSLATE_MODE_DISABLED)
-			window_menu.set_item_metadata(index, {"wrap_title": true})
+			window_menu.set_item_metadata(index, {"wrap_title": true, "title_prefix": Subtabs.titled_label(info.family, entry.slot, "")})
 			window_menu.set_item_checked(index, entry.slot == info.slot)
 		window_menu.add_separator()
 	if id >= 0: window_menu.add_item(tr("Rename Tab…"), 2)

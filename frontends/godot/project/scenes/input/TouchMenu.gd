@@ -11,6 +11,7 @@ const ROW_HEIGHT := 40.0
 ## a mouse-sized menu instead of finger targets.
 const DESKTOP_ROW_HEIGHT := 28.0
 const MAX_WIDTH := 320.0
+const SUBTAB_WIDTH_FRACTION := 0.7
 ## A touch menu is as wide as its widest row, never narrower than a
 ## comfortable finger target.
 const MIN_TOUCH_WIDTH := 160.0
@@ -128,7 +129,7 @@ func _fit() -> void:
 	var width := minf(fitted, usable_width)
 	if touch:
 		var has_titles := buttons.any(func(row: Button): return row.autowrap_mode != TextServer.AUTOWRAP_OFF)
-		var limit := usable_width if has_titles else minf(MAX_WIDTH, usable_width)
+		var limit := minf(available.x * SUBTAB_WIDTH_FRACTION if has_titles else MAX_WIDTH, usable_width)
 		width = minf(maxf(fitted, MIN_TOUCH_WIDTH), limit)
 	for row in buttons:
 		if row.autowrap_mode == TextServer.AUTOWRAP_OFF: continue
@@ -137,6 +138,8 @@ func _fit() -> void:
 		var text_width := maxf(1, width - 16 - margins.x)
 		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"), -1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
 		row.custom_minimum_size.y = maxf(ROW_HEIGHT, ceilf(measured.y + margins.y))
+		var ordinal := row.get_node_or_null("SubtabNumber") as Label
+		if ordinal != null: ordinal.position.y = floorf((row.custom_minimum_size.y - measured.y) * .5)
 	# VBox minimum size can still describe the previous menu during this frame.
 	var content_height := background.get_minimum_size().y + scroll.get_theme_stylebox("panel").get_minimum_size().y
 	for child: Control in rows.get_children():
@@ -235,6 +238,21 @@ func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void
 		indicator.offset_top = -10
 		indicator.offset_bottom = 10
 		normal.content_margin_left = 34
+	if touch and metadata is Dictionary and metadata.has("title_prefix"):
+		var prefix: String = metadata.title_prefix
+		row.text = text.trim_prefix(prefix).strip_edges()
+		row.accessibility_name = text
+		var ordinal := Label.new()
+		ordinal.name = "SubtabNumber"
+		ordinal.text = prefix.trim_suffix("\u00a0\u00a0")
+		ordinal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ordinal.add_theme_font_override("font", row.get_theme_font("font"))
+		ordinal.add_theme_font_size_override("font_size", row.get_theme_font_size("font_size"))
+		ordinal.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		row.add_child(ordinal)
+		ordinal.position.x = normal.content_margin_left
+		var label_width := ceilf(ordinal.get_minimum_size().x)
+		normal.content_margin_left += label_width + 6
 	var hint: Label = null
 	if index >= 0 and model.get_item_accelerator(index) != 0:
 		hint = Label.new()
@@ -289,7 +307,7 @@ func _content_width() -> float:
 		if row.icon != null: width += row.get_theme_constant("icon_max_width") + row.get_theme_constant("h_separation")
 		width += row.get_theme_stylebox("normal").get_minimum_size().x
 		for hint in row.get_children():
-			if hint is Label: width += _hint_width(hint) + 24
+			if hint is Label and hint.name != &"SubtabNumber": width += _hint_width(hint) + 24
 		widest = maxf(widest, width)
 	return ceilf(widest)
 
