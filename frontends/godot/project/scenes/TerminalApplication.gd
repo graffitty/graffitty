@@ -1835,7 +1835,7 @@ func update_drag(screen_position: Vector2) -> void:
 					incoming.windows.append(Layout.find(source_group.tree, member))
 				zone.label = drag.title
 			var preview_rect: Rect2 = placements.values()[0] if not placements.is_empty() else zone.rect
-			var live: bool = monitor_pane and hit.get_window() in source.get_window().get_meta(&"monitor_subtabs").windows.values()
+			var live := not is_tab and placements.has(drag.pane)
 			var plan: Dictionary = hit.workspace_view.preview_window_move(
 				"",
 				preview_rect,

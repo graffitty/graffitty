@@ -23,6 +23,40 @@ func renders(viewport: SubViewport) -> bool:
 		and preload("res://scenes/TerminalViewportUpdates.gd").is_active(viewport)
 		and viewport.render_target_update_mode != SubViewport.UPDATE_DISABLED)
 
+func check_live_pane(app: Node, source: Node, receiver: Node, key: String, route: String) -> void:
+	var view: Control = receiver.workspace_view
+	var point := preload("res://scenes/ScreenSpace.gd").of(view, view.viewport_content_rect().get_center())
+	app.update_drag(point)
+	var live: Node2D = app.live_pane_drag
+	var pane: Control = source.workspace_view.panes[key]
+	check(is_instance_valid(live) and live.is_visible_in_tree() and live.receiver == view
+		and live.carried.has(pane) and pane.in_drag_preview and live.rectangles[key].size == pane._start_rect.size,
+		route + " carries the live pane into the destination canvas at its original size")
+
+	check(preload("res://scenes/TerminalViewportUpdates.gd").is_active(source.sessions[PaneAddress.id(key)].vp),
+		route + " keeps the carried terminal viewport active")
+	if DisplayServer.get_name() == "headless" or not is_instance_valid(live): return
+	# Tint the actual source pane twice. Only its live drawing in the receiving
+	# canvas can change the same pixels from red to green.
+	var original_tint := pane.modulate
+	var frames: Array[Image] = []
+	for tint in [Color.RED, Color.GREEN]:
+		pane.modulate = tint
+		view.canvas.render_target_update_mode = SubViewport.UPDATE_ONCE
+		RenderingServer.force_draw(false)
+		var image: Image = view.canvas.get_texture().get_image()
+		image.resize(256, 160, Image.INTERPOLATE_BILINEAR)
+		frames.append(image)
+	pane.modulate = original_tint
+	var changed := 0
+	for y in 160:
+		for x in 256:
+			var before := frames[0].get_pixel(x, y)
+			var after := frames[1].get_pixel(x, y)
+			if before.r - after.r > 2.0 / 255 and after.g - before.g > 2.0 / 255:
+				changed += 1
+	check(changed > 100, route + " renders live changes to the source pane in the destination")
+
 func run() -> void:
 	OS.set_environment("GRAFFITTY_TOUCH_CONTROLS", "0")
 	root.size = Vector2i(1280, 800)
@@ -102,6 +136,15 @@ func run() -> void:
 	app.scripted_pointer = true
 	var control: Control = source.workspace_view.panes[pane_key]
 	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
+	app.begin_pane_drag(source, control, pane_key)
+	app._hover_tab(source, tab)
+	app.drag.hover_ready = true
+	app._hover_tab(source, tab)
+	check(source.workspace_layout.active == tab, "Holding over a different tab opens it")
+	check_live_pane(app, source, source, pane_key, "Cross-tab preview")
+	app.cancel_drag()
+	check(not control.in_drag_preview and source.workspace_layout.active == first, "Cancelling restores the pane and source tab")
+	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
 	control._drag_to(point, Vector2(20, 0))
 	check(app.drag.get("session_drop", {}).get("session", "") == original, "Pane drag reaches its own window's sessions sidebar")
 	app.cancel_drag()
@@ -138,7 +181,9 @@ func run() -> void:
 	row = panel.view.hit_rect("session-%s-%s" % [wrapper.connection.url, hover_session])
 	check(row.has_area(), "Hover destination has a session row")
 	point = preload("res://scenes/ScreenSpace.gd").of(panel.view, row.get_center())
-	app.begin_pane_drag(source, source.workspace_view.panes[pane_key], pane_key)
+	control = source.workspace_view.panes[pane_key]
+	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
+	app.begin_pane_drag(source, control, pane_key)
 	app.update_drag(point)
 	app.drag.hover_ready = true
 	app.update_drag(point)
@@ -159,6 +204,7 @@ func run() -> void:
 	var destination_bar: Control = preview.host.workspace_view.tab_bar.tabs
 	app.update_drag(preload("res://scenes/ScreenSpace.gd").of(destination_bar, destination_bar.size * .5))
 	check(app.drag.get("target") == preview.host, "Carried pane can continue into the revealed session")
+	check_live_pane(app, source, preview.host, pane_key, "Cross-session preview")
 	app.cancel_drag()
 	check(not app.desktop_presentation(wrapper).parked and source in app.hosts, "Cancelling restores the original view")
 	await process_frame

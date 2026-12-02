@@ -37,6 +37,8 @@ func play() -> void:
 	var output: Window = group.windows[index]
 	if not await until(func(): return output.title.contains(tr_monitor(index)) and output.get_texture().get_image().get_pixel(8, 8).get_luminance() < .3, "Empty output paints a dark canvas and identifies its arrangement number"): return
 	if not await until(func(): return vacant(peer.host), "Empty slot opens the normal Main View with its own tab strip"): return
+	var empty_title := preload("res://scenes/remote/SubtabView.gd").titled_label(initial_family, index, "-")
+	if not check(peer.host.get_tabs().any(func(tab): return tab.active and tab.title == "-") and group.slot_title(initial_family, index) == empty_title, "Empty tab and subtab menu show a dash"): return
 	root.grab_focus()
 	await wait(.2)
 	host.focus_pane(key)

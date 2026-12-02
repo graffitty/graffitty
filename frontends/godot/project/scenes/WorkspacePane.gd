@@ -334,7 +334,7 @@ static func navigation_raster_region(view: Rect2, full: Rect2, previous := Rect2
 
 
 func _resize_terminal_preview() -> void:
-	if not visible or not host.presentation_active: return
+	if not in_drag_preview and (not visible or not host.presentation_active): return
 	_ensure_content_kind()
 	if not host.is_terminal_pane(key) or host.world == null:
 		return
@@ -387,7 +387,7 @@ func _resize_terminal_preview() -> void:
 		_layout_held = false
 		ViewportUpdates.set_visible(pair.vp, false)
 		return
-	ViewportUpdates.set_visible(pair.vp, true)
+	ViewportUpdates.set_visible(pair.vp, visible and host.presentation_active)
 	# Reuse density, not just pixel dimensions. A changed crop must never be
 	# squeezed into the old allocation with different X/Y sampling scales.
 	if hold_targets and _layout_held and _layout_scale > 0.0: scale = _layout_scale

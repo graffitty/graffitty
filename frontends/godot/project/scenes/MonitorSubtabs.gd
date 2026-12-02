@@ -226,7 +226,7 @@ func select_subtab(window: Window, family: int, slot: int) -> void:
 
 func slot_title(family: int, slot: int) -> String:
 	var id := int(families[family].get(slot, -1))
-	var title := tr("Main view")
+	var title := "-"
 	if id >= 0:
 		for peer in clients.values():
 			if not is_instance_valid(peer.host): continue

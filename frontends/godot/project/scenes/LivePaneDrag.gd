@@ -13,13 +13,15 @@ const ViewportUpdates := preload("res://scenes/TerminalViewportUpdates.gd")
 
 func present(view: Control, target: Control, held: Dictionary, key: String) -> void:
 	source = view
-	receiver = target
 	anchor = key
 	rectangles = held
 	if get_parent() == null:
 		target.canvas_root.add_child(self)
 	elif get_parent() != target.canvas_root:
 		reparent(target.canvas_root, false)
+	receiver = target
+	if not receiver.host.presentation_changed.is_connected(_receiver_activity_changed):
+		receiver.host.presentation_changed.connect(_receiver_activity_changed)
 	if not is_instance_valid(markers):
 		markers = preload("res://scenes/GraphWireLayer.gd").new()
 		markers.overlay = source.agent_links
@@ -53,6 +55,7 @@ func _sync() -> void:
 			if not pair.is_empty() and not terminals.has(pair.vp):
 				terminals[pair.vp] = pair.term
 				ViewportUpdates.retain_live(pair.vp)
+				ViewportUpdates.set_drag_visible(pair.vp, receiver.host.presentation_active)
 				if pair.term.has_signal("frame_changed"): pair.term.frame_changed.connect(_refresh_receiver)
 			pane._resize_terminal_preview()
 		if pane.video_layer: pane.set_video_layer(false)
@@ -89,12 +92,20 @@ func _carry(item: CanvasItem, mapping: Transform2D, depth: int) -> void:
 func _refresh_receiver() -> void:
 	if is_instance_valid(receiver): preload("res://scenes/RenderUpdates.gd").prepare(receiver.canvas)
 
+func _receiver_activity_changed() -> void:
+	for viewport in terminals:
+		if is_instance_valid(viewport): ViewportUpdates.set_drag_visible(viewport, receiver.host.presentation_active)
+
 func _exit_tree() -> void:
+	if is_instance_valid(receiver) and receiver.host.presentation_changed.is_connected(_receiver_activity_changed):
+		receiver.host.presentation_changed.disconnect(_receiver_activity_changed)
 	for viewport in terminals:
 		var term: Variant = terminals[viewport]
 		if is_instance_valid(term) and term.has_signal("frame_changed") and term.frame_changed.is_connected(_refresh_receiver):
 			term.frame_changed.disconnect(_refresh_receiver)
-		if is_instance_valid(viewport): ViewportUpdates.release_live(viewport)
+		if is_instance_valid(viewport):
+			ViewportUpdates.set_drag_visible(viewport, false)
+			ViewportUpdates.release_live(viewport)
 	terminals.clear()
 	if is_instance_valid(source) and source.agent_links.drag_marker_layer == markers:
 		source.agent_links.drag_marker_layer = null

@@ -868,7 +868,7 @@ func get_tabs(session_only := false) -> Array[Dictionary]:
 		if title.is_empty():
 			title = "Terminal" if first >= 0 else "Chromium"
 		var count := all_keys.size()
-		if group.has("slot_anchor"): title = tr("Main view")
+		if count == 0: title = "-"
 		var pinned := str(group.get("title", ""))
 		if not pinned.is_empty():
 			title = pinned

@@ -376,7 +376,7 @@ func _slot_entries(info: Dictionary) -> Array:
 	for slot in int(info.count):
 		var row: Array = info.row
 		var id := int(row[slot]) if slot < row.size() and row[slot] != null else -1
-		var title := Subtabs.titled_label(info.family, slot, str(titles.get(id, tr("Main view"))))
+		var title := Subtabs.titled_label(info.family, slot, str(titles.get(id, "-")))
 		if group != null: title = group.slot_title(info.family, slot)
 		entries.append({"slot": slot, "title": title, "id": id})
 	return entries
