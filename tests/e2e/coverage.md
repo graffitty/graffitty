@@ -2118,3 +2118,29 @@ With the expanded touch-menu width, the same Android workspace displayed its
 second subtab number and full path on one line. All four actions remained
 visible. A narrow-layout regression checks that a longer path begins next to
 its subtab number and fits in two lines.
+
+## Agents panel redraw during Android pinch (GE-08)
+
+On 2026-12-02, an Android 17 foldable replayed 45 ADB-injected pinch cycles
+on populated subtab 4₁ with Agents docked. Screenshots confirmed that the
+workspace panes enlarged during the gesture. The retained build changed only
+the native extension in the baseline APK. A rendered macOS regression also
+verified that a working icon rotates without redrawing its panel and stops
+when its status changes.
+
+| Pinch measurement | Refresh fix alone | With retained spinner |
+| --- | ---: | ---: |
+| Panel draws / rendered frames | 636 / 636 | 435 / 1,684 |
+| Panel layout + paint per rendered frame | 17.24 ms | 6.73 ms |
+| SurfaceFlinger buffer latches/s, 12-second trace | 9.7 | 9.4 |
+| 95th percentile buffer-latch interval | 147.0 ms | 161.7 ms |
+
+Panel timings use complete 30-second profile intervals. The live workload
+varied between runs. The panel used less CPU time, while the display traces
+showed no improvement in pinch cadence. Physical finger feel is unverified.
+
+A separate physical split-screen replay kept 15 panes and seven wires fixed.
+The camera zoomed from 0.72× to 1.62×. Run-limit and duplicate-catalog filters
+had zero eligible events during pinch. The p95 presented-frame interval was
+25.5 ms with filters off and on in the continuous replay, and 17.0 ms in
+both settings when single cycles were replayed separately.

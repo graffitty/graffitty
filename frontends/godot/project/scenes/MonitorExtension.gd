@@ -80,6 +80,7 @@ func start() -> void:
 		add_child(window)
 		window.current_screen = index
 		window.position = origin
+		if app.agent_attention != null: app.agent_attention.watch_window(window)
 		window.show()
 		preload("res://scenes/MonitorTitle.gd").watch(window).assigned_screen = index
 		Scale.watch(window, app.ui_scale)
@@ -227,6 +228,11 @@ func output_at(screen_point: Vector2) -> Control:
 		if window.visible and window.mode != Window.MODE_MINIMIZED and Rect2(Vector2(window.position), Vector2(window.size)).has_point(screen_point):
 			return window.get_child(0)
 	return null
+
+func has_focused_output() -> bool:
+	for window: Window in windows.values():
+		if window.visible and window.has_focus(): return true
+	return false
 
 func visible_areas() -> Array[Rect2]:
 	var result: Array[Rect2] = []

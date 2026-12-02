@@ -210,8 +210,8 @@ pub struct Frame {
     pub size: (f32, f32),
     pub draws: Vec<Draw>,
     pub hits: Vec<Hit>,
-    /// Something turns or cycles frames: the frontend keeps redrawing.
-    pub animated: bool,
+    /// Text cycles through strings and needs repainting between layout changes.
+    pub animated_text: bool,
 }
 
 impl Rect {
@@ -412,7 +412,7 @@ pub fn compute(
             (root_layout.size.width.ceil(), root_layout.size.height.ceil())
         }
     };
-    let mut frame = Frame { size, draws: Vec::new(), hits: Vec::new(), animated: false };
+    let mut frame = Frame { size, draws: Vec::new(), hits: Vec::new(), animated_text: false };
     let clip = Rect::new(0.0, 0.0, size.0, size.1);
     build.paint(root, (0.0, 0.0), clip, None, inherited, &mut frame, measure)?;
     build.interaction.scrollbar_fades.retain(|key, _| frame.hits.iter().any(|hit| hit.scroll_for(key).is_some()));
@@ -610,7 +610,7 @@ impl<'a> Build<'a> {
             Some(Component::Text(text)) => {
                 let content = Rect::new(x + layout.padding.left + layout.border.left, y + layout.padding.top + layout.border.top, (layout.size.width - layout.padding.left - layout.padding.right - layout.border.left - layout.border.right).max(0.0), (layout.size.height - layout.padding.top - layout.padding.bottom - layout.border.top - layout.border.bottom).max(0.0));
                 if resolved.frames.is_some() {
-                    frame.animated = true;
+                    frame.animated_text = true;
                 }
                 let font = FontSpec { size: next.size, weight: next.weight, italic: next.italic };
                 if next.tooltip_on_truncate && next.truncate && measure.measure(text, &font, None).0 > content.w {
@@ -628,9 +628,6 @@ impl<'a> Build<'a> {
                 });
             }
             Some(Component::Svg(path)) => {
-                if resolved.spin_ms.is_some() {
-                    frame.animated = true;
-                }
                 frame.draws.push(Draw::Svg { rect, path: path.clone(), color: fade(next.color), spin_ms: resolved.spin_ms, grayscale: next.grayscale });
             }
             Some(Component::Image(path)) => frame.draws.push(Draw::Image { rect, path: path.clone(), opacity, grayscale: next.grayscale }),
@@ -746,9 +743,19 @@ mod tests {
         let (icon_rect, spin) = icon.unwrap();
         assert_eq!(spin, Some(900.0));
         assert!((icon_rect.x - 188.0).abs() < 0.01, "flex_1 spacer pushes the icon to the right edge: {icon_rect:?}");
-        assert!(frame.animated);
+        assert!(!frame.animated_text);
         assert_eq!(frame.hits[1].key, "label");
         assert_eq!(frame.hits[1].parent, Some(0));
+    }
+
+    #[test]
+    fn cycling_text_requests_repaint_alongside_a_retained_spinner() {
+        let (mut arena, root) = arena_with_row();
+        let label = arena.push(Component::Text("busy".into()));
+        arena.record(label, SpecOp::Method("frames", vec![Bridged::Number(100.0), Bridged::Str(".".into()), Bridged::Str("..".into())])).unwrap();
+        arena.attach(root, label).unwrap();
+        let frame = compute(&arena, root, Some((200.0, 28.0)), &mut Interaction::default(), &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        assert!(frame.animated_text);
     }
 
     #[test]
@@ -781,6 +788,12 @@ mod tests {
             arena.record(row, SpecOp::ParamStyle("h", Bridged::Number(20.0))).unwrap();
             arena.record(row, SpecOp::NullaryStyle(style::nullary_index("flex_none").unwrap())).unwrap();
             arena.record(row, SpecOp::Method("id", vec![Bridged::Str(format!("row{i}"))])).unwrap();
+            if i == 2 {
+                let icon = arena.push(Component::Svg("spinner.svg".into()));
+                arena.record(icon, SpecOp::ParamStyle("size", Bridged::Number(12.0))).unwrap();
+                arena.record(icon, SpecOp::Method("spin", vec![Bridged::Number(2000.0)])).unwrap();
+                arena.attach(row, icon).unwrap();
+            }
             arena.attach(root, row).unwrap();
         }
         let mut interaction = Interaction::default();
@@ -794,8 +807,9 @@ mod tests {
         assert!(row0.rect.is_empty(), "a row scrolled out is not hittable: {:?}", row0.rect);
         let row2 = frame.hits.iter().find(|h| h.key == "row2").unwrap();
         assert_eq!(row2.rect, Rect::new(0.0, 10.0, 100.0, 20.0));
-        assert!(frame.draws.iter().any(|d| matches!(d, Draw::Scrollbar { .. })));
-        assert!(matches!(frame.draws[0], Draw::Clip { .. }));
+        assert!(matches!(frame.draws.as_slice(), [
+            Draw::Clip { .. }, Draw::Svg { rect, spin_ms: Some(2000.0), .. }, Draw::Unclip, Draw::Scrollbar { .. }
+        ] if *rect == Rect::new(0.0, 10.0, 12.0, 12.0)));
     }
 
     #[test]

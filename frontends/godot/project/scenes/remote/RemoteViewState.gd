@@ -6,6 +6,7 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 const Layout := preload("res://scenes/WorkspaceLayout.gd")
 const VERSION := 1
 static var warned_paths: Dictionary = {}
+static var _device_store: WeakRef
 var save_pending := false
 var path: String
 var entries: Dictionary = {}
@@ -13,6 +14,14 @@ var entries: Dictionary = {}
 var sessions: Dictionary = {}
 ## Saved connection identity only; never credentials or a transient invite.
 var last_connection := ""
+
+## All windows saving remote-views.json update the same in-memory document.
+static func shared() -> RefCounted:
+	var store: RefCounted = _device_store.get_ref() if _device_store != null else null
+	if store == null:
+		store = new()
+		_device_store = weakref(store)
+	return store
 
 func _init(location := "", persistent := true) -> void:
 	if not persistent: return
@@ -64,7 +73,7 @@ func capture(host: Node, transports: Array) -> void:
 		var previous := _entry(transport)
 		var previous_active: Variant = previous.get("active", -1)
 		var active := int(previous_active) if _id(previous_active) else -1
-		var tabs := {}
+		var tabs: Dictionary = previous.get("tabs", {}).duplicate()
 		for tab in transport.topology.tabs:
 			var id := int(tab.id)
 			var group: Dictionary = host.workspace_layout.tab(id)

@@ -53,7 +53,12 @@ func play() -> void:
 	press.pressed = false
 	press.position = motion.position
 	board._gui_input(press)
-	group.editor.queue_free()
+	var arrangement: Window = group.editor
+	arrangement.queue_free()
+	await arrangement.tree_exited
+	window.grab_focus()
+	await until(window.has_focus, "Extension receives native keyboard focus", 3.0)
+	check(preload("res://scenes/AgentAttention.gd").host_in_view(host), "A focused extension counts its workspace as viewed")
 	await camera_at_rest()
 	var seam: Vector2 = group.rectangles[index].position - group.bounds.position
 	seam.y += minf(group.rectangles[index].size.y, group.rectangles[group.primary].size.y) * .5

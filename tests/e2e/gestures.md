@@ -133,6 +133,12 @@ Dock a list panel (Agents or Sessions) and put one finger on its content and
 the other on the main area, in either order. The two fingers pinch and pan the
 workspace exactly as two fingers on the main area do, anchored under both.
 
+On a populated subtab with Agents docked and a working row visible, repeat a
+moving-center pinch on the workspace. Verify the panes visibly scale. Record
+Agents layout and paint calls per rendered frame, their combined ms/frame, and
+SurfaceFlinger frame intervals. The working indicator should keep rotating while
+unchanged rows stay drawn. A changed status should update on the next render.
+
 Every contact has one owner while it is down. The sidebar gives up only a
 finger that is still resting: one that has not moved past the touch slop and has
 been down for less than 400 ms. That finger is canceled in the sidebar, so it

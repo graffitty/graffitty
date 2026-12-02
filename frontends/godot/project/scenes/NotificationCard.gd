@@ -114,7 +114,7 @@ func refresh() -> void:
 	if stamp != null: stamp.text = str(entry.time).substr(11)
 	if count_label != null:
 		count_label.visible = entry.count > 1
-		count_label.text = "(x%d)" % entry.count
+		count_label.text = tr("(x%d)") % entry.count
 	remaining = float(entry.timeout)
 	var accent: Color = COLORS.get(entry.level, COLORS.info)
 	(get_theme_stylebox("panel") as StyleBoxFlat).border_color = Color(accent, 0.55)

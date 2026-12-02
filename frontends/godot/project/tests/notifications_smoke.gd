@@ -118,7 +118,7 @@ func _run() -> void:
 	await process_frame
 	var grouped = overlay.history_list.get_child(0)
 	check(overlay.cards.is_empty() and overlay.queue.is_empty(), "Disconnects never create workspace toasts")
-	check(overlay.history_list.get_child_count() == 1 and grouped.count_label.text == "(x15)",
+	check(overlay.history_list.get_child_count() == 1 and grouped.count_label.text == "(×15)",
 		"Fifteen disconnects update one visible history card")
 	check(grouped.title.text == tr("Server disconnected") and grouped.body.text.contains("Office 15"),
 		"The translated history card identifies affected servers")

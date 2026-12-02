@@ -14,7 +14,25 @@ func play() -> void:
 	if not await until(func(): return not group.starting, "Owner publishes initial monitor slots"): return
 	var index := 1
 	if not check(group.windows.has(index) and not is_instance_valid(group.dialog), "Multi-monitor opens usable windows without a setup dialog"): return
+	var initial_family: int = group.active
+	group.select_subtab(root, initial_family, index)
+	script.toggle(host)
+	await wait(.3)
+	script.toggle(host)
+	group = root.get_meta(&"monitor_subtabs")
+	if not await until(func(): return not group.starting and group.clients.has(index) and is_instance_valid(group.clients[index].host), "Swapped monitor windows reopen"): return
+	if not check(group.slot_for(0) == index and group.slot_for(index) == 0, "Toggling Multi-Monitor restores both swapped assignments"): return
+	var showing_swapped := func():
+		return (host.workspace_layout.active == group.view_id(group.active, index)
+			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
+	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
+	group.select_subtab(root, initial_family, 0)
 	var peer: Node = group.clients[index]
+	var showing_original := func():
+		return (group.slot_for(0) == 0 and group.slot_for(index) == index
+			and host.workspace_layout.active == group.view_id(initial_family, 0)
+			and peer.host.workspace_layout.active == group.view_id(initial_family, index))
+	if not await until(showing_original, "Restore original slots and tabs before the drag replay"): return
 	if not await until(func(): return peer.connection.connected, "Secondary monitor attached to the same session"): return
 	var output: Window = group.windows[index]
 	if not await until(func(): return output.title.contains(tr_monitor(index)) and output.get_texture().get_image().get_pixel(8, 8).get_luminance() < .3, "Empty output paints a dark canvas and identifies its arrangement number"): return

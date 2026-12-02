@@ -10,7 +10,7 @@ var clients := {}
 var windows := {}
 var families := []
 var active := 0
-var primary := 0 # Slot 1 always belongs to the window that started the mode.
+var primary := 0 # Window index of the client that started the mode.
 var app: Node
 var workspace: String
 var transferring := false
@@ -44,7 +44,10 @@ func start(host: Node, client: Node) -> void:
 	app = host.application
 	var owner: Window = host.get_window()
 	workspace = client.connection.workspace
-	if workspace != client.subtab_camera_workspace: client.subtab_cameras.clear()
+	if workspace != client.subtab_camera_workspace:
+		client.subtab_cameras.clear()
+		client.subtab_window_slots.clear()
+	assignments = client.subtab_window_slots
 	client.subtab_camera_workspace = workspace
 	screens.append(owner.current_screen)
 	for i in DisplayServer.get_screen_count():
@@ -138,7 +141,7 @@ func _open_slot(slot: int) -> void:
 	var peer: Node = app._session_client(clients[primary], workspace, false, -1)
 	peer.subtab_camera_workspace = workspace
 	peer.subtab_cameras = clients[primary].subtab_cameras.duplicate(true)
-	peer.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot + 1)
+	peer.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot_for(slot) + 1)
 	_add_window(slot, window, peer)
 	window.current_screen = screen
 	window.position = usable.position + (usable.size - window.size) / 2

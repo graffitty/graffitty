@@ -4355,13 +4355,26 @@
       "sv": "Stänga alla arbetsytor i detta fönster? Körande processer och osparat webbläsartillstånd går förlorade.",
       "da": "Luk alle arbejdsområder i dette vindue? Kørende processer og ikke-gemt chromiumtilstand går tabt."
     },
+    "(x%d)": {
+      "en-US": "(x%d)",
+      "fr": "(×%d)",
+      "pt-BR": "(×%d)",
+      "es": "(×%d)",
+      "it": "(×%d)",
+      "ko": "(%d회)",
+      "ja": "(%d回)",
+      "de": "(×%d)",
+      "nb": "(×%d)",
+      "sv": "(×%d)",
+      "da": "(×%d)"
+    },
     "Queue Inspector": {
       "en-US": "Queue Inspector",
       "fr": "Inspecteur de file",
       "pt-BR": "Inspetor de fila",
       "es": "Inspector de cola",
       "it": "Ispettore coda",
-      "ko": "대기열 검사기",
+      "ko": "메시지 대기열 보기",
       "ja": "キューインスペクター",
       "de": "Warteschlangeninspektor",
       "nb": "Køinspektør",

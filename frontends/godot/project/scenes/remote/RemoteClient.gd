@@ -26,6 +26,7 @@ var server_epoch := ""
 const SlotView := preload("res://scenes/remote/SubtabView.gd")
 var chosen_empty := {}
 var subtab_cameras := {}
+var subtab_window_slots := {}
 var subtab_camera_workspace := ""
 var topology_signature := ""
 var workspace_signature := ""
@@ -74,9 +75,7 @@ var resume_disconnect_timer: Timer
 var defer_disconnect_notice := false
 var loaded_url := ""
 var loaded_secret := ""
-## Desktop windows remember their own views. RemoteManager supplies its
-## persistent device-local store for the managed workspace.
-var view_state: RefCounted = preload("res://scenes/remote/RemoteViewState.gd").new()
+var view_state: RefCounted = preload("res://scenes/remote/RemoteViewState.gd").shared()
 
 
 func _ready() -> void:

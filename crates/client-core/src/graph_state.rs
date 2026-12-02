@@ -18,6 +18,7 @@ pub struct Transfer {
 #[derive(Default, Debug, Serialize)]
 pub struct Changes {
     pub changed: bool,
+    pub agent_inputs: bool,
     pub journal_edges: BTreeSet<String>,
     pub transfers: Vec<Transfer>,
     pub runs: BTreeSet<String>,
@@ -125,10 +126,14 @@ impl GraphState {
             return changes;
         }
         changes.changed = true;
-        self.previews.remove(&owner);
+        let cleared_preview = self.previews.remove(&owner).is_some();
         let empty = Snapshot::default();
         let old = before.unwrap_or(&empty);
         let next = snapshot.as_ref().unwrap_or(&empty);
+        changes.agent_inputs = cleared_preview
+            || before.is_some() != snapshot.is_some()
+            || old.nodes != next.nodes
+            || old.edges != next.edges;
         // Attaching and reconnecting import history silently, not as new deliveries.
         if before.is_some() {
             let previous: BTreeMap<_, _> = old

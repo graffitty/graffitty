@@ -52,7 +52,7 @@ func _ready() -> void:
 	_write_declarations()
 	# Fixtures run without agents or a graph; the real application has both.
 	if application.get("agents") != null: application.agents.changed.connect(_publish_agents)
-	if application.get("agent_api") != null: application.agent_api.graph.changed.connect(_publish_agents)
+	if application.get("agent_api") != null: application.agent_api.graph.changed.connect(queue_refresh)
 	if application.get("localization") != null: application.localization.changed.connect(func(): host.invalidate())
 	add_to_group(&"mod_data_views")
 	_publish_agents()

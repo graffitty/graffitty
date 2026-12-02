@@ -98,7 +98,8 @@ fn renders_tracks_reads_and_dispatches_clicks() {
         .collect();
     assert_eq!(texts, vec!["2 agents", "FX", "kiyoon"]);
     assert!(matches!(frame.draws[0], Draw::Rect { color, .. } if (color.r - 0x20 as f32 / 255.0).abs() < 1e-3));
-    assert!(frame.animated, "the icon spins while effects are on");
+    assert!(frame.draws.iter().any(|d| matches!(d, Draw::Svg { spin_ms: Some(900.0), .. })));
+    assert!(!frame.animated_text);
     assert!(!mods.needs_frame(id));
 
     // An unread key does not wake the copy; a read one does.
@@ -137,7 +138,7 @@ fn renders_tracks_reads_and_dispatches_clicks() {
     mods.publish("effects", json!({"profile": "off"}));
     let frame = mods.frame(id, (400.0, 28.0), &mut MonospaceMeasure).unwrap();
     assert!(frame.draws.iter().any(|d| matches!(d, Draw::Text { text, .. } if text == "FX off")));
-    assert!(!frame.animated, "no spin while effects are off");
+    assert!(frame.draws.iter().any(|d| matches!(d, Draw::Svg { spin_ms: None, .. })));
     assert_eq!(mods.tooltip(id, cx, cy).as_deref(), Some("Typing effects are off"));
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
 }

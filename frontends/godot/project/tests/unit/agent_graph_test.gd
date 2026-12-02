@@ -115,3 +115,29 @@ func test_transcript_read_emits_wire_activity_once() -> void:
 	expect(events.size() == 1 and graph.queues.is_empty(), "Repeated snapshots do not replay reads or create queued work")
 	graph.free()
 	owner.free()
+
+
+func test_agent_inputs_track_nodes_and_edge_previews_across_budget_updates() -> void:
+	var graph := Graph.new()
+	var owner := Owner.new()
+	var inputs := []
+	var limits := []
+	graph.agent_inputs_changed.connect(func(): inputs.append(graph.edges.size()))
+	graph.default_run_limit_changed.connect(func(): limits.append(true))
+	var state := snapshot()
+	graph.import_remote(owner, state)
+	state.limits.run_messages += 1
+	graph.import_remote(owner, state)
+	expect(inputs == [0] and limits.size() == 2, "A budget edit updates the inspector and skips the Agents model")
+	state.nodes[0].status = "busy"
+	state.limits.run_messages += 1
+	graph.import_remote(owner, state)
+	expect(inputs == [0, 0], "Status changes arrive synchronously even alongside a budget edit")
+	graph.connect_nodes({"from":"t1", "to":"t2", "send":true})
+	state.limits.run_messages += 1
+	graph.import_remote(owner, state)
+	expect(inputs == [0, 0, 1, 0], "Replacing a local preview updates the tree even when authoritative edges are unchanged")
+	graph.import_remote(owner, {})
+	expect(inputs.size() == 5, "Removing an owner updates the Agents model immediately")
+	graph.free()
+	owner.free()

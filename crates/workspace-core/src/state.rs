@@ -262,18 +262,20 @@ impl Authority {
                 if let Some(settings) = settings { next.tabs.insert(*tab, settings.clone()); }
             }
             Edit::Activate { tab } => { next.active = Some(*tab); }
-            Edit::Reorder { tabs } => {
-                next.order = tabs.clone();
-                if let Some(subtabs) = &mut next.subtabs {
-                    subtabs.families.sort_by_key(|row| tabs.iter().position(|id| row.contains(&Some(*id))).unwrap_or(usize::MAX));
-                }
-            }
+            Edit::Reorder { tabs } => next.order.clone_from(tabs),
             _ => (),
         }
         if history {
             // Undo geometry without moving live panes between monitor slots.
             next.subtabs.clone_from(&self.state.subtabs);
             next.reconcile(&live);
+        }
+        if (matches!(edit, Edit::Reorder { .. }) || next.order != self.state.order)
+            && let Some(subtabs) = &mut next.subtabs
+        {
+            subtabs.families.sort_by_key(|row| {
+                next.order.iter().position(|tab| row.contains(&Some(*tab))).unwrap_or(usize::MAX)
+            });
         }
         next.validate()?;
         ensure!(next.membership() == membership, "Layout edit cannot create, close or regroup a surface");
@@ -422,6 +424,26 @@ mod tests {
         }).unwrap();
         owner.regroup(&BTreeSet::from(["t1".into()]), 1, 3, false, Some((1, 1)), None).unwrap();
         assert_eq!(owner.snapshot().subtabs.as_ref().unwrap().families, [vec![Some(2), Some(3)]]);
+    }
+
+    #[test]
+    fn undo_and_redo_reorder_tab_families_without_reverting_live_slots() {
+        let mut owner = Authority::default();
+        let mut panes = live(&[1, 2]);
+        panes.push((2, Window::new("t3", [24., 60., 800., 500.])));
+        owner.reconcile(&panes).unwrap();
+        owner.apply(owner.snapshot().revision, Edit::SubtabPositions {
+            previous: vec![], positions: vec![[0, 0, 800, 600], [800, 0, 800, 600]],
+        }).unwrap();
+        owner.apply(owner.snapshot().revision, Edit::Reorder { tabs: vec![2, 1] }).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into()]), 1, 3, false, Some((1, 1)), None).unwrap();
+
+        let undone = owner.apply(owner.snapshot().revision, Edit::Undo).unwrap();
+        assert_eq!(undone.order, [1, 2, 3]);
+        assert_eq!(undone.subtabs.as_ref().unwrap().families, [vec![Some(1), Some(3)], vec![Some(2)]]);
+        let redone = owner.apply(owner.snapshot().revision, Edit::Redo).unwrap();
+        assert_eq!(redone.order, [2, 1, 3]);
+        assert_eq!(redone.subtabs.as_ref().unwrap().families, [vec![Some(2)], vec![Some(1), Some(3)]]);
     }
 
     #[test]

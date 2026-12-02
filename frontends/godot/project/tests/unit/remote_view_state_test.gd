@@ -59,6 +59,42 @@ func test_restart_restores_owner_ids_camera_and_pane_without_sharing_geometry() 
 	connection.free()
 	replacement.free()
 
+func test_monitor_autosaves_merge_tabs_across_windows_and_restart() -> void:
+	var primary := preload("res://scenes/remote/RemoteClient.gd").new()
+	var manager := preload("res://scenes/remote/RemoteManager.gd").new()
+	expect(manager.view_state == primary.view_state, "The server manager and standalone windows share one device store")
+	primary.view_state = store()
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var peer: Node = app._session_client(primary, "main", false, 11)
+	expect(peer.view_state == primary.view_state, "A monitor peer inherits its source's store")
+	var first := transport()
+	var second := transport(100)
+	var left := Host.new()
+	var right := Host.new()
+	left.workspace_layout.tabs.assign([group(10, 10)])
+	right.workspace_layout.tabs.assign([group(111, 112)])
+	left.workspace_layout.active = 10
+	right.workspace_layout.active = 111
+	var left_camera := {"overview": true, "center": [15.0, 21.0], "zoom": 0.7}
+	var right_camera := {"overview": true, "center": [303.0, -90.0], "zoom": 1.4}
+	left.workspace_layout.tab(10).navigation = left_camera
+	right.workspace_layout.tab(111).navigation = right_camera
+	primary.view_state.capture(left, [first])
+	peer.view_state.capture(right, [second])
+	left_camera.zoom = 2.0
+	primary.view_state.capture(left, [first])
+	var reopened := Views.new(peer.view_state.path)
+	var left_tab := group(110, 110)
+	var right_tab := group(11, 12)
+	left_tab.focused = ""
+	right_tab.focused = ""
+	reopened.restore_tab(second, left_tab)
+	reopened.restore_tab(first, right_tab)
+	expect(left_tab.get("navigation") == left_camera and left_tab.focused == "t110", "The first monitor restores its latest camera and focus")
+	expect(right_tab.get("navigation") == right_camera and right_tab.focused == "t12", "Saving the first monitor again preserves the second monitor's camera and focus")
+	DirAccess.remove_absolute(peer.view_state.path)
+	for node in [left, right, first, second, primary, peer, manager]: node.free()
+
 func test_server_session_and_epoch_isolate_views_and_removed_targets_fall_back() -> void:
 	var views := store()
 	var connection := transport()

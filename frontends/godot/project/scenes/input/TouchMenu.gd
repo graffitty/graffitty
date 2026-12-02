@@ -95,6 +95,8 @@ func present(source: PopupMenu, at: Vector2) -> void:
 	_build()
 	_fit()
 	popup()
+	# Refit after Godot applies the popup font metrics to the translated rows.
+	_fit.call_deferred()
 	_set_opacity(0)
 	if opening != null: opening.kill()
 	opening = create_tween()

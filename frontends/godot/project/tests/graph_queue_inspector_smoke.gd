@@ -60,7 +60,20 @@ func run() -> void:
 	check(menu.get_item_text(menu.get_item_index(overlay.tools.WireAction.PAUSE)) == "Pause connection", "Wire menu offers Pause for an active connection")
 	var remove_index := menu.get_item_index(overlay.tools.WireAction.REMOVE)
 	var danger: Color = preload("res://scenes/UIAccent.gd").DANGER
-	check(menu.get_item_icon(remove_index) != null and menu.get_item_icon_modulate(remove_index) == danger, "Remove connection has a red trash icon")
+	var trash := menu.get_item_icon(remove_index)
+	var artwork := trash.get_image() if trash != null else null
+	var tintable := false
+	if artwork != null:
+		if artwork.is_compressed(): artwork.decompress()
+		for y in artwork.get_height():
+			for x in artwork.get_width():
+				var pixel := artwork.get_pixel(x, y)
+				if pixel.a > 0.5 and pixel.r > 0.9:
+					tintable = true
+					break
+			if tintable: break
+	check(tintable, "Remove connection retains bright artwork that can be tinted red")
+	check(trash != null and menu.get_item_icon_modulate(remove_index) == danger, "Remove connection has a red trash icon")
 	for i in 4: await process_frame
 	var drawn = preload("res://scenes/PopupChrome.gd").presentation(menu)
 	check(drawn != null and drawn.visible, "Wire menu is app-drawn so one item can be red (touch and desktop)")
@@ -68,8 +81,8 @@ func run() -> void:
 		var red_rows: Array = drawn.buttons.filter(func(row): return row.get_theme_color("font_color") == danger)
 		check(red_rows.size() == 1 and red_rows[0].text == menu.tr("Remove connection") and red_rows[0].icon != null, "Menu draws only Remove connection in red, with its red icon")
 		if preload("res://scenes/input/PointerPopup.gd").embedder_of(drawn) == null:
-			var host_rect := Rect2i(root.position, root.size)
-			check(host_rect.encloses(Rect2i(drawn.position, drawn.size)) and is_equal_approx(drawn.content_scale_factor, root.content_scale_factor), "Desktop menu window opens inside the app window at its HiDPI scale")
+			var screen_rect := DisplayServer.screen_get_usable_rect(root.current_screen)
+			check(screen_rect.encloses(Rect2i(drawn.position, drawn.size)) and is_equal_approx(drawn.content_scale_factor, root.content_scale_factor), "Desktop menu fits its screen at the app window’s HiDPI scale")
 		var widest_text := 0.0
 		for row in drawn.buttons: widest_text = maxf(widest_text, row.get_theme_font("font").get_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, -1, row.get_theme_font_size("font_size")).x)
 		check(drawn.buttons.all(func(row): return row.size.x >= widest_text), "Menu rows are wide enough for their labels")

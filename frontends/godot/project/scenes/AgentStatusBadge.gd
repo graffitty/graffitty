@@ -1,6 +1,7 @@
 extends BoxContainer
 const DesktopText := preload("res://scenes/DesktopText.gd")
 const SPIN_PERIOD_SECONDS := 2.0
+static var _timestamp_pattern := RegEx.create_from_string("^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(\\.\\d+)?(Z|([+-])(\\d{2}):(\\d{2}))$")
 
 ## A shared monotonic phase survives row replacement and layout changes.
 static func spinner_angle(seconds: float) -> float:
@@ -86,6 +87,8 @@ func _init() -> void:
 	_clock.autostart = true
 	_clock.timeout.connect(_refresh_duration)
 	add_child(_clock)
+	visibility_changed.connect(_sync_spinner_processing)
+	tree_entered.connect(_sync_spinner_processing)
 	set_process(false)
 
 func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> void:
@@ -119,7 +122,7 @@ func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> v
 	status_name = status
 	_update_duration()
 	if not changed:
-		set_process(spinning)
+		_sync_spinner_processing()
 		return
 	spinning = status in ["running", "busy"]
 	var file := "circle-question-mark.svg"
@@ -133,7 +136,10 @@ func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> v
 	status_icon.texture = icon(file)
 	status_icon.modulate = tint
 	status_icon.rotation = spinner_angle(Time.get_ticks_usec() / 1_000_000.0) if spinning else 0
-	set_process(spinning)
+	_sync_spinner_processing()
+
+func _sync_spinner_processing() -> void:
+	set_process(spinning and is_visible_in_tree())
 
 func _process(_delta: float) -> void:
 	var profiled_started := Time.get_ticks_usec()
@@ -142,17 +148,13 @@ func _process(_delta: float) -> void:
 
 
 func _process_body(_delta: float) -> void:
-	if is_visible_in_tree():
-		status_icon.pivot_offset = status_icon.size * 0.5
-		status_icon.rotation = spinner_angle(Time.get_ticks_usec() / 1_000_000.0)
+	status_icon.rotation = spinner_angle(Time.get_ticks_usec() / 1_000_000.0)
 
 
 ## Unix seconds for a server RFC 3339 timestamp, or -1 when it is not one.
 static func unix_time(timestamp: String) -> float:
 	# Godot's ISO parser ignores timezone offsets. Normalize to UTC here.
-	var pattern := RegEx.new()
-	pattern.compile("^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(\\.\\d+)?(Z|([+-])(\\d{2}):(\\d{2}))$")
-	var found := pattern.search(timestamp)
+	var found := _timestamp_pattern.search(timestamp)
 	if found == null: return -1.0
 	var source_minutes := (int(found.get_string(5)) * 60 + int(found.get_string(6))) * (-1 if found.get_string(4) == "-" else 1)
 	var fraction := float("0" + found.get_string(2)) if not found.get_string(2).is_empty() else 0.0

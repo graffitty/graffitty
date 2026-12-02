@@ -922,6 +922,7 @@ func open_local_session(args: PackedStringArray, directory: String) -> void:
 ## A window's client for `workspace` on the server `source_client` is connected to.
 func _session_client(source_client: Node, workspace: String, independent: bool, id: int) -> Node:
 	var client: Node = preload("res://scenes/remote/RemoteClient.gd").new()
+	client.view_state = source_client.view_state
 	client.settings = source_client.settings.duplicate(true)
 	if is_instance_valid(source_client.host): client.settings.startup_world = source_client.host.current_plugin
 	if not client.settings.get("shared_local", false):

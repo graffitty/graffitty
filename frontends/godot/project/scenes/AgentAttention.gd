@@ -42,13 +42,16 @@ func _ready() -> void:
 
 func watch_host(host: Node) -> void:
 	host.ui_changed.connect(queue_refresh)
-	var window := host.get_window()
+	watch_window(host.get_window())
+
+
+func watch_window(window: Window) -> void:
 	for event in [window.focus_entered, window.focus_exited, window.visibility_changed]:
 		if not event.is_connected(queue_refresh): event.connect(queue_refresh)
 
 
 func watch_graph(graph: Object) -> void:
-	if not graph.changed.is_connected(refresh): graph.changed.connect(refresh)
+	if not graph.agent_inputs_changed.is_connected(refresh): graph.agent_inputs_changed.connect(refresh)
 
 
 func queue_refresh() -> void:
@@ -96,7 +99,11 @@ func _flush_navigation() -> void:
 static func host_in_view(host: Node) -> bool:
 	if not host.is_inside_tree(): return false
 	var window: Window = host.get_window()
-	return bool(host.get("presentation_active")) and window.visible and window.has_focus()
+	if not host.get("presentation_active") or not window.visible: return false
+	if window.has_focus(): return true
+	if not window.has_meta(&"monitor_extension"): return false
+	var extension: Node = window.get_meta(&"monitor_extension")
+	return extension.host == host and extension.has_focused_output()
 
 
 func _visible_panes(host: Node) -> Array[String]:

@@ -681,6 +681,9 @@ func _receive(message: Dictionary) -> void:
 				storage_changed.emit()
 		"session_list":
 			if not _valid_session_list(message) or message.revision < catalog_revision: return
+			if sessions_known and message.revision == catalog_revision and message.stops_when_empty == stops_when_empty and message.sessions == available_sessions:
+				_restore_session()
+				return
 			catalog_revision = int(message.revision)
 			available_sessions = message.sessions
 			stops_when_empty = message.stops_when_empty == true
