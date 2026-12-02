@@ -26,6 +26,7 @@ func play() -> void:
 		return (host.workspace_layout.active == group.view_id(group.active, index)
 			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
 	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
+	if not await until(func(): return root.title.contains(tr_monitor(0)) and group.windows[1].title.contains(tr_monitor(1)), "Swapping subtabs keeps each window’s monitor number"): return
 	if OS.get_environment("GRAFFITTY_TEST_MONITOR_SESSION_SWITCH") == "1":
 		await verify_session_switch(group)
 		return
@@ -146,6 +147,11 @@ func play() -> void:
 	if not host.workspace_layout.tab(original).tree.get("tiling", false): primary_view.toggle_tiling()
 	group.select_family(3)
 	await wait(.25)
+	# Compare exact post-drop rectangles in this tab. With collisions on, the
+	# floating terminal overlaps a tile and correctly moves after the commit.
+	if primary_view.physics_enabled(): primary_view.toggle_physics()
+	host.session_backend.commit_workspace(host)
+	await owner_at_rest()
 	var fourth: int = primary_view.host.workspace_layout.active
 	var base: String = host.pane_focus
 	host.session_backend.create_pane(host, base, "h")
@@ -475,12 +481,20 @@ func hover_drop(group: Node, source: Control, receiver: Control, key: String, fa
 	var release := InputEventMouseButton.new()
 	release.button_index = MOUSE_BUTTON_LEFT
 	pane._input(release)
-	if not await until(func(): return group.active == family and receiver.host.workspace_layout.containing(key) == group.view_id(family, slot), "Dropped pane belongs to " + group.slot_title(family, slot)): return false
+	if not await until(func(): return not group.transferring and group.active == family and receiver.host.workspace_layout.containing(key) == group.view_id(family, slot) and receiver.pane_rects.has(key), "Dropped pane belongs to " + group.slot_title(family, slot)): return false
 	if not hidden.is_empty():
 		var dest: Dictionary = receiver.host.workspace_layout.tab(receiver.host.workspace_layout.containing(key))
 		var child: Dictionary = receiver.host.workspace_layout.find(dest.tree, hidden)
 		if not check(not child.is_empty() and not child.shown, "Hidden child arrives with its parent and remains hidden"): return false
 	if not companion.is_empty():
+		# Floating-pane physics may separate overlapping panes immediately after
+		# the drop. Check the committed rectangles before that local simulation.
+		var snapshot: Dictionary = receiver.host.session_backend.connection.topology.workspace_state
+		var tab_id: int = receiver.host.workspace_layout.containing(key)
+		var saved: Dictionary = preload("res://scenes/session/ServerWorkspace.gd").decode_tab(tab_id, snapshot.layout.tabs[str(tab_id)])
+		var committed := {}
+		preload("res://scenes/WorkspaceLayout.gd").arrange(saved.tree, receiver.content_rect(), committed)
+		if not check(committed[key].is_equal_approx(plan.rectangles[key]) and committed[companion].is_equal_approx(plan.rectangles[companion]), "Server commits both rectangles from the group preview"): return false
 		return await until(func(): return receiver.pane_rects.get(key, Rect2()).is_equal_approx(plan.rectangles[key]) and receiver.pane_rects.get(companion, Rect2()).is_equal_approx(plan.rectangles[companion]), "Committed group matches both the split and the floating companion preview")
 	return true
 
@@ -502,6 +516,7 @@ func canvas_pixel(view: Control, point: Vector2) -> Color:
 	return image.get_pixelv(Vector2i(texel))
 
 func verify_live_drag(source: Control, target: Control, key: String, browser: String, pointer: Vector2) -> bool:
+	if not await until(func(): return source.panes.has(key) and source.panes.has(browser) and source.host.sessions.has(PaneAddress.id(key)), "Source has drawn both pane surfaces before the live drag"): return false
 	var pane: Control = source.panes[key]
 	var term: Control = source.host.sessions[PaneAddress.id(key)].term
 	var sample: Vector2 = pane.body.position + Vector2(56, 98)

@@ -330,6 +330,11 @@ func _refresh_slots() -> void:
 	for i in windows:
 		var peer: Node = clients[i]
 		var window: Window = windows[i]
+		var label := preload("res://scenes/MonitorTitle.gd").watch(window)
+		label.assigned_screen = screens[i] if i < screens.size() else screens[0]
+		label.arrangement_index = i
+		label.subtab = View.label(active, slot_for(i))
+		label.refresh()
 		if not peer.connection.session_view_ready(workspace): continue
 		var tab := view_id(active, slot_for(i))
 		if is_instance_valid(peer.host):
@@ -337,11 +342,6 @@ func _refresh_slots() -> void:
 			if peer.host.workspace_layout.active != tab and not peer.host.workspace_layout.tab(tab).is_empty():
 				peer.host.select_workspace(tab, true)
 			peer.host.workspace_view.tab_bar._queue_refresh()
-		var label := preload("res://scenes/MonitorTitle.gd").watch(window)
-		label.assigned_screen = screens[i] if i < screens.size() else screens[0]
-		label.arrangement_index = slot_for(i)
-		label.subtab = View.label(active, slot_for(i))
-		label.refresh()
 
 func _process(_delta: float) -> void:
 	if starting or stopping or transferring or Time.get_ticks_msec() < next_inventory_check: return
