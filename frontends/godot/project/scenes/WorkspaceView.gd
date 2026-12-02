@@ -2007,7 +2007,7 @@ func _sync_video_layers() -> void:
 	var geometry := {}
 	var changed := false
 	for pane: Control in panes.values():
-		var layer: Dictionary = pane.video_layer_geometry(texels) if layered else {}
+		var layer: Dictionary = pane.video_layer_geometry(texels) if layered and not pane.in_drag_preview else {}
 		if not layer.is_empty():
 			geometry[pane] = layer
 		elif pane.video_layer:
@@ -2482,7 +2482,7 @@ func set_window_rect(key: String, rect: Rect2, resizing := false) -> void:
 	# Terminal sizing follows the requested rectangle, not a container preview.
 	if resizing:
 		host.session_backend.resize_pane(host, key, rect)
-	if not is_overview() and not item.get("stashed", false) and not resizing:
+	if moving != key and not is_overview() and not item.get("stashed", false) and not resizing:
 		rect = reachable_rect(key, rect)
 	item.rect = rect
 	# A resize is not a drop. Reclassifying by the new center can unstash or
@@ -2992,6 +2992,7 @@ func preview_window_move(
 	incoming: Dictionary = { },
 	placements: Dictionary = {},
 	drag_started_outside_main := false,
+	live_incoming := false,
 ) -> Dictionary:
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
 	var area := content_rect()
@@ -3004,7 +3005,7 @@ func preview_window_move(
 	preview_plan = Layout.preview_placement(group.tree, incoming, rect, area, point, placements, manual_return)
 	# A local drag already carries its pane. A transfer needs a visible outline
 	# even when the destination is floating or outside the Main Area.
-	layout_preview.present(preview_plan, content_rect(), point, key.is_empty())
+	layout_preview.present(preview_plan, content_rect(), point, key.is_empty() and not live_incoming)
 	return preview_plan
 
 

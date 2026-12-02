@@ -784,6 +784,9 @@ func restore_panel(panel: Control) -> bool:
 static func restore_open(host: Node) -> void:
 	if not is_instance_valid(host) or not host.is_inside_tree() or host.is_queued_for_deletion(): return
 	var window := host.get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var group: Node = window.get_meta(&"monitor_subtabs")
+		if window != group.windows[group.primary]: return
 	if (window.gui_embed_subwindows and not preload("res://scenes/input/InteractionProfile.gd").touch_controls()) or window.has_meta(&"dock_restored"): return
 	window.set_meta(&"dock_restored", true)
 	var space := for_window(window)

@@ -157,16 +157,22 @@ func test_connected_group_includes_incoming_muted_and_transitive_edges() -> void
 		expect(placed[key].position - f.app.drag.rectangles[key].position == Vector2(150, 310), "All panes receive one translation")
 		expect(placed[key].size == f.app.drag.rectangles[key].size, "Pane sizes remain unchanged")
 
-func test_connected_group_preview_preserves_geometry_inside_tiled_destination() -> void:
-	var incoming := {"windows": [Layout.leaf("t1"), Layout.leaf("t2")]}
-	for item in incoming.windows: item.graph_floating = true
+func test_dragged_group_member_splits_main_and_carries_its_companion() -> void:
+	var incoming := {"windows": [Layout.leaf("t1"), Layout.leaf("t2")], "dragged_pane": "t2"}
+	for window in incoming.windows: window.graph_floating = true
 	var placed := {"t1": Rect2(100, 200, 400, 300), "t2": Rect2(750, 300, 500, 350)}
 	var tree := {"windows": [Layout.leaf("t9")], "tiling": true}
-	var plan := Layout.preview_placement(tree, incoming, placed["t1"], Rect2(0, 0, 1600, 1000), Vector2(200, 250), placed)
-	for key in placed: expect(plan.rectangles[key] == placed[key], "Tiling cannot rearrange a graph group")
+	var area := Rect2(0, 0, 1600, 1000)
+	var point := Vector2(1200, 500)
+	var plan := Layout.preview_placement(tree, incoming, placed.t2, area, point, placed)
+	var anchor: Rect2 = plan.rectangles.t2
+	var neighbor: Rect2 = plan.rectangles.t9
+	expect(is_equal_approx(anchor.size.x, neighbor.size.x) and anchor.position.x >= neighbor.end.x, "Dragged member takes the right half")
+	expect(plan.rectangles.t1.size == placed.t1.size and plan.rectangles.t1.position - anchor.position == placed.t1.position - placed.t2.position, "Companion keeps its size and offset")
 	var preview := preload("res://scenes/WorkspaceDropPreview.gd").new()
-	preview.present(plan, Rect2(0, 0, 1600, 1000), Vector2(200, 250), true)
-	for key in placed: expect(preview.rectangles[key] == placed[key], "Preview shows each group member at its committed position")
+	preview.present(plan, area, point)
+	expect(preview.rectangles.size() == 2 and preview.rectangles.t2 == anchor and preview.rectangles.t9 == neighbor, "Highlight shows the incoming and existing tiles")
+	preview.free()
 
 func test_all_connection_kinds_form_one_bidirectional_transfer_group() -> void:
 	var f := fixture(7)

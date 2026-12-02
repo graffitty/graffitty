@@ -141,7 +141,7 @@ func draw_established_links(layer: Node2D) -> void:
 	for key in routes:
 		if not routes[key].has("sheet"): continue
 		var edge: PackedVector2Array = routes[key].sheet
-		var entry: Node2D = layer.wire_entry(str(key), [edge])
+		var entry: Node2D = layer.wire_entry(str(key), [edge], str(key))
 		if entry == null: continue
 		# Dark outline keeps the link legible against both light and dark worlds.
 		entry.polyline(edge, Color("182536"), 5.0, true)

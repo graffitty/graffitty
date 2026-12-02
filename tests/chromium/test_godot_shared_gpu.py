@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--godot', default=os.environ.get('GRAFFITTY_TEST_GODOT', 'godot'))
     parser.add_argument('--headful', action='store_true')
     parser.add_argument('--transport', choices=['native-gpu','video'], default='native-gpu')
-    parser.add_argument('--scenario', choices=['presentation','input','monitor-extension'], default='presentation',
+    parser.add_argument('--scenario', choices=['presentation','input','monitor-extension','monitor-subtabs'], default='presentation',
                         help='Input uses synthetic events in the actual frontend, never desktop-wide input or the OS clipboard')
     parser.add_argument('--window-lifecycle', action='store_true')
     parser.add_argument('--display-movement', action='store_true')
@@ -69,7 +69,8 @@ def main():
     extension=args.project.resolve()/'addons/graffitty/bin'/library
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     initial=sha(extension)
-    script=('tests/monitor_extension.gd' if args.scenario == 'monitor-extension' else
+    script=('tests/monitor_subtabs.gd' if args.scenario == 'monitor-subtabs' else
+            'tests/monitor_extension.gd' if args.scenario == 'monitor-extension' else
             'tests/chromium_desktop_input.gd' if args.scenario == 'input' else
             'tests/shared_chromium_gpu.gd' if args.transport == 'native-gpu' else 'tests/chromium_video_frontend.gd')
     report={'scenario':args.scenario,'input_injection':'Godot InputEvent' if args.scenario == 'input' else None,'status':'RUNNING','checks':[],'extension_sha256':initial,'server_sha256':sha(server),'desktop_input':False,'backend':args.backend,'ozone':args.ozone,'transport':args.transport}
@@ -79,6 +80,8 @@ def main():
     if args.chromium_host: report['host_sha256']=sha(args.chromium_host.resolve())
     report['source_sha256']={name:sha(args.project.resolve()/name) for name in {
         script, 'tests/shared_chromium_gpu.gd', 'scenes/TerminalHost.gd',
+        'scenes/MonitorSubtabs.gd', 'scenes/MonitorTitle.gd', 'scenes/TerminalTabBar.gd',
+        'scenes/TabStrip.gd', 'scenes/input/TouchMenu.gd', 'scenes/remote/SubtabView.gd',
         'scenes/WorkspacePane.gd', 'scenes/WorkspaceView.gd', 'scenes/remote/RemoteChromiumSession.gd',
         'scenes/remote/RemoteConnection.gd', 'scenes/ChromiumSession.gd',
         'scenes/GraphWorkspaceTools.gd', 'scenes/WorkspacePrefix.gd',

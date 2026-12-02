@@ -2134,6 +2134,20 @@ func cancel_typing_effects() -> void:
 	if is_instance_valid(terminal_effects): terminal_effects.cancel_typing()
 
 
+func enter_empty_workspace() -> void:
+	_clear_switch_visuals()
+	camera_motion.stop()
+	_camera_observed = false
+	fly_dur = 0.0
+	fly_t = 0.0
+	fly_carry = 0.0
+	if is_instance_valid(term): term.release_focus()
+	for pair in host.sessions.values():
+		preload("res://scenes/TerminalViewportInput.gd").set_disabled(pair.vp, true)
+	active = -1
+	term = null
+	term_vp = null
+
 func _focus_session(index: int) -> void:
 	var pair: Dictionary = host.session_for(index, self)
 	if pair.is_empty():

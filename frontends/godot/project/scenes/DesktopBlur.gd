@@ -73,6 +73,9 @@ func apply() -> void:
 
 func _refresh_panel_backdrops() -> void:
 	if not is_inside_tree() or not is_instance_valid(host): return
+	if get_window().has_meta(&"monitor_extension"):
+		var group: Node = get_window().get_meta(&"monitor_extension")
+		if group.host == host: group.refresh_backdrops()
 	for panel in get_tree().get_nodes_in_group(&"panel_window"):
 		if panel.source == host and panel.visible:
 			panel._backdrop_changed()

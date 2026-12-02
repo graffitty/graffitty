@@ -113,9 +113,9 @@ impl Store {
         }
         Ok(())
     }
-    pub fn regroup(&mut self, name: &str, keys: &std::collections::BTreeSet<String>, source: u64, destination: u64, preserve: bool) -> Result<(), Error> {
+    pub fn regroup(&mut self, name: &str, keys: &std::collections::BTreeSet<String>, source: u64, destination: u64, preserve: bool, slot: Option<(usize, usize)>, drop: Option<(&graffitty_workspace_core::state::DropPlacement, &str)>) -> Result<(), Error> {
         let mut next = self.workspaces.get(name).cloned().ok_or("Unknown workspace")?;
-        next.regroup(keys, source, destination, preserve).map_err(|e| e.to_string())?;
+        next.regroup(keys, source, destination, preserve, slot, drop).map_err(|e| e.to_string())?;
         self.persist(name, next.snapshot())?;
         self.workspaces.insert(name.into(), next);
         Ok(())

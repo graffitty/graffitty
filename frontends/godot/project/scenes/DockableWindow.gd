@@ -240,17 +240,14 @@ func _move_drag(point: Vector2) -> void:
 func _update_drag_preview(point: Vector2) -> void:
 	if not is_instance_valid(_desktop): return
 	var local: Vector2 = _desktop.space.screen_to_local(point) if force_native else point
-	var candidate: Dictionary = _desktop.space.plan(_desktop, local)
-	if (_mac_move or _windows_move) and candidate == _native_candidate: return
-	_native_candidate = candidate
-	_desktop.space.show_preview(_native_candidate)
+	_native_candidate = _desktop.preview_dock(local)
 
 func _finish_drag() -> void:
 	_title_pressed = false
 	_native_drag = false
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
-		if not _native_candidate.is_empty(): _desktop.space.commit(_desktop, _native_candidate)
+		if not _native_candidate.is_empty(): _desktop.commit_dock(_native_candidate)
 		elif force_native and get_parent().get_window().has_meta(&"monitor_extension"):
 			var group = get_parent().get_window().get_meta(&"monitor_extension")
 			var at := _screen_pointer()
@@ -261,7 +258,7 @@ func _finish_drag() -> void:
 				var plan: Dictionary = destination.plan(_desktop, destination.screen_to_local(at))
 				if not plan.is_empty(): group.move_panel(_desktop, target, true, plan)
 		elif not force_native: _fit()
-		_desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.space.save_layout()
 	_native_candidate = {}
 	_drag_from_workspace = false
@@ -330,8 +327,8 @@ func set_workspace_active(active: bool) -> void:
 		_drag_from_workspace = false
 		unfocusable = false
 		_native_candidate = {}
-		if is_instance_valid(_desktop) and _desktop.space._preview_source == _desktop:
-			_desktop.space.show_preview({})
+		if is_instance_valid(_desktop):
+			_desktop.clear_dock_preview()
 		_resizing = false
 		hide()
 		if is_instance_valid(_desktop):
@@ -346,7 +343,7 @@ func _follow_workspace() -> void:
 
 func _close_panel() -> void:
 	if is_instance_valid(_desktop):
-		if _desktop.space._preview_source == _desktop: _desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.space.remember_closed(_desktop)
 	queue_free()
 
@@ -447,7 +444,7 @@ func cancel_native_drag() -> void:
 	_stop_desktop_mouse_move()
 	_drag_from_workspace = false
 	_native_candidate = {}
-	if is_instance_valid(_desktop): _desktop.space.show_preview({})
+	if is_instance_valid(_desktop): _desktop.clear_dock_preview()
 	if _drag_origin.has_area():
 		_native_rect = _drag_origin
 		position = _drag_origin.position
@@ -540,7 +537,7 @@ func _exit_tree() -> void:
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
 		_workspace_active = false
-		if _desktop.space._preview_source == _desktop: _desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.queue_free()
 
 func set_bottom_inset(value: float) -> void:

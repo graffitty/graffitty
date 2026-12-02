@@ -172,6 +172,8 @@ pub fn apply(
     restore: bool,
     browser_only: bool,
     saved_tab: Option<u64>,
+    slot: Option<usize>,
+    placement: Option<&graffitty_workspace_core::state::DropPlacement>,
 ) -> Result<Value, Error> {
     if browser_only && !server.chromiums.values().any(|b| b.workspace == workspace && surface == pane_address(b.id)) {
         return Err("Moving a surface alone requires a Chromium pane".into());
@@ -196,6 +198,15 @@ pub fn apply(
             owner: (b.owner != b.id).then_some(b.owner),
         })
         .collect();
+    let (target, destination_slot) = if let Some(slot) = slot {
+        let member = terminals.iter().chain(&chromiums).find(|m| m.workspace == workspace && pane_address(m.id) == surface)
+            .ok_or("Unknown subtab pane")?;
+        let snapshot = server.workspace_state.snapshot(workspace);
+        let subtabs = snapshot.subtabs.ok_or("Subtabs are not configured")?;
+        let (family, _) = subtabs.address(target.unwrap_or(member.tab)).ok_or("Unknown subtab family")?;
+        if slot >= subtabs.positions.len() { return Err("Unknown destination subtab".into()); }
+        (subtabs.families[family].get(slot).copied().flatten(), Some((family, slot)))
+    } else { (target, None) };
     let mut plan = plan(
         workspace,
         surface,
@@ -227,7 +238,7 @@ pub fn apply(
     let remaining: Vec<_> = terminals.iter().copied().filter(|m| !companions.contains(&m.id)).collect();
     let empty = plan.source_empty(&remaining, &chromiums);
     let preserve = moving.len() > 1;
-    server.workspace_state.regroup(workspace, &moving.into_iter().collect(), plan.source, plan.destination, preserve)?;
+    server.workspace_state.regroup(workspace, &moving.into_iter().collect(), plan.source, plan.destination, preserve, destination_slot, placement.map(|p| (p, surface)))?;
     if plan.allocated {
         server.identities_taken(&[plan.destination]);
     }

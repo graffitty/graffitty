@@ -16,6 +16,7 @@ var _old_requested_width := 300.0
 var _old_weights := Vector2.ONE
 var _neighbor: Control
 var _candidate := {}
+var preview_space: Control
 var _last_pointer := Vector2.ZERO
 var _edge := ColorRect.new()
 var _divider := ColorRect.new()
@@ -204,6 +205,38 @@ func _handle_press(event: InputEvent, handle: Control, kind: String) -> void:
 		begin_resize(_point(handle, event.position), kind)
 		handle.accept_event()
 
+func clear_dock_preview() -> void:
+	var destination := preview_space if is_instance_valid(preview_space) else space
+	if is_instance_valid(destination) and destination._preview_source == self:
+		destination.show_preview({})
+	preview_space = null
+
+func preview_dock(point: Vector2) -> Dictionary:
+	var destination := space
+	var owner := dialog.get_parent().get_window()
+	if owner.has_meta(&"monitor_subtabs"):
+		var screen: Vector2 = space.local_to_screen(point)
+		var target: Window = owner.get_meta(&"monitor_subtabs").dock_window_at(screen, dialog)
+		if target == null:
+			clear_dock_preview()
+			return {}
+		destination = preload("res://scenes/ListDockSpace.gd").for_window(target)
+		point = destination.screen_to_local(screen)
+	if destination != preview_space: clear_dock_preview()
+	preview_space = destination
+	var candidate: Dictionary = destination.plan(self, point)
+	if destination._candidate != candidate: destination.show_preview(candidate)
+	return candidate
+
+func commit_dock(candidate: Dictionary) -> void:
+	if not is_instance_valid(preview_space): return
+	var destination := preview_space
+	if destination != space:
+		clear_dock_preview()
+		transfer_to(destination)
+	preview_space = null
+	destination.commit(self, candidate)
+
 func begin_drag(point: Vector2) -> void:
 	dragging = true
 	_fold_on_click = false
@@ -217,8 +250,7 @@ func drag_to(point: Vector2) -> void:
 	_last_pointer = point
 	if point.distance_to(_origin) < 8 and not _drag_moved: return
 	_drag_moved = true
-	_candidate = space.plan(self, point)
-	space.show_preview(_candidate)
+	_candidate = preview_dock(point)
 	if _candidate.is_empty() and not dialog.dock_only() and not dialog.compositor_drag():
 		dragging = false
 		# Keep the main window's original press/release stream during detachment.
@@ -287,7 +319,9 @@ func finish(cancel := false) -> void:
 		if _sizing in ["height", "band_weight"] and is_instance_valid(_neighbor):
 			weight = _old_weights.x; _neighbor.weight = _old_weights.y
 	elif dragging and _drag_moved:
-		if not _candidate.is_empty(): space.commit(self, _candidate)
+		if not _candidate.is_empty():
+			dragging = false
+			commit_dock(_candidate)
 		elif not dialog.dock_only():
 			dialog.float_from_drag(space.local_to_screen(_last_pointer), _drag_grab_ratio)
 			if not dialog.force_native: dialog._fit()
@@ -302,7 +336,7 @@ func finish(cancel := false) -> void:
 	_sizing = ""
 	_candidate = {}
 	Input.set_default_cursor_shape(Input.CURSOR_ARROW)
-	space.show_preview({})
+	clear_dock_preview()
 	space.reflow()
 	if not cancel: space.save_layout()
 

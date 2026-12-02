@@ -86,6 +86,10 @@ static func map_snapshot(value: Dictionary, map_id: Callable) -> Dictionary:
 	var settings := {}
 	for key in value.get("tabs", {}): settings[str(int(map_id.call(int(key))))] = value.tabs[key]
 	result.tabs = settings
+	if result.get("subtabs") is Dictionary:
+		for row: Array in result.subtabs.families:
+			for i in row.size():
+				if row[i] != null: row[i] = int(map_id.call(int(row[i])))
 	result.order = value.get("order", []).map(func(id): return int(map_id.call(int(id))))
 	if value.get("active") != null: result.active = int(map_id.call(int(value.active)))
 	return result

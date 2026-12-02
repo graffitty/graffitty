@@ -12,14 +12,21 @@ var bounds := Rect2()
 var primary := -1
 var config := ConfigFile.new()
 var profile := ""
-var old_mode: Window.Mode
-var old_rect: Rect2i
+var placement_offsets := {}
+var last_positions := {}
 var editor: Window
 var app: Node
 var topology: Array
 var timer := Timer.new()
 
 static func open(source: Node) -> void:
+	var source_window: Window = source.get_window()
+	if source_window.has_meta(&"monitor_subtabs"):
+		var subtabs: Node = source_window.get_meta(&"monitor_subtabs")
+		var owner: Node = subtabs.clients[subtabs.primary].host
+		if is_instance_valid(owner): subtabs.tree_exited.connect(open.bind(owner), CONNECT_ONE_SHOT | CONNECT_DEFERRED)
+		subtabs.stop()
+		return
 	var existing := source.get_tree().get_first_node_in_group(&"monitor_extension_group")
 	if is_instance_valid(existing) and not existing.is_queued_for_deletion():
 		existing.arrange()
@@ -49,33 +56,32 @@ func start() -> void:
 	if topology.size() < 2:
 		queue_free()
 		return
+	preload("res://scenes/MonitorTitle.gd").watch(owner_window)
 	primary = owner_window.current_screen
 	profile = str(topology.hash()) + "-" + str(primary)
 	config.load(path())
-	old_mode = owner_window.mode
-	old_rect = Rect2i(owner_window.position, owner_window.size)
+	placement_offsets = config.get_value(profile, "window_offsets", {})
 	add_to_group(&"monitor_extension_group")
 	owner_window.set_meta(&"monitor_extension", self)
-	if old_mode == Window.MODE_WINDOWED: owner_window.mode = Window.MODE_MAXIMIZED
 	for index in topology.size():
 		if index == primary: continue
 		var window := Window.new()
 		window.visible = false
 		window.force_native = true
-		window.borderless = true
 		window.title = tr("Monitor Extension")
 		window.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
 		var usable := DisplayServer.screen_get_usable_rect(index)
-		window.position = usable.position
-		window.size = usable.size
+		window.size = (Vector2(usable.size) * 0.8).round()
+		var origin := usable.position + (usable.size - window.size) / 2
+		window.position = origin
 		windows[index] = window
 		window.set_meta(&"monitor_extension", self)
 		window.set_meta(&"monitor_dock_state_path", Paths.stdpath("state").path_join("monitor-docks-%s-%d.json" % [profile, index]))
 		add_child(window)
 		window.current_screen = index
-		window.position = usable.position
+		window.position = origin
 		window.show()
-		if DisplayServer.get_name() == "Wayland": window.mode = Window.MODE_FULLSCREEN
+		preload("res://scenes/MonitorTitle.gd").watch(window).assigned_screen = index
 		Scale.watch(window, app.ui_scale)
 		var surface := Output.new()
 		surface.group = self
@@ -90,13 +96,14 @@ func start() -> void:
 	timer.timeout.connect(_check_outputs)
 	add_child(timer)
 	timer.start()
+	refresh_backdrops()
 	refresh()
 	for panel in Dock.for_window(owner_window).panels.duplicate(): restore_panel(panel)
 	arrange.call_deferred()
 
 func _check_outputs() -> void:
 	if is_queued_for_deletion(): return
-	if screens() != topology or owner_window.current_screen != primary:
+	if screens() != topology:
 		stop()
 		return
 	var next: Node
@@ -107,6 +114,7 @@ func _check_outputs() -> void:
 	if next != host:
 		_reset_host()
 		host = next
+		refresh_backdrops()
 		for window: Window in windows.values(): window.get_child(0).queue_redraw()
 	refresh()
 
@@ -129,26 +137,54 @@ func _anchor_chrome(view: Control, area: Rect2) -> void:
 	view.toolbar.position.x = area.position.x + 8
 	view._sync_foreground_clip()
 
+# Godot reports resizes and DPI changes, but a native window can move without either.
+func _process(_delta: float) -> void:
+	if not is_instance_valid(owner_window) or is_queued_for_deletion(): return
+	var moved := false
+	for index in topology.size():
+		var window := window_for(index)
+		if window == null: continue
+		if last_positions.get(index) != window.position:
+			last_positions[index] = window.position
+			moved = true
+	if moved: refresh()
+
+func refresh_backdrops() -> void:
+	if not is_instance_valid(host) or host.desktop_blur == null: return
+	for window: Window in windows.values():
+		window.transparent = owner_window.transparent
+		window.transparent_bg = owner_window.transparent_bg
+		host.desktop_blur.apply_to(window)
+
+## Align touching display edges in workspace units, including a lower-density
+## display to the left or above the main display.
+func desktop_origin(window: Window) -> Vector2:
+	var screen := window.current_screen
+	var base := DisplayServer.screen_get_position(owner_window.current_screen)
+	var origin := DisplayServer.screen_get_position(screen)
+	var extent := DisplayServer.screen_get_size(screen)
+	var relative := Vector2(origin - base) / owner_window.content_scale_factor
+	for axis in 2:
+		if origin[axis] + extent[axis] <= base[axis]:
+			relative[axis] += extent[axis] * (1.0 / owner_window.content_scale_factor - 1.0 / window.content_scale_factor)
+	return relative + Vector2(window.position - origin) / window.content_scale_factor
+
 func refresh() -> void:
 	if is_queued_for_deletion() or not owner_window.has_meta(&"monitor_extension"): return
 	if not is_instance_valid(host) or not is_instance_valid(host.workspace_view): return
 	var current := {}
 	var primary_size: Vector2 = host.layout_root.size
 	current[primary] = Rect2(Vector2.ZERO, primary_size)
-	var main_native: Rect2i = topology[primary]
+	var main_origin := desktop_origin(owner_window)
 	for index in windows:
 		var window: Window = windows[index]
-		var extent := window.get_visible_rect().size
-		var native: Rect2i = topology[index]
-		var origin := Vector2(native.position - main_native.position) / owner_window.content_scale_factor
-		# Flush OS edges stay flush after converting to logical output sizes.
-		if native.position.x == main_native.end.x: origin.x = primary_size.x
-		if native.end.x == main_native.position.x: origin.x = -extent.x
-		if native.position.y == main_native.end.y: origin.y = primary_size.y
-		if native.end.y == main_native.position.y: origin.y = -extent.y
-		var saved = config.get_value(profile, str(index), origin)
-		if saved is Vector2 and saved.is_finite(): origin = saved
-		current[index] = Rect2(origin, extent)
+		var surface: Control = window.get_child(0)
+		surface.material = host.world_container.material
+		var origin := desktop_origin(window) - main_origin
+		if DisplayServer.get_name() == "Wayland":
+			# Wayland leaves top-level positions to the compositor.
+			origin = Vector2(topology[index].position - topology[primary].position) / owner_window.content_scale_factor
+		current[index] = Rect2(origin + Vector2(placement_offsets.get(index, Vector2.ZERO)), window.get_visible_rect().size)
 	var total := Rect2(Vector2.ZERO, primary_size)
 	for rect: Rect2 in current.values(): total = total.merge(rect)
 	var view: Control = host.workspace_view
@@ -165,6 +201,7 @@ func refresh() -> void:
 	host._fit_world_viewport()
 	host._refresh_workspace_layout()
 	for window: Window in windows.values(): window.get_child(0).queue_redraw()
+	if is_instance_valid(editor): editor.board.queue_redraw()
 
 func arrange() -> void:
 	if is_queued_for_deletion(): return
@@ -174,15 +211,20 @@ func arrange() -> void:
 	editor = preload("res://scenes/MonitorArrangement.gd").new()
 	editor.group = self
 	owner_window.add_child(editor)
-	editor.popup_centered(Vector2i(620, 430))
+	editor.popup_centered_clamped(Vector2i(Vector2(760, 420) * editor.content_scale_factor), 0.9)
 
 func window_for(index: int) -> Window:
 	return owner_window if index == primary else windows[index]
 
 func output_at(screen_point: Vector2) -> Control:
+	var top := DisplayServer.get_window_at_screen_position(Vector2i(screen_point))
+	if top == owner_window.get_window_id(): return null
+	for window: Window in windows.values():
+		if window.get_window_id() == top: return window.get_child(0)
+	# A floating dock being dragged can cover the destination.
 	for index in windows:
 		var window: Window = windows[index]
-		if window.visible and Rect2(Vector2(window.position), Vector2(window.size)).has_point(screen_point):
+		if window.visible and window.mode != Window.MODE_MINIMIZED and Rect2(Vector2(window.position), Vector2(window.size)).has_point(screen_point):
 			return window.get_child(0)
 	return null
 
@@ -242,10 +284,6 @@ func stop() -> void:
 		window.hide()
 	if is_instance_valid(editor): editor.queue_free()
 	_reset_host()
-	owner_window.mode = old_mode
-	if old_mode == Window.MODE_WINDOWED:
-		owner_window.size = old_rect.size
-		owner_window.position = old_rect.position
 
 class Output extends Control:
 	var group: Node

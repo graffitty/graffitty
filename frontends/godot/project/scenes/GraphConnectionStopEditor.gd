@@ -197,7 +197,7 @@ func refresh() -> void:
 		date_time.editable = false
 		duration.editable = false
 		apply.disabled = true
-		status.text = "Connection is no longer available."
+		_set_status("Connection is no longer available.")
 		return
 	mode.disabled = false
 	var deadline := float(edge.get("stop_at", 0.0))
@@ -214,14 +214,19 @@ func refresh() -> void:
 	if _dirty:
 		return
 	if deadline <= 0.0:
-		status.text = "No stop time."
+		_set_status("No stop time.")
 	elif graph.connection_expired(edge):
-		status.text = "Stop time reached. Clear it or choose a later time."
+		_set_status("Stop time reached. Clear it or choose a later time.")
 	else:
-		status.text = tr("Connection stops at %s %s.") % [
+		_set_status(tr("Connection stops at %s %s.") % [
 			format_time(deadline, offset_minutes),
 			zone.text,
-		]
+		])
+
+
+func _set_status(message: String) -> void:
+	status.text = message
+	status.visible = not message.is_empty()
 
 
 func _sync_mode() -> void:
@@ -240,7 +245,7 @@ func _mode_selected(_index: int) -> void:
 func _edited() -> void:
 	_dirty = true
 	apply.disabled = false
-	status.text = "After counts from when you apply. Apply again to restart the duration." if mode.selected == AFTER else "Apply to save this connection's stop time."
+	_set_status("")
 
 
 func _apply() -> void:
@@ -250,17 +255,17 @@ func _apply() -> void:
 	if mode.selected == AFTER:
 		var parsed := parse_duration(duration.text)
 		if parsed.has("error"):
-			status.text = parsed.error
+			_set_status(parsed.error)
 			return
 		deadline = Time.get_unix_time_from_system() + float(parsed.result)
 	elif mode.selected == AT:
 		var parsed := parse_time(date_time.text, offset_minutes)
 		if parsed.has("error"):
-			status.text = parsed.error
+			_set_status(parsed.error)
 			return
 		deadline = float(parsed.result)
 		if deadline <= Time.get_unix_time_from_system():
-			status.text = "Choose a stop time in the future."
+			_set_status("Choose a stop time in the future.")
 			return
 	var edge: Dictionary = graph.edges[edge_key].duplicate()
 	edge["stop_at"] = deadline
@@ -269,7 +274,7 @@ func _apply() -> void:
 	refresh()
 	_applying = false
 	if outcome.has("error"):
-		status.text = str(outcome.error.get("message", outcome.error))
+		_set_status(str(outcome.error.get("message", outcome.error)))
 		return
 	_dirty = false
 	refresh()

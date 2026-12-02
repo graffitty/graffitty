@@ -206,9 +206,9 @@ func remove_terminal_tab(index: int) -> void:
 		active -= 1 if index < active else 0
 		return
 	active = -1
+	term = null
+	term_vp = null
 	if host.session_switch_in_progress:
-		term = null
-		term_vp = null
 		return
 	var next := _surface_for_session(selected)
 	_goto(next if next >= 0 else mini(index,surfaces.size()-1),true)

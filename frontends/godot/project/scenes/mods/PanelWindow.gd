@@ -11,8 +11,16 @@ var panel_scale := 1.0
 const SCALE_STEP := 0.1
 
 
+static func panel_host(host: Node) -> Node:
+	var window := host.get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var group: Node = window.get_meta(&"monitor_subtabs")
+		if window != group.windows[group.primary]: return group.clients[group.primary].host
+	return host
+
 ## Opens or raises the window for `name` in the host's window.
 static func open(terminal_host: Node, name: String, extra_props := {}) -> Window:
+	terminal_host = panel_host(terminal_host)
 	var spec := preload("res://scenes/mods/ModService.gd").manifest(name)
 	if spec.is_empty() or not spec.enabled or spec.host not in ["panel", "bar"]:
 		push_error("Mod %s is not a dockable panel" % name)
@@ -40,7 +48,7 @@ func bind_source(terminal_host: Node) -> void:
 
 static func find(terminal_host: Node, name: String) -> Window:
 	if not terminal_host.is_inside_tree(): return null
-	for child in terminal_host.get_window().get_children():
+	for child in panel_host(terminal_host).get_window().get_children():
 		if child is Window and child.is_in_group(&"panel_window") and child.mod_name == name and not child.is_queued_for_deletion():
 			return child
 	return null

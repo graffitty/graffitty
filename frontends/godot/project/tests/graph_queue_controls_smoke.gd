@@ -30,11 +30,13 @@ func play() -> void:
 		inspector.budget_scope.selected == 1 and inspector.limit_editor.editable,
 		"Empty connection offers an editable New runs budget",
 	)
+	check(not inspector.empty.visible and not inspector.details.visible and not inspector.budget_note.visible,
+		"An empty connection shows its controls without explanatory text")
 	inspector.limit_editor.text = "50"
 	inspector.limit_editor.text_changed.emit("50")
 	inspector.apply_limit_button.pressed.emit()
 	check(
-		graph.default_run_limit == 50 and inspector.run_usage_label.text == "Messages queued 0/50",
+		graph.default_run_limit == 50 and inspector.run_usage_label.text == inspector.tr("Messages queued %d/%d") % [0, 50],
 		"New-run limit can be applied before any delivery exists",
 	)
 	var capture := OS.get_environment("GRAFFITTY_UI_CAPTURE")
@@ -56,7 +58,7 @@ func play() -> void:
 	inspector.budget_scope.select(0)
 	inspector.budget_scope.item_selected.emit(0)
 	check(
-		inspector.run_usage_label.text == "Messages queued 3/50",
+		inspector.run_usage_label.text == inspector.tr("Messages queued %d/%d") % [3, 50],
 		"Selected run captures the budget configured before the first message",
 	)
 	check(inspector.stop_editor.mode.selected == 0, "Connections have no stop time by default")
@@ -88,6 +90,7 @@ func play() -> void:
 	inspector.stop_editor.mode.item_selected.emit(1)
 	inspector.stop_editor.duration.text = "30m"
 	inspector.stop_editor.duration.text_changed.emit("30m")
+	check(not inspector.stop_editor.status.visible, "Editing a valid duration needs no status prompt")
 	var applied_at := Time.get_unix_time_from_system()
 	inspector.stop_editor.apply.pressed.emit()
 	check(
@@ -118,13 +121,18 @@ func play() -> void:
 	var edge: Dictionary = graph.edges[key].duplicate()
 	edge.stop_at = Time.get_unix_time_from_system() + 0.2
 	graph.connect_nodes(edge)
-	await hold(0.5)
+	# Production pushes the authority snapshot on expiry. The synchronous
+	# fixture returns snapshots only in response to a request.
+	while Time.get_unix_time_from_system() <= float(edge.stop_at):
+		await process_frame
+	graph.dispatch(1, "graph.list", {})
+	await process_frame
 	check(
 		graph.queues["t2"].is_empty(),
-		"One-shot deadline expires pending deliveries without graph polling",
+		"Authority snapshot removes expired pending deliveries",
 	)
 	check(
-		inspector.stop_editor.status.text.begins_with("Stop time reached"),
+		inspector.stop_editor.status.visible and inspector.stop_editor.status.text == "Stop time reached. Clear it or choose a later time.",
 		"An idle inspector shows that its connection stopped",
 	)
 	inspector.stop_editor.mode.select(0)

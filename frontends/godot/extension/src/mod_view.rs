@@ -556,14 +556,16 @@ impl IControl for ModView {
                 self.base_mut().queue_redraw();
                 return;
             }
+            // Measure the whole swipe, including movement below the click threshold.
+            let relative = drag.get_relative();
+            self.momentum.track(graffitty_scene_core::glam::Vec2::new(relative.x, relative.y), Time::singleton().get_ticks_msec() as i64);
             let began = !finger.dragged && (p - finger.start).length() > 8.0;
             finger.dragged = finger.dragged || began;
             self.touch = Some(finger);
             if finger.dragged {
                 // The list under where the finger landed scrolls, even once
                 // the finger has slid past its edge, and stretches past an end.
-                let (relative, at) = (drag.get_relative(), finger.start);
-                self.momentum.track(graffitty_scene_core::glam::Vec2::new(relative.x, relative.y), Time::singleton().get_ticks_msec() as i64);
+                let at = finger.start;
                 let gesture = touch_phase(began, false, false);
                 let outcome = with_host(|host| host.pointer(copy, PointerEvent::Wheel { x: at.x, y: at.y, dx: -relative.x, dy: -relative.y, gesture }));
                 if outcome.is_some_and(|o| o.handled) {

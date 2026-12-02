@@ -126,6 +126,13 @@ func _fit() -> void:
 	available.y = maxf(1, available.y - bottom_inset)
 	var fitted := _content_width() + 16
 	var width := minf(clampf(fitted, MIN_TOUCH_WIDTH, MAX_WIDTH) if touch else fitted, maxf(1, available.x - MARGIN * 2))
+	for row in buttons:
+		if row.autowrap_mode == TextServer.AUTOWRAP_OFF: continue
+		var font := row.get_theme_font("font")
+		var margins := row.get_theme_stylebox("normal").get_minimum_size()
+		var text_width := maxf(1, width - 16 - margins.x)
+		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"))
+		row.custom_minimum_size.y = maxf(ROW_HEIGHT, ceilf(measured.y + margins.y))
 	var height := minf(MAX_HEIGHT, minf(rows.get_combined_minimum_size().y + 16, maxf(1, available.y - MARGIN * 2)))
 	var local := ((anchor - origin_px) / scale).clamp(Vector2.ONE * MARGIN, (available - Vector2(width, height) - Vector2.ONE * MARGIN).max(Vector2.ONE * MARGIN))
 	var next_size := Vector2i(Vector2(width, height) * scale)
@@ -186,6 +193,10 @@ func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void
 	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	row.clip_text = true
 	row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var metadata: Variant = model.get_item_metadata(index) if index >= 0 else null
+	if touch and metadata is Dictionary and metadata.get("wrap_title", false):
+		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	row.custom_minimum_size.y = ROW_HEIGHT if touch else DESKTOP_ROW_HEIGHT
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE

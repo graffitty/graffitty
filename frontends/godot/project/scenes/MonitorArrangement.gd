@@ -6,6 +6,7 @@ func _ready() -> void:
 	title = tr("Monitor Extension")
 	ok_button_text = tr("Done")
 	transient = true
+	unresizable = false
 	confirmed.connect(queue_free)
 	canceled.connect(queue_free)
 	var layout := VBoxContainer.new()
@@ -13,47 +14,16 @@ func _ready() -> void:
 	var snap := CheckBox.new()
 	snap.text = tr("Snap monitor edges")
 	snap.button_pressed = group.config.get_value(group.profile, "snap", true)
-	var hint := Label.new()
-	hint.text = tr("Drag displays to arrange them. The white bar marks the main view.")
-	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	layout.add_child(hint)
 	layout.add_child(snap)
 	board.group = group
 	board.snap = snap.button_pressed
-	board.custom_minimum_size = Vector2(450, 200)
+	board.custom_minimum_size = Vector2(420, 260)
 	board.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	layout.add_child(board)
 	snap.toggled.connect(func(value):
 		board.snap = value
 		group.config.set_value(group.profile, "snap", value)
 		group.config.save(group.path()))
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size.y = 88
-	layout.add_child(scroll)
-	var grid := GridContainer.new()
-	grid.columns = 2
-	scroll.add_child(grid)
-	for index in group.rectangles:
-		var window: Window = group.window_for(index)
-		if not window.has_meta(&"list_dock_space"): continue
-		for panel: Control in window.get_meta(&"list_dock_space").panels:
-			if not is_instance_valid(panel.dialog): continue
-			var label := Label.new()
-			label.text = tr(panel.dialog.title)
-			grid.add_child(label)
-			var select := OptionButton.new()
-			grid.add_child(select)
-			select.accessibility_name = label.text
-			for target: int in group.rectangles:
-				select.add_item(str(target + 1), target)
-			select.select(select.get_item_index(index))
-			select.item_selected.connect(func(item):
-				if not is_instance_valid(panel):
-					select.disabled = true
-					return
-				if not group.move_panel(panel, group.window_for(select.get_item_id(item))):
-					var current: int = group.primary if panel.get_window() == group.owner_window else group.windows.find_key(panel.get_window())
-					select.select(select.get_item_index(current)))
 	var stop := add_button(tr("Stop extending"), true)
 	stop.pressed.connect(group.stop)
 
@@ -63,55 +33,74 @@ class Board extends Control:
 	var drag := -1
 	var start := Vector2.ZERO
 	var original := Vector2.ZERO
-	var preview_origin := Vector2.ZERO
+	var initial_offsets := {}
+	var initial_rectangles := {}
+	var initial_offset := Vector2.ZERO
 	var factor := 1.0
 	var offset := Vector2.ZERO
 	func _draw() -> void:
-		if group.rectangles.is_empty(): return
+		var rectangles := display_rects()
+		if rectangles.is_empty(): return
 		if drag < 0:
-			var extent: Rect2 = group.bounds
+			var extent: Rect2 = rectangles.values()[0]
+			for rect: Rect2 in rectangles.values(): extent = extent.merge(rect)
 			factor = minf((size.x - 64) / extent.size.x, (size.y - 48) / extent.size.y)
 			offset = size * 0.5 - extent.get_center() * factor
-		for index: int in group.rectangles:
-			var rect: Rect2 = group.rectangles[index]
-			if index == drag: rect.position = preview_origin
+		for index: int in rectangles:
+			var rect: Rect2 = rectangles[index]
 			var preview := Rect2(offset + rect.position * factor, rect.size * factor)
-			draw_rect(preview, Color("314b68") if index == group.primary else Color("38404c"))
+			draw_rect(preview, Color("38404c"))
 			draw_rect(preview, Color("adc7e3"), false, 2)
-			if index == group.primary:
-				draw_line(preview.position, preview.position + Vector2(preview.size.x, 0), Color.WHITE, 5)
 			draw_string(ThemeDB.fallback_font, preview.get_center() + Vector2(-12, 6), str(index + 1))
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
 				var point: Vector2 = (event.position - offset) / factor
-				for index: int in group.rectangles:
-					if index != group.primary and group.rectangles[index].has_point(point):
+				var rectangles := display_rects()
+				var order: Array = rectangles.keys()
+				order.reverse()
+				for index: int in order:
+					if rectangles[index].has_point(point):
 						drag = index
 						start = event.position
-						original = group.rectangles[index].position
-						preview_origin = original
+						original = rectangles[index].position
+						begin_move()
+						initial_rectangles = rectangles.duplicate()
+						initial_offset = offset
 						break
 			elif drag >= 0:
-				var rect: Rect2 = group.rectangles[drag]
-				rect.position = preview_origin
-				var overlaps := false
-				for index in group.rectangles:
-					if index != drag and rect.intersects(group.rectangles[index]): overlaps = true
-				if not overlaps:
-					group.config.set_value(group.profile, str(drag), preview_origin)
-					group.config.save(group.path())
-					group.refresh()
+				finish_move()
 				drag = -1
 				queue_redraw()
 			accept_event()
 		elif event is InputEventMouseMotion and drag >= 0:
-			var rect: Rect2 = group.rectangles[drag]
+			var rect: Rect2 = initial_rectangles[drag]
 			rect.position = original + (event.position - start) / factor
-			if snap: rect.position = snapped_origin(rect, group.rectangles, drag, 8 / factor)
-			preview_origin = rect.position.round()
+			if snap: rect.position = snapped_origin(rect, initial_rectangles, drag, 8 / factor)
+			var travel := (rect.position - original).round()
+			move_rect(travel)
 			queue_redraw()
 			accept_event()
+
+	func display_rects() -> Dictionary:
+		return group.rectangles
+
+	func begin_move() -> void:
+		initial_offsets = group.placement_offsets.duplicate()
+
+	func finish_move() -> void:
+		group.config.set_value(group.profile, "window_offsets", group.placement_offsets.duplicate())
+		group.config.save(group.path())
+
+	func move_rect(travel: Vector2) -> void:
+		if drag == group.primary:
+			# The workspace origin stays at the main window. Move its neighbors relative to it.
+			for index in group.windows:
+				group.placement_offsets[index] = Vector2(initial_offsets.get(index, Vector2.ZERO)) - travel
+			offset = initial_offset + travel * factor
+		else:
+			group.placement_offsets[drag] = Vector2(initial_offsets.get(drag, Vector2.ZERO)) + travel
+		group.refresh()
 
 	static func snapped_origin(rect: Rect2, rectangles: Dictionary, moving: int, distance: float) -> Vector2:
 		var best := Vector2(distance, distance)

@@ -1,0 +1,118 @@
+extends Node2D
+## Move only the drawing to the receiving canvas. Input, terminal size and
+## ownership stay with the source until the server commits the drop.
+var source: Control
+var receiver: Control
+var rectangles := {}
+var carried := {}
+var anchor := ""
+var markers: Node2D
+var terminals := {}
+const PaneAddress := preload("res://scenes/PaneAddress.gd")
+const ViewportUpdates := preload("res://scenes/TerminalViewportUpdates.gd")
+
+func present(view: Control, target: Control, held: Dictionary, key: String) -> void:
+	source = view
+	receiver = target
+	anchor = key
+	rectangles = held
+	if get_parent() == null:
+		target.canvas_root.add_child(self)
+	elif get_parent() != target.canvas_root:
+		reparent(target.canvas_root, false)
+	if not is_instance_valid(markers):
+		markers = preload("res://scenes/GraphWireLayer.gd").new()
+		markers.overlay = source.agent_links
+		markers.markers_only = true
+		markers.unproject = source.agent_links.marker_layer.unproject
+		add_child(markers)
+	source.agent_links.drag_marker_layer = markers
+	source.agent_links.drag_marker_panes = rectangles
+	source.agent_links.marker_layer.queue_redraw()
+	# Leave the tiling overlay above the carried panes and their controls.
+	z_index = 20
+	show()
+	_sync()
+
+func _process(_delta: float) -> void:
+	if visible: _sync()
+
+func _sync() -> void:
+	if not is_instance_valid(source) or not is_instance_valid(receiver): return
+	for key in rectangles:
+		var pane: Control = source.panes.get(key)
+		if not is_instance_valid(pane) or pane.size.x <= 0 or pane.size.y <= 0: continue
+		var rect: Rect2 = rectangles[key]
+		var mapping := Transform2D.IDENTITY.scaled(rect.size / pane.size)
+		mapping.origin = rect.position
+		_carry(pane, mapping * pane.get_transform().affine_inverse(), 1)
+		if not pane.visible: RenderingServer.canvas_item_set_visible(pane.get_canvas_item(), true)
+		if not pane.in_drag_preview:
+			pane.in_drag_preview = true
+			var pair: Dictionary = source.host.sessions.get(PaneAddress.id(key), {})
+			if not pair.is_empty() and not terminals.has(pair.vp):
+				terminals[pair.vp] = pair.term
+				ViewportUpdates.retain_live(pair.vp)
+				if pair.term.has_signal("frame_changed"): pair.term.frame_changed.connect(_refresh_receiver)
+			pane._resize_terminal_preview()
+		if pane.video_layer: pane.set_video_layer(false)
+		var delta := rect.position - pane.position
+		var offset := Transform2D(0.0, delta)
+		var strip: Control = source.status_strips.get(key)
+		if is_instance_valid(strip): _carry(strip, offset, 2)
+		for button: Button in source.agent_links.ports.get(key, {}).values():
+			if not button.visible: continue
+			var at: Vector2 = button.get_meta("sheet_anchor") + delta
+			var local: Vector2 = receiver.view_point(at)
+			var unit: Vector2 = receiver.canvas_point_at(local + Vector2.ONE) - receiver.canvas_point_at(local)
+			var port := Transform2D.IDENTITY.scaled(unit)
+			port.origin = at - button.size * unit * 0.5
+			_carry(button, port * button.get_transform().affine_inverse(), 2)
+	if not source.panes.has(anchor): return
+	var translation := Transform2D(0.0, rectangles[anchor].position - source.panes[anchor].position)
+	if not markers.transform.is_equal_approx(translation): markers.transform = translation
+	for layer in [source.agent_links.wire_layer, source.chromium_links.wire_layer]:
+		for entry in layer.get_children():
+			if rectangles.has(entry.get_meta(&"wire_pane", "")):
+				_carry(entry, translation, 0)
+
+func _carry(item: CanvasItem, mapping: Transform2D, depth: int) -> void:
+	var proxy: Node2D = carried.get(item)
+	if proxy == null:
+		proxy = Node2D.new()
+		add_child(proxy)
+		proxy.z_index = depth
+		carried[item] = proxy
+		RenderingServer.canvas_item_set_parent(item.get_canvas_item(), proxy.get_canvas_item())
+	if not proxy.transform.is_equal_approx(mapping): proxy.transform = mapping
+
+func _refresh_receiver() -> void:
+	if is_instance_valid(receiver): preload("res://scenes/RenderUpdates.gd").prepare(receiver.canvas)
+
+func _exit_tree() -> void:
+	for viewport in terminals:
+		var term: Variant = terminals[viewport]
+		if is_instance_valid(term) and term.has_signal("frame_changed") and term.frame_changed.is_connected(_refresh_receiver):
+			term.frame_changed.disconnect(_refresh_receiver)
+		if is_instance_valid(viewport): ViewportUpdates.release_live(viewport)
+	terminals.clear()
+	if is_instance_valid(source) and source.agent_links.drag_marker_layer == markers:
+		source.agent_links.drag_marker_layer = null
+		source.agent_links.drag_marker_panes = {}
+		source.agent_links.marker_layer.queue_redraw()
+	for item in carried:
+		if is_instance_valid(item) and item.is_inside_tree():
+			if "in_drag_preview" in item:
+				RenderingServer.canvas_item_set_visible(item.get_canvas_item(), item.visible)
+				item.in_drag_preview = false
+				item._resize_terminal_preview()
+			var parent: CanvasItem = item.get_parent() as CanvasItem
+			if is_instance_valid(parent):
+				RenderingServer.canvas_item_set_parent(item.get_canvas_item(), parent.get_canvas_item())
+		carried[item].queue_free()
+	carried.clear()
+
+func finish() -> void:
+	hide()
+	if get_parent() != null: get_parent().remove_child(self)
+	queue_free()

@@ -13,7 +13,10 @@ const TAB_TOP_INSET := 8.0
 @export_range(8, 24) var minimum_title_font_size := 12
 var host: Node
 var window_menu: PopupMenu
+const Subtabs := preload("res://scenes/remote/SubtabView.gd")
 var context_id := -1
+var remembered := {}
+var slot_actions := {}
 var navigation := preload("res://scenes/TabStripNavigation.gd").new()
 var _title_margins := Vector3.ZERO
 var _native_frame: Node
@@ -85,30 +88,20 @@ func _connect_host() -> void:
 		if was_selected and id == host.workspace_layout.active:
 			host.prefix_commands.toggle())
 	tabs.closed.connect(host.request_close_tab)
-	tabs.moved.connect(host.move_session)
+	tabs.moved.connect(_move_tab)
 	tabs.new_tab.connect(host.create_session)
 	if host.workspace_view != null and host.has_method("detach_session"):
 		tabs.drag_started.connect(
 			func(id):
-				host.application.begin_drag(host, tabs, id),
+				if id >= 0 or get_window().has_meta(&"monitor_subtabs"): host.application.begin_drag(host, tabs, id),
 		)
 		tabs.external_motion = host.application.update_drag
 		tabs.external_drop = func():
 			return host.application.finish_drag(ScreenSpace.of(tabs, tabs._pointer))
-		tabs.context_requested.connect(_show_window_menu)
-		window_menu = PopupMenu.new()
-		window_menu.add_item("Rename Tab…", 2)
-		if host.application.opens_windows():
-			window_menu.add_separator()
-			window_menu.add_item("Move Tab to New Window", 0)
-		window_menu.id_pressed.connect(
-			func(id):
-				if id == 0:
-					host.detach_session.call_deferred(context_id)
-				elif id == 2:
-					host.rename_tab.call_deferred(context_id),
-		)
-		add_child(window_menu)
+	tabs.context_requested.connect(_show_window_menu)
+	window_menu = PopupMenu.new()
+	window_menu.id_pressed.connect(_choose_menu_item)
+	add_child(window_menu)
 	navigation.before_show = func():
 		if host.has_method("open_tab_menu") and host.prefix_commands.active: host.prefix_commands.cancel()
 	navigation.menu.tab_selected.connect(host.select_workspace)
@@ -226,17 +219,39 @@ func _refresh_body() -> void:
 		var armed: bool = host.prefix_commands.active and id == host.workspace_layout.active
 		button.self_modulate = Color("ffd078") if armed else Color.WHITE
 		if armed:
-			button.tooltip_text = "Prefix active · : or a number opens the command line · Esc to cancel"
+			button.tooltip_text += "\n" + tr("Prefix active · : or a number opens the command line · Esc to cancel")
 
 
 ## Draw the same chrome for a detached preview without connecting host actions.
 func present_tabs(items: Array, active_id: int) -> void:
+	var visible_items := []
+	var indices := {}
+	var families := {}
 	for i in items.size():
-		items[i]["ordinal"] = i + 1
-		items[i]["tooltip"] = items[i].title
-		var attention := preload("res://scenes/AgentAttention.gd").describe(items[i].get("attention", {}))
-		if not attention.is_empty(): items[i]["tooltip"] += "\n" + attention
-	tabs.reconcile(items, active_id)
+		var item: Dictionary = items[i]
+		var id := int(item.id)
+		var info := _subtab_info(id)
+		var ordinal := str(i + 1)
+		if not info.is_empty():
+			ordinal = str(int(info.family) + 1)
+			if get_window().has_meta(&"monitor_subtabs") or info.slot > 0 or info.row.slice(1).any(func(member): return member != null):
+				ordinal = Subtabs.label(info.family, info.slot)
+		item.ordinal = ordinal
+		item.tooltip = (ordinal + "  " if not info.is_empty() else "") + str(item.title)
+		var attention := preload("res://scenes/AgentAttention.gd").describe(item.get("attention", {}))
+		if not attention.is_empty(): item.tooltip += "\n" + attention
+		if not info.is_empty():
+			families[id] = info.family
+			var key: int = info.key
+			if id == active_id: remembered[key] = id
+			if indices.has(key):
+				if id == remembered.get(key): visible_items[indices[key]] = item
+				continue
+			indices[key] = visible_items.size()
+		visible_items.append(item)
+	if not visible_items.is_empty() and families.size() == items.size():
+		visible_items.sort_custom(func(a, b): return families[int(a.id)] < families[int(b.id)])
+	tabs.reconcile(visible_items, active_id)
 	_layout_tabs()
 
 
@@ -263,7 +278,7 @@ func _format_title(item: Dictionary, budget: float) -> Dictionary:
 		var suffix := title.substr(colon + 1)
 		if suffix.begins_with("/") or suffix.begins_with("~"):
 			title = suffix
-	var prefix := "%d: " % int(item.ordinal)
+	var prefix := "%s: " % str(item.ordinal)
 	if item.progress_state != 0 and item.progress_value >= 0:
 		prefix += "%d%% " % int(item.progress_value)
 	var path := title.begins_with("/") or title.begins_with("~")
@@ -304,10 +319,104 @@ func _fit_title(prefix: String, title: String, path: bool, budget: float, font: 
 	# Measure the actual surviving characters, rather than guessing with wide
 	# placeholder letters. Short titles that fit in full still keep their name.
 	var fits: bool = width.call(full, font_size) <= budget
-	return {"text": str(int(prefix.get_slice(":", 0))) if not fits or low <= 5 else full, "font_size": font_size}
+	return {"text": prefix.get_slice(":", 0) if not fits or low <= 5 else full, "font_size": font_size}
 
+
+func _subtab_info(id: int) -> Dictionary:
+	if not is_instance_valid(host) or host.get("session_backend") == null or not host.session_backend.is_remote: return {}
+	var tab: Dictionary = host.workspace_layout.tab(id)
+	var anchor := int(tab.get("slot_anchor", id))
+	var peer: Node = host.session_backend.connection
+	if "owners" in peer: peer = peer.owners.get(anchor)
+	if peer == null: return {}
+	var shared := Subtabs.layout(peer.topology.get("workspace_state", {}))
+	var rows: Array = shared.get("families", [])
+	for f in rows.size():
+		var row: Array = rows[f]
+		for slot in row.size():
+			if row[slot] != null and int(row[slot]) == anchor:
+				return {"family": f, "slot": int(tab.get("slot", slot)), "key": int(row.filter(func(v): return v != null)[0]),
+					"row": row, "count": shared.positions.size(), "peer": peer}
+	return {}
+
+func _move_tab(id: int, destination: int) -> void:
+	var info := _subtab_info(id)
+	if info.is_empty():
+		host.move_session(id, destination)
+		return
+	var target := _subtab_info(int(tabs.ids[clampi(destination, 0, tabs.ids.size() - 1)]))
+	if target.is_empty() or target.peer != info.peer or target.family == info.family: return
+	var peer: Node = info.peer
+	var snapshot: Dictionary = peer.topology.workspace_state
+	var rows: Array = snapshot.subtabs.families.duplicate()
+	var moved: Array = rows.pop_at(info.family)
+	rows.insert(target.family, moved)
+	var order := []
+	for row: Array in rows:
+		for member in row:
+			if member != null: order.append(peer.wire_id(int(member)))
+	for attempt in 3:
+		var current: Dictionary = peer.topology.workspace_state
+		if current.subtabs.families != snapshot.subtabs.families: break
+		var reply: Dictionary = await peer.request_action("workspace_edit", {"expected_revision": int(current.revision),
+			"edit": {"op": "reorder", "tabs": order}})
+		if reply.get("type") != "error": break
+		if attempt == 2 or not str(reply.message).begins_with("Workspace revision conflict:"):
+			push_warning(str(reply.message))
+			break
+	_queue_refresh()
+
+func _slot_entries(info: Dictionary) -> Array:
+	var entries := []
+	var titles := {}
+	for tab in info.peer.topology.tabs: titles[int(tab.id)] = str(tab.title)
+	for item in host.get_tabs(true): titles[int(item.id)] = str(item.title)
+	var window := get_window()
+	var group: Node = window.get_meta(&"monitor_subtabs") if window.has_meta(&"monitor_subtabs") else null
+	for slot in int(info.count):
+		var row: Array = info.row
+		var id := int(row[slot]) if slot < row.size() and row[slot] != null else -1
+		var title := Subtabs.label(info.family, slot) + "  " + str(titles.get(id, tr("Main view")))
+		if group != null: title = group.slot_title(info.family, slot)
+		entries.append({"slot": slot, "title": title, "id": id})
+	return entries
 
 func _show_window_menu(id: int) -> void:
 	context_id = id
-	window_menu.set_item_disabled(window_menu.get_item_index(1), host.application.hosts.size() < 2)
+	window_menu.clear()
+	slot_actions.clear()
+	var info := _subtab_info(id)
+	if not info.is_empty():
+		for entry in _slot_entries(info):
+			var action := 10 + int(entry.slot)
+			slot_actions[action] = entry.slot
+			window_menu.add_radio_check_item(entry.title, action)
+			var index := window_menu.item_count - 1
+			window_menu.set_item_auto_translate_mode(index, Node.AUTO_TRANSLATE_MODE_DISABLED)
+			window_menu.set_item_metadata(index, {"wrap_title": true})
+			window_menu.set_item_checked(index, entry.slot == info.slot)
+		window_menu.add_separator()
+	if id >= 0: window_menu.add_item(tr("Rename Tab…"), 2)
+	if id >= 0 and host.application.opens_windows():
+		window_menu.add_item(tr("Move Tab to New Window"), 0)
 	preload("res://scenes/input/PointerPopup.gd").open(window_menu)
+
+func _choose_menu_item(action: int) -> void:
+	if action == 0: host.detach_session.call_deferred(context_id)
+	elif action == 2: host.rename_tab.call_deferred(context_id)
+	elif slot_actions.has(action): _choose_slot(context_id, slot_actions[action])
+
+func _choose_slot(id: int, slot: int) -> void:
+	var info := _subtab_info(id)
+	if info.is_empty() or slot >= int(info.count): return
+	var window := get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		window.get_meta(&"monitor_subtabs").select_subtab(window, info.family, slot)
+		return
+	var entries := _slot_entries(info)
+	var entry: Dictionary = entries[slot]
+	if entry.id >= 0:
+		host.select_workspace(entry.id)
+		return
+	var client := preload("res://scenes/remote/DesktopPresentation.gd").owner_of(host)
+	client.show_empty(info.key, slot)

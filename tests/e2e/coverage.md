@@ -1060,6 +1060,11 @@ after a flick), `tab_list_touch_smoke.gd`, `embedded_mods_smoke.gd` and
 `list_docking_smoke.gd`. These are desktop headless input checks. The feel on a
 phone or foldable, and GE-08 with a gliding sidebar, are not yet device-tested.
 
+On 2026-12-01, the macOS headless `list_touch_scroll_smoke.gd` reproduced a
+short flick stopping at lift after a 50 ms pause. With the fix, the same flick
+continued through an Agents status refresh (GE-12). Physical touch feel remains
+unverified.
+
 ### Background reconnect and agent elapsed time (UI-08)
 
 Automatic attachment and restoration of another server must not select it or
@@ -1097,6 +1102,10 @@ not a physical multi-touch or reconnect E2E pass.
 
 
 ### Returning to the Android app (reconnect on resume, startup cover)
+
+On 2026-12-01, the tester confirmed on a physical Android device that the
+top-center “Serveur” disconnect banner no longer flashed when unlocking into
+Graffitty. The installed build included the reconnect fix from `88ddb4897`.
 
 A dropped connection used to wait the fixed 3 s retry delay even when the loss
 was only noticed on returning to the app, and a fresh start showed the server
@@ -2077,3 +2086,16 @@ The shared scenario had a stale call to removed `ClientAuthentication._save`;
 it now uses the current per-connection save API. Physical desktop clipboard
 formats, macOS temporary screenshot grants and physical mobile input remain
 unverified. These changes have not been installed into the production app.
+
+### Graffitty monitor subtabs (DI-06)
+
+The `monitor-subtabs` scenario in `tests/chromium/test_godot_shared_gpu.py`
+passed on macOS with native windows, a private server, and a live terminal
+and Chromium. It exercised a pane-header drop inside a resized and repositioned window, independent subtab pan
+and zoom, empty slots, repeated drops, and adding/removing a local window.
+The picker replay used two native windows on one macOS display, a simulated
+touch hold, and an authenticated remote connection. It checked window swaps,
+camera zoom after a swap, single-window selection, empty slots, and full
+pinned titles in the remote picker and tooltip. The native-window replay also
+dropped a terminal and its Chromium directly on an empty Main View, then used
+the tab-bar plus on each window after moving the last group. It also dragged a tab header along the strip and onto another window, reordered an empty secondary subtab, and checked that opening Agents from the secondary used the primary dock. A three-window replay moved the live panel to the second and third docks, closed the middle and original windows, and checked the count, surviving subtab and panel. Selections from either tab strip survived subsequent refreshes. The reverse-drop replay pinched and panned the empty primary, placed a connected group outside Main at its preview, then dragged it back into Main. The primary kept its window dimensions and camera zoom when it received the group. While the reverse drag was held, the shell changed its background twice. The replay sampled both canvases, checked that the receiving window alone showed the new pixels, and verified that Esc and a desktop release restored the group at its source. Physical Android/DeX and iOS subtab selection remain unverified.

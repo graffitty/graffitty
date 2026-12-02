@@ -1689,7 +1689,14 @@ impl Server {
                 if !value["tab"].is_null() && !value["tab"].is_u64() { return Err("Expected destination tab ID or null".into()); }
                 if value.get("browser_only").is_some_and(|v| !v.is_boolean()) { return Err("browser_only must be boolean".into()); }
                 if value.get("new_tab").is_some_and(|saved| !saved.is_u64() || !value["tab"].is_null()) { return Err("new_tab names the saved ID of a tab this move creates".into()); }
-                return regroup::apply(self,&c.workspace,&surface,value["tab"].as_u64(),value["restore"]==true,value["browser_only"]==true,value["new_tab"].as_u64());
+                let slot = value.get("subtab").map(|n| n.as_u64().filter(|n| (1..=64).contains(n))
+                    .map(|n| n as usize - 1).ok_or("Expected subtab number 1–64")).transpose()?;
+                if slot.is_some() && (value.get("new_tab").is_some() || value["browser_only"] == true || value["restore"] == true) {
+                    return Err("Subtab destinations cannot restore or detach panes".into());
+                }
+                let placement = value.get("placement").map(|p| serde_json::from_value(p.clone())).transpose()?;
+                if placement.is_some() && slot.is_none() { return Err("Placement requires a destination subtab".into()); }
+                return regroup::apply(self,&c.workspace,&surface,value["tab"].as_u64(),value["restore"]==true,value["browser_only"]==true,value["new_tab"].as_u64(),slot,placement.as_ref());
             }
             if kind == "session_transfer" {
                 // Like session_new/session_switch, authenticated remote clients
