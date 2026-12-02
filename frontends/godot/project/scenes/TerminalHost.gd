@@ -2815,8 +2815,6 @@ func select_workspace(id: int, instant := false) -> void:
 	elif not key in shown:
 		key = shown[0]
 	focus_pane(key)
-	_refresh_workspace_layout()
-	ui_changed.emit()
 	instant_workspace_switch = previous_instant
 
 

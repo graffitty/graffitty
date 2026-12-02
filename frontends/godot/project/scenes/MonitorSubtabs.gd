@@ -360,7 +360,15 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 	if not placement.is_empty(): request.placement = placement
 	var reply: Dictionary = await clients[source].connection.request_action("regroup", request)
 	if reply.get("type") != "error":
-		await clients[primary].connection.request_action("sync")
+		# The full topology can arrive before the action reply. Only request a
+		# sync when the primary still shows the pane at its previous location.
+		var owner: Node = clients[primary].connection
+		var destination := int(reply.tab)
+		var full_revision: int = owner.topology_received_revision
+		var current_revision := int(owner.topology.get("workspace_revision", -1))
+		var presented_tab: int = clients[primary].pane_tab(owner.topology, PaneAddress.id(key))
+		if source_tab == destination or full_revision != current_revision or presented_tab != destination:
+			await owner.request_action("sync")
 		_read_layout()
 		var arrived := family_of(int(reply.tab))
 		if arrived >= 0: active = arrived
@@ -372,9 +380,9 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 					for peer in clients.values(): peer.subtab_cameras[next] = camera.duplicate(true)
 	else: push_warning(str(reply.message))
 	transferring = false
-	for peer in clients.values():
-		peer.topology_signature = ""
-		peer._refresh()
+	for i in clients:
+		var tab := -1 if families.is_empty() else view_id(active, slot_for(i))
+		clients[i]._refresh(tab)
 	_refresh_slots()
 
 func stop() -> void:

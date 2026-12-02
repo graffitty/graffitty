@@ -662,9 +662,9 @@ static func pane_tab(topology: Dictionary, id: int) -> int:
 	return -1
 
 
-func _refresh() -> void:
+func _refresh(monitor_tab := -1) -> void:
 	var profiled_started := Time.get_ticks_usec()
-	_refresh_body()
+	_refresh_body(monitor_tab)
 	if not applying and not is_instance_valid(switching_peer): _flush_resource_samples()
 	if not applying and not is_instance_valid(switching_peer) and is_instance_valid(host) and host.session_switch_in_progress:
 		if is_instance_valid(host.world): host.world.finish_session_transition()
@@ -672,7 +672,7 @@ func _refresh() -> void:
 	preload("res://graffitty/frame_profile.gd").add("RemoteClient._refresh", Time.get_ticks_usec() - profiled_started)
 
 
-func _refresh_body() -> void:
+func _refresh_body(monitor_tab := -1) -> void:
 	if get_window().has_meta(&"monitor_subtabs") and get_window().get_meta(&"monitor_subtabs").transferring: return
 	if desktop_connecting:
 		var window := get_window()
@@ -696,7 +696,7 @@ func _refresh_body() -> void:
 		return
 	applying = true
 	var state: Dictionary = _presentation_state(connection.topology)
-	var switch_tab := -1
+	var switch_tab := monitor_tab
 	if is_instance_valid(switching_peer):
 		var target: Dictionary = switching_peer.topology if federated else state
 		if not target.get("tabs", []).is_empty():
@@ -1027,7 +1027,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 	# A closed tab flies to its surviving neighbour while the old surfaces
 	# still exist. A session switch already captured its own departure.
 	var surviving: Array = state.tabs.map(func(tab): return int(tab.id))
-	if preserve and switch_tab < 0 and active not in surviving and not surviving.is_empty():
+	if preserve and switch_tab == -1 and active not in surviving and not surviving.is_empty():
 		var destination := Layout.surviving_active(previous_order, active, surviving)
 		if not host.workspace_layout.tab(destination).is_empty():
 			host.select_workspace(destination)
@@ -1154,7 +1154,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			var remembered: int = view_state.active_tab(transport)
 			if not host.workspace_layout.tab(remembered).is_empty(): host.workspace_layout.active = remembered
 	var docked_pane := ""
-	if preserve and switch_tab < 0:
+	if preserve and switch_tab == -1:
 		for key: String in docking_panes:
 			var destination: int = host.workspace_layout.containing(key)
 			if destination >= 0 and destination != docking_panes[key] and not previous.has(destination):
@@ -1168,7 +1168,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 	elif preserve:
 		var wanted: String = str(host.workspace_layout.tab(host.workspace_layout.active).get("focused", ""))
 		# Identical pane keys on two computers still refer to different live mirrors.
-		if host.session_switch_in_progress or host.pane_focus != wanted:
+		if host.session_switch_in_progress or host.pane_focus != wanted or (switch_tab != -1 and switch_tab != active and switch_tab == host.workspace_layout.active):
 			host.select_workspace(host.workspace_layout.active, true)
 		else:
 			host._refresh_workspace_layout()
