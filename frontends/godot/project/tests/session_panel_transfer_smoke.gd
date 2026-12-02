@@ -26,7 +26,12 @@ func renders(viewport: SubViewport) -> bool:
 func check_live_pane(app: Node, source: Node, receiver: Node, key: String, route: String) -> void:
 	var view: Control = receiver.workspace_view
 	var point := preload("res://scenes/ScreenSpace.gd").of(view, view.viewport_content_rect().get_center())
-	app.update_drag(point)
+	var motion := InputEventMouseMotion.new()
+	motion.position = root.get_screen_transform().affine_inverse() * (point - Vector2(root.position))
+	motion.global_position = motion.position
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	root.push_input(motion, true)
+	for i in 5: await process_frame
 	var live: Node2D = app.live_pane_drag
 	var pane: Control = source.workspace_view.panes[key]
 	check(is_instance_valid(live) and live.is_visible_in_tree() and live.receiver == view
@@ -36,26 +41,30 @@ func check_live_pane(app: Node, source: Node, receiver: Node, key: String, route
 	check(preload("res://scenes/TerminalViewportUpdates.gd").is_active(source.sessions[PaneAddress.id(key)].vp),
 		route + " keeps the carried terminal viewport active")
 	if DisplayServer.get_name() == "headless" or not is_instance_valid(live): return
-	# Tint the actual source pane twice. Only its live drawing in the receiving
-	# canvas can change the same pixels from red to green.
-	var original_tint := pane.modulate
+	# Mark the source terminal texture and sample the final window after normal
+	# input and drawing. A pane background or tile outline cannot pass this check.
+	var viewport: SubViewport = source.sessions[PaneAddress.id(key)].vp
+	var ink := ColorRect.new()
+	ink.position = Vector2(16, 36)
+	ink.size = Vector2(96, 64)
+	viewport.add_child(ink)
 	var frames: Array[Image] = []
 	for tint in [Color.RED, Color.GREEN]:
-		pane.modulate = tint
-		view.canvas.render_target_update_mode = SubViewport.UPDATE_ONCE
-		RenderingServer.force_draw(false)
-		var image: Image = view.canvas.get_texture().get_image()
+		ink.color = tint
+		preload("res://scenes/TerminalViewportUpdates.gd").request(viewport)
+		for i in 4: await process_frame
+		var image: Image = root.get_texture().get_image()
 		image.resize(256, 160, Image.INTERPOLATE_BILINEAR)
 		frames.append(image)
-	pane.modulate = original_tint
+	ink.queue_free()
 	var changed := 0
 	for y in 160:
 		for x in 256:
 			var before := frames[0].get_pixel(x, y)
 			var after := frames[1].get_pixel(x, y)
-			if before.r - after.r > 2.0 / 255 and after.g - before.g > 2.0 / 255:
+			if before.r - after.r > 0.25 and after.g - before.g > 0.25:
 				changed += 1
-	check(changed > 100, route + " renders live changes to the source pane in the destination")
+	check(changed > 5, route + " displays changing terminal pixels in the destination window before release")
 
 func run() -> void:
 	OS.set_environment("GRAFFITTY_TOUCH_CONTROLS", "0")
@@ -136,12 +145,12 @@ func run() -> void:
 	app.scripted_pointer = true
 	var control: Control = source.workspace_view.panes[pane_key]
 	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
-	app.begin_pane_drag(source, control, pane_key)
-	app._hover_tab(source, tab)
-	app.drag.hover_ready = true
-	app._hover_tab(source, tab)
+	var button: Button = source.workspace_view.tab_bar.tabs.buttons[tab]
+	var destination := preload("res://scenes/ScreenSpace.gd").of(button, button.size * .5)
+	control._drag_to(destination, Vector2(20, 0))
+	await create_timer(1.0).timeout
 	check(source.workspace_layout.active == tab, "Holding over a different tab opens it")
-	check_live_pane(app, source, source, pane_key, "Cross-tab preview")
+	await check_live_pane(app, source, source, pane_key, "Cross-tab preview")
 	app.cancel_drag()
 	check(not control.in_drag_preview and source.workspace_layout.active == first, "Cancelling restores the pane and source tab")
 	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
@@ -183,8 +192,7 @@ func run() -> void:
 	point = preload("res://scenes/ScreenSpace.gd").of(panel.view, row.get_center())
 	control = source.workspace_view.panes[pane_key]
 	control.begin_header_drag(control.layout_rect().position + Vector2(20, 10))
-	app.begin_pane_drag(source, control, pane_key)
-	app.update_drag(point)
+	control._drag_to(point, Vector2(20, 0))
 	app.drag.hover_ready = true
 	app.update_drag(point)
 	var preview: Node
@@ -204,7 +212,7 @@ func run() -> void:
 	var destination_bar: Control = preview.host.workspace_view.tab_bar.tabs
 	app.update_drag(preload("res://scenes/ScreenSpace.gd").of(destination_bar, destination_bar.size * .5))
 	check(app.drag.get("target") == preview.host, "Carried pane can continue into the revealed session")
-	check_live_pane(app, source, preview.host, pane_key, "Cross-session preview")
+	await check_live_pane(app, source, preview.host, pane_key, "Cross-session preview")
 	app.cancel_drag()
 	check(not app.desktop_presentation(wrapper).parked and source in app.hosts, "Cancelling restores the original view")
 	await process_frame

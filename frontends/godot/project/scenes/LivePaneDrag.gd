@@ -5,6 +5,7 @@ var source: Control
 var receiver: Control
 var rectangles := {}
 var carried := {}
+var frames := {}
 var anchor := ""
 var markers: Node2D
 var terminals := {}
@@ -48,7 +49,6 @@ func _sync() -> void:
 		var mapping := Transform2D.IDENTITY.scaled(rect.size / pane.size)
 		mapping.origin = rect.position
 		_carry(pane, mapping * pane.get_transform().affine_inverse(), 1)
-		if not pane.visible: RenderingServer.canvas_item_set_visible(pane.get_canvas_item(), true)
 		if not pane.in_drag_preview:
 			pane.in_drag_preview = true
 			var pair: Dictionary = source.host.sessions.get(PaneAddress.id(key), {})
@@ -59,6 +59,7 @@ func _sync() -> void:
 				if pair.term.has_signal("frame_changed"): pair.term.frame_changed.connect(_refresh_receiver)
 			pane._resize_terminal_preview()
 		if pane.video_layer: pane.set_video_layer(false)
+		_sync_frame(pane, rect)
 		var delta := rect.position - pane.position
 		var offset := Transform2D(0.0, delta)
 		var strip: Control = source.status_strips.get(key)
@@ -78,6 +79,31 @@ func _sync() -> void:
 		for entry in layer.get_children():
 			if rectangles.has(entry.get_meta(&"wire_pane", "")):
 				_carry(entry, translation, 0)
+
+## A hidden Control no longer draws its children. Give the receiving canvas
+## its own visible controls while sampling the same live terminal or browser.
+func _sync_frame(pane: Control, rect: Rect2) -> void:
+	var frame: Control = frames.get(pane)
+	if pane.is_visible_in_tree():
+		if is_instance_valid(frame) and frame.visible:
+			frame.hide()
+			RenderingServer.canvas_item_set_visible(pane.get_canvas_item(), true)
+		return
+	if not is_instance_valid(frame):
+		frame = pane.still_copy(true)
+		frame.z_index = 1
+		add_child(frame)
+		frames[pane] = frame
+	frame.show()
+	frame.position = rect.position
+	frame.scale = rect.size / pane.size
+	var content: TextureRect = frame.get_meta(&"live_content")
+	var browser: Node = pane.host.chromiums.get(PaneAddress.id(pane.key))
+	if is_instance_valid(browser):
+		content.texture = browser.texture if browser.captured_page_id == browser.selected_page_id else null
+	else:
+		content.texture = pane.texture.texture
+	RenderingServer.canvas_item_set_visible(pane.get_canvas_item(), false)
 
 func _carry(item: CanvasItem, mapping: Transform2D, depth: int) -> void:
 	var proxy: Node2D = carried.get(item)
@@ -122,6 +148,10 @@ func _exit_tree() -> void:
 				RenderingServer.canvas_item_set_parent(item.get_canvas_item(), parent.get_canvas_item())
 		carried[item].queue_free()
 	carried.clear()
+	for frame in frames.values():
+		frame.hide()
+		frame.queue_free()
+	frames.clear()
 
 func finish() -> void:
 	hide()

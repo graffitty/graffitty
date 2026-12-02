@@ -1266,10 +1266,10 @@ static func mirror_mod_views(source: Node, copy: Node) -> void:
 		mirror_mod_views(source.get_child(index), copy.get_child(index))
 
 
-func still_copy() -> Control:
+func still_copy(live_content := false) -> Control:
 	# Retain custom drawing (notably Chromium's toolbar background), as well
 	# as independent shader/style state, before the live session is replaced.
-	var page_sources: Array = [_chromium_source] if is_instance_valid(_chromium_source) else []
+	var page_sources: Array = [_chromium_source] if not live_content and is_instance_valid(_chromium_source) else []
 	var copy: Control = preload("res://scenes/RetainedPresentation.gd").control(self, page_sources)
 	copy.position = Vector2.ZERO
 	copy.scale = Vector2.ONE
@@ -1280,7 +1280,7 @@ func still_copy() -> Control:
 	var title := copy.get_node_or_null("PaneTitle") as Label
 	if title != null:
 		title.visible = size.y >= title.position.y + title.size.y * title.scale.y
-	if not host.is_terminal_pane(key) and not video_layer:
+	if not live_content and not host.is_terminal_pane(key) and not video_layer:
 		return copy
 	# Copies get names of their own; the tree keeps its shape.
 	var steps: Array[int] = []
@@ -1291,6 +1291,13 @@ func still_copy() -> Control:
 	var content: Node = copy
 	for step in steps:
 		content = content.get_child(step)
+	if live_content:
+		# A carried pane samples its original terminal or page in the receiving canvas.
+		content.material = texture.material if host.is_terminal_pane(key) else _page_material
+		content.texture = texture.texture
+		content.show()
+		copy.set_meta(&"live_content", content)
+		return copy
 	if video_layer:
 		# A capture has no video layer beneath it: draw the page itself.
 		(content as TextureRect).material = _page_material
