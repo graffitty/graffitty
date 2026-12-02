@@ -60,7 +60,6 @@ func refresh_body() -> void:
 	var host_trees: Array = []
 	var catalog_views := {}
 	var selected := {}
-	var listed: Array = application.session_hosts()
 	var groups: Array = application.agent_catalog_groups()
 	var membership := {}
 	var connected_scopes := {}
@@ -68,20 +67,6 @@ func refresh_body() -> void:
 		if not group.connected: continue
 		var peer: Node = group.peer
 		connected_scopes[[peer.url, peer.epoch]] = true
-	# Sessions groups by URL. Two live windows may still present different epochs.
-	for host in listed:
-		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
-		var backend: Variant = host.get("session_backend")
-		if backend == null or not backend.is_remote or not is_instance_valid(backend.connection): continue
-		var connection: Node = backend.connection
-		for peer in connection.connections if "connections" in connection else [connection]:
-			if not is_instance_valid(peer) or not peer.connected or connected_scopes.has([peer.url,peer.epoch]): continue
-			var group_index := groups.find_custom(func(group): return group.id == peer.url)
-			if group_index < 0: continue
-			var group: Dictionary = groups[group_index].duplicate()
-			group.merge({"peer":peer,"host":host,"connected":true},true)
-			groups.append(group)
-			connected_scopes[[peer.url,peer.epoch]] = true
 	for host in application.hosts:
 		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
 		var looking: bool = application.agent_attention.in_view.call(host)
@@ -140,7 +125,7 @@ func refresh_body() -> void:
 				# its focused/visible owner for seen rules and subsequent selection.
 				ids_by_key[key] = id
 				if input.has(id) and (input[id].focused or (input[id].looking and not focused)): continue
-				_owners[id] = host
+				_owners[id] = {"host":host,"key":key}
 				remotes[id] = preload("res://scenes/remote/ConnectionName.gd").display({
 					"name": connection.display_name if "display_name" in connection else "",
 					"hostname": connection.server_hostname if "server_hostname" in connection else "",
@@ -203,13 +188,19 @@ func _add_away(input: Dictionary, remotes: Dictionary, sessions: Dictionary, cat
 		for value in application.agent_attention.catalog_snapshot(peer).sessions:
 			if not value is Dictionary: continue
 			var label := preload("res://scenes/session/SessionLabel.gd").name_of(value)
+			# A window of this scope already attached to the session wins over a switch.
+			var route: Dictionary = group.attached.get(str(value.id), group)
+			var route_host: Node = route.host
+			var route_peer: Node = route.peer
+			var route_client: Node = route.client
 			for agent in value.get("agents", []):
 				if not agent is Dictionary: continue
 				var pane := int(agent.get("pane", -1))
 				var id := JSON.stringify([peer.url, peer.epoch, pane])
 				if pane < 0 or input.has(id): continue
 				var view: Dictionary = catalog_views.get([peer.url, peer.epoch, value.id, pane], {})
-				_away[id] = {"client":group.get("client"), "host": view.get("host", group.host), "peer": view.get("peer", peer), "session": str(value.id), "pane": pane}
+				var view_client: Node = DesktopView.owner_of(view.host) if is_instance_valid(view.get("host")) else route_client
+				_away[id] = {"client":view_client if is_instance_valid(view_client) and view_client.get("federated") == false else null, "host": view.get("host", route_host), "peer": view.get("peer", route_peer), "session": str(value.id), "pane": pane}
 				remotes[id] = "" if group.local else str(group.name)
 				sessions[id] = label if not label.is_empty() else str(value.id).trim_prefix("$")
 				var program: Variant = agent.get("program")
@@ -240,7 +231,7 @@ func _add_away(input: Dictionary, remotes: Dictionary, sessions: Dictionary, cat
 				var entry: Dictionary = scoped_nodes.get(wire, {"key":wire,"title":row.get("title","")}).duplicate()
 				if _classify_agent(entry,row): scoped_nodes[wire] = entry
 			topologies[[peer.url, peer.epoch, value.id]] = {"nodes":scoped_nodes, "edges":topology.edges.duplicate(),
-				"graph_revision":int(topology.graph_revision), "routes":{}, "host":group.host, "client":group.get("client"), "peer":peer, "session":str(value.id)}
+				"graph_revision":int(topology.graph_revision), "routes":{}, "host":route_host, "client":route_client, "peer":route_peer, "session":str(value.id)}
 	return topologies
 
 ## Server-owned session label (manual or automatic name), falling back to its ID.
@@ -329,7 +320,7 @@ func _build_trees(host_trees: Array, topologies: Dictionary, input: Dictionary) 
 						wire_keys[key] = [scope,wire]
 						var routes: Dictionary = topologies[scope].routes
 						var agent_id := JSON.stringify([peer.url,peer.epoch,peer.wire_id(id)])
-						var preferred: Node = _owners.get(agent_id, _away.get(agent_id, {}).get("host"))
+						var preferred: Node = _owners.get(agent_id, _away.get(agent_id, {})).get("host")
 						if not routes.has(wire) or preferred == host:
 							routes[wire] = {"host_id":host.get_instance_id(),"key":key}
 				if host.is_chromium_pane(key):
@@ -420,9 +411,29 @@ func focus_key(host_id: int, key: String) -> void:
 	if not is_instance_valid(host): return
 	host = _present(host)
 	if not is_instance_valid(host): return
+	host = _monitor_target(host, key)
+	if not is_instance_valid(host): return
 	var window: Window = host.get_window() if host.is_inside_tree() else null
 	if window != null: window.grab_focus()
 	_reveal(host, key)
+
+func _monitor_target(host: Node, key: String) -> Node:
+	if not host.is_inside_tree() or not host.get_window().has_meta(&"monitor_subtabs"): return host
+	var group: Node = host.get_window().get_meta(&"monitor_subtabs")
+	if group.starting or group.stopping or group.families.is_empty(): return host
+	var client: Node = DesktopView.owner_of(host)
+	if client.connection.workspace != group.workspace: return host
+	var tab: int = client.pane_tab(client.connection.topology, PaneAddress.id(key))
+	var family: int = group.family_of(tab)
+	if tab < 0 or family < 0: return host
+	var slot: int = group.families[family].find_key(tab)
+	for index in group.windows:
+		if group.slot_for(index) == slot:
+			if family != group.active: group.select_family(family)
+			return group.clients[index].host
+	# Its subtab is currently hidden. Reveal it in the invoking window.
+	group.select_subtab(host.get_window(), family, slot)
+	return host
 
 func _save() -> void:
 	var data: String = _core.save()
@@ -461,12 +472,8 @@ func focus(id: String) -> void:
 	if _away.has(id) and not _owners.has(id):
 		_focus_away(_away[id])
 		return
-	var host: Node = _owners.get(id)
-	if not is_instance_valid(host): return
-	for row in rows:
-		if row.id == id:
-			focus_key(host.get_instance_id(), row.key)
-			return
+	var route: Dictionary = _owners.get(id, {})
+	if is_instance_valid(route.get("host")): focus_key(route.host.get_instance_id(), route.key)
 
 ## The shared host of several servers decides whether this crosses to another
 ## server's session (a flight) or stays a tab switch.
@@ -492,6 +499,14 @@ func _focus_away(target: Dictionary) -> void:
 	if not is_instance_valid(client) and is_instance_valid(host) and is_instance_valid(DesktopView.owner_of(host)) and "federated" in DesktopView.owner_of(host) and not DesktopView.owner_of(host).federated:
 		client = DesktopView.owner_of(host)
 	if not is_instance_valid(host) and not is_instance_valid(client): return
+	if is_instance_valid(host) and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
+		var group: Node = host.get_window().get_meta(&"monitor_subtabs")
+		# A secondary view is filtered to one slot and closes on a session change.
+		# Switch through the persistent primary when this session is elsewhere.
+		if peer.workspace != target.session and group.clients[group.primary].connection.url == peer.url and group.clients[group.primary].connection.epoch == peer.epoch:
+			client = group.clients[group.primary]
+			host = client.host
+			peer = client.connection
 	if peer.workspace != target.session:
 		# Land the session's one flight on this agent, not on its last tab
 		# followed by a second tab switch mid-transition.
@@ -517,14 +532,14 @@ func _focus_away(target: Dictionary) -> void:
 			if not is_instance_valid(client): return
 			await get_tree().process_frame
 			continue
-		if host.workspace_layout.containing(key) >= 0:
+		var receiver := _monitor_target(host, key)
+		if is_instance_valid(receiver) and receiver.workspace_layout.containing(key) >= 0:
+			host = receiver
 			if host.is_inside_tree():
 				host.get_window().show()
 				host.get_window().grab_focus()
-			host.reveal_pane(key)
-			# The arrival normally lands framed on the pane already; pan if not.
-			if is_instance_valid(host.workspace_view):
-				host.workspace_view.reveal_navigation_target(key)
+			# A shared host may need to open the computer that owns this pane.
+			_reveal(host, key)
 			return
 		await get_tree().process_frame
 

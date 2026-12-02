@@ -42,7 +42,8 @@ class API extends RefCounted:
 class Application extends Node:
 	var agents: Node
 	var hosts: Array = []
-	func agent_catalog_groups() -> Array: return preload("res://scenes/session/SessionsList.gd").collect(hosts, [])
+	var parked: Array = []
+	func agent_catalog_groups() -> Array: return preload("res://scenes/session/SessionsList.gd").agent_scopes(hosts, parked)
 	func session_hosts() -> Array: return hosts
 	var agent_api := API.new()
 	var agent_attention := preload("res://scenes/AgentAttention.gd").new()
@@ -199,6 +200,269 @@ func test_catalog_only_agent_keeps_local_focus_and_traversal() -> void:
 	app.free()
 	host.free()
 	peer.free()
+
+class Federation extends Node:
+	var connections: Array = []
+	var owners: Dictionary = {}
+	var selected: Node
+
+class FederatedClient extends Node:
+	var federated := true
+
+## Mirrors RemoteManager.reveal_pane: a pane owned by another computer opens it first.
+class FederatedManager extends Node:
+	var federation: Federation
+	var opened: Array[String] = []
+	func reveal_pane(pane: String) -> void:
+		var host: Node = get_child(0).get_child(0)
+		var owner: Node = federation.owners.get(host.workspace_layout.containing(pane))
+		if owner != null and owner != federation.owners.get(host.workspace_layout.active): opened.append(pane)
+		host.reveal_pane(pane)
+
+func test_catalog_only_agent_on_another_computer_opens_it_through_the_shared_host() -> void:
+	var app := Application.new()
+	var peers: Array[Peer] = [Peer.new(), Peer.new()]
+	peers[0].url = "test://office"
+	peers[0].workspace = "$1"
+	peers[0].available_sessions = [{"id":"$1","agents":[]}]
+	peers[1].url = "test://studio"
+	peers[1].epoch = "studio-epoch"
+	peers[1].available_sessions = [{"id":"$2","agents":[{"pane":8,"provider":"claude","status":"idle"}]}]
+	var federation := Federation.new()
+	federation.connections = peers
+	federation.selected = peers[0]
+	# Client-local pane and tab IDs share one space.
+	federation.owners = {1: peers[0], 21: peers[0], 8: peers[1], 22: peers[1]}
+	var manager := FederatedManager.new()
+	manager.federation = federation
+	var client := FederatedClient.new()
+	var host := SessionHost.new()
+	manager.add_child(client)
+	client.add_child(host)
+	host.session_backend.connection = federation
+	host.workspace_layout.tabs = [
+		{"id":21, "tree":{"windows":[{"pane":"t1","shown":true}]}},
+		{"id":22, "tree":{"windows":[{"pane":"t8","shown":true}]}}]
+	host.workspace_layout.active = 21
+	app.hosts = [host]
+	app.agent_attention.in_view = func(h): return h == host
+	var panel := preload("res://scenes/Agents.gd").new()
+	panel.application = app
+	panel._sounds = {"enabled": false}
+	panel.refresh()
+	var id := JSON.stringify([peers[1].url, peers[1].epoch, 8])
+	expect(panel._away.has(id) and not panel._owners.has(id), "The other computer's agent is catalog-only")
+	panel.focus(id)
+	expect(manager.opened == ["t8"] and host.revealed == "t8", "Selecting it opens its computer through the shared reveal")
+	expect(host.workspace_view.revealed == ["t8"], "The arrival uses the same Main/pan reveal as prefix navigation")
+	panel.free()
+	app.free()
+	manager.free()
+	federation.free()
+	for peer in peers: peer.free()
+
+class DesktopClient extends Node:
+	var federated := false
+	var host: Node
+
+class Presentation extends RefCounted:
+	var parked := false
+
+class DesktopApplication extends Application:
+	var presented: Array = []
+	func desktop_presentation(client: Node) -> RefCounted:
+		var view := Presentation.new()
+		view.parked = client.get("parked") == true
+		return view
+	func present_desktop_client(client: Node, _flight := true, _focus_wire := -1) -> void:
+		presented.append(client)
+		client.present()
+
+class SessionSwitchPeer extends Peer:
+	var on_switch: Callable
+	func request_action(_kind: String, values: Dictionary = {}, _timeout_msec := 10000) -> Dictionary:
+		workspace = values.name
+		on_switch.call()
+		return {"type":"ack"}
+
+func test_catalog_only_target_opens_in_its_own_epochs_window() -> void:
+	for reversed in [false, true]:
+		var app := DesktopApplication.new()
+		var hosts: Array[SessionHost] = [SessionHost.new(), SessionHost.new()]
+		var peers: Array[SessionSwitchPeer] = [SessionSwitchPeer.new(), SessionSwitchPeer.new()]
+		var clients: Array[DesktopClient] = [DesktopClient.new(), DesktopClient.new()]
+		for i in 2:
+			peers[i].url = "test://shared"
+			peers[i].epoch = "epoch%d" % i
+			peers[i].available_sessions = [{"id":"$2","agents":[]}]
+			clients[i].host = hosts[i]
+			clients[i].add_child(hosts[i])
+			hosts[i].session_backend.connection = peers[i]
+			hosts[i].workspace_layout.active = 1
+			hosts[i].workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t3","shown":true}]}}]
+		# Only the target epoch lists pane 3, in a session no window attaches.
+		peers[0].available_sessions.append({"id":"$1","agents":[{"pane":3,"provider":"claude","status":"waiting"}]})
+		hosts[0].workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t1","shown":true}]}}]
+		peers[0].on_switch = func(): hosts[0].workspace_layout.tabs = [{"id":2,"tree":{"windows":[{"pane":"t3","shown":true}]}}]
+		app.hosts = [hosts[1], hosts[0]] if reversed else [hosts[0], hosts[1]]
+		app.agent_attention.in_view = func(_h): return false
+		var panel := preload("res://scenes/Agents.gd").new()
+		panel.application = app
+		panel._sounds = {"enabled": false}
+		panel.refresh()
+		var id := JSON.stringify([peers[0].url, peers[0].epoch, 3])
+		expect(panel._away.has(id) and panel._away[id].client == clients[0], "The catalog-only target keeps its own epoch's desktop client: reversed=%s" % reversed)
+		panel.focus(id)
+		expect(peers[0].workspace == "$1" and hosts[0].revealed == "t3" and hosts[1].revealed.is_empty(),
+			"The same-numbered pane opens on the target epoch, not the other window: reversed=%s" % reversed)
+		panel.free()
+		app.free()
+		for client in clients: client.free()
+		for peer in peers: peer.free()
+
+## A view released from its window and parked without a host.
+class ParkedClient extends DesktopClient:
+	var parked := true
+	var connection: Node
+	var settings := {}
+	func present() -> void:
+		parked = false
+		var view := SessionHost.new()
+		add_child(view)
+		view.session_backend.connection = connection
+		view.workspace_layout.active = 1
+		view.workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t6","shown":true}]}}]
+		host = view
+
+func test_hostless_parked_attachment_wins_over_switching_the_active_window() -> void:
+	var app := DesktopApplication.new()
+	var active := SessionHost.new()
+	var peers: Array[SessionSwitchPeer] = [SessionSwitchPeer.new(), SessionSwitchPeer.new()]
+	var switches := []
+	for i in 2:
+		peers[i].url = "test://shared"
+		peers[i].workspace = ["$1", "$2"][i]
+		peers[i].available_sessions = [{"id":"$1","agents":[]},{"id":"$2","agents":[{"pane":6,"provider":"claude","status":"waiting"}]}]
+		peers[i].on_switch = func(): switches.append(peers[i].workspace)
+	var owner := DesktopClient.new()
+	owner.host = active
+	owner.add_child(active)
+	active.session_backend.connection = peers[0]
+	active.workspace_layout.active = 1
+	active.workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t1","shown":true}]}}]
+	var parked := ParkedClient.new()
+	parked.connection = peers[1]
+	app.hosts = [active]
+	app.parked = [parked]
+	app.agent_attention.in_view = func(h): return h == active
+	var panel := preload("res://scenes/Agents.gd").new()
+	panel.application = app
+	panel._sounds = {"enabled": false}
+	panel.refresh()
+	var id := JSON.stringify(["test://shared", peers[0].epoch, 6])
+	expect(panel._away.has(id) and panel._away[id].client == parked and panel._away[id].peer == peers[1],
+		"The $2 agent routes to the hostless parked view already attached to $2")
+	panel.focus(id)
+	expect(switches.is_empty() and peers[0].workspace == "$1", "The active window stays on $1")
+	expect(app.presented == [parked] and parked.host.revealed == "t6", "The parked view is presented and reveals the agent")
+	parked.parked = true
+	parked.host.free()
+	peers[1].catalog_revision += 1
+	peers[1].available_sessions.append({"id":"$3","agents":[{"pane":9,"provider":"pi","status":"busy"}]})
+	app.agents = panel
+	app.agent_attention.refresh()
+	expect(panel._away.has(JSON.stringify(["test://shared", peers[0].epoch, 9])),
+		"A newer inventory delivered only to the hostless parked view still lists its agents")
+	panel.free()
+	app.free()
+	owner.free()
+	parked.free()
+	for peer in peers: peer.free()
+
+class TunnelClient extends DesktopClient:
+	var settings := {"transient": true, "credential_id": "ssh:office"}
+
+func test_second_ssh_tunnel_sharing_a_profile_keeps_its_background_agents() -> void:
+	var app := DesktopApplication.new()
+	var hosts: Array[SessionHost] = [SessionHost.new(), SessionHost.new()]
+	var peers: Array[SessionSwitchPeer] = [SessionSwitchPeer.new(), SessionSwitchPeer.new()]
+	var clients: Array[TunnelClient] = [TunnelClient.new(), TunnelClient.new()]
+	for i in 2:
+		# One server reached through two local tunnels: same epoch, different URLs.
+		peers[i].url = "test://tunnel-%s" % ["a", "b"][i]
+		peers[i].epoch = "office-epoch"
+		peers[i].available_sessions = [{"id":"$2","agents":[]}]
+		clients[i].host = hosts[i]
+		clients[i].add_child(hosts[i])
+		hosts[i].session_backend.connection = peers[i]
+		hosts[i].workspace_layout.active = 1
+		hosts[i].workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t1","shown":true}]}}]
+	peers[0].available_sessions = [
+		{"id":"$2","agents":[{"pane":5,"provider":"pi","status":"busy"}]},
+		{"id":"$1","agents":[{"pane":3,"provider":"claude","status":"waiting"}]}]
+	peers[0].on_switch = func(): hosts[0].workspace_layout.tabs = [{"id":2,"tree":{"windows":[{"pane":"t3","shown":true}]}}]
+	app.hosts = hosts
+	app.agent_attention.in_view = func(_h): return false
+	var panel := preload("res://scenes/Agents.gd").new()
+	panel.application = app
+	panel._sounds = {"enabled": false}
+	panel.refresh()
+	var away := JSON.stringify([peers[0].url, peers[0].epoch, 3])
+	var attached := JSON.stringify([peers[0].url, peers[0].epoch, 5])
+	expect(panel._away.has(away) and panel._away[away].client == clients[0], "The first tunnel's background agent stays listed under its shared profile")
+	expect(panel._away.has(attached) and panel._away[attached].peer == peers[0] and panel._away[attached].host == hosts[0],
+		"Its attached session routes through its own tunnel, not the other tunnel's row")
+	panel.focus(away)
+	expect(hosts[0].revealed == "t3" and hosts[1].revealed.is_empty(), "Selecting it opens in the first tunnel's window")
+	panel.free()
+	app.free()
+	for client in clients: client.free()
+	for peer in peers: peer.free()
+
+func test_background_agent_uses_its_scopes_attached_window_when_another_epoch_shares_the_session() -> void:
+	var app := DesktopApplication.new()
+	# Older epoch A shows $1 in A1 and $2 in A2; newer epoch B also shows $2.
+	var scopes := [["a", "$1"], ["a", "$2"], ["b", "$2"]]
+	var hosts: Array[SessionHost] = []
+	var peers: Array[SessionSwitchPeer] = []
+	var clients: Array[DesktopClient] = []
+	var switches := []
+	for scope in scopes:
+		var host := SessionHost.new()
+		var peer := SessionSwitchPeer.new()
+		var client := DesktopClient.new()
+		peer.url = "test://shared"
+		peer.epoch = scope[0]
+		peer.workspace = scope[1]
+		peer.available_sessions = [{"id":"$1","agents":[]},{"id":"$2","agents":[]}]
+		peer.on_switch = func(): switches.append(peer.workspace)
+		client.host = host
+		client.add_child(host)
+		host.session_backend.connection = peer
+		host.workspace_layout.active = 1
+		host.workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t1","shown":true}]}}]
+		hosts.append(host)
+		peers.append(peer)
+		clients.append(client)
+	# Only epoch A lists pane 6, and A2 has not presented it yet.
+	for i in 2: peers[i].available_sessions[1].agents = [{"pane":6,"provider":"claude","status":"waiting"}]
+	app.hosts = hosts
+	app.agent_attention.in_view = func(_h): return false
+	var panel := preload("res://scenes/Agents.gd").new()
+	panel.application = app
+	panel._sounds = {"enabled": false}
+	panel.refresh()
+	var id := JSON.stringify(["test://shared", "a", 6])
+	expect(panel._away.has(id) and panel._away[id].host == hosts[1] and panel._away[id].client == clients[1],
+		"The catalog-only agent routes to its own epoch's attached $2 window")
+	hosts[1].workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t6","shown":true}]}}]
+	panel.focus(id)
+	expect(switches.is_empty() and peers[0].workspace == "$1", "Selecting it leaves A1 on its own session")
+	expect(hosts[1].revealed == "t6" and hosts[0].revealed.is_empty() and hosts[2].revealed.is_empty(), "A2 reveals the agent")
+	panel.free()
+	app.free()
+	for client in clients: client.free()
+	for peer in peers: peer.free()
 
 
 func test_selected_agent_is_scoped_to_each_presented_window_without_keyboard_focus() -> void:
@@ -843,6 +1107,8 @@ func test_connected_panes_form_a_tree_under_the_first_agent() -> void:
 	controller.focus_key(subs[0].host_id, subs[0].key)
 	expect(host.focused == "t2" and host.revealed == "t2", "Clicking a connected pane reveals and focuses it")
 	expect(host.workspace_view.revealed == ["t2"], "Agent selection uses the same Main/pan reveal as prefix navigation")
+	controller.focus(subs[3].row_id)
+	expect(host.focused == "t4", "Nested agent identity reveals its pane even when it has no top-level row")
 	controller.free()
 	connection.free()
 	host.free()

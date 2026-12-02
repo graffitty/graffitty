@@ -55,6 +55,10 @@ func play() -> void:
 	check(group.destination(pane, Vector2(-100000, -100000)) == -1, "Releasing on the desktop selects no subtab")
 	await drag(handle_point, root.get_screen_transform().affine_inverse() * (target - Vector2(root.position)))
 	if not await until(func(): return is_instance_valid(peer.host) and peer.host.workspace_layout.containing(key) >= 0, "Group appears on secondary monitor"): return
+	peer.host.focus_pane(browser_key)
+	if not check(peer.host.pane_focus == browser_key, "Receiving monitor starts focused on the attached browser"): return
+	host.application.agents.focus_key(host.get_instance_id(), key)
+	if not check(peer.host.pane_focus == key and peer.host.workspace_view.pane_rects.has(key), "Agents opens the transferred pane on its receiving monitor"): return
 	var tab: int = peer.host.workspace_layout.containing(key)
 	check(peer.host.workspace_layout.containing(browser_key) == tab, "Attached Chromium travels with terminal")
 	check(vacant(host) and group.families[group.active].get(group.primary) == null, "Last group leaves primary subtab empty")
