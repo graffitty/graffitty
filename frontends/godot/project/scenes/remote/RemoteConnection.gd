@@ -7,7 +7,11 @@ signal chromium_gpu_state_received(session: int, active: bool)
 signal resources_received(session: int, data: Dictionary, interval: float)
 signal storage_changed
 var storage_status: Dictionary = {}
-var lost_connection := false
+var disconnect_reported := false
+var lost_connection := false:
+	set(value):
+		lost_connection = value
+		if not value: disconnect_reported = false
 var _diagnosed_local_start := false
 signal notification_received(session: int, event: Dictionary)
 signal clipboard_received(session: int, event: Dictionary)

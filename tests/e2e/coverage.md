@@ -1107,6 +1107,14 @@ On 2026-12-01, the tester confirmed on a physical Android device that the
 top-center “Serveur” disconnect banner no longer flashed when unlocking into
 Graffitty. The installed build included the reconnect fix from `88ddb4897`.
 
+A later Android report showed one disconnect label per server after the grace
+period. The headless `notifications_smoke.gd` scenario now drives 15
+federated peers through connection loss and failed retries with notification
+history open in French. It checks one card with (x15), the affected server
+names, zero workspace rows, and zero queued or visible toasts. The remote
+authentication suite covers recovery during grace, clear during an outage,
+and a subsequent loss. Physical reproduction of the 15-server case is pending.
+
 A dropped connection used to wait the fixed 3 s retry delay even when the loss
 was only noticed on returning to the app, and a fresh start showed the server
 list until the last server had reconnected. The first reconnect after

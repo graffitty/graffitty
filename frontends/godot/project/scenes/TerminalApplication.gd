@@ -342,6 +342,8 @@ func restore_checkpoint(path: String) -> Dictionary:
 
 
 func _ready() -> void:
+	notifications = preload("res://scenes/AppNotifications.gd").new()
+	add_child(notifications)
 	var handed_over := _hand_over_launch()
 	if handed_over >= 0:
 		forwarded = true
@@ -533,9 +535,6 @@ func _save_presentation() -> void:
 
 func register_host(host: Node) -> void:
 	OS.low_processor_usage_mode = true
-	if notifications == null:
-		notifications = preload("res://scenes/AppNotifications.gd").new()
-		add_child(notifications)
 	if hosts.is_empty():
 		tiling_default = host.tiling_config.enabled
 	if checkpoints == null:

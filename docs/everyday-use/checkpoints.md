@@ -83,6 +83,7 @@ receiving input while Graffitty's recovery files cannot be written. Programs
 inside a terminal can still fail when they need to write their own files.
 
 A newly attached client sees the current warnings for that server. If the
-connection drops before the server reports a cause, the app shows the
-disconnection. Graffitty detects storage failures during file operations
+connection drops before the server reports a cause, **Notifications** records the
+disconnection. Repeated losses share one entry with a count and the affected
+server names. Retrying an offline server leaves the count unchanged. Graffitty detects storage failures during file operations
 without checking free space on a timer.

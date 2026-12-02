@@ -11,6 +11,8 @@ var motion: Tween
 ## History text selects like a terminal; a toast's text is not selectable.
 var body: Control
 var title := Label.new()
+var count_label: Label
+var stamp: Label
 var is_history := false
 var progress_bar: ProgressBar
 var progress_label: Label
@@ -65,8 +67,10 @@ func configure(value: Dictionary, history := false) -> void:
 	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	heading.add_child(title)
 	if history:
-		var stamp := Label.new()
-		stamp.text = str(value.time).substr(11)
+		if value.has("count"):
+			count_label = Label.new()
+			heading.add_child(count_label)
+		stamp = Label.new()
 		stamp.add_theme_color_override("font_color", Color("9aa5bd"))
 		stamp.add_theme_font_size_override("font_size", DesktopText.size(12))
 		heading.add_child(stamp)
@@ -107,6 +111,10 @@ func configure(value: Dictionary, history := false) -> void:
 	refresh()
 
 func refresh() -> void:
+	if stamp != null: stamp.text = str(entry.time).substr(11)
+	if count_label != null:
+		count_label.visible = entry.count > 1
+		count_label.text = "(x%d)" % entry.count
 	remaining = float(entry.timeout)
 	var accent: Color = COLORS.get(entry.level, COLORS.info)
 	(get_theme_stylebox("panel") as StyleBoxFlat).border_color = Color(accent, 0.55)

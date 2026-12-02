@@ -69,8 +69,9 @@ var endpoint := LineEdit.new()
 var secret: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var status := Label.new()
 var storage_rows := VBoxContainer.new()
-var resume_banner_timer: Timer
-var defer_disconnect_banner := false
+var notifications: Node
+var resume_disconnect_timer: Timer
+var defer_disconnect_notice := false
 var loaded_url := ""
 var loaded_secret := ""
 ## Desktop windows remember their own views. RemoteManager supplies its
@@ -81,6 +82,7 @@ var view_state: RefCounted = preload("res://scenes/remote/RemoteViewState.gd").n
 func _ready() -> void:
 	add_to_group("shared_presentations")
 	var application: Node = get_node("/root/TerminalApplication")
+	notifications = application.notifications
 	if not federated and application.opens_windows() and (managed or settings.get("shared_local", false)):
 		server_chooser = func(): application.show_servers(self)
 	get_window().title = "Graffitty"
@@ -167,11 +169,11 @@ func _ready() -> void:
 	add_child(overlay)
 	overlay.add_child(storage_rows)
 	if OS.has_feature("mobile"):
-		resume_banner_timer = Timer.new()
-		resume_banner_timer.one_shot = true
-		resume_banner_timer.wait_time = preload("res://scenes/remote/RemoteConnection.gd").RESUME_GRACE_MSEC / 1000.0
-		add_child(resume_banner_timer)
-		resume_banner_timer.timeout.connect(_set_disconnect_banner_deferred.bind(false))
+		resume_disconnect_timer = Timer.new()
+		resume_disconnect_timer.one_shot = true
+		resume_disconnect_timer.wait_time = preload("res://scenes/remote/RemoteConnection.gd").RESUME_GRACE_MSEC / 1000.0
+		add_child(resume_disconnect_timer)
+		resume_disconnect_timer.timeout.connect(_set_disconnect_notice_deferred.bind(false))
 	storage_rows.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	storage_rows.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	storage_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -419,9 +421,9 @@ func _show_remote_unavailable() -> void:
 	if is_instance_valid(host): host.layout_root.hide()
 	_show_connection_ui()
 
-func _set_disconnect_banner_deferred(value: bool) -> void:
-	if value == defer_disconnect_banner: return
-	defer_disconnect_banner = value
+func _set_disconnect_notice_deferred(value: bool) -> void:
+	if value == defer_disconnect_notice: return
+	defer_disconnect_notice = value
 	_refresh_storage()
 
 func _refresh_storage() -> void:
@@ -430,8 +432,14 @@ func _refresh_storage() -> void:
 		row.queue_free()
 	var peers: Array = connection.connections if federated else [connection]
 	for peer in peers:
-		if peer.lost_connection and defer_disconnect_banner: continue
-		if peer.storage_status.is_empty() and not peer.lost_connection: continue
+		var name_text := str(peer.display_name)
+		if name_text.is_empty(): name_text = str(peer.server_hostname)
+		if peer.lost_connection:
+			if not defer_disconnect_notice and not peer.disconnect_reported and notifications != null:
+				peer.disconnect_reported = true
+				notifications.record_disconnect(name_text)
+			continue
+		if peer.storage_status.is_empty(): continue
 		var panel := PanelContainer.new()
 		storage_rows.add_child(panel)
 		var column := VBoxContainer.new()
@@ -439,20 +447,15 @@ func _refresh_storage() -> void:
 		var label := Label.new()
 		column.add_child(label)
 		var lines := PackedStringArray()
-		var name_text := str(peer.display_name)
-		if name_text.is_empty(): name_text = str(peer.server_hostname)
 		if not name_text.is_empty(): lines.append(name_text)
-		if peer.lost_connection:
-			lines.append(tr("Server disconnected"))
-		else:
-			for key in peer.storage_status:
-				var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
-				var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
-				lines.append("%s · %s" % [target, reason])
-			var retry := Button.new()
-			retry.text = tr("Retry")
-			retry.pressed.connect(func(): peer.request_action("storage_retry"))
-			column.add_child(retry)
+		for key in peer.storage_status:
+			var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
+			var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
+			lines.append("%s · %s" % [target, reason])
+		var retry := Button.new()
+		retry.text = tr("Retry")
+		retry.pressed.connect(func(): peer.request_action("storage_retry"))
+		column.add_child(retry)
 		label.text = "\n".join(lines)
 
 func _status(message: String) -> void:
@@ -1650,7 +1653,7 @@ func _exit_tree() -> void:
 	connection.set_block_signals(true)
 	connection.disconnect_remote()
 	# Startup validation can exit before _ready attaches these owned nodes.
-	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows]:
+	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows, view_save_timer]:
 		if is_instance_valid(node) and node.get_parent() == null: node.free()
 
 
@@ -1761,17 +1764,17 @@ func _notification_body(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_view()
 		stream_background = true
-		if is_instance_valid(resume_banner_timer):
-			resume_banner_timer.stop()
-			_set_disconnect_banner_deferred(true)
+		if is_instance_valid(resume_disconnect_timer):
+			resume_disconnect_timer.stop()
+			_set_disconnect_notice_deferred(true)
 		_release_video_decoders()
 		if is_instance_valid(host): _subscribe()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
 		stream_background = false
-		if is_instance_valid(resume_banner_timer):
+		if is_instance_valid(resume_disconnect_timer):
 			# A suspended socket may fail on the first poll after unlock.
-			_set_disconnect_banner_deferred(true)
-			resume_banner_timer.start()
+			_set_disconnect_notice_deferred(true)
+			resume_disconnect_timer.start()
 		# Also on resume: a pause notification can be missed, and the
 		# resubscribe below is what restarts every stream at a keyframe.
 		_release_video_decoders()
