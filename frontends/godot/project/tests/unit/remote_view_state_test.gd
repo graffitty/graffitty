@@ -157,3 +157,22 @@ func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void
 	DirAccess.remove_absolute(original_path)
 	app.notifications = previous_service
 	service.free()
+
+func test_capacity_failures_explain_the_local_autosave_once_per_cause() -> void:
+	var views := store()
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var previous: Node = app.notifications
+	var service := preload("res://scenes/AppNotifications.gd").new()
+	app.notifications = service
+	for cause in ["full", "quota"]:
+		for attempt in 2:
+			views._save_failed({"cause": cause, "detail": "write failed"})
+		var entry: Dictionary = service.history.back()
+		expect(entry.localization.title == ("Storage full" if cause == "full" else "Storage quota exceeded"),
+			"The warning names the filesystem's cause")
+		expect(entry.localization.body.contains("this device") and entry.level == "warning",
+			"The notification identifies the device that needs free space")
+	expect(service.history.size() == 2, "Each distinct cause is reported once across retries")
+	Views.warned_paths.erase(views.path)
+	app.notifications = previous
+	service.free()
