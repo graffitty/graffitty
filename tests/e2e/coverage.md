@@ -2097,6 +2097,11 @@ unverified. These changes have not been installed into the production app.
 
 ### Graffitty monitor subtabs (DI-06)
 
+The macOS `monitor-session-switch` replay switched two native windows with
+swapped slots into a fresh session, then selected the original session from
+the secondary window. Both switches kept the same windows and slot assignments.
+The secondary window retained its size and position.
+
 The `monitor-subtabs` scenario in `tests/chromium/test_godot_shared_gpu.py`
 passed on macOS with native windows, a private server, and a live terminal
 and Chromium. It exercised a pane-header drop inside a resized and repositioned window, independent subtab pan

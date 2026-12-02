@@ -153,6 +153,9 @@ func _ready() -> void:
 		if not federated:
 			view_state.remember_session(connection)
 			primary_presentation = true
+			if get_window().has_meta(&"monitor_subtabs"):
+				var group: Node = get_window().get_meta(&"monitor_subtabs")
+				if self in group.clients.values(): primary_presentation = group.clients[group.primary] == self
 			presentation_tabs.clear()
 		pending_focus = -1
 		pending_focus_from = -1

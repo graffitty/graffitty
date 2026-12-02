@@ -411,8 +411,14 @@ func focus_key(host_id: int, key: String) -> void:
 	if not is_instance_valid(host): return
 	host = _present(host)
 	if not is_instance_valid(host): return
-	host = _monitor_target(host, key)
-	if not is_instance_valid(host): return
+	var receiver := _monitor_target(host, key)
+	var generation := _focus_generation
+	var deadline := Time.get_ticks_msec() + 10000
+	while not is_instance_valid(receiver):
+		await get_tree().process_frame
+		if generation != _focus_generation or not is_instance_valid(host) or Time.get_ticks_msec() >= deadline: return
+		receiver = _monitor_target(host, key)
+	host = receiver
 	var window: Window = host.get_window() if host.is_inside_tree() else null
 	if window != null: window.grab_focus()
 	_reveal(host, key)
@@ -420,6 +426,11 @@ func focus_key(host_id: int, key: String) -> void:
 func _monitor_target(host: Node, key: String) -> Node:
 	if not host.is_inside_tree() or not host.get_window().has_meta(&"monitor_subtabs"): return host
 	var group: Node = host.get_window().get_meta(&"monitor_subtabs")
+	if group.switching_session:
+		for view in group.clients.values():
+			if view.connection.session_view_ready(group.workspace) and is_instance_valid(view.host) and view.host.workspace_layout.containing(key) >= 0:
+				return view.host
+		return null
 	if group.starting or group.stopping or group.families.is_empty(): return host
 	var client: Node = DesktopView.owner_of(host)
 	if client.connection.workspace != group.workspace: return host
@@ -429,6 +440,7 @@ func _monitor_target(host: Node, key: String) -> Node:
 	var slot: int = group.families[family].find_key(tab)
 	for index in group.windows:
 		if group.slot_for(index) == slot:
+			if not group.clients[index].connection.session_view_ready(group.workspace): return null
 			if family != group.active: group.select_family(family)
 			return group.clients[index].host
 	# Its subtab is currently hidden. Reveal it in the invoking window.
@@ -501,8 +513,7 @@ func _focus_away(target: Dictionary) -> void:
 	if not is_instance_valid(host) and not is_instance_valid(client): return
 	if is_instance_valid(host) and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
 		var group: Node = host.get_window().get_meta(&"monitor_subtabs")
-		# A secondary view is filtered to one slot and closes on a session change.
-		# Switch through the persistent primary when this session is elsewhere.
+		# Start a group session switch through its primary connection.
 		if peer.workspace != target.session and group.clients[group.primary].connection.url == peer.url and group.clients[group.primary].connection.epoch == peer.epoch:
 			client = group.clients[group.primary]
 			host = client.host
@@ -519,7 +530,7 @@ func _focus_away(target: Dictionary) -> void:
 			if is_instance_valid(host): host.remove_meta("session_switch_focus")
 			push_warning("Could not switch to session " + target.session)
 			return
-	var deadline := Time.get_ticks_msec() + 5000
+	var deadline := Time.get_ticks_msec() + 10000
 	while generation == _focus_generation and is_instance_valid(peer) and peer.connected and Time.get_ticks_msec() < deadline:
 		var key := PaneAddress.key((peer.local_id(target.pane) if peer.has_method("local_id") else target.pane))
 		if not peer.session_view_ready(target.session):

@@ -26,6 +26,9 @@ func play() -> void:
 		return (host.workspace_layout.active == group.view_id(group.active, index)
 			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
 	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
+	if OS.get_environment("GRAFFITTY_TEST_MONITOR_SESSION_SWITCH") == "1":
+		await verify_session_switch(group)
+		return
 	group.select_subtab(root, initial_family, 0)
 	var peer: Node = group.clients[index]
 	var showing_original := func():
@@ -370,6 +373,40 @@ func play() -> void:
 	remote_bar._choose_slot(client.host.workspace_layout.active, 0)
 	check(client.host.workspace_layout.active == first_anchor, "Remote empty Main View returns to its populated sibling")
 	remote_window.queue_free()
+
+func verify_session_switch(group: Node) -> bool:
+	var original_session: String = group.workspace
+	var primary_peer: Node = group.clients[0].connection
+	var windows: Dictionary = group.windows.duplicate()
+	var slots: Dictionary = group.assignments.duplicate()
+	var secondary: Window = windows[1]
+	var bounds := Rect2i(secondary.position, secondary.size)
+	var delayed: Node = group.clients[1].connection
+	delayed.set_process(false)
+	var created: Dictionary = await primary_peer.request_action("session_new", {"name":"monitor-switch-target"})
+	if not check(created.type != "error", "Create another session with its default monitor layout"): return false
+	var destination: String = primary_peer.workspace
+	var primary_ready := await until(func():
+		var current: Node = root.get_meta(&"monitor_subtabs") if root.has_meta(&"monitor_subtabs") else null
+		return current != null and current.workspace == destination and not current.get("switching_session") and primary_peer.session_view_ready(destination),
+		"The primary applies the destination layout while the secondary connection is delayed")
+	if is_instance_valid(delayed): delayed.set_process(true)
+	if not primary_ready: return false
+	var follows := func(session: String):
+		var current: Node = root.get_meta(&"monitor_subtabs") if root.has_meta(&"monitor_subtabs") else null
+		if current == null or current.workspace != session or current.windows != windows: return false
+		for i in current.clients:
+			var client: Node = current.clients[i]
+			if not client.connection.session_view_ready(session) or not is_instance_valid(client.host): return false
+			if current.families.is_empty() or client.host.workspace_layout.active != current.view_id(current.active, current.slot_for(i)): return false
+			if preload("res://scenes/remote/SubtabView.gd").layout(client.connection.topology.workspace_state).get("positions", []).size() < windows.size(): return false
+		return current.assignments == slots
+	if not await until(func(): return follows.call(destination), "Both monitor views follow the new session"): return false
+	app.mods._publish_sessions()
+	app.mods.run(group.clients[1].host, "SelectSession", {"server":primary_peer.url, "session":original_session})
+	if not await until(func(): return follows.call(original_session), "Selecting a session from a secondary monitor brings all views back"): return false
+	return check(secondary.visible and Rect2i(secondary.position, secondary.size) == bounds and not group.clients[1].primary_presentation,
+		"The same secondary window keeps its position, size and subtab")
 
 func tr_monitor(index: int) -> String:
 	return TranslationServer.translate("Monitor %d") % (index + 1)

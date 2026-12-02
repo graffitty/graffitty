@@ -8,6 +8,8 @@
 4. Drag a tab along either strip to reorder the family in every window. Drop a tab header onto another monitor window to swap the two subtab views. Panels start in the original window. Drag a panel by its header to an edge of any monitor window and release when its docking preview appears. Switch tabs to change the tab family across monitors. Moving the last group leaves the original Main View and tab bar open. Drag a group back onto that canvas, or use **+** in either window to open a new tab there.
 5. Choose **View → Multi-Monitor** again to leave the mode. Closing one window reduces **Number of Windows** by one. If you close the original window, its dock moves to a surviving view. Use the tab’s context menu to access its other subtabs in the original window. Reopening the mode in the same session window restores their monitor assignments.
 
+Selecting another session on the same server brings every monitor window to that session. Each window keeps its position and assigned subtab.
+
 ### Add or switch subtabs
 
 1. Choose **View → Number of Windows** and enter the total, including the original window. Several windows can share one physical monitor.
