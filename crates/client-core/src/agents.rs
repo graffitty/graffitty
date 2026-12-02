@@ -131,7 +131,9 @@ impl Agents {
             let old = self.agents.get(&item.id);
             let observed_change = old.is_some_and(|a| a.word != next);
             let event = item.attention.as_ref().map(|attention| attention.event.as_str());
-            if let Some(sound) = alert(old, status, event, item.looking) {
+            if let Some(sound) = alert(old, status, event, item.looking)
+                && !alerts.iter().any(|queued| queued == sound)
+            {
                 alerts.push(sound.to_owned());
             }
             // The caller may project the receipt before the focus update.
@@ -220,6 +222,18 @@ mod tests {
         let mut items = input("idle", looking, focused);
         items[0].attention = Some(AgentAttention { event: event.into(), kind: AttentionKind::Completed, seen });
         items
+    }
+    #[test] fn simultaneous_waiting_agents_share_one_sound() {
+        let mut agents = Agents::default();
+        let waiting: Vec<_> = (1..=15).map(|n| {
+            let mut agent = input("waiting", false, false).pop().unwrap();
+            agent.id = format!("server/epoch/{n}");
+            agent
+        }).collect();
+        let (rows, sounds) = agents.observe(waiting.clone(), 1);
+        assert_eq!(rows.len(), 15);
+        assert_eq!(sounds, ["blocked"]);
+        assert!(agents.observe(waiting, 2).1.is_empty());
     }
     #[test] fn done_holds_until_leaving_without_resetting_duration() {
         let mut a = Agents::default();

@@ -27,7 +27,9 @@ impl AttentionAudio {
         if !(8000..=192000).contains(&rate) || frames.is_empty() || frames.len() > rate as usize * 10 {
             return "Invalid attention audio (maximum 10 seconds)".into();
         }
-        if self.active >= 4 { return "Too many concurrent attention sounds".into(); }
+        // A burst can span several refreshes. Alerts already playing provide
+        // the cue, so excess requests finish without opening another stream.
+        if self.active >= 4 { return GString::new(); }
         let pcm: Vec<[f32; 2]> = frames.as_slice().iter().map(|v| [v.x, v.y]).collect();
         if pcm.iter().flatten().any(|v| !v.is_finite()) { return "Invalid audio samples".into(); }
         let tx = self.tx.clone();
