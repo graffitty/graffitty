@@ -1935,9 +1935,7 @@ func remove_terminal_tab(index: int) -> void:
 			definitions.append({ "id": surfaces[i].session_id, "label": tr("Terminal %d") % (i + 1) })
 	host.set_tabs(definitions)
 	if removing_active:
-		active = -1
-		term = null
-		term_vp = null
+		_clear_active_terminal()
 		# The destination session selects its own surface after its tabs exist.
 		if not host.session_switch_in_progress: _goto(next_active, true)
 	else:
@@ -2144,9 +2142,17 @@ func enter_empty_workspace() -> void:
 	if is_instance_valid(term): term.release_focus()
 	for pair in host.sessions.values():
 		preload("res://scenes/TerminalViewportInput.gd").set_disabled(pair.vp, true)
+	_clear_active_terminal()
+
+func _clear_active_terminal() -> void:
 	active = -1
 	term = null
 	term_vp = null
+	_bind_terminal_effects()
+
+func _bind_terminal_effects() -> void:
+	if terminal_effects != null:
+		terminal_effects.bind_terminal(term, fx_mat, _effect_surface_frame, _terminal_presentation_frame)
 
 func _focus_session(index: int) -> void:
 	var pair: Dictionary = host.session_for(index, self)
@@ -2157,8 +2163,7 @@ func _focus_session(index: int) -> void:
 		term = pair.term
 		fx_cell_px = _terminal_cell_px()
 		_apply_terminal_config()
-		if terminal_effects != null:
-			terminal_effects.bind_terminal(term, fx_mat, _effect_surface_frame, _terminal_presentation_frame)
+		_bind_terminal_effects()
 	host.activate_session(pair)
 	term.call_deferred("grab_focus")
 
@@ -2491,8 +2496,7 @@ func _goto(idx: int, instant: bool) -> void:
 		# Keep the node position at its authored placement.
 		wall.visible = true
 
-	if terminal_effects != null:
-		terminal_effects.bind_terminal(term, fx_mat, _effect_surface_frame, _terminal_presentation_frame)
+	_bind_terminal_effects()
 	if host == null and tabs != null and tabs.current_tab != idx:
 		tabs.current_tab = idx
 

@@ -205,9 +205,7 @@ func remove_terminal_tab(index: int) -> void:
 	if not removing_active:
 		active -= 1 if index < active else 0
 		return
-	active = -1
-	term = null
-	term_vp = null
+	_clear_active_terminal()
 	if host.session_switch_in_progress:
 		return
 	var next := _surface_for_session(selected)
@@ -230,6 +228,10 @@ func _initial_terminal() -> int:
 		return PaneAddress.id(focused)
 	return _first_terminal(group)
 
+func _bind_terminal_effects() -> void:
+	if effects_2d != null:
+		effects_2d.bind_terminal(term,fx_mat,func(uv): return uv * _sheet_size(),_terminal_presentation_frame)
+
 func _focus_session(index: int) -> void:
 	var pair: Dictionary = host.session_for(index,self)
 	if pair.is_empty(): return
@@ -238,7 +240,7 @@ func _focus_session(index: int) -> void:
 		term_vp = pair.vp
 		_apply_terminal_config()
 		fx_cell_px = _terminal_cell_px()
-		effects_2d.bind_terminal(term,fx_mat,func(uv): return uv * _sheet_size(),_terminal_presentation_frame)
+		_bind_terminal_effects()
 	host.activate_session(pair)
 	term.call_deferred("grab_focus")
 
