@@ -184,6 +184,12 @@ func play() -> void:
 	if not await until(func(): return host.workspace_layout.containing(key) == occupied and host.layout_root.visible, "Picker switches the occupied subtab into the invoking monitor"): return
 	check(is_equal_approx(primary_view.navigation_zoom, other_zoom), "Subtab keeps its zoom when moved to another window")
 	bar._show_window_menu(occupied)
+	check(bar.window_menu.get_item_index(3) >= 0, "Populated tab offers Close Tab alongside the subtab picker")
+	bar.window_menu.hide()
+	bar.window_menu.id_pressed.emit(3)
+	if not await until(func(): return is_instance_valid(host.close_dialog), "Close Tab asks before closing a tab containing Chromium"): return
+	host.close_dialog.hide()
+	bar._show_window_menu(occupied)
 	bar.window_menu.hide()
 	bar._choose_menu_item(10)
 	if not await until(func(): return host.workspace_layout.containing(independent) == original, "Picker swaps the primary subtab back"): return

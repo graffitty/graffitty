@@ -399,11 +399,13 @@ func _show_window_menu(id: int) -> void:
 	if id >= 0: window_menu.add_item(tr("Rename Tab…"), 2)
 	if id >= 0 and host.application.opens_windows():
 		window_menu.add_item(tr("Move Tab to New Window"), 0)
+	if id >= 0: window_menu.add_item(tr("Close Tab"), 3)
 	preload("res://scenes/input/PointerPopup.gd").open(window_menu)
 
 func _choose_menu_item(action: int) -> void:
 	if action == 0: host.detach_session.call_deferred(context_id)
 	elif action == 2: host.rename_tab.call_deferred(context_id)
+	elif action == 3 and context_id >= 0: host.request_close_tab.call_deferred(context_id)
 	elif slot_actions.has(action): _choose_slot(context_id, slot_actions[action])
 
 func _choose_slot(id: int, slot: int) -> void:
