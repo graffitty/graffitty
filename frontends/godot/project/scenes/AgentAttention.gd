@@ -17,6 +17,8 @@ var application  # TerminalApplication: hosts and agent_api
 var _core: RefCounted = ClassDB.instantiate("AgentAttentionCore") if ClassDB.class_exists("AgentAttentionCore") else null
 var _remote_cores := {}
 var _queued := false
+var _navigation_hosts := {}
+var _visible_by_host := {}
 var _acknowledging: Dictionary = {}
 var _receipt_owners: Dictionary = {}
 var _activity: Dictionary = {}
@@ -52,7 +54,42 @@ func watch_graph(graph: Object) -> void:
 func queue_refresh() -> void:
 	if _queued: return
 	_queued = true
-	refresh.call_deferred()
+	_flush_refresh.call_deferred()
+
+
+## Camera movement affects attention only when a terminal enters or leaves view.
+## Sample visibility after the camera update, once per host per deferred batch.
+func queue_navigation(host: Node) -> void:
+	if _queued: return
+	if _navigation_hosts.is_empty(): _flush_navigation.call_deferred()
+	_navigation_hosts[host.get_instance_id()] = true
+
+
+func _flush_refresh() -> void:
+	if _queued: refresh()
+
+
+func _flush_navigation() -> void:
+	var pending := _navigation_hosts
+	_navigation_hosts = {}
+	if _queued: return
+	for id: int in pending:
+		var host := instance_from_id(id) as Node
+		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
+		var visible := _visible_panes(host)
+		var previous: Array = _visible_by_host.get(id, [])
+		if visible == previous: continue
+		_visible_by_host[id] = visible
+		# Across views, visibility also selects the preferred route to a shared agent.
+		if application.hosts.size() > 1:
+			refresh()
+			return
+		for key in visible:
+			if key in previous: continue
+			var event: Variant = attention(host, key)
+			if event is Dictionary and not event.seen:
+				refresh()
+				return
 
 
 ## True only while the user can actually see the host's active tab.
@@ -62,17 +99,21 @@ static func host_in_view(host: Node) -> bool:
 	return bool(host.get("presentation_active")) and window.visible and window.has_focus()
 
 
+func _visible_panes(host: Node) -> Array[String]:
+	var visible: Array[String] = []
+	if not in_view.call(host): return visible
+	var tab: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
+	for key in WorkspaceLayout.keys(tab.get("tree", {}), true):
+		if host.is_terminal_pane(key) and host.pane_is_presented(key): visible.append(key)
+	return visible
+
+
 func panes(host: Node) -> Dictionary:
 	var live: Array[String] = []
-	var visible: Array[String] = []
-	var shown: bool = in_view.call(host)
 	for group in host.workspace_layout.tabs:
 		for key in WorkspaceLayout.keys(group.tree):
 			if host.is_terminal_pane(key): live.append(key)
-		if shown and group.id == host.workspace_layout.active:
-			for key in WorkspaceLayout.keys(group.tree, true):
-				if host.is_terminal_pane(key) and host.pane_is_presented(key): visible.append(key)
-	return {"live": live, "visible": visible}
+	return {"live": live, "visible": _visible_panes(host)}
 
 
 static func identity(peer: Node, session: String, wire: int) -> String:
@@ -97,6 +138,8 @@ static func _host_key(host: Node, key: String) -> String:
 
 func refresh() -> void:
 	_queued = false
+	_navigation_hosts.clear()
+	_visible_by_host.clear()
 	if _core == null or application == null or application.agent_api == null: return
 	var live := {}
 	var visible := {}
@@ -112,6 +155,7 @@ func refresh() -> void:
 	for host in application.hosts:
 		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
 		var found := panes(host)
+		_visible_by_host[host.get_instance_id()] = found.visible
 		var backend: Variant = host.get("session_backend")
 		if backend == null or not backend.is_remote:
 			for key in found.live: live[key] = []

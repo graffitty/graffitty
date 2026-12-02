@@ -1568,7 +1568,7 @@ func _configure_terminal_space(presenter: Node) -> void:
 		workspace_view = ui.create_terminal_space(scene)
 		if workspace_view != null:
 			layout_root.add_child(workspace_view)
-			workspace_view.navigation_changed.connect(application.agent_attention.queue_refresh)
+			workspace_view.navigation_changed.connect(application.agent_attention.queue_navigation.bind(self))
 			workspace_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_sync_world_chrome_clip()
 
