@@ -228,10 +228,10 @@ func slot_title(family: int, slot: int) -> String:
 		for peer in clients.values():
 			if not is_instance_valid(peer.host): continue
 			for item in peer.host.get_tabs(true):
-				if int(item.id) == id: return View.label(family, slot) + "  " + str(item.title)
+				if int(item.id) == id: return View.titled_label(family, slot, str(item.title))
 		for tab in clients[primary].connection.topology.tabs:
 			if int(tab.id) == id: title = str(tab.title)
-	return View.label(family, slot) + "  " + title
+	return View.titled_label(family, slot, title)
 
 func select_family(index: int) -> void:
 	if index < 0 or index >= families.size(): return

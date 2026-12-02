@@ -29,6 +29,10 @@ static func label(family: int, slot: int) -> String:
 		suffix += "₀₁₂₃₄₅₆₇₈₉"[digit.to_int()]
 	return str(family + 1) + suffix
 
+## Keep the slot number with the start of its title when a menu row wraps.
+static func titled_label(family: int, slot: int, title: String) -> String:
+	return label(family, slot) + "\u00a0\u00a0" + title
+
 ## Negative IDs belong exclusively to this client's empty Main Views.
 ## Server tabs and panes have nonnegative identities, and -1 means no selection.
 static func empty_id(anchor: int, slot: int) -> int:

@@ -2113,3 +2113,8 @@ ADB-injected long press opened the populated tab menu. A screenshot confirmed
 that both wrapped subtab titles, Rename Tab, and the red Close Tab action fit
 without a scrollbar. The touch-menu smoke test covers scrolling when the
 keyboard leaves only 110 logical pixels.
+
+With the expanded touch-menu width, the same Android workspace displayed its
+second subtab number and full path on one line. All four actions remained
+visible. A narrow-layout regression checks that a longer path begins next to
+its subtab number and fits in two lines.

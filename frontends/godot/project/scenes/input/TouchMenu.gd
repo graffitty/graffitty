@@ -124,7 +124,12 @@ func _fit() -> void:
 	var available := Vector2(bounds.size) / scale if native else embedder.get_visible_rect().size
 	available.y = maxf(1, available.y - bottom_inset)
 	var fitted := _content_width() + 16
-	var width := minf(clampf(fitted, MIN_TOUCH_WIDTH, MAX_WIDTH) if touch else fitted, maxf(1, available.x - MARGIN * 2))
+	var usable_width := maxf(1, available.x - MARGIN * 2)
+	var width := minf(fitted, usable_width)
+	if touch:
+		var has_titles := buttons.any(func(row: Button): return row.autowrap_mode != TextServer.AUTOWRAP_OFF)
+		var limit := usable_width if has_titles else minf(MAX_WIDTH, usable_width)
+		width = minf(maxf(fitted, MIN_TOUCH_WIDTH), limit)
 	for row in buttons:
 		if row.autowrap_mode == TextServer.AUTOWRAP_OFF: continue
 		var font := row.get_theme_font("font")
