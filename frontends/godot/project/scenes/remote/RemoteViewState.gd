@@ -119,30 +119,31 @@ static func _navigation(value: Variant) -> bool:
 func _save() -> void:
 	if path.is_empty(): return
 	save_pending = true
-	var error := DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	if error != OK:
-		_save_failed(error)
-		return
-	var temporary := path + ".tmp"
-	var file := FileAccess.open(temporary, FileAccess.WRITE)
-	if file == null:
-		_save_failed(FileAccess.get_open_error())
-		return
-	var content := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection}).to_utf8_buffer()
-	var written := file.store_buffer(content)
-	file.close()
-	if not written or FileAccess.get_size(temporary) != content.size():
-		DirAccess.remove_absolute(temporary)
-		_save_failed(ERR_FILE_CANT_WRITE)
-		return
-	error = DirAccess.rename_absolute(temporary, path)
-	if error != OK:
-		_save_failed(error)
+	var document := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection})
+	var failure: Dictionary = ClassDB.class_call_static("RemoteClientCore", "save_view", ProjectSettings.globalize_path(path), document)
+	if not failure.is_empty():
+		_save_failed(failure)
 		return
 	save_pending = false
 	warned_paths.erase(path)
 
-func _save_failed(error: Error) -> void:
-	if warned_paths.has(path): return
-	warned_paths[path] = true
-	push_warning("Cannot save remote view: " + error_string(error))
+func _save_failed(failure: Dictionary) -> void:
+	if warned_paths.get(path) == failure.cause: return
+	warned_paths[path] = failure.cause
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var owner: Node
+	for host in app.hosts:
+		if not is_instance_valid(host) or not host.presentation_active or not host.is_inside_tree(): continue
+		if owner == null: owner = host
+		if host.get_window().has_focus():
+			owner = host
+			break
+	var title := "Workspace layout"
+	var body := "Could not save the workspace view on this device: %s"
+	var args: Array = [failure.detail]
+	if failure.cause in ["full", "quota"]:
+		title = "Storage full" if failure.cause == "full" else "Storage quota exceeded"
+		body = "Free space on this device so Graffitty can save your workspace view."
+		args = []
+	app.notifications.post(tr(title), tr(body) if args.is_empty() else tr(body) % args,
+		owner, "warning", 8.0, "", {"title": title, "body": body, "args": args})

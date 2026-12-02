@@ -136,14 +136,19 @@ func test_window_views_are_private_and_switch_autosave_cannot_relabel_old_tabs()
 func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void:
 	var views := store()
 	views.remember_connection("original")
-	var temporary: String = views.path + ".tmp"
-	DirAccess.make_dir_absolute(temporary)
+	var original_path: String = views.path
+	# A file used as a parent directory produces a real non-capacity error.
+	views.path = original_path.path_join("child")
+	var service: Node = Engine.get_main_loop().root.get_node("TerminalApplication").notifications
+	var before: int = service.history.size()
 	views.remember_connection("latest")
 	views.remember_connection("latest")
 	expect(views.save_pending and Views.warned_paths.has(views.path), "One reported outage keeps the save pending")
-	expect(Views.new(views.path).last_connection == "original", "A failed write preserves the prior view")
-	DirAccess.remove_absolute(temporary)
+	expect(service.history.size() == before + 1 and service.history.back().localization.title == "Workspace layout", "Repeated write failures produce one readable notification")
+	expect(Views.new(original_path).last_connection == "original", "A failed write preserves the prior view")
+	DirAccess.remove_absolute(original_path)
 	views.remember_connection("latest")
 	expect(not views.save_pending and not Views.warned_paths.has(views.path), "A successful retry clears the warning")
 	expect(Views.new(views.path).last_connection == "latest", "An unchanged view is retried after storage recovers")
 	DirAccess.remove_absolute(views.path)
+	DirAccess.remove_absolute(original_path)
