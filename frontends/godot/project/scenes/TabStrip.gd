@@ -415,7 +415,7 @@ func _add_tab(id: int) -> void:
 			_refresh_close_for_tab.call_deferred(id),
 	)
 	close.button_down.connect(func(): _start_hold(id, close.get_local_mouse_position(), true))
-	close.button_up.connect(_touch_hold.stop)
+	close.button_up.connect(func(): _touch_hold.stop())
 	close.gui_input.connect(func(event):
 		if event is InputEventScreenTouch or event is InputEventScreenDrag:
 			_touch_input(id, close, event, true)
