@@ -132,3 +132,18 @@ func test_window_views_are_private_and_switch_autosave_cannot_relabel_old_tabs()
 	expect(views.path.is_empty(), "Desktop window navigation does not share a persisted device store")
 	host.free()
 	connection.free()
+
+func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void:
+	var views := store()
+	views.remember_connection("original")
+	var temporary: String = views.path + ".tmp"
+	DirAccess.make_dir_absolute(temporary)
+	views.remember_connection("latest")
+	views.remember_connection("latest")
+	expect(views.save_pending and Views.warned_paths.has(views.path), "One reported outage keeps the save pending")
+	expect(Views.new(views.path).last_connection == "original", "A failed write preserves the prior view")
+	DirAccess.remove_absolute(temporary)
+	views.remember_connection("latest")
+	expect(not views.save_pending and not Views.warned_paths.has(views.path), "A successful retry clears the warning")
+	expect(Views.new(views.path).last_connection == "latest", "An unchanged view is retried after storage recovers")
+	DirAccess.remove_absolute(views.path)

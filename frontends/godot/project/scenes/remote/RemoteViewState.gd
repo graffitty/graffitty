@@ -5,6 +5,8 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## the presentation IDs allocated again whenever a transport is replaced.
 const Layout := preload("res://scenes/WorkspaceLayout.gd")
 const VERSION := 1
+static var warned_paths: Dictionary = {}
+var save_pending := false
 var path: String
 var entries: Dictionary = {}
 ## Last session used per server, so reopening a saved server returns to it.
@@ -34,13 +36,13 @@ func session(address: String) -> String:
 	return value if value is String else ""
 
 func remember_connection(key: String) -> void:
-	if last_connection == key: return
+	if last_connection == key and not save_pending: return
 	last_connection = key
 	_save()
 
 func remember_session(transport: Node) -> void:
 	var key := _server(transport.url)
-	if sessions.get(key) == transport.workspace: return
+	if sessions.get(key) == transport.workspace and not save_pending: return
 	sessions[key] = transport.workspace
 	_save()
 
@@ -78,7 +80,7 @@ func capture(host: Node, transports: Array) -> void:
 		if value != previous:
 			entries[_key(transport)] = value
 			changed = true
-	if changed: _save()
+	if changed or save_pending: _save()
 
 func active_tab(transport: Node) -> int:
 	var active: Variant = _entry(transport).get("active", -1)
@@ -116,12 +118,31 @@ static func _navigation(value: Variant) -> bool:
 
 func _save() -> void:
 	if path.is_empty(): return
-	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null:
-		push_warning("Cannot save remote view: " + error_string(FileAccess.get_open_error()))
+	save_pending = true
+	var error := DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	if error != OK:
+		_save_failed(error)
 		return
-	file.store_string(JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection}))
+	var temporary := path + ".tmp"
+	var file := FileAccess.open(temporary, FileAccess.WRITE)
+	if file == null:
+		_save_failed(FileAccess.get_open_error())
+		return
+	var content := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection}).to_utf8_buffer()
+	var written := file.store_buffer(content)
 	file.close()
-	var error := DirAccess.rename_absolute(path + ".tmp", path)
-	if error != OK: push_warning("Cannot save remote view: " + error_string(error))
+	if not written or FileAccess.get_size(temporary) != content.size():
+		DirAccess.remove_absolute(temporary)
+		_save_failed(ERR_FILE_CANT_WRITE)
+		return
+	error = DirAccess.rename_absolute(temporary, path)
+	if error != OK:
+		_save_failed(error)
+		return
+	save_pending = false
+	warned_paths.erase(path)
+
+func _save_failed(error: Error) -> void:
+	if warned_paths.has(path): return
+	warned_paths[path] = true
+	push_warning("Cannot save remote view: " + error_string(error))
