@@ -57,7 +57,7 @@ Android and desktop `--render-stats` emit these engine-log records every
 | Record | Inspect |
 | --- | --- |
 | `[render-stats]` | Memory, nodes, draw calls, process time, and each live SubViewport's size, HDR, update mode, estimated bytes, CPU/GPU time |
-| `[frame-profile]` | Average frame process time versus instrumented GDScript callbacks and native terminal work; gaps indicate uninstrumented work |
+| `[frame-profile]` | Average elapsed milliseconds per frame and call counts for measured callbacks. Each mod reports layout and paint separately. Graph wires report under `GraphWireLayer._draw` when redrawn. |
 
 ## Fonts and health
 

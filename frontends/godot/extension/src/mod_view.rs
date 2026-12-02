@@ -297,6 +297,7 @@ impl TextMeasure for Measurer<'_> {
 struct ModView {
     base: Base<Control>,
     copy: Option<CopyId>,
+    draw_labels: [String; 2],
     /// A mirror paints another view's copy (transition captures) and never unloads it.
     owns: bool,
     /// Wrap the mod's content and report it as the minimum size, instead of
@@ -368,7 +369,7 @@ impl IControl for ModView {
         // A default, not a ready-time override: paint-only embedded mods must
         // retain IGNORE or they intercept clicks intended for chrome below.
         base.to_init_gd().set_mouse_filter(MouseFilter::PASS);
-        Self { base, copy: None, owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), animated: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
+        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), animated: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
     }
 
     fn ready(&mut self) {
@@ -644,18 +645,21 @@ impl IControl for ModView {
     }
 
     fn draw(&mut self) {
-        let _span = crate::profile::Span::new("ModView.draw");
         let Some(copy) = self.copy else { return };
         if self.fonts.is_none() {
             self.fonts = UiFonts::load();
         }
         let Some(fonts) = self.fonts.take() else { return };
+        let layout_start = std::time::Instant::now();
         let frame = self.compute_frame(copy, &fonts);
+        crate::profile::record(&self.draw_labels[0], layout_start.elapsed());
         match frame {
             Some(Ok(frame)) => {
                 self.error.clear();
                 self.animated = frame.animated;
+                let paint_start = std::time::Instant::now();
                 self.paint(&frame, &fonts);
+                crate::profile::record(&self.draw_labels[1], paint_start.elapsed());
             }
             Some(Err(error)) => self.error = error,
             None => self.error = "the mod host is not set up".into(),
@@ -683,14 +687,14 @@ impl ModView {
     fn load_entry(&mut self, name: GString, entry: GString, props: GString) -> GString {
         let props = serde_json::from_str(&props.to_string()).unwrap_or(serde_json::Value::Null);
         let entry = std::path::PathBuf::from(entry.to_string());
-        self.finish_load(with_host(|host| host.load_entry(&name.to_string(), &entry, props)))
+        self.finish_load(&name, with_host(|host| host.load_entry(&name.to_string(), &entry, props)))
     }
 
     /// Loads a mod from its source text (one bundled inside the application).
     #[func]
     fn load_source(&mut self, name: GString, source: GString, props: GString) -> GString {
         let props = serde_json::from_str(&props.to_string()).unwrap_or(serde_json::Value::Null);
-        self.finish_load(with_host(|host| host.load_source(&name.to_string(), &source.to_string(), props)))
+        self.finish_load(&name, with_host(|host| host.load_source(&name.to_string(), &source.to_string(), props)))
     }
 
     /// Replaces `props()` for this copy and re-renders: dock state the window owns.
@@ -843,6 +847,7 @@ impl ModView {
         }
         let source = source.bind();
         self.copy = source.copy;
+        self.draw_labels.clone_from(&source.draw_labels);
         self.owns = false;
         self.fit_content = source.fit_content;
         self.zoom = source.zoom;
@@ -876,7 +881,7 @@ impl ModView {
         result
     }
 
-    fn finish_load(&mut self, result: Option<Result<CopyId, String>>) -> GString {
+    fn finish_load(&mut self, name: &GString, result: Option<Result<CopyId, String>>) -> GString {
         if let Some(previous) = self.copy.take() {
             if self.owns {
                 with_host(|host| host.unload(previous));
@@ -886,6 +891,7 @@ impl ModView {
         match result {
             Some(Ok(copy)) => {
                 self.copy = Some(copy);
+                self.draw_labels = [format!("ModView.{name}.layout"), format!("ModView.{name}.paint")];
                 self.error.clear();
                 self.base_mut().queue_redraw();
                 GString::new()
