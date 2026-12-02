@@ -130,7 +130,7 @@ func _fit() -> void:
 		var font := row.get_theme_font("font")
 		var margins := row.get_theme_stylebox("normal").get_minimum_size()
 		var text_width := maxf(1, width - 16 - margins.x)
-		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"))
+		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"), -1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
 		row.custom_minimum_size.y = maxf(ROW_HEIGHT, ceilf(measured.y + margins.y))
 	# VBox minimum size can still describe the previous menu during this frame.
 	var content_height := background.get_minimum_size().y + scroll.get_theme_stylebox("panel").get_minimum_size().y

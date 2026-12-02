@@ -217,7 +217,8 @@ Graffitty's main menus, pane-title, hyperlink and Chromium context menus, includ
 late-created submenus, must use the same rounded popup chrome and opening fade.
 Hold the tab × to open its menu and release to leave the tab open. A short tap
 closes as usual. Close Tab has red text and a red trash icon. All rows fit when
-the screen has room, and the menu scrolls when the screen or keyboard limits height.
+the screen has room, including when a subtab title wraps across several lines in the
+middle of a long path. The menu scrolls when the screen or keyboard limits height.
 Touch menus show outlined unchecked squares or radio circles before focus, with
 distinct checked and disabled states. Toggling updates the indicator without moving
 the label or replacing a command icon; ordinary commands have no checkbox.

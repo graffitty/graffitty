@@ -2107,3 +2107,9 @@ camera zoom after a swap, single-window selection, empty slots, and full
 pinned titles in the remote picker and tooltip. The native-window replay also
 dropped a terminal and its Chromium directly on an empty Main View, then used
 the tab-bar plus on each window after moving the last group. It also dragged a tab header along the strip and onto another window, reordered an empty secondary subtab, and checked that opening Agents from the secondary used the primary dock. A three-window replay moved the live panel to the second and third docks, closed the middle and original windows, and checked the count, surviving subtab and panel. Selections from either tab strip survived subsequent refreshes. The reverse-drop replay pinched and panned the empty primary, placed a connected group outside Main at its preview, then dragged it back into Main. The primary kept its window dimensions and camera zoom when it received the group. While the reverse drag was held, the shell changed its background twice. The replay sampled both canvases, checked that the receiving window alone showed the new pixels, and verified that Esc and a desktop release restored the group at its source. Physical Android/DeX and iOS subtab selection remain unverified.
+
+On a physical Android device with French UI and the keyboard closed, an
+ADB-injected long press opened the populated tab menu. A screenshot confirmed
+that both wrapped subtab titles, Rename Tab, and the red Close Tab action fit
+without a scrollbar. The touch-menu smoke test covers scrolling when the
+keyboard leaves only 110 logical pixels.
