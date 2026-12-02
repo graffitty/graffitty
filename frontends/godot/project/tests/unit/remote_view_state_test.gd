@@ -139,7 +139,10 @@ func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void
 	var original_path: String = views.path
 	# A file used as a parent directory produces a real non-capacity error.
 	views.path = original_path.path_join("child")
-	var service: Node = Engine.get_main_loop().root.get_node("TerminalApplication").notifications
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var previous_service: Node = app.notifications
+	var service := preload("res://scenes/AppNotifications.gd").new()
+	app.notifications = service
 	var before: int = service.history.size()
 	views.remember_connection("latest")
 	views.remember_connection("latest")
@@ -152,3 +155,5 @@ func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void
 	expect(Views.new(views.path).last_connection == "latest", "An unchanged view is retried after storage recovers")
 	DirAccess.remove_absolute(views.path)
 	DirAccess.remove_absolute(original_path)
+	app.notifications = previous_service
+	service.free()
