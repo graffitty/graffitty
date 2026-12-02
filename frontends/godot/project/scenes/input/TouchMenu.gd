@@ -10,7 +10,6 @@ const ROW_HEIGHT := 40.0
 ## Desktop shows this menu only for destructive commands (red text): rows match
 ## a mouse-sized menu instead of finger targets.
 const DESKTOP_ROW_HEIGHT := 28.0
-const MAX_HEIGHT := 360.0
 const MAX_WIDTH := 320.0
 ## A touch menu is as wide as its widest row, never narrower than a
 ## comfortable finger target.
@@ -133,9 +132,13 @@ func _fit() -> void:
 		var text_width := maxf(1, width - 16 - margins.x)
 		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"))
 		row.custom_minimum_size.y = maxf(ROW_HEIGHT, ceilf(measured.y + margins.y))
-	var height := minf(MAX_HEIGHT, minf(rows.get_combined_minimum_size().y + 16, maxf(1, available.y - MARGIN * 2)))
+	# VBox minimum size can still describe the previous menu during this frame.
+	var content_height := background.get_minimum_size().y + scroll.get_theme_stylebox("panel").get_minimum_size().y
+	for child: Control in rows.get_children():
+		content_height += child.get_combined_minimum_size().y
+	var height := minf(ceilf(content_height), maxf(1, available.y - MARGIN * 2))
 	var local := ((anchor - origin_px) / scale).clamp(Vector2.ONE * MARGIN, (available - Vector2(width, height) - Vector2.ONE * MARGIN).max(Vector2.ONE * MARGIN))
-	var next_size := Vector2i(Vector2(width, height) * scale)
+	var next_size := Vector2i((Vector2(width, height) * scale).ceil())
 	var next_position := Vector2i(origin_px + local * scale)
 	if next_size != size or next_position != position: _cancel()
 	min_size = Vector2i.ZERO

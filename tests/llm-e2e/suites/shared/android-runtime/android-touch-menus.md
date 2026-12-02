@@ -2,8 +2,9 @@
 
 Use the existing Android runtime harness with a disposable app/server fixture.
 Open the floating menu and View using touchscreen events. The menu must stay
-at most 320×360 logical pixels, clamped further to the available keyboard-safe
-viewport, rather than filling the screen. Scroll across rows repeatedly: content
+at most 320 logical pixels wide and tall enough for its rows within the
+keyboard-safe viewport. A four-action tab menu fits without scrolling when space permits.
+Repeat with the keyboard reducing the available height to exercise overflow. Scroll across rows repeatedly: content
 must move, all pressed highlights must clear, and release must neither execute
 a command nor dismiss the menu. Reach the final item, dismiss via the shared
 Android Back policy, reopen, toggle the opener, and enter/leave a real submenu.

@@ -47,6 +47,7 @@ func run() -> void:
 	Input.emulate_mouse_from_touch = true
 	root.gui_embed_subwindows = true
 	root.unfocusable = true
+	root.content_scale_size = Vector2i(600, 900)
 	root.size = Vector2i(600, 900)
 	root.content_scale_factor = 1.5
 	await create_timer(.6).timeout
@@ -63,7 +64,7 @@ func run() -> void:
 	var menu := Popups.presentation(model)
 	check(menu != model and menu.visible and not model.visible, "Touch has one presenter, not a competing native popup")
 	check(menu.buttons[29].size.y > menu.buttons[0].size.y and menu.buttons[29].text == model.get_item_text(29), "Long subtab titles wrap inside the touch menu")
-	check(menu.size.y <= 360 and menu.size.x <= 320, "Long menu stays compact")
+	check(menu.size.y > 360 and menu.size.x <= 320 and menu.scroll.get_v_scroll_bar().visible, "Long menu uses available height and scrolls")
 	check(Rect2(Vector2.ZERO, root.get_visible_rect().size).encloses(Rect2(menu.position, menu.size)), "Menu fits scaled viewport")
 	var start := at(menu, menu.buttons[5])
 	await touch(true, start)
@@ -127,6 +128,16 @@ func run() -> void:
 	check(menu.position.y + menu.size.y <= root.get_visible_rect().size.y - 320, "Keyboard-safe bounds apply to existing menu")
 	Popups.close(model)
 	menu.set_bottom_inset(0)
+	model.clear()
+	for index in 4: model.add_item("Tab action %d" % index, index)
+	Popups.open(model)
+	await wait()
+	check(not menu.scroll.get_v_scroll_bar().visible, "All four tab actions fit without scrolling")
+	menu.set_bottom_inset(root.get_visible_rect().size.y - 110)
+	await wait()
+	check(menu.scroll.get_v_scroll_bar().visible, "Four actions scroll when only 110 logical pixels remain")
+	menu.set_bottom_inset(0)
+	Popups.close(model)
 	model.clear()
 	var submenu := PopupMenu.new()
 	submenu.name = "Nested"

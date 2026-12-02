@@ -399,7 +399,9 @@ func _show_window_menu(id: int) -> void:
 	if id >= 0: window_menu.add_item(tr("Rename Tab…"), 2)
 	if id >= 0 and host.application.opens_windows():
 		window_menu.add_item(tr("Move Tab to New Window"), 0)
-	if id >= 0: window_menu.add_item(tr("Close Tab"), 3)
+	if id >= 0:
+		window_menu.add_icon_item(preload("res://scenes/PaneIcons.gd").trash(), tr("Close Tab"), 3)
+		preload("res://scenes/PopupChrome.gd").mark_danger(window_menu, window_menu.get_item_index(3))
 	preload("res://scenes/input/PointerPopup.gd").open(window_menu)
 
 func _choose_menu_item(action: int) -> void:

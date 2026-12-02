@@ -179,18 +179,20 @@ func play() -> void:
 	var item_index: int = bar.window_menu.get_item_index(10 + index)
 	var title: String = peer.host.get_tabs(true).filter(func(item): return item.id == occupied)[0].title
 	check(bar.window_menu.get_item_text(item_index).ends_with(title), "Context menu shows the other subtab’s full tab title")
-	bar.window_menu.hide()
+	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)
 	bar._choose_menu_item(10 + index)
 	if not await until(func(): return host.workspace_layout.containing(key) == occupied and host.layout_root.visible, "Picker switches the occupied subtab into the invoking monitor"): return
 	check(is_equal_approx(primary_view.navigation_zoom, other_zoom), "Subtab keeps its zoom when moved to another window")
 	bar._show_window_menu(occupied)
-	check(bar.window_menu.get_item_index(3) >= 0, "Populated tab offers Close Tab alongside the subtab picker")
-	bar.window_menu.hide()
+	var close_index: int = bar.window_menu.get_item_index(3)
+	check(close_index >= 0 and preload("res://scenes/PopupChrome.gd").is_danger(bar.window_menu, close_index)
+		and bar.window_menu.get_item_icon(close_index) != null, "Close Tab is a destructive action with a trash icon")
+	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)
 	bar.window_menu.id_pressed.emit(3)
 	if not await until(func(): return is_instance_valid(host.close_dialog), "Close Tab asks before closing a tab containing Chromium"): return
 	host.close_dialog.hide()
 	bar._show_window_menu(occupied)
-	bar.window_menu.hide()
+	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)
 	bar._choose_menu_item(10)
 	if not await until(func(): return host.workspace_layout.containing(independent) == original, "Picker swaps the primary subtab back"): return
 	var group_first_tab := int(group.families[0][0])
@@ -216,7 +218,7 @@ func play() -> void:
 	bar.tabs._tab_input(original, button, touch)
 	mouse.pressed = false
 	bar.tabs._tab_input(original, button, mouse)
-	bar.window_menu.hide()
+	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)
 	bar._choose_menu_item(10 + index)
 	if not await until(func(): return host.workspace_layout.active == occupied and bar.tabs.buttons.has(occupied), "Single window switches to a sibling by title"): return
 	check(bar.tabs.buttons[occupied].tooltip_text.contains(title), "Tooltip includes the full title")
@@ -332,8 +334,8 @@ func play() -> void:
 	right.button_index = MOUSE_BUTTON_RIGHT
 	right.pressed = true
 	remote_bar.tabs._tab_input(first, remote_bar.tabs.buttons[first], right)
-	check(remote_bar.window_menu.visible and remote_bar.window_menu.get_item_text(remote_bar.window_menu.get_item_index(10 + index)).contains(remote_title), "Remote right-click menu includes the full pinned title")
-	remote_bar.window_menu.hide()
+	check(preload("res://scenes/PopupChrome.gd").is_open(remote_bar.window_menu) and remote_bar.window_menu.get_item_text(remote_bar.window_menu.get_item_index(10 + index)).contains(remote_title), "Remote right-click menu includes the full pinned title")
+	preload("res://scenes/PopupChrome.gd").close(remote_bar.window_menu)
 	remote_bar._choose_menu_item(10 + index)
 	if not await until(func(): return client.host.workspace_layout.active == remote_id and remote_bar.tabs.buttons.has(remote_id), "Remote picker selects the populated sibling"): return
 	check(remote_bar.tabs.buttons[remote_id].tooltip_text.contains(remote_title), "Remote tooltip retains the full title")

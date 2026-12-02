@@ -12,7 +12,7 @@
 
 1. Choose **View → Number of Windows** and enter the total, including the original window. Several windows can share one physical monitor.
 2. Reducing the count closes extra windows. Their populated subtabs remain available from the tab menu.
-3. Right-click the tab label or its ×, or press and hold it on a touchscreen. Choose a subtab by its number and full title. Hover over a tab to read its full title. This also works on a single monitor and in a remote session.
+3. Right-click the tab label or its ×, or press and hold it on a touchscreen. Release the hold to leave the tab open. Choose a subtab by its number and full title, or choose **Close Tab** (the red trash icon) to close the tab. Hover over a tab to read its full title. This also works on a single monitor and in a remote session.
 4. With monitor windows open, choosing a subtab already visible in another window swaps their assignments. An empty window offers the same titled choices.
 
 Each subtab keeps its own Main View, pan position, and zoom level, even while empty. Zoom out to preview and drop a pane anywhere on the visible canvas. Switching tabs restores that subtab’s camera.
