@@ -31,6 +31,12 @@ same contact, slide diagonally, hold the finger spacing steady, then reverse
 the pinch. The workspace should follow the slide continuously. Lift both fingers
 and start a fresh parallel scroll over a terminal to check scroll ownership.
 
+On macOS 27 with an iPadOS 27 Sidecar display, park the mouse away from the
+pane header. Move two fingers across the workspace while spreading them. The
+point between the fingers should follow them as the workspace zooms. Lift the
+fingers and hover the header with the mouse. Pane actions should appear on
+hover and hide again when the pointer leaves. Repeat in a second window.
+
 ## GE-03 — Continuous pinch → one-finger pan → pinch
 
 Acquire local navigation with two fingers. Lift either one, pan with the survivor,
@@ -126,6 +132,12 @@ the animation's feel or absence of device input leakage.
 Dock a list panel (Agents or Sessions) and put one finger on its content and
 the other on the main area, in either order. The two fingers pinch and pan the
 workspace exactly as two fingers on the main area do, anchored under both.
+
+On a populated subtab with Agents docked and a working row visible, repeat a
+moving-center pinch on the workspace. Verify the panes visibly scale. Record
+Agents layout and paint calls per rendered frame, their combined ms/frame, and
+SurfaceFlinger frame intervals. The working indicator should keep rotating while
+unchanged rows stay drawn. A changed status should update on the next render.
 
 Every contact has one owner while it is down. The sidebar gives up only a
 finger that is still resting: one that has not moved past the touch slop and has
@@ -245,6 +257,9 @@ before dragging still repositions the floating menu.
 - A touch on a list that is still gliding brakes it without activating the row
   beneath. A glide that hits an end stops there with its bounce (GE-10), so a
   tap right after it activates. The Android key strip behaves the same.
+- In the Agents panel, start a short flick with a small movement, then lift
+  while a working indicator animates. The list keeps gliding through status
+  updates and a pull past an edge springs back on release.
 - Motion is continuous: no whole-pixel stepping, jumps at the drag threshold,
   or snap at the end of a release.
 - On Android, read-only dialog text (a native selectable view, GE-13) moves

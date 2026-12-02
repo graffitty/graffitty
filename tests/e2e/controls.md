@@ -215,6 +215,12 @@ and selected-option styling, and no interception of unrelated remote clicks.
 
 Graffitty's main menus, pane-title, hyperlink and Chromium context menus, including
 late-created submenus, must use the same rounded popup chrome and opening fade.
+Hold the tab × to open its menu and release to leave the tab open. A short tap
+closes as usual. Close Tab has red text and a red trash icon. All rows fit when
+the screen has room, including when a subtab title wraps across several lines in the
+middle of a long path. A touch menu with subtabs grows to fit its titles up to
+70% of the viewport width. The subtab number shares the first line with its title.
+The menu scrolls when the screen or keyboard limits height.
 Touch menus show outlined unchecked squares or radio circles before focus, with
 distinct checked and disabled states. Toggling updates the indicator without moving
 the label or replacing a command icon; ordinary commands have no checkbox.
@@ -289,9 +295,8 @@ groups that contain the same session ID. These destructive menus are app-drawn
 on desktop too. Their labels fit when opened from docked or narrow floating
 panels; native menus may extend past the panel while staying within the screen.
 
-Android menus remain compact popups (at most 320×360 logical pixels, further
-bounded by the keyboard-safe viewport), with scrollable overflow and truncated
-long labels. `PopupMenu` retains the command model; one shared `TouchMenu`
+Android menus are at most 320 logical pixels wide. Their height follows the
+rows up to the available keyboard-safe viewport. Overflow scrolls. `PopupMenu` retains the command model; one shared `TouchMenu`
 presenter owns layout, scrolling and activation across main menus and context
 menus. Rows must not independently compete for touch ownership. A drag across
 rows clears highlights, scrolls at the UI scale, and never activates an item on

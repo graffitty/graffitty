@@ -480,30 +480,28 @@ impl WorkspaceLayoutCore {
         let mut base = layout(&proposed, GString::new());
         let incoming_copy = incoming.duplicate_deep();
         let added = layout(&incoming_copy, GString::new());
-        if restore_main && !base.enabled && let [dragged] = added.windows.as_slice() {
+        let anchor = value(&incoming, "dragged_pane", GString::new()).to_string();
+        if anchor.is_empty() && restore_main && !base.enabled && let [dragged] = added.windows.as_slice() {
             // The user brought one pane back into Main. Other floating panes
             // keep their overview placement when the tab regains its first tile.
-            base.enabled = true;
-            base.tiles = None;
-            for pane in &mut base.windows {
-                if pane.key != dragged.key && !pane.stashed {
-                    pane.graph_floating = true;
-                }
-            }
+            base.restore_main_tile(&dragged.key);
             proposed.set("tiling", true);
         }
         let placement_map = placements
             .iter_shared()
             .map(|(k, v)| (k.to::<GString>().to_string(), rect(v.to::<Rect2>())))
             .collect();
-        let proposal = match base.preview_placements(
+        let planned = if !anchor.is_empty() {
+            base.preview_pane_drop(0, &anchor, added.windows, rect(area), [point.x, point.y], &placement_map, restore_main)
+        } else { base.preview_placements(
             0,
             added.windows,
             rect(bounds),
             rect(area),
             [point.x, point.y],
             &placement_map,
-        ) {
+        ) };
+        let proposal = match planned {
             Ok(p) => p,
             Err(e) => {
                 godot_error!("Cannot preview placement: {e}");
@@ -531,6 +529,7 @@ impl WorkspaceLayoutCore {
         }
         proposed.remove("pane");
         proposed.set("windows", &output);
+        proposed.set("tiling", proposal.layout.enabled);
         proposed.set("tiles", &gd_node(proposal.layout.tiles.as_ref()));
         if let Some(first) = proposal.incoming.first() {
             proposed.set("physics_anchor", first.as_str());

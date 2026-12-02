@@ -118,6 +118,8 @@ static func for_window(window: Window) -> Control:
 	if window.has_meta(&"list_dock_space"): return window.get_meta(&"list_dock_space")
 	var layer: CanvasLayer = preload("res://scenes/WorkspaceLayers.gd").for_window(window).create_layer(preload("res://scenes/WorkspaceLayers.gd").Order.DOCK, true)
 	var space: Control = load("res://scenes/ListDockSpace.gd").new()
+	if window.has_meta(&"monitor_dock_state_path"):
+		space.state_path = window.get_meta(&"monitor_dock_state_path")
 	layer.add_child(space)
 	window.set_meta(&"list_dock_space", space)
 	return space
@@ -782,6 +784,9 @@ func restore_panel(panel: Control) -> bool:
 static func restore_open(host: Node) -> void:
 	if not is_instance_valid(host) or not host.is_inside_tree() or host.is_queued_for_deletion(): return
 	var window := host.get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var group: Node = window.get_meta(&"monitor_subtabs")
+		if window != group.windows[group.primary]: return
 	if (window.gui_embed_subwindows and not preload("res://scenes/input/InteractionProfile.gd").touch_controls()) or window.has_meta(&"dock_restored"): return
 	window.set_meta(&"dock_restored", true)
 	var space := for_window(window)

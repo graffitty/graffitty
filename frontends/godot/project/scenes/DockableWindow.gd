@@ -240,19 +240,25 @@ func _move_drag(point: Vector2) -> void:
 func _update_drag_preview(point: Vector2) -> void:
 	if not is_instance_valid(_desktop): return
 	var local: Vector2 = _desktop.space.screen_to_local(point) if force_native else point
-	var candidate: Dictionary = _desktop.space.plan(_desktop, local)
-	if (_mac_move or _windows_move) and candidate == _native_candidate: return
-	_native_candidate = candidate
-	_desktop.space.show_preview(_native_candidate)
+	_native_candidate = _desktop.preview_dock(local)
 
 func _finish_drag() -> void:
 	_title_pressed = false
 	_native_drag = false
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
-		if not _native_candidate.is_empty(): _desktop.space.commit(_desktop, _native_candidate)
+		if not _native_candidate.is_empty(): _desktop.commit_dock(_native_candidate)
+		elif force_native and get_parent().get_window().has_meta(&"monitor_extension"):
+			var group = get_parent().get_window().get_meta(&"monitor_extension")
+			var at := _screen_pointer()
+			var output: Control = group.output_at(at)
+			var target: Window = output.get_window() if output != null else group.owner_window
+			if target != _desktop.get_window():
+				var destination := preload("res://scenes/ListDockSpace.gd").for_window(target)
+				var plan: Dictionary = destination.plan(_desktop, destination.screen_to_local(at))
+				if not plan.is_empty(): group.move_panel(_desktop, target, true, plan)
 		elif not force_native: _fit()
-		_desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.space.save_layout()
 	_native_candidate = {}
 	_drag_from_workspace = false
@@ -321,8 +327,8 @@ func set_workspace_active(active: bool) -> void:
 		_drag_from_workspace = false
 		unfocusable = false
 		_native_candidate = {}
-		if is_instance_valid(_desktop) and _desktop.space._preview_source == _desktop:
-			_desktop.space.show_preview({})
+		if is_instance_valid(_desktop):
+			_desktop.clear_dock_preview()
 		_resizing = false
 		hide()
 		if is_instance_valid(_desktop):
@@ -337,7 +343,7 @@ func _follow_workspace() -> void:
 
 func _close_panel() -> void:
 	if is_instance_valid(_desktop):
-		if _desktop.space._preview_source == _desktop: _desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.space.remember_closed(_desktop)
 	queue_free()
 
@@ -383,6 +389,8 @@ func present() -> void:
 				extent = extent.min(available.size)
 				_native_rect = Rect2i(available.position + (available.size - extent) / 2, extent)
 		if not _desktop.space.restore_panel(_desktop) and not _desktop.space.dock_default(_desktop, default_dock_side()): float_native()
+		var owner := get_parent().get_window()
+		if owner.has_meta(&"monitor_extension"): owner.get_meta(&"monitor_extension").restore_panel.call_deferred(_desktop)
 		_follow_workspace()
 		return
 	var bounds := _available()
@@ -436,7 +444,7 @@ func cancel_native_drag() -> void:
 	_stop_desktop_mouse_move()
 	_drag_from_workspace = false
 	_native_candidate = {}
-	if is_instance_valid(_desktop): _desktop.space.show_preview({})
+	if is_instance_valid(_desktop): _desktop.clear_dock_preview()
 	if _drag_origin.has_area():
 		_native_rect = _drag_origin
 		position = _drag_origin.position
@@ -451,7 +459,7 @@ func attach_to_dock() -> void:
 	_title_pressed = false
 	hide()
 	_body.visible = not folded
-	_body.reparent(_desktop.slot)
+	if _body.get_parent() != _desktop.slot: _body.reparent(_desktop.slot)
 	_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	apply_background()
 	_desktop.show()
@@ -529,7 +537,7 @@ func _exit_tree() -> void:
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
 		_workspace_active = false
-		if _desktop.space._preview_source == _desktop: _desktop.space.show_preview({})
+		_desktop.clear_dock_preview()
 		_desktop.queue_free()
 
 func set_bottom_inset(value: float) -> void:

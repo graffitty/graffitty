@@ -13,6 +13,7 @@ var _service: RefCounted
 var _terminal: Node
 var _registered := false
 var _snapshot: Dictionary = { "status": "starting" }
+var _stale_timer: Timer
 var _poll_timer: Timer
 var _await_revision := -1
 var _revision := -1
@@ -36,7 +37,14 @@ var status: String:
 
 
 func _ready() -> void:
-	if remote: return
+	if remote:
+		_stale_timer = Timer.new()
+		_stale_timer.wait_time = 0.5
+		_stale_timer.ignore_time_scale = true
+		_stale_timer.timeout.connect(_check_stale)
+		add_child(_stale_timer)
+		_sync_stale_timer()
+		return
 	_poll_timer = Timer.new()
 	_poll_timer.wait_time = 0.1
 	_poll_timer.timeout.connect(_poll)
@@ -86,14 +94,16 @@ func snapshot() -> Dictionary:
 	return data
 
 
-func _process(_delta: float) -> void:
-	var profiled_started := Time.get_ticks_usec()
-	_process_body(_delta)
-	preload("res://graffitty/frame_profile.gd").add("TerminalResourceMonitor", Time.get_ticks_usec() - profiled_started)
+func _sync_stale_timer() -> void:
+	if _stale_timer == null: return
+	if _reported_stale or _snapshot.get("status") != "running" or float(_snapshot.get("sample_age_seconds", -1.0)) < 0.0:
+		_stale_timer.stop()
+	elif _stale_timer.is_stopped():
+		_stale_timer.start()
 
 
-func _process_body(_delta: float) -> void:
-	if not remote or _reported_stale or _snapshot.get("status", "") != "running": return
+func _check_stale() -> void:
+	if _reported_stale or _snapshot.get("status") != "running": return
 	var age := float(_snapshot.get("sample_age_seconds", -1.0))
 	if age < 0.0: return
 	age += (Time.get_ticks_msec() - _received_msec) / 1000.0
@@ -101,6 +111,7 @@ func _process_body(_delta: float) -> void:
 		# Deep-copy the process inventory only when publishing, not every
 		# rendered frame for every agent pane.
 		_reported_stale = true
+		_sync_stale_timer()
 		state_changed.emit("stale")
 		snapshot_changed.emit(snapshot())
 
@@ -112,6 +123,7 @@ func apply_remote(data: Dictionary, interval: float) -> void:
 	_reported_stale = false
 	_received_msec = Time.get_ticks_msec()
 	interval_seconds = interval
+	_sync_stale_timer()
 	if previous != str(_snapshot.get("status", "starting")):
 		state_changed.emit(str(_snapshot.get("status", "starting")))
 	snapshot_changed.emit(snapshot())

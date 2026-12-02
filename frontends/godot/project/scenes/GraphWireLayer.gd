@@ -20,12 +20,13 @@ var _ribbon_texture: ImageTexture
 func begin_wires() -> void:
 	_used_entries.clear()
 
-func wire_entry(key: String, signature: Array) -> Node2D:
+func wire_entry(key: String, signature: Array, pane := "") -> Node2D:
 	if frozen: return self
 	_used_entries[key] = true
 	if _wire_entries.has(key) and _wire_entries[key].signature == signature: return null
 	if not _wire_entries.has(key):
 		var layer: Node2D = get_script().new()
+		layer.set_meta(&"wire_pane", pane)
 		layer.frozen = true
 		layer.sheet_coordinates = sheet_coordinates
 		layer.unproject = unproject

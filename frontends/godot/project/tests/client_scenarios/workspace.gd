@@ -725,7 +725,7 @@ func touch_menus() -> void:
 	var popup = popups.presentation(model)
 	if not expect(popup is TouchMenu, "Main menu uses shared touch presentation"): return
 	if not await until(func(): return popup.visible, "View menu opens from a touch release"): return
-	expect(popup.size.y <= 360 and popup.size.x <= 320, "Menu stays compact instead of filling the display")
+	expect(popup.size.y <= host.get_viewport().get_visible_rect().size.y and popup.size.x <= 320, "Menu fits the available viewport")
 	expect(Rect2(Vector2.ZERO, root.get_visible_rect().size).encloses(Rect2(popup.position, popup.size)), "Menu fits the visible screen")
 	var unchecked_options := 0
 	for row in popup.indices.size():
@@ -737,6 +737,9 @@ func touch_menus() -> void:
 	expect(unchecked_options > 0, "View menu exercises visible unchecked options")
 	var invoked: Array[int] = []
 	model.id_pressed.connect(func(id: int): invoked.append(id))
+	# Reserve keyboard space to exercise scrolling on tall displays as well.
+	popup.set_bottom_inset(maxf(popup.bottom_inset, root.get_visible_rect().size.y - 360))
+	await wait()
 	var rect := Rect2(Vector2(popup.position) + popup.surface.position, popup.surface.size)
 	var start := rect.position + rect.size * Vector2(.5, .8)
 	var end := start - Vector2(0, minf(150, rect.size.y * .5))

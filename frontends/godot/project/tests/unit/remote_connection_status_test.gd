@@ -498,3 +498,27 @@ func test_remote_access_that_could_not_start_names_who_holds_the_address() -> vo
 	control._install_settings(base)
 	expect(control.unavailable_text().is_empty(), "The failure clears once the server reports none")
 	control.free()
+
+
+func test_duplicate_catalog_skips_publication_but_revisions_reach_observers() -> void:
+	var connection := Connection.new()
+	connection.connected = true
+	var published := []
+	connection.sessions_changed.connect(func(): published.append(connection.catalog_revision))
+	var packet := {"type":"session_list", "revision":1, "sessions":[{"id":"$4", "agents":[]}], "stops_when_empty":false}
+	connection._receive(packet)
+	connection._receive(packet.duplicate(true))
+	expect(published == [1], "Identical catalog delivery leaves observers idle")
+	packet.revision = 2
+	connection._receive(packet)
+	expect(published == [1, 2], "A fresh inventory revision reaches receipt reconciliation")
+	packet.stops_when_empty = true
+	connection._receive(packet)
+	expect(published == [1, 2, 2] and connection.stops_when_empty, "Changed server policy reaches observers")
+	var socket := RecordingPeer.new()
+	connection.socket = socket
+	connection.url = "ws://example.test:7183"
+	connection.preferred_session = "$4"
+	connection._receive(packet.duplicate(true))
+	expect(socket.sent.any(func(message): return message.get("type") == "session_switch" and message.get("name") == "$4"), "A repeated catalog can still restore an unattached session")
+	connection.free()

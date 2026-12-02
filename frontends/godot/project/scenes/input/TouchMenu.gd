@@ -10,8 +10,8 @@ const ROW_HEIGHT := 40.0
 ## Desktop shows this menu only for destructive commands (red text): rows match
 ## a mouse-sized menu instead of finger targets.
 const DESKTOP_ROW_HEIGHT := 28.0
-const MAX_HEIGHT := 360.0
 const MAX_WIDTH := 320.0
+const SUBTAB_WIDTH_FRACTION := 0.7
 ## A touch menu is as wide as its widest row, never narrower than a
 ## comfortable finger target.
 const MIN_TOUCH_WIDTH := 160.0
@@ -95,6 +95,8 @@ func present(source: PopupMenu, at: Vector2) -> void:
 	_build()
 	_fit()
 	popup()
+	# Refit after Godot applies the popup font metrics to the translated rows.
+	_fit.call_deferred()
 	_set_opacity(0)
 	if opening != null: opening.kill()
 	opening = create_tween()
@@ -125,10 +127,28 @@ func _fit() -> void:
 	var available := Vector2(bounds.size) / scale if native else embedder.get_visible_rect().size
 	available.y = maxf(1, available.y - bottom_inset)
 	var fitted := _content_width() + 16
-	var width := minf(clampf(fitted, MIN_TOUCH_WIDTH, MAX_WIDTH) if touch else fitted, maxf(1, available.x - MARGIN * 2))
-	var height := minf(MAX_HEIGHT, minf(rows.get_combined_minimum_size().y + 16, maxf(1, available.y - MARGIN * 2)))
+	var usable_width := maxf(1, available.x - MARGIN * 2)
+	var width := minf(fitted, usable_width)
+	if touch:
+		var has_titles := buttons.any(func(row: Button): return row.autowrap_mode != TextServer.AUTOWRAP_OFF)
+		var limit := minf(available.x * SUBTAB_WIDTH_FRACTION if has_titles else MAX_WIDTH, usable_width)
+		width = minf(maxf(fitted, MIN_TOUCH_WIDTH), limit)
+	for row in buttons:
+		if row.autowrap_mode == TextServer.AUTOWRAP_OFF: continue
+		var font := row.get_theme_font("font")
+		var margins := row.get_theme_stylebox("normal").get_minimum_size()
+		var text_width := maxf(1, width - 16 - margins.x)
+		var measured := font.get_multiline_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, text_width, row.get_theme_font_size("font_size"), -1, TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE)
+		row.custom_minimum_size.y = maxf(ROW_HEIGHT, ceilf(measured.y + margins.y))
+		var ordinal := row.get_node_or_null("SubtabNumber") as Label
+		if ordinal != null: ordinal.position.y = floorf((row.custom_minimum_size.y - measured.y) * .5)
+	# VBox minimum size can still describe the previous menu during this frame.
+	var content_height := background.get_minimum_size().y + scroll.get_theme_stylebox("panel").get_minimum_size().y
+	for child: Control in rows.get_children():
+		content_height += child.get_combined_minimum_size().y
+	var height := minf(ceilf(content_height), maxf(1, available.y - MARGIN * 2))
 	var local := ((anchor - origin_px) / scale).clamp(Vector2.ONE * MARGIN, (available - Vector2(width, height) - Vector2.ONE * MARGIN).max(Vector2.ONE * MARGIN))
-	var next_size := Vector2i(Vector2(width, height) * scale)
+	var next_size := Vector2i((Vector2(width, height) * scale).ceil())
 	var next_position := Vector2i(origin_px + local * scale)
 	if next_size != size or next_position != position: _cancel()
 	min_size = Vector2i.ZERO
@@ -186,6 +206,10 @@ func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void
 	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	row.clip_text = true
 	row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var metadata: Variant = model.get_item_metadata(index) if index >= 0 else null
+	if touch and metadata is Dictionary and metadata.get("wrap_title", false):
+		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	row.custom_minimum_size.y = ROW_HEIGHT if touch else DESKTOP_ROW_HEIGHT
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -216,6 +240,21 @@ func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void
 		indicator.offset_top = -10
 		indicator.offset_bottom = 10
 		normal.content_margin_left = 34
+	if touch and metadata is Dictionary and metadata.has("title_prefix"):
+		var prefix: String = metadata.title_prefix
+		row.text = text.trim_prefix(prefix).strip_edges()
+		row.accessibility_name = text
+		var ordinal := Label.new()
+		ordinal.name = "SubtabNumber"
+		ordinal.text = prefix.trim_suffix("\u00a0\u00a0")
+		ordinal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ordinal.add_theme_font_override("font", row.get_theme_font("font"))
+		ordinal.add_theme_font_size_override("font_size", row.get_theme_font_size("font_size"))
+		ordinal.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		row.add_child(ordinal)
+		ordinal.position.x = normal.content_margin_left
+		var label_width := ceilf(ordinal.get_minimum_size().x)
+		normal.content_margin_left += label_width + 6
 	var hint: Label = null
 	if index >= 0 and model.get_item_accelerator(index) != 0:
 		hint = Label.new()
@@ -270,7 +309,7 @@ func _content_width() -> float:
 		if row.icon != null: width += row.get_theme_constant("icon_max_width") + row.get_theme_constant("h_separation")
 		width += row.get_theme_stylebox("normal").get_minimum_size().x
 		for hint in row.get_children():
-			if hint is Label: width += _hint_width(hint) + 24
+			if hint is Label and hint.name != &"SubtabNumber": width += _hint_width(hint) + 24
 		widest = maxf(widest, width)
 	return ceilf(widest)
 

@@ -47,7 +47,6 @@ pub struct Snapshot {
     pub can_apply: bool,
     pub can_reset: bool,
     pub budget_note: String,
-    pub note: String,
     pub stop: crate::graph_stop::Snapshot,
 }
 
@@ -245,7 +244,7 @@ impl Inspector {
         let omitted = if total>visible {tr(" · %d omitted").replace("%d",&(total-visible).to_string())} else {String::new()};
         let summary = format!("{}\n{}{}{}", self.edge,
             tr("%d pending · %d recorded").replacen("%d", &pending.to_string(),1).replacen("%d", &total.to_string(),1),removed,omitted);
-        let mut details = tr("Select a delivery to see its timestamped history.");
+        let mut details = String::new();
         if let Some(row) = selected {
             details = format!("{}\n\n{}\n", status(language,string(row,"status")), tr("Timeline"));
             for change in row["transitions"].as_array().into_iter().flatten() {
@@ -256,7 +255,7 @@ impl Inspector {
         let budget_note = if !available {
             tr("This run is no longer available. Choose New runs to set the default.")
         } else if limit(&self.limit).is_none() {tr("Enter a positive whole-number limit.")}
-        else if defaults {tr("Default for new runs across all connections. Existing runs keep their limits.")}
+        else if defaults {String::new()}
         else {tr("Run %s spans connections. Reset preserves queued messages and history.").replace("%s",run)};
         Snapshot {
             open:self.open,edge:self.edge.clone(),summary,pending_only:self.pending_only,selected:self.selected.clone(),
@@ -274,7 +273,6 @@ impl Inspector {
                 pending:row["pending"]==true,failed,sent,
             }}).collect(),details,run:run.into(),new_runs:defaults,limit:self.limit.clone(),count,available,
             can_apply:available && limit(&self.limit).is_some(),can_reset:available && !defaults && count>0,budget_note,
-            note:tr("Sent means handed to the receiver, not model completion. History keeps the latest 200 finished deliveries."),
             stop:self.stop.snapshot(self.connection(graph),language,crate::graph_stop::now()),
         }
     }

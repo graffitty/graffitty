@@ -89,7 +89,8 @@ func _ready() -> void:
 	layout.add_child(stop_editor)
 	stop_editor.status.size.x = DEFAULT_SIZE.x - 16
 	_update_run_budget(true)
-	empty.text = "No recorded deliveries on this connection yet."
+	empty.text = "No pending messages."
+	empty.hide()
 	layout.add_child(empty)
 	events.columns = 4
 	events.hide_root = true
@@ -109,12 +110,6 @@ func _ready() -> void:
 	details.custom_minimum_size.y = 80
 	details.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	history.add_child(details)
-	var note := Label.new()
-	note.size.x = DEFAULT_SIZE.x - 16
-	note.text = "Sent means handed to the receiver, not model completion. History keeps the latest 200 finished deliveries."
-	note.tooltip_text = "Inspection does not consume messages. All live entries are retained, with up to 20 changes per delivery."
-	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	layout.add_child(note)
 	visibility_changed.connect(_queue_refresh)
 
 func inspect(target_graph: Node, key: String) -> void:
@@ -183,7 +178,7 @@ func _pause_toggled(value: bool) -> void:
 	var edge: Dictionary = graph.edges[edge_key].duplicate()
 	edge.muted = value
 	var result: Dictionary = graph.connect_nodes(edge)
-	if result.has("error"): budget_note.text = str(result.error.get("message", result.error))
+	if result.has("error"): _set_budget_note(str(result.error.get("message", result.error)))
 	_sync_paused()
 
 func _run_usage_changed(run_id: String) -> void:
@@ -236,19 +231,23 @@ func _update_run_budget(force_editor := false) -> void:
 	apply_limit_button.disabled = not available or _edited_limit() <= 0
 	reset_count_button.disabled = defaults or not available or int(usage.count) == 0
 	if not available:
-		budget_note.text = "This run is no longer available. Choose New runs to set the default." if is_instance_valid(graph) else "Graph is no longer available."
+		_set_budget_note("This run is no longer available. Choose New runs to set the default." if is_instance_valid(graph) else "Graph is no longer available.")
 	elif _edited_limit() <= 0:
-		budget_note.text = "Enter a positive whole-number limit."
+		_set_budget_note("Enter a positive whole-number limit.")
 	elif defaults:
-		budget_note.text = "Default for new runs across all connections. Existing runs keep their limits."
+		_set_budget_note("")
 	else:
-		budget_note.text = tr("Run %s spans connections. Reset preserves queued messages and history.") % selected_run.left(12)
+		_set_budget_note(tr("Run %s spans connections. Reset preserves queued messages and history.") % selected_run.left(12))
+
+func _set_budget_note(message: String) -> void:
+	budget_note.text = message
+	budget_note.visible = not message.is_empty()
 
 func _apply_run_limit() -> void:
 	if not is_instance_valid(graph) or _edited_limit() <= 0: return
 	var result: Dictionary = await graph.set_default_run_limit(_edited_limit(), edge_key) if _editing_default() else await graph.set_run_limit(selected_run, _edited_limit(), edge_key)
 	if result.has("error"):
-		budget_note.text = str(result.error.message)
+		_set_budget_note(str(result.error.message))
 		return
 	_update_run_budget(true)
 
@@ -256,7 +255,7 @@ func _reset_run_count() -> void:
 	if not is_instance_valid(graph) or _editing_default(): return
 	var result: Dictionary = await graph.reset_run_count(selected_run, edge_key)
 	if result.has("error"):
-		budget_note.text = str(result.error.message)
+		_set_budget_note(str(result.error.message))
 		return
 	_update_run_budget()
 
@@ -307,8 +306,7 @@ func refresh(force := false) -> void:
 	if not force and snapshot == last_snapshot: return
 	last_snapshot = snapshot
 	rows = snapshot.events.filter(func(row): return not pending_only.button_pressed or row.pending)
-	empty.visible = rows.is_empty()
-	empty.text = "No pending messages." if pending_only.button_pressed else "No recorded deliveries on this connection yet."
+	empty.visible = pending_only.button_pressed and rows.is_empty()
 	var ids := rows.map(func(row): return row.event_id)
 	var rebuild := ids != _row_ids or events.get_root() == null
 	if rebuild:
@@ -340,7 +338,8 @@ func refresh(force := false) -> void:
 		selected = ""
 		selected_run = ""
 		_update_run_budget(true)
-		details.text = "Select a delivery to see its timestamped history."
+		details.text = ""
+		details.hide()
 
 func _update_summary(snapshot: Dictionary) -> void:
 	var connected: bool = graph.edges.has(edge_key)
@@ -356,6 +355,7 @@ func _select() -> void:
 		if row.event_id != selected: continue
 		selected_run = str(row.get("run_id", ""))
 		_update_run_budget()
+		details.show()
 		details.text = tr("%s\n\nTimeline\n") % status_text(row)
 		for change in row.transitions:
 			details.text += "%s  %s\n" % [clock(change.at, true), status_label(str(change.status))]

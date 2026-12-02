@@ -6,6 +6,7 @@ A tab groups related terminal, browser, and filetree panes.
 
 | Task | Action |
 | --- | --- |
+| Move a pane to another tab or session | Drag its header over the destination tab or Sessions row. When it opens, move onto its canvas to see the live pane under the pointer. Release to place it or press Esc to return. |
 | Split right/below | Click the split buttons in a terminal title bar |
 | Split left/above | Right-click those buttons |
 | Resize tiles | Drag a shared border; a shared corner changes both directions |

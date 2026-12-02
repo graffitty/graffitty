@@ -18,11 +18,38 @@ func post(title: String, body: String, owner: Node, level := "info", timeout := 
 		"time": Time.get_datetime_string_from_system(false, true),
 		"owner": owner.get_instance_id() if is_instance_valid(owner) else 0,
 		"timeout": clampf(timeout, 1.0, 60.0), "event_id": event_id, "localization": localization.duplicate(true)}
+	_record(entry)
+	return entry
+
+func _record(entry: Dictionary) -> void:
 	history.append(entry)
-	if not event_id.is_empty(): _seen[event_id] = entry
+	if not entry.event_id.is_empty(): _seen[entry.event_id] = entry
 	if history.size() > MAX_HISTORY: _seen.erase(history.pop_front().event_id)
 	posted.emit(entry)
-	return entry
+
+## Disconnects share one history card. Owner zero keeps the workspace quiet.
+func record_disconnect(server_name: String) -> void:
+	const KEY := "server-disconnects"
+	var entry: Dictionary = _seen.get(KEY, {})
+	var fresh := entry.is_empty()
+	if fresh:
+		serial += 1
+		entry = {"id": serial, "event_id": KEY, "owner": 0, "timeout": DEFAULT_TIMEOUT,
+			"title": "Server disconnected", "localization": {"title": "Server disconnected"},
+			"level": "warning", "count": 0, "servers": PackedStringArray()}
+	var servers: PackedStringArray = entry.servers
+	if not server_name.is_empty() and not servers.has(server_name):
+		servers.append(server_name)
+	entry.servers = servers
+	entry.body = ", ".join(servers)
+	entry.count += 1
+	entry.time = Time.get_datetime_string_from_system(false, true)
+	if fresh:
+		_record(entry)
+	else:
+		history.erase(entry)
+		history.append(entry)
+		updated.emit(entry)
 
 func clear_history() -> void:
 	history.clear()

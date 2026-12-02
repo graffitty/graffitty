@@ -4355,13 +4355,26 @@
       "sv": "Stänga alla arbetsytor i detta fönster? Körande processer och osparat webbläsartillstånd går förlorade.",
       "da": "Luk alle arbejdsområder i dette vindue? Kørende processer og ikke-gemt chromiumtilstand går tabt."
     },
+    "(x%d)": {
+      "en-US": "(x%d)",
+      "fr": "(×%d)",
+      "pt-BR": "(×%d)",
+      "es": "(×%d)",
+      "it": "(×%d)",
+      "ko": "(%d회)",
+      "ja": "(%d回)",
+      "de": "(×%d)",
+      "nb": "(×%d)",
+      "sv": "(×%d)",
+      "da": "(×%d)"
+    },
     "Queue Inspector": {
       "en-US": "Queue Inspector",
       "fr": "Inspecteur de file",
       "pt-BR": "Inspetor de fila",
       "es": "Inspector de cola",
       "it": "Ispettore coda",
-      "ko": "대기열 검사기",
+      "ko": "메시지 대기열 보기",
       "ja": "キューインスペクター",
       "de": "Warteschlangeninspektor",
       "nb": "Køinspektør",
@@ -4602,19 +4615,6 @@
       "sv": "Inga väntande meddelanden.",
       "da": "Ingen ventende meddelelser."
     },
-    "No recorded deliveries on this connection yet.": {
-      "en-US": "No recorded deliveries on this connection yet.",
-      "fr": "Aucun envoi enregistré sur cette connexion.",
-      "pt-BR": "Nenhum envio registrado nesta conexão.",
-      "es": "Aún no hay entregas registradas en esta conexión.",
-      "it": "Nessun invio registrato su questa connessione.",
-      "ko": "이 연결에는 아직 기록된 전송이 없습니다.",
-      "ja": "この接続にはまだ配信履歴がありません。",
-      "de": "Noch keine aufgezeichneten Zustellungen für diese Verbindung.",
-      "nb": "Ingen registrerte leveringer på denne tilkoblingen ennå.",
-      "sv": "Inga registrerade leveranser på denna anslutning ännu.",
-      "da": "Ingen registrerede leveringer på denne forbindelse endnu."
-    },
     "Graph is no longer available.": {
       "en-US": "Graph is no longer available.",
       "fr": "Le graphe n’est plus disponible.",
@@ -4719,19 +4719,6 @@
       "sv": "Välj en stopptid i framtiden.",
       "da": "Vælg et stoptidspunkt i fremtiden."
     },
-    "Select a delivery to see its timestamped history.": {
-      "en-US": "Select a delivery to see its timestamped history.",
-      "fr": "Sélectionnez un envoi pour voir son historique horodaté.",
-      "pt-BR": "Selecione um envio para ver o histórico com horários.",
-      "es": "Selecciona una entrega para ver su historial con horas.",
-      "it": "Seleziona un invio per vedere la cronologia con orari.",
-      "ko": "전송을 선택하면 시간별 기록을 볼 수 있습니다.",
-      "ja": "配信を選択すると、時刻付きの履歴を確認できます。",
-      "de": "Wähle eine Zustellung, um ihren Verlauf mit Zeitstempeln zu sehen.",
-      "nb": "Velg en levering for å se historikken med tidsstempler.",
-      "sv": "Välj en leverans för att se dess tidsstämplade historik.",
-      "da": "Vælg en levering for at se dens historik med tidsstempler."
-    },
     "Reset only this run's count. Queued messages and delivery history are preserved.": {
       "en-US": "Reset only this run's count. Queued messages and delivery history are preserved.",
       "fr": "Réinitialise uniquement le compteur de cette exécution. Les messages en file et l’historique sont conservés.",
@@ -4797,19 +4784,6 @@
       "sv": "Denna körning är inte längre tillgänglig. Välj Nya körningar för att ange standardvärdet.",
       "da": "Denne kørsel er ikke længere tilgængelig. Vælg Nye kørsler for at angive standarden."
     },
-    "Default for new runs across all connections. Existing runs keep their limits.": {
-      "en-US": "Default for new runs across all connections. Existing runs keep their limits.",
-      "fr": "Valeur par défaut des nouvelles exécutions sur toutes les connexions. Les exécutions existantes gardent leurs limites.",
-      "pt-BR": "Padrão para novas execuções em todas as conexões. As existentes mantêm seus limites.",
-      "es": "Valor predeterminado de nuevas ejecuciones en todas las conexiones. Las existentes conservan sus límites.",
-      "it": "Valore predefinito per nuove esecuzioni su tutte le connessioni. Quelle esistenti mantengono i limiti.",
-      "ko": "모든 연결의 새 실행에 적용할 기본값입니다. 기존 실행의 한도는 유지됩니다.",
-      "ja": "すべての接続の新しい実行に適用する既定値です。既存の実行の上限は変わりません。",
-      "de": "Standard für neue Läufe über alle Verbindungen. Bestehende Läufe behalten ihre Limits.",
-      "nb": "Standard for nye kjøringer på alle tilkoblinger. Eksisterende kjøringer beholder grensene.",
-      "sv": "Standard för nya körningar över alla anslutningar. Befintliga körningar behåller sina gränser.",
-      "da": "Standard for nye kørsler på alle forbindelser. Eksisterende kørsler beholder deres grænser."
-    },
     "Run %s spans connections. Reset preserves queued messages and history.": {
       "en-US": "Run %s spans connections. Reset preserves queued messages and history.",
       "fr": "L’exécution %s couvre plusieurs connexions. La réinitialisation conserve les messages en file et l’historique.",
@@ -4848,32 +4822,6 @@
       "nb": "Varighet fra Bruk: 100ms til 365d, med ms, s, m, h eller d.",
       "sv": "Tid från Verkställ: 100ms till 365d, med ms, s, m, h eller d.",
       "da": "Varighed fra Anvend: 100ms til 365d, med ms, s, m, h eller d."
-    },
-    "After counts from when you apply. Apply again to restart the duration.": {
-      "en-US": "After counts from when you apply. Apply again to restart the duration.",
-      "fr": "Après est compté à partir de l’application. Appliquez à nouveau pour relancer le délai.",
-      "pt-BR": "Após conta a partir de quando você aplica. Aplique novamente para reiniciar a duração.",
-      "es": "Después de cuenta desde que aplicas. Vuelve a aplicar para reiniciar la duración.",
-      "it": "Dopo conta dal momento dell’applicazione. Applica di nuovo per riavviare la durata.",
-      "ko": "이후는 적용 시점부터 계산합니다. 다시 적용하면 시간을 다시 계산합니다.",
-      "ja": "「経過後」は適用時から計算します。再適用すると時間がリセットされます。",
-      "de": "Nach zählt ab dem Anwenden. Erneutes Anwenden startet die Dauer neu.",
-      "nb": "Etter teller fra når du bruker innstillingen. Bruk igjen for å starte varigheten på nytt.",
-      "sv": "Efter räknar från när du verkställer. Verkställ igen för att starta om tiden.",
-      "da": "Efter tæller fra, når du anvender. Anvend igen for at genstarte varigheden."
-    },
-    "Apply to save this connection's stop time.": {
-      "en-US": "Apply to save this connection's stop time.",
-      "fr": "Appliquez pour enregistrer l’heure d’arrêt de cette connexion.",
-      "pt-BR": "Aplique para salvar o horário de parada desta conexão.",
-      "es": "Aplica para guardar la hora de parada de esta conexión.",
-      "it": "Applica per salvare l’ora di arresto di questa connessione.",
-      "ko": "적용을 눌러 이 연결의 중지 시각을 저장하세요.",
-      "ja": "「適用」でこの接続の停止時刻を保存します。",
-      "de": "Anwenden speichert die Stoppzeit dieser Verbindung.",
-      "nb": "Bruk for å lagre stopptiden for denne tilkoblingen.",
-      "sv": "Verkställ för att spara denna anslutnings stopptid.",
-      "da": "Anvend for at gemme stoptiden for denne forbindelse."
     },
     "Terminal": {
       "en-US": "Terminal",
@@ -5836,32 +5784,6 @@
       "nb": "Lukking avslutter nettleserøkten og forkaster ulagret sidetilstand.",
       "sv": "Stängning avslutar webbläsarsessionen och kastar osparat sidtillstånd.",
       "da": "Lukning afslutter chromiumsessionen og kasserer ikke-gemt sidetilstand."
-    },
-    "Sent means handed to the receiver, not model completion. History keeps the latest 200 finished deliveries.": {
-      "en-US": "Sent means handed to the receiver, not model completion. History keeps the latest 200 finished deliveries.",
-      "fr": "Envoyé signifie remis au destinataire, sans attendre la fin du modèle. L’historique conserve les 200 derniers envois terminés.",
-      "pt-BR": "Enviado significa entregue ao destinatário, não conclusão do modelo. O histórico mantém os últimos 200 envios finalizados.",
-      "es": "Enviado significa entregado al receptor, no que el modelo terminó. El historial conserva las últimas 200 entregas finalizadas.",
-      "it": "Inviato indica consegna al destinatario, non completamento del modello. La cronologia conserva gli ultimi 200 invii conclusi.",
-      "ko": "전송됨은 수신자에게 전달되었다는 뜻이며 모델 완료를 뜻하지 않습니다. 최근 완료된 전송 200개를 기록합니다.",
-      "ja": "「送信済み」は受信側への引き渡しを意味し、モデルの完了ではありません。直近 200 件の完了した配信を保持します。",
-      "de": "Gesendet bedeutet an den Empfänger übergeben, nicht vom Modell abgeschlossen. Der Verlauf behält die letzten 200 abgeschlossenen Zustellungen.",
-      "nb": "Sendt betyr overlevert til mottakeren, ikke at modellen er ferdig. Historikken beholder de siste 200 fullførte leveringene.",
-      "sv": "Skickat betyder överlämnat till mottagaren, inte att modellen är klar. Historiken behåller de senaste 200 slutförda leveranserna.",
-      "da": "Sendt betyder overdraget til modtageren, ikke at modellen er færdig. Historikken beholder de seneste 200 afsluttede leveringer."
-    },
-    "Inspection does not consume messages. All live entries are retained, with up to 20 changes per delivery.": {
-      "en-US": "Inspection does not consume messages. All live entries are retained, with up to 20 changes per delivery.",
-      "fr": "L’inspection ne consomme pas les messages. Toutes les entrées actives sont conservées, avec jusqu’à 20 changements par envoi.",
-      "pt-BR": "Inspecionar não consome mensagens. Todas as entradas ativas são mantidas, com até 20 alterações por envio.",
-      "es": "Inspeccionar no consume mensajes. Se conservan todas las entradas activas, con hasta 20 cambios por entrega.",
-      "it": "L’ispezione non consuma messaggi. Tutte le voci attive sono conservate, fino a 20 modifiche per invio.",
-      "ko": "조회해도 메시지는 소모되지 않습니다. 활성 항목은 모두 유지되며 전송마다 최대 20개 변경 사항을 기록합니다.",
-      "ja": "確認してもメッセージは消費されません。すべての有効な項目と、配信ごとに最大 20 件の変更を保持します。",
-      "de": "Das Prüfen verbraucht keine Nachrichten. Alle aktiven Einträge bleiben erhalten, mit bis zu 20 Änderungen je Zustellung.",
-      "nb": "Inspeksjon forbruker ikke meldinger. Alle aktive oppføringer beholdes, med opptil 20 endringer per levering.",
-      "sv": "Inspektion förbrukar inga meddelanden. Alla aktiva poster bevaras, med upp till 20 ändringar per leverans.",
-      "da": "Inspektion forbruger ikke meddelelser. Alle aktive poster bevares med op til 20 ændringer pr. levering."
     },
     "New runs sets the default across all connections. Selected run: %s": {
       "en-US": "New runs sets the default across all connections. Selected run: %s",
@@ -14339,6 +14261,32 @@
       "sv": "Arbetsytans layout",
       "da": "Arbejdsområdets layout"
     },
+    "Could not save the workspace view on this device: %s": {
+      "en-US": "Could not save the workspace view on this device: %s",
+      "fr": "Impossible d’enregistrer la vue de l’espace de travail sur cet appareil : %s",
+      "pt-BR": "Não foi possível salvar a visualização do espaço de trabalho neste dispositivo: %s",
+      "es": "No se pudo guardar la vista del espacio de trabajo en este dispositivo: %s",
+      "it": "Impossibile salvare la vista dell’area di lavoro su questo dispositivo: %s",
+      "ko": "이 기기에 작업 공간 보기를 저장할 수 없습니다: %s",
+      "ja": "このデバイスにワークスペースの表示状態を保存できませんでした: %s",
+      "de": "Die Arbeitsbereichsansicht konnte auf diesem Gerät nicht gespeichert werden: %s",
+      "nb": "Kunne ikke lagre visningen av arbeidsområdet på denne enheten: %s",
+      "sv": "Det gick inte att spara arbetsytans vy på den här enheten: %s",
+      "da": "Arbejdsområdets visning kunne ikke gemmes på denne enhed: %s"
+    },
+    "Free space on this device so Graffitty can save your workspace view.": {
+      "en-US": "Free space on this device so Graffitty can save your workspace view.",
+      "fr": "Libérez de l’espace sur cet appareil pour que Graffitty puisse enregistrer la vue de votre espace de travail.",
+      "pt-BR": "Libere espaço neste dispositivo para que o Graffitty possa salvar a visualização do seu espaço de trabalho.",
+      "es": "Libera espacio en este dispositivo para que Graffitty pueda guardar la vista de tu espacio de trabajo.",
+      "it": "Libera spazio su questo dispositivo per consentire a Graffitty di salvare la vista dell’area di lavoro.",
+      "ko": "Graffitty가 작업 공간 보기를 저장할 수 있도록 이 기기의 저장 공간을 확보하세요.",
+      "ja": "Graffitty がワークスペースの表示状態を保存できるよう、このデバイスの空き容量を増やしてください。",
+      "de": "Gib Speicherplatz auf diesem Gerät frei, damit Graffitty die Arbeitsbereichsansicht speichern kann.",
+      "nb": "Frigjør plass på denne enheten slik at Graffitty kan lagre visningen av arbeidsområdet.",
+      "sv": "Frigör utrymme på den här enheten så att Graffitty kan spara arbetsytans vy.",
+      "da": "Frigør plads på denne enhed, så Graffitty kan gemme arbejdsområdets visning."
+    },
     "Storage full": {
       "en-US": "Storage full",
       "fr": "Stockage plein",
@@ -14377,6 +14325,162 @@
       "nb": "Serveren er frakoblet",
       "sv": "Servern är frånkopplad",
       "da": "Serveren er frakoblet"
+    },
+    "Number of Windows": {
+      "en-US": "Number of Windows",
+      "fr": "Nombre de fenêtres",
+      "pt-BR": "Número de janelas",
+      "es": "Número de ventanas",
+      "it": "Numero di finestre",
+      "ko": "창 개수",
+      "ja": "ウィンドウ数",
+      "de": "Anzahl der Fenster",
+      "nb": "Antall vinduer",
+      "sv": "Antal fönster",
+      "da": "Antal vinduer"
+    },
+    "Add Screen": {
+      "en-US": "Add Screen",
+      "fr": "Ajouter un écran",
+      "pt-BR": "Adicionar tela",
+      "es": "Añadir pantalla",
+      "it": "Aggiungi schermo",
+      "ko": "화면 추가",
+      "ja": "画面を追加",
+      "de": "Bildschirm hinzufügen",
+      "nb": "Legg til skjerm",
+      "sv": "Lägg till bildskärm",
+      "da": "Tilføj skærm"
+    },
+    "Use display size": {
+      "en-US": "Use display size",
+      "fr": "Utiliser la taille de l’écran",
+      "pt-BR": "Usar tamanho da tela",
+      "es": "Usar tamaño de la pantalla",
+      "it": "Usa dimensioni dello schermo",
+      "ko": "실제 모니터 크기 적용",
+      "ja": "モニターのサイズを使用",
+      "de": "Bildschirmgröße übernehmen",
+      "nb": "Bruk skjermstørrelse",
+      "sv": "Använd bildskärmens storlek",
+      "da": "Brug skærmstørrelse"
+    },
+    "Remove Last Screen": {
+      "en-US": "Remove Last Screen",
+      "fr": "Retirer le dernier écran",
+      "pt-BR": "Remover última tela",
+      "es": "Quitar última pantalla",
+      "it": "Rimuovi ultimo schermo",
+      "ko": "마지막 화면 제거",
+      "ja": "最後の画面を削除",
+      "de": "Letzten Bildschirm entfernen",
+      "nb": "Fjern siste skjerm",
+      "sv": "Ta bort sista bildskärmen",
+      "da": "Fjern sidste skærm"
+    },
+    "Empty subtab": {
+      "en-US": "Empty subtab",
+      "fr": "Sous-onglet vide",
+      "pt-BR": "Subaba vazia",
+      "es": "Subpestaña vacía",
+      "it": "Sottoscheda vuota",
+      "ko": "빈 하위 탭",
+      "ja": "空のサブタブ",
+      "de": "Leerer Untertab",
+      "nb": "Tom underfane",
+      "sv": "Tom underflik",
+      "da": "Tom underfane"
+    },
+    "Open on this computer": {
+      "en-US": "Open on this computer",
+      "fr": "Ouvrir sur cet ordinateur",
+      "pt-BR": "Abrir neste computador",
+      "es": "Abrir en este equipo",
+      "it": "Apri su questo computer",
+      "ko": "이 컴퓨터에서 열기",
+      "ja": "このコンピューターで開く",
+      "de": "Auf diesem Computer öffnen",
+      "nb": "Åpne på denne datamaskinen",
+      "sv": "Öppna på den här datorn",
+      "da": "Åbn på denne computer"
+    },
+    "Monitor positions changed. Reopen the arrangement.": {
+      "en-US": "Monitor positions changed. Reopen the arrangement.",
+      "fr": "Les positions des écrans ont changé. Rouvrez la disposition.",
+      "pt-BR": "As posições dos monitores mudaram. Reabra a disposição.",
+      "es": "Las posiciones de los monitores han cambiado. Vuelve a abrir la disposición.",
+      "it": "Le posizioni dei monitor sono cambiate. Riapri la disposizione.",
+      "ko": "모니터 위치가 변경되었습니다. 배치 창을 다시 여세요.",
+      "ja": "モニターの位置が変わりました。配置画面を開き直してください。",
+      "de": "Die Monitorpositionen haben sich geändert. Öffnen Sie die Anordnung erneut.",
+      "nb": "Skjermplasseringene er endret. Åpne plasseringen på nytt.",
+      "sv": "Bildskärmarnas positioner har ändrats. Öppna placeringen igen.",
+      "da": "Skærmenes positioner er ændret. Åbn placeringen igen."
+    },
+    "Monitor %d": {
+      "en-US": "Monitor %d",
+      "fr": "Écran %d",
+      "pt-BR": "Monitor %d",
+      "es": "Monitor %d",
+      "it": "Monitor %d",
+      "ko": "모니터 %d",
+      "ja": "モニター %d",
+      "de": "Monitor %d",
+      "nb": "Skjerm %d",
+      "sv": "Bildskärm %d",
+      "da": "Skærm %d"
+    },
+    "Multi-Monitor": {
+      "en-US": "Multi-Monitor",
+      "fr": "Multi-écrans",
+      "pt-BR": "Vários monitores",
+      "es": "Varios monitores",
+      "it": "Più monitor",
+      "ko": "다중 모니터",
+      "ja": "マルチモニター",
+      "de": "Mehrere Monitore",
+      "nb": "Flere skjermer",
+      "sv": "Flera bildskärmar",
+      "da": "Flere skærme"
+    },
+    "Monitor Extension": {
+      "en-US": "Monitor Extension",
+      "fr": "Extension des moniteurs",
+      "pt-BR": "Extensão de monitores",
+      "es": "Extensión de monitores",
+      "it": "Estensione monitor",
+      "ko": "모니터 확장 모드",
+      "ja": "モニター拡張",
+      "de": "Monitorerweiterung",
+      "nb": "Skjermutvidelse",
+      "sv": "Skärmutökning",
+      "da": "Skærmudvidelse"
+    },
+    "Snap monitor edges": {
+      "en-US": "Snap monitor edges",
+      "fr": "Aimanter les bords des moniteurs",
+      "pt-BR": "Alinhar bordas dos monitores",
+      "es": "Ajustar bordes de monitores",
+      "it": "Aggancia i bordi dei monitor",
+      "ko": "모니터 가장자리 자석 정렬",
+      "ja": "モニターの端を吸着",
+      "de": "Monitorkanten einrasten",
+      "nb": "Fest skjermkanter",
+      "sv": "Fäst skärmkanterna",
+      "da": "Fastgør skærmkanter"
+    },
+    "Stop extending": {
+      "en-US": "Stop extending",
+      "fr": "Arrêter l’extension",
+      "pt-BR": "Parar de estender",
+      "es": "Dejar de extender",
+      "it": "Termina estensione",
+      "ko": "확장 모드 종료",
+      "ja": "拡張を終了",
+      "de": "Erweiterung beenden",
+      "nb": "Avslutt utvidelse",
+      "sv": "Avsluta utökning",
+      "da": "Afslut udvidelse"
     }
   }
 }

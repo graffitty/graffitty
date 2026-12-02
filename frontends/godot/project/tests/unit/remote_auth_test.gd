@@ -184,13 +184,41 @@ func test_storage_banner_names_server_and_affected_save() -> void:
 	expect(panel.find_children("*", "Button", true, false).size() == 1, "The affected server has a retry action")
 	client.connection.lost_connection = true
 	client._refresh_storage()
-	panel = client.storage_rows.get_child(0)
-	label = panel.find_children("*", "Label", true, false)[0]
-	expect(label.text.contains("Server disconnected") and not label.text.contains("quota"),
-		"A disconnected viewer describes its last screen accurately")
+	expect(client.storage_rows.get_child_count() == 0, "Disconnected peers have no workspace banner")
 	client.connection.lost_connection = false
 	client.connection.storage_status = {}
 	client._refresh_storage()
 	expect(client.storage_rows.get_child_count() == 0, "Successful saves remove the banner")
+	client._exit_tree()
+	client.free()
+
+func test_unlock_records_only_persistent_disconnects_in_history() -> void:
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	var notices := preload("res://scenes/AppNotifications.gd").new()
+	client.notifications = notices
+	client.connection.lost_connection = true
+	client._set_disconnect_notice_deferred(true)
+	expect(client.storage_rows.get_child_count() == 0, "A sleeping socket does not flash a disconnect row")
+	client.connection.lost_connection = false
+	client.connection.storage_status = {"recovery": "full"}
+	client._refresh_storage()
+	expect(client.storage_rows.get_child_count() == 1, "A connected peer reports full storage immediately after unlock")
+	client.connection.storage_status.clear()
+	client._set_disconnect_notice_deferred(false)
+	expect(notices.history.is_empty(), "A recovered connection stays quiet when the grace period expires")
+	client.connection.lost_connection = true
+	client._set_disconnect_notice_deferred(true)
+	client._set_disconnect_notice_deferred(false)
+	client._refresh_storage()
+	expect(client.storage_rows.get_child_count() == 0 and notices.history.size() == 1 and notices.history[0].count == 1,
+		"A persistent outage records one history event across refreshes")
+	notices.clear_history()
+	client._refresh_storage()
+	expect(notices.history.is_empty(), "Clearing history during an outage keeps it cleared")
+	client.connection.lost_connection = false
+	client.connection.lost_connection = true
+	client._refresh_storage()
+	expect(notices.history.size() == 1, "A later loss after recovery records a new event")
+	notices.free()
 	client._exit_tree()
 	client.free()

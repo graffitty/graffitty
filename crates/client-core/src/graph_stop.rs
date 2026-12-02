@@ -129,7 +129,7 @@ impl Editor {
         let deadline=edge.and_then(|edge|edge["stop_at"].as_f64()).unwrap_or(0.);
         let status=if edge.is_none() {tr("Connection is no longer available.")}
             else if !self.error.is_empty() {tr(&self.error)}
-            else if self.dirty {tr(if self.mode=="after" {"After counts from when you apply. Apply again to restart the duration."}else{"Apply to save this connection's stop time."})}
+            else if self.dirty {String::new()}
             else if deadline<=0. {tr("No stop time.")}
             else if deadline<=now {tr("Stop time reached. Clear it or choose a later time.")}
             else {tr("Connection stops at %s %s.").replacen("%s",&format_time(deadline,self.offset),1).replacen("%s",&zone,1)};

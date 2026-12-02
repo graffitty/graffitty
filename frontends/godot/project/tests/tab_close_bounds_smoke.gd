@@ -60,6 +60,41 @@ func run() -> void:
 
 	await prepare(strip, 3, 1400)
 	var closing_button: Button = strip.tabs.buttons[3]
+	var close: Button = closing_button.get_node("Close")
+	var menus := []
+	var closes := []
+	strip.tabs.context_requested.connect(func(id): menus.append(id))
+	strip.tabs.closed.connect(func(id): closes.append(id))
+	close.show()
+	for mouse_button in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_LEFT]:
+		for down in [true, false]:
+			var click := InputEventMouseButton.new()
+			click.position = close.get_global_rect().get_center()
+			click.button_index = mouse_button
+			click.pressed = down
+			root.push_input(click, true)
+		if mouse_button == MOUSE_BUTTON_RIGHT:
+			check(menus == [3] and closes.is_empty(), "Right-click on × opens the owning tab menu once")
+	check(closes == [3] and menus == [3], "Left-click on × closes the tab once")
+	var point := close.get_global_rect().get_center()
+	for is_touch in [false, true]:
+		var press := InputEventMouseButton.new()
+		press.button_index = MOUSE_BUTTON_LEFT
+		press.pressed = true
+		press.position = point
+		root.push_input(press, true)
+		var contact := InputEventScreenTouch.new()
+		contact.position = point
+		contact.pressed = true
+		if is_touch: root.push_input(contact, true)
+		var previous_menus := menus.size()
+		await create_timer(.6).timeout
+		check(menus.size() == previous_menus + 1 and menus.back() == 3, "Holding × opens its tab menu once")
+		contact.pressed = false
+		if is_touch: root.push_input(contact, true)
+		press.pressed = false
+		root.push_input(press, true)
+		check(closes == [3], "Releasing × after a hold keeps the tab open")
 	var inset: float = closing_button.get_theme_stylebox("normal").content_margin_left
 	var first: Rect2 = strip.tabs.buttons[1].get_rect()
 	strip.present_tabs(items(2), 2)

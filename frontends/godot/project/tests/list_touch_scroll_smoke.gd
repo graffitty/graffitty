@@ -75,6 +75,24 @@ func run() -> void:
 	var before: float = view.scroll_offset("ag-list")
 	await drag(window_origin + origin, window_origin + origin + Vector2(0, 400))
 	check(view.scroll_offset("ag-list") == 0 and before > 0, "Dragging back down returns to the top without overshooting")
+	# A slow frame after touchdown leaves only one move beyond the drag
+	# threshold. The earlier small move still supplies a velocity sample.
+	var start := window_origin + origin
+	touch(start, true)
+	OS.delay_msec(50)
+	for distance in [6, 70]:
+		var motion := InputEventScreenDrag.new()
+		motion.position = start - Vector2(0, distance)
+		motion.relative = Vector2(0, -6 if distance == 6 else -64)
+		root.push_input(motion, true)
+		OS.delay_msec(12)
+	touch(start - Vector2(0, 70), false)
+	view.render_now()
+	var lifted: float = view.scroll_offset("ag-list")
+	app.agents.rows[0].status = "working"
+	app.agents.changed.emit()
+	await settle()
+	check(view.scroll_offset("ag-list") > lifted + 5, "A short flick keeps gliding through an agent status refresh")
 	dialog.queue_free()
 	await settle()
 	finish("LIST_TOUCH_SCROLL")

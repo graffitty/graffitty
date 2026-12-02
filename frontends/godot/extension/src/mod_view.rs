@@ -297,6 +297,7 @@ impl TextMeasure for Measurer<'_> {
 struct ModView {
     base: Base<Control>,
     copy: Option<CopyId>,
+    draw_labels: [String; 2],
     /// A mirror paints another view's copy (transition captures) and never unloads it.
     owns: bool,
     /// Wrap the mod's content and report it as the minimum size, instead of
@@ -311,7 +312,8 @@ struct ModView {
     fonts: Option<UiFonts>,
     paragraph: Gd<TextParagraph>,
     items: Vec<Rid>,
-    animated: bool,
+    spinners: Vec<Spinner>,
+    animated_text: bool,
     error: String,
     /// The active finger, if any.
     touch: Option<Finger>,
@@ -327,6 +329,21 @@ struct ModView {
     pan_phases: PanPhases,
     pan_band: ElasticGesture,
     pan_at: Vector2,
+}
+
+/// The texture is drawn around the item's local origin, at its laid-out center.
+struct Spinner {
+    item: Rid,
+    center: Vector2,
+    period_ms: f32,
+}
+
+impl Spinner {
+    fn transform(&self, now_ms: f64) -> Transform2D {
+        let period = f64::from(self.period_ms);
+        let angle = ((now_ms % period) / period) as f32 * std::f32::consts::TAU;
+        Transform2D::from_angle_origin(angle, self.center)
+    }
 }
 
 /// A rest point for `pan_band`, which never stretches.
@@ -368,7 +385,7 @@ impl IControl for ModView {
         // A default, not a ready-time override: paint-only embedded mods must
         // retain IGNORE or they intercept clicks intended for chrome below.
         base.to_init_gd().set_mouse_filter(MouseFilter::PASS);
-        Self { base, copy: None, owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), animated: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
+        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
     }
 
     fn ready(&mut self) {
@@ -377,10 +394,7 @@ impl IControl for ModView {
     }
 
     fn exit_tree(&mut self) {
-        let mut rs = RenderingServer::singleton();
-        for item in self.items.drain(..) {
-            rs.free_rid(item);
-        }
+        self.clear_paint_items();
     }
 
     fn on_notification(&mut self, what: ControlNotification) {
@@ -454,8 +468,13 @@ impl IControl for ModView {
             host.needs_frame(copy)
         })
         .unwrap_or(false);
-        if dirty || self.animated {
+        if dirty || self.animated_text {
             self.base_mut().queue_redraw();
+        } else if !self.spinners.is_empty() && self.base().is_visible_in_tree() {
+            let mut rs = RenderingServer::singleton();
+            for spinner in &self.spinners {
+                rs.canvas_item_set_transform(spinner.item, spinner.transform(now));
+            }
         }
     }
 
@@ -556,14 +575,16 @@ impl IControl for ModView {
                 self.base_mut().queue_redraw();
                 return;
             }
+            // Measure the whole swipe, including movement below the click threshold.
+            let relative = drag.get_relative();
+            self.momentum.track(graffitty_scene_core::glam::Vec2::new(relative.x, relative.y), Time::singleton().get_ticks_msec() as i64);
             let began = !finger.dragged && (p - finger.start).length() > 8.0;
             finger.dragged = finger.dragged || began;
             self.touch = Some(finger);
             if finger.dragged {
                 // The list under where the finger landed scrolls, even once
                 // the finger has slid past its edge, and stretches past an end.
-                let (relative, at) = (drag.get_relative(), finger.start);
-                self.momentum.track(graffitty_scene_core::glam::Vec2::new(relative.x, relative.y), Time::singleton().get_ticks_msec() as i64);
+                let at = finger.start;
                 let gesture = touch_phase(began, false, false);
                 let outcome = with_host(|host| host.pointer(copy, PointerEvent::Wheel { x: at.x, y: at.y, dx: -relative.x, dy: -relative.y, gesture }));
                 if outcome.is_some_and(|o| o.handled) {
@@ -642,18 +663,25 @@ impl IControl for ModView {
     }
 
     fn draw(&mut self) {
-        let _span = crate::profile::Span::new("ModView.draw");
-        let Some(copy) = self.copy else { return };
+        let Some(copy) = self.copy else {
+            self.clear_paint_items();
+            return;
+        };
         if self.fonts.is_none() {
             self.fonts = UiFonts::load();
         }
         let Some(fonts) = self.fonts.take() else { return };
+        let layout_start = std::time::Instant::now();
         let frame = self.compute_frame(copy, &fonts);
+        crate::profile::record(&self.draw_labels[0], layout_start.elapsed());
         match frame {
             Some(Ok(frame)) => {
                 self.error.clear();
-                self.animated = frame.animated;
+                let paint_start = std::time::Instant::now();
+                self.clear_paint_items();
+                self.animated_text = frame.animated_text;
                 self.paint(&frame, &fonts);
+                crate::profile::record(&self.draw_labels[1], paint_start.elapsed());
             }
             Some(Err(error)) => self.error = error,
             None => self.error = "the mod host is not set up".into(),
@@ -681,14 +709,14 @@ impl ModView {
     fn load_entry(&mut self, name: GString, entry: GString, props: GString) -> GString {
         let props = serde_json::from_str(&props.to_string()).unwrap_or(serde_json::Value::Null);
         let entry = std::path::PathBuf::from(entry.to_string());
-        self.finish_load(with_host(|host| host.load_entry(&name.to_string(), &entry, props)))
+        self.finish_load(&name, with_host(|host| host.load_entry(&name.to_string(), &entry, props)))
     }
 
     /// Loads a mod from its source text (one bundled inside the application).
     #[func]
     fn load_source(&mut self, name: GString, source: GString, props: GString) -> GString {
         let props = serde_json::from_str(&props.to_string()).unwrap_or(serde_json::Value::Null);
-        self.finish_load(with_host(|host| host.load_source(&name.to_string(), &source.to_string(), props)))
+        self.finish_load(&name, with_host(|host| host.load_source(&name.to_string(), &source.to_string(), props)))
     }
 
     /// Replaces `props()` for this copy and re-renders: dock state the window owns.
@@ -749,6 +777,7 @@ impl ModView {
     fn set_asset_roots(&mut self, roots: PackedStringArray) {
         self.roots = roots.as_slice().iter().map(GString::to_string).collect();
         self.textures.clear();
+        self.base_mut().queue_redraw();
     }
 
     #[func]
@@ -841,6 +870,7 @@ impl ModView {
         }
         let source = source.bind();
         self.copy = source.copy;
+        self.draw_labels.clone_from(&source.draw_labels);
         self.owns = false;
         self.fit_content = source.fit_content;
         self.zoom = source.zoom;
@@ -874,18 +904,19 @@ impl ModView {
         result
     }
 
-    fn finish_load(&mut self, result: Option<Result<CopyId, String>>) -> GString {
+    fn finish_load(&mut self, name: &GString, result: Option<Result<CopyId, String>>) -> GString {
         if let Some(previous) = self.copy.take() {
             if self.owns {
                 with_host(|host| host.unload(previous));
             }
         }
         self.owns = true;
+        self.base_mut().queue_redraw();
         match result {
             Some(Ok(copy)) => {
                 self.copy = Some(copy);
+                self.draw_labels = [format!("ModView.{name}.layout"), format!("ModView.{name}.paint")];
                 self.error.clear();
-                self.base_mut().queue_redraw();
                 GString::new()
             }
             Some(Err(error)) => {
@@ -999,22 +1030,28 @@ impl ModView {
         texture
     }
 
-    fn paint(&mut self, frame: &Frame, fonts: &UiFonts) {
+    fn clear_paint_items(&mut self) {
+        self.spinners.clear();
+        self.animated_text = false;
         let mut rs = RenderingServer::singleton();
-        for item in self.items.drain(..) {
+        for item in self.items.drain(..).rev() {
             rs.free_rid(item);
         }
+    }
+
+    /// Use unique sibling indices so overlapping commands keep their draw-list order.
+    fn paint_child(&mut self, rs: &mut Gd<RenderingServer>, parent: Rid) -> Rid {
+        let item = rs.canvas_item_create();
+        rs.canvas_item_set_parent(item, parent);
+        rs.canvas_item_set_draw_index(item, self.items.len() as i32);
+        self.items.push(item);
+        item
+    }
+
+    fn paint(&mut self, frame: &Frame, fonts: &UiFonts) {
+        let mut rs = RenderingServer::singleton();
         let root = self.base().get_canvas_item();
-        // Canvas items draw their own commands before their children. Start a new
-        // item when the clip changes.
-        //
-        // Put clipped content under its clip. Put later content, such as a
-        // scrollbar, in a sibling created afterwards so it paints on top.
-        let mut stack: Vec<Rid> = vec![root];
-        // Assign each canvas child a distinct index in paint order.
-        // Godot's sort can swap children with equal indices, which could put
-        // a popup behind the rows it should cover.
-        let mut order = 0;
+        let mut stack = vec![root];
         let mut current = root;
         let now = Time::singleton().get_ticks_msec() as f64;
         let mut fill = StyleBoxFlat::new_gd();
@@ -1093,16 +1130,17 @@ impl ModView {
                 Draw::Svg { rect, path, color, spin_ms, grayscale } => {
                     let r = rect_of(*rect);
                     let Some(texture) = self.texture(path, rect.w.max(rect.h), true, *grayscale) else { continue };
-                    if let Some(period) = spin_ms {
-                        let angle = ((now % f64::from(*period)) / f64::from(*period)) as f32 * std::f32::consts::TAU;
-                        let center = r.position + r.size / 2.0;
-                        let (sin, cos) = angle.sin_cos();
-                        let rotated_center = Vector2::new(cos * center.x - sin * center.y, sin * center.x + cos * center.y);
-                        rs.canvas_item_add_set_transform(current, Transform2D::from_cols(Vector2::new(cos, sin), Vector2::new(-sin, cos), center - rotated_center));
-                    }
-                    rs.canvas_item_add_texture_rect_ex(current, r, texture.get_rid()).modulate(color_of(*color)).done();
-                    if spin_ms.is_some() {
-                        rs.canvas_item_add_set_transform(current, Transform2D::IDENTITY);
+                    if let Some(period_ms) = spin_ms.filter(|period| *period != 0.0) {
+                        let parent = *stack.last().unwrap();
+                        let item = self.paint_child(&mut rs, parent);
+                        let spinner = Spinner { item, center: r.position + r.size / 2.0, period_ms };
+                        rs.canvas_item_set_transform(item, spinner.transform(now));
+                        rs.canvas_item_add_texture_rect_ex(item, Rect2::new(-r.size / 2.0, r.size), texture.get_rid()).modulate(color_of(*color)).done();
+                        self.spinners.push(spinner);
+                        // Commands after the spinner must draw above it, inside the same clip.
+                        current = self.paint_child(&mut rs, parent);
+                    } else {
+                        rs.canvas_item_add_texture_rect_ex(current, r, texture.get_rid()).modulate(color_of(*color)).done();
                     }
                 }
                 Draw::Image { rect, path, opacity, grayscale } => {
@@ -1114,46 +1152,15 @@ impl ModView {
                     // Clip a canvas item's children to the item's drawn rectangle.
                     // Give the clip item one invisible draw command for the clip bounds,
                     // then put the content in a child item.
-                    let parent = *stack.last().unwrap_or(&root);
-                    let clip = rs.canvas_item_create();
-                    rs.canvas_item_set_parent(clip, parent);
-                    rs.canvas_item_set_draw_index(clip, order);
-                    order += 1;
+                    let clip = self.paint_child(&mut rs, *stack.last().unwrap());
                     rs.canvas_item_set_clip(clip, true);
                     rs.canvas_item_add_rect(clip, rect_of(*rect), Color::from_rgba(0.0, 0.0, 0.0, 0.0));
-                    let content = rs.canvas_item_create();
-                    rs.canvas_item_set_parent(content, clip);
-                    rs.canvas_item_set_draw_index(content, order);
-                    order += 1;
-                    self.items.push(clip);
-                    self.items.push(content);
                     stack.push(clip);
-                    current = content;
+                    current = self.paint_child(&mut rs, clip);
                 }
                 Draw::Unclip => {
                     stack.pop();
-                    // Whatever follows paints on top of the clipped content, so it
-                    // needs a later sibling: inside the enclosing clip's content item
-                    // when there is one, else under the root.
-                    let parent = match stack.last() {
-                        Some(clip) => {
-                            let content = rs.canvas_item_create();
-                            rs.canvas_item_set_parent(content, *clip);
-                            rs.canvas_item_set_draw_index(content, order);
-                            order += 1;
-                            self.items.push(content);
-                            content
-                        }
-                        None => {
-                            let item = rs.canvas_item_create();
-                            rs.canvas_item_set_parent(item, root);
-                            rs.canvas_item_set_draw_index(item, order);
-                            order += 1;
-                            self.items.push(item);
-                            item
-                        }
-                    };
-                    current = parent;
+                    current = self.paint_child(&mut rs, *stack.last().unwrap());
                 }
                 Draw::Scrollbar { track: _, thumb, color } => {
                     fill.set_bg_color(color_of(*color));
@@ -1167,8 +1174,21 @@ impl ModView {
 }
 
 #[cfg(test)]
-mod svg_size_tests {
-    use super::svg_intrinsic_size;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repositioned_spinner_keeps_its_clock_phase() {
+        let mut spinner = Spinner { item: Rid::Invalid, center: Vector2::new(52.0, 34.0), period_ms: 2000.0 };
+        let right_edge = Vector2::new(6.0, 0.0);
+        assert_eq!(spinner.transform(0.0) * right_edge, spinner.center + right_edge);
+        for (center_y, now_ms) in [(34.0, 500.0), (14.0, 2500.0)] {
+            spinner.center.y = center_y;
+            let transform = spinner.transform(now_ms);
+            assert_eq!(transform * Vector2::ZERO, spinner.center);
+            assert!((transform * right_edge).distance_to(spinner.center + Vector2::new(0.0, 6.0)) < 1e-5);
+        }
+    }
 
     #[test]
     fn rasterizing_scales_from_the_artworks_own_size() {

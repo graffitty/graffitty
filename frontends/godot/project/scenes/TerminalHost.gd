@@ -74,6 +74,7 @@ var pane_focus := "":
 		pane_focus = value
 		refresh_app_context()
 		if application != null and application.get("mods") != null: application.mods.publish_window(self)
+var monitor_bounds := Rect2()
 var world_viewport: SubViewport
 var desktop_blur: Node
 var world_container: SubViewportContainer
@@ -838,8 +839,9 @@ func rename_tab(id: int) -> void:
 ## Tabs of the session the active tab belongs to. A window that shows several
 ## servers' sessions keeps each session's tabs in a strip of their own.
 func session_tabs() -> Array:
-	var scope: int = session_backend.session_scope(workspace_layout.active)
-	return workspace_layout.tabs.filter(func(group): return session_backend.session_scope(int(group.id)) == scope)
+	var current := workspace_layout.tab(workspace_layout.active)
+	var scope: int = session_backend.session_scope(current.get("slot_anchor", workspace_layout.active))
+	return workspace_layout.tabs.filter(func(group): return session_backend.session_scope(int(group.get("slot_anchor", group.id))) == scope)
 
 
 ## Every tab in the window, or only the active session's for a tab strip.
@@ -866,6 +868,7 @@ func get_tabs(session_only := false) -> Array[Dictionary]:
 		if title.is_empty():
 			title = "Terminal" if first >= 0 else "Chromium"
 		var count := all_keys.size()
+		if count == 0: title = "-"
 		var pinned := str(group.get("title", ""))
 		if not pinned.is_empty():
 			title = pinned
@@ -1090,18 +1093,16 @@ func _remove_session_mirror(index: int) -> void:
 			close_chromium_session(id)
 	workspace_layout.take_pane(PaneAddress.key(index))
 	workspaces.erase(index)
-	application.forget(index)
+	if application.host_for_workspace(index) == self: application.forget(index)
 	var removed: Dictionary = sessions.get(index, { })
 	var surface_index := -1
 	for i in world.surfaces.size():
 		if int(world.surfaces[i].session_id) == index:
 			surface_index = i
 			break
-	if surface_index < 0:
-		return
 	sessions.erase(index)
 	if active_session_id == index: active_session_id = -1
-	world.remove_terminal_tab(surface_index)
+	if surface_index >= 0: world.remove_terminal_tab(surface_index)
 	var pane_key := PaneAddress.key(index)
 	if is_instance_valid(workspace_view) and workspace_view.panes.has(pane_key):
 		workspace_view.panes[pane_key].texture.texture = null
@@ -1391,11 +1392,15 @@ func _fit_world_viewport() -> void:
 	# even when the glyph and canvas textures are sharp.
 	var density := get_viewport().get_final_transform().get_scale().abs()
 	density = density.max(Vector2.ONE)
+	var extent := monitor_bounds.size if monitor_bounds.has_area() else layout_root.size
+	if monitor_bounds.has_area():
+		var density_limit := preload("res://scenes/TerminalViewportUpdates.gd").bounded_scale(extent, density.x, 20_000_000)
+		density = Vector2.ONE * density_limit
 	world_container.scale = Vector2.ONE / density
-	world_viewport.size_2d_override = Vector2i(layout_root.size.round())
+	world_viewport.size_2d_override = Vector2i(extent.round())
 	world_viewport.size_2d_override_stretch = true
 	var limit := preload("res://scenes/EffectCaptureBudget.gd").texture_limit()
-	_resize_world_container(world_container, (layout_root.size * density).round(), limit)
+	_resize_world_container(world_container, (extent * density).round(), limit)
 	_sync_world_chrome_clip()
 
 
@@ -1418,7 +1423,7 @@ func _sync_world_chrome_clip() -> void:
 	# The backdrop still fills the window, including gaps between tabs. Worlds
 	# clip their foreground after projection without changing input coordinates.
 	if is_instance_valid(world) and world.has_method("set_workspace_clip_top"):
-		world.set_workspace_clip_top(top)
+		world.set_workspace_clip_top(0.0 if monitor_bounds.has_area() else top)
 
 
 func _install_world_chromium_presenter() -> void:
@@ -1528,6 +1533,7 @@ func _sync_presentation_activity() -> void:
 	var active := not _presentation_suspended and layout_root.is_visible_in_tree() and window.visible and not minimized
 	if active == presentation_active: return
 	presentation_active = active
+	if window.has_meta(&"monitor_extension"): window.get_meta(&"monitor_extension")._check_outputs.call_deferred()
 	# World/effects/chrome are presentation-only. The host and transport stay
 	# alive for session topology, status and lifecycle notifications.
 	layout_root.process_mode = Node.PROCESS_MODE_INHERIT if active else Node.PROCESS_MODE_DISABLED
@@ -1562,7 +1568,7 @@ func _configure_terminal_space(presenter: Node) -> void:
 		workspace_view = ui.create_terminal_space(scene)
 		if workspace_view != null:
 			layout_root.add_child(workspace_view)
-			workspace_view.navigation_changed.connect(application.agent_attention.queue_refresh)
+			workspace_view.navigation_changed.connect(application.agent_attention.queue_navigation.bind(self))
 			workspace_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_sync_world_chrome_clip()
 
@@ -1899,6 +1905,22 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		"checked": func(h): return h.application.agents.sounds_enabled(),
 	})
 	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+		entries.append({
+			"label": "View::Monitor Extension",
+			"enabled": func(h): return DisplayServer.get_screen_count() > 1 and is_instance_valid(h.workspace_view),
+			"action": func(h): preload("res://scenes/MonitorExtension.gd").open(h),
+		})
+		entries.append({
+			"label": "View::Multi-Monitor",
+			"enabled": func(h): return preload("res://scenes/MonitorSubtabs.gd").available(h),
+			"checked": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
+			"action": func(h): preload("res://scenes/MonitorSubtabs.gd").toggle(h),
+		})
+		entries.append({
+			"label": "View::Number of Windows",
+			"enabled": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
+			"action": func(h): h.get_window().get_meta(&"monitor_subtabs").arrange(),
+		})
 		entries.append({
 			"label": "Sessions::Remote Access Settings…",
 			"action": func(h):
@@ -2258,8 +2280,13 @@ func _build_menu() -> void:
 		_remove_menu()
 	if NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU):
 		for other in application.hosts:
-			if other != self:
-				other._remove_menu()
+			if other == self or other.native_menus.is_empty(): continue
+			if not get_window().has_focus(): return
+			if other._native_menu_open():
+				get_tree().create_timer(0.2).timeout.connect(_build_menu)
+				return
+		for other in application.hosts:
+			if other != self: other._remove_menu()
 	menu_entries = menu_entry_specs()
 	live_sessions_menu_signature = preload("res://scenes/session/LiveSessionMenu.gd").signature(self)
 	if preload("res://scenes/input/InteractionProfile.gd").touch_controls() or not NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU):
@@ -2753,9 +2780,28 @@ func select_workspace(id: int, instant := false) -> void:
 	var group: Dictionary = workspace_layout.tab(id)
 	if group.is_empty():
 		return
+	if not instant and get_window().has_meta(&"monitor_subtabs"):
+		var monitors: Node = get_window().get_meta(&"monitor_subtabs")
+		var family: int = monitors.family_of(id)
+		var peer: Node = preload("res://scenes/remote/DesktopPresentation.gd").owner_of(self)
+		if family >= 0 and family != monitors.active and not monitors.starting and not peer.applying:
+			monitors.select_family(family)
+			return
 	var previous_instant := instant_workspace_switch
 	instant_workspace_switch = previous_instant or instant
+	if id != workspace_layout.active and (group.has("slot_anchor") or workspace_layout.active < -1) and is_instance_valid(workspace_view): workspace_view.save_navigation()
 	workspace_layout.active = id
+	if group.has("slot_anchor"):
+		if is_instance_valid(world): world.enter_empty_workspace()
+		pane_focus = ""
+		active_session_id = -1
+		if is_instance_valid(workspace_view):
+			workspace_view.restore_navigation(id)
+			_refresh_workspace_layout()
+			if is_instance_valid(world): world._apply_camera_fx()
+		ui_changed.emit()
+		instant_workspace_switch = previous_instant
+		return
 	var key: String = group.focused
 	var shown := WorkspaceLayout.keys(group.tree, true)
 	if shown.is_empty():
@@ -2769,8 +2815,6 @@ func select_workspace(id: int, instant := false) -> void:
 	elif not key in shown:
 		key = shown[0]
 	focus_pane(key)
-	_refresh_workspace_layout()
-	ui_changed.emit()
 	instant_workspace_switch = previous_instant
 
 
@@ -2854,9 +2898,9 @@ func request_close_session() -> void:
 
 
 func request_close_tab(index := -1) -> void:
-	var id: int = workspace_layout.active if index < 0 else index
+	var id: int = workspace_layout.active if index == -1 else index
 	var group: Dictionary = workspace_layout.tab(id)
-	if group.is_empty() or close_dialog != null:
+	if group.has("slot_anchor") or group.is_empty() or close_dialog != null:
 		return
 	var keys := WorkspaceLayout.keys(group.tree)
 	var needs_confirmation := false

@@ -159,6 +159,8 @@ func close_tab(_host: Node, id: int) -> void:
 
 
 func content_rect(host: Node, fallback: Rect2) -> Rect2:
+	if fit_main_view and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
+		return fit_rect(host, fallback)
 	if _can_fit(host, host.workspace_layout.active) and drives_area(host.workspace_layout.active): return fit_rect(host, fallback)
 	var id: int = host.workspace_layout.active
 	var transport: Node = connection.owners.get(id) if "owners" in connection else connection
@@ -544,7 +546,7 @@ func commit_workspace(host: Node) -> void:
 	if area_claims_only or layouts_only:
 		_send_workspace_edit()
 		return
-	var visible_order: Array = host.workspace_layout.tabs.map(func(tab): return int(tab.id))
+	var visible_order: Array = host.workspace_layout.tabs.filter(func(tab): return not tab.has("slot_anchor")).map(func(tab): return int(tab.id))
 	var order: Array = snapshot.get("order", []).duplicate()
 	var next := 0
 	for index in order.size():
@@ -552,7 +554,7 @@ func commit_workspace(host: Node) -> void:
 			order[index] = visible_order[next]
 			next += 1
 	if order != snapshot.get("order", []): queued_edits["order"] = {"op": "reorder", "tabs": order, "before": snapshot.get("order", []).duplicate()}
-	if host.workspace_layout.active != int(snapshot.get("active", -1)):
+	if canonical.has(str(host.workspace_layout.active)) and host.workspace_layout.active != int(snapshot.get("active", -1)):
 		queued_edits["active"] = {"op": "activate", "tab": host.workspace_layout.active, "before": snapshot.get("active", -1)}
 	_send_workspace_edit()
 

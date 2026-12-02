@@ -95,6 +95,35 @@ func _run() -> void:
 	service.clear_history()
 	await create_timer(0.3).timeout
 	check(overlay.cards.is_empty() and overlay.queue.is_empty(), "Clear dismisses active and queued cards")
+	language.set_language("fr", false)
+	overlay.open_history()
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	client.notifications = service
+	client.connection.free()
+	client.connection = preload("res://scenes/remote/FederatedConnection.gd").new()
+	client.federated = true
+	client.connection.storage_changed.connect(client._refresh_storage)
+	for i in 15:
+		var peer := preload("res://scenes/remote/RemoteConnection.gd").new()
+		peer.display_name = "Office %d" % (i + 1)
+		client.connection.connections.append(peer)
+		client.connection.add_child(peer)
+		peer.storage_changed.connect(client.connection.storage_changed.emit)
+		peer.connected = true
+		peer._network_failed("Connection closed")
+		peer._network_failed("Retry failed")
+	check(client.storage_rows.get_child_count() == 0, "Fifteen lost servers leave the workspace clear")
+	client._exit_tree()
+	client.free()
+	await process_frame
+	var grouped = overlay.history_list.get_child(0)
+	check(overlay.cards.is_empty() and overlay.queue.is_empty(), "Disconnects never create workspace toasts")
+	check(overlay.history_list.get_child_count() == 1 and grouped.count_label.text == "(×15)",
+		"Fifteen disconnects update one visible history card")
+	check(grouped.title.text == tr("Server disconnected") and grouped.body.text.contains("Office 15"),
+		"The translated history card identifies affected servers")
+	overlay.close_history()
+	service.clear_history()
 	host.queue_free()
 	service.queue_free()
 	input.queue_free()

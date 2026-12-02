@@ -5,12 +5,23 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## the presentation IDs allocated again whenever a transport is replaced.
 const Layout := preload("res://scenes/WorkspaceLayout.gd")
 const VERSION := 1
+static var warned_paths: Dictionary = {}
+static var _device_store: WeakRef
+var save_pending := false
 var path: String
 var entries: Dictionary = {}
 ## Last session used per server, so reopening a saved server returns to it.
 var sessions: Dictionary = {}
 ## Saved connection identity only; never credentials or a transient invite.
 var last_connection := ""
+
+## All windows saving remote-views.json update the same in-memory document.
+static func shared() -> RefCounted:
+	var store: RefCounted = _device_store.get_ref() if _device_store != null else null
+	if store == null:
+		store = new()
+		_device_store = weakref(store)
+	return store
 
 func _init(location := "", persistent := true) -> void:
 	if not persistent: return
@@ -34,13 +45,13 @@ func session(address: String) -> String:
 	return value if value is String else ""
 
 func remember_connection(key: String) -> void:
-	if last_connection == key: return
+	if last_connection == key and not save_pending: return
 	last_connection = key
 	_save()
 
 func remember_session(transport: Node) -> void:
 	var key := _server(transport.url)
-	if sessions.get(key) == transport.workspace: return
+	if sessions.get(key) == transport.workspace and not save_pending: return
 	sessions[key] = transport.workspace
 	_save()
 
@@ -62,7 +73,7 @@ func capture(host: Node, transports: Array) -> void:
 		var previous := _entry(transport)
 		var previous_active: Variant = previous.get("active", -1)
 		var active := int(previous_active) if _id(previous_active) else -1
-		var tabs := {}
+		var tabs: Dictionary = previous.get("tabs", {}).duplicate()
 		for tab in transport.topology.tabs:
 			var id := int(tab.id)
 			var group: Dictionary = host.workspace_layout.tab(id)
@@ -78,7 +89,7 @@ func capture(host: Node, transports: Array) -> void:
 		if value != previous:
 			entries[_key(transport)] = value
 			changed = true
-	if changed: _save()
+	if changed or save_pending: _save()
 
 func active_tab(transport: Node) -> int:
 	var active: Variant = _entry(transport).get("active", -1)
@@ -116,12 +127,32 @@ static func _navigation(value: Variant) -> bool:
 
 func _save() -> void:
 	if path.is_empty(): return
-	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
-	if file == null:
-		push_warning("Cannot save remote view: " + error_string(FileAccess.get_open_error()))
+	save_pending = true
+	var document := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection})
+	var failure: Dictionary = ClassDB.class_call_static("RemoteClientCore", "save_view", ProjectSettings.globalize_path(path), document)
+	if not failure.is_empty():
+		_save_failed(failure)
 		return
-	file.store_string(JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection}))
-	file.close()
-	var error := DirAccess.rename_absolute(path + ".tmp", path)
-	if error != OK: push_warning("Cannot save remote view: " + error_string(error))
+	save_pending = false
+	warned_paths.erase(path)
+
+func _save_failed(failure: Dictionary) -> void:
+	if warned_paths.get(path) == failure.cause: return
+	warned_paths[path] = failure.cause
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var owner: Node
+	for host in app.hosts:
+		if not is_instance_valid(host) or not host.presentation_active or not host.is_inside_tree(): continue
+		if owner == null: owner = host
+		if host.get_window().has_focus():
+			owner = host
+			break
+	var title := "Workspace layout"
+	var body := "Could not save the workspace view on this device: %s"
+	var args: Array = [failure.detail]
+	if failure.cause in ["full", "quota"]:
+		title = "Storage full" if failure.cause == "full" else "Storage quota exceeded"
+		body = "Free space on this device so Graffitty can save your workspace view."
+		args = []
+	app.notifications.post(tr(title), tr(body) if args.is_empty() else tr(body) % args,
+		owner, "warning", 8.0, "", {"title": title, "body": body, "args": args})

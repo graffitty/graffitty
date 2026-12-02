@@ -1,5 +1,30 @@
 # Workspace windows
 
+## Give each monitor its own Main View
+
+1. Choose **View → Multi-Monitor**. On tab 5, the original window shows 5₁. The other monitors show 5₂, 5₃, and so on. Each window title shows its window number, including when several subtab windows share a physical screen.
+2. Drag a pane by its header and release it at the preview in the destination window. The live pane follows your pointer at its original dimensions. In a tiled Main View, blue shows where the pane will land and green shows the surrounding tiles. Release to apply the layout. Aim inside Main, or zoom out to place it on the surrounding canvas. Press Esc or release on the desktop to return the group to its original position. Move or resize each window using the operating system.
+3. Continue working in the destination’s Main View. When you drop a connected group into a tiled Main View, the pane you grabbed takes the tile. Its connected panes keep their sizes and positions relative to that pane. To move a pane to another tab, hold its header over the destination tab label until it opens, then release on the canvas in the desired monitor window.
+4. Drag a tab along either strip to reorder the family in every window. Drop a tab header onto another monitor window to swap the two subtab views. Panels start in the original window. Drag a panel by its header to an edge of any monitor window and release when its docking preview appears. Switch tabs to change the tab family across monitors. Moving the last group leaves the original Main View and tab bar open. Drag a group back onto that canvas, or use **+** in either window to open a new tab there.
+5. Choose **View → Multi-Monitor** again to leave the mode. Closing one window reduces **Number of Windows** by one. If you close the original window, its dock moves to a surviving view. Use the tab’s context menu to access its other subtabs in the original window. Reopening the mode in the same session window restores their monitor assignments.
+
+### Add or switch subtabs
+
+1. Choose **View → Number of Windows** and enter the total, including the original window. Several windows can share one physical monitor.
+2. Reducing the count closes extra windows. Their populated subtabs remain available from the tab menu.
+3. Right-click the tab label or its ×, or press and hold it on a touchscreen. Release the hold to leave the tab open. Choose a subtab by its number and full title, or choose **Close Tab** (the red trash icon) to close the tab. Hover over a tab to read its full title. This also works on a single monitor and in a remote session.
+4. With monitor windows open, choosing a subtab already visible in another window swaps their assignments. An empty window offers the same titled choices.
+
+Each subtab keeps its own Main View, pan position, and zoom level, even while empty. Zoom out to preview and drop a pane anywhere on the visible canvas. Switching tabs restores that subtab’s camera.
+
+## Extend one workspace across monitors
+
+1. Choose **View → Monitor Extension**. Graffitty opens a movable, resizable window on each additional display.
+2. Move the windows using their title bars. On macOS, Windows, and X11, moving a window also moves its view across the workspace. On Wayland, set the alignment in the arrangement dialog.
+3. To adjust the alignment or leave a gap, drag the numbered rectangles in **Monitor Extension**. The workspace updates as you drag. **Snap monitor edges** aligns nearby edges.
+4. Pan, zoom, or type in any window. All windows share the session, tab, and focused pane. Drag a side panel to the window where you want it.
+5. Select **Stop extending** or close an extension window to return to one view. Disconnecting a display also ends extension mode. Graffitty remembers your arrangement for the next time you use that display setup.
+
 ## Move work between windows
 
 | Action | How |

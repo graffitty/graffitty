@@ -7,7 +7,11 @@ signal chromium_gpu_state_received(session: int, active: bool)
 signal resources_received(session: int, data: Dictionary, interval: float)
 signal storage_changed
 var storage_status: Dictionary = {}
-var lost_connection := false
+var disconnect_reported := false
+var lost_connection := false:
+	set(value):
+		lost_connection = value
+		if not value: disconnect_reported = false
 var _diagnosed_local_start := false
 signal notification_received(session: int, event: Dictionary)
 signal clipboard_received(session: int, event: Dictionary)
@@ -677,6 +681,9 @@ func _receive(message: Dictionary) -> void:
 				storage_changed.emit()
 		"session_list":
 			if not _valid_session_list(message) or message.revision < catalog_revision: return
+			if sessions_known and message.revision == catalog_revision and message.stops_when_empty == stops_when_empty and message.sessions == available_sessions:
+				_restore_session()
+				return
 			catalog_revision = int(message.revision)
 			available_sessions = message.sessions
 			stops_when_empty = message.stops_when_empty == true

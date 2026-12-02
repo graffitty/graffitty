@@ -607,7 +607,7 @@ func open_wire_menu(key: String) -> void:
 	wire_menu_key = key
 	if not is_instance_valid(wire_menu):
 		wire_menu = PopupMenu.new()
-		wire_menu.prefer_native_menu = true
+		wire_menu.prefer_native_menu = false
 		wire_menu.id_pressed.connect(func(action): _wire_action.call_deferred(action))
 		add_child(wire_menu)
 	wire_menu.clear()
@@ -616,7 +616,7 @@ func open_wire_menu(key: String) -> void:
 	wire_menu.add_item("Resume connection" if paused else "Pause connection", WireAction.PAUSE)
 	wire_menu.add_separator()
 	var Icons := preload("res://scenes/PaneIcons.gd")
-	wire_menu.add_icon_item(Icons.menu_icon(wire_menu, Icons.trash()), "Remove connection", WireAction.REMOVE)
+	wire_menu.add_icon_item(Icons.trash(), "Remove connection", WireAction.REMOVE)
 	preload("res://scenes/PopupChrome.gd").mark_danger(wire_menu, wire_menu.get_item_index(WireAction.REMOVE))
 	preload("res://scenes/input/PointerPopup.gd").open(wire_menu)
 

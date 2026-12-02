@@ -21,6 +21,63 @@ impl Default for TabSettings {
     }
 }
 
+/// Canvas coordinates from the receiving view at pointer release.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DropPlacement {
+    pub restore_main: bool,
+    pub area: Rect,
+    pub point: [f32; 2],
+    pub rectangles: BTreeMap<String, Rect>,
+}
+
+/// A slot is a logical monitor. Each occupied family/slot pair names one live tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Subtabs {
+    pub positions: Vec<[i32; 4]>,
+    pub families: Vec<Vec<Option<u64>>>,
+}
+impl Subtabs {
+    pub fn address(&self, tab: u64) -> Option<(usize, usize)> {
+        self.families.iter().enumerate().find_map(|(f, row)| {
+            row.iter().position(|member| *member == Some(tab)).map(|slot| (f, slot))
+        })
+    }
+    fn reconcile(&mut self, order: &[u64]) {
+        let mut assigned = BTreeSet::new();
+        for row in &mut self.families {
+            for member in row.iter_mut() {
+                if let Some(tab) = *member {
+                    if order.contains(&tab) { assigned.insert(tab); } else { *member = None; }
+                }
+            }
+        }
+        self.families.retain(|row| row.iter().any(Option::is_some));
+        for &tab in order {
+            if !assigned.contains(&tab) { self.families.push(vec![Some(tab)]); }
+        }
+    }
+    fn validate(&self, ids: &BTreeSet<u64>) -> Result<()> {
+        ensure!((1..=64).contains(&self.positions.len()), "Choose between 1 and 64 subtabs");
+        let mut origins = BTreeSet::new();
+        for &[x, y, w, h] in &self.positions {
+            ensure!(x.unsigned_abs() <= 1_000_000 && y.unsigned_abs() <= 1_000_000 &&
+                (1..=100_000).contains(&w) && (1..=100_000).contains(&h) && origins.insert((x,y)), "Invalid subtab monitor position");
+        }
+        let mut found = BTreeSet::new();
+        for row in &self.families {
+            ensure!(row.iter().any(Option::is_some) && row.len() <= 64, "Invalid subtab family");
+            for (i, tab) in row.iter().enumerate() {
+                if let Some(tab) = tab {
+                    ensure!(i < self.positions.len() && found.insert(*tab), "Move panes out of the subtab before removing it");
+                }
+            }
+        }
+        ensure!(&found == ids, "Subtab membership differs from live tabs");
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snapshot {
@@ -31,12 +88,13 @@ pub struct Snapshot {
     pub tabs: BTreeMap<u64, TabSettings>,
     pub order: Vec<u64>,
     pub active: Option<u64>,
+    pub subtabs: Option<Subtabs>,
 }
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
             schema: SCHEMA_VERSION, revision: 0, layout: Workspace::default(),
-            tabs: BTreeMap::new(), order: vec![], active: None,
+            tabs: BTreeMap::new(), order: vec![], active: None, subtabs: None,
         }
     }
 }
@@ -48,6 +106,7 @@ impl Snapshot {
         ensure!(self.tabs.keys().copied().collect::<BTreeSet<_>>() == ids, "Tab metadata differs from layout");
         ensure!(self.order.len() == ids.len() && self.order.iter().copied().collect::<BTreeSet<_>>() == ids, "Invalid tab order");
         ensure!(self.active.is_none_or(|id| ids.contains(&id)), "Unknown active tab");
+        if let Some(subtabs) = &self.subtabs { subtabs.validate(&ids)?; }
         for settings in self.tabs.values() {
             ensure!(settings.area.iter().all(|n| n.is_finite() && n.abs() <= 1_000_000.)
                 && settings.area[2] > 0. && settings.area[3] > 0., "Invalid workspace area");
@@ -78,6 +137,7 @@ impl Snapshot {
             self.tabs.entry(id).or_default();
             if !self.order.contains(&id) { self.order.push(id); }
         }
+        if let Some(subtabs) = &mut self.subtabs { subtabs.reconcile(&self.order); }
         if self.active.is_none_or(|id| !self.tabs.contains_key(&id)) {
             self.active = neighbor.or_else(|| self.order.first().copied());
         }
@@ -90,6 +150,7 @@ pub enum Edit {
     Replace { state: Snapshot },
     Tab { tab: u64, layout: TabLayout, settings: Option<TabSettings> },
     Defaults { enabled: bool },
+    SubtabPositions { previous: Vec<[i32; 4]>, positions: Vec<[i32; 4]> },
     Activate { tab: u64 },
     Reorder { tabs: Vec<u64> },
     Undo,
@@ -121,9 +182,17 @@ impl Authority {
     }
 
     /// Membership transaction: move a group with its arranged geometry intact.
-    pub fn regroup(&mut self, keys: &BTreeSet<String>, source: u64, destination: u64, preserve: bool) -> Result<()> {
+    pub fn regroup(&mut self, keys: &BTreeSet<String>, source: u64, destination: u64, preserve: bool, slot: Option<(usize, usize)>, drop: Option<(&DropPlacement, &str)>) -> Result<()> {
         if source == destination { return Ok(()); }
         let mut next = self.state.clone();
+        if let Some((family, slot)) = slot {
+            let subtabs = next.subtabs.as_mut().ok_or_else(|| anyhow::anyhow!("Subtabs are not configured"))?;
+            ensure!(slot < subtabs.positions.len(), "Unknown destination subtab");
+            let row = subtabs.families.get_mut(family).ok_or_else(|| anyhow::anyhow!("Unknown destination family"))?;
+            if row.len() <= slot { row.resize(slot + 1, None); }
+            ensure!(row[slot].is_none_or(|id| id == destination), "Subtab destination changed");
+            row[slot] = Some(destination);
+        }
         let from = next.layout.tabs.get_mut(&source).ok_or_else(|| anyhow::anyhow!("Unknown source tab"))?;
         ensure!(keys.iter().all(|key| from.window(key).is_some()), "Moved group must belong to one tab");
         let rectangles = from.arrange(next.tabs[&source].area);
@@ -131,7 +200,7 @@ impl Authority {
         for key in keys {
             let mut window = from.remove(key).unwrap();
             if preserve {
-                window.rect = rectangles[key];
+                if let Some(rect) = rectangles.get(key) { window.rect = *rect; }
                 window.graph_floating = true;
                 window.stashed = false;
             }
@@ -139,8 +208,18 @@ impl Authority {
         }
         let enabled = next.layout.default_enabled;
         let to = next.layout.tabs.entry(destination).or_insert_with(|| TabLayout { enabled, ..Default::default() });
-        to.windows.extend(moved);
-        if preserve { to.physics_anchor = keys.first().cloned(); }
+        if let Some((drop, anchor)) = drop {
+            ensure!(drop.rectangles.keys().eq(keys.iter()) && keys.contains(anchor), "Dragged pane group changed");
+            let valid = |r: &Rect| r.iter().all(|v| v.is_finite()) && r[2] > 0. && r[3] > 0.;
+            ensure!(valid(&drop.area) && drop.rectangles.values().all(valid) && drop.point.iter().all(|v| v.is_finite()), "Invalid drop coordinates");
+            next.tabs.entry(destination).or_insert(TabSettings { area: drop.area });
+            *to = to.preview_pane_drop(destination, anchor, moved, drop.area, drop.point,
+                &drop.rectangles, drop.restore_main)?.layout;
+            to.physics_anchor = Some(anchor.to_owned());
+        } else {
+            to.windows.extend(moved);
+            if preserve { to.physics_anchor = keys.first().cloned(); }
+        }
         let live: Vec<_> = next.layout.tabs.iter().flat_map(|(id, tab)| tab.windows.iter().cloned().map(move |w| (*id, w))).collect();
         next.reconcile(&live);
         next.validate()?;
@@ -150,17 +229,32 @@ impl Authority {
     }
 
     pub fn apply(&mut self, expected_revision: u64, edit: Edit) -> Result<&Snapshot> {
-        ensure!(expected_revision == self.state.revision, "Workspace revision conflict: expected {}, current {}", expected_revision, self.state.revision);
+        if let Edit::SubtabPositions { previous, .. } = &edit {
+            // A monitor arrangement compares exactly the field it edits. Pane
+            // resizes and focus changes can advance the revision while the form is open.
+            let current = self.state.subtabs.as_ref().map_or(&[][..], |s| s.positions.as_slice());
+            ensure!(previous.as_slice() == current, "Monitor positions changed. Reopen the arrangement.");
+        } else {
+            ensure!(expected_revision == self.state.revision, "Workspace revision conflict: expected {}, current {}", expected_revision, self.state.revision);
+        }
         let membership = self.state.membership();
         let live: Vec<_> = self.state.layout.tabs.iter().flat_map(|(id, tab)| tab.windows.iter().cloned().map(move |w| (*id, w))).collect();
         let history = matches!(edit, Edit::Undo | Edit::Redo);
         let mut next = match &edit {
-            Edit::Replace { state } => state.clone(),
+            Edit::Replace { state } => {
+                ensure!(state.subtabs == self.state.subtabs, "Use a subtab edit to change monitor slots");
+                state.clone()
+            },
             Edit::Undo => self.undo.back().cloned().ok_or_else(|| anyhow::anyhow!("Nothing to undo"))?,
             Edit::Redo => self.redo.back().cloned().ok_or_else(|| anyhow::anyhow!("Nothing to redo"))?,
             _ => self.state.clone(),
         };
         match &edit {
+            Edit::SubtabPositions { positions, .. } => {
+                let subtabs = next.subtabs.get_or_insert_with(Subtabs::default);
+                subtabs.positions.clone_from(positions);
+                subtabs.reconcile(&next.order);
+            }
             Edit::Defaults { enabled } => { next.layout.default_enabled = *enabled; }
             Edit::Tab { tab, layout, settings } => {
                 ensure!(next.layout.tabs.contains_key(tab), "Unknown workspace tab");
@@ -168,10 +262,21 @@ impl Authority {
                 if let Some(settings) = settings { next.tabs.insert(*tab, settings.clone()); }
             }
             Edit::Activate { tab } => { next.active = Some(*tab); }
-            Edit::Reorder { tabs } => { next.order = tabs.clone(); }
+            Edit::Reorder { tabs } => next.order.clone_from(tabs),
             _ => (),
         }
-        if history { next.reconcile(&live); }
+        if history {
+            // Undo geometry without moving live panes between monitor slots.
+            next.subtabs.clone_from(&self.state.subtabs);
+            next.reconcile(&live);
+        }
+        if (matches!(edit, Edit::Reorder { .. }) || next.order != self.state.order)
+            && let Some(subtabs) = &mut next.subtabs
+        {
+            subtabs.families.sort_by_key(|row| {
+                next.order.iter().position(|tab| row.contains(&Some(*tab))).unwrap_or(usize::MAX)
+            });
+        }
         next.validate()?;
         ensure!(next.membership() == membership, "Layout edit cannot create, close or regroup a surface");
         next.revision = self.state.revision;
@@ -195,6 +300,7 @@ impl Authority {
         match edit {
             Edit::Undo => { self.undo.pop_back(); push_history(&mut self.redo, self.state.clone()); }
             Edit::Redo => { self.redo.pop_back(); push_history(&mut self.undo, self.state.clone()); }
+            Edit::SubtabPositions { .. } => (),
             _ => { push_history(&mut self.undo, self.state.clone()); self.redo.clear(); }
         }
         self.state = next;
@@ -233,7 +339,7 @@ mod tests {
         owner.apply(state.revision, Edit::Replace { state }).unwrap();
         let before = owner.snapshot().clone();
         let keys = BTreeSet::from(["t1".into(), "t2".into()]);
-        owner.regroup(&keys, 1, 2, true).unwrap();
+        owner.regroup(&keys, 1, 2, true, None, None).unwrap();
         let after = owner.snapshot();
         let rectangles = after.layout.tabs[&2].clone().arrange(after.tabs[&2].area);
         let originals = before.layout.tabs[&1].clone().arrange(before.tabs[&1].area);
@@ -243,10 +349,101 @@ mod tests {
         }
         assert_eq!(after.layout.tabs[&1].windows.len(), 1);
         let before = owner.snapshot().clone();
-        assert!(owner.regroup(&BTreeSet::from(["t1".into(), "t3".into()]), 1, 3, true).is_err());
+        assert!(owner.regroup(&BTreeSet::from(["t1".into(), "t3".into()]), 1, 3, true, None, None).is_err());
         assert_eq!(*owner.snapshot(), before);
-        owner.regroup(&keys, 2, 3, true).unwrap();
+        owner.regroup(&keys, 2, 3, true, None, None).unwrap();
         assert_eq!(owner.snapshot().layout.tabs[&3].clone().arrange(owner.snapshot().tabs[&3].area)["t1"], originals["t1"]);
+    }
+
+    #[test]
+    fn regroup_keeps_a_hidden_companions_stored_geometry() {
+        let mut owner = Authority::default();
+        let rect = [780., 160., 400., 300.];
+        let mut hidden = Window::new("t2", rect);
+        hidden.shown = false;
+        owner.reconcile(&[(1, Window::new("t1", [30., 40., 600., 500.])), (1, hidden)]).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into(), "t2".into()]), 1, 2, true, None, None).unwrap();
+        let companion = owner.snapshot().layout.tabs[&2].window("t2").unwrap();
+        assert!(!companion.shown);
+        assert_eq!(companion.rect, rect);
+    }
+
+    #[test]
+    fn drop_into_empty_slot_uses_receivers_area_and_canvas_position() {
+        let mut owner = Authority::default();
+        owner.reconcile(&live(&[1])).unwrap();
+        let keys = BTreeSet::from(["t1".to_owned()]);
+        let area = [10., 40., 480., 900.];
+        let rect = [-1530., 1800., 400., 300.];
+        let mut placement = DropPlacement {
+            area, point: [-1500., 1812.], restore_main: false,
+            rectangles: BTreeMap::from([("t1".into(), rect)]),
+        };
+        owner.regroup(&keys, 1, 2, true, None, Some((&placement, "t1"))).unwrap();
+        assert_eq!(owner.snapshot().tabs[&2].area, area);
+        let mut layout = owner.snapshot().layout.tabs[&2].clone();
+        assert!(layout.window("t1").unwrap().stashed);
+        assert_eq!(layout.arrange(area)["t1"], rect);
+        placement.restore_main = true;
+        placement.point = [75., 90.];
+        placement.rectangles.insert("t1".into(), [45., 78., 400., 300.]);
+        owner.regroup(&keys, 2, 3, true, None, Some((&placement, "t1"))).unwrap();
+        let mut layout = owner.snapshot().layout.tabs[&3].clone();
+        assert!(!layout.window("t1").unwrap().stashed);
+        layout.arrange(area);
+        assert_eq!(layout.tiles.unwrap().keys(), ["t1"]);
+    }
+
+    #[test]
+    fn empty_primary_slot_survives_regroup_and_occupied_slots_cannot_be_removed() {
+        let mut owner = Authority::default();
+        owner.reconcile(&live(&[1, 2])).unwrap();
+        let positions = vec![[0, 0, 800, 600], [800, 0, 800, 600]];
+        owner.apply(owner.snapshot().revision, Edit::SubtabPositions { previous: vec![], positions: positions.clone() }).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into()]), 1, 3, false, Some((0, 1)), None).unwrap();
+        owner.regroup(&BTreeSet::from(["t2".into()]), 1, 3, false, Some((0, 1)), None).unwrap();
+        let state = owner.snapshot().clone();
+        assert_eq!(state.subtabs.as_ref().unwrap().families, [vec![None, Some(3)]]);
+        assert!(owner.apply(state.revision, Edit::SubtabPositions { previous: positions.clone(), positions: positions[..1].to_vec() }).is_err());
+        assert_eq!(owner.snapshot(), &state);
+        let json = serde_json::to_vec(&state).unwrap();
+        let mut restored = Authority::from_snapshot(serde_json::from_slice(&json).unwrap()).unwrap();
+        restored.regroup(&BTreeSet::from(["t1".into(), "t2".into()]), 3, 4, true, Some((0, 0)), None).unwrap();
+        restored.apply(restored.snapshot().revision, Edit::SubtabPositions { previous: positions.clone(), positions: positions[..1].to_vec() }).unwrap();
+        assert_eq!(restored.snapshot().subtabs.as_ref().unwrap().address(4), Some((0, 0)));
+    }
+
+    #[test]
+    fn moving_the_last_pane_to_another_familys_empty_slot_keeps_the_destination_family() {
+        let mut owner = Authority::default();
+        let windows = [(1, Window::new("t1", [24., 60., 800., 500.])),
+                       (2, Window::new("t2", [24., 60., 800., 500.]))];
+        owner.reconcile(&windows).unwrap();
+        owner.apply(owner.snapshot().revision, Edit::SubtabPositions {
+            previous: vec![], positions: vec![[0, 0, 1, 1], [1, 0, 1, 1]],
+        }).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into()]), 1, 3, false, Some((1, 1)), None).unwrap();
+        assert_eq!(owner.snapshot().subtabs.as_ref().unwrap().families, [vec![Some(2), Some(3)]]);
+    }
+
+    #[test]
+    fn undo_and_redo_reorder_tab_families_without_reverting_live_slots() {
+        let mut owner = Authority::default();
+        let mut panes = live(&[1, 2]);
+        panes.push((2, Window::new("t3", [24., 60., 800., 500.])));
+        owner.reconcile(&panes).unwrap();
+        owner.apply(owner.snapshot().revision, Edit::SubtabPositions {
+            previous: vec![], positions: vec![[0, 0, 800, 600], [800, 0, 800, 600]],
+        }).unwrap();
+        owner.apply(owner.snapshot().revision, Edit::Reorder { tabs: vec![2, 1] }).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into()]), 1, 3, false, Some((1, 1)), None).unwrap();
+
+        let undone = owner.apply(owner.snapshot().revision, Edit::Undo).unwrap();
+        assert_eq!(undone.order, [1, 2, 3]);
+        assert_eq!(undone.subtabs.as_ref().unwrap().families, [vec![Some(1), Some(3)], vec![Some(2)]]);
+        let redone = owner.apply(owner.snapshot().revision, Edit::Redo).unwrap();
+        assert_eq!(redone.order, [2, 1, 3]);
+        assert_eq!(redone.subtabs.as_ref().unwrap().families, [vec![Some(2)], vec![Some(1), Some(3)]]);
     }
 
     #[test]

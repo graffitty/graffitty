@@ -30,6 +30,7 @@ var chromium_reload_button: Button
 var chromium_close_button: Button
 var handle: Label
 var body := Control.new()
+var in_drag_preview := false
 var texture := TextureRect.new()
 var chrome: Control
 var find_bar: PanelContainer
@@ -38,6 +39,7 @@ var _chromium_source: Node
 var compact_header := false
 var _pressed := false
 var _press := Vector2.ZERO
+var _grab_offset := Vector2.ZERO
 var _dragging := false
 var _start_rect := Rect2()
 var _drag_started_outside_main := false
@@ -332,7 +334,7 @@ static func navigation_raster_region(view: Rect2, full: Rect2, previous := Rect2
 
 
 func _resize_terminal_preview() -> void:
-	if not visible or not host.presentation_active: return
+	if not in_drag_preview and (not visible or not host.presentation_active): return
 	_ensure_content_kind()
 	if not host.is_terminal_pane(key) or host.world == null:
 		return
@@ -385,7 +387,7 @@ func _resize_terminal_preview() -> void:
 		_layout_held = false
 		ViewportUpdates.set_visible(pair.vp, false)
 		return
-	ViewportUpdates.set_visible(pair.vp, true)
+	ViewportUpdates.set_visible(pair.vp, visible and host.presentation_active)
 	# Reuse density, not just pixel dimensions. A changed crop must never be
 	# squeezed into the old allocation with different X/Y sampling scales.
 	if hold_targets and _layout_held and _layout_scale > 0.0: scale = _layout_scale
@@ -747,6 +749,7 @@ func begin_header_drag(sheet_point: Vector2, detach := false) -> void:
 	var item: Dictionary = host.workspace_layout.find(group.get("tree", {}), key)
 	_drag_started_outside_main = item.get("stashed", false) or item.get("graph_floating", false) or not view.content_rect().has_point(origin)
 	_start_rect = layout_rect()
+	_grab_offset = origin - _start_rect.position
 	drag_start_rectangles = host.workspace_view.pane_rects.duplicate(true)
 	_detach = detach
 	_transfer = false
@@ -861,8 +864,7 @@ func layout_rect() -> Rect2:
 
 ## Offset from the window's top-left corner to the point grabbed on its header.
 func grab_offset() -> Vector2:
-	var view: Control = host.workspace_view
-	return _press - view.canvas_root.get_global_transform() * _start_rect.position
+	return _grab_offset
 
 
 func _drag_to(screen: Vector2, delta: Vector2) -> void:
@@ -1110,6 +1112,54 @@ func _confirm_chromium_close() -> void:
 	dialog.popup_centered(Vector2i(440, 140))
 
 
+## Finish a monitor-slot handoff before the regular cross-window drop logic.
+func _drop_subtab() -> bool:
+	if not _dragging or _detach: return false
+	var window := get_window()
+	var pointer: Vector2 = host.workspace_view.pointer_screen
+	var target := -1
+	var group: Node = window.get_meta(&"monitor_subtabs") if window.has_meta(&"monitor_subtabs") else null
+	if group == null: return false
+	target = group.destination(self, pointer)
+	if target < 0:
+		if not _transfer: return false
+		var hit: Node = host.application._window_at(pointer)
+		if hit != null and (group == null or hit == host or hit.get_window() not in group.windows.values()): return false
+		host.application.cancel_drag()
+		return true
+	var app: Node = host.application
+	if not _transfer:
+		host.workspace_view.set_window_rect(key, _start_rect)
+		app.begin_pane_drag(host, self, key)
+	app.update_drag(pointer)
+	var zone: Dictionary = app.drag.get("zone", {})
+	var plan: Dictionary = zone.get("layout_plan", {})
+	if plan.is_empty() or app.drag.get("mode") != app.DragMode.MERGE:
+		app.cancel_drag()
+		return true
+	var receiver: Node = app.drag.target
+	var area: Rect2 = receiver.workspace_view.content_rect()
+	var point: Vector2 = plan.point
+	var rectangles := {}
+	var connection: Node = host.session_backend.connection
+	var held: Dictionary = app._pane_group_drop_rectangles(zone.rect)
+	for member: String in plan.incoming:
+		var rect: Rect2 = held.get(member, zone.rect)
+		var wire_key := PaneAddress.key(connection.wire_id(PaneAddress.id(member)))
+		rectangles[wire_key] = [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
+	var placement := {"restore_main": _drag_started_outside_main and area.has_point(point),
+		"area": [area.position.x, area.position.y, area.size.x, area.size.y],
+		"point": [point.x, point.y], "rectangles": rectangles}
+	var live: Node2D = app.live_pane_drag
+	app.live_pane_drag = null
+	var family: int = group.family_of(zone.tab)
+	var anchor: int = group.families[family].values()[0]
+	app.drag.previews.erase(group)
+	app.release_pane_drag()
+	group.drop_group.call_deferred(host, key, target, anchor, placement, live)
+	return true
+
+
 func _input(event: InputEvent) -> void:
 	var sheet_position: Vector2 = get_viewport().canvas_transform.affine_inverse() * event.position if event is InputEventMouse else Vector2.ZERO
 	# Hovering another tab hides this window mid-drag; its release must still land.
@@ -1126,10 +1176,9 @@ func _input(event: InputEvent) -> void:
 		if not event.pressed and (_pressed or _resizing):
 			var finished_resize := _resizing
 			if finished_resize: host.workspace_view.agent_links.tools.finish_edit()
-			if _transfer:
-				host.application.finish_drag(host.workspace_view.pointer_screen)
-			elif _dragging:
-				host.workspace_view.finish_window_move(key)
+			if not _drop_subtab():
+				if _transfer: host.application.finish_drag(host.workspace_view.pointer_screen)
+				elif _dragging: host.workspace_view.finish_window_move(key)
 			_cancel_drag()
 			if finished_resize: host.session_backend.move_pane(host, key, Vector2.INF)
 			# Let the header receive its release and relinquish GUI capture.
@@ -1217,10 +1266,10 @@ static func mirror_mod_views(source: Node, copy: Node) -> void:
 		mirror_mod_views(source.get_child(index), copy.get_child(index))
 
 
-func still_copy() -> Control:
+func still_copy(live_content := false) -> Control:
 	# Retain custom drawing (notably Chromium's toolbar background), as well
 	# as independent shader/style state, before the live session is replaced.
-	var page_sources: Array = [_chromium_source] if is_instance_valid(_chromium_source) else []
+	var page_sources: Array = [_chromium_source] if not live_content and is_instance_valid(_chromium_source) else []
 	var copy: Control = preload("res://scenes/RetainedPresentation.gd").control(self, page_sources)
 	copy.position = Vector2.ZERO
 	copy.scale = Vector2.ONE
@@ -1231,7 +1280,7 @@ func still_copy() -> Control:
 	var title := copy.get_node_or_null("PaneTitle") as Label
 	if title != null:
 		title.visible = size.y >= title.position.y + title.size.y * title.scale.y
-	if not host.is_terminal_pane(key) and not video_layer:
+	if not live_content and not host.is_terminal_pane(key) and not video_layer:
 		return copy
 	# Copies get names of their own; the tree keeps its shape.
 	var steps: Array[int] = []
@@ -1242,6 +1291,13 @@ func still_copy() -> Control:
 	var content: Node = copy
 	for step in steps:
 		content = content.get_child(step)
+	if live_content:
+		# A carried pane samples its original terminal or page in the receiving canvas.
+		content.material = texture.material if host.is_terminal_pane(key) else _page_material
+		content.texture = texture.texture
+		content.show()
+		copy.set_meta(&"live_content", content)
+		return copy
 	if video_layer:
 		# A capture has no video layer beneath it: draw the page itself.
 		(content as TextureRect).material = _page_material

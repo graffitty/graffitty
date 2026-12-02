@@ -70,7 +70,16 @@ static func set_enabled(viewport: SubViewport, enabled: bool) -> void:
 
 
 static func is_active(viewport: SubViewport) -> bool:
+	if viewport.get_meta("terminal_drag_visible", false): return true
 	return (viewport.get_meta("terminal_render_visible", true) or viewport.get_meta("terminal_capture_active", false) or int(viewport.get_meta("terminal_live_users", 0)) > 0) and viewport.get_meta("terminal_presentation_enabled", true)
+
+
+## The receiving window can keep a dragged pane visible while its source session is parked.
+static func set_drag_visible(viewport: SubViewport, visible: bool) -> void:
+	if visible == viewport.get_meta("terminal_drag_visible", false): return
+	var was_active := is_active(viewport)
+	viewport.set_meta("terminal_drag_visible", true if visible else null)
+	_sync(viewport, was_active)
 
 
 ## Moving whole panes still consume output after their tab loses focus. Each

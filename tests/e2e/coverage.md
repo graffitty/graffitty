@@ -1060,6 +1060,11 @@ after a flick), `tab_list_touch_smoke.gd`, `embedded_mods_smoke.gd` and
 `list_docking_smoke.gd`. These are desktop headless input checks. The feel on a
 phone or foldable, and GE-08 with a gliding sidebar, are not yet device-tested.
 
+On 2026-12-01, the macOS headless `list_touch_scroll_smoke.gd` reproduced a
+short flick stopping at lift after a 50 ms pause. With the fix, the same flick
+continued through an Agents status refresh (GE-12). Physical touch feel remains
+unverified.
+
 ### Background reconnect and agent elapsed time (UI-08)
 
 Automatic attachment and restoration of another server must not select it or
@@ -1097,6 +1102,18 @@ not a physical multi-touch or reconnect E2E pass.
 
 
 ### Returning to the Android app (reconnect on resume, startup cover)
+
+On 2026-12-01, the tester confirmed on a physical Android device that the
+top-center “Serveur” disconnect banner no longer flashed when unlocking into
+Graffitty. The installed build included the reconnect fix from `88ddb4897`.
+
+A later Android report showed one disconnect label per server after the grace
+period. The headless `notifications_smoke.gd` scenario now drives 15
+federated peers through connection loss and failed retries with notification
+history open in French. It checks one card with (x15), the affected server
+names, zero workspace rows, and zero queued or visible toasts. The remote
+authentication suite covers recovery during grace, clear during an outage,
+and a subsequent loss. Physical reproduction of the 15-server case is pending.
 
 A dropped connection used to wait the fixed 3 s retry delay even when the loss
 was only noticed on returning to the app, and a fresh start showed the server
@@ -2077,3 +2094,53 @@ The shared scenario had a stale call to removed `ClientAuthentication._save`;
 it now uses the current per-connection save API. Physical desktop clipboard
 formats, macOS temporary screenshot grants and physical mobile input remain
 unverified. These changes have not been installed into the production app.
+
+### Graffitty monitor subtabs (DI-06)
+
+The `monitor-subtabs` scenario in `tests/chromium/test_godot_shared_gpu.py`
+passed on macOS with native windows, a private server, and a live terminal
+and Chromium. It exercised a pane-header drop inside a resized and repositioned window, independent subtab pan
+and zoom, empty slots, repeated drops, and adding/removing a local window.
+The picker replay used two native windows on one macOS display, a simulated
+touch hold, and an authenticated remote connection. It checked window swaps,
+camera zoom after a swap, single-window selection, empty slots, and full
+pinned titles in the remote picker and tooltip. The native-window replay also
+dropped a terminal and its Chromium directly on an empty Main View, then used
+the tab-bar plus on each window after moving the last group. It also dragged a tab header along the strip and onto another window, reordered an empty secondary subtab, and checked that opening Agents from the secondary used the primary dock. A three-window replay moved the live panel to the second and third docks, closed the middle and original windows, and checked the count, surviving subtab and panel. Selections from either tab strip survived subsequent refreshes. The reverse-drop replay pinched and panned the empty primary, placed a connected group outside Main at its preview, then dragged it back into Main. The primary kept its window dimensions and camera zoom when it received the group. While the reverse drag was held, the shell changed its background twice. The replay sampled both canvases, checked that the receiving window alone showed the new pixels, and verified that Esc and a desktop release restored the group at its source. Physical Android/DeX and iOS subtab selection remain unverified.
+
+On a physical Android device with French UI and the keyboard closed, an
+ADB-injected long press opened the populated tab menu. A screenshot confirmed
+that both wrapped subtab titles, Rename Tab, and the red Close Tab action fit
+without a scrollbar. The touch-menu smoke test covers scrolling when the
+keyboard leaves only 110 logical pixels.
+
+With the expanded touch-menu width, the same Android workspace displayed its
+second subtab number and full path on one line. All four actions remained
+visible. A narrow-layout regression checks that a longer path begins next to
+its subtab number and fits in two lines.
+
+## Agents panel redraw during Android pinch (GE-08)
+
+On 2026-12-02, an Android 17 foldable replayed 45 ADB-injected pinch cycles
+on populated subtab 4₁ with Agents docked. Screenshots confirmed that the
+workspace panes enlarged during the gesture. The retained build changed only
+the native extension in the baseline APK. A rendered macOS regression also
+verified that a working icon rotates without redrawing its panel and stops
+when its status changes.
+
+| Pinch measurement | Refresh fix alone | With retained spinner |
+| --- | ---: | ---: |
+| Panel draws / rendered frames | 636 / 636 | 435 / 1,684 |
+| Panel layout + paint per rendered frame | 17.24 ms | 6.73 ms |
+| SurfaceFlinger buffer latches/s, 12-second trace | 9.7 | 9.4 |
+| 95th percentile buffer-latch interval | 147.0 ms | 161.7 ms |
+
+Panel timings use complete 30-second profile intervals. The live workload
+varied between runs. The panel used less CPU time, while the display traces
+showed no improvement in pinch cadence. Physical finger feel is unverified.
+
+A separate physical split-screen replay kept 15 panes and seven wires fixed.
+The camera zoomed from 0.72× to 1.62×. Run-limit and duplicate-catalog filters
+had zero eligible events during pinch. The p95 presented-frame interval was
+25.5 ms with filters off and on in the continuous replay, and 17.0 ms in
+both settings when single cycles were replayed separately.

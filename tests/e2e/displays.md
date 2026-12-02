@@ -64,24 +64,10 @@ must still work. Repeat on Android 8–11 (legacy entry) and Android 12+ (platfo
 auto-entry). With PiP disabled, neither Home nor tab switching should enter PiP.
 A failed tab launch must not leave PiP disabled for the still-active stream.
 
-## DI-06 — Sharp office text and static quality (deferred; not required)
+## DI-06 — Switch Graffitty subtabs on Android/DeX
 
-The user explicitly removed sharper/adaptive-quality work from the current scope.
-The notes below preserve the earlier discussion only; this is not a release gate
-or remaining implementation task for this work.
-
-Compare a fixed text/browser fixture at baseline resolution and higher stream
-resolutions, using supported codecs and measured bitrate. Test after motion stops
-and while zoomed. Record source desktop resolution/scaling, stream resolution, codec,
-chroma capabilities, bitrate, zoom, and device decoding support.
-
-Requested outcome: crisp zoomed office text, with quality improving on static content
-where feasible, comparable to the RustDesk reference. Do not claim client-side zoom
-can create pixels absent from the stream, or that bitrate alone fixes a resolution or
-chroma cap. No adaptive-static-quality implementation is established by this spec.
-Higher-resolution video and a future host-side visible-region stream are candidate
-approaches, not completed requirements. Do not enable virtual displays or change the
-physical display resolution without making that separate change explicit.
-
-On remote-browser detach, clear display consumers before freeing the decoded
-video viewport. Repeated detach must not emit a missing viewport-texture error.
+Connect to a session containing two populated subtabs with distinct long titles.
+Press and hold a tab and select the other subtab by its full title. Check its
+panes, pan and pinch, switch back, and verify both cameras. With a mouse on
+DeX, right-click the same tab to repeat the selection and hover for the full
+title. Open an empty slot, verify its Main View and tab bar, and switch back to a populated slot.

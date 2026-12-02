@@ -47,6 +47,7 @@ func run() -> void:
 	Input.emulate_mouse_from_touch = true
 	root.gui_embed_subwindows = true
 	root.unfocusable = true
+	root.content_scale_size = Vector2i(600, 900)
 	root.size = Vector2i(600, 900)
 	root.content_scale_factor = 1.5
 	await create_timer(.6).timeout
@@ -54,13 +55,16 @@ func run() -> void:
 	root.add_child(model)
 	for index in 30: model.add_item("Menu action %d with a long translated label" % index, index)
 	model.set_item_disabled(0, true)
+	model.set_item_text(29, "5₂  " + "A descriptive terminal title with a full path ".repeat(3))
+	model.set_item_metadata(29, {"wrap_title": true})
 	model.id_pressed.connect(func(id: int): actions.append(id))
 	model.position = Vector2i(20, 60)
 	Popups.open(model)
 	await wait()
 	var menu := Popups.presentation(model)
 	check(menu != model and menu.visible and not model.visible, "Touch has one presenter, not a competing native popup")
-	check(menu.size.y <= 360 and menu.size.x <= 320, "Long menu stays compact")
+	check(menu.buttons[29].size.y > menu.buttons[0].size.y and menu.buttons[29].text == model.get_item_text(29), "Long subtab titles wrap inside the touch menu")
+	check(menu.size.y > 360 and menu.scroll.get_v_scroll_bar().visible, "Long menu uses available height and scrolls")
 	check(Rect2(Vector2.ZERO, root.get_visible_rect().size).encloses(Rect2(menu.position, menu.size)), "Menu fits scaled viewport")
 	var start := at(menu, menu.buttons[5])
 	await touch(true, start)
@@ -124,6 +128,34 @@ func run() -> void:
 	check(menu.position.y + menu.size.y <= root.get_visible_rect().size.y - 320, "Keyboard-safe bounds apply to existing menu")
 	Popups.close(model)
 	menu.set_bottom_inset(0)
+	model.clear()
+	var path_title := preload("res://scenes/remote/SubtabView.gd").titled_label(3, 1, "directory".repeat(5))
+	for title in ["4₁  Read graph skill | graffitty", path_title]:
+		model.add_radio_check_item(title)
+		if title == path_title:
+			model.set_item_metadata(model.item_count - 1, {"wrap_title": true, "title_prefix": preload("res://scenes/remote/SubtabView.gd").titled_label(3, 1, "")})
+	model.add_separator()
+	model.add_item("Renommer l’onglet…")
+	model.add_icon_item(preload("res://scenes/PaneIcons.gd").trash(), "Fermer l’onglet")
+	Popups.open(model)
+	await wait()
+	var path_row: Button = menu.buttons[1]
+	check(path_row.has_node("SubtabNumber") and path_row.text == "directory".repeat(5), "The subtab number occupies its own space beside the title")
+	var path_font := path_row.get_theme_font("font")
+	var font_size := path_row.get_theme_font_size("font_size")
+	var margins := path_row.get_theme_stylebox("normal").get_minimum_size()
+	check(path_row.get_node("SubtabNumber").position.y < margins.y and path_row.size.y > margins.y + path_font.get_height(font_size), "The subtab number aligns with the first line of a wrapped path")
+	var narrow_width := menu.size.x
+	check(absi(narrow_width - ceili(root.get_visible_rect().size.x * .7)) <= 1, "A wrapped subtab menu uses seventy percent of the narrow viewport")
+	check(not menu.scroll.get_v_scroll_bar().visible, "All four tab actions fit without scrolling")
+	menu.set_bottom_inset(root.get_visible_rect().size.y - 110)
+	await wait()
+	check(menu.scroll.get_v_scroll_bar().visible, "Four actions scroll when only 110 logical pixels remain")
+	menu.set_bottom_inset(0)
+	root.size.x = 1600
+	await wait()
+	check(menu.size.x > narrow_width and menu.size.x < ceilf(root.get_visible_rect().size.x * .7), "On a wider viewport the same menu grows only as far as its titles need")
+	Popups.close(model)
 	model.clear()
 	var submenu := PopupMenu.new()
 	submenu.name = "Nested"

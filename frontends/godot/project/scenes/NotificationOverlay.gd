@@ -60,7 +60,10 @@ func _updated(entry: Dictionary) -> void:
 	for card in cards:
 		if card.entry.id == entry.id and not card.leaving: card.refresh()
 	for card in history_list.get_children():
-		if card is Card and card.entry.id == entry.id: card.refresh()
+		if card is Card and card.entry.id == entry.id:
+			card.refresh()
+			if entry.has("count"): history_list.move_child(card, 0)
+			break
 
 func _fill() -> void:
 	var limit := clampi(int((get_viewport().get_visible_rect().size.y - 40) / 200), 1, 3)

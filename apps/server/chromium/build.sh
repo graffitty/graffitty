@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# Match the deployment target declared by the macOS app bundle.
+export MACOSX_DEPLOYMENT_TARGET=12.0
 cd "$(dirname "$0")/../../.."
 # Everything this build needs lives in this repo. The CEF pieces are large and
 # sit in the DVC-managed assets/ tree rather than git: run `dvc pull assets.dvc`

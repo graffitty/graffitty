@@ -50,19 +50,20 @@ func test_remote_idle_ticks_do_not_copy_the_process_inventory() -> void:
 	monitor.apply_remote({"status": "running", "sample_age_seconds": 0.0,
 		"processes": [{"pid": 123, "name": "agent"}]}, 1.0)
 	monitor.copies = 0
-	for tick in 60: monitor._process(1.0 / 60.0)
-	expect(monitor.copies == 0, "Fresh samples need only a timestamp check, not sixty deep process-tree copies")
+	expect(not monitor.has_method("_process"), "Resource freshness has no render-frame callback")
+	monitor._check_stale()
+	expect(monitor.copies == 0, "Fresh samples need only a timestamp check, without a process-tree copy")
 	var statuses := []
 	var samples := []
 	monitor.state_changed.connect(func(status): statuses.append(status))
 	monitor.snapshot_changed.connect(func(data): samples.append(data))
 	monitor._snapshot.sample_age_seconds = 4.0
-	monitor._process(0.0)
-	monitor._process(0.0)
+	monitor._check_stale()
+	monitor._check_stale()
 	expect(statuses == ["stale"] and samples.size() == 1 and samples[0].status == "stale",
 		"Aging still publishes one stale transition with the full inventory")
 	expect(monitor.copies == 1 and samples[0].processes[0].pid == 123, "Only the actual notification copies process data")
 	monitor.apply_remote({"status": "running", "sample_age_seconds": 0.0, "processes": []}, 1.0)
-	monitor._process(0.0)
+	monitor._check_stale()
 	expect(monitor.snapshot().status == "running" and not monitor._reported_stale, "A new owner sample clears staleness")
 	monitor.free()

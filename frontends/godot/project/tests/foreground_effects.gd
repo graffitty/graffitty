@@ -58,12 +58,30 @@ func play() -> void:
 		while host.sessions[id].model.foreground_app.get("id", "") == "nvim" and Time.get_ticks_msec() < deadline:
 			await tree.create_timer(0.02).timeout
 		if not check(host.sessions[id].model.foreground_app.get("id", "") != "nvim", "Exiting app publishes shell context"): return
+		if not exercise_empty_workspace(world): return
 		print("FOREGROUND_EFFECTS_WORLD_PASS ", world_path)
 	var release: Callable = Actions.disable().call(host)
 	if not check(host.switch_world("flat-3d"), "World switches under an all-effects hold"): return
 	if not check(not host.world.effect_control.allows("sparks"), "New world inherits the host's hold"): return
 	release.call()
 	if not check(host.world.effect_control.allows("sparks"), "Release reaches the new world"): return
+
+
+## Close the view mid-flash, before the trail gets another animation tick.
+func exercise_empty_workspace(world: Node) -> bool:
+	var overlay: Node = world.effects_2d if world is Flat2D else world.terminal_effects
+	var trail: Node = overlay.trail
+	var project := func(uv: Vector2): return Transform3D(Basis(), Vector3(uv.x, uv.y, 0))
+	if world is Flat2D: project = func(uv: Vector2): return uv * Vector2(800, 400)
+	trail.clear()
+	for cell in [Vector2i(1, 1), Vector2i(20, 1), Vector2i(20, 1)]:
+		trail.update_cursor(cell, Vector2i(80, 24), .02, Vector2(10, 20), project)
+	if not check(trail._node.visible, "Lightning is visible before leaving the terminal"): return false
+	var index: int = world.active
+	world.enter_empty_workspace()
+	if not check(not trail._node.visible and overlay.terminal == null, "Empty workspace immediately clears the trail and detaches its terminal"): return false
+	world._goto(index, true)
+	return check(overlay.terminal == world.term and is_instance_valid(world.term) and not trail.active, "Returning to the terminal starts with a clean cursor")
 
 
 func exercise_selectors(terminal) -> bool:

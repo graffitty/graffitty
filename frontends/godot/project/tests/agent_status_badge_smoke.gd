@@ -9,8 +9,17 @@ func run() -> void:
 	root.size = Vector2i(800, 600)
 	root.gui_embed_subwindows = true
 	var badge = load("res://scenes/AgentStatusBadge.gd").new()
-	root.add_child(badge)
+	var panel := Control.new()
+	panel.add_child(badge)
 	badge.set_agent("codex", "running")
+	root.add_child(panel)
+	check(badge.is_processing(), "A busy badge starts animating when mounted")
+	panel.hide()
+	check(not badge.is_processing(), "Hiding the panel stops spinner callbacks")
+	badge.set_agent("codex", "running")
+	check(not badge.is_processing(), "Refreshing a hidden badge keeps callbacks stopped")
+	panel.show()
+	check(badge.is_processing(), "Showing the panel resumes the busy spinner")
 	await process_frame
 	check(badge.logo.visible and not badge.provider_label.visible and badge.logo.texture != null, "Codex uses its logo")
 	badge._process(0.125)

@@ -13,6 +13,7 @@ class RunUsage extends RefCounted:
 
 ## Presentation cache and command forwarding. The workspace server owns graph policy.
 signal changed
+signal agent_inputs_changed
 signal message_transferred(source: String, target: String, event_id: String)
 signal message_rejected(source: String, target: String, event_id: String, reason: String)
 signal run_usage_changed(run_id: String)
@@ -108,6 +109,7 @@ func connect_nodes(params: Dictionary) -> Dictionary:
 	# The wire is a visual preview for undo/drag feedback. Rust normalizes it;
 	# only the server assigns revisions or permits delivery.
 	_sync_view(_core.view())
+	agent_inputs_changed.emit()
 	changed.emit()
 	_remote_edit(remote, PaneAddress.id(str(params.from)), "graph.connect", params)
 	return preview
@@ -120,6 +122,7 @@ func disconnect_nodes(source: String, target: String, from_port := "", to_port :
 	var connection: Node = remote_owners.get(source)
 	if not is_instance_valid(connection) or remote_owners.get(target) != connection: return
 	_sync_view(_core.preview_disconnect(connection.get_instance_id(), source, target, from_port, to_port))
+	agent_inputs_changed.emit()
 	changed.emit()
 	_remote_edit(connection, PaneAddress.id(source), "graph.disconnect", {"from": source, "to": target, "from_port": from_port, "to_port": to_port})
 
@@ -128,6 +131,7 @@ func _remote_edit(connection: Node, id: int, method: String, params: Dictionary)
 	if not is_instance_valid(connection) or not remote_snapshots.has(connection): return
 	if result.has("error"):
 		_sync_view(_core.rollback(connection.get_instance_id()))
+		agent_inputs_changed.emit()
 		changed.emit()
 		push_error(str(result.error.get("message", "Graph edit failed")))
 
@@ -159,4 +163,5 @@ func import_remote(connection: Node, snapshot: Dictionary) -> void:
 		else: message_transferred.emit(event.source, event.target, event.event_id)
 	for run in update.changes.runs: run_usage_changed.emit(run)
 	if update.changes.limits: default_run_limit_changed.emit()
+	if update.changes.agent_inputs: agent_inputs_changed.emit()
 	changed.emit()

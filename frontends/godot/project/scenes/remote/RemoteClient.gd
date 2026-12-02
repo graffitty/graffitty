@@ -23,6 +23,11 @@ var server_chooser: Callable
 var connection: Node = Connection.new()
 var host: Node
 var server_epoch := ""
+const SlotView := preload("res://scenes/remote/SubtabView.gd")
+var chosen_empty := {}
+var subtab_cameras := {}
+var subtab_window_slots := {}
+var subtab_camera_workspace := ""
 var topology_signature := ""
 var workspace_signature := ""
 var applying := false
@@ -65,16 +70,18 @@ var endpoint := LineEdit.new()
 var secret: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var status := Label.new()
 var storage_rows := VBoxContainer.new()
+var notifications: Node
+var resume_disconnect_timer: Timer
+var defer_disconnect_notice := false
 var loaded_url := ""
 var loaded_secret := ""
-## Desktop windows remember their own views. RemoteManager supplies its
-## persistent device-local store for the managed workspace.
-var view_state: RefCounted = preload("res://scenes/remote/RemoteViewState.gd").new()
+var view_state: RefCounted = preload("res://scenes/remote/RemoteViewState.gd").shared()
 
 
 func _ready() -> void:
 	add_to_group("shared_presentations")
 	var application: Node = get_node("/root/TerminalApplication")
+	notifications = application.notifications
 	if not federated and application.opens_windows() and (managed or settings.get("shared_local", false)):
 		server_chooser = func(): application.show_servers(self)
 	get_window().title = "Graffitty"
@@ -120,7 +127,9 @@ func _ready() -> void:
 				pending_focus = int(message.created)
 				var operation: Variant = host.session_backend.pending_operations.get(int(message.get("request", -1))) if host != null else null
 				pending_focus_from = int(operation.get("active", -1)) if operation is Dictionary else -1
-				if not primary_presentation and pending_focus not in presentation_tabs:
+				if get_window().has_meta(&"monitor_subtabs") and operation is Dictionary and operation.has("new_tab_host"):
+					get_window().get_meta(&"monitor_subtabs").created_tab.call_deferred(self, pending_focus)
+				elif not primary_presentation and pending_focus not in presentation_tabs:
 					presentation_tabs.append(pending_focus)
 				_refresh.call_deferred(),
 	)
@@ -158,6 +167,12 @@ func _ready() -> void:
 	overlay.layer = 12
 	add_child(overlay)
 	overlay.add_child(storage_rows)
+	if OS.has_feature("mobile"):
+		resume_disconnect_timer = Timer.new()
+		resume_disconnect_timer.one_shot = true
+		resume_disconnect_timer.wait_time = preload("res://scenes/remote/RemoteConnection.gd").RESUME_GRACE_MSEC / 1000.0
+		add_child(resume_disconnect_timer)
+		resume_disconnect_timer.timeout.connect(_set_disconnect_notice_deferred.bind(false))
 	storage_rows.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
 	storage_rows.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	storage_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -405,13 +420,25 @@ func _show_remote_unavailable() -> void:
 	if is_instance_valid(host): host.layout_root.hide()
 	_show_connection_ui()
 
+func _set_disconnect_notice_deferred(value: bool) -> void:
+	if value == defer_disconnect_notice: return
+	defer_disconnect_notice = value
+	_refresh_storage()
+
 func _refresh_storage() -> void:
 	for row in storage_rows.get_children():
 		storage_rows.remove_child(row)
 		row.queue_free()
 	var peers: Array = connection.connections if federated else [connection]
 	for peer in peers:
-		if peer.storage_status.is_empty() and not peer.lost_connection: continue
+		var name_text := str(peer.display_name)
+		if name_text.is_empty(): name_text = str(peer.server_hostname)
+		if peer.lost_connection:
+			if not defer_disconnect_notice and not peer.disconnect_reported and notifications != null:
+				peer.disconnect_reported = true
+				notifications.record_disconnect(name_text)
+			continue
+		if peer.storage_status.is_empty(): continue
 		var panel := PanelContainer.new()
 		storage_rows.add_child(panel)
 		var column := VBoxContainer.new()
@@ -419,20 +446,15 @@ func _refresh_storage() -> void:
 		var label := Label.new()
 		column.add_child(label)
 		var lines := PackedStringArray()
-		var name_text := str(peer.display_name)
-		if name_text.is_empty(): name_text = str(peer.server_hostname)
 		if not name_text.is_empty(): lines.append(name_text)
-		if peer.lost_connection:
-			lines.append(tr("Server disconnected"))
-		else:
-			for key in peer.storage_status:
-				var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
-				var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
-				lines.append("%s · %s" % [target, reason])
-			var retry := Button.new()
-			retry.text = tr("Retry")
-			retry.pressed.connect(func(): peer.request_action("storage_retry"))
-			column.add_child(retry)
+		for key in peer.storage_status:
+			var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
+			var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
+			lines.append("%s · %s" % [target, reason])
+		var retry := Button.new()
+		retry.text = tr("Retry")
+		retry.pressed.connect(func(): peer.request_action("storage_retry"))
+		column.add_child(retry)
 		label.text = "\n".join(lines)
 
 func _status(message: String) -> void:
@@ -539,6 +561,7 @@ func _bind_host() -> void:
 	host.ui_changed.connect(_follow_server_language)
 	if not host.ui_changed.is_connected(host.refresh_sessions_menu.call_deferred): host.ui_changed.connect(host.refresh_sessions_menu.call_deferred)
 	host.ui_changed.connect(func():
+		if not is_instance_valid(host): return
 		settings.startup_world = host.current_plugin
 		if not applying: host.session_backend.commit_workspace(host)
 	)
@@ -554,7 +577,7 @@ func _follow_server_language() -> void:
 	get_node("/root/Localization").follow_server(source)
 
 func _presentation_state(value: Dictionary) -> Dictionary:
-	if federated: return value
+	if federated: return _with_chosen_empty(value)
 	var allowed: Array = presentation_tabs.duplicate()
 	if primary_presentation:
 		allowed = value.get("tabs", []).map(func(tab): return int(tab.id))
@@ -563,6 +586,15 @@ func _presentation_state(value: Dictionary) -> Dictionary:
 			if other.connection.url != connection.url or other.server_epoch != server_epoch: continue
 			if other.connection.workspace != connection.workspace: continue
 			for id in other.presentation_tabs: allowed.erase(id)
+	var slot := 0
+	var window := get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var group: Node = window.get_meta(&"monitor_subtabs")
+		var screen: Variant = group.windows.find_key(window)
+		if screen != null and group.clients.get(screen) == self: slot = group.slot_for(screen) + 1
+	if slot > 0 and value.get("workspace_state") is Dictionary:
+		var members := preload("res://scenes/remote/SubtabView.gd").tabs(value.workspace_state, slot)
+		allowed = allowed.filter(func(id): return id in members) if primary_presentation else members
 	# An action acknowledgment can advance canonical order before the next
 	# topology broadcast retires its pane mirrors. Do not briefly sort removed
 	# tabs to index -1, or recapture/recreate them from that older pane list.
@@ -573,7 +605,41 @@ func _presentation_state(value: Dictionary) -> Dictionary:
 	result.tabs = value.get("tabs", []).filter(func(tab): return int(tab.id) in allowed)
 	result.panes = value.get("panes", []).filter(func(pane): return int(pane.tab) in allowed)
 	result.chromiums = value.get("chromiums", []).filter(func(chromium): return int(chromium.get("tab", chromium.owner)) in allowed)
-	return result
+	if slot > 0:
+		for row: Array in SlotView.layout(value.workspace_state).get("families", []):
+			if row.size() < slot or row[slot - 1] == null:
+				result.tabs.append(SlotView.empty_tab(SlotView.representative(row), slot - 1))
+		return result
+	return _with_chosen_empty(result)
+
+func _with_chosen_empty(value: Dictionary) -> Dictionary:
+	if chosen_empty.is_empty(): return value
+	var anchor: int = chosen_empty.anchor
+	var slot: int = chosen_empty.slot
+	var transport: Node = connection.owners.get(anchor) if federated else connection
+	if transport != null:
+		var shared := SlotView.layout(transport.topology.get("workspace_state", {}))
+		for row: Array in shared.get("families", []):
+			if not row.any(func(id): return id != null and int(id) == anchor): continue
+			if slot >= shared.positions.size(): break
+			if row.size() > slot and row[slot] != null:
+				if is_instance_valid(host) and host.workspace_layout.active == SlotView.empty_id(anchor, slot):
+					pending_focus_from = -1
+					var tab_id := int(row[slot])
+					for pane in value.panes:
+						if int(pane.tab) == tab_id: pending_focus = int(pane.id); break
+				break
+			var result := value.duplicate()
+			result.tabs = value.tabs.duplicate()
+			result.tabs.append(SlotView.empty_tab(anchor, slot))
+			return result
+	chosen_empty.clear()
+	return value
+
+func show_empty(anchor: int, slot: int) -> void:
+	chosen_empty = {"anchor": anchor, "slot": slot}
+	_refresh()
+	host.select_workspace(SlotView.empty_id(anchor, slot), true)
 
 ## The pane to focus on entering a session: where its server-owned state left
 ## off (active tab, that tab's focused pane), else the first tab.
@@ -596,9 +662,9 @@ static func pane_tab(topology: Dictionary, id: int) -> int:
 	return -1
 
 
-func _refresh() -> void:
+func _refresh(monitor_tab := -1) -> void:
 	var profiled_started := Time.get_ticks_usec()
-	_refresh_body()
+	_refresh_body(monitor_tab)
 	if not applying and not is_instance_valid(switching_peer): _flush_resource_samples()
 	if not applying and not is_instance_valid(switching_peer) and is_instance_valid(host) and host.session_switch_in_progress:
 		if is_instance_valid(host.world): host.world.finish_session_transition()
@@ -606,7 +672,8 @@ func _refresh() -> void:
 	preload("res://graffitty/frame_profile.gd").add("RemoteClient._refresh", Time.get_ticks_usec() - profiled_started)
 
 
-func _refresh_body() -> void:
+func _refresh_body(monitor_tab := -1) -> void:
+	if get_window().has_meta(&"monitor_subtabs") and get_window().get_meta(&"monitor_subtabs").transferring: return
 	if desktop_connecting:
 		var window := get_window()
 		if not window.has_meta("desktop_pending_client") or window.get_meta("desktop_pending_client") != self:
@@ -629,7 +696,7 @@ func _refresh_body() -> void:
 		return
 	applying = true
 	var state: Dictionary = _presentation_state(connection.topology)
-	var switch_tab := -1
+	var switch_tab := monitor_tab
 	if is_instance_valid(switching_peer):
 		var target: Dictionary = switching_peer.topology if federated else state
 		if not target.get("tabs", []).is_empty():
@@ -651,6 +718,12 @@ func _refresh_body() -> void:
 			pending_focus_from = -1
 		switching_peer = null
 	if state.tabs.is_empty():
+		if get_window().has_meta(&"monitor_subtabs") and not connection.topology.tabs.is_empty():
+			# Wait for the slot inventory when a reply precedes the full topology.
+			# The window keeps its current host, chrome and input until then.
+			topology_signature = ""
+			applying = false
+			return
 		if settings.get("shared_local", false) and is_instance_valid(host):
 			host.application.retire_empty_host.call_deferred(host, true)
 			applying = false
@@ -728,7 +801,7 @@ func _refresh_body() -> void:
 		host.set_tabs(terminal_definitions(state))
 		for tab in state.tabs:
 			var group: Dictionary = host.workspace_layout.tab(int(tab.id))
-			group.title = str(tab.title) if tab.get("pinned", false) else ""
+			if not group.is_empty(): group.title = str(tab.title) if tab.get("pinned", false) else ""
 	workspace_signature = next_workspace_signature
 	topology_signature = signature
 	# Sessions are real native Terminals backed by a network queue, never PTYs.
@@ -954,7 +1027,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 	# A closed tab flies to its surviving neighbour while the old surfaces
 	# still exist. A session switch already captured its own departure.
 	var surviving: Array = state.tabs.map(func(tab): return int(tab.id))
-	if preserve and switch_tab < 0 and active not in surviving and not surviving.is_empty():
+	if preserve and switch_tab == -1 and active not in surviving and not surviving.is_empty():
 		var destination := Layout.surviving_active(previous_order, active, surviving)
 		if not host.workspace_layout.tab(destination).is_empty():
 			host.select_workspace(destination)
@@ -1010,15 +1083,22 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			return (ai if ai >= 0 else order.size()) < (bi if bi >= 0 else order.size()))
 	for tab in ordered:
 		var canonical: Dictionary = tab.get("canonical_layout", snapshot.get("layout", {}).get("tabs", {}).get(str(int(tab.id)), {}))
+		if tab.has("slot_anchor") and canonical.is_empty():
+			canonical = {"enabled": snapshot.get("layout", {}).get("default_enabled", true)}
 		canonical = host.session_backend.presentation_layout(int(tab.id), canonical)
 		var layout: Dictionary = preload("res://scenes/session/ServerWorkspace.gd").decode_tab(int(tab.id), canonical)
 		layout.id = int(tab.id)
+		if tab.has("slot_anchor"):
+			layout.slot_anchor = tab.slot_anchor
+			layout.slot = tab.slot
 		layout.title = str(tab.title) if tab.get("pinned", false) else ""
 		# Pane geometry is shared; each client's camera belongs to that client.
 		layout.erase("navigation")
-		if view_state != null and not previous.has(int(tab.id)):
+		if view_state != null and not tab.has("slot_anchor") and not previous.has(int(tab.id)):
 			var transport: Node = connection.owners.get(int(tab.id)) if federated else connection
 			if transport != null: view_state.restore_tab(transport, layout)
+		if not previous.has(int(tab.id)) and subtab_cameras.has(int(tab.id)) and connection.workspace == subtab_camera_workspace:
+			layout.navigation = subtab_cameras[int(tab.id)]
 		if preserve and previous.has(int(tab.id)) and previous[int(tab.id)].has("navigation"):
 			layout.navigation = previous[int(tab.id)].navigation
 		var tools: Node = host.workspace_view.agent_links.tools if is_instance_valid(host.workspace_view) else null
@@ -1051,7 +1131,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			layout = mirror
 		# What this window now shows, with its own focus, is the base of its
 		# next layout edit; a held gesture keeps the base it began from.
-		if host.session_backend.has_method("note_presented"):
+		if not tab.has("slot_anchor") and host.session_backend.has_method("note_presented"):
 			host.session_backend.note_presented(int(tab.id), preload("res://scenes/session/ServerWorkspace.gd").encode_tab(layout), holding)
 		host.workspace_layout.tabs.append(layout)
 		host.application.reserve_id(int(tab.id))
@@ -1074,7 +1154,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			var remembered: int = view_state.active_tab(transport)
 			if not host.workspace_layout.tab(remembered).is_empty(): host.workspace_layout.active = remembered
 	var docked_pane := ""
-	if preserve and switch_tab < 0:
+	if preserve and switch_tab == -1:
 		for key: String in docking_panes:
 			var destination: int = host.workspace_layout.containing(key)
 			if destination >= 0 and destination != docking_panes[key] and not previous.has(destination):
@@ -1088,7 +1168,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 	elif preserve:
 		var wanted: String = str(host.workspace_layout.tab(host.workspace_layout.active).get("focused", ""))
 		# Identical pane keys on two computers still refer to different live mirrors.
-		if host.session_switch_in_progress or host.pane_focus != wanted:
+		if host.session_switch_in_progress or host.pane_focus != wanted or (switch_tab != -1 and switch_tab != active and switch_tab == host.workspace_layout.active):
 			host.select_workspace(host.workspace_layout.active, true)
 		else:
 			host._refresh_workspace_layout()
@@ -1438,6 +1518,12 @@ func _window_connected() -> bool:
 
 
 func request_close_window() -> void:
+	var window := get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var group: Node = window.get_meta(&"monitor_subtabs")
+		if self in group.clients.values():
+			group.close_view(window)
+			return
 	_save_view()
 	if closing_window: return
 	if not is_instance_valid(host):
@@ -1566,7 +1652,7 @@ func _exit_tree() -> void:
 	connection.set_block_signals(true)
 	connection.disconnect_remote()
 	# Startup validation can exit before _ready attaches these owned nodes.
-	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows]:
+	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows, view_save_timer]:
 		if is_instance_valid(node) and node.get_parent() == null: node.free()
 
 
@@ -1677,10 +1763,17 @@ func _notification_body(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED:
 		_save_view()
 		stream_background = true
+		if is_instance_valid(resume_disconnect_timer):
+			resume_disconnect_timer.stop()
+			_set_disconnect_notice_deferred(true)
 		_release_video_decoders()
 		if is_instance_valid(host): _subscribe()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
 		stream_background = false
+		if is_instance_valid(resume_disconnect_timer):
+			# A suspended socket may fail on the first poll after unlock.
+			_set_disconnect_notice_deferred(true)
+			resume_disconnect_timer.start()
 		# Also on resume: a pause notification can be missed, and the
 		# resubscribe below is what restarts every stream at a keyframe.
 		_release_video_decoders()

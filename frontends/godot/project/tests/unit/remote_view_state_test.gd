@@ -59,6 +59,42 @@ func test_restart_restores_owner_ids_camera_and_pane_without_sharing_geometry() 
 	connection.free()
 	replacement.free()
 
+func test_monitor_autosaves_merge_tabs_across_windows_and_restart() -> void:
+	var primary := preload("res://scenes/remote/RemoteClient.gd").new()
+	var manager := preload("res://scenes/remote/RemoteManager.gd").new()
+	expect(manager.view_state == primary.view_state, "The server manager and standalone windows share one device store")
+	primary.view_state = store()
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var peer: Node = app._session_client(primary, "main", false, 11)
+	expect(peer.view_state == primary.view_state, "A monitor peer inherits its source's store")
+	var first := transport()
+	var second := transport(100)
+	var left := Host.new()
+	var right := Host.new()
+	left.workspace_layout.tabs.assign([group(10, 10)])
+	right.workspace_layout.tabs.assign([group(111, 112)])
+	left.workspace_layout.active = 10
+	right.workspace_layout.active = 111
+	var left_camera := {"overview": true, "center": [15.0, 21.0], "zoom": 0.7}
+	var right_camera := {"overview": true, "center": [303.0, -90.0], "zoom": 1.4}
+	left.workspace_layout.tab(10).navigation = left_camera
+	right.workspace_layout.tab(111).navigation = right_camera
+	primary.view_state.capture(left, [first])
+	peer.view_state.capture(right, [second])
+	left_camera.zoom = 2.0
+	primary.view_state.capture(left, [first])
+	var reopened := Views.new(peer.view_state.path)
+	var left_tab := group(110, 110)
+	var right_tab := group(11, 12)
+	left_tab.focused = ""
+	right_tab.focused = ""
+	reopened.restore_tab(second, left_tab)
+	reopened.restore_tab(first, right_tab)
+	expect(left_tab.get("navigation") == left_camera and left_tab.focused == "t110", "The first monitor restores its latest camera and focus")
+	expect(right_tab.get("navigation") == right_camera and right_tab.focused == "t12", "Saving the first monitor again preserves the second monitor's camera and focus")
+	DirAccess.remove_absolute(peer.view_state.path)
+	for node in [left, right, first, second, primary, peer, manager]: node.free()
+
 func test_server_session_and_epoch_isolate_views_and_removed_targets_fall_back() -> void:
 	var views := store()
 	var connection := transport()
@@ -132,3 +168,47 @@ func test_window_views_are_private_and_switch_autosave_cannot_relabel_old_tabs()
 	expect(views.path.is_empty(), "Desktop window navigation does not share a persisted device store")
 	host.free()
 	connection.free()
+
+func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void:
+	var views := store()
+	views.remember_connection("original")
+	var original_path: String = views.path
+	# A file used as a parent directory produces a real non-capacity error.
+	views.path = original_path.path_join("child")
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var previous_service: Node = app.notifications
+	var service := preload("res://scenes/AppNotifications.gd").new()
+	app.notifications = service
+	var before: int = service.history.size()
+	views.remember_connection("latest")
+	views.remember_connection("latest")
+	expect(views.save_pending and Views.warned_paths.has(views.path), "One reported outage keeps the save pending")
+	expect(service.history.size() == before + 1 and service.history.back().localization.title == "Workspace layout", "Repeated write failures produce one readable notification")
+	expect(Views.new(original_path).last_connection == "original", "A failed write preserves the prior view")
+	DirAccess.remove_absolute(original_path)
+	views.remember_connection("latest")
+	expect(not views.save_pending and not Views.warned_paths.has(views.path), "A successful retry clears the warning")
+	expect(Views.new(views.path).last_connection == "latest", "An unchanged view is retried after storage recovers")
+	DirAccess.remove_absolute(views.path)
+	DirAccess.remove_absolute(original_path)
+	app.notifications = previous_service
+	service.free()
+
+func test_capacity_failures_explain_the_local_autosave_once_per_cause() -> void:
+	var views := store()
+	var app: Node = Engine.get_main_loop().root.get_node("TerminalApplication")
+	var previous: Node = app.notifications
+	var service := preload("res://scenes/AppNotifications.gd").new()
+	app.notifications = service
+	for cause in ["full", "quota"]:
+		for attempt in 2:
+			views._save_failed({"cause": cause, "detail": "write failed"})
+		var entry: Dictionary = service.history.back()
+		expect(entry.localization.title == ("Storage full" if cause == "full" else "Storage quota exceeded"),
+			"The warning names the filesystem's cause")
+		expect(entry.localization.body.contains("this device") and entry.level == "warning",
+			"The notification identifies the device that needs free space")
+	expect(service.history.size() == 2, "Each distinct cause is reported once across retries")
+	Views.warned_paths.erase(views.path)
+	app.notifications = previous
+	service.free()

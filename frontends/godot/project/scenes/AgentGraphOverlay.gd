@@ -732,7 +732,7 @@ func _draw_sheet_links(painter: Node2D) -> void:
 		var width := (2.5 if tools.hovered == link_key(link) else 1.5) * maxf(1.0, 1.0 / _wire_screen_scale)
 		var draw_path: bool = tools.visual().routes.get(link_key(link), []).is_empty()
 		var pattern := wire_pattern(graph.edges.get(link_key(link), {}))
-		var entry: Node2D = painter.wire_entry(link_key(link), [points, color, width, draw_path, pattern])
+		var entry: Node2D = painter.wire_entry(link_key(link), [points, color, width, draw_path, pattern], link.source)
 		if entry == null: continue
 		if draw_path: draw_wire(entry, points, color, width, pattern == "dashed", pattern == "dotted")
 		var arrow: PackedVector2Array = Geometry.path_arrow(points)
@@ -759,7 +759,7 @@ func _draw_sheet_links(painter: Node2D) -> void:
 			color.a *= tools.segment_dim(_layout_project.call(segment.points[0]), _layout_project.call(segment.points[-1]))
 		var dashed: bool = segment.edges.all(func(key): return wire_pattern(graph.edges[key]) != "solid")
 		var width := (2.5 if tools.hovered in segment.edges else 1.5) * maxf(1.0, 1.0 / _wire_screen_scale)
-		var entry: Node2D = painter.wire_entry("stem:" + str(segment.from) + ">" + str(segment.to), [segment.points, color, width, dashed, paused])
+		var entry: Node2D = painter.wire_entry("stem:" + str(segment.from) + ">" + str(segment.to), [segment.points, color, width, dashed, paused], first_edge.from)
 		if entry != null: draw_wire(entry, segment.points, color, width, dashed, paused)
 
 
@@ -775,13 +775,18 @@ func _draw_compact_bundle(painter: Node2D, bundle: String, link: Dictionary, mem
 	# Compact bundles carry several colors and must stay readable zoomed out.
 	var pattern_scale := maxf(1.0, 0.5 / _wire_screen_scale)
 	var width := (10.0 if tools.hovered in members else 8.0) * pattern_scale
-	var entry: Node2D = painter.wire_entry("bundle:" + bundle, [link.points, styles, width, pattern_scale])
+	var entry: Node2D = painter.wire_entry("bundle:" + bundle, [link.points, styles, width, pattern_scale], link.source)
 	if entry != null: entry.patterned_ribbon(link.points, styles, width, pattern_scale)
 
 
+var drag_marker_layer: Node2D
+var drag_marker_panes := {}
+
 func draw_markers(painter: Node2D) -> void:
 	if not is_instance_valid(graph): return
+	if painter == marker_layer and is_instance_valid(drag_marker_layer): drag_marker_layer.queue_redraw()
 	for queued in waiting.values():
+		if not drag_marker_panes.is_empty() and (painter == drag_marker_layer) != drag_marker_panes.has(queued.source): continue
 		var point := queue_indicator_position(queued)
 		if not point.is_finite(): continue
 		var alpha := 0.35 + 0.65 * (0.5 + 0.5 * cos(blink_time / 1.2 * TAU))
@@ -794,6 +799,7 @@ func draw_markers(painter: Node2D) -> void:
 			painter.polyline(PackedVector2Array([point + Vector2(0, -4), point, point + Vector2(3, 2)]), indicator, 1.5)
 		painter.arc(point, 6.5, 0, TAU, 24, indicator, 1.0, true)
 	for pulse in pulses:
+		if not drag_marker_panes.is_empty() and (painter == drag_marker_layer) != drag_marker_panes.has(pulse.source): continue
 		var route := _pulse_route(pulse)
 		if route.is_empty(): continue
 		var link: Dictionary = route.link

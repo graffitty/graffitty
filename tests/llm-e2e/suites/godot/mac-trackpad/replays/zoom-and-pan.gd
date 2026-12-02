@@ -16,5 +16,10 @@ func play() -> void:
 		anchored_content = host.workspace_view.canvas_point_at(mouse)
 		content_marker.position = anchored_content
 		for step in 6: await gesture(1.015)
+		await point_at(Vector2(1, 1))
+		await gesture(1.015, Vector2(5, 3))
+		for pane in host.workspace_view.panes.values():
+			check(not pane.header.touch_actions and not pane.header.has_part("split_right"),
+				"Pinching away from the pointer keeps desktop split buttons hidden")
 	check(anchor_error<2.0,"Every frame preserves the moving anchor in Flat and Flat 2D")
 	print("MAC_ZOOM_AND_PAN_PASS")

@@ -1,6 +1,18 @@
 //! Remote-client policies independent of a scene tree or transport API.
 use std::collections::BTreeMap;
 
+/// Commit the device-local view only after its contents have reached disk.
+pub fn save_view(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    let directory = path.parent().ok_or_else(|| Error::from(ErrorKind::InvalidInput))?;
+    std::fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(content)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
 /// View restoration chooses only from the server's current inventory. An
 /// empty server stays connected without creating or inventing a session.
 pub fn restore_session(sessions: &serde_json::Value, preferred: &str) -> Option<String> {

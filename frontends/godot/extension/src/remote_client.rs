@@ -60,6 +60,24 @@ impl RemoteClientCore {
 #[godot_api]
 impl RemoteClientCore {
     #[func]
+    fn save_view(path: GString, json: GString) -> VarDictionary {
+        use graffitty_protocol::storage::StorageFault;
+        let mut result = VarDictionary::new();
+        if let Err(error) = graffitty_client_core::remote_state::save_view(
+            std::path::Path::new(&path.to_string()), json.to_string().as_bytes(),
+        ) {
+            let cause = match StorageFault::from_error(&error) {
+                Some(StorageFault::Full) => "full",
+                Some(StorageFault::Quota) => "quota",
+                None => "other",
+            };
+            result.set("cause", cause);
+            result.set("detail", error.to_string());
+        }
+        result
+    }
+
+    #[func]
     fn controller_start(&mut self, state: GString, alias: GString, identity: GString) -> GString {
         self.controller = None;
         if alias.is_empty() { return GString::new(); }

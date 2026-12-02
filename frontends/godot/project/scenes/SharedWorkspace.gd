@@ -82,7 +82,7 @@ func _ready() -> void:
 	super._ready()
 	get_window().title = "Graffitty"
 
-func _refresh() -> void:
+func _refresh(monitor_tab := -1) -> void:
 	if applying or transferring or closing_window: return
 	# Recover an empty workspace only on initial attachment. Once presented,
 	# closing its last pane/tab retires the window instead of spawning a shell.
@@ -98,7 +98,7 @@ func _refresh() -> void:
 			_open_local_terminal.call_deferred()
 		return
 	opening_local_terminal = false
-	super._refresh()
+	super._refresh(monitor_tab)
 
 func _open_local_terminal() -> void:
 	if not connection.connected or not connection.topology.tabs.is_empty():

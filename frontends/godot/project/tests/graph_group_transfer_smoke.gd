@@ -123,19 +123,21 @@ func run() -> void:
 	check(host.workspace_layout.containing(PaneAddress.key(third)) == source, "Unconnected pane stays behind")
 	# Tab-bar drops also use the pointer-down snapshot, even if a neighbour
 	# changed while the header was still moving inside its original canvas.
-	var baseline: Dictionary = {key: expected[key], peer: expected[peer]}
-	Layout.find(host.workspace_layout.tab(destination).tree, peer).rect.position += Vector2(75, 30)
+	# Start the next drag clear of contact so repulsion cannot mask the drop position.
+	var arriving: Rect2 = host.workspace_view.pane_rects[key]
+	Layout.find(host.workspace_layout.tab(destination).tree, peer).rect.position.x = arriving.end.x + 90
 	host.workspace_view.refresh()
 	host.session_backend.commit_workspace(host)
 	await settled(host)
+	var baseline: Dictionary = {key: host.workspace_view.pane_rects[key], peer: host.workspace_view.pane_rects[peer]}
 	var Drag = preload("res://scenes/TerminalApplication.gd").DragMode
-	# The pair shares its tab with that tab's own pane, so a new tab is real.
 	var offer := header_to_bar(host, key)
 	check(offer.mode == Drag.DOCKED and offer.hint >= 0, "The bar offers a new tab for a group that leaves a pane behind")
-	app.cancel_drag()
-	offer.pane.abort_drag()
-	await settled(host)
-	await app._dock_pane(host, host, key, host.get_tabs().size(), baseline)
+	Layout.find(host.workspace_layout.tab(destination).tree, peer).rect.position += Vector2(75, 30)
+	host.workspace_view.refresh()
+	await end_drag(offer.point)
+	deadline = Time.get_ticks_msec() + 10000
+	while host.workspace_layout.containing(key) == destination and Time.get_ticks_msec() < deadline: await process_frame
 	await settled(host)
 	var new_tab: int = host.workspace_layout.containing(key)
 	check(new_tab != destination and host.workspace_layout.containing(peer) == new_tab, "Tab-bar drop creates a tab for the entire group")

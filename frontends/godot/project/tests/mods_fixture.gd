@@ -93,6 +93,7 @@ class AgentsModel extends Node:
 	var selections := {}
 	func selected_id(source: Node) -> String: return selections.get(source.get_instance_id(), "")
 	func focus(id: String) -> void: focused = id
+	func focus_key(host_id: int, key: String) -> void: instance_from_id(host_id).focus_pane(key)
 	func pin(id: String, value: bool) -> void: pinned[id] = value
 
 class Space extends "res://scenes/ListDockSpace.gd":
@@ -119,6 +120,8 @@ class App extends Node:
 	var agents := AgentsModel.new()
 	var mods: Node
 	func session_hosts() -> Array: return hosts.duplicate()
+	func session_groups(saved: Array = [], include_local := false) -> Array:
+		return preload("res://scenes/session/SessionsList.gd").collect(session_hosts(), saved, include_local)
 	func present_desktop_client(_client: Node) -> void: pass
 	func opens_windows() -> bool: return not OS.has_feature("mobile")
 	func _init() -> void:

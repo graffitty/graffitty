@@ -231,6 +231,7 @@ var remote_access_busy := false
 var _remote_startup_applied := false
 var resource_monitor_service: RefCounted
 enum DragMode {
+	SUBTAB,
 	REORDER,
 	FLOATING,
 	DOCKED,
@@ -242,10 +243,13 @@ const DETACH_DISTANCE := 48.0
 const DOCK_ENTER_MARGIN := 6.0
 const DOCK_LEAVE_MARGIN := 28.0
 ## Holding a drag over another tab this long opens it.
+const MonitorSubtabs := preload("res://scenes/MonitorSubtabs.gd")
 const HOVER_PREVIEW_MS := 500
 const DragPreview := preload("res://scenes/TabDragPreview.gd")
 var drag: Dictionary = { }
 ## Scripted input (a replay) moves no OS pointer: drags follow its events.
+const LivePaneDrag := preload("res://scenes/LivePaneDrag.gd")
+var live_pane_drag: LivePaneDrag
 var scripted_pointer := false
 var _hover_deadline: Timer
 var _hover_animation: Tween
@@ -338,6 +342,8 @@ func restore_checkpoint(path: String) -> Dictionary:
 
 
 func _ready() -> void:
+	notifications = preload("res://scenes/AppNotifications.gd").new()
+	add_child(notifications)
 	var handed_over := _hand_over_launch()
 	if handed_over >= 0:
 		forwarded = true
@@ -529,9 +535,6 @@ func _save_presentation() -> void:
 
 func register_host(host: Node) -> void:
 	OS.low_processor_usage_mode = true
-	if notifications == null:
-		notifications = preload("res://scenes/AppNotifications.gd").new()
-		add_child(notifications)
 	if hosts.is_empty():
 		tiling_default = host.tiling_config.enabled
 	if checkpoints == null:
@@ -602,6 +605,7 @@ func _sync_remote_access() -> void:
 
 func bind_window(host: Node) -> void:
 	var window: Window = host.get_window()
+	if opens_windows(): preload("res://scenes/MonitorTitle.gd").watch(window)
 	if not window.has_meta(&"workspace_drag_input"):
 		var relay := DragInput.new()
 		relay.application = self
@@ -918,6 +922,7 @@ func open_local_session(args: PackedStringArray, directory: String) -> void:
 ## A window's client for `workspace` on the server `source_client` is connected to.
 func _session_client(source_client: Node, workspace: String, independent: bool, id: int) -> Node:
 	var client: Node = preload("res://scenes/remote/RemoteClient.gd").new()
+	client.view_state = source_client.view_state
 	client.settings = source_client.settings.duplicate(true)
 	if is_instance_valid(source_client.host): client.settings.startup_world = source_client.host.current_plugin
 	if not client.settings.get("shared_local", false):
@@ -1157,6 +1162,8 @@ func pane_transfer_connections(source: Node) -> Array:
 		for id in source.sessions:
 			var owner: int = source.sessions[id].term.get_meta("filetree_owner", -1)
 			if owner >= 0: edges.append({"from": PaneAddress.key(owner), "to": PaneAddress.key(id), "kind": "filetree"})
+			var parent: int = source.sessions[id].term.get_meta("spawned_by", -1)
+			if parent >= 0: edges.append({"from": PaneAddress.key(parent), "to": PaneAddress.key(id), "kind": "spawned"})
 	return edges
 
 
@@ -1295,8 +1302,11 @@ func retire_empty_host(host: Node, detach_session := false) -> void:
 		or (not detach_session and not host.get_tabs().is_empty())
 	):
 		return
-	var parked: bool = host.session_backend.is_remote and desktop_presentation(DesktopView.owner_of(host)).parked
 	var window: Window = host.get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		var peer := DesktopView.owner_of(host)
+		if is_instance_valid(peer) and not peer.connection.topology.tabs.is_empty(): return
+	var parked: bool = host.session_backend.is_remote and desktop_presentation(DesktopView.owner_of(host)).parked
 	if host.has_meta("desktop_client") and not parked:
 		for view in desktop_presentations:
 			if not view.parked or view.window != window or not is_instance_valid(view.client) or not view.client.connection.connected: continue
@@ -1441,7 +1451,7 @@ func begin_drag(source: Node, strip: Control, id: int) -> void:
 	drag.rectangles = {}
 	Layout.arrange(source.workspace_layout.tab(id).tree.duplicate(true), source.workspace_view.content_rect(), drag.rectangles)
 	drag.grab_offset = Vector2(strip._grab_offset, strip._press_point.y)
-	if source.get_tabs().size() == 1 and opens_windows():
+	if source.get_tabs().size() == 1 and opens_windows() and not source.get_window().has_meta(&"monitor_subtabs"):
 		strip.window_drag = true
 		strip.buttons[id].position = Vector2.ZERO
 		drag.window_drag = true
@@ -1463,8 +1473,11 @@ func begin_pane_drag(source: Node, pane: Control, key: String, detach := false) 
 	drag.rectangles = {}
 	drag.keys = pane_transfer_keys(source, key)
 	var original: Dictionary = pane.drag_start_rectangles if "drag_start_rectangles" in pane else source.workspace_view.pane_rects
+	var tree: Dictionary = source.workspace_layout.tab(drag.id).tree
 	for member in drag.keys:
+		var item := Layout.find(tree, member)
 		if original.has(member): drag.rectangles[member] = original[member]
+		elif item.has("rect"): drag.rectangles[member] = item.rect
 	drag.edges = []
 	for edge: Dictionary in pane_transfer_connections(source):
 		if edge.from in drag.keys and edge.to in drag.keys: drag.edges.append(edge.duplicate(true))
@@ -1498,7 +1511,12 @@ func _drag_state(
 
 
 ## A pane dragged back over its own tab's content resumes an ordinary move.
+func clear_live_pane_drag() -> void:
+	if is_instance_valid(live_pane_drag): live_pane_drag.finish()
+	live_pane_drag = null
+
 func release_pane_drag() -> void:
+	clear_live_pane_drag()
 	preload("res://scenes/session/SessionPanelDrag.gd").clear(self)
 	var previews: Dictionary = drag.get("previews", { })
 	_stop_hover()
@@ -1516,6 +1534,7 @@ func _free_drag_preview() -> void:
 
 
 func cancel_drag(restore := true) -> void:
+	clear_live_pane_drag()
 	preload("res://scenes/session/SessionPanelDrag.gd").clear(self)
 	var strip: Variant = drag.get("strip")
 	var previews: Dictionary = drag.get("previews", { })
@@ -1542,7 +1561,10 @@ func _end_drag(keep: Node) -> void:
 func _restore_previews(previews: Dictionary) -> void:
 	for host in previews:
 		# A window that is closing has nothing left to show.
-		if is_instance_valid(host) and host in hosts:
+		if not is_instance_valid(host): continue
+		if host is MonitorSubtabs:
+			host.select_family(host.family_of(previews[host]))
+		elif host in hosts:
 			host.select_workspace(previews[host], true)
 
 
@@ -1574,7 +1596,9 @@ func _window_at(screen_position: Vector2, ignored: Node = null) -> Node:
 		# An obscured tab strip should never receive drops through a window or popup.
 		var window_id := DisplayServer.get_window_at_screen_position(Vector2i(screen_position))
 		for host in hosts:
-			if host != ignored and host.get_window().get_window_id() == window_id and host.workspace_view != null:
+			if host == ignored or host.workspace_view == null: continue
+			var window: Window = host.get_window()
+			if window.get_window_id() == window_id or (window.has_meta(&"monitor_extension") and window.get_meta(&"monitor_extension").owns_window(window_id)):
 				return host
 		# The moving source window covers the pointer. Look for a destination
 		# underneath it, but never reach through an unrelated application's window.
@@ -1614,13 +1638,13 @@ func _hover_tab(host: Node, id: int) -> void:
 		drag.hover_host = host
 		drag.hover_tab = id
 		_stop_hover()
-		if host != null and id >= 0 and host.workspace_layout.active != id:
+		if host != null and id != -1 and host.workspace_layout.active != id:
 			schedule_drag_hover()
 			var hints: Control = host.workspace_view.tab_bar.tabs
 			_hover_animation = create_tween()
 			_hover_animation.tween_method(func(progress: float):
 				if is_instance_valid(hints): hints.set_hover_hint(id, progress), 0.0, 1.0, float(HOVER_PREVIEW_MS) / 1000.0)
-	if host == null or id < 0:
+	if host == null or id == -1:
 		return
 	var strip: Control = host.workspace_view.tab_bar.tabs
 	if host.workspace_layout.active == id:
@@ -1629,9 +1653,13 @@ func _hover_tab(host: Node, id: int) -> void:
 	if not drag.get("hover_ready", false): return
 	if _hover_animation != null: _hover_animation.kill()
 	strip.set_hover_hint(-1)
-	if not drag.previews.has(host):
-		drag.previews[host] = host.workspace_layout.active
-	host.select_workspace(id, true)
+	if drag.kind == "pane" and host.get_window().has_meta(&"monitor_subtabs"):
+		var group: Node = host.get_window().get_meta(&"monitor_subtabs")
+		if not drag.previews.has(group): drag.previews[group] = host.workspace_layout.active
+		group.select_family(group.family_of(id))
+	else:
+		if not drag.previews.has(host): drag.previews[host] = host.workspace_layout.active
+		host.select_workspace(id, true)
 
 
 func _tab_title(host: Node, id: int) -> String:
@@ -1645,7 +1673,7 @@ func _tab_title(host: Node, id: int) -> String:
 func _pane_drop_rect(host: Node, pane: Control, screen_position: Vector2) -> Rect2:
 	var view: Control = host.workspace_view
 	var point: Vector2 = view.layout_point(screen_position)
-	return view.reachable_rect(pane.key, Rect2(point - pane.grab_offset(), pane._start_rect.size))
+	return view.reachable_rect(pane.key, Rect2(point - pane.grab_offset(), pane._start_rect.size), view.visible_canvas_rect())
 
 
 func _tab_drop_rectangles(point: Vector2) -> Dictionary:
@@ -1659,6 +1687,15 @@ func _tab_drop_rectangles(point: Vector2) -> Dictionary:
 		var rect: Rect2 = original[key]
 		placed[key] = Rect2(rect.position + offset, rect.size)
 	return placed
+
+
+func _present_live_panes(source: Node, receiver: Node, held: Dictionary) -> void:
+	if not is_instance_valid(live_pane_drag): live_pane_drag = LivePaneDrag.new()
+	var tree: Dictionary = source.workspace_layout.tab(drag.id).tree
+	var shown := held.duplicate()
+	for key in held:
+		if not Layout.find(tree, key).get("shown", true): shown.erase(key)
+	live_pane_drag.present(source.workspace_view, receiver.workspace_view, shown, drag.pane)
 
 
 func _pane_group_drop_rectangles(anchor: Rect2) -> Dictionary:
@@ -1683,6 +1720,7 @@ func update_drag(screen_position: Vector2) -> void:
 		cancel_drag()
 		return
 	drag.pointer = screen_position
+	if is_instance_valid(live_pane_drag): live_pane_drag.hide()
 	if preload("res://scenes/session/SessionPanelDrag.gd").update(self, screen_position): return
 	var moving_window: bool = drag.get("window_drag", false)
 	if moving_window:
@@ -1690,6 +1728,7 @@ func update_drag(screen_position: Vector2) -> void:
 	var hit := _window_at(screen_position, source if moving_window else null)
 	# Local tab reordering does not transfer ownership. Remote presentations
 	# still obey the shared-owner restriction when dragged out of their bar.
+	var monitor_pane: bool = drag.kind == "pane" and not drag.get("detach", false) and source.get_window().has_meta(&"monitor_subtabs")
 	var own_bar: bool = hit == source and drag.kind == "tab" and _within_bar(source, screen_position, DETACH_DISTANCE)
 	if hit != null and not own_bar and not _compatible_shared_hosts(source, hit): hit = null
 	if moving_window and hit != null and hit != drag.target and not scripted_pointer:
@@ -1706,6 +1745,21 @@ func update_drag(screen_position: Vector2) -> void:
 		return
 	if is_tab and not moving_window:
 		strip.set_drag_external(true)
+	if is_tab and source.get_window().has_meta(&"monitor_subtabs"):
+		var group: Node = source.get_window().get_meta(&"monitor_subtabs")
+		if hit != null and hit != source and hit.get_window() in group.windows.values():
+			_hover_tab(null, -1)
+			_clear_drop_hints()
+			if is_instance_valid(drag_preview): drag_preview.hide()
+			drag.mode = DragMode.SUBTAB
+			drag.target = hit
+			hit.workspace_view.show_drop({"rect": hit.workspace_view.content_rect(), "label": drag.title})
+			return
+		if drag.id < 0 and not own_bar:
+			_clear_drop_hints()
+			drag.mode = DragMode.BLOCKED
+			drag.target = null
+			return
 	var dock: Node = null
 	if drag.mode == DragMode.DOCKED and is_instance_valid(drag.target):
 		if (
@@ -1738,7 +1792,7 @@ func update_drag(screen_position: Vector2) -> void:
 		drag.mode = DragMode.DOCKED
 		drag.target = dock
 		var place: Dictionary = destination.incoming_placement(screen_position)
-		if not is_tab and not _can_create_pane_tab(source, dock, drag.pane):
+		if (monitor_pane and place.hover != -1) or (not is_tab and not _can_create_pane_tab(source, dock, drag.pane)):
 			_clear_drop_hints()
 			drag.mode = DragMode.BLOCKED
 			drag.target = null
@@ -1770,39 +1824,45 @@ func update_drag(screen_position: Vector2) -> void:
 			var incoming: Dictionary = (
 				source_group.tree
 				if is_tab
-				else Layout.find(source_group.tree, drag.pane)
+				else Layout.find(source_group.tree, drag.pane).duplicate(true)
 			)
 			var point: Vector2 = hit.workspace_view.layout_point(screen_position)
+			if not is_tab: incoming.graph_floating = false
 			var placements := _tab_drop_rectangles(point) if is_tab else _pane_group_drop_rectangles(zone.rect)
 			if not is_tab and drag.get("keys", []).size() > 1:
-				incoming = {"windows": []}
+				incoming = {"dragged_pane": drag.pane, "windows": []}
 				for member in drag.keys:
-					var item := Layout.find(source_group.tree, member).duplicate(true)
-					item["graph_floating"] = true
-					incoming.windows.append(item)
+					incoming.windows.append(Layout.find(source_group.tree, member))
 				zone.label = drag.title
 			var preview_rect: Rect2 = placements.values()[0] if not placements.is_empty() else zone.rect
+			var live := not is_tab and placements.has(drag.pane)
 			var plan: Dictionary = hit.workspace_view.preview_window_move(
 				"",
 				preview_rect,
 				point,
 				incoming,
 				placements,
+				not is_tab and strip._drag_started_outside_main,
+				live,
 			)
 			if not is_tab:
 				# Anchor each pane placed by an explicit drop, even for a single pane.
 				# This keeps collision physics from moving it away from the preview
 				# as soon as the cross-window transaction completes.
 				if not plan.is_empty(): plan.tree.physics_anchor = drag.pane
-				hit.workspace_view.layout_preview.connections = drag.get("edges", [])
+				hit.workspace_view.layout_preview.connections = [] if live else drag.get("edges", [])
 				hit.workspace_view.layout_preview.queue_redraw()
 			if not plan.is_empty():
 				zone["layout_plan"] = plan
-				hit.workspace_view.drop_hint.visible = not hit.workspace_view.layout_preview.visible
+				if live: _present_live_panes(source, hit, placements)
+				hit.workspace_view.drop_hint.visible = not live and not hit.workspace_view.layout_preview.visible
 			if is_instance_valid(drag_preview):
 				drag_preview.hide()
 			return
-	if not opens_windows():
+	if monitor_pane and hit == null and not is_instance_valid(live_pane_drag) and drag.rectangles.has(drag.pane):
+		_present_live_panes(source, source, drag.rectangles)
+		live_pane_drag.hide()
+	if monitor_pane or not opens_windows():
 		# Without another window to create, a release here moves nothing.
 		# Do not show a floating preview that suggests otherwise.
 		if is_instance_valid(drag_preview): drag_preview.hide()
@@ -1841,6 +1901,14 @@ func finish_drag(screen_position: Vector2) -> bool:
 	var is_tab: bool = drag.kind == "tab"
 	var rectangles: Dictionary = drag.get("rectangles", {})
 	match drag.mode:
+		DragMode.SUBTAB:
+			var group: Node = source.get_window().get_meta(&"monitor_subtabs")
+			var receiver: Window = drag.target.get_window()
+			var family: int = group.family_of(id)
+			var slot: int = group.slot_for(group.windows.find_key(source.get_window()))
+			_end_drag(drag.target)
+			group.select_subtab(receiver, family, slot)
+			return true
 		DragMode.BLOCKED:
 			cancel_drag()
 			return true
@@ -1930,6 +1998,8 @@ func _merge_pane(source: Node, target: Node, key: String, zone: Dictionary) -> v
 	# An intermediate default arrangement would race the final preview's CAS,
 	# including one committed by a topology refresh during the transfer.
 	var backend: RefCounted = target.session_backend
+	target.workspace_view.save_navigation()
+	var navigation: Dictionary = target.workspace_layout.tab(zone.tab).get("navigation", {}).duplicate(true)
 	backend.layout_batch_depth += 1
 	var moved: bool = await move_pane(source, target, key, zone.tab, zone.pane, zone.edge, false)
 	backend.layout_batch_depth -= 1
@@ -1941,6 +2011,7 @@ func _merge_pane(source: Node, target: Node, key: String, zone: Dictionary) -> v
 	else:
 		target.workspace_view.set_window_rect(key, zone.rect)
 	target.focus_pane(key)
+	_restore_drop_camera(target, zone.tab, navigation)
 	target.session_backend.commit_workspace(target)
 
 
@@ -2004,6 +2075,8 @@ func _merge_tab_preview(source: Node, target: Node, id: int, zone: Dictionary) -
 	# arrangement over the complete multi-pane drop preview.
 	var backend: RefCounted = target.session_backend
 	var focused: String = source.workspace_layout.tab(id).focused
+	target.workspace_view.save_navigation()
+	var navigation: Dictionary = target.workspace_layout.tab(zone.tab).get("navigation", {}).duplicate(true)
 	backend.layout_batch_depth += 1
 	var merged: bool = await merge_workspace(source, target, id, zone.tab, zone.pane, zone.edge, false)
 	backend.layout_batch_depth -= 1
@@ -2013,4 +2086,12 @@ func _merge_tab_preview(source: Node, target: Node, id: int, zone: Dictionary) -
 		# Applying the preview can restore the destination's previous focus.
 		# Keep the carried tab's focused pane, as for a single-pane drop.
 		target.focus_pane(focused)
+		_restore_drop_camera(target, zone.tab, navigation)
 		target.session_backend.commit_workspace(target)
+
+
+func _restore_drop_camera(target: Node, tab: int, navigation: Dictionary) -> void:
+	if navigation.is_empty() or target.workspace_layout.active != tab: return
+	target.workspace_layout.tab(tab).navigation = navigation
+	target.workspace_view.restore_navigation(tab)
+	target.workspace_view._apply_navigation()

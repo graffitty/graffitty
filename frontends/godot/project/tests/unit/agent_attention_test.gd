@@ -53,6 +53,10 @@ class RemoteHost extends Host:
 
 class CapturedAttention extends "res://scenes/AgentAttention.gd":
 	var calls: Array = []
+	var refresh_count := 0
+	func refresh() -> void:
+		refresh_count += 1
+		super.refresh()
 	func _send_receipt(connection: Node, pane: int, event: String) -> void:
 		calls.append({"connection": connection, "pane": pane, "event": event})
 		_acknowledging.erase([_domain(connection), event])
@@ -318,12 +322,24 @@ func test_offscreen_completion_waits_for_the_pane_to_enter_the_content_area() ->
 	attention.refresh()
 	expect(attention.calls.is_empty() and attention.marker(host, ["t2"]).count == 1, "A shown pane stashed outside the camera keeps its completion")
 	host.world.origin = Vector2(5000, 5124)
-	attention.refresh()
+	attention.queue_navigation(host)
+	attention._flush_navigation()
+	expect(attention.refresh_count == 1, "Moving the camera with the same visible panes skips the catalog refresh")
 	expect(attention.calls.is_empty() and attention.marker(host, ["t2"]).count == 1, "A pane touching the content edge behind the tabs stays unread")
 	host.world.origin.y -= 1
-	attention.refresh()
+	attention.queue_navigation(host)
+	attention.queue_navigation(host)
+	attention._flush_navigation()
+	expect(attention.refresh_count == 2, "A newly visible pane refreshes once for the frame")
 	expect(attention.calls == [{"connection": peer, "pane": 2, "event": "stashed-completion"}], "Panning part of the pane into content sends its exact receipt")
 	expect(attention.marker(host, ["t2"]).count == 0, "The viewed completion clears its marker")
+	host.world.origin = Vector2.ZERO
+	attention.queue_navigation(host)
+	attention._flush_navigation()
+	host.world.origin = Vector2(5000, 5123)
+	attention.queue_navigation(host)
+	attention._flush_navigation()
+	expect(attention.refresh_count == 2, "Panning away and back to an already-read pane leaves the agent list alone")
 	pane.free()
 	host.workspace_view.free()
 	host.world.free()

@@ -903,6 +903,44 @@ impl TabLayout {
     ) -> Result<Proposal> {
         self.preview_placements(tab, incoming, rect, area, point, &BTreeMap::new())
     }
+    pub fn restore_main_tile(&mut self, dragged: &str) {
+        if self.enabled { return; }
+        self.enabled = true;
+        self.tiles = None;
+        for pane in &mut self.windows {
+            if pane.key != dragged && !pane.stashed { pane.graph_floating = true; }
+        }
+    }
+
+    /// Tile the pane held by its header. Translate its floating companions by
+    /// the same amount when the anchor snaps into its destination tile.
+    pub fn preview_pane_drop(
+        &self, tab: u64, anchor: &str, mut incoming: Vec<Window>, area: Rect,
+        point: [f32; 2], placements: &BTreeMap<String, Rect>, restore_main: bool,
+    ) -> Result<Proposal> {
+        let index = incoming.iter().position(|w| w.key == anchor)
+            .ok_or_else(|| anyhow::anyhow!("Dragged pane is missing from its group"))?;
+        incoming.swap(0, index);
+        for window in &mut incoming {
+            ensure!(placements.contains_key(&window.key), "Missing dragged pane geometry");
+            window.graph_floating = window.key != anchor;
+        }
+        let mut base = self.clone();
+        if restore_main { base.restore_main_tile(anchor); }
+        let held = placements[anchor];
+        let mut plan = base.preview_placements(tab, incoming, held, area, point, placements)?;
+        if let Some(landed) = plan.rectangles.get(anchor).copied() {
+            for key in plan.incoming.iter().skip(1) {
+                let mut rect = placements[key];
+                rect[0] += landed[0] - held[0];
+                rect[1] += landed[1] - held[1];
+                plan.layout.window_mut(key).unwrap().rect = rect;
+                if let Some(shown) = plan.rectangles.get_mut(key) { *shown = rect; }
+            }
+        }
+        Ok(plan)
+    }
+
     pub fn preview_placements(
         &self, tab: u64, incoming: Vec<Window>, rect: Rect, area: Rect,
         point: [f32; 2], placements: &BTreeMap<String, Rect>,

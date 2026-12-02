@@ -30,7 +30,7 @@ const Client := preload("res://scenes/remote/RemoteClient.gd")
 const Page := preload("res://scenes/remote/ConnectionPage.gd")
 var federation := preload("res://scenes/remote/FederatedConnection.gd").new()
 var view: Node
-var view_state := preload("res://scenes/remote/RemoteViewState.gd").new()
+var view_state := preload("res://scenes/remote/RemoteViewState.gd").shared()
 var _view_save_timer := Timer.new()
 var _view_selection: Array = []
 var remote_swipe: Node

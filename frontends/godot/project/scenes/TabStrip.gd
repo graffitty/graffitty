@@ -97,6 +97,10 @@ var current_tab: int:
 		if value >= 0 and value < ids.size():
 			selected.emit(int(ids[value]))
 var _pressed_id := -1
+var _hold_on_close := false
+var _hold_id := -1
+var _hold_point := Vector2.ZERO
+var _touch_hold: Timer
 var _press_was_selected := false
 var _press_point := Vector2.ZERO
 var _dragging := false
@@ -142,6 +146,22 @@ var _reorder_hover_styles: Dictionary = {}
 
 
 func _ready() -> void:
+	_touch_hold = Timer.new()
+	_touch_hold.one_shot = true
+	_touch_hold.wait_time = 0.5
+	add_child(_touch_hold)
+	_touch_hold.timeout.connect(func():
+		if buttons.has(_hold_id) and not _dragging:
+			var id := _hold_id
+			if _hold_on_close:
+				var close: Button = buttons[id].get_node("Close")
+				# Cancel the armed tap before the popup takes the pointer.
+				close.disabled = true
+				close.disabled = false
+			_hold_id = -1
+			_pressed_id = -1
+			context_requested.emit(id))
+	if is_inside_tree(): get_window().focus_exited.connect(_touch_hold.stop)
 	horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	# A finger on the strip drags tabs; only trackpad pans scroll it.
@@ -384,7 +404,7 @@ func _add_tab(id: int) -> void:
 	)
 	button.mouse_exited.connect(
 		func():
-			_update_close_visibility.call_deferred(button),
+			_refresh_close_for_tab.call_deferred(id),
 	)
 	close.mouse_entered.connect(
 		func():
@@ -392,9 +412,21 @@ func _add_tab(id: int) -> void:
 	)
 	close.mouse_exited.connect(
 		func():
-			_update_close_visibility.call_deferred(button),
+			_refresh_close_for_tab.call_deferred(id),
 	)
+	close.button_down.connect(func(): _start_hold(id, close.get_local_mouse_position(), true))
+	close.button_up.connect(func(): _touch_hold.stop())
 	close.gui_input.connect(func(event):
+		if event is InputEventScreenTouch or event is InputEventScreenDrag:
+			_touch_input(id, close, event, true)
+			return
+		if event is InputEventMouseMotion and _hold_on_close and _hold_id == id:
+			if event.position.distance_to(_hold_point) > 6 or not Rect2(Vector2.ZERO, close.size).has_point(event.position):
+				_touch_hold.stop()
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+			if event.pressed: context_requested.emit(id)
+			close.accept_event()
+			return
 		if close.button_pressed and (event is InputEventMouseMotion or event is InputEventMouseButton):
 			if not Rect2(Vector2.ZERO, close.size).has_point(event.position):
 				# Clear BaseButton's pending press so returning to the X cannot rearm it.
@@ -420,6 +452,10 @@ func _tab_style(color: Color) -> StyleBoxFlat:
 	return style
 
 
+func _refresh_close_for_tab(id: int) -> void:
+	if buttons.has(id): _update_close_visibility(buttons[id])
+
+
 func _update_close_visibility(button: Button, pointer_over := false) -> void:
 	if not is_instance_valid(button) or button.is_queued_for_deletion() or button.get_meta("closing", false):
 		return
@@ -431,7 +467,7 @@ func _update_close_visibility(button: Button, pointer_over := false) -> void:
 	#
 	# A collapsed insertion is narrower than any resting tab. Its close hit
 	# target must not escape into its neighbour (Chromium UpdateIconVisibility).
-	if button.size.x < minimum_tab_width:
+	if button.size.x < minimum_tab_width or int(button.get_meta("item", {}).get("id", 0)) < -1:
 		close.visible = false
 	elif (
 		preload("res://scenes/input/InteractionProfile.gd").touch_controls()
@@ -742,11 +778,24 @@ func _animate_to(control: Control, target: Rect2) -> void:
 	_settle()
 
 
+func _start_hold(id: int, point: Vector2, on_close: bool) -> void:
+	_hold_id = id
+	_hold_point = point
+	_hold_on_close = on_close
+	_touch_hold.start()
+
+func _touch_input(id: int, button: Button, event: InputEvent, on_close: bool) -> void:
+	if event is InputEventScreenTouch:
+		if event.pressed and not event.canceled and event.index == 0:
+			_start_hold(id, event.position, on_close)
+		else: _touch_hold.stop()
+	elif event.position.distance_to(_hold_point) > 6: _touch_hold.stop()
+	button.accept_event()
+
 func _tab_input(id: int, button: Button, event: InputEvent) -> void:
-	# Selection and dragging use the mouse route, including Android's touch
-	# emulation. The following original touch must not toggle the button again.
+	# The emulated mouse handles selection and drag. Raw touch times the hold.
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
-		button.accept_event()
+		_touch_input(id, button, event, false)
 		return
 	# Buttons stop GUI propagation; scrolling over a tab must still reach the strip.
 	if (
@@ -783,6 +832,7 @@ func _tab_input(id: int, button: Button, event: InputEvent) -> void:
 				_grab_offset = event.position.x
 				selected.emit(id)
 			else:
+				_touch_hold.stop()
 				if _dragging and external_drop.is_valid() and external_drop.call():
 					button.accept_event()
 					return
@@ -799,6 +849,7 @@ func _tab_input(id: int, button: Button, event: InputEvent) -> void:
 			_pressed_id = -1
 			return
 		if not _dragging and _pointer.distance_to(_press_point) > 6:
+			_touch_hold.stop()
 			_dragging = true
 			_sync_reorder_appearance()
 			_drop_index = ids.find(id)
