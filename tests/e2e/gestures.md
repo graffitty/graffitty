@@ -259,7 +259,9 @@ before dragging still repositions the floating menu.
   tap right after it activates. The Android key strip behaves the same.
 - In the Agents panel, start a short flick with a small movement, then lift
   while a working indicator animates. The list keeps gliding through status
-  updates and a pull past an edge springs back on release.
+  updates and a pull past an edge springs back on release. Repeat mid-list in
+  Agents and Sessions with move events 50 ms apart. Lifting immediately
+  coasts. Resting the finger for 80 ms before lifting stops the list.
 - Motion is continuous: no whole-pixel stepping, jumps at the drag threshold,
   or snap at the end of a release.
 - On Android, read-only dialog text (a native selectable view, GE-13) moves

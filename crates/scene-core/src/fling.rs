@@ -92,8 +92,16 @@ impl VelocityTracker {
         if self.samples.back().is_some_and(|&(_, last)| last == position) {
             return;
         }
-        if self.last_time().is_some_and(|last| now - last >= MOVE_STOPPED_MS) {
+        if let Some(&(last, previous)) = self.samples.back()
+            && now - last >= MOVE_STOPPED_MS
+        {
             self.clear();
+            // A slow frame can deliver one large move immediately before lift.
+            // Keep its endpoints for a two-point estimate, without carrying
+            // velocity from before the gap into the new drag.
+            if now - last < UP_STOPPED_MS {
+                self.samples.push_back((last, previous));
+            }
         }
         // Moves reported together (several fingers) are one event.
         if self.samples.back().is_some_and(|&(time, _)| time == now) {
