@@ -26,6 +26,34 @@ func play() -> void:
 		return (host.workspace_layout.active == group.view_id(group.active, index)
 			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
 	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
+	var reopened_host: Node = group.clients[index].host
+	group.windows[index].size = Vector2i(790, 550)
+	var received: int = reopened_host.workspace_layout.active
+	var receiver_fits := func():
+		if not reopened_host.sessions.has(reopened_host.active_session_id): return false
+		var term: Control = reopened_host.sessions[reopened_host.active_session_id].term
+		var usable: Vector2 = term.size - Vector2.ONE * float(term.cell_padding) * 2.0
+		var cells := Vector2i(usable / term.get_cell_size())
+		return (reopened_host.session_backend.size_owner(received) == "self"
+			and term.get_grid_size() == cells
+			and reopened_host.workspace_view.content_rect().is_equal_approx(reopened_host.workspace_view.window_fit_rect()))
+	if not await until(receiver_fits, "The receiving monitor fits its restored subtab and terminal grid without input", 4.0): return
+	if not await until(func(): return root.title.contains(tr_monitor(0)) and group.windows[1].title.contains(tr_monitor(1)), "Swapping subtabs keeps each window’s monitor number"): return
+	# A parked group's window may present an unrelated computer with the same pane number.
+	var other_host := Node.new()
+	root.add_child(other_host)
+	var agents: Node = host.application.agents
+	var separate_before: bool = agents._monitor_target(other_host, key) == other_host
+	group.switching_session = true
+	var separate_during: bool = agents._monitor_target(other_host, key) == other_host
+	var waits_for_layout: bool = agents._monitor_target(host, key) == null
+	group.switching_session = false
+	other_host.free()
+	if not check(separate_before and separate_during, "Agent focus bypasses the parked group when another client owns the host"): return
+	if not check(waits_for_layout, "Agent focus waits for the final monitor layout even when its pane is already presented"): return
+	if OS.get_environment("GRAFFITTY_TEST_MONITOR_SESSION_SWITCH") == "1":
+		await verify_session_switch(group)
+		return
 	group.select_subtab(root, initial_family, 0)
 	var peer: Node = group.clients[index]
 	var showing_original := func():
@@ -55,6 +83,10 @@ func play() -> void:
 	check(group.destination(pane, Vector2(-100000, -100000)) == -1, "Releasing on the desktop selects no subtab")
 	await drag(handle_point, root.get_screen_transform().affine_inverse() * (target - Vector2(root.position)))
 	if not await until(func(): return is_instance_valid(peer.host) and peer.host.workspace_layout.containing(key) >= 0, "Group appears on secondary monitor"): return
+	peer.host.focus_pane(browser_key)
+	if not check(peer.host.pane_focus == browser_key, "Receiving monitor starts focused on the attached browser"): return
+	host.application.agents.focus_key(host.get_instance_id(), key)
+	if not check(peer.host.pane_focus == key and peer.host.workspace_view.pane_rects.has(key), "Agents opens the transferred pane on its receiving monitor"): return
 	var tab: int = peer.host.workspace_layout.containing(key)
 	check(peer.host.workspace_layout.containing(browser_key) == tab, "Attached Chromium travels with terminal")
 	check(vacant(host) and group.families[group.active].get(group.primary) == null, "Last group leaves primary subtab empty")
@@ -139,6 +171,11 @@ func play() -> void:
 	if not host.workspace_layout.tab(original).tree.get("tiling", false): primary_view.toggle_tiling()
 	group.select_family(3)
 	await wait(.25)
+	# Compare exact post-drop rectangles in this tab. With collisions on, the
+	# floating terminal overlaps a tile and correctly moves after the commit.
+	if primary_view.physics_enabled(): primary_view.toggle_physics()
+	host.session_backend.commit_workspace(host)
+	await owner_at_rest()
 	var fourth: int = primary_view.host.workspace_layout.active
 	var base: String = host.pane_focus
 	host.session_backend.create_pane(host, base, "h")
@@ -367,6 +404,113 @@ func play() -> void:
 	check(client.host.workspace_layout.active == first_anchor, "Remote empty Main View returns to its populated sibling")
 	remote_window.queue_free()
 
+func verify_session_switch(group: Node) -> bool:
+	var original_session: String = group.workspace
+	var primary_peer: Node = group.clients[0].connection
+	var windows: Dictionary = group.windows.duplicate()
+	var slots: Dictionary = group.assignments.duplicate()
+	var secondary: Window = windows[1]
+	var bounds := Rect2i(secondary.position, secondary.size)
+	var delayed: Node = group.clients[1].connection
+	delayed.set_process(false)
+	var created: Dictionary = await primary_peer.request_action("session_new", {"name":"monitor-switch-target"})
+	if not check(created.type != "error", "Create another session with its default monitor layout"): return false
+	var destination: String = primary_peer.workspace
+	var primary_ready := await until(func():
+		var current: Node = root.get_meta(&"monitor_subtabs") if root.has_meta(&"monitor_subtabs") else null
+		return current != null and current.workspace == destination and not current.get("switching_session") and primary_peer.session_view_ready(destination),
+		"The primary applies the destination layout while the secondary connection is delayed")
+	if is_instance_valid(delayed): delayed.set_process(true)
+	if not primary_ready: return false
+	var follows := func(session: String):
+		var current: Node = root.get_meta(&"monitor_subtabs") if root.has_meta(&"monitor_subtabs") else null
+		if current == null or current.workspace != session or current.windows != windows: return false
+		for i in current.clients:
+			var client: Node = current.clients[i]
+			if not client.connection.session_view_ready(session) or not is_instance_valid(client.host): return false
+			if current.families.is_empty() or client.host.workspace_layout.active != current.view_id(current.active, current.slot_for(i)): return false
+			if preload("res://scenes/remote/SubtabView.gd").layout(client.connection.topology.workspace_state).get("positions", []).size() < windows.size(): return false
+		return current.assignments == slots
+	if not await until(func(): return follows.call(destination), "Both monitor views follow the new session"): return false
+	app.mods._publish_sessions()
+	app.mods.run(group.clients[1].host, "SelectSession", {"server":primary_peer.url, "session":original_session})
+	if not await until(func(): return follows.call(original_session), "Selecting a session from a secondary monitor brings all views back"): return false
+	if not check(secondary.visible and Rect2i(secondary.position, secondary.size) == bounds and not group.clients[1].primary_presentation,
+		"The same secondary window keeps its position, size and subtab"): return false
+	if not await verify_remote_reattach(primary_peer, original_session, destination): return false
+	var killed: Dictionary = await primary_peer.request_action("session_kill", {"name": original_session})
+	if not check(killed.type == "ack", "Close the active fixture session while another session is available"): return false
+	if not await until(func(): return follows.call(destination) and delayed.connected,
+		"Both existing monitor windows move to the fallback session when their session ends"): return false
+	if not check(await app.open_session_window(group.clients[0].host), "Open an independent local session beside the monitor group"): return false
+	var owner: Node
+	for peer in get_nodes_in_group("shared_presentations"):
+		if peer != group.clients[0] and peer not in group.clients.values() and peer.settings.get("shared_local", false): owner = peer
+	if not await until(func(): return is_instance_valid(owner) and is_instance_valid(owner.host) and owner.connection.workspace != destination, "Independent fixture session is presented"): return false
+	var separate_window: Window = owner.get_window()
+	preload("res://scenes/MonitorSubtabs.gd").toggle(owner.host)
+	var closing: Node = separate_window.get_meta(&"monitor_subtabs")
+	if not await until(func(): return closing.clients.has(1) and is_instance_valid(closing.clients[1].host), "The separate session also has two monitor windows"): return false
+	var window_ref: WeakRef = weakref(separate_window)
+	var companion_ref: WeakRef = weakref(closing.windows[1])
+	# Hold the regroup reply until the session has closed, as on a slow connection.
+	var source: Node = closing.clients[1]
+	closing.select_subtab(closing.windows[1], closing.active, 0)
+	if not await until(func(): return not source.host.pane_focus.is_empty(), "The secondary presents the pane to regroup"): return false
+	source.connection.set_process(false)
+	var source_key: String = source.host.pane_focus
+	closing.move_group(source.host, source_key, 1)
+	if not check(closing.transferring, "A regroup request is in flight when the monitor session ends"): return false
+	await primary_peer.request_action("session_kill", {"name": owner.connection.workspace})
+	if not await until(func(): return not owner.connection.connected, "Closing the session detaches its primary during the outstanding regroup"): return false
+	source.connection.set_process(true)
+	return await until(func(): return window_ref.get_ref() == null and companion_ref.get_ref() == null and follows.call(destination),
+		"A group with no available fallback retires both windows after regroup finishes")
+
+func verify_remote_reattach(local: Node, first: String, second: String) -> bool:
+	var opened: Dictionary = await local.request_action("remote_access", {"enabled": true, "address": "127.0.0.1:0"})
+	if not check(opened.type == "ack", "Enable remote access on the fixture server"): return false
+	var descriptor: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(OS.get_environment("GRAFFITTY_SERVER_DESCRIPTOR")))
+	var window := Window.new()
+	root.add_child(window)
+	window.show()
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	client.managed = true
+	client.settings = {"url": descriptor.url, "token": descriptor.token, "initial_session": first, "startup_world": "flat-2d"}
+	window.add_child(client)
+	if not await until(func(): return is_instance_valid(client.host) and client.connection.session_view_ready(first), "Remote primary attaches to the first session"): return false
+	preload("res://scenes/MonitorSubtabs.gd").toggle(client.host)
+	var group: Node = window.get_meta(&"monitor_subtabs")
+	if not await until(func(): return group.clients.has(1) and group.clients[1].connection.session_view_ready(first), "Remote secondary attaches to the first session"): return false
+	var secondary: Node = group.clients[1].connection
+	await client.connection.request_action("session_switch", {"name": second})
+	if not await until(func(): return not group.switching_session and secondary.session_view_ready(second), "Remote group visits the second session"): return false
+	secondary.set_process(false)
+	secondary._network_failed("fixture connection dropped")
+	await client.connection.request_action("session_switch", {"name": first})
+	if not await until(func(): return not group.switching_session and group.workspace == first, "Remote primary switches back while its secondary is offline"): return false
+	secondary.set_process(true)
+	var followed := await until(func(): return secondary.connected and secondary.session_view_ready(first) and group.workspace == first,
+		"Reconnecting secondary follows the selected session without moving the primary back")
+	if not followed: return false
+	await client.connection.request_action("session_new", {"name": "temporary-monitor-session"})
+	var temporary: String = client.connection.workspace
+	if not await until(func(): return not group.switching_session and secondary.session_view_ready(temporary), "Both remote monitors visit a temporary session"): return false
+	secondary.set_process(false)
+	secondary._network_failed("fixture connection dropped")
+	await client.connection.request_action("session_switch", {"name": second})
+	await client.connection.request_action("session_kill", {"name": temporary})
+	var restored: Array[String] = []
+	secondary.session_switched.connect(func():
+		if secondary.session_restored: restored.append(secondary.workspace))
+	secondary.set_process(true)
+	var redirected := await until(func(): return restored.has(first) and secondary.session_view_ready(second) and group.workspace == second,
+		"An automatic fallback after the old session was deleted follows the group's selected session")
+	group.stop()
+	window.queue_free()
+	await process_frame
+	return redirected
+
 func tr_monitor(index: int) -> String:
 	return TranslationServer.translate("Monitor %d") % (index + 1)
 
@@ -434,12 +578,20 @@ func hover_drop(group: Node, source: Control, receiver: Control, key: String, fa
 	var release := InputEventMouseButton.new()
 	release.button_index = MOUSE_BUTTON_LEFT
 	pane._input(release)
-	if not await until(func(): return group.active == family and receiver.host.workspace_layout.containing(key) == group.view_id(family, slot), "Dropped pane belongs to " + group.slot_title(family, slot)): return false
+	if not await until(func(): return not group.transferring and group.active == family and receiver.host.workspace_layout.containing(key) == group.view_id(family, slot) and receiver.pane_rects.has(key), "Dropped pane belongs to " + group.slot_title(family, slot)): return false
 	if not hidden.is_empty():
 		var dest: Dictionary = receiver.host.workspace_layout.tab(receiver.host.workspace_layout.containing(key))
 		var child: Dictionary = receiver.host.workspace_layout.find(dest.tree, hidden)
 		if not check(not child.is_empty() and not child.shown, "Hidden child arrives with its parent and remains hidden"): return false
 	if not companion.is_empty():
+		# Floating-pane physics may separate overlapping panes immediately after
+		# the drop. Check the committed rectangles before that local simulation.
+		var snapshot: Dictionary = receiver.host.session_backend.connection.topology.workspace_state
+		var tab_id: int = receiver.host.workspace_layout.containing(key)
+		var saved: Dictionary = preload("res://scenes/session/ServerWorkspace.gd").decode_tab(tab_id, snapshot.layout.tabs[str(tab_id)])
+		var committed := {}
+		preload("res://scenes/WorkspaceLayout.gd").arrange(saved.tree, receiver.content_rect(), committed)
+		if not check(committed[key].is_equal_approx(plan.rectangles[key]) and committed[companion].is_equal_approx(plan.rectangles[companion]), "Server commits both rectangles from the group preview"): return false
 		return await until(func(): return receiver.pane_rects.get(key, Rect2()).is_equal_approx(plan.rectangles[key]) and receiver.pane_rects.get(companion, Rect2()).is_equal_approx(plan.rectangles[companion]), "Committed group matches both the split and the floating companion preview")
 	return true
 
@@ -461,6 +613,7 @@ func canvas_pixel(view: Control, point: Vector2) -> Color:
 	return image.get_pixelv(Vector2i(texel))
 
 func verify_live_drag(source: Control, target: Control, key: String, browser: String, pointer: Vector2) -> bool:
+	if not await until(func(): return source.panes.has(key) and source.panes.has(browser) and source.host.sessions.has(PaneAddress.id(key)), "Source has drawn both pane surfaces before the live drag"): return false
 	var pane: Control = source.panes[key]
 	var term: Control = source.host.sessions[PaneAddress.id(key)].term
 	var sample: Vector2 = pane.body.position + Vector2(56, 98)

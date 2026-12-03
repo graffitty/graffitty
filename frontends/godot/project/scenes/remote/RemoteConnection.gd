@@ -102,6 +102,7 @@ var local_ids: Dictionary[int, int]:
 		_core.seed_ids(value)
 		_mapped_topology_parts.clear()
 var url := ""
+var ssh_profile_url := "" # Stable destination behind a temporary tunnel URL.
 var server_hostname := ""
 # Local presentation name; never sent to the server.
 var display_name := ""

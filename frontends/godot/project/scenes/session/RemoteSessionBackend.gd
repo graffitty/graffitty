@@ -159,10 +159,13 @@ func close_tab(_host: Node, id: int) -> void:
 
 
 func content_rect(host: Node, fallback: Rect2) -> Rect2:
-	if fit_main_view and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
-		return fit_rect(host, fallback)
-	if _can_fit(host, host.workspace_layout.active) and drives_area(host.workspace_layout.active): return fit_rect(host, fallback)
 	var id: int = host.workspace_layout.active
+	# The other owner's area still defines both the pane frames and the PTY grids
+	# until a topology confirms the handoff. A claim can be declined.
+	if size_owner(id) != "other":
+		if fit_main_view and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
+			return fit_rect(host, fallback)
+		if _can_fit(host, id) and drives_area(id): return fit_rect(host, fallback)
 	var transport: Node = connection.owners.get(id) if "owners" in connection else connection
 	if transport == null: return fallback
 	var area: Array = transport.topology.get("workspace_state", {}).get("tabs", {}).get(str(id), {}).get("area", [])
@@ -192,7 +195,9 @@ func _area_backends() -> Array:
 
 ## "self", "other" or "none": which client last claimed this tab's main area.
 func size_owner(tab: int) -> String:
-	for item in connection.topology.get("tabs", []):
+	var transport: Node = connection.owners.get(tab) if "owners" in connection else connection
+	if transport == null: return "none"
+	for item in transport.topology.get("tabs", []):
 		if int(item.id) == tab:
 			return str(item.get("size_owner", "none"))
 	return "none"
@@ -270,6 +275,7 @@ func note_activity(host: Node, claim := true) -> void:
 	var tabs := _presented_tabs(host)
 	if not tabs.is_empty() and size_owner(tabs[0]) == "self" and connection.has_method("report_main_activity"):
 		connection.report_main_activity()
+	_settle_claims()
 	if not claim or not claiming.is_empty(): return
 	for id in tabs:
 		if size_owner(id) != "self":
@@ -365,7 +371,7 @@ func _can_fit(host: Node, id: int) -> bool:
 	return connection.topology.get("tabs", []).any(func(tab): return int(tab.id) == id)
 
 
-## This window lays the tab out at its own size before the server names it owner.
+## A claim is pending until the server confirms this window owns the tab.
 func _claim_unconfirmed(id: int) -> bool:
 	if "connections" in connection:
 		_area_backends()
@@ -405,9 +411,8 @@ static func _same_rect(a: Rect2, b: Rect2) -> bool:
 
 func resize_pane(host: Node, key: String, rect: Rect2) -> void:
 	if host.workspace_layout.containing(key) != _visible_tab(host): return
-	# A provisional layout must not resize the owner's terminals: the server can
-	# still refuse the claim (its owner is active). Accepting it resizes them.
-	if _claim_unconfirmed(host.workspace_layout.active): return
+	# The owner's layout sizes the PTY while another client requests a handoff.
+	if size_owner(host.workspace_layout.active) == "other" or _claim_unconfirmed(host.workspace_layout.active): return
 	if not host.is_terminal_pane(key) or not host.workspace_view.panes.has(key):
 		return
 	var id := PaneAddress.id(key)

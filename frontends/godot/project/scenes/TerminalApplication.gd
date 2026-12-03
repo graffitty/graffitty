@@ -64,15 +64,20 @@ func session_hosts() -> Array:
 ## Catalogs can arrive before an empty desktop connection gets its first host.
 func session_groups(saved: Array = [], include_local := false) -> Array:
 	var listed := session_hosts()
+	return preload("res://scenes/session/SessionsList.gd").collect(listed, saved, include_local,
+		listed.filter(func(host): return host not in hosts), _hostless_parked_clients())
+
+## One catalog per connected server scope, so a parked view behind another
+## window of the same profile still lists and routes its agents.
+func agent_catalog_groups() -> Array:
+	return preload("res://scenes/session/SessionsList.gd").agent_scopes(session_hosts(), _hostless_parked_clients())
+
+func _hostless_parked_clients() -> Array:
 	var parked := []
 	for view in desktop_presentations:
 		if is_instance_valid(view.client) and view.parked and not is_instance_valid(view.client.host):
 			parked.append(view.client)
-	return preload("res://scenes/session/SessionsList.gd").collect(listed, saved, include_local,
-		listed.filter(func(host): return host not in hosts), parked)
-
-func agent_catalog_groups() -> Array:
-	return session_groups()
+	return parked
 
 func present_desktop_client(client: Node, flight := true, focus_wire := -1) -> void:
 	var view := desktop_presentation(client)

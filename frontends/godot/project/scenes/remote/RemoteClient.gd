@@ -152,7 +152,8 @@ func _ready() -> void:
 			host.world.begin_session_transition(host.presentation_active and not transport.session_reattached, transport.session_switch_side)
 		if not federated:
 			view_state.remember_session(connection)
-			primary_presentation = true
+			var group := _monitor_group()
+			primary_presentation = group == null or group.clients[group.primary] == self
 			presentation_tabs.clear()
 		pending_focus = -1
 		pending_focus_from = -1
@@ -303,6 +304,13 @@ func _show_connection_ui() -> void:
 func _refresh_localized_status() -> void:
 	_status("" if federated else connection.status_message)
 
+func _monitor_group() -> Node:
+	var window := get_window()
+	if window == null or not window.has_meta(&"monitor_subtabs"): return null
+	var group: Node = window.get_meta(&"monitor_subtabs")
+	return group if self in group.clients.values() else null
+
+
 ## This window's local session ended (killed from the Sessions panel, the CLI
 ## or another window).
 ##
@@ -311,7 +319,10 @@ func _refresh_localized_status() -> void:
 ## restores a parked remote view, or quits.
 func _local_session_closed() -> void:
 	var target := ""
+	var group := _monitor_group()
 	if not transferring and not closing_window:
+		# The group's primary chooses the fallback. Keep secondaries connected to follow it.
+		if group != null and group.clients[group.primary] != self: return
 		target = _local_fallback_session()
 	if not target.is_empty():
 		fallback_target = target
@@ -319,7 +330,12 @@ func _local_session_closed() -> void:
 		fallback_target = ""
 		if result.get("type") != "error": return
 		push_warning("Could not show session %s: %s" % [target, str(result.get("message", ""))])
-	if connection.connected: connection.disconnect_remote()
+	if is_instance_valid(group) and group.clients[group.primary] == self:
+		group.stop()
+		if connection.connected: connection.disconnect_remote()
+		# Retiring the primary before the group exits can promote a closing secondary.
+		await group.tree_exited
+	elif connection.connected: connection.disconnect_remote()
 	if not transferring and not closing_window and is_instance_valid(host):
 		host.application.retire_empty_host.call_deferred(host, true)
 
@@ -553,7 +569,7 @@ func _bind_host() -> void:
 	# final tab owns focus, so an intermediate mirror cannot select its peer.
 	host.ui_changed.connect(func(): if not applying: _subscribe())
 	if not federated and not settings.get("shared_local", false):
-		host.ui_changed.connect(func(): if not applying: view_save_timer.start())
+		host.ui_changed.connect(func(): if not applying and view_save_timer.is_inside_tree(): view_save_timer.start())
 		host.workspace_view.navigation_changed.connect(func(): view_save_timer.start())
 	host.presentation_changed.connect(_subscribe)
 	host.session_added.connect(_bind_terminal_input)
@@ -606,7 +622,7 @@ func _presentation_state(value: Dictionary) -> Dictionary:
 	result.panes = value.get("panes", []).filter(func(pane): return int(pane.tab) in allowed)
 	result.chromiums = value.get("chromiums", []).filter(func(chromium): return int(chromium.get("tab", chromium.owner)) in allowed)
 	if slot > 0:
-		for row: Array in SlotView.layout(value.workspace_state).get("families", []):
+		for row: Array in SlotView.layout(value.get("workspace_state", {})).get("families", []):
 			if row.size() < slot or row[slot - 1] == null:
 				result.tabs.append(SlotView.empty_tab(SlotView.representative(row), slot - 1))
 		return result

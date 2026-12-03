@@ -161,7 +161,7 @@ func test_a_claim_stays_provisional_until_the_topology_names_its_owner() -> void
 	f.transport.topology.workspace_revision = state.revision
 	f.backend._workspace_ack({"type": "ack", "request": f.backend.pending_edit, "workspace_state": state})
 	f.backend.sync_window_area(f.host)
-	expect(f.backend.content_rect(f.host, SERVER) == FIT, "An acknowledgement alone cannot letterbox the claimant with the old owner's snapshot")
+	expect(f.backend.content_rect(f.host, FIT) == SERVER, "An acknowledgement alone cannot reflow the frame while the other client owns the tab")
 	release(f)
 
 
@@ -200,6 +200,21 @@ func test_input_on_this_client_takes_the_area_back() -> void:
 		expect(rect_of(claims(f)[0].edit.settings.area) == FIT, "The claim carries this window's size")
 	f.backend.note_activity(f.host)
 	expect(f.transport.sent.size() == 1, "Further input does not repeat an outstanding claim")
+	release(f)
+
+
+func test_repeated_claims_keep_the_owners_area_until_handoff() -> void:
+	var f := fixture("other")
+	topology(f, "other", PHONE)
+	for attempt in 3:
+		f.backend.note_activity(f.host)
+		expect(f.backend.content_rect(f.host, FIT) == PHONE, "Pending input keeps the current owner's pane frame")
+		f.backend._workspace_ack({"type": "ack", "request": f.backend.pending_edit, "workspace_state": f.transport.topology.workspace_state})
+		expect(f.backend.content_rect(f.host, FIT) == PHONE, "A declined handoff leaves the same frame")
+	expect(claims(f).size() == 3, "Each input can retry the handoff")
+	f.backend.note_activity(f.host)
+	accept(f)
+	expect(f.backend.content_rect(f.host, FIT) == FIT, "The frame fits this window after ownership transfers")
 	release(f)
 
 
@@ -369,6 +384,8 @@ func test_an_unconfirmed_claim_never_resizes_the_owners_terminals() -> void:
 	f.host.workspace_view.pane_rects["t1"] = Rect2(8, 42, 1000, 700)
 	var terminal := TerminalStub.new()
 	f.host.sessions[1] = {"term": terminal}
+	f.backend.sync_pane_grid(f.host, "t1")
+	expect(f.transport.sent.is_empty(), "A passive client leaves the owner's terminal grid alone")
 	f.backend.note_activity(f.host)
 	f.backend.sync_pane_grid(f.host, "t1")
 	expect(f.transport.sent.all(func(message): return not message.has("width")), "A claim the server may refuse leaves the owner's grids alone")

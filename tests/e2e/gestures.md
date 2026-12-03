@@ -173,8 +173,11 @@ where it is.
 
 - The model is shared by terminals, panels, menus and lists. Release speed and
   the start threshold follow Chromium's touch handling on Android (a quadratic
-  least-squares fit over the last 100 ms; 50 to 8000 dips/s; a finger that
-  pauses 40 ms between moves or 80 ms before lifting has stopped). The glide
+  least-squares fit over up to 100 ms of moves spaced less than 40 ms apart,
+  50 to 8000 dips/s). Moves spaced 40–79 ms apart can still launch a glide:
+  one segment must reach 150 dips/s, or two consecutive segments must show a
+  steady drag in the same direction. Holding still for 80 ms before lift stops
+  the glide. The glide
   decelerates as UIScrollView does (velocity × 0.998 per ms, so it travels
   about half a second of the release speed), to match the Apple rubber band. A
   quick flick in the same direction on a glide still faster than 350 dips/s
@@ -259,7 +262,11 @@ before dragging still repositions the floating menu.
   tap right after it activates. The Android key strip behaves the same.
 - In the Agents panel, start a short flick with a small movement, then lift
   while a working indicator animates. The list keeps gliding through status
-  updates and a pull past an edge springs back on release.
+  updates and a pull past an edge springs back on release. Repeat mid-list in
+  Agents and Sessions with move events 50 ms apart. Lifting immediately
+  coasts. After a 60 ms pause, a 4 dip correction followed by lift stops.
+  A steady flick after that pause glides at the new drag speed. Resting the
+  finger for 80 ms before lifting stops the list.
 - Motion is continuous: no whole-pixel stepping, jumps at the drag threshold,
   or snap at the end of a release.
 - On Android, read-only dialog text (a native selectable view, GE-13) moves

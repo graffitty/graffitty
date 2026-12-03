@@ -1430,24 +1430,19 @@ impl Server {
                     // A frontend fitting the main view to its window claims the
                     // tab's area. The latest claim wins unless the owner is still active (see size_claims).
                     // A queued fit can arrive after this window left the tab or opened Overview.
-                    let mut fit_allowed = true;
+                    let mut claimed = None;
                     if let graffitty_workspace_core::state::Edit::Tab { tab, settings, .. } = &mut edit {
-                        fit_allowed = self.size_claims.can_fit(&c.workspace, *tab, c.frontend_client, Instant::now());
-                        if !fit_allowed && (value["claim"] == true || self.size_claims.owns(&c.workspace, *tab, c.frontend_client)) {
+                        if value["claim"] == true {
+                            let allowed = self.size_claims.can_fit(&c.workspace, *tab, c.frontend_client, Instant::now());
+                            eprintln!("[main-view] client {} ({}) claims {}/{} area {}: {}", c.frontend_client,
+                                if c.socket.is_local() { "local" } else { "network" }, c.workspace, tab,
+                                value["edit"]["settings"]["area"], if allowed { "accepted" } else { "refused (not shown in Main, or the owner is active)" });
+                            if allowed { claimed = Some(*tab); } else { *settings = None; }
+                        } else if !self.size_claims.can_refit(&c.workspace, *tab, c.frontend_client) {
+                            // Keep pane moves and split weights, but discard a stale window size.
                             *settings = None;
                         }
                     }
-                    if value["claim"] == true {
-                        if let graffitty_workspace_core::state::Edit::Tab { tab, .. } = &edit {
-                            eprintln!("[main-view] client {} ({}) claims {}/{} area {}: {}", c.frontend_client,
-                                if c.socket.is_local() { "local" } else { "network" }, c.workspace, tab,
-                                value["edit"]["settings"]["area"], if fit_allowed { "accepted" } else { "refused (not shown in Main, or the owner is active)" });
-                        }
-                    }
-                    let claimed = match &edit {
-                        graffitty_workspace_core::state::Edit::Tab { tab, .. } if fit_allowed && value["claim"] == true => Some(*tab),
-                        _ => None,
-                    };
                     let state = self.workspace_state.edit(&c.workspace, revision, edit)?;
                     if let Some(tab) = claimed { self.size_claims.claim(&c.workspace, tab, c.frontend_client); }
                     workspace::sync_terminal_geometry(self, &c.workspace)?;
@@ -1795,7 +1790,9 @@ impl Server {
                 "resize_pixels" => {
                     let width = value["width"].as_f64().filter(|v| v.is_finite() && *v > 0. && *v <= 100000.).ok_or("Invalid logical width")?;
                     let height = value["height"].as_f64().filter(|v| v.is_finite() && *v > 0. && *v <= 100000.).ok_or("Invalid logical height")?;
-                    session.resize_pixels(width, height)?;
+                    if self.size_claims.can_resize_pane(&c.workspace, session.tab, c.frontend_client) {
+                        session.resize_pixels(width, height)?;
+                    }
                 }
                 "resize" => {
                     let cols = value["columns"]

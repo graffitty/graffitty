@@ -392,8 +392,12 @@ phone fits only that tab to the phone; other tabs keep their areas and the deskt
 letterboxes it. Input on the desktop takes it back. While someone keeps typing,
 clicking or scrolling on the owning client, input on the other client keeps the
 owner's area and the owner's terminal grids do not change; three seconds after
-that input stops, the next input takes it. In Overview, input on
-either client keeps the current area.
+that input stops, the next input takes it. While the claim is pending, the
+pane frame stays at the current owner’s size. After the desktop takes over,
+a late resize from the hidden phone must leave both the frame and the PTY
+at the desktop dimensions. In Overview, input on either client keeps the current
+Main area. Dragging the edge of a floating terminal in the owning window still
+reflows that terminal during the drag.
 Pan the desktop a little at Main's zoom (trackpad, hand gesture, or a focus
 jump to a pane outside Main and a click back), then type in a pane inside Main:
 the window returns to Main View, claims the area again, and every tiling gap

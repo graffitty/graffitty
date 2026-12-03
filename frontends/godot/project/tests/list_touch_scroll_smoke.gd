@@ -55,6 +55,24 @@ func run() -> void:
 	await settle()
 	check(view.scroll_offset("ag-list") == rested, "The list rests once the glide ends")
 	check(app.agents.focused.is_empty(), "A scroll is not a tap: no row was focused")
+	var sparse_start := window_origin + origin
+	touch(sparse_start, true)
+	for distance in [25, 50]:
+		OS.delay_msec(50)
+		var motion := InputEventScreenDrag.new()
+		motion.position = sparse_start - Vector2(0, distance)
+		motion.relative = Vector2(0, -25)
+		root.push_input(motion, true)
+	touch(sparse_start - Vector2(0, 50), false)
+	view.render_now()
+	var sparse_lift: float = view.scroll_offset("ag-list")
+	var deadline := Time.get_ticks_msec() + 500
+	while view.scroll_offset("ag-list") <= sparse_lift + 5 and Time.get_ticks_msec() < deadline:
+		await process_frame
+	check(view.scroll_offset("ag-list") > sparse_lift + 5, "Moves arriving 50 ms apart still launch a mid-list flick")
+	touch(sparse_start, true)
+	touch(sparse_start, false)
+	await settle()
 	# The first row fully inside the list after the glide.
 	var tapped := ""
 	var row := Rect2()

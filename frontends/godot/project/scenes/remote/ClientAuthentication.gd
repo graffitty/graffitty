@@ -114,6 +114,7 @@ static func password(url: String, credential_id := "") -> Dictionary:
 static func bind(owner: Node, connection: Node, settings: Dictionary, remember_password: bool, on_save_error: Callable) -> void:
 	var url := profile_url(settings)
 	if url.begins_with("ssh://"):
+		connection.ssh_profile_url = url
 		connection.session_switched.connect(func():
 			var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").update_saved_session(connection_path(), url, connection.workspace))
 			if result.has("error"): on_save_error.call(str(result.error))

@@ -1,5 +1,6 @@
 extends Node
 
+const SessionsList := preload("res://scenes/session/SessionsList.gd")
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## Tab markers for unseen agent outcomes. Evidence and counting live in Rust
 ## (AgentAttentionCore); this node only gathers what is on screen.
@@ -124,7 +125,7 @@ func panes(host: Node) -> Dictionary:
 
 
 static func identity(peer: Node, session: String, wire: int) -> String:
-	return JSON.stringify([peer.url, peer.epoch, session, wire])
+	return JSON.stringify(SessionsList.agent_scope(peer) + [session, wire])
 
 
 static func _host_peer(host: Node, key: String) -> Node:
@@ -180,14 +181,14 @@ func refresh() -> void:
 				if key in found.visible: visible_views.get_or_add(owner, []).append(key)
 	# Parked connections can still confirm or retry a receipt after a session switch.
 	for group in application.agent_catalog_groups():
-		if is_instance_valid(group.get("peer")): peers[group.peer] = true
+		for peer in group.peers: peers[peer] = true
 	# A delayed socket can deliver an old full inventory after another socket
 	# has already reported a removal or transfer in the same server epoch.
 	var retained_scopes := {}
 	var inventories := {}
 	for peer in peers:
 		if not is_instance_valid(peer): continue
-		var scope := [peer.url, peer.epoch]
+		var scope := SessionsList.agent_scope(peer)
 		retained_scopes[scope] = true
 		# Authentication clears the previous socket's inventory before session_list arrives.
 		if peer.connected and int(peer.catalog_revision) >= 0 and (not "sessions_known" in peer or peer.sessions_known):
@@ -212,7 +213,7 @@ func refresh() -> void:
 		else:
 			for key in graph.nodes:
 				if graph.remote_owners.get(key) == peer: view_nodes[key] = graph.nodes[key]
-		var catalog: Dictionary = _catalogs.get([peer.url, peer.epoch], {})
+		var catalog: Dictionary = _catalogs.get(SessionsList.agent_scope(peer), {})
 		for key in view_nodes:
 			if outside_catalog(catalog, peer.wire_id(PaneAddress.id(key)), snapshot_session, view_nodes[key]): continue
 			_merge_activity(peer, snapshot_session, peer.wire_id(PaneAddress.id(key)), view_nodes[key], nodes)
@@ -307,7 +308,7 @@ static func _catalog_snapshot(peer: Node) -> Dictionary:
 
 
 func catalog_snapshot(peer: Node) -> Dictionary:
-	var known: Dictionary = _catalogs.get([peer.url, peer.epoch], {})
+	var known: Dictionary = _catalogs.get(SessionsList.agent_scope(peer), {})
 	return known if not known.is_empty() else _catalog_snapshot(peer)
 
 
@@ -352,7 +353,7 @@ func activity_node(key: String, node: Dictionary, peer: Node, session: String) -
 
 
 static func _domain(peer: Node) -> Array:
-	return [peer.url, peer.epoch] if is_instance_valid(peer) else []
+	return SessionsList.agent_scope(peer) if is_instance_valid(peer) else []
 
 
 func _projection(peer: Node) -> RefCounted:

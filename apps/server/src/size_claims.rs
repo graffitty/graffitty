@@ -34,19 +34,33 @@ impl Claims {
             self.views.remove(&client);
         }
     }
-    pub fn owns(&self, workspace: &str, tab: u64, client: u64) -> bool {
-        self.owners.get(&(workspace.to_owned(), tab)) == Some(&client)
+    fn shown_focus(&self, workspace: &str, tab: u64, client: u64) -> Option<&str> {
+        self.views.get(&client)
+            .filter(|(name, id, _)| name == workspace && *id == tab)
+            .map(|(_, _, focus)| focus.as_str())
+    }
+    fn shows_main(&self, workspace: &str, tab: u64, client: u64) -> bool {
+        self.shown_focus(workspace, tab, client).is_some_and(|focus| !focus.is_empty())
+    }
+    /// Only the owner in Main can passively refit a claimed tab to its window.
+    pub fn can_refit(&self, workspace: &str, tab: u64, client: u64) -> bool {
+        self.owners.get(&(workspace.to_owned(), tab))
+            .is_none_or(|owner| *owner == client && self.shows_main(workspace, tab, client))
+    }
+    /// A visible owner can resize a pane while dragging it in Main or Overview.
+    /// Unclaimed tabs also accept dimensions from standalone protocol clients.
+    pub fn can_resize_pane(&self, workspace: &str, tab: u64, client: u64) -> bool {
+        self.owners.get(&(workspace.to_owned(), tab))
+            .is_none_or(|owner| *owner == client && self.shown_focus(workspace, tab, client).is_some())
     }
     /// The client shows this tab with a pane in Main (not Overview), and no
     /// other owner showing it had input within `QUIET`.
     pub fn can_fit(&self, workspace: &str, tab: u64, client: u64, now: Instant) -> bool {
-        let shows = |peer: &u64| self.views.get(peer)
-            .is_some_and(|(name, id, focus)| name == workspace && *id == tab && !focus.is_empty());
         let held = self.owners.get(&(workspace.to_owned(), tab))
-            .filter(|owner| **owner != client && shows(owner))
+            .filter(|owner| **owner != client && self.shows_main(workspace, tab, **owner))
             .and_then(|owner| self.activity.get(owner))
             .is_some_and(|gate| !gate.remaining(now).is_zero());
-        shows(&client) && !held
+        self.shows_main(workspace, tab, client) && !held
     }
     pub fn release(&mut self, client: u64) {
         self.views.remove(&client);
