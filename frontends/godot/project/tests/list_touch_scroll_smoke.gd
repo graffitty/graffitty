@@ -66,7 +66,9 @@ func run() -> void:
 	touch(sparse_start - Vector2(0, 50), false)
 	view.render_now()
 	var sparse_lift: float = view.scroll_offset("ag-list")
-	await settle()
+	var deadline := Time.get_ticks_msec() + 500
+	while view.scroll_offset("ag-list") <= sparse_lift + 5 and Time.get_ticks_msec() < deadline:
+		await process_frame
 	check(view.scroll_offset("ag-list") > sparse_lift + 5, "Moves arriving 50 ms apart still launch a mid-list flick")
 	touch(sparse_start, true)
 	touch(sparse_start, false)
