@@ -330,8 +330,12 @@ func _local_session_closed() -> void:
 		fallback_target = ""
 		if result.get("type") != "error": return
 		push_warning("Could not show session %s: %s" % [target, str(result.get("message", ""))])
-	if is_instance_valid(group) and group.clients[group.primary] == self: group.stop()
-	if connection.connected: connection.disconnect_remote()
+	if is_instance_valid(group) and group.clients[group.primary] == self:
+		group.stop()
+		if connection.connected: connection.disconnect_remote()
+		# Retiring the primary before the group exits can promote a closing secondary.
+		await group.tree_exited
+	elif connection.connected: connection.disconnect_remote()
 	if not transferring and not closing_window and is_instance_valid(host):
 		host.application.retire_empty_host.call_deferred(host, true)
 
@@ -618,7 +622,7 @@ func _presentation_state(value: Dictionary) -> Dictionary:
 	result.panes = value.get("panes", []).filter(func(pane): return int(pane.tab) in allowed)
 	result.chromiums = value.get("chromiums", []).filter(func(chromium): return int(chromium.get("tab", chromium.owner)) in allowed)
 	if slot > 0:
-		for row: Array in SlotView.layout(value.workspace_state).get("families", []):
+		for row: Array in SlotView.layout(value.get("workspace_state", {})).get("families", []):
 			if row.size() < slot or row[slot - 1] == null:
 				result.tabs.append(SlotView.empty_tab(SlotView.representative(row), slot - 1))
 		return result

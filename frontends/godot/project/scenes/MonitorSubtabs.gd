@@ -94,8 +94,12 @@ func _session_changed(client: Node) -> void:
 		elif not switching_session and client != clients[primary]:
 			client.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot_for(clients.find_key(client)) + 1)
 		return
-	# Restoring this connection after a network drop is not a new group selection.
-	if stopping or session == workspace or client.connection.session_reattached or client.connection.last_session.is_empty(): return
+	if stopping or session == workspace: return
+	if client.connection.session_restored:
+		# A reconnect may restore a different session if its old one ended.
+		# Only the primary chooses a fallback when the group's own session is gone.
+		if client != clients[primary] or client.connection.available_sessions.any(func(row): return row.id == workspace): return
+	elif client.connection.last_session.is_empty(): return
 	_select_workspace(session)
 
 func _select_workspace(session: String) -> void:
@@ -446,7 +450,7 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 	var request := {"pane": key, "tab": anchor, "subtab": target + 1}
 	if not placement.is_empty(): request.placement = placement
 	var reply: Dictionary = await clients[source].connection.request_action("regroup", request)
-	if reply.get("type") != "error":
+	if not stopping and reply.get("type") != "error":
 		# The full topology can arrive before the action reply. Only request a
 		# sync when the primary still shows the pane at its previous location.
 		var owner: Node = clients[primary].connection
@@ -456,6 +460,9 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 		var presented_tab: int = clients[primary].pane_tab(owner.topology, PaneAddress.id(key))
 		if source_tab == destination or full_revision != current_revision or presented_tab != destination:
 			await owner.request_action("sync")
+			if stopping:
+				transferring = false
+				return
 		_read_layout()
 		var arrived := family_of(int(reply.tab))
 		if arrived >= 0: active = arrived
@@ -465,8 +472,9 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 				var camera: Dictionary = clients[primary].subtab_cameras.get(before[slot], {})
 				if next != before[slot] and not camera.is_empty():
 					for peer in clients.values(): peer.subtab_cameras[next] = camera.duplicate(true)
-	else: push_warning(str(reply.message))
+	elif not stopping: push_warning(str(reply.message))
 	transferring = false
+	if stopping: return
 	for i in clients:
 		var tab := -1 if families.is_empty() else view_id(active, slot_for(i))
 		clients[i]._refresh(tab)
@@ -474,10 +482,8 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 
 func stop() -> void:
 	if stopping: return
-	if transferring:
-		if not get_tree().process_frame.is_connected(stop): get_tree().process_frame.connect(stop, CONNECT_ONE_SHOT)
-		return
 	stopping = true
+	while transferring: await get_tree().process_frame
 	_store_cameras()
 	if is_instance_valid(dialog): dialog.queue_free()
 	for i in windows:

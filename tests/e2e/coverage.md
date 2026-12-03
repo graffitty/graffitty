@@ -2107,8 +2107,9 @@ swapped slots into a fresh session, then selected the original session from
 the secondary window. Both switches kept the same windows and slot assignments.
 The secondary window retained its size and position. A delayed secondary caught
 up after the primary applied the layout. When a remote secondary reconnected,
-it followed the primary’s current session. Ending the active local session
-moved both windows to the surviving session.
+it followed the primary’s current session even when its old session had been
+deleted. Ending the active local session moved both windows to the surviving
+session. With no fallback, both windows retired after a pending pane transfer.
 
 The `monitor-subtabs` scenario in `tests/chromium/test_godot_shared_gpu.py`
 passed on macOS with native windows, a private server, and a live terminal

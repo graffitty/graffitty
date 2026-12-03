@@ -428,8 +428,32 @@ func verify_session_switch(group: Node) -> bool:
 	if not await verify_remote_reattach(primary_peer, original_session, destination): return false
 	var killed: Dictionary = await primary_peer.request_action("session_kill", {"name": original_session})
 	if not check(killed.type == "ack", "Close the active fixture session while another session is available"): return false
-	return await until(func(): return follows.call(destination) and delayed.connected,
-		"Both existing monitor windows move to the fallback session when their session ends")
+	if not await until(func(): return follows.call(destination) and delayed.connected,
+		"Both existing monitor windows move to the fallback session when their session ends"): return false
+	if not check(await app.open_session_window(group.clients[0].host), "Open an independent local session beside the monitor group"): return false
+	var owner: Node
+	for peer in get_nodes_in_group("shared_presentations"):
+		if peer != group.clients[0] and peer not in group.clients.values() and peer.settings.get("shared_local", false): owner = peer
+	if not await until(func(): return is_instance_valid(owner) and is_instance_valid(owner.host) and owner.connection.workspace != destination, "Independent fixture session is presented"): return false
+	var separate_window: Window = owner.get_window()
+	preload("res://scenes/MonitorSubtabs.gd").toggle(owner.host)
+	var closing: Node = separate_window.get_meta(&"monitor_subtabs")
+	if not await until(func(): return closing.clients.has(1) and is_instance_valid(closing.clients[1].host), "The separate session also has two monitor windows"): return false
+	var window_ref: WeakRef = weakref(separate_window)
+	var companion_ref: WeakRef = weakref(closing.windows[1])
+	# Hold the regroup reply until the session has closed, as on a slow connection.
+	var source: Node = closing.clients[1]
+	closing.select_subtab(closing.windows[1], closing.active, 0)
+	if not await until(func(): return not source.host.pane_focus.is_empty(), "The secondary presents the pane to regroup"): return false
+	source.connection.set_process(false)
+	var source_key: String = source.host.pane_focus
+	closing.move_group(source.host, source_key, 1)
+	if not check(closing.transferring, "A regroup request is in flight when the monitor session ends"): return false
+	await primary_peer.request_action("session_kill", {"name": owner.connection.workspace})
+	if not await until(func(): return not owner.connection.connected, "Closing the session detaches its primary during the outstanding regroup"): return false
+	source.connection.set_process(true)
+	return await until(func(): return window_ref.get_ref() == null and companion_ref.get_ref() == null and follows.call(destination),
+		"A group with no available fallback retires both windows after regroup finishes")
 
 func verify_remote_reattach(local: Node, first: String, second: String) -> bool:
 	var opened: Dictionary = await local.request_action("remote_access", {"enabled": true, "address": "127.0.0.1:0"})
@@ -456,10 +480,24 @@ func verify_remote_reattach(local: Node, first: String, second: String) -> bool:
 	secondary.set_process(true)
 	var followed := await until(func(): return secondary.connected and secondary.session_view_ready(first) and group.workspace == first,
 		"Reconnecting secondary follows the selected session without moving the primary back")
+	if not followed: return false
+	await client.connection.request_action("session_new", {"name": "temporary-monitor-session"})
+	var temporary: String = client.connection.workspace
+	if not await until(func(): return not group.switching_session and secondary.session_view_ready(temporary), "Both remote monitors visit a temporary session"): return false
+	secondary.set_process(false)
+	secondary._network_failed("fixture connection dropped")
+	await client.connection.request_action("session_switch", {"name": second})
+	await client.connection.request_action("session_kill", {"name": temporary})
+	var restored: Array[String] = []
+	secondary.session_switched.connect(func():
+		if secondary.session_restored: restored.append(secondary.workspace))
+	secondary.set_process(true)
+	var redirected := await until(func(): return restored.has(first) and secondary.session_view_ready(second) and group.workspace == second,
+		"An automatic fallback after the old session was deleted follows the group's selected session")
 	group.stop()
 	window.queue_free()
 	await process_frame
-	return followed
+	return redirected
 
 func tr_monitor(index: int) -> String:
 	return TranslationServer.translate("Monitor %d") % (index + 1)

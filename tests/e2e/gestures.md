@@ -174,8 +174,10 @@ where it is.
 - The model is shared by terminals, panels, menus and lists. Release speed and
   the start threshold follow Chromium's touch handling on Android (a quadratic
   least-squares fit over up to 100 ms of moves spaced less than 40 ms apart,
-  50 to 8000 dips/s). If the final two moves are 40–79 ms apart, their
-  average speed must reach 150 dips/s to start a glide. The glide
+  50 to 8000 dips/s). Moves spaced 40–79 ms apart can still launch a glide:
+  one segment must reach 150 dips/s, or two consecutive segments must show a
+  steady drag in the same direction. Holding still for 80 ms before lift stops
+  the glide. The glide
   decelerates as UIScrollView does (velocity × 0.998 per ms, so it travels
   about half a second of the release speed), to match the Apple rubber band. A
   quick flick in the same direction on a glide still faster than 350 dips/s
