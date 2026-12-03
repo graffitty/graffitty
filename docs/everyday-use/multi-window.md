@@ -10,7 +10,7 @@ In **Multi-Monitor**, each tab has numbered subtabs. For example, two windows ca
 | --- | --- |
 | Add or remove windows | Choose **View → Number of Windows**. The total includes the original window and decreases when you close a window. Several windows can share a display. |
 | Choose a subtab | Right-click a tab label or press and hold it on a touchscreen. If another window shows the subtab you choose, the two windows swap views. |
-| Move panes between views | Drag a pane by its header to the destination canvas. To reach another tab, hover over its label first. Press **Esc** to cancel. |
+| Move panes between views | Drag a pane by its header to the destination canvas. Keyboard focus follows the drag across monitors. Release to type in the moved pane. To reach another tab, hover over its label first. Press **Esc** to cancel. |
 | Dock a panel on another monitor | Drag the panel by its header to an edge of the destination window. |
 | Leave Multi-Monitor | Choose **View → Multi-Monitor** again. You can still open populated subtabs from the tab menu. |
 

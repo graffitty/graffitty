@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.11] - 2026-12-03
+### :bug: Bug Fixes
+- keep mouse drags and keyboard focus together across monitor windows ([#12](https://github.com/graffitty/graffitty/pull/12)).
+
 ## [v0.0.10] - 2026-12-03
 ### :bug: Bug Fixes
 - stabilize shared pane sizing, monitor sessions, agent focus, touch scrolling and attention sounds ([#11](https://github.com/graffitty/graffitty/pull/11)).

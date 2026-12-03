@@ -1,6 +1,8 @@
 extends "res://tests/shared_chromium_gpu.gd"
 
 func play() -> void:
+	# Both native windows must be able to come forward during a drag.
+	root.always_on_top = false
 	var script := preload("res://scenes/MonitorSubtabs.gd")
 	await open_tabs(5)
 	var terminal: int = host.active_session_id
@@ -81,8 +83,16 @@ func play() -> void:
 	var canvas: Control = peer.host.workspace_view
 	var target := preload("res://scenes/ScreenSpace.gd").of(canvas, canvas.viewport_content_rect().get_center())
 	check(group.destination(pane, Vector2(-100000, -100000)) == -1, "Releasing on the desktop selects no subtab")
-	await drag(handle_point, root.get_screen_transform().affine_inverse() * (target - Vector2(root.position)))
+	var held := start_pane_drag(host.workspace_view, key, target)
+	if not Background.requested() and not await until(output.has_focus, "Crossing focuses the receiving monitor before release"): return
+	held._update_monitor_pointer(app.screen_point(root, handle_point), true)
+	if not Background.requested() and not await until(root.has_focus, "Dragging back focuses the original monitor"): return
+	held._update_monitor_pointer(target, true)
+	if not Background.requested() and not await until(output.has_focus, "The same press can enter the receiving monitor again"): return
+	held._update_monitor_pointer(target, false)
+	if not check(not held._pressed and not held._dragging and app.drag.is_empty(), "One release ends the round-trip drag"): return
 	if not await until(func(): return is_instance_valid(peer.host) and peer.host.workspace_layout.containing(key) >= 0, "Group appears on secondary monitor"): return
+	if not Background.requested() and not await until(func(): return output.has_focus() and peer.host.pane_focus == key, "The dropped terminal has keyboard focus"): return
 	peer.host.focus_pane(browser_key)
 	if not check(peer.host.pane_focus == browser_key, "Receiving monitor starts focused on the attached browser"): return
 	host.application.agents.focus_key(host.get_instance_id(), key)
