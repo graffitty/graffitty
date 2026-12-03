@@ -71,7 +71,11 @@ fn desktop<T: cpal::SizedSample + cpal::FromSample<f32>>(
             finished = true;
             let _ = tx.send(Ok(()));
         }
-    }, move |e| { let _ = errors.send(Err(e.to_string())); }, None)
+    }, move |e| {
+        // An xrun may glitch one buffer. The stream keeps playing and the
+        // progress watchdog still detects a device that actually stalled.
+        if e.kind() != cpal::ErrorKind::Xrun { let _ = errors.send(Err(e.to_string())); }
+    }, None)
         .map_err(|e| format!("No audio output device: {e}"))?;
     stream.play().map_err(|e| format!("No audio output device: {e}"))?;
     if !wait_for_output(rx, &progress, Duration::from_secs(3))? {
