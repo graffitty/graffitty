@@ -77,6 +77,7 @@ func _ready() -> void:
 		add_server.accessibility_name = tr("Add server"))
 
 func _fit_spacing() -> void:
+	if not is_inside_tree(): return
 	var compact := get_viewport_rect().size.y <= 360
 	connections.add_theme_constant_override("separation", 2 if compact else 14)
 	var footer := footer_actions.get_parent() as MarginContainer

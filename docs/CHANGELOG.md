@@ -4,9 +4,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.0.10] - 2026-12-02
+## [v0.0.10] - 2026-12-03
 ### :bug: Bug Fixes
-- keep monitor windows open across session switches and focus agents in their owning windows ([#11](https://github.com/graffitty/graffitty/pull/11)).
+- keep monitor windows in sync, route agent clicks, and fix touch scrolling and attention sounds ([#11](https://github.com/graffitty/graffitty/pull/11)).
 
 ## [v0.0.9] - 2026-12-02
 ### :sparkles: New Features

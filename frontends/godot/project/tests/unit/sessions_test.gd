@@ -2,6 +2,7 @@ extends "res://tests/unit/test_case.gd"
 const Model := preload("res://scenes/session/SessionsList.gd")
 
 class Peer extends Node:
+	var ssh_profile_url := ""
 	var url := "test://remote"
 	var display_name := "Remote fixture"
 	var server_hostname := "fixture"
@@ -55,6 +56,7 @@ func test_ssh_tunnel_and_saved_destination_share_one_desktop_group() -> void:
 	var host := Host.new()
 	var peer := Peer.new()
 	peer.url = client.settings.url
+	peer.ssh_profile_url = preload("res://scenes/remote/ClientAuthentication.gd").profile_url(client.settings)
 	host.session_backend.connection = peer
 	client.add_child(host)
 	client.add_child(peer)

@@ -71,11 +71,7 @@ fn desktop<T: cpal::SizedSample + cpal::FromSample<f32>>(
             finished = true;
             let _ = tx.send(Ok(()));
         }
-    }, move |e| {
-        // An xrun may glitch one buffer. The stream keeps playing and the
-        // progress watchdog still detects a device that actually stalled.
-        if e.kind() != cpal::ErrorKind::Xrun { let _ = errors.send(Err(e.to_string())); }
-    }, None)
+    }, move |e| report_output_error(&errors, e), None)
         .map_err(|e| format!("No audio output device: {e}"))?;
     stream.play().map_err(|e| format!("No audio output device: {e}"))?;
     if !wait_for_output(rx, &progress, Duration::from_secs(3))? {
@@ -87,6 +83,14 @@ fn desktop<T: cpal::SizedSample + cpal::FromSample<f32>>(
     thread::sleep(Duration::from_millis(250));
     drop(stream);
     Ok(Attempt::Complete)
+}
+
+#[cfg(not(target_os = "android"))]
+fn report_output_error(completion: &mpsc::Sender<Result<(), String>>, error: cpal::Error) {
+    // The stream can recover from an xrun. The watchdog detects stalled playback.
+    if error.kind() != cpal::ErrorKind::Xrun {
+        let _ = completion.send(Err(error.to_string()));
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -179,8 +183,18 @@ mod tests {
         assert!(!wait_for_output(rx, &progress, Duration::from_millis(1)).unwrap());
         drop(tx);
         let (tx, rx) = mpsc::channel();
-        tx.send(Err("device lost".into())).unwrap();
-        assert_eq!(wait_for_output(rx, &progress, Duration::ZERO), Err("device lost".into()));
+        let lost: cpal::Error = cpal::ErrorKind::DeviceNotAvailable.into();
+        let message = lost.to_string();
+        report_output_error(&tx, lost);
+        assert_eq!(wait_for_output(rx, &progress, Duration::ZERO), Err(message));
+    }
+
+    #[test]
+    fn a_transient_xrun_allows_playback_to_finish() {
+        let (tx, rx) = mpsc::channel();
+        report_output_error(&tx, cpal::ErrorKind::Xrun.into());
+        tx.send(Ok(())).unwrap();
+        assert_eq!(wait_for_output(rx, &AtomicUsize::new(0), Duration::ZERO), Ok(true));
     }
 
     #[test]

@@ -8,7 +8,7 @@ In **Multi-Monitor**, each tab has numbered subtabs. For example, two windows ca
 
 | To | Do this |
 | --- | --- |
-| Add or remove windows | Choose **View → Number of Windows**. The total includes the original window. Several windows can share a display. |
+| Add or remove windows | Choose **View → Number of Windows**. The total includes the original window and decreases when you close a window. Several windows can share a display. |
 | Choose a subtab | Right-click a tab label or press and hold it on a touchscreen. If another window shows the subtab you choose, the two windows swap views. |
 | Move panes between views | Drag a pane by its header to the destination canvas. To reach another tab, hover over its label first. Press **Esc** to cancel. |
 | Dock a panel on another monitor | Drag the panel by its header to an edge of the destination window. |
@@ -16,9 +16,9 @@ In **Multi-Monitor**, each tab has numbered subtabs. For example, two windows ca
 
 ## Extend one workspace across monitors
 
-Choose **View → Monitor Extension**. All windows share the same tab and focused pane. Move the windows to align their views. On Wayland, drag the numbered rectangles in the arrangement dialog. **Snap monitor edges** aligns adjacent views.
+Choose **View → Monitor Extension**. All windows share the same tab and focused pane. Move the windows to align their views. On Wayland, use the arrangement dialog to align the views.
 
-Choose **Stop extending** or close an extension window to return to one view.
+Choose **View → Monitor Extension** again to open the arrangement dialog. Drag the numbered rectangles to adjust the layout, or choose **Stop extending** to return to one view. Closing an extension window also stops extending.
 
 ## Open, move or close a window
 

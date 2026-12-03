@@ -27,6 +27,18 @@ func play() -> void:
 			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
 	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
 	if not await until(func(): return root.title.contains(tr_monitor(0)) and group.windows[1].title.contains(tr_monitor(1)), "Swapping subtabs keeps each window’s monitor number"): return
+	# A parked group's window may present an unrelated computer with the same pane number.
+	var other_host := Node.new()
+	root.add_child(other_host)
+	var agents: Node = host.application.agents
+	var separate_before: bool = agents._monitor_target(other_host, key) == other_host
+	group.switching_session = true
+	var separate_during: bool = agents._monitor_target(other_host, key) == other_host
+	var waits_for_layout: bool = agents._monitor_target(host, key) == null
+	group.switching_session = false
+	other_host.free()
+	if not check(separate_before and separate_during, "Agent focus bypasses the parked group when another client owns the host"): return
+	if not check(waits_for_layout, "Agent focus waits for the final monitor layout even when its pane is already presented"): return
 	if OS.get_environment("GRAFFITTY_TEST_MONITOR_SESSION_SWITCH") == "1":
 		await verify_session_switch(group)
 		return
@@ -411,8 +423,43 @@ func verify_session_switch(group: Node) -> bool:
 	app.mods._publish_sessions()
 	app.mods.run(group.clients[1].host, "SelectSession", {"server":primary_peer.url, "session":original_session})
 	if not await until(func(): return follows.call(original_session), "Selecting a session from a secondary monitor brings all views back"): return false
-	return check(secondary.visible and Rect2i(secondary.position, secondary.size) == bounds and not group.clients[1].primary_presentation,
-		"The same secondary window keeps its position, size and subtab")
+	if not check(secondary.visible and Rect2i(secondary.position, secondary.size) == bounds and not group.clients[1].primary_presentation,
+		"The same secondary window keeps its position, size and subtab"): return false
+	if not await verify_remote_reattach(primary_peer, original_session, destination): return false
+	var killed: Dictionary = await primary_peer.request_action("session_kill", {"name": original_session})
+	if not check(killed.type == "ack", "Close the active fixture session while another session is available"): return false
+	return await until(func(): return follows.call(destination) and delayed.connected,
+		"Both existing monitor windows move to the fallback session when their session ends")
+
+func verify_remote_reattach(local: Node, first: String, second: String) -> bool:
+	var opened: Dictionary = await local.request_action("remote_access", {"enabled": true, "address": "127.0.0.1:0"})
+	if not check(opened.type == "ack", "Enable remote access on the fixture server"): return false
+	var descriptor: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(OS.get_environment("GRAFFITTY_SERVER_DESCRIPTOR")))
+	var window := Window.new()
+	root.add_child(window)
+	window.show()
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	client.managed = true
+	client.settings = {"url": descriptor.url, "token": descriptor.token, "initial_session": first, "startup_world": "flat-2d"}
+	window.add_child(client)
+	if not await until(func(): return is_instance_valid(client.host) and client.connection.session_view_ready(first), "Remote primary attaches to the first session"): return false
+	preload("res://scenes/MonitorSubtabs.gd").toggle(client.host)
+	var group: Node = window.get_meta(&"monitor_subtabs")
+	if not await until(func(): return group.clients.has(1) and group.clients[1].connection.session_view_ready(first), "Remote secondary attaches to the first session"): return false
+	var secondary: Node = group.clients[1].connection
+	await client.connection.request_action("session_switch", {"name": second})
+	if not await until(func(): return not group.switching_session and secondary.session_view_ready(second), "Remote group visits the second session"): return false
+	secondary.set_process(false)
+	secondary._network_failed("fixture connection dropped")
+	await client.connection.request_action("session_switch", {"name": first})
+	if not await until(func(): return not group.switching_session and group.workspace == first, "Remote primary switches back while its secondary is offline"): return false
+	secondary.set_process(true)
+	var followed := await until(func(): return secondary.connected and secondary.session_view_ready(first) and group.workspace == first,
+		"Reconnecting secondary follows the selected session without moving the primary back")
+	group.stop()
+	window.queue_free()
+	await process_frame
+	return followed
 
 func tr_monitor(index: int) -> String:
 	return TranslationServer.translate("Monitor %d") % (index + 1)

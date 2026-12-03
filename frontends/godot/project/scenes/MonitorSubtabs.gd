@@ -94,7 +94,8 @@ func _session_changed(client: Node) -> void:
 		elif not switching_session and client != clients[primary]:
 			client.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot_for(clients.find_key(client)) + 1)
 		return
-	if stopping or session == workspace or client.connection.last_session.is_empty(): return
+	# Restoring this connection after a network drop is not a new group selection.
+	if stopping or session == workspace or client.connection.session_reattached or client.connection.last_session.is_empty(): return
 	_select_workspace(session)
 
 func _select_workspace(session: String) -> void:
@@ -111,6 +112,7 @@ func _select_workspace(session: String) -> void:
 func _follow_session(client: Node, session: String, attempt: Array) -> void:
 	following[client] = session
 	var reply: Dictionary = await client.connection.request_action("session_switch", {"name":session})
+	if stopping or not is_instance_valid(client) or client not in clients.values(): return
 	if reply.get("type") == "error" and following.get(client) == session:
 		following.erase(client)
 		failed_follows[client] = attempt
@@ -138,6 +140,7 @@ func _update_session() -> void:
 		resizing_session = true
 		var reply := await View.resize(connection, slots)
 		resizing_session = false
+		if stopping: return
 		if reply.get("type") == "error":
 			failed_resize = attempt
 			push_warning(str(reply.message))

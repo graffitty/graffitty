@@ -2,24 +2,22 @@ extends RefCounted
 
 const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 ## Presentation model only; server-provided named sessions remain authoritative.
-const Authentication := preload("res://scenes/remote/ClientAuthentication.gd")
 const Names := preload("res://scenes/remote/ConnectionName.gd")
 
 static func icon_path(group: Dictionary) -> String:
 	var platform := str(group.get("platform", ""))
 	return "res://scenes/icons/%s.svg" % ("os-" + platform if platform in ["macos", "windows", "linux"] else "monitor")
 
-## The Sessions group of `peer` in a window. A transient SSH tunnel groups by
-## its saved profile, not by its local tunnel URL.
-static func group_id(client: Node, connection: Node, peer: Node) -> String:
-	if client != null and "settings" in client and client.settings.get("transient", false) and connection == peer:
-		return Authentication.profile_url(client.settings)
-	return peer.url
+## SSH tunnels use the saved destination even when each window has its own socket.
+static func group_id(peer: Node) -> String:
+	var profile: Variant = peer.get("ssh_profile_url")
+	return profile if profile else peer.url
 
-## Agent catalogs: one per connected transport scope (URL + epoch), including
-## hostless parked clients. Scopes never merge like Sessions groups do, so each
-## keeps `attached[session]`, the window to open instead of switching another,
-## and `peers`, every connection whose catalog can update the scope.
+## A restarted server can reuse the same pane and session numbers.
+static func agent_scope(peer: Node) -> Array:
+	return [group_id(peer), peer.epoch]
+
+## Catalogs share an identity, while each attached session keeps its own route.
 static func agent_scopes(hosts: Array, parked_clients: Array = []) -> Array:
 	var views: Array = []
 	for host in _candidates(hosts):
@@ -28,26 +26,29 @@ static func agent_scopes(hosts: Array, parked_clients: Array = []) -> Array:
 		if not backend.is_remote or not "connection" in backend or not is_instance_valid(backend.connection): continue
 		var connection: Node = backend.connection
 		for peer in connection.connections if "connections" in connection else [connection]:
-			views.append([host, DesktopView.owner_of(host), connection, peer])
-	for client in parked_clients: views.append([null, client, client.connection, client.connection])
+			views.append([host, DesktopView.owner_of(host), peer])
+	for client in parked_clients: views.append([null, client, client.connection])
 	var scopes := {}
 	for view in views:
 		var host: Node = view[0]
 		var client: Node = view[1]
-		var peer: Node = view[3]
-		if not is_instance_valid(peer) or not peer.connected: continue
-		var key := group_id(client, view[2], peer)
+		var peer: Node = view[2]
+		if not is_instance_valid(peer): continue
+		var key := group_id(peer)
 		if key.is_empty(): continue
 		var route := {"host": host, "peer": peer, "client": client if is_instance_valid(client) and client.get("federated") == false else null, "rank": _route_rank(host)}
-		var scope := [peer.url, peer.epoch]
+		var scope := [key, peer.epoch]
 		if not scopes.has(scope):
 			var local := key == "shared://local"
-			scopes[scope] = route.merged({"id": key, "local": local, "connected": true, "attached": {}, "peers": [],
+			scopes[scope] = route.merged({"id": key, "local": local, "connected": false, "attached": {}, "peers": [],
 				"name": "This computer" if local else Names.display({"name": peer.display_name if "display_name" in peer else "", "hostname": peer.server_hostname if "server_hostname" in peer else "", "url": key})})
 		var entry: Dictionary = scopes[scope]
 		if peer not in entry.peers: entry.peers.append(peer)
+		# Retain disconnected peers for inventory revision tracking, but route only through live peers.
+		if not peer.connected: continue
 		# Equal windows: the latest represents the scope, as in the Sessions list.
-		if route.rank >= entry.rank: entry.merge(route, true)
+		if not entry.connected or route.rank >= entry.rank: entry.merge(route, true)
+		entry.connected = true
 		var session := str(peer.workspace)
 		if not entry.attached.has(session) or route.rank >= entry.attached[session].rank: entry.attached[session] = route
 	return scopes.values()
@@ -84,7 +85,7 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 			viewed = connection.owners.get(host.workspace_layout.active if host.get("workspace_layout") != null else -1, connection.selected)
 		for peer in peers:
 			if not is_instance_valid(peer): continue
-			var key := group_id(client, connection, peer)
+			var key := group_id(peer)
 			if key.is_empty(): continue
 			var local := key == "shared://local"
 			if not groups.has(key):
@@ -118,7 +119,7 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 	for client in parked_clients:
 		var peer: Node = client.connection
 		if not peer.connected: continue
-		var key: String = Authentication.profile_url(client.settings) if client.settings.get("transient", false) else peer.url
+		var key := group_id(peer)
 		if groups.has(key) and groups[key].connected: continue
 		var local := key == "shared://local"
 		var rows := []

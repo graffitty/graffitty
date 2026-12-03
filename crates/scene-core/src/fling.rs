@@ -27,6 +27,8 @@ const HORIZON_MS: i64 = 100;
 const MOVE_STOPPED_MS: i64 = 40;
 /// A lift this long after the last move means the finger stopped first.
 const UP_STOPPED_MS: i64 = 80;
+/// A lone move across a slow frame must show deliberate flick speed.
+const MIN_SPARSE_FLING_SPEED: f32 = 150.;
 
 /// Least-squares polynomial fit `y ≈ b0 + b1 x + … + b(n-1) x^(n-1)` by
 /// Gram-Schmidt QR, as `SolveLeastSquares` in velocity_tracker.cc.
@@ -92,17 +94,6 @@ impl VelocityTracker {
         if self.samples.back().is_some_and(|&(_, last)| last == position) {
             return;
         }
-        if let Some(&(last, previous)) = self.samples.back()
-            && now - last >= MOVE_STOPPED_MS
-        {
-            self.clear();
-            // A slow frame can deliver one large move immediately before lift.
-            // Keep its endpoints for a two-point estimate, without carrying
-            // velocity from before the gap into the new drag.
-            if now - last < UP_STOPPED_MS {
-                self.samples.push_back((last, previous));
-            }
-        }
         // Moves reported together (several fingers) are one event.
         if self.samples.back().is_some_and(|&(time, _)| time == now) {
             self.samples.pop_back();
@@ -116,12 +107,27 @@ impl VelocityTracker {
     /// Pixels per second at the newest sample: the slope of a quadratic fit
     /// over the last `HORIZON_MS`, evaluated there.
     fn velocity(&self) -> Vec2 {
-        let Some(&(newest, _)) = self.samples.back() else { return Vec2::ZERO };
-        let recent: Vec<_> = self.samples.iter().rev().take_while(|(time, _)| newest - time <= HORIZON_MS).collect();
-        let m = recent.len();
-        if m < 2 {
-            return Vec2::ZERO;
+        let mut samples = self.samples.iter().rev().copied();
+        let Some((newest, position)) = samples.next() else { return Vec2::ZERO };
+        let mut recent = vec![(newest, position)];
+        let mut later = newest;
+        for (time, earlier_position) in samples {
+            let gap = later - time;
+            if gap >= MOVE_STOPPED_MS {
+                // A slow frame can leave only one move before lift. Once more
+                // moves arrive, fit their speed independently of the pause.
+                if recent.len() == 1 && gap < UP_STOPPED_MS {
+                    let velocity = (position - earlier_position) * (1000. / gap as f32);
+                    if velocity.length() >= MIN_SPARSE_FLING_SPEED { return velocity; }
+                }
+                break;
+            }
+            if newest - time > HORIZON_MS { break; }
+            recent.push((time, earlier_position));
+            later = time;
         }
+        let m = recent.len();
+        if m < 2 { return Vec2::ZERO; }
         let time: Vec<f32> = recent.iter().map(|(t, _)| -((newest - t) as f32) / 1000.).collect();
         let xs: Vec<f32> = recent.iter().map(|(_, p)| p.x).collect();
         let ys: Vec<f32> = recent.iter().map(|(_, p)| p.y).collect();
@@ -408,6 +414,35 @@ mod tests {
         motion.track(Vec2::Y * 1., 30_016 + MOVE_STOPPED_MS);
         motion.release(30_024 + MOVE_STOPPED_MS);
         assert!(motion.velocity().y < 200., "a pause forgets the earlier jump: {}", motion.velocity());
+    }
+
+    #[test]
+    fn sparse_flick_uses_the_last_segment_until_fresh_moves_arrive() {
+        let mut motion = ScrollMotion::default();
+        motion.begin(0);
+        motion.track(Vec2::Y * 25., 50);
+        motion.track(Vec2::Y * 25., 100);
+        motion.release(101);
+        assert!((motion.velocity().y - 500.).abs() < 1.);
+
+        motion.begin(1000);
+        for t in [1070, 1080, 1090] {
+            motion.track(Vec2::Y * 10., t);
+        }
+        motion.release(1091);
+        assert!((motion.velocity().y - 1000.).abs() < 1., "{}", motion.velocity());
+    }
+
+    #[test]
+    fn a_small_correction_or_an_eighty_millisecond_gap_does_not_fling() {
+        for (gap, distance) in [(60, 4.), (80, 40.)] {
+            let mut motion = ScrollMotion::default();
+            motion.begin(0);
+            motion.track(Vec2::Y * 32., 8);
+            motion.track(Vec2::Y * distance, 8 + gap);
+            motion.release(9 + gap);
+            assert_eq!(motion.velocity(), Vec2::ZERO, "gap {gap}, distance {distance}");
+        }
     }
 
     #[test]

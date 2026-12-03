@@ -147,6 +147,7 @@ func test_controller_keeps_pins_across_local_id_remapping() -> void:
 	app.free()
 
 class Peer extends Node:
+	var ssh_profile_url := ""
 	signal sessions_changed
 	var view_ready := true
 	func session_view_ready(id: String) -> bool: return view_ready and workspace == id
@@ -379,10 +380,36 @@ func test_hostless_parked_attachment_wins_over_switching_the_active_window() -> 
 	parked.free()
 	for peer in peers: peer.free()
 
+func test_hostless_parked_connection_keeps_catalog_revision_across_reconnect() -> void:
+	var app := DesktopApplication.new()
+	var peer := Peer.new()
+	var parked := ParkedClient.new()
+	parked.connection = peer
+	app.parked = [parked]
+	var panel := preload("res://scenes/Agents.gd").new()
+	panel.application = app
+	app.agents = panel
+	panel._sounds = {"enabled":false}
+	var stale := peer.available_sessions.duplicate(true)
+	peer.available_sessions = [{"id":"$2", "agents":[]}]
+	peer.catalog_revision = 2
+	app.agent_attention.refresh()
+	peer.connected = false
+	app.agent_attention.refresh()
+	peer.catalog_revision = 1
+	peer.available_sessions = stale
+	peer.connected = true
+	app.agent_attention.refresh()
+	expect(panel.rows.is_empty(), "A stale catalog on reconnect cannot revive closed agents on a hostless parked connection")
+	panel.free()
+	app.free()
+	parked.free()
+	peer.free()
+
 class TunnelClient extends DesktopClient:
 	var settings := {"transient": true, "credential_id": "ssh:office"}
 
-func test_second_ssh_tunnel_sharing_a_profile_keeps_its_background_agents() -> void:
+func test_ssh_tunnels_share_agent_rows_and_keep_attached_routes() -> void:
 	var app := DesktopApplication.new()
 	var hosts: Array[SessionHost] = [SessionHost.new(), SessionHost.new()]
 	var peers: Array[SessionSwitchPeer] = [SessionSwitchPeer.new(), SessionSwitchPeer.new()]
@@ -391,6 +418,7 @@ func test_second_ssh_tunnel_sharing_a_profile_keeps_its_background_agents() -> v
 		# One server reached through two local tunnels: same epoch, different URLs.
 		peers[i].url = "test://tunnel-%s" % ["a", "b"][i]
 		peers[i].epoch = "office-epoch"
+		peers[i].ssh_profile_url = preload("res://scenes/remote/ClientAuthentication.gd").profile_url(clients[i].settings)
 		peers[i].available_sessions = [{"id":"$2","agents":[]}]
 		clients[i].host = hosts[i]
 		clients[i].add_child(hosts[i])
@@ -400,20 +428,29 @@ func test_second_ssh_tunnel_sharing_a_profile_keeps_its_background_agents() -> v
 	peers[0].available_sessions = [
 		{"id":"$2","agents":[{"pane":5,"provider":"pi","status":"busy"}]},
 		{"id":"$1","agents":[{"pane":3,"provider":"claude","status":"waiting"}]}]
-	peers[0].on_switch = func(): hosts[0].workspace_layout.tabs = [{"id":2,"tree":{"windows":[{"pane":"t3","shown":true}]}}]
+	peers[1].available_sessions = peers[0].available_sessions.duplicate(true)
+	peers[1].workspace = "$1"
+	hosts[1].workspace_layout.tabs = [{"id":2,"tree":{"windows":[{"pane":"t3","shown":true}]}}]
+	hosts[0].workspace_layout.tabs = [{"id":1,"tree":{"windows":[{"pane":"t5","shown":true}]}}]
 	app.hosts = hosts
 	app.agent_attention.in_view = func(_h): return false
 	var panel := preload("res://scenes/Agents.gd").new()
 	panel.application = app
 	panel._sounds = {"enabled": false}
-	panel.refresh()
-	var away := JSON.stringify([peers[0].url, peers[0].epoch, 3])
-	var attached := JSON.stringify([peers[0].url, peers[0].epoch, 5])
-	expect(panel._away.has(away) and panel._away[away].client == clients[0], "The first tunnel's background agent stays listed under its shared profile")
-	expect(panel._away.has(attached) and panel._away[attached].peer == peers[0] and panel._away[attached].host == hosts[0],
-		"Its attached session routes through its own tunnel, not the other tunnel's row")
-	panel.focus(away)
-	expect(hosts[0].revealed == "t3" and hosts[1].revealed.is_empty(), "Selecting it opens in the first tunnel's window")
+	app.agents = panel
+	app.agent_attention.refresh()
+	var first := JSON.stringify(["ssh://office", peers[0].epoch, 5])
+	var second := JSON.stringify(["ssh://office", peers[1].epoch, 3])
+	expect(panel.rows.size() == 2, "Identical catalogs from two tunnels list each agent once")
+	expect(panel._away.has(first) and panel._away[first].peer == peers[0], "The first session keeps its attached route")
+	expect(panel._away.has(second) and panel._away[second].peer == peers[1], "The second session keeps its attached route")
+	panel.focus(second)
+	expect(hosts[1].revealed == "t3" and hosts[0].revealed.is_empty(), "Selecting an agent focuses its own tunnel's window")
+	panel.pin(second, true)
+	peers[1].url += "-reopened"
+	app.agent_attention.refresh()
+	var pinned := panel.rows.filter(func(row): return row.pinned)
+	expect(pinned.size() == 1 and pinned[0].id == second, "A replacement tunnel address preserves the pinned row")
 	panel.free()
 	app.free()
 	for client in clients: client.free()
@@ -576,6 +613,10 @@ func test_duplicate_catalogs_share_the_latest_background_activity() -> void:
 	var second := SessionHost.new()
 	var fresh := Peer.new()
 	var representative := Peer.new()
+	fresh.ssh_profile_url = "ssh://office"
+	representative.ssh_profile_url = fresh.ssh_profile_url
+	fresh.url = "test://tunnel-a"
+	representative.url = "test://tunnel-b"
 	first.session_backend.connection = fresh
 	second.session_backend.connection = representative
 	app.hosts = [first, second]

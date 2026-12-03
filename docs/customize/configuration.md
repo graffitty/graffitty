@@ -5,7 +5,7 @@
 | Change | Guide |
 | --- | --- |
 | Colors, cursor, selection, typing effects | [Terminal appearance](configuration-appearance.md) |
-| Linux title bar and rounded window corners | [Window decorations](../everyday-use/multi-window.md#window-corners-and-decorations) |
+| Linux title bar | [Window decorations](../everyday-use/multi-window.md#window-corners-and-decorations) |
 | Desktop display scaling and the UI scale override | [Desktop UI scale](configuration-workspace.md#desktop-ui-scale) |
 | Tiling, worlds, pane padding, transitions | [Workspace appearance](configuration-workspace.md) |
 | Shortcuts, prefix, command palette, menus | [Keyboard and menus](configuration-keyboard.md) |

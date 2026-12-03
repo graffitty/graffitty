@@ -1062,7 +1062,12 @@ phone or foldable, and GE-08 with a gliding sidebar, are not yet device-tested.
 
 On 2026-12-01, the macOS headless `list_touch_scroll_smoke.gd` reproduced a
 short flick stopping at lift after a 50 ms pause. With the fix, the same flick
-continued through an Agents status refresh (GE-12). Physical touch feel remains
+continued through an Agents status refresh (GE-12).
+
+On 2026-12-03, deterministic Rust tests reproduced a 1000 dips/s flick
+launching at 1184 dips/s after a short hold and a 4 dip correction gliding
+after a 60 ms pause. The corrected tracker passed both cases, a flick sampled
+at 50 ms intervals and the 80 ms stop boundary. Physical touch feel remains
 unverified.
 
 ### Background reconnect and agent elapsed time (UI-08)
@@ -2100,7 +2105,10 @@ unverified. These changes have not been installed into the production app.
 The macOS `monitor-session-switch` replay switched two native windows with
 swapped slots into a fresh session, then selected the original session from
 the secondary window. Both switches kept the same windows and slot assignments.
-The secondary window retained its size and position.
+The secondary window retained its size and position. A delayed secondary caught
+up after the primary applied the layout. When a remote secondary reconnected,
+it followed the primary’s current session. Ending the active local session
+moved both windows to the surviving session.
 
 The `monitor-subtabs` scenario in `tests/chromium/test_godot_shared_gpu.py`
 passed on macOS with native windows, a private server, and a live terminal
