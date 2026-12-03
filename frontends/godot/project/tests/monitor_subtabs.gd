@@ -26,6 +26,18 @@ func play() -> void:
 		return (host.workspace_layout.active == group.view_id(group.active, index)
 			and group.clients[index].host.workspace_layout.active == group.view_id(group.active, 0))
 	if not await until(showing_swapped, "Both reopened windows display their assigned subtabs"): return
+	var reopened_host: Node = group.clients[index].host
+	group.windows[index].size = Vector2i(790, 550)
+	var received: int = reopened_host.workspace_layout.active
+	var receiver_fits := func():
+		if not reopened_host.sessions.has(reopened_host.active_session_id): return false
+		var term: Control = reopened_host.sessions[reopened_host.active_session_id].term
+		var usable: Vector2 = term.size - Vector2.ONE * float(term.cell_padding) * 2.0
+		var cells := Vector2i(usable / term.get_cell_size())
+		return (reopened_host.session_backend.size_owner(received) == "self"
+			and term.get_grid_size() == cells
+			and reopened_host.workspace_view.content_rect().is_equal_approx(reopened_host.workspace_view.window_fit_rect()))
+	if not await until(receiver_fits, "The receiving monitor fits its restored subtab and terminal grid without input", 4.0): return
 	if not await until(func(): return root.title.contains(tr_monitor(0)) and group.windows[1].title.contains(tr_monitor(1)), "Swapping subtabs keeps each window’s monitor number"): return
 	# A parked group's window may present an unrelated computer with the same pane number.
 	var other_host := Node.new()

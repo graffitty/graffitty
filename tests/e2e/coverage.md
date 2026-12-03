@@ -2100,12 +2100,23 @@ it now uses the current per-connection save API. Physical desktop clipboard
 formats, macOS temporary screenshot grants and physical mobile input remain
 unverified. These changes have not been installed into the production app.
 
+### Graffitty shared terminal sizing
+
+A two-client replay on macOS kept the desktop pane and terminal grid at the
+phone’s dimensions through three declined size requests. After the desktop took
+ownership, the pane and grid widened together. A separate server replay verified
+that late area and pixel updates from the hidden client could no longer shrink
+the desktop area from 1440 to 412 or the PTY from 140 to 20 columns. Both
+clients were simulated; this replay did not require a physical phone.
+
 ### Graffitty monitor subtabs (DI-06)
 
 The macOS `monitor-session-switch` replay switched two native windows with
 swapped slots into a fresh session, then selected the original session from
 the secondary window. Both switches kept the same windows and slot assignments.
-The secondary window retained its size and position. A delayed secondary caught
+After reopening with swapped slots, a narrower secondary sized the pane and terminal
+grid to its own window before receiving input. The secondary retained its size
+and position across session switches. A delayed secondary caught
 up after the primary applied the layout. When a remote secondary reconnected,
 it followed the primary’s current session even when its old session had been
 deleted. Ending the active local session moved both windows to the surviving

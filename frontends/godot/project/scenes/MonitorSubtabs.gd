@@ -74,6 +74,9 @@ func start(host: Node, client: Node) -> void:
 	_read_layout()
 	active = maxi(0, family_of(selected))
 	starting = false
+	# Reopening can assign the primary a different slot without any server change.
+	# Build that slot's tabs before selecting its saved family.
+	if not families.is_empty(): client._refresh(view_id(active, slot_for(primary)))
 	_refresh_slots()
 
 func _add_window(slot: int, window: Window, peer: Node) -> void:
@@ -370,7 +373,22 @@ func _process(_delta: float) -> void:
 		var tab := view_id(active, slot_for(i))
 		if peer.host.workspace_layout.active != tab:
 			changed = true
+		elif tab >= 0 and Desktop.owner_of(peer.host) == peer:
+			_fit_reassigned_tab(peer.host, tab)
 	if changed: _refresh_slots()
+
+## Swapping slots moves the group's size claim with the tab. A different
+## device keeps its claim until input arrives in the receiving window.
+func _fit_reassigned_tab(host: Node, tab: int) -> void:
+	var backend = host.session_backend
+	if backend.size_owner(tab) != "other" or not backend.fit_main_view: return
+	if backend.drives_area(tab) or backend.work_pending(): return
+	for peer in clients.values():
+		if not is_instance_valid(peer.host) or peer.host == host or Desktop.owner_of(peer.host) != peer: continue
+		if not peer.connection.session_view_ready(workspace) or peer.host.workspace_layout.active == tab: continue
+		if peer.host.session_backend.size_owner(tab) == "self":
+			backend.claim_area(host, [tab])
+			return
 
 func dock_window_at(point: Vector2, floating: Window) -> Window:
 	var top := DisplayServer.get_window_at_screen_position(Vector2i(point))

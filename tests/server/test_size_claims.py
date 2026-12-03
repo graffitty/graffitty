@@ -41,6 +41,10 @@ class SizeClaimTests(unittest.TestCase):
                         reply = peer.action("workspace_edit", expected_revision=state["revision"], edit=edit, claim=claim)
                         self.assertEqual(reply["type"], "ack", reply)
 
+                    def synced(peer):
+                        self.assertEqual(peer.action("sync")["type"], "ack")
+                        return peer.topology
+
                     def seen(peer, role, area):
                         return peer.until(lambda m: m.get("type") == "topology" and tab_role(m) == role
                                           and m["workspace_state"]["tabs"][str(tab)]["area"] == area)
@@ -56,10 +60,50 @@ class SizeClaimTests(unittest.TestCase):
                     wide_columns = seen(desktop, "self", wide)["panes"][0]["columns"]
                     seen(phone, "other", wide)
                     self.assertGreater(wide_columns, narrow_columns, "The owner PTY follows the claimed area")
-                    # A plain layout edit from a non-owner keeps the claim where it is.
-                    claim(phone, wide, claim=False)
-                    phone.send({"type": "sync", "session": -1, "request": 999})
-                    self.assertEqual(tab_role(phone.until(lambda m: m.get("type") == "topology")), "other")
+                    # A background window may have queued both operations before losing ownership.
+                    self.assertEqual(phone.action("main_view", tab=None)["type"], "ack")
+                    claim(phone, narrow, claim=False)
+                    pane = desktop.topology["panes"][0]["id"]
+                    self.assertEqual(phone.action("resize_pixels", pane, width=200, height=120)["type"], "ack")
+                    current = synced(phone)
+                    with self.subTest("background layout"):
+                        self.assertEqual(current["workspace_state"]["tabs"][str(tab)]["area"], wide)
+                    with self.subTest("background PTY size"):
+                        self.assertEqual(current["panes"][0]["columns"], wide_columns)
+                    self.assertEqual(tab_role(current), "other")
+                    self.assertEqual(phone.action("main_view", tab=tab, pane=focus)["type"], "ack")
+                    # Pane edits remain shared even from a window that does not own the area.
+                    state = phone.action("workspace_get")["workspace_state"]
+                    original_layout = state["layout"]["tabs"][str(tab)]
+                    floating = dict(original_layout, enabled=False, windows=[
+                        dict(window, rect=[40, 60, 640, 420]) for window in original_layout["windows"]
+                    ])
+                    for layout in (floating, original_layout):
+                        reply = phone.action("workspace_edit", expected_revision=state["revision"],
+                                             edit={"op": "tab", "tab": tab, "layout": layout, "settings": {"area": narrow}})
+                        self.assertEqual(reply["type"], "ack", reply)
+                        state = reply["workspace_state"]
+                        self.assertEqual(state["tabs"][str(tab)]["area"], wide)
+                        if layout is floating:
+                            self.assertEqual(state["layout"]["tabs"][str(tab)]["windows"][0]["rect"], [40, 60, 640, 420])
+                            grid = synced(phone)["panes"][0]
+                            left, _, right, _ = grid["content_insets"]
+                            self.assertEqual(grid["columns"], (640 - left - right) // grid["font_metrics"]["width"])
+                            # The owner can preview a floating resize in Overview without fitting Main.
+                            desktop.action("main_view", tab=tab, pane="")
+                            claim(desktop, narrow, claim=False)
+                            desktop.action("resize_pixels", pane, width=800, height=400)
+                            overview = synced(desktop)
+                            self.assertEqual(overview["workspace_state"]["tabs"][str(tab)]["area"], wide)
+                            self.assertEqual(overview["panes"][0]["columns"], 800 // grid["font_metrics"]["width"])
+                            # Once the same owner hides, neither late packet can change geometry.
+                            desktop.action("main_view", tab=None)
+                            claim(desktop, narrow, claim=False)
+                            desktop.action("resize_pixels", pane, width=400, height=300)
+                            hidden = synced(desktop)
+                            self.assertEqual(hidden["workspace_state"]["tabs"][str(tab)]["area"], wide)
+                            self.assertEqual(hidden["panes"][0]["columns"], 800 // grid["font_metrics"]["width"])
+                            desktop.action("main_view", tab=tab, pane=focus)
                     # The latest input wins even while the desktop focuses another pane.
                     split = desktop.action("create", phone.topology["panes"][0]["id"], kind="pane")
                     other = "t" + str(split["created"])
