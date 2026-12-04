@@ -55,7 +55,7 @@ Right-click a line, or press and hold it, to open its menu:
 
 - **Pause connection:** hold future delivery; work already started can finish.
 - **Remove connection:** disconnect the nodes.
-- The **Queue Inspector** shows pending messages and delivery history for the selected wire. Pausing and resuming a wire preserves its history. Reconnecting the same ports starts a new wire history.
+- Open the **Queue Inspector** on a wire and choose **Pending** or **History**. Expand a row for its timeline. Use its trash icon to delete one entry, check rows to delete a selection, or choose **Delete all** for the current tab. Deleting a pending message requests cancellation. Deleting history removes the delivery record. Open **Connection settings** to pause, set a stop time, or adjust run limits. Pausing and resuming a wire preserves its history. Reconnecting the same ports starts a new wire history.
 
 To edit the wiring:
 

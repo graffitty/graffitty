@@ -48,6 +48,8 @@ var _resize_edges := Vector2.ZERO
 var _resizing := false
 ## The application drag (tab bars, other tabs and windows, desktop) owns this drag.
 var _transfer := false
+var _drag_monitor: Window
+var _monitor_pointer := Vector2.INF
 ## Shift-drag: releasing over this window's own content detaches it as well.
 var _detach := false
 ## Seconds the drag pointer has rested in the view's edge band.
@@ -752,6 +754,7 @@ func begin_header_drag(sheet_point: Vector2, detach := false) -> void:
 	_grab_offset = origin - _start_rect.position
 	drag_start_rectangles = host.workspace_view.pane_rects.duplicate(true)
 	_detach = detach
+	_drag_monitor = host.get_window()
 	_transfer = false
 	_edge_pan_held = 0.0
 	host.workspace_view.wake_pane_physics()
@@ -845,6 +848,10 @@ func _cancel_drag() -> void:
 	_pressed = false
 	_dragging = false
 	_resizing = false
+	if is_inside_tree() and get_tree().process_frame.is_connected(_poll_monitor_pointer):
+		get_tree().process_frame.disconnect(_poll_monitor_pointer)
+	_monitor_pointer = Vector2.INF
+	_drag_monitor = null
 	_transfer = false
 	_stop_edge_pan()
 	# Transfer cancellation can finish without another layout pass. Restore a
@@ -867,11 +874,46 @@ func grab_offset() -> Vector2:
 	return _grab_offset
 
 
+## Native window focus can interrupt the source viewport's mouse stream. Keep
+## the original press alive across local moves and transfers until physical up.
+func _poll_monitor_pointer() -> void:
+	_update_monitor_pointer(DisplayServer.mouse_get_position(), (DisplayServer.mouse_get_button_state() & MOUSE_BUTTON_MASK_LEFT) != 0)
+
+
+func _update_monitor_pointer(screen: Vector2, down: bool) -> void:
+	if not _pressed or not _dragging: return
+	var view: Control = host.workspace_view
+	view.pointer_screen = screen
+	if screen != _monitor_pointer:
+		_monitor_pointer = screen
+		_drag_to(screen, view.layout_point(screen) - (_start_rect.position + _grab_offset))
+	if not down:
+		_finish_mouse_drag()
+
+
+func _finish_mouse_drag() -> void:
+	if not _drop_subtab():
+		if _transfer: host.application.finish_drag(host.workspace_view.pointer_screen)
+		elif _dragging: host.workspace_view.finish_window_move(key)
+	_cancel_drag()
+
+
 func _drag_to(screen: Vector2, delta: Vector2) -> void:
 	var app: Node = host.application
+	var hit: Node = app._window_at(screen)
+	var group: Node = host.get_window().get_meta(&"monitor_subtabs", null) if host.get_window().has_meta(&"monitor_subtabs") else null
+	if not _detach and group != null and hit != null:
+		var window: Window = hit.get_window()
+		if window != _drag_monitor and window in group.windows.values():
+			_drag_monitor = window
+			if OS.get_name() == "macOS" and not app.scripted_pointer and not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+				if not get_tree().process_frame.is_connected(_poll_monitor_pointer):
+					_monitor_pointer = screen
+					get_tree().process_frame.connect(_poll_monitor_pointer)
+			window.grab_focus()
 	# Over its own tab's content the window simply moves. Tab bars, other tabs
 	# (opened by hovering), sessions panels, other windows and the desktop are transfers.
-	var local: bool = not _detach and app._window_at(screen) == host \
+	var local: bool = not _detach and hit == host \
 			and host.workspace_layout.active == host.workspace_layout.containing(key) \
 			and not app._within_bar(host, screen) \
 			and preload("res://scenes/session/SessionPanelDrag.gd").hit(app, screen, host).is_empty()
@@ -1156,7 +1198,7 @@ func _drop_subtab() -> bool:
 	var anchor: int = group.families[family].values()[0]
 	app.drag.previews.erase(group)
 	app.release_pane_drag()
-	group.drop_group.call_deferred(host, key, target, anchor, placement, live)
+	group.drop_group.call_deferred(host, key, target, anchor, placement, live, receiver)
 	return true
 
 
@@ -1172,14 +1214,16 @@ func _input(event: InputEvent) -> void:
 		abort_drag()
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventMouse and _monitor_pointer.is_finite() and get_tree().process_frame.is_connected(_poll_monitor_pointer):
+		# Focus changes may also synthesize a release while the button is held.
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			_poll_monitor_pointer()
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if not event.pressed and (_pressed or _resizing):
 			var finished_resize := _resizing
 			if finished_resize: host.workspace_view.agent_links.tools.finish_edit()
-			if not _drop_subtab():
-				if _transfer: host.application.finish_drag(host.workspace_view.pointer_screen)
-				elif _dragging: host.workspace_view.finish_window_move(key)
-			_cancel_drag()
+			_finish_mouse_drag()
 			if finished_resize: host.session_backend.move_pane(host, key, Vector2.INF)
 			# Let the header receive its release and relinquish GUI capture.
 		elif event.pressed:

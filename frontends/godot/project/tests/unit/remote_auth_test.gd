@@ -172,45 +172,54 @@ func test_storage_warning_is_per_connection_deduplicated_and_cleared() -> void:
 	source.free()
 	other.free()
 
-func test_storage_banner_names_server_and_affected_save() -> void:
+func test_storage_card_tracks_the_affected_server_and_save() -> void:
 	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	var notices := preload("res://scenes/AppNotifications.gd").new()
+	client.notifications = notices
+	client.host = Node.new()
 	client.connection.display_name = "Office"
 	client.connection.storage_status = {"checkpoint": "quota"}
 	client._refresh_storage()
-	var panel: Node = client.storage_rows.get_child(0)
-	var label := panel.find_children("*", "Label", true, false)[0] as Label
-	expect(label.text.contains("Office") and label.text.contains("Checkpoints") and label.text.contains("Storage quota exceeded"),
-		"Banner identifies the host, failed save and quota")
-	expect(panel.find_children("*", "Button", true, false).size() == 1, "The affected server has a retry action")
-	client.connection.lost_connection = true
+	var card := preload("res://scenes/NotificationCard.gd").new()
+	card.configure(notices.history[0])
+	expect(card.body.text.contains("Office") and card.body.text.contains("Checkpoints") and card.body.text.contains("Storage quota exceeded"),
+		"Notification identifies the host, failed save and quota")
+	expect(card.entry.retry.get_object() == client.connection and card.retry_button.visible, "Retry targets the affected server")
+	client.connection.storage_status = {"recovery": "full"}
 	client._refresh_storage()
-	expect(client.storage_rows.get_child_count() == 0, "Disconnected peers have no workspace banner")
-	client.connection.lost_connection = false
-	client.connection.storage_status = {}
+	card.refresh()
+	expect(notices.history.size() == 1 and card.body.text.contains("Session recovery"), "Changed faults update the same notice")
+	client.connection.storage_status.clear()
 	client._refresh_storage()
-	expect(client.storage_rows.get_child_count() == 0, "Successful saves remove the banner")
+	card.refresh()
+	expect(card.entry.resolved and not card.retry_button.visible, "Recovery retires the retry action")
+	card.free()
+	client.host.free()
+	client.host = null
 	client._exit_tree()
 	client.free()
+	notices.free()
 
 func test_unlock_records_only_persistent_disconnects_in_history() -> void:
 	var client := preload("res://scenes/remote/RemoteClient.gd").new()
 	var notices := preload("res://scenes/AppNotifications.gd").new()
 	client.notifications = notices
+	client.host = Node.new()
 	client.connection.lost_connection = true
 	client._set_disconnect_notice_deferred(true)
-	expect(client.storage_rows.get_child_count() == 0, "A sleeping socket does not flash a disconnect row")
+	expect(notices.history.is_empty(), "A sleeping socket does not flash a disconnect row")
 	client.connection.lost_connection = false
 	client.connection.storage_status = {"recovery": "full"}
 	client._refresh_storage()
-	expect(client.storage_rows.get_child_count() == 1, "A connected peer reports full storage immediately after unlock")
+	expect(notices.history.size() == 1, "A connected peer reports full storage immediately after unlock")
 	client.connection.storage_status.clear()
 	client._set_disconnect_notice_deferred(false)
-	expect(notices.history.is_empty(), "A recovered connection stays quiet when the grace period expires")
+	expect(notices.history.size() == 1 and notices.history[0].resolved, "A recovered connection stays quiet when the grace period expires")
 	client.connection.lost_connection = true
 	client._set_disconnect_notice_deferred(true)
 	client._set_disconnect_notice_deferred(false)
 	client._refresh_storage()
-	expect(client.storage_rows.get_child_count() == 0 and notices.history.size() == 1 and notices.history[0].count == 1,
+	expect(notices.history.size() == 2 and notices.history[1].count == 1,
 		"A persistent outage records one history event across refreshes")
 	notices.clear_history()
 	client._refresh_storage()
@@ -219,6 +228,8 @@ func test_unlock_records_only_persistent_disconnects_in_history() -> void:
 	client.connection.lost_connection = true
 	client._refresh_storage()
 	expect(notices.history.size() == 1, "A later loss after recovery records a new event")
+	client.host.free()
+	client.host = null
 	notices.free()
 	client._exit_tree()
 	client.free()

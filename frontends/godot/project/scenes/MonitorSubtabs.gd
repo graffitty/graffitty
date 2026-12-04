@@ -449,9 +449,11 @@ func created_tab(peer: Node, pane: int) -> void:
 	var family := family_of(peer.pane_tab(state, pane))
 	if family >= 0: select_family(family)
 
-func drop_group(host: Node, key: String, target: int, anchor: int, placement: Dictionary, live: Node2D) -> void:
+func drop_group(host: Node, key: String, target: int, anchor: int, placement: Dictionary, live: Node2D, receiver: Node) -> void:
 	await move_group(host, key, target, placement, anchor)
 	if is_instance_valid(live): live.finish()
+	if is_instance_valid(receiver) and receiver.get_window().has_focus() and receiver.workspace_layout.containing(key) == receiver.workspace_layout.active:
+		receiver.focus_pane(key)
 
 func move_group(host: Node, key: String, target: int, placement := {}, anchor := -1) -> void:
 	if transferring or stopping or switching_session: return

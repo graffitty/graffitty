@@ -21,7 +21,7 @@ func test_inspector_coalesces_changes_and_does_not_poll_hidden_or_unrelated_queu
 	record(graph.queue_log, event("a"), "sent", false)
 	expect(inspector.refresh_count == count, "Queue bursts do not rebuild the tree synchronously")
 	inspector._flush_refresh()
-	expect(inspector.refresh_count == count + 1 and inspector.rows[0].status == "sent", "A coalesced refresh shows the latest delivery state")
+	expect(inspector.refresh_count == count + 1 and inspector.rows.is_empty(), "A coalesced refresh shows the latest delivery state")
 	count = inspector.refresh_count
 	var other := event("b")
 	other.target = "t3"
@@ -37,7 +37,7 @@ func test_inspector_coalesces_changes_and_does_not_poll_hidden_or_unrelated_queu
 	# Unit windows are outside a SceneTree, which normally sends this event.
 	inspector.visibility_changed.emit()
 	inspector._flush_refresh()
-	expect(inspector.rows.size() == 2, "Reopening catches changes made while hidden")
+	expect(inspector.rows.size() == 1, "Reopening catches changes made while hidden")
 	inspector._disconnect_graph()
 	expect(not graph.queue_log.changed.is_connected(inspector._journal_changed), "Inspector releases its journal subscription")
 	inspector.free()
@@ -60,16 +60,21 @@ func test_connection_inspector_updates_in_place_and_excludes_other_wires() -> vo
 	inspector.edge_key = key
 	inspector.refresh(true)
 	expect(inspector.rows.size() == 1 and inspector.summary.text.contains("pane t1"), "Wire inspector shows only its connection with public pane names")
-	expect(inspector.events.get_root().get_first_child().get_text(0).begins_with("[ ]"), "Pending delivery starts unchecked")
+	expect(inspector.events.get_root().get_first_child().get_text(0) == "queued in Graffitty", "Pending delivery starts unchecked")
 	expect(g.queues["t2"].size() == 1, "Opening the inspector does not consume input")
-	var item_id := inspector.events.get_root().get_first_child().get_instance_id()
 	g.ack("t2", sent.result.event_id, "delivered")
 	inspector.refresh()
-	expect(inspector.events.get_root().get_first_child().get_instance_id() == item_id, "Delivery status updates preserve the existing TreeItem")
-	expect(inspector.rows.size() == 1 and inspector.events.get_root().get_first_child().get_text(0).begins_with("[x]"), "The same row becomes sent")
-	expect(inspector.selected == sent.result.event_id and inspector.details.text.contains("queued in Graffitty") and inspector.details.text.contains("sent to receiver"), "Selection and full transition history survive updates")
-	expect(not inspector.details.text.contains("private"), "Inspection does not expose message contents")
-	inspector.pending_only.button_pressed = true
+	expect(inspector.rows.is_empty(), "Delivered event leaves the pending tab")
+	inspector._change_tab(false)
+	var item := inspector.events.get_root().get_first_child()
+	expect(item.get_text(0) == "sent to receiver" and item.collapsed, "History starts with a collapsed delivery")
+	item.collapsed = false
+	var lines := PackedStringArray()
+	for child in item.get_children(): lines.append(child.get_text(0))
+	var timeline := "\n".join(lines)
+	expect(inspector.selected == sent.result.event_id and "queued in Graffitty" in timeline and "sent to receiver" in timeline, "Expanded row shows transition history")
+	expect(not timeline.contains("private"), "Inspection does not expose message contents")
+	inspector._change_tab(true)
 	expect(inspector.rows.is_empty(), "Pending-only filter hides completed rows")
 	inspector.free()
 	g.free()

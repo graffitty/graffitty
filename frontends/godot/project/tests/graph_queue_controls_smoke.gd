@@ -30,8 +30,9 @@ func play() -> void:
 		inspector.budget_scope.selected == 1 and inspector.limit_editor.editable,
 		"Empty connection offers an editable New runs budget",
 	)
-	check(not inspector.empty.visible and not inspector.details.visible and not inspector.budget_note.visible,
+	check(inspector.empty.visible and not inspector.settings.visible and not inspector.budget_note.visible,
 		"An empty connection shows its controls without explanatory text")
+	inspector.settings.show()
 	inspector.limit_editor.text = "50"
 	inspector.limit_editor.text_changed.emit("50")
 	inspector.apply_limit_button.pressed.emit()

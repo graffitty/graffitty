@@ -88,8 +88,8 @@ def assemble(godot: pathlib.Path, output: pathlib.Path) -> None:
         "CFBundleDisplayName": "Graffitty",
         "CFBundleIconFile": "Graffitty.icns",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.0.10",
-        "CFBundleVersion": "10",
+        "CFBundleShortVersionString": "0.0.11",
+        "CFBundleVersion": "11",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSServices": [{

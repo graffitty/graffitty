@@ -24,6 +24,35 @@ impl Journal {
             .get(id)
             .is_some_and(|row| row["pending"] == true && matches!(row["status"].as_str(), Some("queued in Codex" | "queue acceptance unconfirmed")))
     }
+    pub fn contains(&self, id: &str) -> bool { self.entries.contains_key(id) }
+
+    pub fn cancellation_requested(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|row| row["pending"] == true &&
+            row["status"].as_str().is_some_and(|s| s.starts_with("cancellation pending: ")))
+    }
+
+    pub fn matching_ids(&self, edge: &str, revision: u64, pending: bool, ids: Option<&HashSet<String>>) -> HashSet<String> {
+        self.entries.iter().filter(|(id, row)| row["edge"] == edge
+            && row["edge_revision"].as_u64().is_some_and(|r| r >= revision)
+            && row["pending"] == pending && ids.is_none_or(|ids| ids.contains(*id)))
+            .map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn remove_finished(&mut self, ids: &HashSet<String>) {
+        self.finished.retain(|id| !ids.contains(id));
+        self.entries.retain(|id, _| !ids.contains(id));
+    }
+
+    pub fn request_removal(&mut self, ids: &HashSet<String>, queued: &HashSet<String>) {
+        for id in ids {
+            if self.cancellation_requested(id) { continue; }
+            if let Some(event) = self.entries.get(id).cloned() {
+                if queued.contains(id) { self.record(&event, "cancelled: user request", false); }
+                else { self.record(&event, "cancellation pending: user request", true); }
+            }
+        }
+    }
+
     /// Keep pending native submissions and queued events with their receiver.
     /// A queued event may already have a prompt-start transition before RPC ack.
     pub fn transfer_pending(&mut self, receivers: &HashSet<String>, queued: &HashSet<String>, target: &mut Self) -> HashSet<String> {

@@ -27,8 +27,8 @@ func _record(entry: Dictionary) -> void:
 	if history.size() > MAX_HISTORY: _seen.erase(history.pop_front().event_id)
 	posted.emit(entry)
 
-## Disconnects share one history card. Owner zero keeps the workspace quiet.
-func record_disconnect(server_name: String) -> void:
+## Group simultaneous disconnects into one workspace and history card.
+func record_disconnect(server_name: String, owner: Node) -> void:
 	const KEY := "server-disconnects"
 	var entry: Dictionary = _seen.get(KEY, {})
 	var fresh := entry.is_empty()
@@ -42,6 +42,7 @@ func record_disconnect(server_name: String) -> void:
 		servers.append(server_name)
 	entry.servers = servers
 	entry.body = ", ".join(servers)
+	entry.owner = owner.get_instance_id()
 	entry.count += 1
 	entry.time = Time.get_datetime_string_from_system(false, true)
 	if fresh:
@@ -50,6 +51,31 @@ func record_disconnect(server_name: String) -> void:
 		history.erase(entry)
 		history.append(entry)
 		updated.emit(entry)
+
+func update_storage(peer: Node, server_name: String, owner: Node) -> void:
+	var entry: Dictionary = peer.storage_notice
+	var faults: Dictionary = peer.storage_status
+	if peer.lost_connection or faults.is_empty():
+		if not entry.is_empty():
+			entry.resolved = true
+			peer.storage_notice = {}
+			updated.emit(entry)
+		return
+	if not is_instance_valid(owner): return
+	if not entry.is_empty() and entry.faults == faults: return
+	var fresh := entry.is_empty() or not history.has(entry)
+	if fresh:
+		serial += 1
+		entry = {"id": serial, "event_id": "", "owner": owner.get_instance_id(),
+			"timeout": DEFAULT_TIMEOUT, "level": "warning", "body": server_name,
+			"time": Time.get_datetime_string_from_system(false, true),
+			"retry": peer.request_action.bind("storage_retry"), "resolved": false}
+		peer.storage_notice = entry
+	entry.faults = faults.duplicate()
+	entry.title = "Storage full" if faults.values().has("full") else "Storage quota exceeded"
+	entry.localization = {"title": entry.title}
+	if fresh: _record(entry)
+	else: updated.emit(entry)
 
 func clear_history() -> void:
 	history.clear()

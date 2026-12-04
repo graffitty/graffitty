@@ -16,9 +16,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let listener = TcpListener::bind("127.0.0.1:0")?;
     std::fs::write(
-        directory.join("ready.json"),
+        directory.join("ready.tmp"),
         json!({"port":listener.local_addr()?.port()}).to_string(),
     )?;
+    std::fs::rename(directory.join("ready.tmp"), directory.join("ready.json"))?;
     let (mut socket, _) = listener.accept()?;
     socket.set_nodelay(true)?;
     let mut graph = Graph::default();
