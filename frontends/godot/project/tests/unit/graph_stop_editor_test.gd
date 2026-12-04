@@ -125,7 +125,7 @@ func test_stop_editor_applies_clears_and_preserves_unsaved_edits() -> void:
 	editor._ready()
 	editor.bind_graph(graph, key)
 	expect(
-		editor.mode.selected == Editor.NEVER and editor.status.text == "No stop time.",
+		editor.mode.selected == Editor.NEVER and not editor.status.visible,
 		"Connections have no deadline by default",
 	)
 	editor.mode.select(Editor.AT)
@@ -155,7 +155,7 @@ func test_stop_editor_applies_clears_and_preserves_unsaved_edits() -> void:
 	editor.mode.item_selected.emit(Editor.NEVER)
 	editor._apply()
 	expect(
-		float(graph.edges[key].get("stop_at", 0)) == 0 and editor.status.text == "No stop time.",
+		float(graph.edges[key].get("stop_at", 0)) == 0 and not editor.status.visible,
 		"Disabling the option clears the deadline",
 	)
 	graph.disconnect_edge(graph.edges[key])

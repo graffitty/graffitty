@@ -53,7 +53,8 @@ func _run() -> void:
 		overlay.cards[0].animation.custom_step(0.1)
 		check(overlay.cards[0].modulate.a > 0 and overlay.cards[0].modulate.a < 1, locale + " fades through intermediate opacity")
 		overlay.cards[0].animation.play()
-		await create_timer(0.3).timeout
+		await overlay.cards[0].animation.finished
+		await process_frame
 		check(input.has_focus(), locale + " toast leaves typing focus alone")
 		check(root.get_visible_rect().encloses(overlay.cards[0].get_global_rect()), locale + " toast fits phone viewport")
 		if locale == "en-US": snapshot("phone-notification")
@@ -96,9 +97,27 @@ func _run() -> void:
 	await create_timer(0.3).timeout
 	check(overlay.cards.is_empty() and overlay.queue.is_empty(), "Clear dismisses active and queued cards")
 	language.set_language("fr", false)
-	overlay.open_history()
+	root.size = Vector2i(430, 900)
+	root.content_scale_size = root.size
 	var client := preload("res://scenes/remote/RemoteClient.gd").new()
 	client.notifications = service
+	client.host = host
+	client.connection.display_name = "Office"
+	client.connection.connected = true
+	client.connection.storage_changed.connect(client._refresh_storage)
+	client.connection._receive({"type": "storage_status", "status": {"checkpoint": "full", "recovery": "full"}})
+	await create_timer(0.35).timeout
+	var storage = overlay.cards[0]
+	check(storage.title.text == tr("Storage full") and storage.body.text.contains(tr("Session recovery")) and storage.retry_button.visible,
+		"French storage notification names the failed save and offers Retry")
+	check(root.get_visible_rect().encloses(storage.get_global_rect()), "Storage notification fits the phone viewport")
+	snapshot("phone-storage-notification")
+	overlay.open_history()
+	client.connection._receive({"type": "storage_status", "status": {}})
+	await create_timer(0.3).timeout
+	check(overlay.cards.is_empty() and not overlay.history_list.get_child(0).retry_button.visible,
+		"Saving successfully dismisses the card and retires Retry in history")
+	service.clear_history()
 	client.connection.free()
 	client.connection = preload("res://scenes/remote/FederatedConnection.gd").new()
 	client.federated = true
@@ -112,12 +131,12 @@ func _run() -> void:
 		peer.connected = true
 		peer._network_failed("Connection closed")
 		peer._network_failed("Retry failed")
-	check(client.storage_rows.get_child_count() == 0, "Fifteen lost servers leave the workspace clear")
+	client.host = null
 	client._exit_tree()
 	client.free()
 	await process_frame
 	var grouped = overlay.history_list.get_child(0)
-	check(overlay.cards.is_empty() and overlay.queue.is_empty(), "Disconnects never create workspace toasts")
+	check(overlay.cards.size() == 1 and overlay.queue.is_empty() and overlay.cards[0].body.text.contains("Office 15"), "Fifteen disconnects update one workspace notification")
 	check(overlay.history_list.get_child_count() == 1 and grouped.count_label.text == "(×15)",
 		"Fifteen disconnects update one visible history card")
 	check(grouped.title.text == tr("Server disconnected") and grouped.body.text.contains("Office 15"),

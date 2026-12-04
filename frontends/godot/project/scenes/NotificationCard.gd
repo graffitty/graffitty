@@ -14,6 +14,7 @@ var title := Label.new()
 var count_label: Label
 var stamp: Label
 var is_history := false
+var retry_button: Button
 var progress_bar: ProgressBar
 var progress_label: Label
 var mark: Mark
@@ -100,6 +101,13 @@ func configure(value: Dictionary, history := false) -> void:
 		body = label
 	body.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	column.add_child(body)
+	if value.has("retry"):
+		retry_button = Button.new()
+		retry_button.text = "Retry"
+		retry_button.focus_mode = Control.FOCUS_NONE
+		retry_button.pressed.connect(func():
+			if not entry.resolved and entry.retry.is_valid(): entry.retry.call())
+		column.add_child(retry_button)
 	if value.has("progress"):
 		progress_bar = ProgressBar.new()
 		progress_bar.show_percentage = false
@@ -111,6 +119,7 @@ func configure(value: Dictionary, history := false) -> void:
 	refresh()
 
 func refresh() -> void:
+	if retry_button != null: retry_button.visible = not entry.resolved and entry.retry.is_valid()
 	if stamp != null: stamp.text = str(entry.time).substr(11)
 	if count_label != null:
 		count_label.visible = entry.count > 1
@@ -139,6 +148,14 @@ func _refresh_text() -> void:
 		content = tr(str(sources.body))
 		var args: Array = sources.get("args", [])
 		if not args.is_empty(): content = content % args
+	if entry.has("faults"):
+		var targets := {"recovery": "Session recovery", "layout": "Workspace layout", "checkpoint": "Checkpoints"}
+		var lines := PackedStringArray()
+		if not content.is_empty(): lines.append(content)
+		for key in entry.faults:
+			var reason := "Storage quota exceeded" if entry.faults[key] == "quota" else "Storage full"
+			lines.append("%s · %s" % [tr(targets[key]), tr(reason)])
+		content = "\n".join(lines)
 	body.text = content if is_history or content.length() <= 500 else content.left(500) + "…"
 
 func _notification(what: int) -> void:

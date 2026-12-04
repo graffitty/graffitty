@@ -20,8 +20,8 @@ var _applying := false
 
 
 func _ready() -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
 	add_child(row)
 	var label := Label.new()
 	label.text = "Stop"
@@ -214,7 +214,7 @@ func refresh() -> void:
 	if _dirty:
 		return
 	if deadline <= 0.0:
-		_set_status("No stop time.")
+		_set_status("")
 	elif graph.connection_expired(edge):
 		_set_status("Stop time reached. Clear it or choose a later time.")
 	else:

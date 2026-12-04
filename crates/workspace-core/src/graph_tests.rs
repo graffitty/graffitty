@@ -330,6 +330,35 @@ fn graph() -> Graph {
     }
     g
 }
+#[test]
+fn inspector_deletion_scopes_ids_and_all_to_the_source_wire_and_generation() {
+    let mut g = graph();
+    let mut request = g.edges["t1/out>t2/in"].clone();
+    for id in [2, 3] {
+        g.dispatch(1, "graph.send", &json!({"to":format!("t{id}"),"text":"one","run_id":"run"})).unwrap();
+    }
+    let other = g.queues["t3"][0]["event_id"].clone();
+    request["pending"] = json!(true);
+    request["event_ids"] = json!([other]);
+    g.dispatch(1, "graph.queue.delete", &request).unwrap();
+    assert_eq!(g.queues["t3"].len(), 1);
+    request.as_object_mut().unwrap().remove("event_ids");
+    request["all_count"] = json!(2);
+    assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
+    request["all_count"] = json!(1);
+    assert!(g.dispatch(3, "graph.queue.delete", &request).is_err());
+    g.dispatch(1, "graph.queue.delete", &request).unwrap();
+    assert!(g.queues["t2"].is_empty());
+    assert_eq!(g.queues["t3"].len(), 1);
+    assert_eq!(g.runs["run"], 2);
+    request["pending"] = json!(false);
+    g.dispatch(1, "graph.queue.delete", &request).unwrap();
+    assert_eq!(g.journal.snapshot("t1/out>t2/in")["events"], json!([]));
+    g.dispatch(1, "graph.disconnect", &request).unwrap();
+    g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","from_port":"out","to_port":"in"})).unwrap();
+    assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
+}
+
 fn send(g: &mut Graph, run: &str) -> Result<Value> {
     g.dispatch(
         1,

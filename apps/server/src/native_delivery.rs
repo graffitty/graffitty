@@ -34,7 +34,7 @@ pub(super) fn move_record(record: &mut Value, source: &str, target: &str, moved:
 
 pub(super) fn allowed(graph: &Graph, record: &Value) -> bool {
     let event = &record["event"];
-    event["target"].as_str().is_some_and(|key| graph.nodes.contains_key(key)
+    !graph.cancellation_requested(event["event_id"].as_str().unwrap_or("")) && event["target"].as_str().is_some_and(|key| graph.nodes.contains_key(key)
         && record["inbox_generation"] == graph.inbox_generation(key)) && graph.allowed(event)
 }
 
@@ -64,13 +64,14 @@ pub(super) fn finish_submit(pending: &mut Pending, graphs: &mut HashMap<String, 
     let graph = graphs.get_mut(record["workspace"].as_str().unwrap_or(""));
     let authorized = graph.filter(|g| allowed(g, &record)
         && g.queues.get(&pane_address(id)).is_some_and(|q| q.iter().any(|e| e["event_id"] == event_id)));
+    let revoked = authorized.is_none();
     let submission = result["queuedSubmission"]["id"].as_str();
     let uncertain = result["acceptanceUnconfirmed"] == true;
     if submission.is_some() || uncertain {
         // Even a late acceptance of a revoked event needs its original target for cancellation.
         record["submission_id"] = json!(submission);
         pending.insert(event_id.as_str().unwrap_or("").to_owned(), Submission {
-            record, cancelling: false, process_ended: false, retry_at: None, retry_delay: Duration::from_secs(1),
+            record, cancelling: false, process_ended: false, retry_at: revoked.then(Instant::now), retry_delay: Duration::from_secs(1),
         });
     }
     if let Some(graph) = authorized {
@@ -99,16 +100,17 @@ pub(super) fn finish_poll(pending: &mut Pending, graphs: &mut HashMap<String, Gr
         let graph = graphs.get_mut(current["workspace"].as_str().unwrap_or(""));
         let final_status = match &status {
             CodexQueueStatus::Listed { submissions } => {
+                if submission.retry_at.is_some() { continue; }
                 let Some(g) = graph.filter(|g| allowed(g, current)) else { continue; };
                 if let Some(provider_id) = submissions.get(id) {
                     if current["submission_id"].is_null() {
                         current["submission_id"] = json!(provider_id);
-                        g.record_delivery(&current["event"], "queued in Codex", true);
+                        g.update_delivery(&current["event"], "queued in Codex", true);
                     }
                     continue;
                 }
                 let status = if current["submission_id"].is_null() { "delivery unconfirmed" } else { "started or removed in Codex" };
-                g.record_delivery(&current["event"], status, false);
+                g.update_delivery(&current["event"], status, false);
                 pending.remove(id);
                 continue;
             }
@@ -117,7 +119,7 @@ pub(super) fn finish_poll(pending: &mut Pending, graphs: &mut HashMap<String, Gr
                 "cancellation unconfirmed: original Codex process ended",
             CodexQueueStatus::ProcessEnded => "delivery unconfirmed: original Codex process ended",
         };
-        if let Some(graph) = graph { graph.record_delivery(&current["event"], final_status, false); }
+        if let Some(graph) = graph { graph.update_delivery(&current["event"], final_status, false); }
         pending.remove(id);
     }
 }
@@ -141,13 +143,47 @@ pub(super) fn finish_cancel(pending: &mut Pending, graphs: &mut HashMap<String, 
             format!("cancellation pending: {}", result["error"]["message"].as_str().unwrap_or("unconfirmed queue response"))
         }
     };
-    if let Some(graph) = graph { graph.record_delivery(&record["event"], &status, outcome.is_none()); }
+    if let Some(graph) = graph { graph.update_delivery(&record["event"], &status, outcome.is_none()); }
     if outcome.is_some() { pending.remove(id); }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_deletes_only_the_selected_submission_even_when_acceptance_arrives_late() {
+        for late in [false, true] {
+            let mut graph = Graph::default();
+            for id in [1, 2] {
+                graph.add(id, "Agent".into());
+                graph.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart","pid":id})).unwrap();
+            }
+            let mut wire = graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+            for text in ["delete", "keep"] { graph.dispatch(1, "graph.send", &json!({"to":"t2","text":text})).unwrap(); }
+            let event = graph.queues["t2"][0].clone();
+            let id = event["event_id"].as_str().unwrap();
+            let record = json!({"workspace":"one","id":2,"event":event,"inbox_generation":graph.inbox_generation("t2")});
+            let mut graphs = HashMap::from([("one".into(), graph)]);
+            let mut pending = HashMap::new();
+            let reply = json!({"queuedSubmission":{"id":"provider-id"}});
+            if !late { finish_submit(&mut pending, &mut graphs, record.clone(), &reply); }
+            wire["pending"] = json!(true);
+            wire["event_ids"] = json!([id]);
+            graphs.get_mut("one").unwrap().dispatch(1, "graph.queue.delete", &wire).unwrap();
+            if late { finish_submit(&mut pending, &mut graphs, record, &reply); }
+            let (_, cancel) = cancellations(&mut pending, &graphs).pop().unwrap();
+            assert_eq!(cancel["event"]["event_id"], id);
+            finish_cancel(&mut pending, &mut graphs, &cancel, &json!(CodexCancelOutcome::Deleted));
+            let graph = graphs.get_mut("one").unwrap();
+            assert_eq!(graph.receipts.last().unwrap()["status"], "cancelled in Codex");
+            wire["pending"] = json!(false);
+            graph.dispatch(1, "graph.queue.delete", &wire).unwrap();
+            assert_eq!(graph.queues["t2"].len(), 1);
+            assert_ne!(graph.queues["t2"][0]["event_id"], id);
+            assert_eq!(graph.dispatch(1, "graph.queue", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
+        }
+    }
 
     #[test]
     fn ambiguous_add_is_cancellable_before_or_after_reconciliation() {

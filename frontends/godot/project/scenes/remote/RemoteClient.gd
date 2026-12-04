@@ -69,7 +69,6 @@ var _session_request_generation := 0
 var endpoint := LineEdit.new()
 var secret: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var status := Label.new()
-var storage_rows := VBoxContainer.new()
 var notifications: Node
 var resume_disconnect_timer: Timer
 var defer_disconnect_notice := false
@@ -164,21 +163,13 @@ func _ready() -> void:
 	connection.terminal_received.connect(_frame)
 	connection.terminal_input_received.connect(_input_activity)
 	connection.resources_received.connect(_resources)
-	var overlay := CanvasLayer.new()
-	overlay.layer = 12
-	add_child(overlay)
-	overlay.add_child(storage_rows)
 	if OS.has_feature("mobile"):
 		resume_disconnect_timer = Timer.new()
 		resume_disconnect_timer.one_shot = true
 		resume_disconnect_timer.wait_time = preload("res://scenes/remote/RemoteConnection.gd").RESUME_GRACE_MSEC / 1000.0
 		add_child(resume_disconnect_timer)
 		resume_disconnect_timer.timeout.connect(_set_disconnect_notice_deferred.bind(false))
-	storage_rows.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	storage_rows.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	storage_rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	connection.storage_changed.connect(_refresh_storage)
-	get_node("/root/Localization").changed.connect(_refresh_storage)
 	connection.state_changed.connect(_status)
 	if connection.has_signal("video_transport_changed"):
 		# The status line warns while browser video falls back to the WebSocket.
@@ -442,36 +433,21 @@ func _set_disconnect_notice_deferred(value: bool) -> void:
 	_refresh_storage()
 
 func _refresh_storage() -> void:
-	for row in storage_rows.get_children():
-		storage_rows.remove_child(row)
-		row.queue_free()
+	if notifications == null: return
+	var owner := host
+	if is_inside_tree() and (not is_instance_valid(owner) or not owner.presentation_active):
+		for candidate in get_node("/root/TerminalApplication").hosts:
+			if is_instance_valid(candidate) and candidate.is_inside_tree() and candidate.presentation_active:
+				owner = candidate
+				if candidate.get_window().has_focus(): break
 	var peers: Array = connection.connections if federated else [connection]
 	for peer in peers:
 		var name_text := str(peer.display_name)
 		if name_text.is_empty(): name_text = str(peer.server_hostname)
-		if peer.lost_connection:
-			if not defer_disconnect_notice and not peer.disconnect_reported and notifications != null:
-				peer.disconnect_reported = true
-				notifications.record_disconnect(name_text)
-			continue
-		if peer.storage_status.is_empty(): continue
-		var panel := PanelContainer.new()
-		storage_rows.add_child(panel)
-		var column := VBoxContainer.new()
-		panel.add_child(column)
-		var label := Label.new()
-		column.add_child(label)
-		var lines := PackedStringArray()
-		if not name_text.is_empty(): lines.append(name_text)
-		for key in peer.storage_status:
-			var target: String = {"recovery": tr("Session recovery"), "layout": tr("Workspace layout"), "checkpoint": tr("Checkpoints")}[key]
-			var reason := tr("Storage quota exceeded") if peer.storage_status[key] == "quota" else tr("Storage full")
-			lines.append("%s · %s" % [target, reason])
-		var retry := Button.new()
-		retry.text = tr("Retry")
-		retry.pressed.connect(func(): peer.request_action("storage_retry"))
-		column.add_child(retry)
-		label.text = "\n".join(lines)
+		notifications.update_storage(peer, name_text, owner)
+		if peer.lost_connection and not defer_disconnect_notice and not peer.disconnect_reported and is_instance_valid(owner):
+			peer.disconnect_reported = true
+			notifications.record_disconnect(name_text, owner)
 
 func _status(message: String) -> void:
 	if is_instance_valid(host):
@@ -560,6 +536,7 @@ func _clear_desktop_mirrors() -> void:
 func _bind_host() -> void:
 	if host_bound: return
 	host_bound = true
+	_refresh_storage()
 	if not federated and host.application.opens_windows():
 		host.server_chooser = server_chooser
 		host.application.desktop_client_ready(self)
@@ -1667,8 +1644,12 @@ func _exit_tree() -> void:
 		host = null
 	connection.set_block_signals(true)
 	connection.disconnect_remote()
+	if is_instance_valid(notifications):
+		var peers: Array = connection.connections if federated else [connection]
+		for peer in peers:
+			if not peer.storage_notice.is_empty(): notifications.update_storage(peer, "", null)
 	# Startup validation can exit before _ready attaches these owned nodes.
-	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, storage_rows, view_save_timer]:
+	for node in [connection, dialog, empty_session, endpoint, secret, status, remember, view_save_timer]:
 		if is_instance_valid(node) and node.get_parent() == null: node.free()
 
 

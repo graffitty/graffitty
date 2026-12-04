@@ -57,8 +57,19 @@ func _posted(entry: Dictionary) -> void:
 	_fill()
 
 func _updated(entry: Dictionary) -> void:
+	var here := int(entry.owner) == host.get_instance_id()
+	var resolved := bool(entry.get("resolved", false))
+	if resolved or not here: queue.erase(entry)
+	var showing := queue.has(entry)
 	for card in cards:
-		if card.entry.id == entry.id and not card.leaving: card.refresh()
+		if card.entry.id != entry.id or card.leaving: continue
+		if resolved or not here: _dismiss(card)
+		else:
+			card.refresh()
+			showing = true
+	if here and not showing and entry.has("count"):
+		queue.append(entry)
+		_fill()
 	for card in history_list.get_children():
 		if card is Card and card.entry.id == entry.id:
 			card.refresh()

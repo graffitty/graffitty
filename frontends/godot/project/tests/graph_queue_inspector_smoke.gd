@@ -44,12 +44,37 @@ func run() -> void:
 	check(inspector.rows.size() == 1 and graph.queues["t2"].size() == 1, "Inspector observes without consuming the event")
 	graph.ack("t2", sent.result.event_id, "delivered")
 	await create_timer(0.4).timeout
-	check(inspector.events.get_root().get_first_child().get_text(0).begins_with("[x]"), "Visible row updates to sent automatically")
+	inspector.history_tab.pressed.emit()
+	check(inspector.events.get_root().get_first_child().get_text(0) == inspector.tr("sent to receiver"), "Visible row updates to sent automatically")
+	inspector._row_delete(inspector.events.get_root().get_first_child(), 1, 0, MOUSE_BUTTON_LEFT)
+	await process_frame
+	check(graph.queue_log.snapshot().events.is_empty(), "Row trash removes the selected history entry on the server")
+	for i in 64: graph.enqueue("t1", "t2", "test", "message", "", "", "out", "in")
+	inspector.pending_tab.pressed.emit()
+	check(inspector.rows.size() == 64 and inspector.bulk.icon != null, "Pending tab exposes its queue and bulk trash action")
+	inspector.checked[inspector.rows[0].event_id] = true
+	inspector.checked[inspector.rows[1].event_id] = true
+	inspector._update_delete()
+	inspector.bulk.pressed.emit()
+	check(inspector.confirm_delete.visible and "2" in inspector.confirm_delete.dialog_text, "Bulk confirmation identifies the two checked messages")
+	inspector.confirm_delete.hide()
+	inspector.confirm_delete.confirmed.emit()
+	await process_frame
+	check(graph.queues["t2"].size() == 62, "Selected deletion removes only those two pending messages")
 	if DisplayServer.get_name() != "headless":
+		var original_locale: String = TranslationServer.get_locale()
+		root.get_node("Localization").set_language("ko", false)
+		await process_frame
 		await RenderingServer.frame_post_draw
-		root.get_texture().get_image().save_png("/tmp/queue-inspector.png")
+		inspector.get_texture().get_image().save_png("/tmp/queue-inspector.png")
+		root.get_node("Localization").set_language(original_locale.replace("_", "-"), false)
 	check(inspector.size.y >= 400 and inspector.size.y <= mini(720, root.size.y), "Dialog stays within a usable height")
 	check(inspector.run_budget.get_global_rect().end.y < inspector.size.y and inspector.stop_editor.get_global_rect().end.y < inspector.size.y, "Run budget and stop-time controls remain inside the dialog")
+	inspector.bulk.pressed.emit()
+	inspector.confirm_delete.hide()
+	inspector.confirm_delete.confirmed.emit()
+	await process_frame
+	check(graph.queues["t2"].is_empty() and graph.queue_log.snapshot().events.size() == 64, "Delete all clears pending and retains cancellation history")
 	inspector.hide()
 	click.button_index = MOUSE_BUTTON_RIGHT
 	click.position = (overlay.links[0].points[0] + overlay.links[0].points[-1]) * 0.5

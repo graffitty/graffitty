@@ -77,15 +77,15 @@ commands as shells; only local history may relaunch commands.
 
 Free space on the server shown in the warning, then select **Retry**. If the
 warning says **Storage quota exceeded**, free space owned by the server user
-or increase that user's quota. The warning names the affected save and clears
-when that save succeeds. Open terminals can continue showing output and
+or increase that user's quota. The notification names each affected save. You can also find **Retry** in
+**View → Notifications** until the server saves successfully. Open terminals can continue showing output and
 receiving input while Graffitty's recovery files cannot be written. Programs
 inside a terminal can still fail when they need to write their own files.
 
 A newly attached client sees the current warnings for that server. If the
-connection drops before the server reports a cause, **Notifications** records the
-disconnection. Repeated losses share one entry with a count and the affected
-server names. Retrying an offline server leaves the count unchanged. Graffitty detects storage failures during file operations
+connection drops before the server reports a cause, a **Server disconnected** notification appears in the workspace.
+Repeated losses share one card. Open **View → Notifications** for the count
+and affected server names. Retrying an offline server leaves the count unchanged. Graffitty detects storage failures during file operations
 without checking free space on a timer.
 
 If the device displaying a remote workspace cannot save its view, open

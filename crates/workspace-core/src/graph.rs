@@ -256,12 +256,19 @@ impl Graph {
     pub fn inbox_generation(&self, key: &str) -> u64 {
         self.inbox_generations.get(key).copied().unwrap_or_default()
     }
+    pub fn cancellation_requested(&self, id: &str) -> bool { self.journal.cancellation_requested(id) }
     pub fn native_pending(&self, id: &str) -> bool { self.journal.native_pending(id) }
     pub fn record_delivery(&mut self, event: &Value, status: &str, pending: bool) {
         self.journal.record(event, status, pending);
         self.receipts.retain(|receipt| receipt["event_id"] != event["event_id"]);
         self.receipts.push(json!({"event_id":event["event_id"],"source":event["source"],"target":event["target"],"edge":event_key(event),"edge_revision":event["edge_revision"],"status":status}));
         if self.receipts.len() > self.settings.receipts { self.receipts.remove(0); }
+    }
+    pub fn update_delivery(&mut self, event: &Value, status: &str, pending: bool) {
+        // A late provider reply can settle its worker after the user cleared history.
+        if self.journal.contains(string(event, "event_id")) {
+            self.record_delivery(event, status, pending);
+        }
     }
     pub fn delivery_prompt(&self, event: &Value) -> String {
         message_prompt(&self.exposed_event(event))
@@ -977,6 +984,40 @@ impl Graph {
             }
             "graph.list" => Ok(self.snapshot()),
             "graph.queue" => Ok(self.journal.snapshot(string(p, "edge"))),
+            "graph.queue.delete" => {
+                if p["from"] != key { return Err("Queue belongs to another source pane".into()); }
+                let edge = edge_key(p);
+                let revision = p["created_revision"].as_u64().ok_or("Missing connection revision")?;
+                if self.edges.get(&edge).is_none_or(|e| e["created_revision"] != revision) {
+                    return Err("Connection changed".into());
+                }
+                let pending = p["pending"].as_bool().ok_or("Missing queue selection")?;
+                let ids = match (p.get("event_ids"), p.get("all_count")) {
+                    (Some(ids), None) => Some(serde_json::from_value::<HashSet<String>>(ids.clone()).map_err(|_| "Invalid event IDs")?),
+                    (None, Some(count)) if count.as_u64().is_some_and(|n| n > 0) => None,
+                    _ => return Err("Select events or all".into()),
+                };
+                let ids = self.journal.matching_ids(&edge, revision, pending, ids.as_ref());
+                if p["all_count"].as_u64().is_some_and(|count| count != ids.len() as u64) {
+                    return Err("Queue changed. Review the list and try again.".into());
+                }
+                if pending {
+                    let mut removed = HashSet::new();
+                    if let Some(queue) = self.queues.get_mut(string(p, "to")) {
+                        queue.retain(|event| {
+                            let id = string(event, "event_id");
+                            if !ids.contains(id) { return true; }
+                            removed.insert(id.to_owned());
+                            false
+                        });
+                    }
+                    self.journal.request_removal(&ids, &removed);
+                } else {
+                    self.journal.remove_finished(&ids);
+                    self.receipts.retain(|r| !ids.contains(string(r, "event_id")));
+                }
+                Ok(json!({"ok":true}))
+            }
             "graph.run.default" | "graph.run.limit" | "graph.run.reset" => {
                 let run = string(p, "run_id");
                 if method != "graph.run.default" && !self.runs.contains_key(run) {
@@ -1322,6 +1363,9 @@ impl Graph {
                     queue[index]["progress"]["status"] = status.clone();
                 }
                 let status_text = status.as_str().unwrap_or("delivered");
+                if !self.journal.contains(string(&event, "event_id")) {
+                    return Ok(json!({"ok":true}));
+                }
                 let pending = method == "graph.progress" || matches!(status_text, "queued in Codex" | "queue acceptance unconfirmed");
                 let journal_status = if method == "graph.progress" {
                     format!("{}: {}", status_text, string(p, "message"))
