@@ -10,6 +10,9 @@ func command(bytes: String, cell: Vector2i) -> bool:
 	while terminal.get_cursor_cell() != cell and Time.get_ticks_msec() < deadline: await process_frame
 	return check(terminal.get_cursor_cell() == cell, "Real PTY moves cursor to " + str(cell))
 
+func active_renderer(world: Node) -> Node:
+	return world.terminal_effects if world.terminal_effects != null else world.effects_2d
+
 func capture(name: String) -> void:
 	RenderingServer.force_draw(false)
 	root.get_texture().get_image().save_png(directory.path_join(name + ".png"))
@@ -42,7 +45,7 @@ func play() -> void:
 	var release: Callable = host.effect_control.hold(["camera.zoom", "camera.tilt", "camera.drift", "camera.shake", "sheet.ripple", "sheet.curvature"])
 	await hold(1.0)
 	overlay.hide()
-	var renderer: Node = host.world.terminal_effects if host.world.terminal_effects != null else host.world.effects_2d
+	var renderer: Node = active_renderer(host.world)
 	var trace: Array = []
 	for style in ["smear", "blaze", "lightning"]:
 		await configure(style, "none")
