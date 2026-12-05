@@ -455,10 +455,17 @@ func fit_connected() -> void:
 		i += 1
 	frame_keys(keys)
 
-func draw_selection(painter: Node2D) -> void:
-	if not overlay.editing: return
+func outlined_panes() -> Array:
+	var keys := selection() if overlay.editing else []
 	if view != null:
-		for key in selection():
+		var focused: String = view.host.pane_focus
+		if view.pane_rects.has(focused) and view.host.is_chromium_pane(focused) and focused not in keys:
+			keys.append(focused)
+	return keys
+
+func draw_selection(painter: Node2D) -> void:
+	if view != null:
+		for key in outlined_panes():
 			if view.pane_rects.has(key):
 				var rect: Rect2 = view.pane_rects[key]
 				var pane_scale := 1.0
