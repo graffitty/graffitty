@@ -508,7 +508,8 @@ func _canvas_raster_zoom() -> float:
 		return _use_raster_zoom(1.0)
 	if is_overview():
 		_use_raster_zoom(1.0)
-		return maxf(world._navigation_camera_zoom(), 0.05)
+		var zoom: float = world._navigation_camera_zoom()
+		return maxf(_displayed_camera_zoom(zoom) if world._adaptive_framing_enabled() else zoom, 0.05)
 
 	var controller: float = world.fx_cam_zoom * world.gesture_zoom
 	if OS.has_feature("android") or OS.has_feature("ios"):
@@ -1344,6 +1345,7 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 			previous = {}
 	_cancel_main_magnet()
 	var was_main := not overview
+	_take_over_adaptive_navigation()
 	_begin_navigation()
 	_zoomed_by_user()
 	_fit_return = { }
@@ -1442,6 +1444,7 @@ func inspect_pane(key: String) -> void:
 	if not pane_rects.has(key):
 		return
 	host.focus_pane(key)
+	_take_over_adaptive_navigation()
 	_begin_navigation()
 	_zoomed_by_user()
 	var target := _inspection_target(key)
@@ -2824,13 +2827,31 @@ func _cancel_inspect() -> void:
 		_invalidate_headers()
 
 
+## Move the displayed framing into navigation before the next camera update.
+## Comparing the same sheet span preserves the world's authored perspective.
+func _take_over_adaptive_navigation() -> void:
+	var world: Node = host.world
+	if world == null or not world.has_method("take_over_adaptive_camera") or not world.take_over_adaptive_camera(): return
+	var midpoint := size * .5
+	var anchor := canvas_point_at(midpoint)
+	var span := Vector2(0, 32)
+	var shown := view_point(anchor + span).distance_to(view_point(anchor - span))
+	var pan_only := not overview or is_equal_approx(navigation_zoom, _departure_zoom)
+	overview = true
+	world._apply_camera_fx()
+	var reference := view_point(anchor + span).distance_to(view_point(anchor - span))
+	if is_finite(shown) and is_finite(reference) and shown > 0 and reference > 0:
+		navigation_zoom *= shown / reference
+		world._apply_camera_fx()
+		navigation_center += anchor - canvas_point_at(midpoint)
+		world._apply_camera_fx()
+	if pan_only: _departure_zoom = navigation_zoom
+
+
 func _begin_magnetic_navigation() -> void:
 	_fit_return = { }
 	_cancel_inspect()
-	if host.world != null and host.world.has_method("interrupt_adaptive_camera") and host.world.interrupt_adaptive_camera():
-		# Keep the reference already under the frozen adaptive correction.
-		# Adopting the displayed zoom here would apply that correction twice.
-		_leave_main(navigation_zoom)
+	_take_over_adaptive_navigation()
 	# Accumulate finger movement behind the detent so small events can escape it.
 	# A new gesture starts from the visible view, never an old hidden offset.
 	var now := Time.get_ticks_msec()

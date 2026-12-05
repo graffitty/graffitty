@@ -18,7 +18,7 @@ impl SceneAdaptiveProjection {
     #[func]
     fn reset(&mut self) { self.filter = Default::default(); }
     #[func]
-    fn interrupt(&mut self) { self.filter.interrupt(); }
+    fn take_over_navigation(&mut self) -> bool { self.filter.take_over_navigation() }
     #[func]
     fn resume(&mut self) { self.filter.resume(); }
     #[func]

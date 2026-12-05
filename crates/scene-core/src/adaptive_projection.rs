@@ -43,6 +43,17 @@ impl AdaptiveProjection {
         self.interrupted = true;
     }
 
+    /// The caller transfers the displayed framing to manual navigation.
+    /// Subsequent gesture samples already use that reference.
+    pub fn take_over_navigation(&mut self) -> bool {
+        if self.interrupted {
+            return false;
+        }
+        self.current = Correction::default();
+        self.interrupt();
+        true
+    }
+
     pub fn resume(&mut self) {
         self.interrupted = false;
     }
@@ -186,6 +197,28 @@ mod tests {
         filter.target(manual, manual, Vec3::ZERO);
         filter.advance(1.0 / 60.0, 10.0, 1.5);
         assert_ne!(filter.apply(manual, Vec3::ZERO), moved);
+    }
+
+    #[test]
+    fn takeover_applies_the_adopted_manual_frame_exactly_once() {
+        let base = Frame {
+            transform: Pose::from_xyz(0.0, 0.0, 4.0),
+            rect: [-0.5, -0.5, 1.0, 1.0],
+        };
+        let fitted = Frame { transform: Pose::from_xyz(0.5, 0.2, 2.0), ..base };
+        let mut filter = AdaptiveProjection::default();
+        filter.target(base, fitted, Vec3::ZERO);
+        filter.advance(0.1, 1.0, 1.0);
+        let shown = filter.apply(base, Vec3::ZERO);
+        assert_ne!(shown, base);
+        assert!(filter.take_over_navigation());
+        assert!(!filter.take_over_navigation());
+        filter.target(shown, fitted, Vec3::ZERO);
+        filter.advance(1.0, 1.0, 1.0);
+        assert_eq!(filter.apply(shown, Vec3::ZERO), shown);
+        filter.resume();
+        filter.advance(0.1, 1.0, 1.0);
+        assert_ne!(filter.apply(shown, Vec3::ZERO), shown);
     }
 
     #[test]

@@ -70,6 +70,9 @@ both axes at small and large scales:
   terminal output and the typing idle timeout must not move the camera again.
   Fresh typing resumes adaptive framing smoothly from that view. Repeat while
   adaptive zoom is returning to rest and with Android/iOS touch navigation.
+  After a trackpad pinch, the pane title should retain its normal displayed
+  size and the sheet should stay sharp through idle. Fit the pane without
+  switching tabs and check that it reaches the same frame as a fresh fit.
 
 RustDesk mobile's free-offset navigation is the reference; earlier bound-clamping
 behavior is a regression, not an acceptance requirement.

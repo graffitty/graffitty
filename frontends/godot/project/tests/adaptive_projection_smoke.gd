@@ -88,6 +88,7 @@ func run() -> void:
 			check(host.switch_world(path), path + " loads for manual takeover")
 			await create_timer(.3).timeout
 		check_manual_takeover(host, path)
+		await check_trackpad_fit(host, path)
 		await check_prefix_settle(client, host, path)
 	client.queue_free()
 	await process_frame
@@ -110,6 +111,8 @@ func same_points(a: PackedVector2Array, b: PackedVector2Array) -> bool:
 
 
 func advance_camera(world: Node, typing: bool) -> void:
+	# The fixture steps the controllers with the normal world process paused.
+	world.navigation_camera_active = world.host.workspace_view.uses_navigation_camera()
 	var sheet: Vector2 = world._sheet_size()
 	for controller in [world.fx_camera, world.navigation_camera]:
 		controller.advance(1.0 / 60, sheet * .4, sheet, Vector2.ONE, 1, 0, 0, 0, typing, .5)
@@ -143,7 +146,7 @@ func check_manual_takeover(host: Node, path: String) -> void:
 			world._adaptive_content_rect = Rect2(sheet * .25, sheet * .25)
 			for i in 30: advance_camera(world, true)
 			var before := displayed_points(world)
-			check(world.interrupt_adaptive_camera(), path + " can interrupt adaptive framing")
+			view._take_over_adaptive_navigation()
 			world._apply_camera_fx()
 			check(same_points(before, displayed_points(world)), path + " interruption does not snap")
 			# Resume so the public navigation method must interrupt on its own.
@@ -166,6 +169,57 @@ func check_manual_takeover(host: Node, path: String) -> void:
 			else: world._on_effect_typed(Vector2(.4, .4))
 			for i in 30: advance_camera(world, true)
 			check(not same_points(manual, displayed_points(world)), path + " fresh typing resumes adaptive framing")
+
+
+func check_trackpad_fit(host: Node, path: String) -> void:
+	var view: Control = host.workspace_view
+	var world: Node = host.world
+	var sheet: Vector2 = world._sheet_size()
+	view._cancel_main_magnet()
+	view.overview = true
+	view.navigation_zoom = .7
+	view.navigation_center = sheet * .5
+	world.navigation_camera_active = true
+	for controller in [world.fx_camera, world.navigation_camera]:
+		controller.reset(sheet)
+		controller.adaptive_enabled = true
+		controller.adaptive_zoom_in_seconds = .5
+		controller.adaptive_target = Vector3(sheet.x * .4, sheet.y * .4, 3)
+	world._adaptive_content_rect = Rect2(sheet * .3, sheet * .15)
+	for i in 45: advance_camera(world, true)
+	var at := Vector2(view.size) * Vector2(.53, .55)
+	var anchor: Vector2 = view.canvas_point_at(at)
+	var initial_scale: float = view._displayed_camera_zoom(1)
+	var event := InputEventMagnifyGesture.new()
+	event.factor = 1.2
+	event.position = view.get_global_transform_with_canvas() * at
+	root.push_input(event, true)
+	var scale_after: float = view._displayed_camera_zoom(1)
+	check(absf(scale_after / initial_scale - event.factor) < .02, path + " trackpad pinch scales the displayed frame once")
+	check(view.view_point(anchor).distance_to(at) < 2, path + " trackpad pinch keeps the point under the fingers")
+	await process_frame
+	await process_frame
+	var title: Control = view.pane_titles[host.pane_focus]
+	var pane: Control = view.panes[host.pane_focus]
+	var start: Vector2 = pane.get_transform() * title.position
+	var end := start + Vector2.DOWN * 20.0 * title.scale.y * pane.scale.y
+	var height: float = view.view_point(start).distance_to(view.view_point(end))
+	check(absf(height - 20.0) < 1, "%s pinched title projects at its intended size (%.2f px for 20)" % [path, height])
+	check(absf(view._canvas_raster_zoom() / scale_after - 1) < .04, path + " manual raster density matches the displayed scale")
+	# Idle changes the automatic destination while the user keeps this view.
+	for controller in [world.fx_camera, world.navigation_camera]:
+		controller.adaptive_target = Vector3(sheet.x * .5, sheet.y * .5, 1)
+	for i in 180: advance_camera(world, false)
+	check(absf(view._canvas_raster_zoom() / scale_after - 1) < .04, path + " idle cannot lower the pinched view's raster density")
+	var target: Dictionary = view._inspection_target(host.pane_focus)
+	view.toggle_fit_pane(host.pane_focus)
+	await create_timer(.6).timeout
+	check(is_equal_approx(view.navigation_zoom, float(target.zoom)) and view.navigation_center.distance_to(target.center) < 1,
+		path + " Fit reaches the requested pane center and scale")
+	var fitted := settle_points(world)
+	world.fx_camera.reset_projection()
+	world._apply_camera_fx()
+	check(points_distance(fitted, settle_points(world)) < 1, path + " Fit lands without a residual typing correction")
 
 
 func key(code: Key, unicode: int, control := false) -> void:

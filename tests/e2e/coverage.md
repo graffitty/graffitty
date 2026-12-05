@@ -1451,6 +1451,14 @@ side-dock-relevant edits. No visual review or physical-device run was performed.
 
 ## Adaptive typing zoom
 
+2026-12-05: macOS Metal passed all 104 adaptive projection fixture checks.
+A Godot magnify event sent through the window during adaptive zoom kept a
+20-pixel title span at 20 pixels in Flat 2D and Flat 3D. On the previous code
+it reached 60 pixels in both. The fitted view reached the requested center
+and scale, and idle preserved raster density. This run used injected trackpad
+events. The separate raster smoke test reported the same terminal grid and
+font-metric failures before and after the change.
+
 2026-11-14: manual pan, wheel zoom and pinch interrupt the Rust adaptive
 projection at its displayed correction. Content changes and the idle return
 cannot restart it; fresh typing resumes it. Both Flat 2D and Flat 3D use the
