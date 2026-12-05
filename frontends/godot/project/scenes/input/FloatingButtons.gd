@@ -84,12 +84,13 @@ func add(id: String, button: Button, anchor: Vector2, press := Callable(), relea
 
 ## Share hold timing, touch ownership, haptics and saved positioning with an
 ## externally owned surface. Its handles can have distinct release actions.
-func add_surface(id: String, surface: Control, anchor: Vector2, handles: Dictionary) -> void:
+func add_surface(id: String, surface: Control, anchor: Vector2, handles: Dictionary, pointer_input: Callable) -> void:
 	for handle in handles:
 		handle.gui_input.connect(_surface_input.bind(id, handle, handles[handle]))
 	_register(id, surface, anchor, Callable(), Callable(), true, Callable(), Callable())
 	# Wide surfaces must stay within bounds even while held at an edge.
 	entries[id]["scale_feedback"] = false
+	entries[id]["pointer_input"] = pointer_input
 
 
 func _surface_input(event: InputEvent, id: String, handle: Control, release: Callable) -> void:
@@ -145,7 +146,10 @@ func _catcher_input(event: InputEvent, id: String, catcher: Window) -> void:
 	var button: Control = entries[id].button
 	var forwarded: InputEventMouse = event.duplicate()
 	forwarded.position = button.get_global_transform().affine_inverse() * (Vector2(catcher.position) + event.position)
-	_button_input(forwarded, id)
+	if entries[id].has("pointer_input"):
+		entries[id].pointer_input.call(forwarded)
+	else:
+		_button_input(forwarded, id)
 
 
 ## Keep each catcher exactly over its visible button, following animation.
