@@ -17,7 +17,6 @@ func apply_appearance(dialog: Node) -> void:
 	dialog.canceled.emit()
 	await process_frame
 	terminal.grab_focus()
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	await hold(.1)
 
 func cell_point(cell: Vector2) -> Vector2:
@@ -28,6 +27,12 @@ func cell_point(cell: Vector2) -> Vector2:
 func snap(name: String) -> void:
 	capture(name)
 	host.sessions[host.active_session_id].vp.get_texture().get_image().save_png(directory.path_join(name + "-terminal.png"))
+
+func await_window_focus(window: Window) -> bool:
+	var deadline := Time.get_ticks_msec() + 5000
+	while not window.has_focus() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	return check(window.has_focus(), "Native window receives keyboard focus")
 
 func play() -> void:
 	directory = OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
@@ -73,10 +78,17 @@ func play() -> void:
 	snap("appearance-details-selection-red")
 	await click(cell_point(Vector2(12.5,3.5)))
 	dialog = await open_appearance()
+	await apply_appearance(dialog)
+	await point_at(cell_point(Vector2(12.5,3.5)))
+	snap("appearance-details-before-outline")
+	var top := host.workspace_view.window_point(host.workspace_view.terminal_origin(host.pane_focus)) as Vector2
+	FileAccess.open(directory.path_join("terminal-top"), FileAccess.WRITE).store_string(str(floori(top.y)))
+	dialog = await open_appearance()
 	dialog.outline.button_pressed = true
 	dialog.numbers.text_outline_width.text = "1"
 	dialog.colors.text_outline_color.color = Color.RED
 	await apply_appearance(dialog)
+	await point_at(cell_point(Vector2(12.5,3.5)))
 	snap("appearance-details-outline")
 	dialog = await open_appearance()
 	dialog.outline.button_pressed = false
@@ -92,10 +104,21 @@ func play() -> void:
 	await apply_appearance(dialog)
 	if not await command("\u001b[?25h\u001b[2 q\u001b[8;12H", Vector2i(11,7)): return
 	snap("appearance-details-application-block")
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	var window: Window = host.get_window()
+	var sibling := Window.new()
+	sibling.force_native = true
+	sibling.size = Vector2i(160, 100)
+	window.add_child(sibling)
+	sibling.show()
+	sibling.grab_focus()
+	if not await await_window_focus(sibling): return
+	if not check(not window.has_focus(), "Terminal window loses focus"): return
 	await process_frame
 	snap("appearance-details-unfocused")
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	sibling.hide()
+	sibling.queue_free()
+	window.grab_focus()
+	if not await await_window_focus(window): return
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("on"))
 	dialog.numbers.cursor_blink_interval_ms.text = "180"

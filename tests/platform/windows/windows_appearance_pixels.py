@@ -29,13 +29,18 @@ def compare(directory, mode):
         return box
     if mode == 'details':
         prefix = 'appearance-details-'
-        before, selected, red, outline = [load(prefix+n) for n in ('before','selected','selection-red','outline')]
+        before, selected, red, outline = [load(prefix+n) for n in ('before-outline','selected','selection-red','outline')]
         green_mask, red_mask = mask(selected, 1), mask(red, 0)
         check(count(green_mask)>100 and equal(green_mask,red_mask), 'Selection changes actual identical glyph pixels from green to red')
         check(equal(mask(selected,2),mask(red,2)) and count(mask(red,2))>100, 'Blue selection background stays unchanged')
         outline_box = ImageChops.difference(before,outline).getbbox()
-        check(count(mask(outline,0))>20 and outline_box is not None and outline_box[3]<120, 'Red outline is confined to the terminal glyph run')
-        check(equal(load(prefix+'before',False).crop((0,0,1600,120)),load(prefix+'outline',False).crop((0,0,1600,120))), 'Text outline leaves title and menu pixels identical')
+        red, green, blue = outline.split()
+        red_ink = ImageChops.subtract(red, ImageChops.lighter(green, blue)).point(lambda x: 255 if x > 64 else 0)
+        check(count(red_ink)>20 and outline_box is not None and outline_box[3]<120, 'Red outline is confined to the terminal glyph run')
+        window = load(prefix+'before-outline',False)
+        top = int((directory/'terminal-top').read_text())
+        header = (0, 0, window.width, top)
+        check(0 < top < window.height and equal(window.crop(header),load(prefix+'outline',False).crop(header)), 'Text outline leaves title and menu pixels identical')
         block, hollow, unfocused, hidden = [mask(load(prefix+n),0) for n in ('application-block','hollow','unfocused','hidden')]
         box = block.getbbox()
         check(box is not None and count(block)==(box[2]-box[0])*(box[3]-box[1]), 'Application block fills its cursor rectangle')
