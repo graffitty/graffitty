@@ -45,6 +45,22 @@ func run():
   var safe := DisplayServer.window_get_safe_title_margins(root.get_window_id())
   var scale := root.get_final_transform().get_scale()
   check(absf(strip.navigation.all_tabs.position.x * scale.x - safe.x - 8 * scale.x) < 1, 'Native traffic-light margin uses the current display scale')
+ if DisplayServer.get_name() == 'macOS' and root.extend_to_title:
+  var windowed_inset: float = strip.navigation.all_tabs.position.x
+  root.mode = Window.MODE_FULLSCREEN
+  await create_timer(1.5).timeout
+  check(strip.navigation.all_tabs.position.x < windowed_inset, 'Fullscreen reclaims traffic-light space')
+  var restored_buttons := func():
+   var safe := DisplayServer.window_get_safe_title_margins(root.get_window_id())
+   if safe.x > 0:
+    strip._sync_window_frame()
+    var scale := root.get_final_transform().get_scale()
+    check(absf(strip.navigation.all_tabs.position.x - 8 - safe.x / scale.x) < 1, 'Restored buttons immediately reserve their native inset')
+  root.titlebar_changed.connect(restored_buttons)
+  root.mode = Window.MODE_WINDOWED
+  await create_timer(1.5).timeout
+  root.titlebar_changed.disconnect(restored_buttons)
+  check(is_equal_approx(strip.navigation.all_tabs.position.x, windowed_inset), 'Leaving fullscreen restores traffic-light space without another resize')
  strip.navigation.next_tabs.pressed.emit()
  await process_frame
  check(strip.tabs.scroll_horizontal > 0, 'Next arrow reveals offscreen tabs')
