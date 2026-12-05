@@ -197,8 +197,9 @@ void *gv_surface_receive(void *receiver, uint32_t *width, uint32_t *height) {
     IOSurfaceRef surface = IOSurfaceLookupFromMachPort(m->surface.name);
     mach_msg_destroy(&m->header);
     if (!surface) return NULL;
+    // Chromium sends backing pixels: a 4096-point viewport can be 8192 pixels on Retina.
     if (m->width != IOSurfaceGetWidth(surface) || m->height != IOSurfaceGetHeight(surface) ||
-        m->width < 16 || m->height < 16 || m->width > 4096 || m->height > 4096 ||
+        m->width < 16 || m->height < 16 || m->width > 8192 || m->height > 8192 ||
         IOSurfaceGetPixelFormat(surface) != 'BGRA') {
         CFRelease(surface); return NULL;
     }
