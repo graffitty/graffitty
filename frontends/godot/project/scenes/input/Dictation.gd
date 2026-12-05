@@ -44,6 +44,8 @@ var generation := 0
 var press_started := -1
 var press_finger := -1
 var press_stopping := false
+var swipe_enter := false
+var send_enter := false
 var press_position := Vector2.ZERO
 var mic_position := Vector2.ZERO
 ## Whether the floating microphone button is shown (client.toml `[touch] buttons`).
@@ -216,11 +218,13 @@ func _press() -> void:
 
 func _drag(delta: Vector2) -> bool:
 	if press_started < 0: return false
-	var distance := maxf(0, -delta.x)
+	var upward := floating != null and -delta.y > absf(delta.x) and delta.y < 0
+	var distance := maxf(0, -delta.y if upward else -delta.x)
 	var threshold := 80.0
-	button.global_position = mic_position + Vector2(-minf(distance, threshold), 0)
+	swipe_enter = upward and distance >= threshold
+	button.global_position = mic_position + (Vector2.UP if upward else Vector2.LEFT) * minf(distance, threshold)
 	slide_hint.modulate.a = 1.0 - minf(distance / threshold, 1.0)
-	if distance >= threshold:
+	if not upward and distance >= threshold:
 		# FloatingButtons owns cancellation and the animated return to its anchor.
 		if floating == null: discard()
 		return true
@@ -228,7 +232,8 @@ func _drag(delta: Vector2) -> bool:
 
 func _release() -> void:
 	if press_started < 0: return
-	var should_stop := press_stopping or Time.get_ticks_msec() - press_started >= 350
+	send_enter = swipe_enter
+	var should_stop := send_enter or press_stopping or Time.get_ticks_msec() - press_started >= 350
 	_reset_gesture()
 	_refresh()
 	if should_stop: _finish_and_send()
@@ -236,6 +241,7 @@ func _release() -> void:
 func _reset_gesture() -> void:
 	if press_started >= 0 and floating == null: button.global_position = mic_position
 	press_started = -1
+	swipe_enter = false
 	press_finger = -1
 	press_stopping = false
 	slide_hint.hide()
@@ -381,6 +387,7 @@ func _offer_key_settings() -> void:
 
 func _error(message: String) -> void:
 	failed = true
+	send_enter = false
 	submit_when_done = false
 	processing = false
 	status.text = message
@@ -417,16 +424,24 @@ func send() -> void:
 			_error("The destination pane is closed. Your draft is still here.")
 			return
 		var chromium: Node = host.chromiums[id]
-		if chromium.primary_target_id != chromium_tab:
-			_error("The chromium tab changed. Select the original tab before sending.")
-			return
+		var events := [{"method":"Input.insertText", "params":{"text":text}}]
+		if send_enter:
+			var enter := {"key":"Enter", "code":"Enter", "windowsVirtualKeyCode":13}
+			events.append({"method":"Input.dispatchKeyEvent", "params":enter.merged({"type":"keyDown", "text":"\r"})})
+			events.append({"method":"Input.dispatchKeyEvent", "params":enter.merged({"type":"keyUp"})})
 		dispatched = true
 		_refresh()
-		response = await connection.remote_call(chromium.tab_id, "chromium.input", {"chromium":target, "event":{"method":"Input.insertText", "params":{"text":text}}})
+		for event in events:
+			if not is_instance_valid(chromium) or chromium.primary_target_id != chromium_tab:
+				_error("The chromium tab changed. Select the original tab before sending.")
+				return
+			response = await connection.remote_call(chromium.tab_id, "chromium.input", {"chromium":target, "event":event})
+			if current != generation: return
+			if response.has("error"): break
 	elif host.sessions.has(id):
 		dispatched = true
 		_refresh()
-		response = await connection.remote_call(id, "pane.send", {"target":target, "text":text, "enter":false})
+		response = await connection.remote_call(id, "pane.send", {"target":target, "text":text, "enter":send_enter})
 	else:
 		_error("The destination pane is closed. Your draft is still here.")
 		return
@@ -440,6 +455,7 @@ func send() -> void:
 
 func discard() -> void:
 	generation += 1
+	send_enter = false
 	_reset_gesture()
 	if is_instance_valid(active_client): active_client.cancel()
 	active_client = null

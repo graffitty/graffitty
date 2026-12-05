@@ -771,6 +771,11 @@ Cancel/slide-away must discard the stream, and a new recording must reset codec
 state. Queue stalls, malformed/out-of-order batches, incomplete final batches,
 and the ten-minute decoded duration limit must fail without submitting text.
 
+With a terminal reading one line, hold the floating microphone, dictate, slide up
+and release. The final transcript must complete exactly one line. Repeat in a
+Chromium textarea and check for one trailing newline. Sliding back before
+release inserts just the words. Sliding left cancels.
+
 Use `tests/android/dictation_e2e.py` for real Godot/server transport with synthetic capture
 and a provider fixture; it also asserts that the wire payload is compressed.
 Rust codec/RPC tests cover exact decoded sample counts and protocol rejection.
