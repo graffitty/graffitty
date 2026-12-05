@@ -1483,6 +1483,8 @@ func begin_pane_drag(source: Node, pane: Control, key: String, detach := false) 
 		var item := Layout.find(tree, member)
 		if original.has(member): drag.rectangles[member] = original[member]
 		elif item.has("rect"): drag.rectangles[member] = item.rect
+	drag.wire_snapshot = LivePaneDrag.capture_wires(source.workspace_view, drag.keys)
+	drag.wire_origin = pane.position
 	drag.edges = []
 	for edge: Dictionary in pane_transfer_connections(source):
 		if edge.from in drag.keys and edge.to in drag.keys: drag.edges.append(edge.duplicate(true))
@@ -1700,7 +1702,7 @@ func _present_live_panes(source: Node, receiver: Node, held: Dictionary) -> void
 	var shown := held.duplicate()
 	for key in held:
 		if not Layout.find(tree, key).get("shown", true): shown.erase(key)
-	live_pane_drag.present(source.workspace_view, receiver.workspace_view, shown, drag.pane)
+	live_pane_drag.present(source.workspace_view, receiver.workspace_view, shown, drag.pane, drag.id, drag.wire_snapshot, drag.wire_origin)
 
 
 func _pane_group_drop_rectangles(anchor: Rect2) -> Dictionary:

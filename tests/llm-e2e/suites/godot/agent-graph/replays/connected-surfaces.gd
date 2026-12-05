@@ -76,9 +76,9 @@ func move_member(key: String, destination: int, label: String, cancel := false) 
 	view._apply_navigation()
 	view.save_navigation()
 	await hold(0.2)
-	var before: Dictionary = host.workspace_view.pane_rects.duplicate(true)
 	var previous: int = host.workspace_layout.containing(key)
 	await point_at(on(host.workspace_view.panes[key].handle))
+	var before: Dictionary = view.pane_rects.duplicate(true)
 	await press()
 	await point_at(overlay.pointer + Vector2(20, 10), 0.3)
 	await point_at(on(tab_button(tab_index_for(destination))), 0.8)
@@ -87,16 +87,17 @@ func move_member(key: String, destination: int, label: String, cancel := false) 
 	await hold(0.3)
 	var plan: Dictionary = host.workspace_view.preview_plan
 	check(plan.get("incoming", []).size() == group.size(), label + ": every connected surface is previewed")
-	check(host.workspace_view.layout_preview.connections.size() == topology_edges.size(), label + ": every ownership and graph wire is previewed")
+	check(visible_drag_wires() == topology_edges.size(), label + ": every ownership and graph wire is previewed")
 	if not plan.get("rectangles", {}).has(key):
 		await release()
 		return
 	var expected: Dictionary = plan.rectangles.duplicate(true)
-	var delta: Vector2 = expected[key].position - before[key].position
+	var displayed: Dictionary = app.live_pane_drag.rectangles
+	var delta: Vector2 = displayed[key].position - before[key].position
 	for member in group:
 		check(expected.has(member), label + ": preview includes " + member)
 		if not expected.has(member): continue
-		check((expected[member].position - before[member].position).is_equal_approx(delta) and expected[member].size.is_equal_approx(before[member].size), label + ": pre-drag geometry preserved " + member)
+		check(displayed[member].position.distance_to(before[member].position + delta) < .02 and displayed[member].size.is_equal_approx(before[member].size), label + ": pre-drag geometry preserved " + member)
 	await hold(0.6)
 	if cancel: await keys("escape")
 	await release()
@@ -107,6 +108,9 @@ func move_member(key: String, destination: int, label: String, cancel := false) 
 		check(host.workspace_layout.containing(member) == (previous if cancel else destination), label + ": whole group remains together " + member)
 		check(host.workspace_view.pane_rects.get(member, Rect2()).is_equal_approx(before[member] if cancel else expected.get(member, Rect2())), label + ": final rectangle matches " + member)
 	await invariant(label)
+
+func client_needs_window() -> bool:
+	return true
 
 func play() -> void:
 	await say("Prepare real connected surfaces")

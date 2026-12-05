@@ -566,6 +566,13 @@ func hover_header(key: String) -> Control:
 	return header
 
 
+## Retained strokes drawn by the live group after hovering a different tab.
+func visible_drag_wires() -> int:
+	if not is_instance_valid(app.live_pane_drag): return 0
+	var snapshot: Node2D = app.live_pane_drag.wire_snapshot
+	return snapshot.get_children().filter(func(wire): return wire.is_visible_in_tree() and not wire.commands.is_empty() and wire.draw_count > 0).size()
+
+
 ## Window point of a pane header action (`filetree`, `chromium`,
 ## `split_right`, `split_down`, `close`).
 ##
