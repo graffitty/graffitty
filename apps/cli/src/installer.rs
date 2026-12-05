@@ -200,8 +200,9 @@ fn interpreter(file: &Path) -> Command {
 
 /// Runs the script in this terminal and waits for it.
 fn run(script: &[u8], args: &[String], env: &[(&str, OsString)]) -> Result<()> {
-    let file = script_file(script)?;
-    let status = interpreter(file.path()).args(args).envs(env.iter().map(|(k, v)| (k, v))).status()?;
+    // PowerShell must reopen the script without a writer holding the file.
+    let path = script_file(script)?.into_temp_path();
+    let status = interpreter(path.as_ref()).args(args).envs(env.iter().map(|(k, v)| (k, v))).status()?;
     if !status.success() {
         return Err(format!("the installer failed ({status})").into());
     }
@@ -281,6 +282,12 @@ mod tests {
         assert_eq!(requested_tag("v0.2.0").unwrap(), "v0.2.0");
         assert!(requested_tag("main").is_err());
         assert_eq!(release_tag(Some("0.2.0"), "graffitty/bistro-world").unwrap(), "v0.2.0");
+    }
+
+    #[test]
+    fn foreground_installer_can_reopen_its_script() {
+        run(b"exit 0", &[], &[]).unwrap();
+        assert!(run(b"exit 3", &[], &[]).is_err());
     }
 
     #[test]
