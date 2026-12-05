@@ -132,9 +132,9 @@ func reset_projection() -> void:
 	_projection_dt = 0.0
 
 
-func interrupt_projection() -> void:
-	_projection.interrupt()
+func take_over_navigation() -> bool:
 	_projection_dt = 0.0
+	return _projection.take_over_navigation()
 
 
 func resume_projection() -> void:

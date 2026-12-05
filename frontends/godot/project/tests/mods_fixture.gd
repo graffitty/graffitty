@@ -6,6 +6,7 @@ const Service := preload("res://scenes/mods/ModService.gd")
 const PanelWindow := preload("res://scenes/mods/PanelWindow.gd")
 
 class View extends Control:
+	var overview := false
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO

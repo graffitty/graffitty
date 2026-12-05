@@ -26,14 +26,18 @@ class Band extends Base:
 	func default_dock_side() -> String: return default_side
 	func default_dock_row() -> String: return default_row
 class View extends Control:
+	var overview := false
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO
+	var inset_changes: Array[Vector4] = []
 	func _ready() -> void:
 		add_child(tab_bar)
 		tab_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 		tab_bar.offset_bottom = 34
-	func set_dock_insets(value: Vector4) -> void: insets = value
+	func set_dock_insets(value: Vector4) -> void:
+		if value != insets: inset_changes.append(value)
+		insets = value
 class Host extends Node:
 	var tiling_config := {"gap": 8.0}
 	var layout_root := Control.new()
@@ -145,6 +149,8 @@ func run() -> void:
 	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	root.content_scale_size = Vector2i.ZERO
 	root.content_scale_factor = 1
+	root.transparent = true
+	root.transparent_bg = true
 	root.size = Vector2i(1280, 800)
 	root.gui_embed_subwindows = false
 	var host := Host.new()
@@ -153,7 +159,10 @@ func run() -> void:
 	var space := Space.new()
 	space.state_path = OS.get_cache_dir().path_join("gft-dock-test-%d.json" % OS.get_process_id())
 	DirAccess.remove_absolute(space.state_path)
-	root.add_child(space)
+	var dock_layer := CanvasLayer.new()
+	dock_layer.layer = preload("res://scenes/WorkspaceLayers.gd").Order.DOCK
+	root.add_child(dock_layer)
+	dock_layer.add_child(space)
 	space.test_hosts = [host]
 	root.set_meta(&"list_dock_space", space)
 	await check_desktop_mouse_drag(space)
@@ -500,6 +509,98 @@ func run() -> void:
 	var dock_insets := host.workspace_view.insets
 	var saved_layout := FileAccess.get_file_as_string(space.state_path)
 	var status_rect := Rect2(status._desktop.position, status._desktop.size)
+	host.workspace_view.inset_changes.clear()
+	space.toggle_panels()
+	check(is_instance_valid(space._slide), "Cmd+B starts a transition with docked panels")
+	if is_instance_valid(space._slide):
+		var slide := space._slide
+		slide._tween.pause()
+		slide._tween.custom_step(slide.STEP_SECONDS * 3)
+		if DisplayServer.get_name() != "headless":
+			# A narrow marker makes a wrong sample coordinate visible in the framebuffer.
+			var marker := ColorRect.new()
+			host.workspace_view.add_child(marker)
+			var sample := Vector2(0.23, 0.71)
+			var source_point: Vector2 = slide.global_position + slide.size * sample
+			marker.color = Color(1, 0, 1, 0.5)
+			marker.size = Vector2(14, 14)
+			marker.global_position = source_point - marker.size / 2
+			# Draw *new* content inside the real bottom dock after the toggle.
+			var ink := Node2D.new()
+			status._desktop.add_child(ink)
+			ink.position = Vector2(status._desktop.size.x / 2, 3)
+			ink.draw.connect(func(): ink.draw_rect(Rect2(-4, -2, 8, 4), Color.LIME))
+			await RenderingServer.frame_post_draw
+			slide._tween.pause()
+			var image := root.get_texture().get_image()
+			var dest: Vector2 = slide._main.global_position + slide._main.size * sample
+			var pixel := Vector2i(dest * Vector2(image.get_size()) / root.get_visible_rect().size)
+			var color := image.get_pixelv(pixel)
+			check(color.r > 0.4 and color.b > 0.4 and color.g < 0.2, "Mid-animation Metal frame samples the live workspace at the scaled position")
+			check(absf(color.a - 0.5) < 0.03, "Sliding workspace preserves partial alpha (sample %s)" % color)
+			check(image.get_pixelv(pixel + Vector2i(20, 0)).a < 0.03, "Sliding workspace keeps empty pixels transparent")
+			var ink_at: Vector2 = ink.global_position + Vector2.DOWN * (dock_insets.w - slide._visual.w)
+			var ink_pixel := Vector2i(ink_at * Vector2(image.get_size()) / root.get_visible_rect().size)
+			var ink_color := image.get_pixelv(ink_pixel)
+			check(ink_color.g > 0.8 and ink_color.b < 0.2 and ink_color.r < 0.2, "Live dock content drawn after the toggle appears on the moving edge")
+			ink.queue_free()
+			marker.queue_free()
+		var middle: Vector4 = slide._visual
+		check(is_equal_approx(dock_insets.w - middle.w, 7.0), "Closing travels 1, 2 and 4 pixels over its first three ticks")
+		check(slide._main.size.y > slide.size.y - dock_insets.z - dock_insets.w and slide._main.size.y < slide.size.y, "Workspace scales through an intermediate height")
+		var bottom_moved := false
+		for item in slide._panels:
+			if item[2] == "bottom":
+				bottom_moved = item[1].position.y + slide.position.y > 0
+		check(bottom_moved, "Bottom dock moves down to hide")
+		space.toggle_panels()
+		check(space._slide == slide and slide._visual.is_equal_approx(middle), "Reversing a toggle keeps the current position")
+		slide._tween.custom_step(2.0)
+		check(space._slide == null and space.modulate.a == 1.0, "Showing finishes with live interactive panels")
+	check(host.workspace_view.inset_changes == [Vector4.ZERO, dock_insets], "Each toggle commits one final workspace inset")
+	space.toggle_panels()
+	space._slide._tween.custom_step(2.0)
+	check(not b._desktop.is_visible_in_tree() and not a.visible, "Finished hide conceals dock and floating windows")
+	space.toggle_panels()
+	var opening := space._slide
+	opening._tween.pause()
+	opening._tween.custom_step(opening.STEP_SECONDS * 2)
+	check(is_equal_approx(opening._visual.x, floorf(dock_insets.x / 4) + floorf((dock_insets.x - floorf(dock_insets.x / 4)) / 4)) and a.visible, "Dock opens fast while the floating window appears immediately")
+	if DisplayServer.get_name() != "headless":
+		var ink := Node2D.new()
+		b._list.add_child(ink)
+		ink.global_position = b._desktop.global_position + b._desktop.size * Vector2(0.8, 0.5)
+		ink.draw.connect(func(): ink.draw_rect(Rect2(-4, -4, 8, 8), Color.LIME))
+		await RenderingServer.frame_post_draw
+		var image := root.get_texture().get_image()
+		var center_pixel := Vector2i(opening._main.get_global_rect().get_center() * Vector2(image.get_size()) / root.get_visible_rect().size)
+		check(image.get_pixelv(center_pixel).a < 0.03, "Opening preserves the transparent workspace background")
+		var at: Vector2 = ink.global_position - Vector2.RIGHT * (dock_insets.x - opening._visual.x)
+		var color := image.get_pixelv(Vector2i(at * Vector2(image.get_size()) / root.get_visible_rect().size))
+		check(color.g > 0.8 and color.r < 0.2 and color.b < 0.2, "Opening sidebar displays live list content before it settles")
+		ink.queue_free()
+	opening._tween.custom_step(2.0)
+	host.workspace_view.overview = true
+	var fixed_marker := ColorRect.new()
+	host.workspace_view.add_child(fixed_marker)
+	fixed_marker.color = Color.CYAN
+	fixed_marker.size = Vector2(8, 8)
+	fixed_marker.position = Vector2(640, 360)
+	for hidden in [true, false]:
+		space.toggle_panels()
+		var dock_slide := space._slide
+		dock_slide._tween.pause()
+		dock_slide._tween.custom_step(dock_slide.STEP_SECONDS * 5)
+		check(dock_slide._main == null and not dock_slide._panels.is_empty(), "Overview animates only the docks (hidden=%s)" % hidden)
+		if DisplayServer.get_name() != "headless":
+			await RenderingServer.frame_post_draw
+			var image := root.get_texture().get_image()
+			var pixel := Vector2i(fixed_marker.get_global_rect().get_center() * Vector2(image.get_size()) / root.get_visible_rect().size)
+			var color := image.get_pixelv(pixel)
+			check(color.g > .8 and color.b > .8 and color.r < .2, "Overview marker stays at its screen pixel during dock motion")
+		dock_slide._tween.custom_step(2.0)
+	fixed_marker.queue_free()
+	host.workspace_view.overview = false
 	space.set_panels_hidden(true)
 	await process_frame
 	check(not status._desktop.is_visible_in_tree() and not space.visible, "Side panels and status bar hide together")

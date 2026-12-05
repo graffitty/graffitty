@@ -25,6 +25,12 @@ func expect_page(expression: String, label: String) -> bool:
 	check(false, label + ": " + str(value))
 	return false
 
+func chromium_has_outline() -> bool:
+	var rect := pane.get_transform() * Rect2(Vector2.ZERO, pane.size)
+	for command in host.workspace_view.agent_links.wire_layer.selection_commands:
+		if rect.is_equal_approx(command[1][1]): return true
+	return false
+
 func click_element(id: String) -> void:
 	var rect: Variant = await evaluate("(()=>{let r=document.getElementById(%s).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()" % JSON.stringify(id))
 	if not check(rect is Array and rect.size() == 2, "Find input target: " + id): return
@@ -77,10 +83,14 @@ func play() -> void:
 	await camera_at_rest()
 	pane = host.workspace_view.panes[key]
 	await colors("input-initial", Color("f020c0"), Color("20e0e0"))
+	if not await until(chromium_has_outline, "Focused Chromium draws the blue pane outline"): return
+	host.focus_pane(PaneAddress.key(owner))
+	if not await until(func(): return not chromium_has_outline(), "Leaving Chromium clears its focus outline"): return
 	pane.chrome.address.grab_focus()
 	await click(on(pane.header, Vector2(.3, .5)))
 	_send_key(KEY_RIGHT, 0, {})
 	if not await expect_page("seen.filter(e=>e.key==='ArrowRight').length===1", "Clicking the Chromium pane title sends the next key to the page"): return
+	if not await until(chromium_has_outline, "Clicking the title restores the Chromium focus outline"): return
 	await click_element("first")
 	await expect_page("document.activeElement===first", "Pointer click focuses first browser field")
 	await type("hello Chromium")
@@ -120,6 +130,7 @@ func play() -> void:
 	group.tree["physics"] = false
 	host.workspace_view.set_window_rect(key, Rect2(pane.position, Vector2(802, 602) + pane.size - pane.texture.size), true)
 	await camera_at_rest()
+	if not await until(chromium_has_outline, "Focus outline follows the resized Chromium pane"): return
 	await colors("input-resized", Color("f020c0"), Color("20e0e0"))
 	await click_element("button")
 	await expect_page("clicks===2", "Pointer mapping follows resized browser pane")

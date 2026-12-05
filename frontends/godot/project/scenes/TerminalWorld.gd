@@ -3505,12 +3505,10 @@ func _adaptive_framing_enabled() -> bool:
 	# Settling/holding zoom must ease its existing correction back to rest.
 	return fx_enabled and fx_cfg.scene.camera.zoom_mode == "adaptive"
 
-## Preserve the current fitted correction while the user moves its reference.
-## Fresh typing resumes fitting; output and idle transitions do not.
-func interrupt_adaptive_camera() -> bool:
-	if fx_cfg == null or not _adaptive_framing_enabled(): return false
-	fx_camera.interrupt_projection()
-	return true
+## Return true once per takeover, while the displayed frame can still be sampled.
+func take_over_adaptive_camera() -> bool:
+	return fx_cfg != null and _adaptive_framing_enabled() and fx_camera.take_over_navigation()
+
 
 func _adaptive_containment_active() -> bool:
 	var controller := navigation_camera if navigation_camera_active else fx_camera

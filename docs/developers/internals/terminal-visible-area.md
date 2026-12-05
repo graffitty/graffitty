@@ -108,6 +108,10 @@ Set the fitted target before consuming time; repeated projection/input queries
 must not advance it again. Interpolate lens at sheet-focus depth so lens/dolly
 cannot oppose each other. Input and rendering share the same displayed frame.
 Both renderers use the same filter. Typing ends by easing to rest.
+When manual navigation interrupts that motion, it adopts the displayed scale
+and center. The adaptive correction stays neutral until fresh typing. Pane
+titles and Fit to Pane use the resulting navigation frame, and the overview
+chooses its raster density from the displayed scale.
 
 Coverage excludes particles/glow/shadows and exact shader extrema. Curvature is
 sampled. Physical-device comfort and acceptance remain unverified.

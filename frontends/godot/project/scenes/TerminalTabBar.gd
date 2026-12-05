@@ -122,7 +122,6 @@ func _uses_native_title() -> bool:
 	return (
 		window.visible and not window.is_queued_for_deletion() and window.get_window_id() >= 0
 		and window.extend_to_title and not window.is_embedded() and get_viewport() == window
-		and window.mode not in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
 	)
 
 
@@ -131,7 +130,9 @@ func _sync_window_frame() -> void:
 		return
 	_syncing_frame = true
 	_title_margins = Vector3.ZERO
-	if DisplayServer.get_name() == "macOS" and get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]:
+	var macos := DisplayServer.get_name() == "macOS"
+	var fullscreen := get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
+	if macos and fullscreen:
 		var frame: RefCounted = ClassDB.instantiate("NativeWindowFrame")
 		frame.fullscreen_content(DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE, get_window().get_window_id()))
 	custom_minimum_size.y = 40.0 if OS.get_name() == "Windows" else TITLE_HEIGHT
@@ -145,7 +146,9 @@ func _sync_window_frame() -> void:
 		# Containers place children on whole logical pixels. A fractional native
 		# caption minimum otherwise leaves a sliver below the bottom-aligned tab.
 		custom_minimum_size.y = ceilf(maxf(custom_minimum_size.y, _title_margins.z))
-	elif _uses_native_title():
+	elif _uses_native_title() and (macos or not fullscreen):
+		# AppKit restores the buttons before Godot leaves fullscreen mode.
+		# The native margin already reflects whether those buttons exist.
 		# DisplayServer uses backing pixels; the strip lays out in UI points.
 		var transform := get_viewport().get_screen_transform() * get_global_transform_with_canvas()
 		var scale := transform.get_scale().abs()
@@ -190,6 +193,8 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	if not _uses_native_title() or not event is InputEventMouseButton:
+		return
+	if get_window().mode in [Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]:
 		return
 	if event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		DisplayServer.window_start_drag(get_window().get_window_id())
