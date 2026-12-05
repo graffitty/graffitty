@@ -437,14 +437,13 @@ func title_navigation_scale(_point: Vector2) -> float:
 
 
 func sheet_point_at(fraction: Vector2) -> Vector2:
-	var point := get_viewport().canvas_transform.affine_inverse() * (fraction * get_viewport().get_visible_rect().size)
-	return _saddle_uv(point / _sheet_size(),true) * _sheet_size()
+	return get_viewport().canvas_transform.affine_inverse() * (fraction * get_viewport().get_visible_rect().size)
 
 func sheet_window_fraction(point: Vector2) -> Vector2:
-	return (get_viewport().canvas_transform * (_saddle_uv(point / _sheet_size()) * _sheet_size())) / get_viewport().get_visible_rect().size
+	return (get_viewport().canvas_transform * point) / get_viewport().get_visible_rect().size
 
 func _cursor_window_point() -> Vector2:
-	return sheet_window_fraction(_camera_cursor_uv() * _sheet_size()) * get_viewport().get_visible_rect().size
+	return get_viewport().canvas_transform * (_camera_cursor_uv() * _sheet_size())
 
 func _typed_2d(_uv: Vector2) -> void:
 	fx_camera.resume_projection()
@@ -471,13 +470,14 @@ func _process_body(dt: float) -> void:
 	var target := 1.0 if fx_time-fx_last_key < fx_idle_after and fx_enabled else 0.0
 	var ramp := fx_enter_duration if target > fx_typing else fx_leave_duration
 	fx_typing = lerpf(fx_typing,target,1.0-pow(2.0,-10.0*dt/maxf(ramp,0.001)))
+	if absf(target - fx_typing) < 0.000001: fx_typing = target
 	var frame := _fx_frame(fx_typing)
 	var camera_typing := target > 0 and not camera_motion.moving and effect_control.camera_active()
 	var destination: Dictionary = fx_cfg.frame(str(fx_cfg.behavior.active_state if camera_typing else fx_cfg.behavior.rest_state))
 	destination = _controlled_frame(destination, true)
 	fx_cell_px = _terminal_cell_px()
 	_update_camera_follow_bounds()
-	_prepare_adaptive_camera(fx_camera)
+	_prepare_adaptive_camera(fx_camera, camera_typing)
 	fx_camera.advance(dt,_camera_cursor_center(),_sheet_size(),fx_cell_px,
 		float(destination["camera.zoom"]) if fx_enabled else 1.0,0.0,
 		float(destination["camera.drift_px"]) if fx_enabled else 0.0,float(destination["camera.drift_speed"]),

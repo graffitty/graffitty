@@ -1731,6 +1731,7 @@ func _update_ime_anchor() -> void:
 	## See `docs/developers/internals/korean-input.md`.
 	if term == null or not term.has_method("set_ime_anchor"):
 		return
+	if _floating() and host.is_chromium_pane(host.pane_focus): return
 	var point := _cursor_window_point()
 	if point.x < 0.0:
 		return
@@ -2676,12 +2677,13 @@ func _fx_frame(e: float) -> Dictionary:
 	## The two states the behaviour machine moves between, blended by the eased
 	## typing factor. Named, so a preset is not limited to idle/typing.
 	var rest: Dictionary = fx_cfg.frame(String(fx_cfg.behavior["rest_state"]))
+	if e == 0.0: return _controlled_frame(rest, false, rest)
 	var active: Dictionary = fx_cfg.frame(String(fx_cfg.behavior["active_state"]))
-	return _controlled_frame(fx_cfg.blend(rest, active, e))
+	return _controlled_frame(active if e == 1.0 else fx_cfg.blend(rest, active, e), false, rest)
 
 
-func _controlled_frame(source: Dictionary, destination := false) -> Dictionary:
-	var rest: Dictionary = fx_cfg.frame(str(fx_cfg.behavior.rest_state))
+func _controlled_frame(source: Dictionary, destination := false, rest: Dictionary = {}) -> Dictionary:
+	if rest.is_empty(): rest = fx_cfg.frame(str(fx_cfg.behavior.rest_state))
 	rest["sheet.curvature_deg"] = fx_cfg.curvature_deg(rest)
 	source["sheet.curvature_deg"] = fx_cfg.curvature_deg(source)
 	return effect_control.frame(source, destination, rest)
@@ -2738,7 +2740,7 @@ func _fx_step(dt: float) -> void:
 		String(fx_cfg.behavior["active_state"] if camera_typing else fx_cfg.behavior["rest_state"])
 	)
 	destination = _controlled_frame(destination, true)
-	_prepare_adaptive_camera(fx_camera)
+	_prepare_adaptive_camera(fx_camera, camera_typing)
 	fx_camera.advance(
 		dt,
 		cursor_px,
@@ -3152,7 +3154,6 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	if not navigation_camera_active: navigation_camera.reset(sheet)
 	navigation_camera_active = true
 	navigation_camera.unbounded_pan = true
-	navigation_camera.configure(fx_cfg.scene.camera)
 	var view: Control = host.workspace_view
 	var scale: float = maxf(view.navigation_zoom, 0.01)
 	var origin: Vector2 = view.navigation_center
@@ -3162,7 +3163,7 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	navigation_camera.visible_rect = view.workspace_region().in_projection(sheet)
 	var cursor := (_camera_cursor_center() - origin) * scale + sheet * .5
 	var rest_zoom := maxf(float(fx_cfg.frame(str(fx_cfg.behavior.rest_state))["camera.zoom"]), .01)
-	_prepare_adaptive_camera(navigation_camera, scale, origin)
+	_prepare_adaptive_camera(navigation_camera, typing, scale, origin)
 	navigation_camera.advance(dt, cursor, sheet, fx_cell_px * scale,
 		float(destination["camera.zoom"]) / rest_zoom, deg_to_rad(float(destination["camera.tilt_limit_deg"])),
 		float(destination["camera.drift_px"]), float(destination["camera.drift_speed"]),
@@ -3170,12 +3171,15 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 
 
 ## Presentation adapter only: Rust owns fitting; the tracker owns content bounds.
-func _prepare_adaptive_camera(controller: Node, navigation_scale := 1.0, navigation_origin := Vector2.ZERO) -> void:
+func _prepare_adaptive_camera(controller: Node, typing := true, navigation_scale := 1.0, navigation_origin := Vector2.ZERO) -> void:
 	controller.configure(fx_cfg.scene.camera)
 	controller.adaptive_enabled = fx_enabled and fx_cfg.scene.camera.zoom_mode == "adaptive" and effect_control.allows("camera.zoom")
 	controller.adaptive_target = Vector3.ZERO
 	_adaptive_content_rect = Rect2()
 	if not controller.adaptive_enabled: return
+	# A browser owns its own input. The idle camera never consumes a terminal
+	# fit, and the next keystroke computes it from the current pane geometry.
+	if not typing and _floating() and host.is_chromium_pane(host.pane_focus): return
 	var content := _adaptive_main_rect() if fx_cfg.scene.camera.adaptive_group.main_view else Rect2()
 	var cell := Vector2.ZERO
 	var pane_scale := 1.0

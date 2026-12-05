@@ -11,23 +11,27 @@ var _settled: Dictionary = {}
 var _holds: Dictionary = {}
 var _weights: Dictionary = {}
 var _next_id := 0
+var _changing := false
 
 
 func settle(effects: Array) -> void:
 	for effect in effects: _settled[effect] = true
+	_changing = true
 
 
 func hold(effects: Array) -> Callable:
+	_changing = true
 	_next_id += 1
 	_holds[_next_id] = effects.duplicate()
 	return release.bind(_next_id)
 
 
 func release(id: int) -> void:
-	_holds.erase(id)
+	if _holds.erase(id): _changing = true
 
 
 func pulse() -> void:
+	if not _settled.is_empty(): _changing = true
 	_settled.clear()
 
 
@@ -50,12 +54,16 @@ func camera_active() -> bool:
 
 
 func advance(dt: float, enter: float, leave: float) -> void:
+	if not _changing: return
+	_changing = false
 	for effect in Catalog.NAMES:
 		var current := weight(effect)
 		var target := 1.0 if allows(effect) else 0.0
+		if current == target: continue
 		var duration := enter if target > current else leave
 		var value := lerpf(current, target, 1.0 - pow(2.0, -10.0 * dt / maxf(duration, 0.001)))
 		_weights[effect] = target if absf(value - target) < 0.00001 else value
+		if _weights[effect] != target: _changing = true
 
 
 func frame(source: Dictionary, destination := false, rest: Dictionary = {}) -> Dictionary:

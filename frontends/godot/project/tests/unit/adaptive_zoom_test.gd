@@ -89,6 +89,8 @@ class MainView extends Control:
 	func content_rect() -> Rect2: return Rect2(0, 0, 1200, 800)
 	func typing_zoom_rect(key: String) -> Rect2: return zoomed.get(key, Rect2())
 class MainHost extends Node:
+	var pane_focus := "t1"
+	func is_chromium_pane(key: String) -> bool: return key == "c2"
 	var active_session_id := 1
 	var workspace_layout := preload("res://scenes/WorkspaceLayout.gd").new()
 	var workspace_view: Control
@@ -97,6 +99,27 @@ class MainHost extends Node:
 	var agent_api: RefCounted
 class FloatingWorld extends World:
 	func _floating() -> bool: return true
+
+func test_terminal_fit_resumes_after_idle_browser_playback() -> void:
+	var host := MainHost.new()
+	host.workspace_view = MainView.new()
+	host.workspace_layout.tabs = [{"id": 1, "tree": {"tiling": true, "windows": [{"pane": "t1"}]}}]
+	var world := FloatingWorld.new()
+	world.host = host
+	world.fx_cfg = Effects.new()
+	world.fx_enabled = true
+	var camera := Controller.new()
+	host.pane_focus = "c2"
+	world._prepare_adaptive_camera(camera, false)
+	expect(camera.adaptive_target == Vector3.ZERO, "Idle Chromium has no terminal fit")
+	host.pane_focus = "t1"
+	world._prepare_adaptive_camera(camera, true)
+	expect(camera.adaptive_target.z > 0 and world._adaptive_content_rect == host.workspace_view.content_rect(), "Terminal typing fits the current Main area on its first frame")
+	camera.free()
+	world.free()
+	host.workspace_view.free()
+	host.free()
+
 
 func test_main_group_only_applies_to_tiled_main_panes() -> void:
 	var host := MainHost.new()
