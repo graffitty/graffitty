@@ -81,7 +81,7 @@ func play() -> void:
 	var invalid:=config.duplicate(true)
 	invalid.paths=["D:/missing/글꼴-없는.ttf"]
 	var rejected: Dictionary=await connection.request_action("font_config",{"config":invalid})
-	diagnostic_guard.allow("Font settings: "+str(rejected.message),"",0)
+	diagnostic_guard.allow(host.tr("Font settings: %s") % host.tr(str(rejected.message)),"",0)
 	dialog=await open_fonts()
 	dialog.advanced.button_pressed=true
 	dialog.editor.text=JSON.stringify(invalid)

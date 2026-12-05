@@ -8,6 +8,7 @@ func play() -> void:
 	var active: int=host.workspace_layout.active
 	var pid: int=host.active_terminal().get_shell_pid()
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to the new session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate!=host:other=candidate
