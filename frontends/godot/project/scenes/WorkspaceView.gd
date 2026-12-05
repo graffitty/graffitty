@@ -634,6 +634,7 @@ func refresh() -> void:
 	_refreshing = true
 	var main_frame_changed := false
 	if not overview:
+		_update_dock_camera()
 		var target := main_frame()
 		main_frame_changed = not navigation_center.is_equal_approx(target.center) or not is_equal_approx(navigation_zoom, target.zoom)
 		navigation_center = target.center
@@ -2408,6 +2409,19 @@ func drop_zone(screen: Vector2) -> Dictionary:
 
 var dock_insets := Vector4.ZERO # left, right, top, bottom
 var _region := preload("res://scenes/WorkspaceRegion.gd").new()
+
+# The dock commits layout once. Its live visual edge drives only the camera.
+var animated_dock_insets: Variant = null
+
+func set_animated_dock_insets(value: Variant) -> void:
+	animated_dock_insets = value
+	_update_dock_camera()
+
+func _update_dock_camera() -> void:
+	if overview or not is_instance_valid(host.world) or not host.world.has_method("set_dock_camera_shift"): return
+	var edges: Vector4 = dock_insets if animated_dock_insets == null else animated_dock_insets
+	var center_shift := Vector2(edges.x - edges.y, edges.w - edges.z) * 0.5
+	host.world.set_dock_camera_shift(center_shift / size.max(Vector2.ONE))
 
 func set_dock_insets(value: Vector4) -> void:
 	if dock_insets.is_equal_approx(value): return

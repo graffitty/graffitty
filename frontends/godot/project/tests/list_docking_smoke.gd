@@ -30,6 +30,8 @@ class View extends Control:
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO
+	var animated_insets: Variant
+	func set_animated_dock_insets(value: Variant) -> void: animated_insets = value
 	var inset_changes: Array[Vector4] = []
 	func _ready() -> void:
 		add_child(tab_bar)
@@ -546,6 +548,7 @@ func run() -> void:
 			ink.queue_free()
 			marker.queue_free()
 		var middle: Vector4 = slide._visual
+		check(host.workspace_view.animated_insets == middle, "Camera tracks the visible edge between layout commits")
 		check(is_equal_approx(dock_insets.w - middle.w, 7.0), "Closing travels 1, 2 and 4 pixels over its first three ticks")
 		check(slide._main.size.y > slide.size.y - dock_insets.z - dock_insets.w and slide._main.size.y < slide.size.y, "Workspace scales through an intermediate height")
 		var bottom_moved := false

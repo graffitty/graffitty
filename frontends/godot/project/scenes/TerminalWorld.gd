@@ -250,6 +250,7 @@ var fx_cam_pan := Vector2.ZERO
 # after this has eased toward its cursor-follow target.
 var fx_follow_pan := Vector2.ZERO
 var fly_from_distance := 1.0
+var dock_camera_shift := Vector2.ZERO
 var pose_eye := Vector3.ZERO
 var pose_forward := Vector3.FORWARD
 var pose_up := Vector3.UP
@@ -3329,6 +3330,12 @@ func _camera_cursor_uv() -> Vector2:
 	)
 
 
+func set_dock_camera_shift(shift: Vector2) -> void:
+	if dock_camera_shift.is_equal_approx(shift): return
+	dock_camera_shift = shift
+	_apply_camera_fx()
+
+
 func _camera_base_frame(eye: Vector3, forward: Vector3, up: Vector3, half_x: float) -> Dictionary:
 	if _floating() and uv_du != Vector3.ZERO and uv_dv != Vector3.ZERO:
 		# At rest, the frame acts as the page that holds the windows. The authored
@@ -3347,6 +3354,9 @@ func _camera_base_frame(eye: Vector3, forward: Vector3, up: Vector3, half_x: flo
 			# may exclude chrome, so retain its center but use the rendered extent
 			# for input projection and screen-space sockets as well.
 			var height := width / _frame_aspect()
+			# Follow half the usable area's center shift. Recenter the lens on
+			# the sheet so only objects at other depths show parallax.
+			eye += (right * width * dock_camera_shift.x + wall_up * height * dock_camera_shift.y) * depth * 0.5
 			var top := (uv_origin - eye).dot(wall_up) / depth
 			return CameraMotionScript.pose(
 				eye,
