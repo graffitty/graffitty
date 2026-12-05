@@ -61,7 +61,7 @@ See [window transfers](multi-window.md).
 | Saved browser logins | [Profiles](../customize/chromium-profiles.md) |
 | CPU/memory across panes | View → Resource Monitor |
 | Focused pane details | View → Pane Status, or its context menu |
-| Hide/restore side panels and status bar | Cmd+B on macOS/iOS; Ctrl+Shift+B elsewhere |
+| Hide/restore side panels and status bar (docked panels slide toward their edge) | Cmd+B on macOS/iOS; Ctrl+Shift+B elsewhere |
 | Leave programs running | [Sessions](sessions.md) |
 | Save a layout for later recreation | [Checkpoints](checkpoints.md) |
 

@@ -37,6 +37,7 @@ var _preview_content: Control
 var _touches := {}
 var workspace_active := true
 var panels_hidden := false
+var _slide: Control
 var _reflow_pending := false
 var _mobile_resize := preload("res://scenes/MobileDockResize.gd").new()
 
@@ -54,7 +55,7 @@ func _window_input(event: InputEvent) -> void:
 	_input(event.xformed_by(get_window().get_final_transform().affine_inverse()))
 
 func _input(event: InputEvent) -> void:
-	if not workspace_active or panels_hidden: return
+	if not workspace_active or panels_hidden or is_instance_valid(_slide): return
 	if event is InputEventScreenTouch:
 		if event.pressed and not event.canceled: _touches[event.index] = event.position
 		else: _touches.erase(event.index)
@@ -91,9 +92,10 @@ func _input(event: InputEvent) -> void:
 		get_window().set_input_as_handled()
 
 func set_workspace_active(active: bool) -> void:
+	if not active: _finish_slide()
 	workspace_active = active
-	visible = active and not panels_hidden
-	if not visible:
+	visible = active and (not panels_hidden or is_instance_valid(_slide))
+	if not active or panels_hidden:
 		_mobile_resize.cancel()
 		_touches.clear()
 		show_preview({})
@@ -102,17 +104,51 @@ func set_workspace_active(active: bool) -> void:
 
 ## Temporary visibility only: keep panel instances, docking and saved layout intact.
 func toggle_panels() -> void:
-	set_panels_hidden(not panels_hidden)
+	var hidden := not panels_hidden
+	if hidden: _capture_slide(true)
+	_apply_panels_hidden(hidden)
+	if not hidden: _capture_slide(false)
+	if is_instance_valid(_slide):
+		_slide.play(hidden)
+
+func _capture_slide(initially_shown: bool) -> void:
+	if is_instance_valid(_slide) or not is_visible_in_tree() or _reserved == Vector4.ZERO: return
+	_slide = preload("res://scenes/DockVisibilityTransition.gd").new()
+	get_parent().add_child(_slide)
+	_slide.capture(self, initially_shown)
+	_slide.finished.connect(_finish_slide)
+	get_window().size_changed.connect(_finish_slide)
+
+func _finish_slide() -> void:
+	if not is_instance_valid(_slide): return
+	get_window().size_changed.disconnect(_finish_slide)
+	_slide.release_panels()
+	_slide.hide()
+	_slide.queue_free()
+	_slide = null
+	if panels_hidden and is_inside_tree():
+		visible = false
+		_update_tool_visibility()
 
 func set_panels_hidden(hidden: bool) -> void:
+	_finish_slide()
+	_apply_panels_hidden(hidden)
+
+func _apply_panels_hidden(hidden: bool) -> void:
 	if panels_hidden == hidden: return
 	panels_hidden = hidden
 	var window := get_window()
 	window.set_meta(&"side_panels_hidden", hidden)
+	_update_tool_visibility()
+	set_workspace_active(workspace_active)
+
+func _update_tool_visibility() -> void:
+	var window := get_window()
 	for panel in get_tree().get_nodes_in_group(&"workspace_tool_windows"):
 		if panel.get_parent().get_window() == window:
+			if panels_hidden and is_instance_valid(_slide) and is_instance_valid(panel._desktop) and not panel._desktop.side.is_empty():
+				continue
 			panel.set_workspace_active(workspace_active)
-	set_workspace_active(workspace_active)
 
 static func for_window(window: Window) -> Control:
 	if window.has_meta(&"list_dock_space"): return window.get_meta(&"list_dock_space")
@@ -147,6 +183,9 @@ func _ready() -> void:
 	set_process_input(false)
 	get_window().window_input.connect(_window_input)
 	set_workspace_active(get_window().get_meta(&"workspace_ui_active", true))
+
+func _exit_tree() -> void:
+	_finish_slide()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
