@@ -78,6 +78,7 @@ def main():
     keep = {'GRAFFITTY_TEST_SERVER','GRAFFITTY_TEST_GODOT','GRAFFITTY_GODOT','GRAFFITTY_CHROMIUM_HOST'}
     env = {k:v for k,v in os.environ.items() if not k.startswith(('CODEX_','CLAUDE_')) and (not k.startswith('GRAFFITTY_') or k in keep)}
     for kind in ('CONFIG','STATE','CACHE','DATA'): env['XDG_'+kind+'_HOME']=str(directory/kind.lower())
+    dashboard.share_installed_bistro(directory / 'data')
     report = {'status':'FAIL','replay':str(replay),'scope':'Native projected events and private raw PTY; inspect captures separately'}
     try:
         command = [sys.executable,'-X','utf8',__file__,'--worker','--project',str(args.project.resolve()),'--replay',str(replay),'--evidence',str(directory),'--timeout',str(args.timeout)]

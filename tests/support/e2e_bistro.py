@@ -16,7 +16,13 @@ def link_world(data_home: Path, world: Path) -> None:
     """Expose an installed world under its id in an isolated XDG_DATA_HOME."""
     worlds = data_home / "graffitty/worlds"
     worlds.mkdir(parents=True, exist_ok=True)
-    (worlds / world.name).symlink_to(world, target_is_directory=True)
+    destination = worlds / world.name
+    if os.name == "nt":
+        # A directory junction also works under a normal Windows test token.
+        import _winapi
+        _winapi.CreateJunction(str(world.resolve()), str(destination))
+    else:
+        destination.symlink_to(world, target_is_directory=True)
 
 
 def installed_bistro() -> Path:
