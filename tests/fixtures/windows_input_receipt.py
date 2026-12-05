@@ -59,10 +59,10 @@ def main():
     def read_stream():
         # getwch() filters INPUT_RECORDs to keyboard events. ReadConsoleW is
         # the VT stream boundary and includes encoded mouse reports.
+        data = ctypes.create_unicode_buffer(8192)
         while not stopping.is_set():
-            data = ctypes.create_unicode_buffer(256)
             count = wintypes.DWORD()
-            if not kernel.ReadConsoleW(modes[0][0], data, 256, ctypes.byref(count), None):
+            if not kernel.ReadConsoleW(modes[0][0], data, len(data), ctypes.byref(count), None):
                 break
             chunks.put(data[:count.value])
 
@@ -76,10 +76,19 @@ def main():
         (directory / "ready").touch()
         deadline = time.monotonic() + args.timeout
         phase = 1
+        expected_path = directory / "expected-initial-bytes"
+        expected_initial = int(expected_path.read_text()) if expected_path.exists() else None
+        recorded_initial = False
         progress_at = 0
         while time.monotonic() < deadline:
             try:
-                received += chunks.get(timeout=.2)
+                batch = [chunks.get(timeout=.2)]
+                while True:
+                    try:
+                        batch.append(chunks.get_nowait())
+                    except queue.Empty:
+                        break
+                received += "".join(batch)
             except queue.Empty:
                 if (directory / "finish").exists():
                     break
@@ -88,7 +97,10 @@ def main():
                 if not response.exists():
                     grid = os.get_terminal_size()
                     publish_receipt(response, {'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()})
-            if (directory / 'expected-initial-bytes').exists() and time.monotonic() >= progress_at:
+            if expected_initial is not None and time.monotonic() >= progress_at:
+                if not recorded_initial and len(received) >= expected_initial:
+                    publish_receipt(directory / 'initial-receipt.json', {'text': received})
+                    recorded_initial = True
                 (directory / 'received-bytes').write_text(str(len(received)), encoding='utf-8')
                 progress_at = time.monotonic() + .1
             command = directory / f"phase-{phase}.vt"
