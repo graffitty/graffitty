@@ -1,5 +1,6 @@
 """Missing final-session routes against the production auto-started Windows owner."""
 import argparse, ctypes, hashlib, json, os
+import tempfile
 from pathlib import Path
 import subprocess, sys, time
 sys.path[:0] = [str(Path(__file__).resolve().parents[3] / d) for d in ("tests/server",)]
@@ -27,7 +28,9 @@ def main():
     binary=Path(os.environ['GRAFFITTY_TEST_SERVER']).resolve()
     env={k:v for k,v in os.environ.items() if not k.startswith(('GRAFFITTY_', 'CODEX_', 'CLAUDE_'))}
     for kind in ('CONFIG','STATE','CACHE','DATA'):env['XDG_'+kind+'_HOME']=str(directory/kind.lower())
-    descriptor=directory/'state/graffitty/server.json'
+    # Windows AF_UNIX holder sockets share the descriptor's directory.
+    runtime = tempfile.TemporaryDirectory(prefix="gft-win-")
+    descriptor = Path(runtime.name) / "server.json"
     env.update(GRAFFITTY_SERVER=str(binary),GRAFFITTY_SERVER_DESCRIPTOR=str(descriptor),GRAFFITTY_MULTISESSION_EVIDENCE=str(directory),GRAFFITTY_MULTISESSION_ROUTE=args.route,GRAFFITTY_MULTISESSION_TABS='0' if args.route=='tab-control' else '1')
     config=directory/'config/graffitty/server.toml'; config.parent.mkdir(parents=True)
     config.write_text('[terminal]\nshell='+json.dumps([args.shell,'-NoLogo','-NoProfile'])+'\nshell_integration=true\n')
@@ -99,5 +102,6 @@ def main():
         if owner is not None and not owner.exited():subprocess.run(['taskkill.exe','/PID',str(owner.pid),'/T','/F'],capture_output=True,timeout=10)
         for handle in reversed(handles):handle.cleanup()
         (directory/'report.json').write_text(json.dumps(report,indent=2))
+    runtime.cleanup()
     print(json.dumps(report,indent=2)); return report['status']!='PASS'
 if __name__=='__main__':sys.exit(main())

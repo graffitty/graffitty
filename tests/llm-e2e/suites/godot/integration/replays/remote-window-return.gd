@@ -1,4 +1,5 @@
 extends "terminal-tools.gd"
+const Presentation := preload("res://scenes/remote/DesktopPresentation.gd")
 
 func until(condition: Callable, label: String, seconds := 15.0) -> bool:
 	var deadline := Time.get_ticks_msec()+int(seconds*1000)
@@ -23,6 +24,7 @@ func play() -> void:
 	var original_pid: int=host.active_terminal().get_shell_pid()
 	var original_key: String=host.pane_focus
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to the local session"): return
 	var local: Node
 	for candidate in app.hosts:
 		if candidate!=host:local=candidate
@@ -43,7 +45,7 @@ func play() -> void:
 	picture(local,"window-two-blue")
 	var descriptor: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(OS.get_environment("GRAFFITTY_REMOTE_DESCRIPTOR")))
 	var remote: Dictionary=descriptor.remote
-	var dialog: Node = app.show_servers(local.get_parent())
+	var dialog: Node = app.show_servers(Presentation.owner_of(local))
 	dialog._edit({})
 	dialog.editor.endpoint.text = remote.url
 	dialog.editor.token.text = remote.token
@@ -56,7 +58,7 @@ func play() -> void:
 	# The parked host now belongs to the application root. Locate its descendant context.
 	if client==null:
 		for candidate in get_nodes_in_group("shared_presentations"):
-			if candidate.local_return!=null and candidate.local_return.client==local.get_parent():client=candidate
+			if candidate.local_return!=null and candidate.local_return.client==Presentation.owner_of(local):client=candidate
 	if not check(client!=null,"Servers manager parks the local presentation"):return
 	if not await until(func():return client.host!=null and client.connection.connected,"Independent remote owner authenticates and renders"):return
 	var remote_host: Node=client.host
@@ -74,7 +76,7 @@ func play() -> void:
 		if candidate!=original and candidate!=remote_host:child=candidate
 	if not check(child!=null,"Remote child window opens with inherited local return"):return
 	releases.append(child.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
-	if not await until(func():return child.get_parent().connection.connected and not child.get_parent().connection.epoch.is_empty(),"Remote child authenticates before window operations"):return
+	if not await until(func():return Presentation.owner_of(child).connection.connected and not Presentation.owner_of(child).connection.epoch.is_empty(),"Remote child authenticates before window operations"):return
 	var child_id: int=child.active_session_id
 	var child_pid: int=child.active_terminal().get_shell_pid()
 	await until(func():return child_pid>0 or child.active_terminal().get_shell_pid()>0,"Remote child owns real shell")

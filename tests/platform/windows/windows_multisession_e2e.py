@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -45,7 +46,9 @@ def main():
     binary = Path(os.environ["GRAFFITTY_TEST_SERVER"]).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_", "CODEX_", "CLAUDE_"))}
     env.update({f"XDG_{kind}_HOME": str(directory / kind.lower()) for kind in ("CONFIG", "STATE", "CACHE", "DATA")})
-    descriptor = directory / "state/graffitty/server.json"
+    # Windows AF_UNIX holder sockets share the descriptor's directory.
+    runtime = tempfile.TemporaryDirectory(prefix="gft-win-")
+    descriptor = Path(runtime.name) / "server.json"
     env.update(GRAFFITTY_SERVER=str(binary), GRAFFITTY_SERVER_DESCRIPTOR=str(descriptor), GRAFFITTY_MULTISESSION_EVIDENCE=str(directory))
     env['GRAFFITTY_MULTISESSION_ROUTE'] = args.route
     env['GRAFFITTY_MULTISESSION_TABS'] = '1' if args.multi_tab else '0'
@@ -200,6 +203,7 @@ def main():
         for handle in reversed(handles):
             handle.cleanup()
         (directory / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    runtime.cleanup()
     print(json.dumps(report, indent=2))
     return 0 if report["status"] == "PASS" else 1
 

@@ -40,7 +40,7 @@ func play() -> void:
 	check(other.sessions.has(carried) and other.sessions[carried].term.get_shell_pid()==carried_pid and "CARRIED_OUTPUT" in str(other.sessions[carried].term.get_text(false).text),"Moving preserves tab identity, PID and actual output")
 	var detached: Node=await app.detach_workspace(other,carried)
 	if not check(detached!=null and detached!=other,"Transferred tab detaches into independent native window"):return
-	await until(func():return detached.get_parent().connection.connected,"Detached window owner connects")
+	await until(func():return Presentation.owner_of(detached).connection.connected,"Detached window owner connects")
 	await hold(2.8)
 	check(detached.sessions[carried].term.get_shell_pid()==carried_pid,"Detach retains carried PID")
 	overlay.hide()
