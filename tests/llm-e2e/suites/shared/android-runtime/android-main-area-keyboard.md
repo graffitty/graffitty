@@ -27,8 +27,9 @@ the server manager does not cover this regression.
    usable main area and row count return. Repeat twice in both orientations.
 5. Start from a deliberately panned/zoomed view, open and close the keyboard, and
    verify it does not reset to Main View. Panes and content keep their place on
-   screen: the keyboard covers the lower part and only the main area changes
-   size. Nothing pans to reveal the cursor, and closing the keyboard restores
+   screen: the keyboard covers the lower part. In Overview the phone stops sizing
+   the shared Main area. Verify that its server dimensions stay fixed until
+   the phone returns to Main View. Nothing pans to reveal the cursor, and closing the keyboard restores
    the same view. In landscape, include a keyboard that hides the menu and tab
    bar. No terminal or tab is recreated.
 

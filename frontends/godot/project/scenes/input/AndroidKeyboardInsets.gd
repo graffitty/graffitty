@@ -174,6 +174,8 @@ func update_inset(next: float) -> void:
 	# Restore its previous visibility when the keyboard closes, the device
 	# rotates, or the workspace changes.
 	var compact := show_keys and root.get_visible_rect().size.y - next < 220.0
+	if root.has_meta(&"list_dock_space"):
+		root.get_meta(&"list_dock_space").set_compact_keyboard_bands(compact)
 	if not compact_chrome.is_empty() and (not compact or next_host != host):
 		for chrome: Control in compact_chrome:
 			if is_instance_valid(chrome): chrome.visible = compact_chrome[chrome]

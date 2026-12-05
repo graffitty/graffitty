@@ -630,6 +630,14 @@ func commit(panel: Control, candidate: Dictionary) -> void:
 	reflow()
 	save_layout()
 
+var compact_keyboard_bands := false
+var _keyboard_hidden_bands: Array[Control] = []
+
+func set_compact_keyboard_bands(compact: bool) -> void:
+	if compact == compact_keyboard_bands: return
+	compact_keyboard_bands = compact
+	queue_reflow()
+
 func reflow() -> void:
 	_reflow_pending = false
 	if not is_inside_tree() or not workspace_active or panels_hidden: return
@@ -637,6 +645,20 @@ func reflow() -> void:
 	var left := column("left")
 	var right := column("right")
 	var bands := {"top": rows_of("top"), "bottom": rows_of("bottom")}
+	for panel in _keyboard_hidden_bands.duplicate():
+		if not is_instance_valid(panel):
+			_keyboard_hidden_bands.erase(panel)
+		elif not compact_keyboard_bands or panel.side not in ["top", "bottom"]:
+			_keyboard_hidden_bands.erase(panel)
+			panel.show()
+	if compact_keyboard_bands:
+		for edge in bands:
+			for row in bands[edge]:
+				for panel in row:
+					if panel.visible:
+						_keyboard_hidden_bands.append(panel)
+						panel.hide()
+			bands[edge] = []
 	var band_weights := {"top": [], "bottom": []}
 	var band_heights := {"top": heights_of("top"), "bottom": heights_of("bottom")}
 	for edge in bands: band_weights[edge] = bands[edge].map(func(row): return row.map(func(p): return p.weight))

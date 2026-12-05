@@ -201,7 +201,8 @@ func main_area_keyboard() -> void:
 			var compact: bool = not manager.keyboard_insets.compact_chrome.is_empty()
 			if tall: expect(compact, stage + ": a tall keyboard reclaims the chrome")
 			expect(view.overview, "Opening keyboard preserves intentional navigation")
-			await check_area(stage + "-open")
+			expect(same_area(server_area(), full_area), stage + ": Overview preserves the shared Main area with the keyboard open")
+			await checkpoint(stage + "-open")
 			# A fractional height rounds the canvas up: under a pixel of squish.
 			expect(drift < 3.0, stage + ": opening keyboard leaves content in place (drift %.1f px)" % drift)
 			# Compact chrome also moves the main area's top; otherwise it stays.
@@ -213,9 +214,12 @@ func main_area_keyboard() -> void:
 			expect(saved_center().distance_to(saved) < .5 and view.navigation_center.distance_to(live) < .5, stage + ": saved navigation omits the keyboard (%s, was %s)" % [saved_center(), saved])
 			await keyboard(false)
 			expect(view.overview, "Closing keyboard does not reset an intentional view")
-			await check_area(stage + "-closed")
+			expect(same_area(server_area(), full_area), stage + ": Overview preserves the shared Main area with the keyboard closed")
+			await checkpoint(stage + "-closed")
 			expect(drift < 3.0, stage + ": closing keyboard leaves content in place (drift %.1f px)" % drift)
 			expect(same_area(shown_rect(key), before), stage + ": closing keyboard restores the pane on screen (%s, was %s)" % [shown_rect(key), before])
 			pinned.clear()
+		view.show_main()
+		await check_area(label + "-returned-main")
 	expect(terminal().get_shell_pid() == process_id, "Orientation and keyboard changes preserve the original shell")
 	expect(terminal().get_live_font_size() == font_size, "Main-area resizing preserves font size")

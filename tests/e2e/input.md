@@ -273,3 +273,7 @@ input. Switching panes sends the previous pane's open syllable to that pane.
 Software keyboards were checked in the iPad simulator; physical-device and
 hardware-keyboard acceptance is pending. See
 [Korean input](../../docs/developers/internals/korean-input.md#ios-and-ipados).
+
+On a short landscape screen, open the terminal keyboard with a bottom panel docked.
+Verify the full cursor cell fits above the accessory row, side docks retain their
+width, and closing the keyboard restores the top and bottom docks.
