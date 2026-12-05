@@ -11,6 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / d) for d in ("tests/support",)]
+from e2e_bistro import installed_bistro, link_bistro
 from e2e_server import PrivateServer
 
 
@@ -31,6 +32,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_", "CODEX_", "CLAUDE_"))}
     for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
         env[f"XDG_{kind}_HOME"] = str(out / kind.lower())
+    link_bistro(out / "data", installed_bistro())
     env["GRAFFITTY_BIN"] = str(binary)
     env["GRAFFITTY_CHECKPOINT_DIR"] = str(out / "history")
     config = out / "config/graffitty/server.toml"
@@ -58,7 +60,7 @@ def main():
         for tab in window["tabs"]:
             tab["tree"].update(physics=False, tiling_gap=8.0)
             tab["graph_visual"] = {"reroutes": {}, "routes": {}, "serial": 0}
-            tab["navigation"] = {"overview": True, "center": [460.0, 340.0], "zoom": 0.8}
+            tab["navigation"] = {"overview": True, "pan_only": False, "center": [460.0, 340.0], "zoom": 0.8}
         first = window["tabs"][0]["tree"]
         first["tiling"] = True
         first["tiles"] = {"axis": "h", "children": [
@@ -103,6 +105,7 @@ def main():
                 # others run without a window, so only it has a frame to check.
                 restored_windows = captured["windows"][-1:]
                 for actual_window, saved_window in zip(restored_windows, requested["windows"][:1]):
+                    assert actual_window["plugin"] == saved_window["plugin"], actual_window["plugin"]
                     assert actual_window["size"] == saved_window["size"], (actual_window["size"], saved_window["size"])
                     assert actual_window["position"] == saved_window["position"], (actual_window["position"], saved_window["position"])
                 ready = json.loads(Path(requested["receipt"]).read_text(encoding="utf-8"))
