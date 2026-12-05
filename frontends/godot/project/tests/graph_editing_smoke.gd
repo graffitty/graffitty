@@ -10,6 +10,7 @@ class Host extends Node:
 	signal ui_changed
 	var workspace_layout := Layout.new()
 	var pane_focus := "t0"
+	func is_chromium_pane(key: String) -> bool: return key.begins_with("c")
 
 class View extends Control:
 	var host := Host.new()
@@ -23,6 +24,7 @@ class View extends Control:
 	var navigation_zoom := 1.0
 	func canvas_point_at(point: Vector2) -> Vector2: return point
 	func view_point(point: Vector2) -> Vector2: return point
+	func enter_overview() -> void: overview = true
 	func _cancel_main_magnet() -> void: pass
 	# No panels or popups cover this view, and no pane resize border is hit.
 	func graph_pointer_allowed(_point: Vector2) -> bool: return true

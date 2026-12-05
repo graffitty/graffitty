@@ -3503,7 +3503,7 @@ func _contain_adaptive_camera_frame(value: Dictionary, cursor_uv: Vector2, candi
 func _adaptive_framing_enabled() -> bool:
 	# Gates stop new fitting destinations, not the displayed projection filter.
 	# Settling/holding zoom must ease its existing correction back to rest.
-	return fx_enabled and fx_cfg.scene.camera.zoom_mode == "adaptive"
+	return fx_enabled and fx_cfg != null and fx_cfg.scene.camera.zoom_mode == "adaptive"
 
 ## Return true once per takeover, while the displayed frame can still be sampled.
 func take_over_adaptive_camera() -> bool:

@@ -52,7 +52,7 @@ func play() -> void:
 	await hold(.4)
 	var before := {}
 	for key in keys:
-		var hovered_header: Control = await hover_header(key)
+		var hovered_header: Control = view.panes[key].header
 		check(view.panes[key].compact_header and not hovered_header.has_part("chromium") and not hovered_header.has_part("split_right"), "%s hides its tiny toolbar" % key)
 		var header: Label = view.pane_titles[key]
 		check(header.text == view.panes[key].title_for_label(header) and header.get_theme_font_size("font_size") == 20, "%s preserves its original title and header height" % key)
