@@ -14,3 +14,9 @@ tools = []
 [[stages]]
 name = "Exercise resize, reconnect and resource lifetime"
 tools = []
+
+[adapters.godot]
+kind = "python"
+script = "../../../../chromium/test_godot_shared_gpu.py"
+platforms = ["macos"]
+coverage_gaps = ["Review continuous animation and verify per-subscriber encode/decode counters, fresh-process reconnect and resource cleanup."]

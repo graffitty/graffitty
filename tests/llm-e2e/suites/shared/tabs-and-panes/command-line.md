@@ -20,7 +20,7 @@ without running anything.
 
 From the second tab, press Ctrl+A, `1`, `.`, `2`, Enter: the first tab's second
 pane takes focus, because tabs and panes are both numbered from 1. Ctrl+A followed
-directly by a pane's `%ID` and Enter focuses that pane.
+by `%` opens the line with `t` filled in. Type the numeric terminal ID and press Enter to focus it.
 
 In Overview, each status strip shows its ordered pane number alongside its
 stable ID, for example `.1 (t4)`. Run `FitToMainArea` in the command line:

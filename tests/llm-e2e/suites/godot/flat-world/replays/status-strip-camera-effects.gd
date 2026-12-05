@@ -86,6 +86,7 @@ func exercise_camera(flat_2d: bool) -> void:
 
 
 func play() -> void:
+	check(host.switch_world("flat-3d"), "Open Flat 3D for perspective and compositor checks")
 	await camera_at_rest()
 	if host.workspace_view.physics_enabled(): host.workspace_view.toggle_physics()
 	await exercise_camera(false)

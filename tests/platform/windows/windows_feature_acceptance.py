@@ -8,6 +8,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 GROUPS = {
+    'last-session-shutdown': [
+        (route, 'windows_last_session_e2e.py', ['--route', route, '--relaunch', '--observer'])
+        for route in ('pane-menu', 'pane-shortcut', 'shell-exit', 'shell-eof', 'tab-control', 'window-close', 'detached-exit')
+    ],
+    'stopped-owner-restore': [
+        (shell, 'windows_restore_e2e.py', ['--shell', shell + '.exe'])
+        for shell in ('powershell', 'pwsh')
+    ],
     'launch-policy': [('checkpoint','windows_private_replay.py',['--replay','tests/llm-e2e/suites/godot/integration/replays/launch-policy-seed.gd','--followup-replay','tests/llm-e2e/suites/godot/integration/replays/launch-policy-fresh.gd','--timeout','120']),
                       ('controls','windows_private_replay.py',['--replay','tests/llm-e2e/suites/godot/integration/replays/session-limit-controls.gd']),
                       ('powershell-51','windows_private_replay.py',['--shell','powershell-51','--replay','tests/llm-e2e/suites/godot/integration/replays/powershell-semantics.gd'])],

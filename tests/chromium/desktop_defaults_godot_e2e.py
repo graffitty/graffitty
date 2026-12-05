@@ -18,7 +18,7 @@ def main():
  dashboard.configure_owner=configure
  template=next(c for c in dashboard.cases() if c['suite']=='windows' and c['name']=='powershell-7')
  shell='pwsh.exe' if os.name=='nt' else '/bin/sh'
- case=dict(template,suite='integration',name='desktop-defaults',shell=shell,timeout_seconds=300,
+ case=dict(template,suite='integration',name='desktop-defaults',platforms=[],shell=shell,timeout_seconds=300,
   replay=ROOT/'tests/llm-e2e/suites/godot/integration/replays/desktop-defaults.gd',
   server_config='[chromium]\nprofile='+json.dumps(str(args.evidence/'default-profile'))+'\n')
  result=dashboard.test_one(case,'',headful=True)

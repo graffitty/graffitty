@@ -42,13 +42,19 @@ func value(node: Node, write: String = "") -> Variant:
 	if result.has("error") or result.get("result", {}).has("exceptionDetails"): print("INDEXEDDB_ERROR ", result)
 	return result.get("result", {}).get("result", {}).get("value")
 
+func chromium_running(pid: int) -> bool:
+	# Chromium belongs to the server. Godot on macOS only tracks its own children.
+	if OS.get_name() == "macOS":
+		return OS.execute("/bin/kill", ["-0", str(pid)]) == 0
+	return OS.is_process_running(pid)
+
 func close_browser(node: Node) -> void:
 	var pid: int = node.pid
 	var runtime: String = node.directory
 	host.close_chromium_session(node.session_id)
 	var deadline := Time.get_ticks_msec() + 30000
-	while OS.is_process_running(pid) and Time.get_ticks_msec() < deadline: await process_frame
-	check(not OS.is_process_running(pid), "Original Chromium process exits before profile reopens")
+	while chromium_running(pid) and Time.get_ticks_msec() < deadline: await process_frame
+	check(not chromium_running(pid), "Original Chromium process exits before profile reopens")
 	while DirAccess.dir_exists_absolute(runtime) and Time.get_ticks_msec() < deadline: await process_frame
 	check(not DirAccess.dir_exists_absolute(runtime), "Owner removes the closed private runtime")
 

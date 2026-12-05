@@ -24,6 +24,8 @@ func filetree_icon_is_blue(key: String) -> bool:
 func play() -> void:
 	await say("Prepare real Fyler with a different root")
 	var plugin := OS.get_environment("FYLER_TEST_PLUGIN")
+	if plugin.is_empty():
+		plugin = ProjectSettings.globalize_path("res://dist/filetree/packages/site/pack/core/opt/fyler.nvim")
 	check(FileAccess.file_exists(plugin.path_join("lua/fyler.lua")), "Real Fyler plugin fixture is available")
 	if not FileAccess.file_exists(plugin.path_join("lua/fyler.lua")): return
 	var directory := owner_config.path_join("filetree-root % test")

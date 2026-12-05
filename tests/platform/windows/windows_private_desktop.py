@@ -4,6 +4,7 @@ from ctypes import wintypes as w
 import msvcrt
 import os
 from pathlib import Path
+import re
 import subprocess
 import uuid
 
@@ -21,6 +22,21 @@ class PROCESS_INFORMATION(c.Structure):
     _fields_ = [('hProcess', w.HANDLE), ('hThread', w.HANDLE), ('dwProcessId', w.DWORD), ('dwThreadId', w.DWORD)]
 
 
+def create_station(user):
+    name = 'GraffittyPrivate-' + uuid.uuid4().hex
+    user.CreateWindowStationW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID]
+    user.CreateWindowStationW.restype = w.HANDLE
+    station = user.CreateWindowStationW(name, 1, 0xf037f, None)  # CWF_CREATE_ONLY
+    if not station:
+        code = c.get_last_error()
+        if code == 5:
+            raise PermissionError("Creating a named private window station requires elevation. "
+                                  "Run windows_private_desktop.py in an elevated console and use "
+                                  "its GRAFFITTY_TEST_WINDOW_STATION in the normal test shell.")
+        raise c.WinError(code)
+    return name, station
+
+
 def run(command, *, env, cwd, log: Path, timeout=90):
     """No fallback to the interactive station; isolation failure aborts the run."""
     if os.name != 'nt':
@@ -28,8 +44,8 @@ def run(command, *, env, cwd, log: Path, timeout=90):
     user = c.WinDLL('user32', use_last_error=True)
     kernel = c.WinDLL('kernel32', use_last_error=True)
     user.GetProcessWindowStation.restype = w.HANDLE
-    user.CreateWindowStationW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID]
-    user.CreateWindowStationW.restype = w.HANDLE
+    user.OpenWindowStationW.argtypes = [w.LPCWSTR, w.BOOL, w.DWORD]
+    user.OpenWindowStationW.restype = w.HANDLE
     user.SetProcessWindowStation.argtypes = [w.HANDLE]
     user.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID]
     user.CreateDesktopW.restype = w.HANDLE
@@ -47,15 +63,21 @@ def run(command, *, env, cwd, log: Path, timeout=90):
             raise OSError(f'{operation}: {c.WinError(c.get_last_error())}')
         return result
 
-    name = 'GraffittyPrivate-' + uuid.uuid4().hex
     original = checked(user.GetProcessWindowStation(), 'GetProcessWindowStation')
-    station = checked(user.CreateWindowStationW(name, 0, 0xf037f, None), 'CreateWindowStationW')
+    name = os.environ.get('GRAFFITTY_TEST_WINDOW_STATION')
+    if name:
+        if not re.fullmatch(r'GraffittyPrivate-[0-9a-f]{32}', name):
+            raise ValueError('Expected the private station name from windows_private_desktop.py')
+        station = checked(user.OpenWindowStationW(name, False, 0x37f), 'OpenWindowStationW')
+    else:
+        name, station = create_station(user)
+    desktop_name = 'Fixture-' + uuid.uuid4().hex
     desktop = None
     process = PROCESS_INFORMATION()
     try:
         checked(user.SetProcessWindowStation(station), 'SetProcessWindowStation(private)')
         try:
-            desktop = checked(user.CreateDesktopW('Fixture', None, None, 0, 0xf01ff, None), 'CreateDesktopW')
+            desktop = checked(user.CreateDesktopW(desktop_name, None, None, 0, 0xf01ff, None), 'CreateDesktopW')
         finally:
             checked(user.SetProcessWindowStation(original), 'SetProcessWindowStation(restore)')
         with open(log, 'wb') as output, open(os.devnull, 'rb') as stdin:
@@ -63,7 +85,7 @@ def run(command, *, env, cwd, log: Path, timeout=90):
                 os.set_inheritable(stream.fileno(), True)
             startup = STARTUPINFO()
             startup.cb = c.sizeof(startup)
-            startup.lpDesktop = name + '\\Fixture'
+            startup.lpDesktop = name + '\\' + desktop_name
             startup.dwFlags = 0x100 | 1
             startup.wShowWindow = 0
             startup.hStdInput = msvcrt.get_osfhandle(stdin.fileno())
@@ -82,7 +104,7 @@ def run(command, *, env, cwd, log: Path, timeout=90):
             code = w.DWORD()
             checked(kernel.GetExitCodeProcess(process.hProcess, c.byref(code)))
             return {'exit_code': code.value, 'pid': process.dwProcessId,
-                    'window_station': name, 'desktop': 'Fixture', 'private_clipboard': True,
+                    'window_station': name, 'desktop': desktop_name, 'private_clipboard': True,
                     'elevated': bool(c.WinDLL('shell32').IsUserAnAdmin())}
     finally:
         for handle in (process.hThread, process.hProcess):
@@ -90,4 +112,15 @@ def run(command, *, env, cwd, log: Path, timeout=90):
                 kernel.CloseHandle(handle)
         if desktop:
             user.CloseDesktop(desktop)
+        user.CloseWindowStation(station)
+
+
+if __name__ == '__main__':
+    user = c.WinDLL('user32', use_last_error=True)
+    user.CloseWindowStation.argtypes = [w.HANDLE]
+    name, station = create_station(user)
+    try:
+        print(f"$env:GRAFFITTY_TEST_WINDOW_STATION = '{name}'", flush=True)
+        input("Run one test suite in a normal PowerShell with that variable. Press Enter after it finishes. ")
+    finally:
         user.CloseWindowStation(station)

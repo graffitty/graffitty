@@ -14,3 +14,9 @@ tools = []
 [[stages]]
 name = "Verify reconnect, replacement and cleanup"
 tools = []
+
+[adapters.godot]
+kind = "godot-replay"
+replay = "../../godot/media-transport/replays/local-kitty-decode-once.gd"
+platforms = ["macos", "linux"]
+coverage_gaps = ["Measure per-image server and client decode counts, verify the decoded payload hash, and verify temporary-file uploads and fresh-client reconnect."]

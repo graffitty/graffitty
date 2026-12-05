@@ -96,6 +96,7 @@ func play() -> void:
 	# Resize through the pane, which owns the browser viewport. A direct browser
 	# request races the pane's queued preview-size update and is overwritten.
 	var pane: Control = host.workspace_view.panes[PaneAddress.key(id)]
+	var initial_preview: Vector2i = chromium._preview_size
 	var initial_pixels: Vector2i = chromium.texture.get_size()
 	if OS.get_name() == "macOS" and initial_pixels.x > chromium._preview_size.x:
 		# Cross 4096 backing pixels on Retina while keeping the pane visible.
@@ -104,7 +105,7 @@ func play() -> void:
 			return
 		await paint(chromium, "#20e0e0", "#f020c0")
 		await colors("wide-retina", Color("20e0e0"), Color("f020c0"))
-		chromium.set_preview_size(pane.texture.size)
+		chromium.set_preview_size(initial_preview)
 		if not await until(func(): return Vector2i(chromium.texture.get_size()) == initial_pixels, "Embedded GPU texture resizes back after a wide frame"):
 			return
 		await paint(chromium, "#f0d020", "#2050e0")

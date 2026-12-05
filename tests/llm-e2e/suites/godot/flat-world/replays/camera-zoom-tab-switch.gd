@@ -4,9 +4,13 @@ extends "../../../../replay/replay.gd"
 
 
 func play() -> void:
-	use_config(get_script().resource_path.get_base_dir().path_join("../camera-zoom-tab-switch.conf"))
 	await open_tabs(2)
-	await select_tab(0)
+	for index in [1, 0]:
+		await select_tab(index)
+		check(host.switch_world("flat-3d"), "Select the 3D depth-of-field renderer on both tabs")
+		host.session_backend.commit_workspace(host)
+		await owner_at_rest()
+	use_config(get_script().resource_path.get_base_dir().path_join("../camera-zoom-tab-switch.conf"))
 	await camera_at_rest()
 	# Title containment applies while the title and cursor can both fit. Shell
 	# startup banners otherwise move PowerShell's cursor below that footprint.

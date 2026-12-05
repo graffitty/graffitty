@@ -50,8 +50,10 @@ func play() -> void:
 		check(is_zero_approx(pane.texture.offset_top) and is_zero_approx(pane.texture.offset_bottom), "Title masks top rows without moving terminal bottom at %s px" % height)
 		check(pane.body.size == body_size, "Zoom does not resize the terminal grid at %s px" % height)
 		var compact: bool = header_height(view, pane) < 15
-		await hover_header(key)
+		if not compact:
+			await hover_header(key)
 		check(pane.compact_header == compact and header.has_part("chromium") == (not compact) and header.has_part("split_right") == (not compact), "Only icon visibility switches at half size")
+		if not compact: split_spot = header.part_rect("split_right").get_center()
 		var action: String = header.action_at(header.get_global_transform() * split_spot)
 		check(action == "split_right" if not compact else action in ["", "close"] and not pane.secondary_split_at(header.get_global_transform() * split_spot), "Hidden icons cannot intercept clicks (%s)" % action)
 		if height == 15.1: above = rendered_font_height(view, pane)

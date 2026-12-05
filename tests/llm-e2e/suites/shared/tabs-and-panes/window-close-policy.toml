@@ -18,3 +18,9 @@ tools = []
 [[stages]]
 name = "Remote windows and server shutdown rejection"
 tools = []
+
+[adapters.godot]
+kind = "python"
+script = "../../../../godot/tab_window_e2e.py"
+args = ["--scenario", "close-policy", "--gpu"]
+coverage_gaps = ["Review rendered confirmation controls and verify authenticated remote shutdown denial."]

@@ -14,3 +14,10 @@ tools = []
 [[stages]]
 name = "Exercise independent capability failure and renegotiation"
 tools = []
+
+[adapters.godot]
+kind = "python"
+script = "../../../../chromium/test_godot_shared_gpu.py"
+args = ["--transport", "video", "--unix-relay"]
+platforms = ["macos"]
+coverage_gaps = ["Exercise real cross-host SSH TCP and Unix forwarding, Kitty retention, and independent GPU and shared-memory import failures."]

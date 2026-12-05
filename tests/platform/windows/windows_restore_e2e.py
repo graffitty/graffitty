@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -16,11 +17,14 @@ from e2e_server import PrivateServer
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--godot", type=Path, required=True)
+    parser.add_argument("--project", type=Path, default=ROOT / "frontends/godot/project")
+    parser.add_argument("--godot", type=Path, default=os.environ.get("GODOT") or shutil.which("godot"))
     parser.add_argument("--shell", choices=["powershell.exe", "pwsh.exe"], default="powershell.exe")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows is required")
+    if args.godot is None:
+        parser.error("Set GODOT or supply --godot with the native executable")
     out = args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=False)
     binary = Path(os.environ.get("GRAFFITTY_TEST_SERVER", ROOT / "target/debug/gft.exe")).resolve()
@@ -81,7 +85,7 @@ def main():
             handles = []
             with PrivateServer(phase_env, directory, None) as owner:
                 with (directory / "godot.log").open("w", encoding="utf-8") as log:
-                    process = subprocess.Popen([str(args.godot), "--path", str(ROOT / "frontends/godot/project"),
+                    process = subprocess.Popen([str(args.godot), "--path", str(args.project.resolve()),
                         "--script", "tests/checkpoint_restore_acceptance.gd", "--", "--restore-checkpoint=" + str(checkpoint)],
                         env=phase_env, stdout=log, stderr=subprocess.STDOUT)
                     try:
@@ -169,7 +173,7 @@ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     finally:
         for handle in handles:
             kernel.CloseHandle(handle)
-        binaries = (binary, args.godot, ROOT / "frontends/godot/project/addons/graffitty/bin/libgraffitty.windows.x86_64.dll")
+        binaries = (binary, args.godot, args.project / "addons/graffitty/bin/libgraffitty.windows.x86_64.dll")
         report["sha256"] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries}
         (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report))
