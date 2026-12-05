@@ -2177,3 +2177,7 @@ The camera zoomed from 0.72× to 1.62×. Run-limit and duplicate-catalog filters
 had zero eligible events during pinch. The p95 presented-frame interval was
 25.5 ms with filters off and on in the continuous replay, and 17.0 ms in
 both settings when single cycles were replayed separately.
+
+### Korean composition and Right Arrow
+
+`android-runtime/android-swiftkey-completion` records the final zsh buffer after a physical device sends Korean text and SwiftKey’s Right Arrow. The raw ZLE buffer distinguishes accepted text from the suggestion drawn on screen.

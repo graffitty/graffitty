@@ -409,6 +409,16 @@ impl Input {
     }
 }
 
+/// Native IMEs deliver committed text without a physical key. Flush that text
+/// before a following shortcut so line editors can update their suggestions.
+pub fn is_ime_commit(ev: &Gd<InputEventKey>) -> bool {
+    cfg!(any(target_os = "macos", target_os = "android"))
+        && ev.is_pressed()
+        && ev.get_keycode() == GKey::NONE
+        && ev.get_physical_keycode() == GKey::NONE
+        && ev.get_unicode() >= 32
+}
+
 /// Visual typing activity shared by direct (Android) and focused GUI input.
 /// Arrow navigation and key releases still encode normally, without effects.
 pub fn typing_unicode(ev: &Gd<InputEventKey>) -> Option<i64> {

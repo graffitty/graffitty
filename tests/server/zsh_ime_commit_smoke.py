@@ -17,21 +17,26 @@ import time
 from pathlib import Path
 
 
+def configure_zsh(root, plugin, asynchronous, history):
+    state, result = root / "state", root / "result"
+    (root / ".zshrc").write_text(
+        "PROMPT=''; RPROMPT=''; bindkey -e; stty -ixon\n"
+        f"source {shlex.quote(str(plugin))}\n"
+        + ("ZSH_AUTOSUGGEST_USE_ASYNC=1\n" if asynchronous else
+           "unset ZSH_AUTOSUGGEST_USE_ASYNC\n")
+        + f"print -s -- {shlex.quote(history)}\n"
+        + "capture_buffer() { print -rn -- \"$BUFFER\" > "
+        + shlex.quote(str(result)) + "; }; zle -N capture_buffer\n"
+        + "bindkey '^G' capture_buffer; bindkey '^S' autosuggest-accept\n"
+        + "print READY > " + shlex.quote(str(state)) + "\n"
+    )
+    return state, result
+
+
 def check(plugin, asynchronous, key, history, prefix, commit, expected, batch, delivery):
     with tempfile.TemporaryDirectory(prefix="graffitty-zsh-ime-") as directory:
         root = Path(directory)
-        state, result = root / "state", root / "result"
-        (root / ".zshrc").write_text(
-            "PROMPT=''; RPROMPT=''; bindkey -e; stty -ixon\n"
-            f"source {shlex.quote(str(plugin))}\n"
-            + ("ZSH_AUTOSUGGEST_USE_ASYNC=1\n" if asynchronous else
-               "unset ZSH_AUTOSUGGEST_USE_ASYNC\n")
-            + f"print -s -- {shlex.quote(history)}\n"
-            + "capture_buffer() { print -rn -- \"$BUFFER\" > "
-            + shlex.quote(str(result)) + "; }; zle -N capture_buffer\n"
-            + "bindkey '^G' capture_buffer; bindkey '^S' autosuggest-accept\n"
-            + "print READY > " + shlex.quote(str(state)) + "\n"
-        )
+        state, result = configure_zsh(root, plugin, asynchronous, history)
         pid, master = pty.fork()
         if pid == 0:
             os.execve(shutil.which("zsh"), ["zsh", "-d", "-i"], {
@@ -109,6 +114,7 @@ if __name__ == "__main__":
             for key in (b"\x1b[C", b"\x13"):
                 for history, prefix, commit, expected in (
                     ("한글 잘됨", "한", "글", "한글 잘됨"),
+                    ("한글잘됨", "한", "글", "한글잘됨"),
                     ("한글 잘됨", "한", "간", "한간"),
                     ("echo hello", "echo h", "e", "echo hello"),
                 ):

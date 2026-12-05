@@ -41,7 +41,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::font::Fonts;
 use crate::elastic_gesture::{PAN_TO_PIXELS, PanPhases, clock};
 use crate::scroll::{ElasticConfig, ElasticGesture, PIXELS_PER_ROW, ScrollGesture, Scroller};
-use crate::input::{Input, MouseGeometry, event_mods, typing_unicode};
+use crate::input::{Input, MouseGeometry, event_mods, is_ime_commit, typing_unicode};
 use crate::plugin;
 use crate::pty::{Drained, Pty, Writer};
 use crate::run::{PixelGrid, Run, RunCache};
@@ -773,9 +773,7 @@ impl Terminal {
         }
         let bytes = st.input.encode_key(&st.vt, &key, false);
         if !bytes.is_empty() {
-            st.writer.write_key(bytes, cfg!(target_os = "macos") && key.is_pressed()
-                && key.get_keycode() == GKey::NONE && key.get_physical_keycode() == GKey::NONE
-                && key.get_unicode() >= 32);
+            st.writer.write_key(bytes, is_ime_commit(&key));
             st.needs_paint = true;
             if self.render_active && effects && let Some(unicode) = typing_unicode(&key) {
                 let cell = Vector2i::new(i32::from(st.cursor_cell.0), i32::from(st.cursor_cell.1));
@@ -3105,9 +3103,7 @@ impl Terminal {
             let bytes = st.input.encode_key(&st.vt, key, composing);
             let mut typed = None;
             if !bytes.is_empty() {
-                st.writer.write_key(bytes, cfg!(target_os = "macos") && key.is_pressed()
-                && key.get_keycode() == GKey::NONE && key.get_physical_keycode() == GKey::NONE
-                && key.get_unicode() >= 32);
+                st.writer.write_key(bytes, is_ime_commit(key));
                 let _ = st.vt.set_selection(None);
                 st.scroll_fraction = 0.0;
                 st.vt.scroll_viewport(ScrollViewport::Bottom);

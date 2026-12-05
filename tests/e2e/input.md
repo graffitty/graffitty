@@ -36,6 +36,9 @@ still being built is a local preview. Backspace into a syllable already sent
 (`안녕` → `안녀`) erases it at the host and reopens it as the preview. Japanese and
 Chinese conversion still stay local until committed.
 
+With SwiftKey Programming Mode, compose `한글` and tap its Right Arrow while
+`글` is still under composition. A zsh suggestion of `한글잘됨` must yield that exact editable buffer.
+
 Regression: writing N letters must never require N ignored Backspaces. Test
 `setComposingText`, `commitText`, `deleteSurroundingText`, and code-point deletion,
 not just injected physical Delete events. Test pending-text/deletion ordering.

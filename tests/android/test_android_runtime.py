@@ -26,7 +26,7 @@ import tempfile
 import tomllib
 import traceback
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[2] / d) for d in ("tests/support",)]
+sys.path[:0] = [str(Path(__file__).resolve().parents[2] / d) for d in ("tests/support", "tests/server")]
 from e2e_background import background_failures, clear_background, prepare_background
 from e2e_server import PrivateServer
 
@@ -204,6 +204,29 @@ def tap_ime_key(adb, device, output, label):
         time.sleep(.2)
     (output / "missing-ime-key.xml").write_text(xml)
     raise AssertionError("Installed IME key missing: " + label)
+
+
+def swiftkey_completion(adb, output, device, state_until, tap_target, command):
+    from zsh_ime_commit_smoke import configure_zsh
+
+    profile = output / "zsh"
+    profile.mkdir()
+    expected = "한글잘됨"
+    plugin = Path(os.environ["GRAFFITTY_TEST_ZSH_AUTOSUGGESTIONS"]).resolve(strict=True)
+    ready, buffer = configure_zsh(profile, plugin, False, expected)
+    command("text", text=f"ZDOTDIR={shlex.quote(str(profile))} zsh -di\r")
+    state_until(lambda _: ready.is_file())
+    tap_target("KeyboardButton")
+    state_until(lambda s: s["ime_opened"] and s["keyboard_height"] > 0)
+    for label in ("ㅎ", "ㅏ", "ㄴ", "ㄱ", "ㅡ", "ㄹ", "Move cursor right"):
+        tap_ime_key(adb, device, output, label)
+    # The screen already displays the suggestion before it is accepted. Read
+    # ZLE's editable buffer to distinguish committed input from those pixels.
+    command("text", text="\x07")
+    state_until(lambda _: buffer.is_file() and buffer.stat().st_size > 0)
+    actual = buffer.read_text()
+    assert actual == expected, f"Right Arrow should accept {expected!r}, received {actual!r}"
+    (output / "assertions.json").write_text(json.dumps(["SwiftKey Right Arrow accepted the exact ZLE buffer"], indent=2))
 
 
 def native_shortcuts(adb, output, device, state_until, tap_target, command):
@@ -583,7 +606,8 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
         elif native_remote:
             import uiautomator2 as u2
             device = u2.connect(adb[adb.index("-s") + 1])
-            first = state_until(lambda s: s.get("connected") and s.get("tabs") == (1 if shortcuts else 2))
+            initial_tabs = 1 if shortcuts or config.get("case") == "swiftkey-completion" else 2
+            first = state_until(lambda s: s.get("connected") and s.get("tabs") == initial_tabs)
             command_id = 0
 
             def command(action, **values):
@@ -617,7 +641,9 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
                 state_until(lambda s: not s.get("chooser"))
             command("text", text="printf 'NATIVE_ANDROID_READY\\n'\r")
             state_until(lambda s: "NATIVE_ANDROID_READY" in s.get("text", ""))
-            if shortcuts:
+            if config.get("case") == "swiftkey-completion":
+                swiftkey_completion(adb, output, device, state_until, tap_target, command)
+            elif shortcuts:
                 native_shortcuts(adb, output, device, state_until, tap_target, command)
             elif ime_resume:
                 def ime_key(*labels):
@@ -762,7 +788,7 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
             except subprocess.TimeoutExpired:
                 recorder.kill()
                 recorder.wait()
-            subprocess.run(adb + ["pull", remote_movie, str(output / "replay.mp4")], capture_output=True, timeout=30)
+            subprocess.run(adb + ["pull", remote_movie, str(output / "replay.mp4")], capture_output=True, timeout=INSTALL_TIMEOUT)
             subprocess.run(adb + ["shell", "rm", "-f", remote_movie], capture_output=True, timeout=10)
         capture_screen(adb, output / "final.png")
         if config and config.get("case") in {"terminal-throughput", "agent-title-stream"}:
@@ -967,7 +993,7 @@ WORKSPACE_CASES["android-filetree-layout"] = "filetree-layout"
 SHARED_SCENARIOS["android-filetree-layout"] = "filetree_layout"
 WORKSPACE_CASES["android-retained-transitions"] = "retained-transitions"
 SHARED_SCENARIOS["android-retained-transitions"] = "retained_transitions"
-NATIVE_REMOTE = {"android-apk-runtime", "android-lifecycle", "android-ime-resume", "android-native-shortcuts"}
+NATIVE_REMOTE = {"android-apk-runtime", "android-lifecycle", "android-ime-resume", "android-native-shortcuts", "android-swiftkey-completion"}
 
 
 def simulate(output, config, movie=None, headful=False):
@@ -1067,6 +1093,11 @@ def main():
             reason = "Build the current Android client first: mise run android:build"
         if not reason and name in {"android-apk-runtime", "android-ime-resume", "android-native-shortcuts"} and not metadata.get("input_method", "").startswith("com.google.android.inputmethod.latin/"):
             reason = "This case requires Gboard; selected device uses " + metadata.get("input_method", "unknown IME") + ". Native input cases still exercise the installed keyboard."
+        if not reason and name == "android-swiftkey-completion":
+            if not metadata.get("input_method", "").startswith("app.polyglot.swiftkey/"):
+                reason = "Select SwiftKey Polyglot with Korean and Programming Mode."
+            elif not shutil.which("zsh") or not Path(os.environ.get("GRAFFITTY_TEST_ZSH_AUTOSUGGESTIONS", "")).is_file():
+                reason = "Provide zsh and the plugin path in GRAFFITTY_TEST_ZSH_AUTOSUGGESTIONS."
         if reason:
             result = {"status": "blocked", "reason": reason}
         else:
@@ -1074,8 +1105,9 @@ def main():
                 if name in {"android-entry-smoke", "android-native-input"}:
                     smoke(adb, case_output, native_input=name == "android-native-input", record=not args.no_record, install_apk=installer)
                 elif name in SHARED_SCENARIOS or name in NATIVE_REMOTE:
-                    with ({"android-images": headless_fixture, "android-multiserver": multiserver_fixture, "android-native-shortcuts": headless_fixture, "android-ime-resume": keyboard_fixture, "android-filetree-layout": filetree_fixture}.get(name, headless_fixture if name in WORKSPACE_CASES else remote_fixture))(adb, case_output) as connection:
+                    with ({"android-images": headless_fixture, "android-multiserver": multiserver_fixture, "android-native-shortcuts": headless_fixture, "android-swiftkey-completion": headless_fixture, "android-ime-resume": keyboard_fixture, "android-filetree-layout": filetree_fixture}.get(name, headless_fixture if name in WORKSPACE_CASES else remote_fixture))(adb, case_output) as connection:
                         config = {"connection": connection}
+                        if name == "android-swiftkey-completion": config["case"] = "swiftkey-completion"
                         if name in SHARED_SCENARIOS: config["scenario"] = SHARED_SCENARIOS[name]
                         if name in WORKSPACE_CASES: config["case"] = WORKSPACE_CASES[name]
                         if args.simulated: simulate(case_output, config, args.movie, args.headful)
