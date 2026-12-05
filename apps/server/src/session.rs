@@ -716,7 +716,10 @@ impl Session {
         let muted = Rc::new(Cell::new(false));
         let silent = muted.clone();
         vt.on_pty_write(move |_, bytes| {
-            if !silent.get() {
+            // The clipboard broker routes OSC 5522 to the owning viewer.
+            // Ghostty has no local clipboard and emits its own refusal here;
+            // forwarding both replies corrupts the requesting program's input.
+            if !silent.get() && !bytes.starts_with(b"\x1b]5522;") {
                 let _ = replies.try_send(bytes.to_vec());
             }
         })?;
@@ -1290,6 +1293,16 @@ mod windows_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_owns_clipboard_replies_while_vt_answers_device_queries() {
+        let (tx, rx) = mpsc::sync_channel(16);
+        let mut terminal = Session::terminal(80, 24, (8, 16), Default::default(), tx).unwrap();
+        for part in [b"\x1b]5522;type=re".as_slice(), b"ad;\x1b", b"\\\x1b[5n"] {
+            terminal.vt.vt_write(part);
+        }
+        assert_eq!(rx.try_iter().flatten().collect::<Vec<_>>(), b"\x1b[0n");
+    }
 
     #[test]
     fn keyboard_sized_panes_and_font_changes_retain_a_fitting_grid() {

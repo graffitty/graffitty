@@ -33,6 +33,7 @@ func play() -> void:
 	await hold(.1)
 	check(not renderer.trail.active, "Output in unfocused pane cannot move focused pane trail")
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to its session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate != host: other = candidate
