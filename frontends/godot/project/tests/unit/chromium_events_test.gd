@@ -510,7 +510,10 @@ func test_a_decoder_that_cannot_start_for_a_moment_is_retried_not_rejected() -> 
 	key.sequence = 2
 	chromium.apply_video_frame(key, PackedByteArray([2]))
 	expect(chromium.created.size() == 1 and connection.resets.is_empty(), "Frames before the retry time neither start a decoder nor ask for a keyframe")
-	chromium._video_retry_at = 0
+	chromium._video_retry_at = Time.get_ticks_msec()
+	chromium._update_frame()
+	chromium._update_frame()
+	expect(connection.resets == [7], "A static page gets one fresh keyframe request after the retry delay")
 	chromium.apply_video_frame(key, PackedByteArray([2]))
 	expect(chromium.created.size() == 2 and connection.rejected.is_empty(), "The second refusal is still a retry")
 	chromium._video_retry_at = 0

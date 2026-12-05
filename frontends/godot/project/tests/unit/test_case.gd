@@ -16,6 +16,7 @@ func cache_directory() -> String:
 
 
 static func remove_tree(path: String) -> void:
+	if not DirAccess.dir_exists_absolute(path): return
 	for folder in DirAccess.get_directories_at(path): remove_tree(path.path_join(folder))
 	for file in DirAccess.get_files_at(path): DirAccess.remove_absolute(path.path_join(file))
 	DirAccess.remove_absolute(path)

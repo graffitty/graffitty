@@ -2020,10 +2020,11 @@ func chromium_hardware_motion(chromium: Node, pane: Control) -> void:
 	var full_height: int = chromium.texture.get_height()
 	var page_size: Variant = await chromium_eval(chromium, "[innerWidth,innerHeight]")
 	var shown: float = preload("res://scenes/remote/RemoteClient.gd").chromium_display_height(view, pane.texture)
-	await camera(original_camera.center, original_camera.zoom * minf(.15, 200.0 / maxf(shown, 1.0)))
+	var reduced := streaming_zoom(pane, minf(.15 * shown, 200.0))
+	await camera(original_camera.center, original_camera.zoom * reduced.factor)
 	# Hardware encoders have minimum widths as well as heights; tall pages
 	# may need more than 240 rows to retain their aspect ratio at that width.
-	await until(func(): return chromium.texture.get_height() < full_height / 2, "GPU video scales down for the overview", 8.0)
+	await until(func(): return chromium.texture.get_height() < full_height and (chromium.texture.get_height() <= reduced.rendition or chromium.texture.get_width() <= 256), "GPU video scales down for the overview", 8.0)
 	expect(await chromium_eval(chromium, "[innerWidth,innerHeight]") == page_size, "Video scaling preserves the website viewport")
 	await camera(original_camera.center, original_camera.zoom)
 	view.overview = original_overview
