@@ -112,14 +112,14 @@ func macos_native_menu(at: Vector2) -> void:
 	chromium.context_menu_requested.disconnect(menu.display)
 	chromium.context_menu_requested.connect(prepare, CONNECT_ONE_SHOT)
 	chromium.context_menu_requested.connect(menu.display)
-	var helper: String = get_script().resource_path.get_base_dir().path_join("native-menu.swift")
-	OS.create_process("/usr/bin/swift", [ProjectSettings.globalize_path(helper), str(OS.get_process_id()), directory, spec])
-	var ready_deadline := Time.get_ticks_msec() + 20000
-	while not FileAccess.file_exists(directory.path_join("ready")) and Time.get_ticks_msec() < ready_deadline: await process_frame
-	if not check(FileAccess.file_exists(directory.path_join("ready")), "AppKit helper is observing the replay window before the click"): return
-	if FileAccess.get_file_as_string(directory.path_join("ready")) == "denied":
-		print("[replay] BLOCKED macOS Accessibility permission is required to post keys to the native Chromium menu")
-		return
+	var source_dir := ProjectSettings.globalize_path(get_script().resource_path.get_base_dir())
+	var output: Array = []
+	var built := OS.execute("/bin/sh", [source_dir.path_join("native-menu.sh"), OS.get_executable_path(),
+		directory, source_dir.path_join("native-menu.m")], output, true)
+	if not check(built == 0, "Build the disposable AppKit menu driver: " + str(output)): return
+	OS.set_environment("GRAFFITTY_E2E_MENU_DIR", directory)
+	if not check(GDExtensionManager.load_extension(directory.path_join("menu.gdextension")) == GDExtensionManager.LOAD_STATUS_OK,
+		"Load native menu driver in the replay process"): return
 	await tap(MOUSE_BUTTON_RIGHT)
 	var receipt := directory.path_join("native-menu.json")
 	var deadline := Time.get_ticks_msec() + 20000
