@@ -518,7 +518,7 @@ static void transfer(IOSurfaceRef sourceSurface, cef_color_type_t color, int pag
     const uint32_t w = IOSurfaceGetWidth(sourceSurface), h = IOSurfaceGetHeight(sourceSurface);
     view().frameWidth = w; view().frameHeight = h;
     bool bgra = color == CEF_COLOR_TYPE_BGRA_8888;
-    if ((!bgra && color != CEF_COLOR_TYPE_RGBA_8888) || !w || !h || w > 8192 || h > 8192) {
+    if ((!bgra && color != CEF_COLOR_TYPE_RGBA_8888) || !chromium_frame_size_valid(w, h)) {
         ++errors;
         return;
     }

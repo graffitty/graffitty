@@ -175,6 +175,7 @@ fn main() {
                 println!("cargo:rustc-link-lib=framework=MetalPerformanceShaders");
                 println!("cargo:rustc-link-lib=bsm");
                 println!("cargo:rustc-link-lib=framework=Foundation");
+                println!("cargo:rerun-if-changed=include/frame_protocol.h");
                 println!("cargo:rerun-if-changed=src/surface.m");
                 println!("cargo:rerun-if-changed=src/shared_gpu.m");
                 cc::Build::new()

@@ -55,7 +55,7 @@ extern "C" uint64_t graffitty_gpu_receive(void *pointer, uint64_t device_handle,
         if (!surface)
             return 0;
         if (m.width != IOSurfaceGetWidth(surface) || m.height != IOSurfaceGetHeight(surface) ||
-            m.width > 8192 || m.height > 8192) {
+            !chromium_frame_size_valid(m.width, m.height)) {
             CFRelease(surface);
             return 0;
         }
