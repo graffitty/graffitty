@@ -65,12 +65,17 @@ def main():
             command = [sys.executable, '-X', 'utf8', str(Path(__file__).resolve().with_name(script)), '--project', str(args.project.resolve()),
                        '--evidence', str(directory/name), *flags]
             with (directory/(name+'.log')).open('wb') as log:
-                result = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+                try:
+                    exit_code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=180).returncode
+                except subprocess.TimeoutExpired:
+                    report['cases'][name] = {'status': 'FAIL', 'reason': 'Fixture timed out after 180 seconds'}
+                    continue
             path = directory/name/'report.json'
-            report['cases'][name] = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'status':'FAIL','reason':'No fixture report'}
-            if result.returncode or report['cases'][name]['status'] != 'PASS': break
-        report['unexecuted'] = [name for name, _, _ in GROUPS[args.suite] if name not in report['cases']]
-        report['status'] = 'PASS' if not report['unexecuted'] and all(case['status']=='PASS' for case in report['cases'].values()) else 'FAIL'
+            case = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'status':'FAIL','reason':'No fixture report'}
+            if exit_code:
+                case.update(status='FAIL', exit_code=exit_code)
+            report['cases'][name] = case
+        report['status'] = 'PASS' if all(case['status']=='PASS' for case in report['cases'].values()) else 'FAIL'
     (directory/'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps(report, indent=2))
     return report['status'] != 'PASS'
