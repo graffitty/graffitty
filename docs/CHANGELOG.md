@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.12] - 2026-12-05
 ### :bug: Bug Fixes
-- **chromium**: keep wide Retina panes rendering on macOS ([#13](https://github.com/graffitty/graffitty/pull/13)).
+- **chromium**: focus pages on title click and keep wide Retina panes rendering on macOS ([#13](https://github.com/graffitty/graffitty/pull/13)).
 
 ## [v0.0.11] - 2026-12-04
 ### :bug: Bug Fixes

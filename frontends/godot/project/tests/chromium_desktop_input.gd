@@ -77,6 +77,10 @@ func play() -> void:
 	await camera_at_rest()
 	pane = host.workspace_view.panes[key]
 	await colors("input-initial", Color("f020c0"), Color("20e0e0"))
+	pane.chrome.address.grab_focus()
+	await click(on(pane.header, Vector2(.3, .5)))
+	_send_key(KEY_RIGHT, 0, {})
+	if not await expect_page("seen.filter(e=>e.key==='ArrowRight').length===1", "Clicking the Chromium pane title sends the next key to the page"): return
 	await click_element("first")
 	await expect_page("document.activeElement===first", "Pointer click focuses first browser field")
 	await type("hello Chromium")

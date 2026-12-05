@@ -218,7 +218,7 @@ func _ensure_content_kind() -> void:
 		# Above the page, where Chrome shows its find bar.
 		find_bar = preload("res://scenes/ChromiumFindBar.gd").new()
 		body.add_child(find_bar)
-		find_bar.closed.connect(_find_closed)
+		find_bar.closed.connect(_focus_chromium_page)
 		find_bar.field.focus_entered.connect(func(): if host.pane_focus != key: host.focus_pane(key))
 		find_bar.resized.connect(_place_find_bar)
 		body.resized.connect(_place_find_bar)
@@ -239,8 +239,7 @@ func _place_find_bar() -> void:
 	if find_bar != null: find_bar.place(body.size, texture.offset_top)
 
 
-## Closing the find bar returns the keyboard to the page, like Chrome.
-func _find_closed() -> void:
+func _focus_chromium_page() -> void:
 	if host.pane_focus == key and texture.is_visible_in_tree():
 		texture.focus_mode = Control.FOCUS_ALL
 		texture.grab_focus()
@@ -759,6 +758,8 @@ func begin_header_drag(sheet_point: Vector2, detach := false) -> void:
 	_edge_pan_held = 0.0
 	host.workspace_view.wake_pane_physics()
 	host.focus_pane(key)
+	if host.is_chromium_pane(key):
+		_focus_chromium_page()
 
 
 func _title_menu_action(id: int) -> void:
