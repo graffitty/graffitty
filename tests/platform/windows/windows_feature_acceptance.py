@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["Pillow>=12.1,<13"]
+# dependencies = ["Pillow>=12.1,<13", "websocket-client>=1.8,<2"]
 # ///
 """Compose focused Windows fixtures; each result keeps its own evidence."""
 import argparse

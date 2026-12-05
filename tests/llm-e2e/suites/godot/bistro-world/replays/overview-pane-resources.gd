@@ -97,18 +97,18 @@ func play() -> void:
 	# Busy for a fixed time, not a fixed amount of work: the monitor samples
 	# about once a second and counts only live processes, so a workload that
 	# finishes between samples on a fast machine would never be seen.
-	host.sessions[first_id].term.send_text(("python -c" if OS.get_name() == "Windows" else "python3 -c") + " 'import time; end = time.time() + 6; [0 for _ in iter(lambda: time.time() < end, False)]'\n")
+	var workload := "import time; from collections import deque; end = time.monotonic() + 12; deque(iter(lambda: time.monotonic() < end, False), maxlen=0)"
+	host.sessions[first_id].term.send_text(("python -c" if OS.get_name() == "Windows" else "python3 -c") + " '" + workload + "'\n")
 	var busy := false
-	until = overlay.clock + 8
-	while overlay.clock < until:
+	var sample_deadline := Time.get_ticks_msec() + 16000
+	while Time.get_ticks_msec() < sample_deadline:
 		var data: Dictionary = host.resource_monitor_for(first_id).snapshot()
-		if data.get("cpu_valid", false) and float(data.get("cpu_percent", 0)) > 5:
+		if data.get("cpu_valid", false) and float(data.get("cpu_percent", 0)) > 5 and str(view.pane_status[first].cpu).to_float() > 5:
 			busy = true
 			break
 		await process_frame
 	var running: Array = host.resource_monitor_for(first_id).snapshot().get("processes", []).map(func(process): return process.get("name"))
 	check(busy, "The unfocused pane reports real CPU activity (processes %s, screen %s)" % [running, terminal_text(first_id).strip_edges().right(300)])
-	await hold(.3)
 	check(str(view.pane_status[first].cpu).to_float() > 5 and str(view.pane_status[first].label).begins_with(".1 (%s)" % first), "The visible caption updates CPU for the correct unfocused pane (cpu %s, label %s)" % [view.pane_status[first].cpu, view.pane_status[first].label])
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://.cache/bistro-overview"))
 	(await screen_image()).save_png("res://.cache/bistro-overview/overview.png")

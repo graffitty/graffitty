@@ -187,7 +187,12 @@ func play() -> void:
 		"Actual pointer drag selects page text")
 	await point_at(page_point(Vector2(400, 280)))
 	await tap(MOUSE_BUTTON_RIGHT)
-	check(await evaluate("window.contexts") == 1, "Right-click reaches page context menu handler")
+	var context_deadline := Time.get_ticks_msec() + 2000
+	var context_count: Variant = await evaluate("window.contexts")
+	while context_count == 0 and Time.get_ticks_msec() < context_deadline:
+		await process_frame
+		context_count = await evaluate("window.contexts")
+	check(context_count == 1, "Right-click reaches page context menu handler")
 	await evaluate("window.showDefaultMenu=true; true")
 	var menu_at := page_point(Vector2(120, 115))
 	await point_at(menu_at)

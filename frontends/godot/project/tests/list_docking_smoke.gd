@@ -30,8 +30,8 @@ class View extends Control:
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO
-	var animated_insets: Variant
-	func set_animated_dock_insets(value: Variant) -> void: animated_insets = value
+	var camera_travel := Vector4.ZERO
+	func set_dock_camera_travel(value: Vector4) -> void: camera_travel = value
 	var inset_changes: Array[Vector4] = []
 	func _ready() -> void:
 		add_child(tab_bar)
@@ -548,7 +548,7 @@ func run() -> void:
 			ink.queue_free()
 			marker.queue_free()
 		var middle: Vector4 = slide._visual
-		check(host.workspace_view.animated_insets == middle, "Camera tracks the visible edge between layout commits")
+		check(host.workspace_view.camera_travel.w > 0 and host.workspace_view.camera_travel.w < middle.w, "Camera tracks the visible edge between layout commits")
 		check(is_equal_approx(dock_insets.w - middle.w, 7.0), "Closing travels 1, 2 and 4 pixels over its first three ticks")
 		check(slide._main.size.y > slide.size.y - dock_insets.z - dock_insets.w and slide._main.size.y < slide.size.y, "Workspace scales through an intermediate height")
 		var bottom_moved := false
@@ -559,6 +559,7 @@ func run() -> void:
 		space.toggle_panels()
 		check(space._slide == slide and slide._visual.is_equal_approx(middle), "Reversing a toggle keeps the current position")
 		slide._tween.custom_step(2.0)
+		check(host.workspace_view.camera_travel == Vector4.ZERO, "The resting scene returns to its authored camera")
 		check(space._slide == null and space.modulate.a == 1.0, "Showing finishes with live interactive panels")
 	check(host.workspace_view.inset_changes == [Vector4.ZERO, dock_insets], "Each toggle commits one final workspace inset")
 	space.toggle_panels()

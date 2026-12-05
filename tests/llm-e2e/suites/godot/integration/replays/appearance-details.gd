@@ -106,6 +106,7 @@ func play() -> void:
 	snap("appearance-details-application-block")
 	var window: Window = host.get_window()
 	var sibling := Window.new()
+	sibling.hide()
 	sibling.force_native = true
 	sibling.size = Vector2i(160, 100)
 	window.add_child(sibling)

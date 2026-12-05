@@ -59,7 +59,7 @@ func _capture_main() -> void:
 
 func release_panels() -> void:
 	if _tween: _tween.kill()
-	if _main and is_instance_valid(_view): _view.set_animated_dock_insets(null)
+	if _main and is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
 	for item in _panels:
 		if not is_instance_valid(item[0]): continue
 		var panel: Control = item[0]
@@ -106,11 +106,12 @@ func _draw_insets(value: Vector4) -> void:
 	_visual = value
 	if _main and _main.visible:
 		if is_instance_valid(_view) and _view.is_visible_in_tree() and not _view.overview:
-			_view.set_animated_dock_insets(value)
+			_view.set_dock_camera_travel(value * (_insets - value) / _insets.max(Vector4.ONE))
 			var rect := _main_rect(value)
 			_main.position = rect.position
 			_main.size = rect.size
 		else:
+			if is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
 			_main.hide()
 	var travel := _insets - value
 	for item in _panels:
