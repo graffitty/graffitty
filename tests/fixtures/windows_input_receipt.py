@@ -11,6 +11,13 @@ import threading
 import time
 
 
+def publish_receipt(path, value):
+    # Replays start reading as soon as the receipt exists.
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(value), encoding="utf-8")
+    pending.replace(path)
+
+
 def emit_output(text):
     # An unbuffered Windows console write can accept only a prefix of a large
     # TextIOWrapper write. Keep each call bounded and check its result so the
@@ -80,18 +87,18 @@ def main():
                 response = directory / request.name.replace('grid-request-', 'grid-response-')
                 if not response.exists():
                     grid = os.get_terminal_size()
-                    response.write_text(json.dumps({'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()}), encoding='utf-8')
+                    publish_receipt(response, {'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()})
             if (directory / 'expected-initial-bytes').exists() and time.monotonic() >= progress_at:
                 (directory / 'received-bytes').write_text(str(len(received)), encoding='utf-8')
                 progress_at = time.monotonic() + .1
             command = directory / f"phase-{phase}.vt"
             if command.exists():
-                (directory / f"receipt-before-phase-{phase}.json").write_text(json.dumps({"text": received}), encoding="utf-8")
+                publish_receipt(directory / f"receipt-before-phase-{phase}.json", {"text": received})
                 emit_output(command.read_text(encoding="utf-8"))
                 if not (directory / 'quiet-phases').exists():
                     print(f"\r\nPRIVATE_PHASE_{phase}_READY", flush=True)
                 phase += 1
-        (directory / "receipt.json").write_text(json.dumps({"text": received, "utf8_hex": received.encode("utf-8").hex(), "input_mode": modes[0][1]}), encoding="utf-8")
+        publish_receipt(directory / "receipt.json", {"text": received, "utf8_hex": received.encode("utf-8").hex(), "input_mode": modes[0][1]})
     finally:
         stopping.set()
         kernel.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
