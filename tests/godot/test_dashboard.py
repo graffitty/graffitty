@@ -258,12 +258,15 @@ def test_one(case: dict, person: str, android: bool = False, headful: bool = Fal
     if not markers:
         errors.append("Replay did not emit a completion marker")
     passed = code == 0 and not errors and bool(markers) and markers[-1].split(":")[0].endswith("_PASS")
+    blocked = [line.removeprefix("[replay] BLOCKED ") for line in log.splitlines()
+               if line.startswith("[replay] BLOCKED ")]
     if native_errors:
         log += "\n" + "\n".join(native_errors) + "\n"
     log_path = scratch / "replay.log"
     log_path.write_text(public_text(log), encoding="utf-8")
     return {
-        "status": "timeout" if code is None else ("pass" if passed else "fail"),
+        "status": "timeout" if code is None else ("blocked" if passed and blocked else "pass" if passed else "fail"),
+        **({"reason": "; ".join(blocked)} if blocked else {}),
         "exit_code": code,
         "failed": [text for outcome, text in CHECK.findall(log) if outcome == "FAIL"]
         + errors[:3],

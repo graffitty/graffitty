@@ -99,6 +99,8 @@ func macos_native_menu(at: Vector2) -> void:
 	DirAccess.make_dir_recursive_absolute(directory)
 	var spec := directory.path_join("selection.json")
 	var menu: PopupMenu = pane.chromium_context_menu
+	var chosen := {"id": -1}
+	menu.id_pressed.connect(func(id): chosen.id = id, CONNECT_ONE_SHOT)
 	var prepare := func(value: Dictionary):
 		var index := 0
 		var selected := -1
@@ -112,6 +114,12 @@ func macos_native_menu(at: Vector2) -> void:
 	chromium.context_menu_requested.connect(menu.display)
 	var helper: String = get_script().resource_path.get_base_dir().path_join("native-menu.swift")
 	OS.create_process("/usr/bin/swift", [ProjectSettings.globalize_path(helper), str(OS.get_process_id()), directory, spec])
+	var ready_deadline := Time.get_ticks_msec() + 20000
+	while not FileAccess.file_exists(directory.path_join("ready")) and Time.get_ticks_msec() < ready_deadline: await process_frame
+	if not check(FileAccess.file_exists(directory.path_join("ready")), "AppKit helper is observing the replay window before the click"): return
+	if FileAccess.get_file_as_string(directory.path_join("ready")) == "denied":
+		print("[replay] BLOCKED macOS Accessibility permission is required to post keys to the native Chromium menu")
+		return
 	await tap(MOUSE_BUTTON_RIGHT)
 	var receipt := directory.path_join("native-menu.json")
 	var deadline := Time.get_ticks_msec() + 20000
@@ -124,7 +132,7 @@ func macos_native_menu(at: Vector2) -> void:
 	while not selected and Time.get_ticks_msec() < deadline:
 		selected = bool(await evaluate("i.value.length>0&&i.selectionEnd-i.selectionStart===i.value.length"))
 		await process_frame
-	check(selected, "Native menu keyboard selection executes Chromium's Select All")
+	check(selected and chosen.id == 50156, "Native menu keyboard selection executes Chromium's Select All (command %d)" % chosen.id)
 	check(menu.prefer_native_menu and menu.force_native, "Desktop uses the native AppKit context menu")
 	check(chromium.context_menu_screen.distance_to(host.application.screen_point(root, at)) <= 8,
 		"Native context menu uses the clicked screen position")
