@@ -211,6 +211,14 @@ func check_trackpad_fit(host: Node, path: String) -> void:
 		controller.adaptive_target = Vector3(sheet.x * .5, sheet.y * .5, 1)
 	for i in 180: advance_camera(world, false)
 	check(absf(view._canvas_raster_zoom() / scale_after - 1) < .04, path + " idle cannot lower the pinched view's raster density")
+	var before_docks: Vector2 = view.view_point(anchor)
+	var original_insets: Vector4 = view.dock_insets
+	for inset in [original_insets + Vector4(120, 0, 0, 0), original_insets]:
+		view.set_dock_insets(inset)
+		await process_frame
+		await process_frame
+		check(view.view_point(anchor).distance_to(before_docks) < 1 and absf(view._displayed_camera_zoom(1) / scale_after - 1) < .02,
+			path + " toggling docks preserves the pinched camera's screen position and zoom")
 	var target: Dictionary = view._inspection_target(host.pane_focus)
 	view.toggle_fit_pane(host.pane_focus)
 	await create_timer(.6).timeout

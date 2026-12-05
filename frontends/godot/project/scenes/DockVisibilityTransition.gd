@@ -3,7 +3,8 @@ extends Control
 ## reservation reaches the session that owns the terminal grid.
 const STEP_SECONDS := 0.020
 var _panels := []
-var _main := ColorRect.new()
+var _main: ColorRect
+var _view: Control
 var _insets := Vector4.ZERO
 var _visual := Vector4.ZERO
 var _tween: Tween
@@ -18,6 +19,22 @@ func capture(space: Control, initially_shown: bool) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_insets = space._reserved
 	_visual = _insets if initially_shown else Vector4.ZERO
+	for host in space._window_hosts():
+		if host.layout_root.is_visible_in_tree() and is_instance_valid(host.workspace_view):
+			_view = host.workspace_view
+			if not _view.overview: _capture_main()
+			break
+	for panel in space.panels:
+		if panel.side.is_empty() or not panel.is_visible_in_tree(): continue
+		# Move only the drawing parent. Reparenting the Control itself would
+		# unregister the dock and interrupt its live content and subscriptions.
+		var motion := Node2D.new()
+		add_child(motion)
+		RenderingServer.canvas_item_set_parent(panel.get_canvas_item(), motion.get_canvas_item())
+		_panels.append([panel, motion, panel.side])
+
+func _capture_main() -> void:
+	_main = ColorRect.new()
 	# Screen-texture copies force alpha to one. Draw the workspace canvas
 	# into an RGBA viewport; the dock's separate CanvasLayer stays outside it.
 	var window := get_viewport()
@@ -39,14 +56,6 @@ func capture(space: Control, initially_shown: bool) -> void:
 	_main.material = shader_material
 	_main.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_main)
-	for panel in space.panels:
-		if panel.side.is_empty() or not panel.is_visible_in_tree(): continue
-		# Move only the drawing parent. Reparenting the Control itself would
-		# unregister the dock and interrupt its live content and subscriptions.
-		var motion := Node2D.new()
-		add_child(motion)
-		RenderingServer.canvas_item_set_parent(panel.get_canvas_item(), motion.get_canvas_item())
-		_panels.append([panel, motion, panel.side])
 
 func release_panels() -> void:
 	if _tween: _tween.kill()
@@ -63,10 +72,11 @@ func _main_rect(insets: Vector4) -> Rect2:
 func play(hidden: bool) -> void:
 	if _tween: _tween.kill()
 	var target := Vector4.ZERO if hidden else _insets
-	var source := _main_rect(target)
-	var viewport_size := get_viewport_rect().size
-	var origin := get_global_transform_with_canvas() * source.position
-	_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
+	if _main:
+		var source := _main_rect(target)
+		var viewport_size := get_viewport_rect().size
+		var origin := get_global_transform_with_canvas() * source.position
+		_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
 	_draw_insets(_visual)
 	_tween = create_tween()
 	# Brood War glue menu timing. Interpolate between the 20 ms positions
@@ -84,7 +94,7 @@ func play(hidden: bool) -> void:
 		outward_step *= 2.0
 	_tween.tween_callback(func(): finished.emit())
 	# Draw the new workspace at the old visual extent before moving the docks.
-	if DisplayServer.get_name() != "headless":
+	if _main and DisplayServer.get_name() != "headless":
 		var pending := _tween
 		pending.pause()
 		await RenderingServer.frame_post_draw
@@ -93,9 +103,13 @@ func play(hidden: bool) -> void:
 
 func _draw_insets(value: Vector4) -> void:
 	_visual = value
-	var rect := _main_rect(value)
-	_main.position = rect.position
-	_main.size = rect.size
+	if _main and _main.visible:
+		if is_instance_valid(_view) and _view.is_visible_in_tree() and not _view.overview:
+			var rect := _main_rect(value)
+			_main.position = rect.position
+			_main.size = rect.size
+		else:
+			_main.hide()
 	var travel := _insets - value
 	for item in _panels:
 		var offset := Vector2.ZERO

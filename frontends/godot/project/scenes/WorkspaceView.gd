@@ -2413,7 +2413,10 @@ func set_dock_insets(value: Vector4) -> void:
 	if dock_insets.is_equal_approx(value): return
 	dock_insets = value
 	cancel_tile_resize()
-	_refresh_after_resize.call_deferred()
+	# A dock changes the usable area, not the viewport. Preserve a navigated
+	# camera, including the projection taken over from adaptive zoom.
+	if overview: refresh.call_deferred()
+	else: _refresh_after_resize.call_deferred()
 
 func workspace_region() -> RefCounted:
 	var top := _foreground_rect().position.y

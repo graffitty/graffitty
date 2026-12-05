@@ -26,6 +26,7 @@ class Band extends Base:
 	func default_dock_side() -> String: return default_side
 	func default_dock_row() -> String: return default_row
 class View extends Control:
+	var overview := false
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO
@@ -579,6 +580,27 @@ func run() -> void:
 		check(color.g > 0.8 and color.r < 0.2 and color.b < 0.2, "Opening sidebar displays live list content before it settles")
 		ink.queue_free()
 	opening._tween.custom_step(2.0)
+	host.workspace_view.overview = true
+	var fixed_marker := ColorRect.new()
+	host.workspace_view.add_child(fixed_marker)
+	fixed_marker.color = Color.CYAN
+	fixed_marker.size = Vector2(8, 8)
+	fixed_marker.position = Vector2(640, 360)
+	for hidden in [true, false]:
+		space.toggle_panels()
+		var dock_slide := space._slide
+		dock_slide._tween.pause()
+		dock_slide._tween.custom_step(dock_slide.STEP_SECONDS * 5)
+		check(dock_slide._main == null and not dock_slide._panels.is_empty(), "Overview animates only the docks (hidden=%s)" % hidden)
+		if DisplayServer.get_name() != "headless":
+			await RenderingServer.frame_post_draw
+			var image := root.get_texture().get_image()
+			var pixel := Vector2i(fixed_marker.get_global_rect().get_center() * Vector2(image.get_size()) / root.get_visible_rect().size)
+			var color := image.get_pixelv(pixel)
+			check(color.g > .8 and color.b > .8 and color.r < .2, "Overview marker stays at its screen pixel during dock motion")
+		dock_slide._tween.custom_step(2.0)
+	fixed_marker.queue_free()
+	host.workspace_view.overview = false
 	space.set_panels_hidden(true)
 	await process_frame
 	check(not status._desktop.is_visible_in_tree() and not space.visible, "Side panels and status bar hide together")
