@@ -149,9 +149,11 @@ void *gv_surface_scale(void *value, uint32_t width, uint32_t height) {
     }
 }
 
+uint32_t gv_surface_max_dimension(void) { return ChromiumMaxBackingPixelsPerAxis; }
+
 void *gv_surface_from_rgba(uint32_t width, uint32_t height, const uint8_t *rgba) {
     @autoreleasepool {
-        if (!width || !height || width > 8192 || height > 8192 || !rgba) return NULL;
+        if (!chromium_frame_size_valid(width, height) || !rgba) return NULL;
         size_t stride = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, (size_t)width * 4);
         IOSurfaceRef surface = IOSurfaceCreate((CFDictionaryRef)@{
             (id)kIOSurfaceWidth:@(width), (id)kIOSurfaceHeight:@(height),
@@ -197,9 +199,8 @@ void *gv_surface_receive(void *receiver, uint32_t *width, uint32_t *height) {
     IOSurfaceRef surface = IOSurfaceLookupFromMachPort(m->surface.name);
     mach_msg_destroy(&m->header);
     if (!surface) return NULL;
-    // Chromium sends backing pixels: a 4096-point viewport can be 8192 pixels on Retina.
     if (m->width != IOSurfaceGetWidth(surface) || m->height != IOSurfaceGetHeight(surface) ||
-        m->width < 16 || m->height < 16 || m->width > 8192 || m->height > 8192 ||
+        m->width < 16 || m->height < 16 || !chromium_frame_size_valid(m->width, m->height) ||
         IOSurfaceGetPixelFormat(surface) != 'BGRA') {
         CFRelease(surface); return NULL;
     }

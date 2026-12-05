@@ -2,6 +2,7 @@
 use super::{Codec, Encoded, native::Handle};
 use std::ffi::{CString, c_void};
 unsafe extern "C" {
+    fn gv_surface_max_dimension() -> u32;
     fn gv_surface_from_rgba(width: u32, height: u32, data: *const u8) -> *mut c_void;
     fn gv_surface_scale(surface: *mut c_void, width: u32, height: u32) -> *mut c_void;
     fn gv_surface_crop(surface: *mut c_void, width: u32, height: u32) -> *mut c_void;
@@ -62,6 +63,10 @@ impl Drop for Surface {
     }
 }
 impl Surface {
+    pub fn max_dimension() -> u32 {
+        unsafe { gv_surface_max_dimension() }
+    }
+
     /// Hardware chroma planes require even dimensions. Crop only the final
     /// row/column on the GPU; local imports retain the full original surface.
     pub fn video_aligned(&self) -> Result<Self, String> {
@@ -84,7 +89,7 @@ impl Surface {
     /// Populate an immutable shared resource once. All local clients import
     /// this same storage; subsequent placements never copy these pixels.
     pub fn from_rgba(width: u32, height: u32, data: &[u8]) -> Result<Self, String> {
-        if width == 0 || height == 0 || width > 8192 || height > 8192 || data.len() != width as usize * height as usize * 4 {
+        if width == 0 || height == 0 || width.max(height) > Self::max_dimension() || data.len() != width as usize * height as usize * 4 {
             return Err("Invalid shared image dimensions".into());
         }
         let handle = unsafe { gv_surface_from_rgba(width, height, data.as_ptr()) };

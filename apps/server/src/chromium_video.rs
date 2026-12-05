@@ -323,7 +323,13 @@ impl Pipeline {
                 // portrait tablet pane.
                 //
                 // Decoded images stay bounded for their CPU copy.
-                let limit = if matches!(frame, Source::Surface(_)) { 8192 } else { 4096 };
+                let limit = match frame {
+                    #[cfg(target_os = "macos")]
+                    Source::Surface(_) => graffitty_chromium_video::surface::Surface::max_dimension(),
+                    #[cfg(not(target_os = "macos"))]
+                    Source::Surface(_) => 8192,
+                    Source::Image(_) => 4096,
+                };
                 if width < 16 || height < 16 || width > limit || height > limit {
                     if trace && held != Some(*revision) {
                         held = Some(*revision);

@@ -9,6 +9,8 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "../include/frame_protocol.h"
+
 #define GG_MAGIC 0x47504731
 struct GGFrame {
     mach_msg_header_t header;
@@ -138,7 +140,7 @@ void *gg_receive(void *receiver, int server, int *error) {
         && m->proof.type==MACH_MSG_PORT_DESCRIPTOR && m->magic==GG_MAGIC && m->probe<=1
         && t->msgh_trailer_size>=sizeof(*t) && audit_token_to_pid(t->msgh_audit)==server;
     IOSurfaceRef surface=valid?IOSurfaceLookupFromMachPort(m->surface.name):NULL;
-    valid=surface && m->width>=1 && m->height>=1 && m->width<=8192 && m->height<=8192
+    valid=surface && chromium_frame_size_valid(m->width, m->height)
         && m->width==IOSurfaceGetWidth(surface) && m->height==IOSurfaceGetHeight(surface)
         && IOSurfaceGetPixelFormat(surface)=='BGRA' && IOSurfaceGetBytesPerElement(surface)==4
         && IOSurfaceGetBytesPerRow(surface)>=(size_t)m->width*4
