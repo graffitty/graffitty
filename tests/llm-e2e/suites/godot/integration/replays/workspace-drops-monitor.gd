@@ -37,11 +37,21 @@ func play() -> void:
 	dialog.push_input(magnify,true)
 	await process_frame
 	check(view.navigation_zoom==zoom,"Monitor viewport does not forward zoom gestures to the workspace")
-	var workspace_gesture := InputEventMagnifyGesture.new()
-	workspace_gesture.factor = magnify.factor
-	workspace_gesture.position = view.pointer.get_global_rect().get_center()
-	host.get_viewport().push_input(workspace_gesture, true)
-	await process_frame
+	var window: Window = host.get_window()
+	window.grab_focus()
+	if not await until(window.has_focus, "Main window receives focus after monitor gesture"): return
+	var area: Rect2 = view.pointer.get_global_rect()
+	var monitor_area := Rect2(dialog.position, dialog.size)
+	var point := Vector2.INF
+	for fraction in [Vector2(.2, .5), Vector2(.8, .5), Vector2(.5, .8)]:
+		var candidate: Vector2 = area.position + area.size * fraction
+		var screen: Vector2 = window.get_screen_transform() * candidate
+		if not monitor_area.has_point(candidate if dialog.is_embedded() else screen):
+			point = candidate
+			break
+	if not check(point.is_finite(), "Main workspace exposes a point outside the monitor"): return
+	await point_at(point)
+	await pinch(magnify.factor)
 	check(view.navigation_zoom!=zoom,"Gesture in the main window still reaches workspace")
 	if monitor_only:
 		release.call()
