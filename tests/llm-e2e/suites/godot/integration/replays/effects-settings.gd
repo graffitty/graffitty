@@ -26,7 +26,8 @@ func play() -> void:
 	dialog.fields.intensity.text = "1.5"
 	dialog.get_ok_button().pressed.emit()
 	await process_frame
-	check("intensity (0–1) must be between" in dialog.status.text, "Out-of-range camera intensity rejected")
+	var range_error: String = dialog.tr("%s must be between %s and %s.") % [dialog.tr(dialog.captions.intensity), 0, 1]
+	check(dialog.status.text == range_error, "Out-of-range camera intensity rejected: " + dialog.status.text)
 	dialog.fields.intensity.text = ".5"
 	dialog.fields.maximum.text = "2"
 	dialog.fields.enter.text = ".1"

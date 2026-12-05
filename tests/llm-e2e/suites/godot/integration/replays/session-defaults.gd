@@ -53,7 +53,7 @@ func play() -> void:
 	var unchanged: Dictionary = app.local_spawn_defaults.duplicate(true)
 	dialog.shell.text = directory.path_join("missing-shell.exe")
 	dialog.get_ok_button().pressed.emit()
-	check("does not exist" in dialog.status.text and app.local_spawn_defaults==unchanged,"Missing executable rejected atomically")
+	check(dialog.status.text == dialog.tr("Shell executable does not exist: %s") % dialog.shell.text and app.local_spawn_defaults==unchanged,"Missing executable rejected atomically")
 	dialog.shell.text = "pwsh.exe"
 	dialog.arguments.text = "-NoLogo\n-NoProfile"
 	dialog.directory.text = directory.path_join("missing directory")
@@ -62,7 +62,7 @@ func play() -> void:
 	dialog.directory.text = directory.path_join("configured directory")
 	dialog.environment.text = "GRAFFITTY_SESSION=forbidden"
 	dialog.get_ok_button().pressed.emit()
-	check("managed" in dialog.status.text and app.local_spawn_defaults==unchanged,"Protected environment rejected atomically")
+	check(dialog.status.text == dialog.tr("%s is managed by the session server.") % "GRAFFITTY_SESSION" and app.local_spawn_defaults==unchanged,"Protected environment rejected atomically")
 	dialog.environment.text = "ACCEPTANCE_DEFAULT_LITERAL=$(not_a_command); café 한글"
 	dialog.get_ok_button().pressed.emit()
 	check(dialog.status.text=="Defaults applied to future local sessions.","Literal new-session defaults applied")

@@ -17,9 +17,8 @@ const float CENTER_WEIGHT = 1.0 - 2.0 * (NEAR_WEIGHT + FAR_WEIGHT);
 
 // A macro, not a function: passing TEXTURE as a sampler argument fails to
 // compile in the headless renderer (no custom sampler for the builtin).
-#define BLUR_ROW(uv, dx) (texture(TEXTURE, (uv)) * CENTER_WEIGHT \
-      + (texture(TEXTURE, (uv) - 0.5 * (dx)) + texture(TEXTURE, (uv) + 0.5 * (dx))) * NEAR_WEIGHT \
-      + (texture(TEXTURE, (uv) - (dx)) + texture(TEXTURE, (uv) + (dx))) * FAR_WEIGHT)
+#define BLUR_PAIR(uv, offset) (texture(TEXTURE, (uv) - (offset)) + texture(TEXTURE, (uv) + (offset)))
+#define BLUR_ROW(uv, dx) (texture(TEXTURE, (uv)) * CENTER_WEIGHT + BLUR_PAIR(uv, 0.5 * (dx)) * NEAR_WEIGHT + BLUR_PAIR(uv, dx) * FAR_WEIGHT)
 
 void fragment() {
  vec4 ink = texture(TEXTURE,UV);

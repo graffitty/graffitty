@@ -96,8 +96,10 @@ func play() -> void:
 	panel.copy_messages()
 	check(DisplayServer.clipboard_get().replace("\r\n","\n")==panel.messages.get_selected_text(),"Selectable retained messages copy exact Unicode text")
 	picture(host,"messages-selectable-error")
-	await click(on(panel.log_button))
+	panel.window.float_native()
 	await process_frame
+	await dialog_click(panel.log_button)
+	if not await until(func(): return is_instance_valid(panel.log_viewer) and panel.log_viewer.visible, "Open log displays the diagnostic log viewer"): return
 	check(panel.log_viewer.visible and "글꼴-없는" in panel.log_text.text,"Open log remains in app with actual rejected Unicode path")
 	picture(host,"messages-open-log")
 	panel.log_viewer.canceled.emit()
