@@ -64,6 +64,9 @@ func finger(index: int, at: Vector2) -> void:
 	await wait(.04)
 
 func tap(control: Control) -> void:
+	# Page transitions own input until the destination becomes interactive.
+	if manager.navigation.is_transitioning():
+		if not await until(func(): return not manager.navigation.is_transitioning(), "Page transition releases touch input"): return
 	if not expect(is_instance_valid(control), "Touch control exists"): return
 	# Popup/container layout and scroll clamping finish on deferred frames.
 	# Aim at the displayed target, not coordinates from the previous layout.
@@ -2872,6 +2875,9 @@ func dominant_pixels(image: Image, channel: int) -> int:
 			count += 1
 	return count
 
+func is_red_pixel(pixels: PackedByteArray, i: int) -> bool:
+	return pixels[i + 3] > 64 and pixels[i] > 80 and pixels[i] > pixels[i + 1] * 2 and pixels[i] > pixels[i + 2] * 2
+
 func usability_regressions() -> void:
 	var original_pid: int = terminal().get_shell_pid()
 	terminal().send_text("GFT_RECONNECT_TOKEN=kept\r")
@@ -2890,20 +2896,36 @@ func usability_regressions() -> void:
 	if not await until(func(): return "VISIBLE_ROW" in text_in(), "Visible-row fixture arrives"): return
 	await wait(.4)
 	expect(dominant_pixels(root.get_texture().get_image(), 1) > 20, "Glyphs below the title mask are visible")
-	terminal().send_text("printf '\\033[2J\\033[%d;1H\\033[38;2;255;0;0m한글\\033[0m\\n'\r" % row)
-	if not await until(func(): return "한글" in text_in(), "Hangul arrives in terminal state"): return
-	await wait(.8)
-	# The two double-width glyphs cover four cells. Count their red pixels
-	# against that area on screen, so the bar is the same on a 1x and a 2x display.
-	var cell_pixels: Vector2 = terminal().get_cell_size() * view.navigation_zoom * (root.get_texture().get_size().x / root.get_visible_rect().size.x)
-	var red := dominant_pixels(root.get_texture().get_image(), 0)
-	expect(red > .06 * 4.0 * cell_pixels.x * cell_pixels.y, "Hangul paints red glyph pixels, not blank cells (%d red, cell %.1fx%.1f px)" % [red, cell_pixels.x, cell_pixels.y])
+	# Paint both Hangul characters in the same terminal cell. Each must add
+	# visible ink, and two copies of a missing-glyph box must fail.
+	var captures: Array[PackedByteArray] = []
+	for glyph in [" ", "한", "글"]:
+		terminal().send_text("printf '\\033[2J\\033[%d;1H\\033[38;2;255;0;0m%s\\033[0m\\n'\r" % [row, glyph])
+		if glyph != " " and not await until(func(): return glyph in text_in(), "Hangul arrives in terminal state: " + glyph): return
+		await wait(.4)
+		var image := root.get_texture().get_image()
+		image.convert(Image.FORMAT_RGBA8)
+		captures.append(image.get_data())
+	var ink := Vector2i.ZERO
+	var distinct := 0
+	for i in range(0, captures[0].size(), 4):
+		if is_red_pixel(captures[0], i): continue
+		var first := is_red_pixel(captures[1], i)
+		var second := is_red_pixel(captures[2], i)
+		ink += Vector2i(int(first), int(second))
+		if first != second: distinct += 1
+	expect(mini(ink.x, ink.y) >= 8 and distinct >= 4, "Both Hangul glyphs paint distinct visible shapes (%s ink pixels, %d different)" % [ink, distinct])
 	expect(terminal().get_grid_size() == grid, "Title masking preserves the terminal grid")
 	await until(func():
 		var data: Dictionary = host.resource_monitor_for(initial_id).snapshot()
 		return data.get("status") == "running" and data.get("cpu_valid", false) and int(data.get("memory_current", 0)) > 0
 	, "Standalone server publishes live CPU and memory", 12.0)
 	if OS.has_feature("android"):
+		# Only Main View offers this window's keyboard-adjusted area to the owner.
+		view.show_main()
+		await get_tree().process_frame
+		if not expect(await host.session_backend.flush_workspace(host, initial_id) and not view.overview, "Main View resumes sizing before keyboard input"): return
+		grid = terminal().get_grid_size()
 		await tap(manager.floating.get_node("KeyboardButton"))
 		if await until(func(): return manager.keyboard_insets.keyboard_height() > 0, "Real Android IME opens"):
 			await wait(.7)
@@ -2967,10 +2989,7 @@ func usability_regressions() -> void:
 		await wait(.5)
 	await tap(manager.dialog.get_ok_button())
 	if not await until(func(): return manager.view.host != null and not manager.view.host.sessions.is_empty(), "Reconnect from landing succeeds"): return
-	# Connecting keeps the server page; the start control opens the workspace.
-	expect(manager.chooser.visible and not manager.dialog.visible, "Reconnect returns to the saved server screen")
-	await tap(manager.touch_start.brand)
-	expect(not manager.chooser.visible, "Touch to start opens the reconnected workspace")
+	await until(func(): return not manager.chooser.visible and not manager.dialog.visible, "Reconnecting all saved servers opens the workspace")
 	host = manager.view.host
 	view = host.workspace_view
 	initial_id = host.active_session_id

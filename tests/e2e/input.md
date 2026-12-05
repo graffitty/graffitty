@@ -276,4 +276,6 @@ hardware-keyboard acceptance is pending. See
 
 On a short landscape screen, open the terminal keyboard with a bottom panel docked.
 Verify the full cursor cell fits above the accessory row, side docks retain their
-width, and closing the keyboard restores the top and bottom docks.
+width, and closing the keyboard restores the top and bottom docks. With the
+terminal keyboard open, show About and verify its selectable report dismisses
+the keyboard and its OK button remains reachable.

@@ -100,6 +100,11 @@ func touch(at: Vector2, pressed: bool, index: int = 0, settle := true) -> void:
 	else: await get_tree().process_frame
 
 func tap(control: Control) -> void:
+	# Page transitions own input until the destination becomes interactive.
+	if manager.navigation.is_transitioning():
+		if not await until(func(): return not manager.navigation.is_transitioning()):
+			expect(false, "Page transition releases touch input")
+			return
 	if not is_instance_valid(control):
 		expect(false, "Tap target exists")
 		return
@@ -351,10 +356,8 @@ func connection_error_recovery() -> void:
 	expect(manager.entries.has(key) and manager.session_passwords[key] == password, "Recovery keeps the server and password")
 	manager._activate(key)
 	expect(await until(func(): return manager.view.host != null and manager.states[key].state == "connected", FIRST_CONNECTION_SECONDS), "Retry reconnects the server")
-	# Reconnecting keeps the server page; the start control opens the workspace.
-	expect(manager.chooser.visible, "Retry stays on the server page")
-	await tap(manager.touch_start.brand)
-	expect(await until(func(): return not manager.chooser.visible, 5.0), "Touch to start opens a fresh workspace")
+	# Reconnecting the last saved server automatically opens its workspace.
+	expect(await until(func(): return not manager.chooser.visible, 5.0), "Reconnecting all saved servers opens the recovered workspace")
 	host = manager.view.host
 	expect(host != null and host.layout_root.visible, "The recovered workspace is visible")
 

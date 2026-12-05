@@ -221,8 +221,10 @@ func update_inset(next: float) -> void:
 			current_dialogs.append(window)
 			# Read-only modal dialogs have no keyboard destination. Dismiss the old
 			# terminal IME when opening them, leaving their buttons at readable size.
-			if inset > 0.0 and window.exclusive and window not in visible_dialogs and window.find_children("*", "LineEdit", true, false).is_empty() and window.find_children("*", "TextEdit", true, false).is_empty():
-				DisplayServer.virtual_keyboard_hide()
+			if window.exclusive and window not in visible_dialogs:
+				var fields := window.find_children("*", "LineEdit", true, false) + window.find_children("*", "TextEdit", true, false)
+				if not fields.any(func(field): return field.editable and field.is_visible_in_tree()):
+					_hide_keyboard()
 	visible_dialogs = current_dialogs
 	for page: Control in [manager.dialog, manager.chooser]:
 		if not is_equal_approx(page.offset_bottom, -inset):
