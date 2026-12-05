@@ -4652,14 +4652,18 @@ func _window_layers(
 	order := 0,
 ) -> Array:
 	var layers: Array = []
-	var frame := _build_frame_pieces(key, origin, du, dv)
-	if frame != null:
-		layers.append(frame)
+	var pane: Control = host.workspace_view.panes.get(key)
+	if pane == null or not pane.is_inside_tree(): return layers
+	var drawing: Control = pane.still_copy()
 	var pair: Dictionary = (
 		host.sessions.get(PaneAddress.id(key), { })
 		if host.is_terminal_pane(key)
 		else { }
 	)
+	var foreground: Node
+	var header: Control = pane.take_transition_header(drawing) if not pair.is_empty() else null
+	var frame := _build_frame_pieces(pane, drawing, origin, du, dv)
+	layers.append(frame)
 	if not pair.is_empty():
 		var sheet := _sheet_size()
 		var at: Vector2 = host.workspace_view.terminal_origin(key) / sheet
@@ -4721,6 +4725,7 @@ func _window_layers(
 			)
 		for layer in terminal:
 			layer.set_meta("terminal_ink", true)
+			pane.apply_transition_title_mask(layer._material())
 			terminal_effects.configure_defocus_tint(layer._material())
 			layer._material().set_shader_parameter("source_depth_plane", host.workspace_view.panes[key].texture.material.get_shader_parameter("ink_depth_plane"))
 			layer._material().set_shader_parameter(
@@ -4728,26 +4733,22 @@ func _window_layers(
 				Vector4(at.x, at.y, extent.x, extent.y),
 			)
 		layers.append_array(terminal)
+		foreground = _build_frame_pieces(pane, header, origin, du, dv)
+		layers.append(foreground)
 	for layer in layers:
 		# Overlapping windows stack as on the canvas: a lower window's text never
 		# shows through a higher one's frame.
 		var rank := 0 if layer == frame else (1 if layer.has_meta("panel") and not layer.has_meta("image_layer") else 2)
-		_set_transition_priority(layer, mini(TAB_FX_WINDOW_PRIORITY + order * 3 + rank, 120))
+		if layer == foreground: rank = 3
+		_set_transition_priority(layer, mini(TAB_FX_WINDOW_PRIORITY + order * 4 + rank, 120))
 		_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
 	return layers
 
 
-## A still of a window's frame: border, title bar, and a chromium's page.
-##
-## It is taken as the switch begins, while the window is still on the canvas,
-## and flies as one piece with the window's background: they stay while the
-## text leaves and go last, and arriving, they come first.
-func _build_frame_pieces(key: String, origin: Vector3, du: Vector3, dv: Vector3) -> Node:
+## Rasterize the pane backing or its foreground header at its sheet position.
+func _build_frame_pieces(pane: Control, drawing: Control, origin: Vector3, du: Vector3, dv: Vector3) -> Node:
 	var view: Control = host.workspace_view
-	var pane: Control = view.panes.get(key)
-	if pane == null or not pane.is_inside_tree():
-		return null
-	var layout := Vector2i(pane.size.ceil()).max(Vector2i.ONE)
+	var layout := Vector2i(drawing.size.ceil()).max(Vector2i.ONE)
 	# The canvas's texel density, so the still is as sharp as the window was.
 	var scale := minf(maxf(view.canvas_scale() * pane.scale.x, 1.0), 8192.0 / maxf(layout.x, layout.y))
 	var still := preload("res://scenes/RetainedViewport.gd").new()
@@ -4758,9 +4759,11 @@ func _build_frame_pieces(key: String, origin: Vector3, du: Vector3, dv: Vector3)
 	still.size_2d_override = layout
 	still.size_2d_override_stretch = true
 	still.oversampling = true
+	# The cropped live canvas can rasterize fonts at a different density than this strip.
+	still.oversampling_override = view.canvas.get_oversampling()
 	still.size = Vector2i((Vector2(layout) * scale).round()).max(Vector2i.ONE)
 	still.render_target_update_mode = SubViewport.UPDATE_ONCE
-	still.add_child(pane.still_copy())
+	still.add_child(drawing)
 	# Beside the terminals' viewports, which Godot draws before the views that
 	# show them: the still is there on the switch's first frame.
 	view.canvas.add_child(still)

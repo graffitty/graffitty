@@ -3,9 +3,7 @@ render_mode unshaded, blend_premul_alpha;
 // Transparent SubViewport output is premultiplied; composite coverage once.
 // Titles stay screen-sized when zoomed out. Dim, rather than erase, covered
 // terminal content so the enlarged title area remains translucent.
-uniform float content_clip_top = 0.0;
-uniform float content_clip_feather = 0.0;
-uniform float title_content_alpha : hint_range(0.0, 1.0) = 0.5;
+#include "res://scenes/title_ink_coverage.gdshaderinc"
 uniform vec4 texture_region = vec4(0.0,0.0,1.0,1.0);
 #include "res://scenes/terminal_defocus.gdshaderinc"
 // Texture UV -> source sheet UV, before the sheet's saddle/wave projection.
@@ -53,13 +51,7 @@ void fragment() {
 	vec2 uv = (UV-texture_region.xy)/texture_region.zw;
 	if (any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) { discard; }
 	vec4 ink = texture(TEXTURE, uv);
-	if (content_clip_top > 0.0) {
-		float uncovered = content_clip_feather > 0.0
-			? smoothstep(content_clip_top, content_clip_top + content_clip_feather, UV.y)
-			: step(content_clip_top, UV.y);
-		// Both RGB and alpha must scale for premultiplied-alpha blending.
-		ink *= mix(title_content_alpha, 1.0, uncovered);
-	}
+	ink *= title_ink_coverage(UV.y);
 	if (defocus_weight > 0.0 && defocus_strength > 0.0) {
 		float depth = ink_view_depth(ink_sheet_rect.xy + UV * ink_sheet_rect.zw);
 		ink.rgb *= terminal_defocus_gain(depth);

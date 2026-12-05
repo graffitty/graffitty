@@ -1,4 +1,5 @@
 shader_type spatial;
+#include "res://scenes/title_ink_coverage.gdshaderinc"
 instance uniform float workspace_clip_top = 0.0;
 // Animate terminal cells or short text runs as pieces of the painted
 // terminal texture. Grouped text gains stroke depth during the transition.
@@ -439,7 +440,7 @@ void fragment() {
 	// a halo: this is a solid with a lit front and a shaded edge.
 	ALBEDO = mix(flank, face, ink.a / max(a, 1e-4))
 			* terminal_defocus_gain(source_ink_depth) * ink_gain * shade / max(exposure_compensation, 1e-4);
-	ALPHA = a * piece_fade;
+	ALPHA = a * piece_fade * title_ink_coverage(piece_uv.y);
 	}
 	// Retired pieces and transparent cell margins must not leave an invisible
 	// depth occluder in front of the arriving terminal.

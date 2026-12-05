@@ -1311,6 +1311,29 @@ static func mirror_mod_views(source: Node, copy: Node) -> void:
 		mirror_mod_views(source.get_child(index), copy.get_child(index))
 
 
+## Keep controls that draw above the terminal in a separate foreground strip.
+## A transition draws its own terminal texture between the frame and this strip.
+func take_transition_header(frame: Control) -> Control:
+	var strip := Control.new()
+	strip.clip_contents = true
+	var controls: Array[Control] = [frame.get_child(header.get_index()) as Control]
+	var title := frame.get_node_or_null("PaneTitle") as Control
+	if title != null: controls.append(title)
+	var bottom := 0.0
+	for control in controls:
+		if control.visible:
+			bottom = maxf(bottom, control.position.y + control.size.y * control.scale.y)
+	strip.size = Vector2(size.x, clampf(ceilf(bottom), 1.0, size.y))
+	for control in controls:
+		control.reparent(strip, false)
+	return strip
+
+
+func apply_transition_title_mask(material: ShaderMaterial) -> void:
+	for parameter in [&"content_clip_top", &"content_clip_feather", &"title_content_alpha"]:
+		material.set_shader_parameter(parameter, texture.material.get_shader_parameter(parameter))
+
+
 func still_copy(live_content := false) -> Control:
 	# Retain custom drawing (notably Chromium's toolbar background), as well
 	# as independent shader/style state, before the live session is replaced.
