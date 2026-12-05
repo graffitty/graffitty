@@ -89,10 +89,10 @@ func play() -> void:
 	await camera_at_rest()
 	await colors("initial", Color("f020c0"), Color("20e0e0"))
 	var before_decoded := decoded
-	var before_frames: int = chromium.gpu_frames
+	var before_frames: int = chromium.gpu.frames()
 	await paint(chromium, "#f0d020", "#2050e0")
 	await colors("changed", Color("f0d020"), Color("2050e0"))
-	check(chromium.gpu_frames > before_frames and decoded == before_decoded, "Changing native frames never decode CPU image/video pixels")
+	check(chromium.gpu.frames() > before_frames and decoded == before_decoded, "Changing native frames never decode CPU image/video pixels")
 	# Resize through the pane, which owns the browser viewport. A direct browser
 	# request races the pane's queued preview-size update and is overwritten.
 	var pane: Control = host.workspace_view.panes[PaneAddress.key(id)]
