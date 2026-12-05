@@ -2,7 +2,7 @@ extends "remote-window-return.gd"
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var release: Callable=host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES)
 	var focused: String=host.pane_focus
 	var active: int=host.workspace_layout.active
