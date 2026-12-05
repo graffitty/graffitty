@@ -45,7 +45,7 @@ func play() -> void:
 	var point := Vector2.INF
 	for fraction in [Vector2(.2, .5), Vector2(.8, .5), Vector2(.5, .8)]:
 		var candidate: Vector2 = area.position + area.size * fraction
-		var screen: Vector2 = window.get_screen_transform() * candidate
+		var screen: Vector2 = Vector2(window.position) + window.get_screen_transform() * candidate
 		if not monitor_area.has_point(candidate if dialog.is_embedded() else screen):
 			point = candidate
 			break

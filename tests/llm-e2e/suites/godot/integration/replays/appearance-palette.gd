@@ -23,7 +23,7 @@ func play() -> void:
 	dialog.blink.select(Appearance.BLINK.find("off"))
 	dialog.numbers.cursor_beam_thickness.text = "3"
 	await apply_appearance(dialog)
-	if not await command("\u001b[2J\u001b[2;3HPALETTE ACCEPTANCE\u001b[3;3H\u001b[31mMMMM\u001b[4;3H\u001b[38;2;18;52;86mMMMM\u001b[5;3H\u001b[38;5;240mMMMM\u001b[6;3H\u001b[0;97;41m EXPLICIT RED \u001b[0m\u001b[10;12H", Vector2i(11,9)): return
+	if not await command("\u001b[2J\u001b[2;3HPALETTE ACCEPTANCE\u001b[3;3H\u001b[31mMMMM\u001b[4;3H\u001b[38;2;18;52;86mMMMM\u001b[48;2;18;52;86m  \u001b[0m\u001b[5;3H\u001b[38;5;240mMMMM\u001b[48;5;240m  \u001b[0m\u001b[6;3H\u001b[0;97;41m EXPLICIT RED \u001b[0m\u001b[10;12H", Vector2i(11,9)): return
 	overlay.hide()
 	await hold(.1)
 	snap("appearance-palette-default")
@@ -47,7 +47,19 @@ func play() -> void:
 	capture("appearance-dialog")
 	dialog.canceled.emit()
 	await process_frame
-	FileAccess.open(directory.path_join("appearance-metrics.json"), FileAccess.WRITE).store_string(JSON.stringify({"cell":[terminal.get_cell_size().x,terminal.get_cell_size().y],"padding":terminal.cell_padding}, "  "))
+	var pixels: Transform2D = terminal.get_viewport().get_final_transform() * terminal.get_global_transform_with_canvas()
+	var origin: Vector2 = pixels * (Vector2.ONE * float(terminal.cell_padding))
+	var cell: Vector2 = pixels.basis_xform(terminal.get_cell_size())
+	var scale: Vector2 = pixels.get_scale()
+	var red_start := _to_window(cell_point(Vector2(2.2, 5.2)))
+	var red_end := _to_window(cell_point(Vector2(15.8, 5.8)))
+	var tab := tab_button(0)
+	var tab_start := _to_window(on(tab, Vector2(.2, .25)))
+	var tab_end := _to_window(on(tab, Vector2(.8, .75)))
+	var metrics := {"cell": [cell.x, cell.y], "origin": [origin.x, origin.y], "beam_width": 3.0 * scale.x,
+		"red": [red_start.x, red_start.y, red_end.x, red_end.y],
+		"tab": [tab_start.x, tab_start.y, tab_end.x, tab_end.y]}
+	FileAccess.open(directory.path_join("appearance-metrics.json"),FileAccess.WRITE).store_string(JSON.stringify(metrics))
 	FileAccess.open(directory.path_join("finish"), FileAccess.WRITE).store_string("")
 	if check(await wait_file(directory.path_join("receipt.json")), "Palette raw reader finishes"):
 		var receipt: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("receipt.json")))
