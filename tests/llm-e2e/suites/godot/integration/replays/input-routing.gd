@@ -40,7 +40,7 @@ func play() -> void:
 	config.key_sequences = [Config.KeySequence.new([KEY_G, KEY_G], "send_text:SEQ"), Config.KeySequence.new([Config.LEADER, KEY_F], "send_text:LEAD")]
 	var table := Config.KeyTable.new()
 	table.bindings = [Config.KeyBinding.new(KEY_R, "send_text:TABLE")]
-	table.timeout_ms = 200
+	table.timeout_ms = 1000
 	config.key_tables["once"] = table
 	config.modal_key_bindings.search.append(Config.KeyBinding.new(KEY_F9, "cancel"))
 	check(config.validate().is_empty(), "Configured key routes validate")
@@ -58,7 +58,7 @@ func play() -> void:
 	await press_key(KEY_R, 114)
 	await press_key(KEY_R, 114)
 	await press_key(KEY_T, 116)
-	await hold(.35)
+	await hold(float(table.timeout_ms) / 1000.0 + .2)
 	await press_key(KEY_R, 114)
 	await press_key(KEY_F8)
 	check(terminal.get_ui_state().modal == "search", "Configured key opens real terminal search")
