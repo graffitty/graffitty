@@ -963,12 +963,10 @@ func _edge_at(point: Vector2, touch := false) -> Vector2:
 	var tree: Dictionary = group.get("tree", { })
 	if tree.get("tiling", false) and not host.workspace_layout.find(tree, key).get("stashed", false) and not host.workspace_layout.find(tree, key).get("graph_floating", false):
 		return Vector2.ZERO
+	# A scaled header can place its buttons inside the top resize strip.
+	if not header.action_at(get_global_transform() * point).is_empty():
+		return Vector2.ZERO
 	if touch:
-		# Readable headers can put their last action close to a screen-space
-		# corner. A real button always wins over the invisible resize target.
-		var sheet_point := get_global_transform() * point
-		if not header.action_at(sheet_point).is_empty():
-			return Vector2.ZERO
 		# Measure through the displayed camera, including pane scale/tilt, so
 		# zooming out never makes a finger target smaller.
 		var view: Control = host.workspace_view

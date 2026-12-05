@@ -575,9 +575,10 @@ func on_header(key: String, part: String) -> Vector2:
 	var view: Control = host.workspace_view
 	var header: Control = view.panes[key].header
 	if not header.has_part(part):
-		await point_at(view.window_point(header.get_global_transform() * Vector2(header.size.x * 0.6, header.size.y * 0.5)))
-		for i in 90:
-			if header.has_part(part): break
+		# Follow the rendered header while floating-pane physics is moving it.
+		var deadline := Time.get_ticks_msec() + 2000
+		while not header.has_part(part) and Time.get_ticks_msec() < deadline:
+			await point_at(view.window_point(header.get_global_transform() * Vector2(header.size.x * 0.6, header.size.y * 0.5)))
 			await process_frame
 		check(header.has_part(part), "Pane header shows " + part + " on hover")
 	return view.window_point(header.get_global_transform() * header.part_rect(part).get_center())
