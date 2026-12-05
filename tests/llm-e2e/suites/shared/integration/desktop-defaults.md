@@ -19,7 +19,7 @@ enable must accept loopback connections and disable must stop accepting them,
 while the original terminal PID survives. This is not acceptance of interactive
 automatic startup or remote-host profile isolation; those scopes stay separate.
 
-Open `persistent-profile-reopened.png` and `native-view-menu.png`. Check that
+Open `persistent-profile-reopened.png` and `sessions-menu.png`. Check that
 the actual chromium shows the retained `PROFILE_…` marker and the Sessions
 controls are readable, without a local profile field or Save profile button;
 the profile default belongs in server.toml. Note clipped or unreachable

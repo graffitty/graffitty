@@ -15,6 +15,8 @@ func inverse_ray(fraction: Vector2) -> Vector2:
 	return Vector2((d.dot(u) * v.dot(v) - d.dot(v) * u.dot(v)) / determinant, (d.dot(v) * u.dot(u) - d.dot(u) * u.dot(v)) / determinant) * world._sheet_size()
 
 func play() -> void:
+	if not check(host.switch_world("flat-3d"), "Open Flat 3D for the ray projection measurement"): return
+	await camera_at_rest()
 	directory = OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
 	terminal = host.active_terminal()
 	var pid: int = terminal.get_shell_pid()
@@ -24,6 +26,8 @@ func play() -> void:
 	await type("& '%s' -u '%s' '%s'{enter}" % [python.replace("'", "''"), probe.replace("'", "''"), directory.replace("'", "''")])
 	if not check(await wait_file(directory.path_join("ready")), "Camera raw reader starts in original PTY"): return
 	var dialog := await open_settings()
+	dialog.zoom_mode.select(0)
+	dialog.zoom_mode.item_selected.emit(0)
 	dialog.trail.select(0)
 	dialog.particles.select(0)
 	dialog.fields.intensity.text = ".5"

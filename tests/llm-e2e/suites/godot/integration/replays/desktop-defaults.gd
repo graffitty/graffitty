@@ -99,10 +99,4 @@ func play() -> void:
 	check(host.sessions[host.active_session_id].term.get_shell_pid() == pid, "Profile operations preserve the original terminal")
 	await super.play()
 	if OS.get_name() == "Windows":
-		var helper := ProjectSettings.globalize_path(get_script().resource_path.get_base_dir().path_join("../../windows/replays/native-menu.py"))
-		OS.create_process("python",[helper,str(OS.get_process_id()),evidence])
-		for button in host.window_menu.get_child(0).get_children():
-			if button is MenuButton and button.get_popup() == host.popup_menus.get("Sessions"):
-				await click(on(button))
-				break
-		check(FileAccess.file_exists(evidence.path_join("native-menu.json")), "Actual Sessions controls captured for visual review")
+		await capture_floating_menu("Sessions", evidence.path_join("sessions-menu.png"))
