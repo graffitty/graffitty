@@ -2,7 +2,7 @@ For Godot Windows, run `python tests/platform/windows/windows_feature_acceptance
 
 Do not run another GPU fixture concurrently, take focus, use the OS clipboard, or attach personal sessions.
 
-The fixture sends native file-drop events to a real raw PTY and compares every received byte, including quoting, Unicode and separator bytes. Godot file drops must not append a trailing separator. The command-like filename is literal data; it must not execute or add a submitting newline. Modal and chromium focus must suppress terminal drops.
+The fixture sends native file-drop events to a real raw PTY and compares every received byte, including quoting, Unicode and separator bytes. The path batch ends with one space inside the bracketed paste. The command-like filename is literal data; it must not execute or add a submitting newline. Modal and chromium focus must suppress terminal drops.
 
 Inspect `workspace-overview.png` and `workspace-fit.png`: the actual Sessions controls change the view, and repeated Fit restores the exact saved view. Check the JSON assertions for unchanged pane IDs and raw input; an attractive screenshot cannot replace those checks.
 

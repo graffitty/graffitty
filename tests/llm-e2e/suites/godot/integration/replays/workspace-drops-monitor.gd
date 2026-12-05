@@ -73,8 +73,8 @@ func play() -> void:
 	var receipt: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("receipt.json")))
 	var quoted:=PackedStringArray()
 	for path in paths:quoted.append("'"+path.replace("'","''")+"'")
-	var expected: String="\u001b[200~"+" ".join(quoted)+"\u001b[201~"
-	check(receipt.text==expected,"Native file-drop signal sends exact PowerShell quotes, Unicode and bracketed paste without a trailing separator; modal drop sends nothing: "+receipt.utf8_hex)
+	var expected: String="\u001b[200~"+" ".join(quoted)+" \u001b[201~"
+	check(receipt.text==expected,"Native file-drop signal sends exact PowerShell quotes, Unicode and bracketed paste with one trailing space; modal drop sends nothing: "+receipt.utf8_hex)
 	check(terminal.get_shell_pid()==pid,"File drops keep original live shell")
 	FileAccess.open(directory.path_join("monitor-sample.json"),FileAccess.WRITE).store_string(JSON.stringify(monitor.snapshot()))
 	release.call()
