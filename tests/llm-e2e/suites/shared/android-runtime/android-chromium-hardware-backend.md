@@ -8,9 +8,7 @@ update, then exercises native tabs, popups, title/URL updates and page colors.
 PNG cannot satisfy this test. Keep the recording, runtime state, logcat and
 `CHROMIUM_HARDWARE_MOTION` metrics. The animation warms up for two seconds,
 then must sustain at least 30 presented frames per second for ten seconds while
-the page itself runs at least 55 animation callbacks per second. Measure without
-screen recording for the performance gate, and capture a separate functional
-run when recording affects the device. Use the production authenticated network
+the page itself runs at least 55 animation callbacks per second. The runner measures cadence and checks both rendition changes before starting the Android screen recorder for native tab and popup interactions. Use the production authenticated network
 route for acceptance; ADB forwarding is useful for diagnosis but adds another
 transport hop.
 

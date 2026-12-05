@@ -433,7 +433,9 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
     if config:
         run(adb + ["shell", "run-as", PACKAGE, "mkdir", "-p", "files"], capture_output=True)
         write_private("runtime-config.json", config)
-    (output / "capture.json").write_text(json.dumps({"screen_recording": record}, indent=2))
+    record_after_timing = record and config and config.get("case") == "chromium-hardware-backend"
+    (output / "capture.json").write_text(json.dumps({"screen_recording": record,
+        "scope": "after hardware video timing and rendition checks" if record_after_timing else "full run" if record else "disabled"}, indent=2))
     states = []
     pids = []
     recorder = None
@@ -451,6 +453,12 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
         if pid not in pids:
             pids.append(pid)
 
+    def start_recording():
+        nonlocal recorder, recording_pid
+        recorder = subprocess.Popen(adb + ["shell", f"screenrecord --time-limit 180 {remote_movie} >/dev/null 2>&1 & echo $!; wait $!"], stdout=subprocess.PIPE, text=True)
+        recording_pid = recorder.stdout.readline().strip()
+        assert recording_pid.isdigit(), "Android screen recording did not start"
+
     def state_until(predicate):
         deadline = time.monotonic() + (120 if config and config.get("scenario") else 45)
         while time.monotonic() < deadline:
@@ -463,6 +471,8 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
             (output / "last-state.json").write_text(json.dumps(state, indent=2))
             if state.get("errors") or state.get("failures"):
                 raise AssertionError(state)
+            if record_after_timing and recorder is None and "Animation and scaling retain hardware video" in state.get("checks", []):
+                start_recording()
             if state.get("ready") and predicate(state):
                 states.append(state)
                 (output / "states.json").write_text(json.dumps(states, indent=2))
@@ -471,10 +481,8 @@ def smoke(adb, output, native_input=False, config=None, native_remote=False, lif
         raise AssertionError("Android runtime state timed out")
 
     try:
-        if record:
-            recorder = subprocess.Popen(adb + ["shell", f"screenrecord --time-limit 180 {remote_movie} >/dev/null 2>&1 & echo $!; wait $!"], stdout=subprocess.PIPE, text=True)
-            recording_pid = recorder.stdout.readline().strip()
-            assert recording_pid.isdigit(), "Android screen recording did not start"
+        if record and not record_after_timing:
+            start_recording()
         launch()
         first = state_until(lambda s: s.get("launches", 1) == 1)
         capture_screen(adb, output / "entry.png")
