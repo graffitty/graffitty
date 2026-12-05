@@ -98,11 +98,10 @@ func play() -> void:
 	picture(host,"messages-selectable-error")
 	await click(on(panel.log_button))
 	await process_frame
-	check(panel.log_viewer.visible and "글꼴-없는" in panel.log_viewer.get_child(0).text,"Open log remains in app with actual rejected Unicode path")
+	check(panel.log_viewer.visible and "글꼴-없는" in panel.log_text.text,"Open log remains in app with actual rejected Unicode path")
 	picture(host,"messages-open-log")
 	panel.log_viewer.canceled.emit()
-	panel.dismissed_revision=preload("res://graffitty/diagnostics.gd").revision
-	panel.refresh()
+	panel.dismiss_messages()
 	await process_frame
 	FileAccess.open(directory.path_join("finish"),FileAccess.WRITE).store_string("")
 	if await wait_file(directory.path_join("receipt.json")):

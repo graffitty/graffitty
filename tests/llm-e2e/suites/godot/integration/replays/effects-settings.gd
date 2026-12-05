@@ -21,6 +21,8 @@ func play() -> void:
 	await process_frame
 	check(host.world.terminal_config.effects.typing_particles.amount == previous and "between" in dialog.status.text, "Invalid particle count preserves live settings")
 	dialog.fields.amount.text = "6"
+	dialog.zoom_mode.select(0)
+	dialog.zoom_mode.item_selected.emit(0)
 	dialog.fields.intensity.text = "1.5"
 	dialog.get_ok_button().pressed.emit()
 	await process_frame

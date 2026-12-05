@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["Pillow>=12.1,<13"]
+# ///
 """Compose focused Windows fixtures; each result keeps its own evidence."""
 import argparse
 import json

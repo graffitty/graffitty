@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["Pillow>=12.1,<13"]
+# ///
 """Run one isolated Appearance case, then verify its actual rendered pixels."""
 import argparse
 from pathlib import Path
