@@ -55,7 +55,7 @@ func play() -> void:
 	evidence = OS.get_environment("GRAFFITTY_TEST_EVIDENCE")
 	if evidence.is_empty(): evidence = "res://.cache/bistro-terrace-flight"
 	DirAccess.make_dir_recursive_absolute(evidence)
-	check(host.switch_world("bistro"), "Bistro opens")
+	check(await switch_to_world("bistro"), "Bistro opens")
 	_stay_awake()
 	await camera_at_rest()
 	host.instant_workspace_switch = true

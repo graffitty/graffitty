@@ -943,12 +943,21 @@ func _stay_awake() -> void:
 	host.world._set_world_awake(true)
 
 
+func switch_to_world(id: String) -> bool:
+	if host.switch_world(id): return true
+	# Installed packs can finish loading after the menu action returns.
+	var deadline := Time.get_ticks_msec() + 30000
+	while not host._awaited_world.is_empty() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	return host.current_world_id() == id
+
+
 ## Opens Bistro the way the View menu does; the native menu bar is outside
 ## the window, so the replay shows the menu path and chooses the world itself.
 func open_bistro() -> bool:
 	await say("Choose View > World > Bistro")
 	overlay.key("View › World › Bistro")
-	var opened: bool = host.switch_world("bistro")
+	var opened: bool = await switch_to_world("bistro")
 	check(opened, "Bistro opens")
 	_stay_awake()
 	for i in 300:

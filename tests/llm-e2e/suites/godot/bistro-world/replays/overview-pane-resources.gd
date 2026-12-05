@@ -4,7 +4,7 @@ extends "../../tabs-and-panes/replays/stash-outside-main-area.gd"
 func play() -> void:
 	root.content_scale_size = Vector2i(1280, 800)
 	await hold(.3)
-	if not check(host.switch_world("bistro"), "Bistro opens from its menu manifest"): return
+	if not check(await switch_to_world("bistro"), "Bistro opens from its menu manifest"): return
 	_stay_awake()
 	await camera_at_rest()
 	if host.workspace_view.physics_enabled(): await view_menu("Floating Pane Physics")

@@ -71,7 +71,7 @@ func play() -> void:
 	DirAccess.make_dir_recursive_absolute(config_path.get_base_dir())
 	FileAccess.open(config_path, FileAccess.WRITE).store_string("[worlds.bistro.sheet]\npadding = 48\n")
 	await say("Open the baked Bistro with nine terminal sessions")
-	if not check(host.switch_world("bistro"),"Baked Bistro opens"): return
+	if not check(await switch_to_world("bistro"),"Baked Bistro opens"): return
 	check(host.world.authored_surface_count == 9, "Nine authored Bistro spaces")
 	check((host.world.surfaces + host.world.spare_places).any(func(surface): return surface.id == "pharmacy-lane"), "Last space is pharmacy; duplicate tree removed")
 	check(is_equal_approx(host.world.settings.terminal.background.alpha, .85), "Bistro terminal background is 85 percent opaque")
