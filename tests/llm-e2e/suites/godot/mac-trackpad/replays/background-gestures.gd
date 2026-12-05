@@ -2,21 +2,18 @@ extends "../../../../replay/mac_pinch.gd"
 
 func play() -> void:
 	await prepare("")
-	native_subwindows()
-	var other := Window.new()
-	other.title = "Keyboard focus stays here"
-	other.size = Vector2i(320, 160)
-	root.add_child(other)
-	other.show()
-	other.grab_focus()
-	await hold(.3)
-	check(other.has_focus() and not root.has_focus(), "A different native window owns keyboard focus")
+	var script: String = get_script().resource_path.get_base_dir().path_join("focus_window.gd")
+	var focus_pid := OS.create_process(OS.get_executable_path(), ["--path", ProjectSettings.globalize_path("res://"), "--script", ProjectSettings.globalize_path(script)])
+	if not check(focus_pid > 0, "Separate native focus window starts"): return
+	var deadline := Time.get_ticks_msec() + 8000
+	while app.application_focused and Time.get_ticks_msec() < deadline: await process_frame
+	check(not app.application_focused and not root.has_focus(), "Separate process holds keyboard focus")
 	var view: Control = host.workspace_view
 	var zoom: float = view.navigation_zoom
 	var center: Vector2 = view.navigation_center
 	for step in 8: await gesture(1.025, Vector2(4, 2), true)
 	check(view.navigation_zoom > zoom and view.navigation_center.distance_to(center) > 1, "Delivered pinch and pan route to the intended workspace")
-	check(other.has_focus() and not root.has_focus(), "Pinch and pan do not steal keyboard focus (other=%s, workspace=%s)" % [other.has_focus(), root.has_focus()])
+	check(not app.application_focused and not root.has_focus(), "Pinch and pan preserve the other process’s keyboard focus")
 	check(app.max_fps == 120 and Engine.max_fps == 120, "Pointer interaction uses the default 120 FPS cap")
 	app.max_fps = 60
 	app.update_frame_limit()
@@ -32,4 +29,4 @@ func play() -> void:
 	app.inactive_max_fps = 30
 	app.update_frame_limit()
 	check(anchor_error < 2, "Background gesture preserves its moving anchor")
-	other.queue_free()
+	if OS.is_process_running(focus_pid): OS.kill(focus_pid)
