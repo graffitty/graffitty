@@ -23,7 +23,7 @@ func finish_turn(pane: String) -> bool:
 	event.event = "Stop"
 	await transport.remote_call(initial_id, "agent.event", event)
 	if not await until(func(): return row_status(pane) == "done", "Unviewed completion appears in Android Agents"): return false
-	return expect(host.application.agent_attention.marker(host, [pane]).state == "completed" and not attention(pane).get("seen", true), "Android tab and Agents share the unread completion")
+	return await until(func(): return host.application.agent_attention.marker(host, [pane]).state == "completed" and not attention(pane).get("seen", true), "Android tab and Agents share the unread completion")
 
 func agent_receipts() -> void:
 	var pane: String = host.pane_focus
