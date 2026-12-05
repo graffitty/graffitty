@@ -20,6 +20,11 @@ func press_key(code: int, unicode := 0) -> void:
 		host.sessions[host.active_session_id].vp.push_input(event, true)
 		await process_frame
 
+func until(condition: Callable, label: String, seconds := 15.0) -> bool:
+	var deadline := Time.get_ticks_msec()+int(seconds*1000)
+	while not condition.call() and Time.get_ticks_msec()<deadline: await process_frame
+	return check(condition.call(), label)
+
 func wait_file(path: String) -> bool:
 	var deadline := Time.get_ticks_msec() + 15000
 	while not FileAccess.file_exists(path) and Time.get_ticks_msec() < deadline:

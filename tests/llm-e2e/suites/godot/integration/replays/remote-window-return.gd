@@ -1,11 +1,6 @@
 extends "terminal-tools.gd"
 const Presentation := preload("res://scenes/remote/DesktopPresentation.gd")
 
-func until(condition: Callable, label: String, seconds := 15.0) -> bool:
-	var deadline := Time.get_ticks_msec()+int(seconds*1000)
-	while not condition.call() and Time.get_ticks_msec()<deadline: await process_frame
-	return check(condition.call(), label)
-
 func picture(owner: Node, name: String) -> void:
 	RenderingServer.force_draw(false)
 	owner.get_window().get_texture().get_image().save_png(directory.path_join(name+".png"))
