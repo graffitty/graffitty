@@ -35,7 +35,7 @@ var text: String:
 		if view.text == value: return
 		var keep := view.scroll_vertical
 		view.text = value
-		if follow_end: _scroll_to_end.call_deferred()
+		if follow_end: scroll_to_end.call_deferred()
 		else: view.scroll_vertical = keep
 ## Grow to the text instead of scrolling it; an enclosing list scrolls.
 var fit_content := false:
@@ -99,7 +99,7 @@ func _init() -> void:
 	view.context_menu_enabled = false
 	# Wrapping can change the scroll range after the dialog gets its final size.
 	view.get_v_scroll_bar().changed.connect(func():
-		if follow_end: _scroll_to_end.call_deferred())
+		if follow_end: scroll_to_end.call_deferred())
 	view.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	view.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	view.highlight_current_line = false
@@ -171,7 +171,7 @@ func copy() -> void:
 	DisplayServer.clipboard_set(view.get_selected_text() if view.has_selection() else view.text)
 
 
-func _scroll_to_end() -> void:
+func scroll_to_end() -> void:
 	if native_text != null: _set_offset(_limits().x)
 	else: view.scroll_vertical = _limits().x / maxf(view.get_line_height(), 1.0)
 

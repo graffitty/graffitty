@@ -196,3 +196,5 @@ func open_log() -> void:
 	log_viewer.confirmed.connect(log_viewer.queue_free)
 	log_viewer.canceled.connect(log_viewer.queue_free)
 	log_viewer.popup_centered()
+	# The popup sets its initial focus and wrapped text layout on its first frame.
+	RenderingServer.frame_post_draw.connect(text.scroll_to_end, CONNECT_ONE_SHOT | CONNECT_DEFERRED)
