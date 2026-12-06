@@ -15,6 +15,16 @@ func capture_stage(label: String) -> void:
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png(folder.path_join(label + ".png"))
 
+func arriving_outline(world: Node, flat_2d: bool) -> Array:
+	var layers: Array = world._transition_in.pane_groups if flat_2d else world.tab_fx_in
+	for layer in layers:
+		if layer.get_meta("border_layer", "") != "selection": continue
+		var texture: Texture2D = layer.get_child(0).texture if flat_2d else layer._material().get_shader_parameter("terminal_tex")
+		for capture in host.workspace_view.canvas.get_children():
+			if capture is SubViewport and capture.get_texture() == texture:
+				return capture.get_child(0).commands[0][1]
+	return []
+
 ## Push/Pull moves whole panes on one dolly clock. Every layer from the
 ## same side shares the same phase.
 ##
@@ -68,7 +78,8 @@ func begin_frozen_switch(index: int) -> Node:
 	return world
 
 func play() -> void:
-	var renderer: String = host.current_plugin
+	var renderer := OS.get_environment("GRAFFITTY_TRANSITION_WORLD")
+	if renderer.is_empty(): renderer = host.current_plugin
 	use_config(get_script().resource_path.get_base_dir().path_join("../per-tab-camera-view.conf"))
 	await labelled_tabs(["ALPHA", "BETA"])
 	# The owner stores worlds per tab. A CLI world on the first tab alone
@@ -127,7 +138,23 @@ func play() -> void:
 	world._process(0.15)
 	check_whole_panes(world, flat_2d, 1.0)
 	await capture_stage("03-arriving")
+	world._process(maxf(0.0, world.tab_fx_dur - world.tab_fx_t))
+	var captured := arriving_outline(world, flat_2d)
+	var wire_layer: Node2D = host.workspace_view.agent_links.wire_layer
+	var previous_draw: int = wire_layer.draw_count
 	world.set_process(true)
+	var deadline := Time.get_ticks_msec() + 5000
+	while (not wire_layer.visible or wire_layer.draw_count == previous_draw) and Time.get_ticks_msec() < deadline:
+		await process_frame
+	check(wire_layer.visible and wire_layer.draw_count > previous_draw, "The live outline redraws at handoff")
+	var live: Array = wire_layer.selection_commands
+	if check(captured.size() == 2 and live.size() == 1, "Landing and live frames each draw the selected pane outline"):
+		var pane: Control = host.workspace_view.panes[host.pane_focus]
+		var expected := pane.get_transform() * Rect2(Vector2.ZERO, pane.size)
+		check(Rect2(captured[1]).is_equal_approx(expected) and Rect2(live[0][1][1]).is_equal_approx(expected),
+			"The last animated outline and first live outline enclose the focused pane")
+		check(captured[0].shadow_size == live[0][1][0].shadow_size,
+			"The selected pane glow keeps its width at the live handoff")
 	await camera_at_rest()
 	check(error(framing(), destination) < 2.0, "Camera lands directly on the destination's saved view")
 	check(world.tab_fx_t < 0.0, "Transition releases its layers at completion")

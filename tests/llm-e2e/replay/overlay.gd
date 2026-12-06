@@ -5,9 +5,21 @@ extends Control
 ##
 ## Draws above the whole application and never takes input.
 
-var pointer := Vector2(-100, -100)
-var pressed := false
-var step := ""
+var pointer := Vector2(-100, -100):
+	set(value):
+		if pointer != value:
+			pointer = value
+			queue_redraw()
+var pressed := false:
+	set(value):
+		if pressed != value:
+			pressed = value
+			queue_redraw()
+var step := "":
+	set(value):
+		if step != value:
+			step = value
+			queue_redraw()
 var clock := 0.0
 var _ripples: Array[Dictionary] = []
 var _keys: Array[Dictionary] = []
@@ -21,13 +33,17 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	clock += delta
-	size = get_viewport_rect().size
+	var animated := not _ripples.is_empty() or not _toasts.is_empty()
+	var key_count := _keys.size()
+	if size != get_viewport_rect().size:
+		size = get_viewport_rect().size
 	for list in [_ripples, _keys, _toasts]:
 		for i in range(list.size() - 1, -1, -1):
 			list[i].age += delta
 			if list[i].age > list[i].life:
 				list.remove_at(i)
-	queue_redraw()
+	if animated or _keys.size() != key_count:
+		queue_redraw()
 
 
 func ripple(at: Vector2) -> void:
@@ -36,6 +52,7 @@ func ripple(at: Vector2) -> void:
 
 func key(label: String) -> void:
 	_keys.append({ "label": label, "age": 0.0, "life": 1.6 })
+	queue_redraw()
 
 
 func toast(ok: bool, message: String) -> void:

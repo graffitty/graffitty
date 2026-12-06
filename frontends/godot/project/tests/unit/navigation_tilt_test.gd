@@ -15,7 +15,9 @@ class NavigationView extends Control:
 
 class Host extends Node:
 	var active_session_id := -1
+	var pane_focus := ""
 	var workspace_view: Control
+	func is_chromium_pane(_key: String) -> bool: return false
 
 class NavigationWorld extends World:
 	var cursor := Vector2(1000, 550)
