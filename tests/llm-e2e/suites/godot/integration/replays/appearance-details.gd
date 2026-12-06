@@ -122,7 +122,8 @@ func play() -> void:
 	if not await until(func(): return terminal.get_ui_state().scroll_offset == bottom - 1, "Viewport scrolls exactly one history row"): return
 	# Scrolling acknowledges the offset before the renderer publishes the shifted grid.
 	var cell_size: Vector2 = terminal.get_cell_size()
-	var cursor_center := Vector2i(Vector2.ONE * float(terminal.cell_padding) + Vector2(11.5, 8.5) * cell_size)
+	var cursor_local := Vector2.ONE * float(terminal.cell_padding) + Vector2(11.5, 8.5) * cell_size
+	var cursor_center := Vector2i(terminal.get_global_transform_with_canvas() * cursor_local)
 	await capture_blink("appearance-details-scrolled-blink", cursor_center)
 	terminal.scroll_to_row(terminal.get_ui_state().scroll_total)
 	dialog = await open_appearance()
