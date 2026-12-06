@@ -572,6 +572,10 @@ impl Chromium {
                     page_unresponsive: false,
                     capture: Some(gpu_capture),
                 };
+                #[cfg(windows)]
+                if !cdp.wait_for_first_page(&stopping)? {
+                    return Ok(());
+                }
                 let mut last_state = Value::Null;
                 let mut last_state_check = Instant::now() - Duration::from_secs(1);
                 while !stopping.load(Ordering::Relaxed) {
@@ -1183,6 +1187,30 @@ impl Cdp {
         }
         Ok(None)
     }
+    /// The Windows host connects its control pipe before initializing CEF.
+    /// Its first page has to exist before it can forward browser-level CDP.
+    #[cfg(windows)]
+    fn wait_for_first_page(&mut self, stopping: &AtomicBool) -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut request = self.send("Graffitty.diagnostics", json!({}), None)?;
+        while !stopping.load(Ordering::Relaxed) {
+            if Instant::now() >= deadline {
+                return Err("Windows Chromium did not publish its first page within 90 seconds".into());
+            }
+            let Some(reply) = self.receive()? else { continue };
+            if reply["id"] != request { continue; }
+            if let Some(error) = reply.get("error").or_else(|| reply["result"].get("error")) {
+                return Err(error.to_string().into());
+            }
+            if reply["result"]["pageTargets"].as_array().is_some_and(|pages| !pages.is_empty()) {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(25));
+            request = self.send("Graffitty.diagnostics", json!({}), None)?;
+        }
+        Ok(false)
+    }
+
     fn call(&mut self, method: &str, params: Value, page: bool) -> Result<Value> {
         let id = self.send(method, params, page.then(|| self.session.clone()))?;
         let deadline = Instant::now() + Duration::from_secs(15);

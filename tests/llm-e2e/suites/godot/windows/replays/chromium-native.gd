@@ -3,8 +3,8 @@ extends "../../../../replay/replay.gd"
 
 var chromium: Node
 
-func ready(predicate: Callable, label: String) -> bool:
-	var deadline := Time.get_ticks_msec() + 15000
+func ready(predicate: Callable, label: String, timeout_ms := 15000) -> bool:
+	var deadline := Time.get_ticks_msec() + timeout_ms
 	while not predicate.call() and Time.get_ticks_msec() < deadline:
 		await process_frame
 	if not predicate.call() and is_instance_valid(chromium):
@@ -45,7 +45,7 @@ func play() -> void:
 	host.world.fx_enabled = false
 	chromium = await host.create_chromium_session("about:blank")
 	if not check(chromium != null, "A private Windows CEF chromium is created"): return
-	if not await ready(func(): return chromium.chromium_ready and chromium.gpu_active and chromium.gpu_frames > 0, "D3D12 imports verified frames"): return
+	if not await ready(func(): return chromium.chromium_ready and chromium.gpu_active and chromium.gpu_frames > 0, "D3D12 imports verified frames", 100000): return
 	var chromium_pid: int = chromium.pid
 	var first: int = chromium.selected_page_id
 	var page_ids: Array[int] = [first]

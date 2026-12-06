@@ -22,7 +22,7 @@ func serve() -> void:
 func browser(profile: Variant) -> Node:
 	var node: Node = await host.create_chromium_session(url, -1, true, profile)
 	if not check(node != null, "Private owner creates browser"): return null
-	var deadline := Time.get_ticks_msec() + 30000
+	var deadline := Time.get_ticks_msec() + (100000 if OS.get_name() == "Windows" else 30000)
 	while not node.chromium_ready and Time.get_ticks_msec() < deadline: await process_frame
 	if not check(node.chromium_ready, "Profile browser reaches ready state"): return null
 	var loaded := false
