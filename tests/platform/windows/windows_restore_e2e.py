@@ -114,7 +114,7 @@ def main():
                     assert actual_window["size"] == saved_window["size"], (actual_window["size"], saved_window["size"])
                     assert actual_window["position"] == saved_window["position"], (actual_window["position"], saved_window["position"])
                 ready = json.loads(Path(requested["receipt"]).read_text(encoding="utf-8"))
-                assert ready["ok"] and len(ready["panes"]) == 6, ready
+                assert ready["ok"] and len(ready["panes"]) == sum(len(w["panes"]) for w in requested["windows"]), ready
                 panes = [p for w in captured["windows"] for p in w["panes"]]
                 pids = []
                 for pane in panes:
@@ -136,8 +136,22 @@ def main():
                 if not saved:
                     saved = sorted((out / "state").rglob("checkpoint-*.json"))
                 assert saved, "Real capability save did not create a private checkpoint"
-                assert len(saved) == (1 if phase == "before" else 2), "Unexpected checkpoint written"
-                checkpoint = saved[-1]
+                assert len(saved) == (2 if phase == "before" else 4), "Unexpected checkpoint written"
+                latest = {}
+                for path in sorted(saved, key=lambda item: item.name):
+                    document = json.loads(path.read_text(encoding="utf-8"))
+                    latest[document["tag"]] = (path, document)
+                assert set(latest) == {"runtime", "desktop"}, latest.keys()
+                global_windows = latest["runtime"][1]["windows"]
+                if phase == "before":
+                    # The CLI includes the detached session as well as the presented one.
+                    assert len(global_windows) == len(requested["windows"])
+                    assert sum(len(w["panes"]) for w in global_windows) == len(ready["panes"])
+                checkpoint, desktop = latest["desktop"]
+                assert len(desktop["windows"]) == len(captured["windows"])
+                for window, capture in zip(desktop["windows"], captured["windows"]):
+                    for field in ("plugin", "position", "size"):
+                        assert window[field] == capture[field], (field, window[field], capture[field])
                 acl_env = dict(phase_env, RESTORE_ACL_PATH=str(checkpoint))
                 # A runner hosted by PowerShell 7 may export its incompatible
                 # module path to the Windows PowerShell ACL inspection process.

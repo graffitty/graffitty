@@ -68,7 +68,10 @@ func observe_restore(app: Node, snapshot: Dictionary) -> bool:
 	return complete
 
 
-func observe_save(_app: Node) -> bool:
+func observe_save(app: Node) -> bool:
+	await app.checkpoints.menu_action(app.hosts.back(), {"action": "SaveCheckpoint", "tag": "desktop"})
+	while app.checkpoints.busy:
+		await process_frame
 	var capture := await execute_cli(["rpc", "session.capture"])
 	FileAccess.open(OS.get_environment("RESTORE_EVIDENCE").path_join("ordinary-capture.json"), FileAccess.WRITE).store_string(JSON.stringify(capture))
 	if capture.code != 0: return false
