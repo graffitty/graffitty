@@ -33,6 +33,19 @@ func play() -> void:
 	if not await command("\u001b]104;1\u001b\\\u001b[10;12H", Vector2i(11,9)): return
 	await hold(.1)
 	snap("appearance-palette-reset")
+	var pixels: Transform2D = terminal.get_viewport().get_final_transform() * terminal.get_global_transform_with_canvas()
+	var origin: Vector2 = pixels * (Vector2.ONE * float(terminal.cell_padding))
+	var cell: Vector2 = pixels.basis_xform(terminal.get_cell_size())
+	var scale: Vector2 = pixels.get_scale()
+	var red_start := _to_window(cell_point(Vector2(2.2, 5.2)))
+	var red_end := _to_window(cell_point(Vector2(15.8, 5.8)))
+	var tab := tab_button(0)
+	var tab_start := _to_window(on(tab, Vector2(.2, .25)))
+	var tab_end := _to_window(on(tab, Vector2(.8, .75)))
+	var metrics := {"cell": [cell.x, cell.y], "origin": [origin.x, origin.y], "beam_width": 3.0 * scale.x,
+		"red": [red_start.x, red_start.y, red_end.x, red_end.y],
+		"tab": [tab_start.x, tab_start.y, tab_end.x, tab_end.y]}
+	FileAccess.open(directory.path_join("appearance-metrics.json"),FileAccess.WRITE).store_string(JSON.stringify(metrics))
 	snap("appearance-opaque")
 	dialog = await open_appearance()
 	dialog.numbers.opacity.text = ".35"
@@ -47,19 +60,6 @@ func play() -> void:
 	capture("appearance-dialog")
 	dialog.canceled.emit()
 	await process_frame
-	var pixels: Transform2D = terminal.get_viewport().get_final_transform() * terminal.get_global_transform_with_canvas()
-	var origin: Vector2 = pixels * (Vector2.ONE * float(terminal.cell_padding))
-	var cell: Vector2 = pixels.basis_xform(terminal.get_cell_size())
-	var scale: Vector2 = pixels.get_scale()
-	var red_start := _to_window(cell_point(Vector2(2.2, 5.2)))
-	var red_end := _to_window(cell_point(Vector2(15.8, 5.8)))
-	var tab := tab_button(0)
-	var tab_start := _to_window(on(tab, Vector2(.2, .25)))
-	var tab_end := _to_window(on(tab, Vector2(.8, .75)))
-	var metrics := {"cell": [cell.x, cell.y], "origin": [origin.x, origin.y], "beam_width": 3.0 * scale.x,
-		"red": [red_start.x, red_start.y, red_end.x, red_end.y],
-		"tab": [tab_start.x, tab_start.y, tab_end.x, tab_end.y]}
-	FileAccess.open(directory.path_join("appearance-metrics.json"),FileAccess.WRITE).store_string(JSON.stringify(metrics))
 	FileAccess.open(directory.path_join("finish"), FileAccess.WRITE).store_string("")
 	if check(await wait_file(directory.path_join("receipt.json")), "Palette raw reader finishes"):
 		var receipt: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("receipt.json")))

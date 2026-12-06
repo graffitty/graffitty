@@ -127,11 +127,15 @@ func play() -> void:
 	await capture_blink("appearance-details-blink")
 	# A real scrollback row shifts the live cursor in the viewport.
 	var rows: int = terminal.get_grid_size().y
-	if not await command("\u001b[%d;1H\n\u001b[8;12H" % rows, Vector2i(11,7)): return
-	await hold(.15)
+	# Wait for a distinct cursor position on either side of the line feed so
+	# stale coordinates cannot acknowledge a command still in ConPTY.
+	if not await command("\u001b[%d;1H" % rows, Vector2i(0, rows - 1)): return
+	if not await command("\n\u001b[8;12H", Vector2i(11, 7)): return
 	var state: Dictionary = terminal.get_ui_state()
-	terminal.scroll_to_row(int(state.scroll_offset) - 1)
-	await process_frame
+	var bottom := int(state.scroll_total) - int(state.scroll_page)
+	if not check(bottom >= 1, "Real PTY produced a history row"): return
+	terminal.scroll_to_row(bottom - 1)
+	if not await until(func(): return terminal.get_ui_state().scroll_offset == bottom - 1, "Viewport scrolls exactly one history row"): return
 	await capture_blink("appearance-details-scrolled-blink")
 	terminal.scroll_to_row(terminal.get_ui_state().scroll_total)
 	dialog = await open_appearance()

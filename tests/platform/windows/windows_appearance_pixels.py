@@ -62,7 +62,7 @@ def compare(directory, mode):
         check(equal(row(default,3),row(osc,3)) and equal(row(default,4),row(osc,4)), 'Truecolor and sparse index 240 survive OSC palette override')
         # HDR 2D readback is linear RGB, quantized down to 8-bit PNG.
         def linear(rgb):
-            return tuple(int(255*(v/255/12.92 if v/255<=.04045 else ((v/255+.055)/1.055)**2.4)) for v in rgb)
+            return tuple(round(255*(v/255/12.92 if v/255<=.04045 else ((v/255+.055)/1.055)**2.4)) for v in rgb)
         check(linear((18,52,86)) in row(default,3).getdata() and linear((204,51,153)) in row(default,4).getdata(), 'Truecolor and sparse palette have the configured linear RGB in HDR readback')
         opaque, translucent = [load('appearance-'+n,False) for n in ('opaque','translucent')]
         check(not equal(opaque.crop((350,350,1300,850)),translucent.crop((350,350,1300,850))), 'World scenery becomes visible through default background')
