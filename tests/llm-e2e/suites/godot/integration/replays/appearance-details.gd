@@ -108,6 +108,7 @@ func play() -> void:
 	var sibling := Window.new()
 	sibling.hide()
 	sibling.force_native = true
+	sibling.transient = true
 	sibling.size = Vector2i(160, 100)
 	window.add_child(sibling)
 	sibling.show()
@@ -118,6 +119,7 @@ func play() -> void:
 	snap("appearance-details-unfocused")
 	sibling.hide()
 	sibling.queue_free()
+	await sibling.tree_exited
 	window.grab_focus()
 	if not await await_window_focus(window): return
 	dialog = await open_appearance()
@@ -164,7 +166,17 @@ func play() -> void:
 
 func capture_blink(prefix: String) -> void:
 	# Record distinct raster phases, not merely a preference flag.
-	await hold(.04)
+	var viewport: SubViewport = host.sessions[host.active_session_id].vp
 	snap(prefix + "-a")
-	await hold(.19)
-	snap(prefix + "-b")
+	var first := viewport.get_texture().get_image().get_data()
+	var deadline := Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < deadline:
+		await RenderingServer.frame_post_draw
+		var next := viewport.get_texture().get_image()
+		if next.get_data() != first:
+			# Save this observed phase. Another forced draw could cross the
+			# next blink boundary on a slow GPU.
+			next.save_png(directory.path_join(prefix + "-b-terminal.png"))
+			root.get_texture().get_image().save_png(directory.path_join(prefix + "-b.png"))
+			return
+	check(false, "Cursor blink changes the rendered terminal within three seconds")

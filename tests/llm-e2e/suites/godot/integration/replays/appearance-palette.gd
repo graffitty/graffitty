@@ -37,13 +37,11 @@ func play() -> void:
 	var origin: Vector2 = pixels * (Vector2.ONE * float(terminal.cell_padding))
 	var cell: Vector2 = pixels.basis_xform(terminal.get_cell_size())
 	var scale: Vector2 = pixels.get_scale()
-	var red_start := _to_window(cell_point(Vector2(2.2, 5.2)))
-	var red_end := _to_window(cell_point(Vector2(15.8, 5.8)))
 	var tab := tab_button(0)
 	var tab_start := _to_window(on(tab, Vector2(.2, .25)))
 	var tab_end := _to_window(on(tab, Vector2(.8, .75)))
 	var metrics := {"cell": [cell.x, cell.y], "origin": [origin.x, origin.y], "beam_width": 3.0 * scale.x,
-		"red": [red_start.x, red_start.y, red_end.x, red_end.y],
+		"tab_height": _to_window(on(tab, Vector2.ONE)).y - _to_window(on(tab, Vector2.ZERO)).y,
 		"tab": [tab_start.x, tab_start.y, tab_end.x, tab_end.y]}
 	FileAccess.open(directory.path_join("appearance-metrics.json"),FileAccess.WRITE).store_string(JSON.stringify(metrics))
 	snap("appearance-opaque")

@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 
 def compare(directory, mode):
@@ -66,10 +66,25 @@ def compare(directory, mode):
         check(linear((18,52,86)) in row(default,3).getdata() and linear((204,51,153)) in row(default,4).getdata(), 'Truecolor and sparse palette have the configured linear RGB in HDR readback')
         opaque, translucent = [load('appearance-'+n,False) for n in ('opaque','translucent')]
         check(not equal(opaque.crop((350,350,1300,850)),translucent.crop((350,350,1300,850))), 'World scenery becomes visible through default background')
-        explicit = tuple(map(round, metrics['red']))
-        check(count(mask(opaque.crop(explicit),0)) > 0 and equal(opaque.crop(explicit),translucent.crop(explicit)), 'Explicit red application background stays opaque')
-        tab = tuple(map(round, metrics['tab']))
-        check(equal(opaque.crop(tab),translucent.crop(tab)) and equal(load('appearance-opaque'),load('appearance-translucent')), 'Opacity leaves the tab label and native terminal ink unchanged')
+        # The compositor antialiases edges over Bistro. Compare the solid
+        # interior of the fixture's explicit red strip, found in the actual frame.
+        def solid_rgb(image, color):
+            r, g, b = image.split()
+            planes = [band.point(lambda sample: 255 if sample == value else 0)
+                      for band, value in zip((r, g, b), color)]
+            return ImageChops.multiply(planes[0], ImageChops.multiply(planes[1], planes[2]))
+        red = (255, 0, 0)
+        interior = solid_rgb(opaque, red).filter(ImageFilter.MinFilter(3))
+        check(count(interior) > width * height and not ImageChops.subtract(interior, solid_rgb(translucent, red)).getbbox(),
+              'Every solid interior pixel of the explicit red background stays opaque')
+        # In this fixture the tab strip is at the top. Its transparent
+        # background shows the scene, while its foreground glyphs stay white.
+        left, _, right, _ = metrics['tab']
+        tab = (round(left), 0, round(right), round(metrics['tab_height']))
+        letters = solid_rgb(opaque.crop(tab), (255, 255, 255))
+        check(count(letters) > 0 and equal(letters, solid_rgb(translucent.crop(tab), (255, 255, 255)))
+              and equal(load('appearance-opaque'), load('appearance-translucent')),
+              'Opacity leaves the tab label and native terminal ink unchanged')
         box=blink('appearance-cursor')
         check(box is not None and box[2]-box[0]==round(metrics['beam_width']) and box[3]-box[1]==round(height), 'Beam uses the configured width and one full cell at the rendered scale')
     report = {'status':'PASS' if all(x['status']=='PASS' for x in checks) else 'FAIL','checks':checks}
