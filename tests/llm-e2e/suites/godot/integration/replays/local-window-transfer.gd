@@ -30,8 +30,9 @@ func play() -> void:
 	await camera_at_rest()
 	check(other.workspace_view.navigation_center==saved_center and other.workspace_view.navigation_zoom==saved_zoom and other.workspace_view.pane_rects==saved_geometry and other.active_terminal().font_size==saved_font,"Local pan, zoom and fit preserve sibling camera geometry and font")
 	check(not "FIRST_WINDOW_RED" in str(other.active_terminal().get_text(false).text),"Local input stays inside its window")
+	var prior_session: int = host.active_session_id
 	host.create_session()
-	if not await until(func():return host.get_tabs().size()==2 and host.active_terminal().get_shell_pid()>0,"Transfer tab owns live PTY"):return
+	if not await until(func():return host.get_tabs().size()==2 and host.active_session_id != prior_session and host.active_terminal() != null and host.active_terminal().get_shell_pid()>0,"Transfer tab owns live PTY"):return
 	var carried: int=host.active_session_id
 	var carried_pid: int=host.active_terminal().get_shell_pid()
 	await write_marker(host,"CARRIED_OUTPUT",45)

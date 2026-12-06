@@ -6,7 +6,7 @@ func picture(owner: Node, name: String) -> void:
 	owner.get_window().get_texture().get_image().save_png(directory.path_join(name+".png"))
 
 func write_marker(owner: Node, name: String, color: int) -> void:
-	owner.active_terminal().send_text("[Console]::Write(([char]27)+'["+str(color)+"m'+([char]27)+'[2J'+([char]27)+'[H'+('"+name+"'))\r")
+	owner.active_terminal().send_text("[Console]::WriteLine(([char]27)+'["+str(color)+"m'+([char]27)+'[2J'+([char]27)+'[H'+('"+name+"'))\r")
 	await until(func():return Array(str(owner.active_terminal().get_text(false).text).split("\n")).any(func(line):return line.strip_edges()==name), "Real PTY completes "+name)
 	await hold(.3)
 
