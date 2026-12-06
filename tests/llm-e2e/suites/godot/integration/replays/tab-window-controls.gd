@@ -58,13 +58,15 @@ func play() -> void:
 	await hold(.8)
 	var scroll: HScrollBar=bar.tabs.get_h_scroll_bar()
 	check(scroll.max_value>scroll.page,"Real tab strip overflows")
-	var end: float=scroll.value
-	bar.navigation.previous_tabs.pressed.emit()
-	await hold(.1)
-	var back: float=scroll.value
+	# Resizing can leave the strip at either edge. Start from the left, then
+	# exercise both navigation controls across the same visible range.
+	bar.tabs.scroll_horizontal = 0
+	var start: float = scroll.value
 	bar.navigation.next_tabs.pressed.emit()
-	await hold(.1)
-	check(back<end and scroll.value>back,"Previous and Next buttons move real overflow strip")
+	var end: float = scroll.value
+	bar.navigation.previous_tabs.pressed.emit()
+	var back: float = scroll.value
+	check(end > start and back < end, "Previous and Next buttons move real overflow strip")
 	bar.navigation.all_tabs.pressed.emit()
 	await hold(.1)
 	overlay.hide()

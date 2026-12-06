@@ -46,15 +46,8 @@ func play() -> void:
 	dialog.editor.token.text = remote.token
 	dialog.editor.remember.button_pressed = false
 	dialog._save(false)
-	var client: Node
-	await process_frame
-	for candidate in local.get_window().get_children():
-		if "local_return" in candidate and candidate.local_return!=null:client=candidate
-	# The parked host now belongs to the application root. Locate its descendant context.
-	if client==null:
-		for candidate in get_nodes_in_group("shared_presentations"):
-			if candidate.local_return!=null and candidate.local_return.client==Presentation.owner_of(local):client=candidate
-	if not check(client!=null,"Servers manager parks the local presentation"):return
+	var client: Node = dialog.client
+	if not check(client != null and client.local_return != null and client.local_return.client == Presentation.owner_of(local), "Servers manager retains the local return target"): return
 	if not await until(func():return client.host!=null and client.connection.connected,"Independent remote owner authenticates and renders"):return
 	var remote_host: Node=client.host
 	releases.append(remote_host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))

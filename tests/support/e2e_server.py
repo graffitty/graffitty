@@ -4,7 +4,8 @@ import json, os, pathlib, shutil, subprocess, tempfile, time
 from e2e_background import clear_background
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 class PrivateServer:
-    def __init__(self, env: dict[str, str], directory: pathlib.Path, shell: str | None, startup_timeout: float = 15):
+    def __init__(self, env: dict[str, str], directory: pathlib.Path, shell: str | None, startup_timeout: float = 15, *, listen: str | None = None):
+        self.listen = listen
         self.startup_timeout = startup_timeout
         self.env, self.directory, self.shell = env, pathlib.Path(directory).resolve()/'session-owner', shell
         self.process = None; self.log = None; self.short = None; self.linked = False
@@ -57,6 +58,7 @@ class PrivateServer:
             clear_background(owner_env)
             command = [str(self.binary),"server", '--connection',str(self.descriptor),
                        '--auth-file',str(self.directory/'auth.json')]
+            if self.listen is not None: command += ['--listen', self.listen]
             if self.shell is not None: command += ['--shell', self.shell]
             self.process = subprocess.Popen(command,
                 env=owner_env,stdin=subprocess.DEVNULL,stdout=self.log,stderr=subprocess.STDOUT)
