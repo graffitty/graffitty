@@ -126,10 +126,8 @@ def assert_scene_image(client, pane):
     client.until(lambda: client.scenes.image(pane, 9001) is not None)
     header, pixels = client.scenes.image(pane, 9001)
     assert (header["width"], header["height"]) == (2, 2)
-    if header["format"] == "png":
-        assert bytes(pixels) == fixture_png(), "Scene asset differs from the original PNG"
-    else:
-        assert header["format"] == "rgba" and bytes(pixels) == PIXELS
+    assert header["format"] == "rgba", "Direct IPC must deliver owner-decoded pixels"
+    assert bytes(pixels) == PIXELS, "Local scene pixels differ from the uploaded fixture"
     assert any(p["image"] == 9001 for p in client.scenes.graphics[pane]["placements"])
     assert b"\x1b_G" not in client.terminal_bytes(pane), "Image escapes leaked into scene text"
 
