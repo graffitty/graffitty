@@ -1,23 +1,8 @@
 extends "../../tabs-and-panes/replays/remote-access.gd"
 
 ## Private profiles, committed IndexedDB and the real Sessions controls.
-var http := TCPServer.new()
-var clients: Array[StreamPeerTCP] = []
 var evidence := ""
 var url := ""
-
-func serve() -> void:
-	while http.is_connection_available(): clients.append(http.take_connection())
-	for client in clients.duplicate():
-		client.poll()
-		if client.get_status() != StreamPeerTCP.STATUS_CONNECTED:
-			clients.erase(client)
-			continue
-		if client.get_available_bytes() > 0:
-			client.get_data(client.get_available_bytes())
-			var body := "<!doctype html><body style='background:#183044;color:white;font:28px sans-serif'><h1>Private profile acceptance</h1><p id=marker>Loading</p>"
-			client.put_data(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % [body.length(), body]).to_utf8_buffer())
-			clients.erase(client)
 
 func browser(profile: Variant) -> Node:
 	var node: Node = await host.create_chromium_session(url, -1, true, profile)
@@ -63,9 +48,8 @@ func play() -> void:
 	await camera_at_rest()
 	check(not app.remote_access_enabled(), "Private headless owner starts with network sharing disabled")
 	var pid: int = host.sessions[host.active_session_id].term.get_shell_pid()
-	check(http.listen(0,"127.0.0.1") == OK, "Private IndexedDB origin listens")
-	url = "http://127.0.0.1:%d/" % http.get_local_port()
-	process_frame.connect(serve)
+	url = OS.get_environment("GRAFFITTY_TEST_PROFILE_URL")
+	if not check(url.begins_with("http://127.0.0.1:"), "Private IndexedDB fixture has a loopback origin"): return
 	var marker := "PROFILE_%d_%d" % [OS.get_process_id(), Time.get_ticks_usec()]
 	var node := await browser(null)
 	if node == null: return
@@ -94,8 +78,6 @@ func play() -> void:
 	root.get_texture().get_image().save_png(evidence.path_join("persistent-profile-reopened.png"))
 	FileAccess.open(evidence.path_join("profile-receipt.json"),FileAccess.WRITE).store_string(JSON.stringify({"marker":marker,"profile":default_path,"pid":pid}))
 	await close_browser(node)
-	process_frame.disconnect(serve)
-	http.stop()
 	check(host.sessions[host.active_session_id].term.get_shell_pid() == pid, "Profile operations preserve the original terminal")
 	await super.play()
 	if OS.get_name() == "Windows":
