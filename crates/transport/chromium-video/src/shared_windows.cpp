@@ -57,6 +57,7 @@ struct Capture {
     Handle mapping;
     ChromiumFrameSlot *slot = nullptr;
     std::shared_ptr<Device> owner;
+    ComPtr<ID3D12Device> handle_device;
     ~Capture() { if (slot) UnmapViewOfFile(slot); }
 };
 // Native packets contain names/metadata only. The pipe peer PID is checked in
@@ -80,24 +81,29 @@ int read_packet(HANDLE pipe, void *data, DWORD size) {
     return 1;
 }
 struct Channel {
-    Handle pipe, shared;
+    Handle pipe;
+    std::shared_ptr<graffitty::SharedTextureHandle> shared;
     ComPtr<ID3D11Texture2D> pending;
     unsigned char proof[16]{};
     bool active = false, waiting = false;
     uint64_t sequence = 0;
     bool publish(Surface &surface, uint64_t seq, bool probe) {
-        ComPtr<IDXGIResource1> resource;
-        if (FAILED(surface.texture.As(&resource))) return false;
-        auto name = nonce_name();
-        if (name.empty()) return false;
-        if (shared.value) { CloseHandle(shared.value); shared.value = nullptr; }
-        if (FAILED(resource->CreateSharedHandle(nullptr,
-            DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, name.c_str(), &shared.value))) return false;
+        std::lock_guard lock(surface.owner->mutex);
+        auto exported = surface.exported;
+        if (!exported->handle) {
+            ComPtr<IDXGIResource1> resource;
+            if (FAILED(surface.texture.As(&resource))) return false;
+            exported->name = nonce_name();
+            if (exported->name.empty() || FAILED(resource->CreateSharedHandle(nullptr,
+                DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                exported->name.c_str(), &exported->handle))) return false;
+        }
         D3D11_TEXTURE2D_DESC desc; surface.texture->GetDesc(&desc);
         Packet packet; packet.probe = probe; packet.width = desc.Width; packet.height = desc.Height; packet.sequence = seq;
-        wcscpy_s(packet.name, name.c_str());
+        if (exported->name.size() >= std::size(packet.name)) return false;
+        wcscpy_s(packet.name, exported->name.c_str());
         if (!write_packet(pipe.value, &packet, sizeof(packet))) return false;
-        pending = surface.texture; sequence = seq; waiting = true;
+        pending = surface.texture; shared = exported; sequence = seq; waiting = true;
         return true;
     }
     int acknowledge() {
@@ -107,7 +113,7 @@ struct Channel {
         if (ack.magic_value != magic || ack.sequence != sequence || ack.probe != uint32_t(!active)) return -1;
         if (!active && memcmp(proof, ack.proof, sizeof(proof))) return -1;
         waiting = false; active = true; pending.Reset();
-        if (shared.value) { CloseHandle(shared.value); shared.value = nullptr; }
+        shared.reset();
         return 1;
     }
 };
@@ -219,12 +225,20 @@ extern "C" void *gw_capture_receive(void *p, uint32_t *width, uint32_t *height) 
             nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &owner->context)) || FAILED(device.As(&owner->device))) continue;
         if (FAILED(owner->device->OpenSharedResourceByName(slot.texture_name, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
             IID_PPV_ARGS(&surface->texture)))) continue;
-        surface->owner = owner; capture->owner = owner; break;
+        surface->owner = owner; capture->owner = owner;
+        D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&capture->handle_device));
+        break;
     }
     }
     D3D11_TEXTURE2D_DESC desc; surface->texture->GetDesc(&desc);
     if (desc.Width != slot.width || desc.Height != slot.height || desc.MipLevels != 1 || desc.ArraySize != 1 ||
         (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return nullptr;
+    // The producer already exported this texture. Keep its named NT handle
+    // alive across the slot acknowledgement and every subscriber's import.
+    if (capture->handle_device && SUCCEEDED(capture->handle_device->OpenSharedHandleByName(
+            slot.texture_name, GENERIC_ALL, &surface->exported->handle))) {
+        surface->exported->name = slot.texture_name;
+    }
     *width = desc.Width; *height = desc.Height; return surface.release();
 }
 extern "C" void *gw_surface_clone(void *p) { return new Surface(*static_cast<Surface *>(p)); }
