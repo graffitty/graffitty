@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.14] - 2026-12-06
 ### :sparkles: New Features
-- add desktop H.264 and swipe-to-submit dictation, fix workspace and remote-tab behavior, and improve Android input ([#16](https://github.com/graffitty/graffitty/pull/16)).
+- add H.264 and swipe-to-submit, fix tab transfers and keyboard input ([#16](https://github.com/graffitty/graffitty/pull/16)).
 
 ## [v0.0.13] - 2026-12-05
 ### :bug: Bug Fixes
