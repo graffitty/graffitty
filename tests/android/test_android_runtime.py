@@ -216,16 +216,32 @@ def swiftkey_completion(adb, output, device, state_until, tap_target, command):
     ready, buffer = configure_zsh(profile, plugin, False, expected)
     command("text", text=f"ZDOTDIR={shlex.quote(str(profile))} zsh -di\r")
     state_until(lambda _: ready.is_file())
+    # A notification shade can cover a running, fully rendered activity. A
+    # tap there only dismisses the shade and never reaches Graffitty.
+    run(adb + ["shell", "cmd", "statusbar", "collapse"], capture_output=True)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        windows = run(adb + ["shell", "dumpsys", "window", "displays"], capture_output=True, text=True).stdout
+        if any("mCurrentFocus=" in line and PACKAGE + "/" in line for line in windows.splitlines()):
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError("Graffitty did not gain Android window focus before the IME tap")
     tap_target("KeyboardButton")
     state_until(lambda s: s["ime_opened"] and s["keyboard_height"] > 0)
     # SwiftKey keeps the last layout across app launches. On foldables each
     # half of the split keyboard exposes a separate space bar.
     def layout_keys():
-        xml = device.dump_hierarchy()
-        (output / "swiftkey-layout.xml").write_text(xml)
-        return {node.get("content-desc", "").split(",", 1)[0]: node.get("bounds", "")
-                for node in ET.fromstring(xml).iter("node")
-                if node.get("package") == "app.polyglot.swiftkey"}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            xml = device.dump_hierarchy()
+            (output / "swiftkey-layout.xml").write_text(xml)
+            keys = {node.get("content-desc", "").split(",", 1)[0]: node.get("bounds", "")
+                    for node in ET.fromstring(xml).iter("node") if node.get("package") == "app.polyglot.swiftkey"}
+            if keys.keys() & {"ㅎ", "Space", "Espace", "스페이스", "공백"}:
+                return keys
+            time.sleep(.2)
+        raise AssertionError("SwiftKey key grid did not become accessible")
 
     keys = layout_keys()
     for _ in range(4):
