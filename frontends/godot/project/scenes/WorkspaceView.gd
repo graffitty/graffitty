@@ -2919,6 +2919,7 @@ func show_main(preserve_fit := false) -> void:
 		host.world.fx_cfg.set_option("state." + state, "camera.zoom", 1.0)
 		host.world.fx_last_key = -1e6
 		host.world._settle_camera_at_rest()
+		host.world._apply_camera_fx()
 	refresh()
 
 

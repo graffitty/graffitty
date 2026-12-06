@@ -27,7 +27,8 @@
    or dropping content does not pass. Unexpected errors fail the case.
 
 The Python Godot adapter uses a real server, terminal and background GPU rendering
-and records both final-window and terminal-texture PNGs. It checks that the fitted
+and records the rendered sequence under `frames/`, with full-resolution PNGs
+for both normal and interrupted handoffs. It checks that the fitted
 pane lies inside the render crop; source texture correctness alone is insufficient.
 Review the rendered evidence independently for every required frontend. Missing
 adapters or recording coverage remain BLOCKED, not PASS.

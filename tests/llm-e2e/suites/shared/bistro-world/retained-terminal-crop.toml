@@ -13,4 +13,4 @@ tools = []
 [adapters.godot]
 kind = "python"
 script = "../../../../godot/retained_terminal_crop_e2e.py"
-coverage_gaps = ["Review continuous navigation, interrupted arrivals and world switching; the automated regression captures one completed tab handoff plus settled images and geometry."]
+coverage_gaps = ["Review the recorded frame sequence and both handoffs for title, edge-marker and text visibility."]
