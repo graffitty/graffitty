@@ -50,7 +50,8 @@ func play() -> void:
 			point = candidate
 			break
 	if not check(point.is_finite(), "Main workspace exposes a point outside the monitor"): return
-	await point_at(point)
+	await click(point)
+	if not check(window.gui_get_hovered_control() == view.pointer, "Gesture targets the workspace pointer surface"): return
 	var main_gesture := magnify.duplicate() as InputEventMagnifyGesture
 	main_gesture.position = point
 	window.push_input(main_gesture, true)

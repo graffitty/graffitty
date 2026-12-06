@@ -97,6 +97,9 @@ func _init() -> void:
 	add_child(_clip)
 	view.editable = false
 	view.context_menu_enabled = false
+	# Wrapping can change the scroll range after the dialog gets its final size.
+	view.get_v_scroll_bar().changed.connect(func():
+		if follow_end: _scroll_to_end.call_deferred())
 	view.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	view.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	view.highlight_current_line = false
