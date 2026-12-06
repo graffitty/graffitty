@@ -28,8 +28,7 @@ An unavailable address prevents sharing. Update the setting if its Tailscale add
 A bare hostname uses `ws://` on port **7183**. An explicit `wss://` address uses
 TLS and defaults to **443**.
 
-Leave the session name blank to resume the remembered or server-selected session.
-A name selects or creates a session; it does not restrict access to that session.
+On desktop, enter `ssh://user@computer` to connect through OpenSSH. SSH and WebSocket addresses for the same computer have separate entries. Use **Sessions** to select a session after login. A saved SSH entry remembers your selection for the next connection.
 Saved passwords enter the device credential store after successful login.
 
 ## Understand encryption
@@ -54,9 +53,9 @@ When you run this on your client computer, `gft` does the following:
 3. **Find or start the Graffitty server.** An existing server keeps its live sessions. Through its authenticated local socket, `gft` asks it to open a private loopback listener on a free port. If no server is running, `gft` starts one first. You do not need to enable network access or restart an existing server.
 4. **Read the connection details over SSH.** The remote server reports its listening port and, in temporary-password mode, its generated password. A manually configured password is omitted.
 5. **Open the tunnel.** `gft` picks a free port on your client and runs `ssh -N -T -L 127.0.0.1:CLIENT_PORT:127.0.0.1:SERVER_PORT user@computer` with the actual port numbers. SSH listens on the client port. For each connection there, the SSH service on the remote computer opens a connection to its own server port. Only the SSH port needs to be reachable across the network.
-6. **Launch the Graffitty client and sign in.** The app connects to `ws://127.0.0.1:CLIENT_PORT` and performs Graffitty login through the tunnel. It uses the temporary password from step 4 when available. A manual password or required verification code still applies.
+6. **Show the session in Graffitty.** An existing desktop window displays the session. If the app is closed, it opens. The app connects to `ws://127.0.0.1:CLIENT_PORT` and performs Graffitty login through the tunnel. It uses the temporary password from step 4 when available. A manual password or required verification code still applies.
 
-`gft` monitors the tunnel and retries if it drops. Closing the client closes the tunnel and leaves remote shells running. A remote reboot ends those programs.
+The command returns to your shell once the desktop accepts the connection. A background process monitors the tunnel and retries if it drops. With `--no-gui`, the command stays in the foreground until you stop it. Closing the client closes the tunnel and leaves remote shells running. A remote reboot ends those programs.
 
 For a custom build, pass `--server-binary PATH` with a `gft` executable built for the destination. [SSH server deployment](../developers/build-and-run/remote-server.md)
 

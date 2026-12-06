@@ -10,6 +10,7 @@ var remember := CheckBox.new()
 var form_status := Label.new()
 var stream_options := {}
 
+var ssh_enabled := false
 var _password_url := ""
 
 func _init() -> void:
@@ -19,6 +20,7 @@ func _init() -> void:
 
 func _normalized_endpoint() -> String:
 	var address := {"url": endpoint.text.strip_edges()}
+	if ssh_enabled and str(address.url).begins_with("ssh://"): return address.url
 	var error := preload("res://scenes/remote/ClientAuthentication.gd").normalize_address(address)
 	return str(address.url) if error.is_empty() else ""
 
@@ -42,10 +44,10 @@ func _caption(text: String) -> Label:
 	return result
 
 func _ready() -> void:
-	add_child(_caption("Enable sharing on the computer under Sessions → Remote Access Settings. Enter its network address and password here."))
+	if not ssh_enabled: add_child(_caption("Enable sharing on the computer under Sessions → Remote Access Settings. Enter its network address and password here."))
 	for field in [[label, "Server name (optional)", "Use server hostname"], [server_alias, "Server alias (CLI, optional)", "Automatic from hostname"], [endpoint, "Server address", "your-server.local (default port 7183)"], [token, "Password", "Password"]]:
 		add_child(_caption(field[1]))
-		field[0].placeholder_text = field[2]
+		field[0].placeholder_text = "ws://host:7183 or ssh://user@host" if ssh_enabled and field[0] == endpoint else field[2]
 		field[0].custom_minimum_size.y = 48
 		field[0].text_submitted.connect(func(_text): submitted.emit())
 		add_child(field[0])

@@ -747,15 +747,14 @@ state, and open it after authenticated topology arrives. Use only existing
 remembered credentials from the vault; missing/expired credentials or required
 verification must still use the normal sign-in flow. Never persist plaintext
 passwords in navigation state or resurrect a removed/transient server.
-New connection editors leave the session field blank. Blank/omitted session
-selection must never create or assign the name `main`: use a remembered/existing
-session, or the server's automatic name when none exists. Explicitly typed names
-still work. Existing named sessions are not silently renamed.
+Connect through the server editor, then choose a session in Sessions.
+Check that reconnecting resumes the remembered or server-selected session.
+When the server creates its first session, it assigns the name. Existing named
+sessions keep their names.
 Explicit Disconnect clears automatic startup selection. Opening the manager or
 editor while a connection is pending cancels automatic workspace opening, without
 terminating the connection. Returning from another app while deliberately on
-those pages must not force a switch to the workspace. Desktop startup preferences
-remain unchanged. Record phone/foldable and real process-recreation evidence;
+those pages must not force a switch to the workspace. On desktop, launching the app opens the workspace; use **Sessions → Servers…** to manage connections. Record phone/foldable and real process-recreation evidence;
 unit tests are not device lifecycle acceptance.
 
 ## UI-06 — Live microphone compression and stop/cancel boundaries

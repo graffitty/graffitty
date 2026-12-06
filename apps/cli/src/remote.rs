@@ -1,5 +1,6 @@
 //! OpenSSH owns authentication and encryption. The server owns PTYs independently
 //! of these tunnels and of the lifetime of the native frontend.
+pub(crate) mod askpass;
 mod deploy;
 mod recovery;
 mod release;
@@ -9,8 +10,8 @@ use crate::options::{RemoteCommand, RemoteConnect};
 use graffitty_transport::client::{validate_ssh_destination, validate_ssh_session};
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -18,16 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 type Error = Box<dyn std::error::Error>;
-static BATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn batch_options(command: &mut Command) {
-    if BATCH.load(std::sync::atomic::Ordering::Relaxed) {
-        command.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes"]);
-        command.stdin(Stdio::null());
-    }
-}
 fn ssh(host: &str) -> Command {
     let mut cmd = Command::new("ssh");
-    batch_options(&mut cmd);
+    askpass::configure(&mut cmd);
     cmd.args([
         "-o",
         "ConnectTimeout=15",
@@ -46,11 +40,12 @@ fn ssh(host: &str) -> Command {
 /// there.
 fn upload_windows(host: &str, local: &Path, name: &str) -> Result<(), Error> {
     let mut command = Command::new("scp");
-    batch_options(&mut command);
+    askpass::configure(&mut command);
     let status = command
         .args(["-q", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
         .arg(local)
         .arg(format!("{host}:{name}"))
+        .stdout(Stdio::from(std::io::stderr()))
         .status()?;
     if !status.success() {
         return Err(format!("Windows upload failed: {}", local.display()).into());
@@ -66,10 +61,12 @@ fn output(host: &str, script: &str) -> Result<String, Error> {
         )
         .into());
     }
+    std::io::stderr().write_all(String::from_utf8_lossy(&result.stderr).as_bytes())?;
     Ok(String::from_utf8(result.stdout)?.trim().into())
 }
 fn prepare(host: &str, binary: Option<&Path>) -> Result<Value, Error> {
     let platform = deploy::Platform::detect(host)?;
+    askpass::progress("Preparing remote server…");
     let path = deploy::resolve(host, &platform, binary)?;
     // The host keeps whatever Graffitty it has; one too old to start this way
     // fails here, and only updating it there fixes that.
@@ -117,6 +114,7 @@ mv "$root/chromium-host-path.{nonce}" "$root/chromium-host-path.txt"
     let mut child = ssh(host)
         .arg(script)
         .stdin(Stdio::from(File::open(archive)?))
+        .stdout(Stdio::from(std::io::stderr()))
         .spawn()?;
     if !child.wait()?.success() {
         return Err("Could not install the GPU chromium runtime".into());
@@ -147,6 +145,7 @@ done
     let mut child = ssh(host)
         .arg(script)
         .stdin(Stdio::from(File::open(archive)?))
+        .stdout(Stdio::from(std::io::stderr()))
         .spawn()?;
     if !child.wait()?.success() {
         return Err("Could not install the bundled filetree runtime".into());
@@ -258,9 +257,14 @@ struct Tunnel {
     retry: Instant,
 }
 impl Tunnel {
-    fn command(host: &str, port: u16, remote: u16) -> Command {
+    fn spawn(host: &str, port: u16, remote: u16) -> std::io::Result<Child> {
         let mut command = Command::new("ssh");
-        batch_options(&mut command);
+        #[cfg(unix)]
+        command.args(["-S", "none"]);
+        askpass::configure(&mut command);
+        // A multiplexed SSH client can receive a remote shell banner. Its
+        // terminal output belongs with diagnostics, never with GUI packets.
+        command.stdout(Stdio::piped());
         command.args([
             "-N",
             "-T",
@@ -276,13 +280,31 @@ impl Tunnel {
             &format!("127.0.0.1:{port}:127.0.0.1:{remote}"),
             host,
         ]);
-        command
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().expect("piped SSH stdout");
+        thread::spawn(move || {
+            // Windows may send shell banners in its local console code page.
+            // Keep the GUI diagnostic pipe valid UTF-8.
+            for line in BufReader::new(stdout).split(b'\n') {
+                let Ok(line) = line else { break };
+                if writeln!(std::io::stderr(), "{}", String::from_utf8_lossy(&line)).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(child)
     }
-    fn new(host: &str, remote: u16) -> Result<Self, Error> {
+    fn new(host: &str, remote: u16, #[cfg(unix)] prompts: Option<&mut askpass::PromptSession>) -> Result<Self, Error> {
         let reservation = TcpListener::bind("127.0.0.1:0")?;
         let port = reservation.local_addr()?.port();
         drop(reservation);
-        let child = Self::command(host, port, remote).spawn()?;
+        #[cfg(unix)]
+        let child = match prompts {
+            Some(owner) => owner.forward(host, &format!("127.0.0.1:{port}:127.0.0.1:{remote}"))?,
+            None => Self::spawn(host, port, remote)?,
+        };
+        #[cfg(not(unix))]
+        let child = Self::spawn(host, port, remote)?;
         Ok(Self {
             host: host.into(),
             port,
@@ -294,7 +316,7 @@ impl Tunnel {
     fn poll(&mut self) -> Result<(), Error> {
         if self.child.try_wait()?.is_some() && self.retry.elapsed() > Duration::from_secs(2) {
             eprintln!("Reconnecting SSH tunnel to {}…", self.host);
-            self.child = Self::command(&self.host, self.port, self.remote).spawn()?;
+            self.child = Self::spawn(&self.host, self.port, self.remote)?;
             self.retry = Instant::now();
         }
         Ok(())
@@ -306,17 +328,27 @@ impl Drop for Tunnel {
         let _ = self.child.wait();
     }
 }
-struct ConnectionFile(PathBuf);
-impl Drop for ConnectionFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+fn gui_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(executable);
+    command.env_remove(LAUNCH_READY).stdin(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
+    }
+    command
 }
+
 fn launch_client(path: &Path) -> Result<Child, Error> {
     let exe = std::env::current_exe()?;
     let parent = exe.parent().ok_or("No executable parent")?;
     if parent.join("../../../MacOS/GraffittyRuntime").is_file() && parent.join("gft-gui").is_file() {
-        return Ok(Command::new(parent.join("gft-gui"))
+        return Ok(gui_command(parent.join("gft-gui"))
             .arg("--")
             .arg(format!("--remote-connections={}", path.display()))
             .spawn()?);
@@ -325,7 +357,7 @@ fn launch_client(path: &Path) -> Result<Child, Error> {
     {
         let launcher = parent.join("..").join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
         if launcher.is_file() {
-            return Ok(Command::new(launcher)
+            return Ok(gui_command(launcher)
                 .arg("--")
                 .arg(format!("--remote-connections={}", path.display()))
                 .spawn()?);
@@ -349,7 +381,7 @@ fn launch_client(path: &Path) -> Result<Child, Error> {
                 PathBuf::from("godot")
             }
         });
-    let mut command = Command::new(runtime);
+    let mut command = gui_command(runtime);
     command.arg("--path").arg(&root);
     if !root.join("project.godot").is_file() {
         command.arg("--main-pack").arg(root.join("terminal.pck"));
@@ -360,6 +392,37 @@ fn launch_client(path: &Path) -> Result<Child, Error> {
         .arg(format!("--remote-connections={}", path.display()));
     Ok(command.spawn()?)
 }
+// Keep interactive OpenSSH prompts on the invoking TTY during setup. After
+// the desktop takes its lease, only the tunnel owner needs to keep running.
+const LAUNCH_READY: &str = "GRAFFITTY_SSH_LAUNCH_READY";
+
+fn start_gui_owner() -> Result<(), Error> {
+    let directory = tempfile::tempdir()?;
+    let ready = directory.path().join("ready");
+    let output = directory.path().join("startup.log");
+    let log = File::create(&output)?;
+    let mut reader = File::open(&output)?;
+    let mut owner = Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .env(LAUNCH_READY, &ready)
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
+    loop {
+        let status = owner.try_wait()?;
+        std::io::copy(&mut reader, &mut std::io::stderr())?;
+        if ready.exists() {
+            eprintln!("Remote workspace opened in Graffitty.");
+            return Ok(());
+        }
+        if let Some(status) = status {
+            if status.success() { return Ok(()); }
+            return Err(format!("Could not open remote workspace ({status})").into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 pub fn run(command: RemoteCommand) -> Result<(), Error> {
     let RemoteCommand::Connect(options) = command;
     let RemoteConnect { hosts, alias, workspace, .. } = &options;
@@ -378,37 +441,34 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
     if options.stdio && (options.terminal || options.no_gui || hosts.len() != 1) {
         return Err("--stdio requires one host and cannot be combined with --terminal or --no-gui".into());
     }
-    if options.stdio {
-        BATCH.store(true, std::sync::atomic::Ordering::Relaxed);
-        // The GUI can retry in an interactive terminal for trust or login prompts.
-        let probe = ssh(&hosts[0]).arg("exit 0").output()?;
-        if !probe.status.success() {
-            eprintln!("{}", String::from_utf8_lossy(&probe.stderr).trim());
-            std::process::exit(77);
-        }
-    }
     if options.terminal {
         return terminal::launch(&options);
     }
     let RemoteConnect { hosts, alias, workspace, server_binary, no_gui, stdio, .. } = options;
+    let ready = std::env::var_os(LAUNCH_READY).map(PathBuf::from);
+    if !stdio && !no_gui && ready.is_none() { return start_gui_owner(); }
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let stop = running.clone();
     ctrlc::set_handler(move || stop.store(false, std::sync::atomic::Ordering::Relaxed))?;
-    if stdio {
-        let stop = running.clone();
-        thread::spawn(move || {
-            let mut buffer = [0; 256];
-            while matches!(std::io::stdin().read(&mut buffer), Ok(n) if n > 0) {}
-            stop.store(false, std::sync::atomic::Ordering::Relaxed);
-        });
-    }
+    let mut _prompts = if stdio { Some(askpass::start(&hosts[0], running.clone())?) } else { None };
     let mut tunnels = Vec::new();
     let mut connections = vec![];
     let mut controller = None;
     for host in hosts {
+        if stdio { println!("{}", json!({"status": "Checking SSH connection…"})); }
+        #[cfg(unix)]
+        if let Some(owner) = _prompts.as_mut() { owner.open_master(&host, &running)?; }
         let descriptor = prepare(&host, server_binary.as_deref().map(Path::new))?;
         let remote = remote_port(&descriptor)?;
-        let tunnel = Tunnel::new(&host, remote)?;
+        if stdio { println!("{}", json!({"status": "Opening SSH tunnel…"})); }
+        let mut tunnel = Tunnel::new(&host, remote, #[cfg(unix)] _prompts.as_mut())?;
+        if stdio {
+            while std::net::TcpStream::connect(("127.0.0.1", tunnel.port)).is_err() {
+                if !running.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()); }
+                if let Some(status) = tunnel.child.try_wait()? { return Err(format!("SSH forwarding failed ({status})").into()); }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
         let url = format!("ws://127.0.0.1:{}", tunnel.port);
         let identity = format!("ssh:{host}");
         if no_gui && let Some(alias) = &alias {
@@ -438,31 +498,57 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
         }
         return Ok(());
     }
-    let path = std::env::temp_dir().join(format!(
-        "graffitty-connections-{}.json",
-        uuid::Uuid::new_v4()
-    ));
+    let directory = tempfile::Builder::new().prefix("graffitty-connections-").tempdir()?;
+    let path = directory.path().join("connections.json");
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     let mut file = options.open(&path)?;
-    file.write_all(json!({"connections":connections}).to_string().as_bytes())?;
-    let connection_file = ConnectionFile(path);
+    file.write_all(json!({"connections":connections, "notify_owner": !no_gui}).to_string().as_bytes())?;
     let mut gui = if no_gui {
-        println!("{}", connection_file.0.display());
+        println!("{}", path.display());
         None
     } else {
-        Some(launch_client(&connection_file.0)?)
+        Some(launch_client(&path)?)
     };
     eprintln!("SSH tunnels are active. Closing the client detaches; server shells keep running.");
+    let mut desktop_attached = false;
+    let mut handed_over = false;
     while running.load(std::sync::atomic::Ordering::Relaxed) {
         if let Some(gui) = gui.as_mut() {
-            if gui.try_wait()?.is_some() {
-                return Ok(());
+            if let Some(status) = gui.try_wait()? {
+                if !status.success() {
+                    return Err(format!("Graffitty could not open the remote workspace ({status})").into());
+                }
+                handed_over = true;
+            }
+        }
+        if handed_over { gui = None; }
+        if handed_over || desktop_attached || (!no_gui && path.with_extension("opened").is_dir()) {
+            // The running app acquires a shared lock before acknowledging
+            // the handoff. Reap SSH when its last remote view releases it.
+            match file.try_lock() {
+                Ok(()) => {
+                    file.unlock()?;
+                    break;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if !desktop_attached {
+                        desktop_attached = true;
+                        #[cfg(unix)]
+                        // The worker was launched in the caller's foreground group for SSH prompts.
+                        if unsafe { libc::setsid() } < 0 { return Err(std::io::Error::last_os_error().into()); }
+                        #[cfg(windows)]
+                        // Later console interrupts belong to the shell's next command.
+                        unsafe { windows_sys::Win32::System::Console::FreeConsole(); }
+                        if let Some(path) = &ready { File::create_new(path)?; }
+                    }
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
             }
         }
         for tunnel in &mut tunnels {
@@ -471,7 +557,7 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
         if let Some(controller) = &mut controller { controller.poll()?; }
         thread::sleep(Duration::from_millis(if controller.is_none() { 100 } else { 5 }));
     }
-    if let Some(gui) = gui.as_mut() {
+    if !desktop_attached && let Some(gui) = gui.as_mut() {
         let _ = gui.kill();
         let _ = gui.wait();
     }

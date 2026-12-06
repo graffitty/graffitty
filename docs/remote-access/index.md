@@ -30,7 +30,7 @@ gft server --listen 192.0.2.10:7183
 
 1. Open **Sessions → Servers… → Add server**, or **Add server** on Android.
 2. Enter the host’s LAN or Tailscale address, port, and password.
-3. Leave the session name blank to resume the previous session.
+3. Select **Save and connect**. Use **Sessions** to switch sessions after login.
 
 Sharing is off by default. Android requires a server and has no local terminal mode.
 
@@ -41,6 +41,8 @@ If you have SSH access to the remote computer, run this on your **client compute
 ```sh
 gft remote connect user@remote-host
 ```
+
+On desktop you can also enter `ssh://user@remote-host` in **Sessions → Servers… → Add server**. A successful CLI login saves the same address. The remote session opens in the current window. Select **This Computer** in **Sessions** to return to local work.
 
 **Which port?** Only the SSH port (usually `22`) needs to be reachable from your client. When this command starts a Graffitty server, it opens a port on the remote computer’s loopback address (`127.0.0.1`). SSH carries your client’s traffic to the remote computer and forwards it to that local port. You can leave port `7183` closed in the firewall.
 

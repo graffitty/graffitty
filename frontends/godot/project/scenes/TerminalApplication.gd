@@ -41,7 +41,6 @@ var initial_directory := ""
 var local_spawn_defaults: Dictionary = {}
 var remote_identity_maps: Dictionary = {}
 
-var show_servers_at_startup := false
 var _servers_startup_shown := false
 var desktop_presentations: Array[RefCounted] = []
 
@@ -148,18 +147,9 @@ func desktop_client_ready(client: Node) -> void:
 func _open_startup_servers(local: Node) -> void:
 	# Remote launch arguments add servers to the ordinary desktop application.
 	# Attach local first so its live sessions remain available in Sessions.
-	var connections := preload("res://scenes/remote/ClientAuthentication.gd").launch_connections(OS.get_cmdline_user_args())
-	if connections.is_empty():
-		if show_servers_at_startup: show_servers(local)
-		return
-	var source := local
-	for settings in connections:
-		# Each connection becomes available in Sessions; keep one normal window.
-		# An empty server is still a complete connection and can be parked.
-		source = open_remote_server(source, settings)
-		# Parking stops the view applying topology, so wait for its first view.
-		while is_instance_valid(source) and source.connection.enabled and not _startup_server_ready(source):
-			await get_tree().process_frame
+	var connections := _remote_launch_entries(OS.get_cmdline_user_args())
+	if connections.is_empty(): return
+	_present_remote_launch(local, connections)
 
 ## A startup remote can be parked once it shows its session or has none to show.
 func _startup_server_ready(client: Node) -> bool:
@@ -169,6 +159,49 @@ func _startup_server_ready(client: Node) -> bool:
 	# An empty server is still a complete connection and can be parked.
 	if peer.sessions_known and peer.available_sessions.is_empty(): return true
 	return peer.topology_generation > 0 and peer.fonts_ready() and peer.topology.get("tabs", []).is_empty()
+
+## Present forwarded sessions in the active workspace window and retain its local session.
+func open_remote_launch(args: PackedStringArray) -> Dictionary:
+	var source: Node
+	for host in hosts:
+		if host.is_queued_for_deletion() or not host.is_inside_tree(): continue
+		if source == null or host.get_window().has_focus():
+			source = DesktopView.owner_of(host)
+			if host.get_window().has_focus(): break
+	if source == null:
+		return {"error": {"code": "busy", "message": "No desktop window is ready"}}
+	var prepared := _remote_launch_entries(args)
+	if prepared.is_empty():
+		return {"error": {"code": "invalid_params", "message": "Cannot read remote connection settings"}}
+	_present_remote_launch(source, prepared)
+	return {"result": {"opened": true}}
+
+
+func _remote_launch_entries(args: PackedStringArray) -> Array[Dictionary]:
+	var prepared: Array[Dictionary] = []
+	for arg in args:
+		if not (arg.begins_with("--remote-connections=") or arg.begins_with("--remote-connection=")): continue
+		var path := arg.substr(arg.find("=") + 1)
+		var lease = ClassDB.class_call_static(&"RemoteLaunchLease", &"acquire", path)
+		var entries := preload("res://scenes/remote/ClientAuthentication.gd").launch_connections([arg])
+		if lease == null or entries.is_empty(): return []
+		for settings in entries:
+			prepared.append({"settings": settings, "lease": lease})
+		var packet: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if packet is Dictionary and packet.get("notify_owner", false):
+			var opened := DirAccess.make_dir_absolute(path.get_basename() + ".opened")
+			if opened != OK and opened != ERR_ALREADY_EXISTS: return []
+	return prepared
+
+
+func _present_remote_launch(source: Node, prepared: Array[Dictionary]) -> void:
+	for entry in prepared:
+		if not is_instance_valid(source) or not source.is_inside_tree(): return
+		source = open_remote_server(source, entry.settings)
+		source.remote_launch_lease = entry.lease
+		while is_instance_valid(source) and source.connection.enabled and not _startup_server_ready(source):
+			await get_tree().process_frame
+
 
 func open_remote_server(source: Node, settings: Dictionary, in_new_window := false) -> Node:
 	var window: Window = source.get_window()
@@ -217,10 +250,6 @@ func open_remote_server(source: Node, settings: Dictionary, in_new_window := fal
 		var manager := show_servers(client)
 		manager.open_when_ready = true
 	return client
-
-func set_show_servers_at_startup(enabled: bool) -> void:
-	show_servers_at_startup = enabled
-	_save_presentation()
 
 var checkpoints: Node
 var agent_api: Node
@@ -294,6 +323,8 @@ func _hand_over_launch() -> int:
 	var request := {"method": "application.open_window", "params": {"fresh_session": true, "args": Array(args), "cwd": ""}}
 	for argument in args:
 		if argument.begins_with("--session-connection="): server = argument.trim_prefix("--session-connection=")
+		elif argument.begins_with("--remote-connections=") or argument.begins_with("--remote-connection="):
+			request = {"method": "application.open_remote", "params": {"args": Array(args)}}
 		elif argument.begins_with("--restore-checkpoint="):
 			request = {"method": "application.restore_checkpoint", "params": {"path": argument.trim_prefix("--restore-checkpoint=")}}
 	# Development runs never open their windows in the installed app.
@@ -377,9 +408,6 @@ func _ready() -> void:
 	inactive_max_fps = settings.inactive_max_fps
 	if not (OS.has_feature("android") or OS.has_feature("ios")): ui_scale = settings.ui_scale
 	fit_main_view = _load_fit_main_view()
-	var preferences := ConfigFile.new()
-	if preferences.load(presentation_path()) == OK:
-		show_servers_at_startup = preferences.get_value("servers", "show_at_startup", false) == true
 	terminal_touch_scroll_fingers = _load_terminal_touch_scroll_fingers()
 	if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
 		responsive_dialogs = preload("res://scenes/input/ResponsiveDialogs.gd").new()
@@ -530,7 +558,6 @@ func set_terminal_touch_scroll_fingers(count: int) -> void:
 func _save_presentation() -> void:
 	var config := ConfigFile.new()
 	config.set_value("main_view", "fit_to_window", fit_main_view)
-	config.set_value("servers", "show_at_startup", show_servers_at_startup)
 	config.set_value("touch", "terminal_scroll_fingers", terminal_touch_scroll_fingers)
 	var path := presentation_path()
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
@@ -928,6 +955,7 @@ func open_local_session(args: PackedStringArray, directory: String) -> void:
 func _session_client(source_client: Node, workspace: String, independent: bool, id: int) -> Node:
 	var client: Node = preload("res://scenes/remote/RemoteClient.gd").new()
 	client.view_state = source_client.view_state
+	client.remote_launch_lease = source_client.remote_launch_lease
 	client.settings = source_client.settings.duplicate(true)
 	if is_instance_valid(source_client.host): client.settings.startup_world = source_client.host.current_plugin
 	if not client.settings.get("shared_local", false):

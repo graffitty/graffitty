@@ -1304,7 +1304,7 @@ New Session action opens a real local session. The background guard passes.
 `desktop_servers_e2e.py --gpu` passes manager and startup scenarios: shared server
 editor, independent additional windows, returning locally while keeping the
 remote connected, rejected passwords, recovery, forgetting/reconnecting without
-resaving, and startup preference persistence. Session-group/unit checks (10),
+resaving, and the former startup preference. The current desktop startup check opens the workspace directly after relaunch. Session-group/unit checks (10),
 remote-manager checks (18), authentication checks (8), and the Rust Sessions mod
 reorder test pass. Earlier runs exposed a deferred-menu lifetime error and a
 copied authentication-settings bug; both were fixed before the passing runs.

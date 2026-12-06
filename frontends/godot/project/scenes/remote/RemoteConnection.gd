@@ -1133,6 +1133,13 @@ func acknowledge_agent(id: int, event: String) -> Dictionary:
 
 
 func remote_call(id: int, method: String, params: Dictionary, canceled: Callable = Callable()) -> Dictionary:
+	# Adapter IDs belong to this Windows machine. Only pass one to a local owner.
+	if method == "chromium.create" and OS.get_name() == "Windows" and socket != null and socket.has_method("local_peer_pid") and socket.local_peer_pid() > 0:
+		var rd := RenderingServer.get_rendering_device()
+		if rd != null and RenderingServer.get_current_rendering_driver_name() == "d3d12":
+			var receiver: RefCounted = ClassDB.instantiate("ChromiumGpuReceiver")
+			params = params.duplicate()
+			params.adapter_luid = receiver.adapter_luid(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
 	var replies := { }
 	var receive := func(message):
 		replies[int(message.get("request", -1))] = message

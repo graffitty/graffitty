@@ -63,10 +63,7 @@ logout need a service or session policy that allows persistence.
 - A second `gft server` for the same descriptor is refused.
 - If the `[remote]` address in `server.toml` is taken, the server still runs for this computer with remote access off. Its log and the app name what holds the address: another Graffitty server, or the program and its process number.
 - An address given with `--listen` is the reason that server was started, so a taken one is fatal, with the same explanation.
-- If a reused server exposes only local IPC, `remote connect` reports that it
-  has no remote listener. Enable sharing in **Sessions → Remote Access Settings…** on that computer
-  before retrying; this preserves its running terminals. For a new headless
-  server, start it with `gft server --listen 127.0.0.1:0`.
+- When a running server exposes only local IPC, the SSH helper asks it over the authenticated local socket for a private loopback listener. The tunnel forwards to that listener. Existing terminals stay attached and the host’s sharing settings stay in effect.
 
 Opening an empty remote workspace creates its first shell automatically. The
 frontend sends `session_new` with `if_empty: true`; the server attaches it to an

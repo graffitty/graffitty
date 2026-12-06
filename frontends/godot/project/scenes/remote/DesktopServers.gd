@@ -14,8 +14,6 @@ var chooser := preload("res://scenes/remote/ServerBrowserPage.gd").new()
 var form := Page.new()
 var editor := preload("res://scenes/remote/ServerEditor.gd").new()
 var status: Label = chooser.status
-var local := Button.new()
-var startup := CheckBox.new()
 var new_window := Button.new()
 var confirmation := ConfirmationDialog.new()
 var open_when_ready := false
@@ -25,7 +23,10 @@ var _pending_connections: Array[Dictionary] = []
 var _connecting_queue := false
 var _attempted_passwords: Dictionary[String, String] = {}
 var cards: Array[Dictionary] = []
+var _ssh_logs := {}
 var _ssh_launches := {}
+var _ssh_status := {}
+var _ssh_prompts := {}
 
 func _init() -> void:
 	visible = false
@@ -47,17 +48,6 @@ func _ready() -> void:
 	chooser.status_row.add_child(connect_all)
 	connect_all.pressed.connect(_connect_all)
 	chooser.add_requested.connect(func(): _edit({}))
-	local.text = "This Computer"
-	local.custom_minimum_size.y = 48
-	Page.style_button(local)
-	local.pressed.connect(_return_local)
-	chooser.list_items.add_child(local)
-	chooser.list_items.move_child(local, 0)
-	startup.text = "Show servers at startup"
-	startup.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	startup.button_pressed = application.show_servers_at_startup
-	startup.toggled.connect(application.set_show_servers_at_startup)
-	chooser.connections.add_child(startup)
 	chooser.back.text = "Done"
 	chooser.footer_actions.alignment = BoxContainer.ALIGNMENT_END
 	chooser.back.show()
@@ -65,6 +55,7 @@ func _ready() -> void:
 	form.title = "Add server"
 	form.ok_button_text = "Save and connect"
 	add_child(form)
+	editor.ssh_enabled = true
 	form.body.add_child(editor)
 	new_window.text = "Open in new window"
 	new_window.custom_minimum_size.y = 48
@@ -121,10 +112,6 @@ func bind_client(source: Node) -> void:
 	, CONNECT_DEFERRED)
 	source.connection.authenticated.connect(func():
 		if client != source: return
-		if not source.settings.get("shared_local", false):
-			source.settings.hostname = source.connection.server_hostname
-			var error := Authentication.save_connection(source.settings)
-			if not error.is_empty(): status.text = error
 		_refresh_list()
 	, CONNECT_DEFERRED)
 
@@ -135,8 +122,10 @@ func _server_order_error(_error: String) -> void:
 	status.text = tr("Could not reorder servers.")
 
 func _refresh_list() -> void:
+	var previous_focus := gui_get_focus_owner()
 	for child in chooser.rows.get_children():
-		chooser.rows.remove_child(child)
+		if child is Card and child.actions.visible: child.actions.hide()
+		child.hide()
 		child.queue_free()
 	cards.clear()
 	var loaded := Authentication.read_connections()
@@ -154,13 +143,22 @@ func _refresh_list() -> void:
 		var card := Card.new()
 		chooser.rows.add_child(card)
 		cards.append({"settings": settings, "card": card})
+		if _ssh_prompts.has(settings.url):
+			var prompt: Control = _ssh_prompts[settings.url]
+			prompt.reparent(card.content, false)
+			if is_instance_valid(previous_focus) and prompt.is_ancestor_of(previous_focus):
+				previous_focus.grab_focus()
+		if str(settings.url).begins_with("ssh://"):
+			var log_view = _ssh_logs.get(settings.url)
+			if not is_instance_valid(log_view):
+				log_view = preload("res://scenes/remote/SshConnectionLog.gd").new()
+				card.content.add_child(log_view)
+				_ssh_logs[settings.url] = log_view
+			else:
+				log_view.reparent(card.content, false)
 		card.update_identity(settings)
 		card.activated.connect(func(): _queue_connection(settings))
-		if str(settings.url).begins_with("ssh://"):
-			card.edit.text = "Save SSH host"
-			card.edited.connect(func(): _save_ssh(settings))
-		else:
-			card.edited.connect(func(): _edit(settings))
+		card.edited.connect(func(): _edit(settings))
 		card.disconnected.connect(func(): selected = settings; _disconnect())
 		card.remove_requested.connect(func(): selected = settings; confirmation.popup_centered())
 		var open_new := Button.new()
@@ -190,7 +188,6 @@ func _refresh_status() -> void:
 	var connected_count := entries.filter(func(entry): return _connected_client(entry) != null).size()
 	status.text = tr("%d of %d servers connected") % [connected_count, entries.size()]
 	connect_all.disabled = entries.is_empty()
-	local.disabled = not client.settings.get("shared_local", false) and (client.local_return == null or not is_instance_valid(client.local_return.client))
 	for row in cards:
 		var connected := _connected_client(row.settings)
 		var current: bool = not client.settings.get("shared_local", false) and Authentication.profile_url(client.settings) == row.settings.url
@@ -198,36 +195,19 @@ func _refresh_status() -> void:
 		var state := "connected" if connected != null else "disconnected"
 		if current:
 			state = "connected" if client.connection.connected else ("connecting" if client.connection.enabled else "error")
+		var url := str(row.settings.url)
+		if _ssh_launches.has(url): state = "connecting"
+		elif _ssh_status.has(url) and connected == null: state = "error"
 		card.update_state(state, current or connected != null)
-		if str(row.settings.url).begins_with("ssh://"):
-			card.edit.visible = connected != null
-			if connected != null:
-				var source := client if current and client.connection.connected else connected
-				card.edit.disabled = saved.any(func(entry): return entry.url == row.settings.url and str(entry.get("initial_session", "")) == source.connection.workspace)
-			card.select.disabled = card.select.disabled or _ssh_launches.has(row.settings.url)
-			card.action.disabled = card.select.disabled
-		if current:
+		if _ssh_status.has(url) and (state in ["error", "connecting"] or _ssh_prompts.has(url)):
+			card.status.text = tr(str(_ssh_status[url]))
+		elif current:
 			get_node("/root/Localization").text(card.status, client.connection.status_source, client.connection.status_args, &"text", true)
 		else:
 			card.status.text = tr("Connected") if connected != null else tr("Ready to connect")
 		# Disconnect belongs to this window; another window's connection is not ours.
 		card.disconnect_button.disabled = not current
 		card.remove.disabled = not saved.any(func(entry): return entry.url == row.settings.url)
-
-## Save only the destination and the session currently attached to this SSH client.
-func _save_ssh(row: Dictionary) -> void:
-	var source := _connected_client(row)
-	if is_instance_valid(client) and Authentication.profile_url(client.settings) == row.url and client.connection.connected:
-		source = client
-	if source == null or not source.settings.get("transient", false): return
-	var profile := {"url": row.url, "initial_session": source.connection.workspace}
-	for field in ["name", "alias", "hostname", "platform", "username"]:
-		profile[field] = source.settings.get(field, "")
-	var error := Authentication.save_connection(profile)
-	if not error.is_empty():
-		status.text = error
-		return
-	_refresh_list()
 
 func _edit(entry: Dictionary) -> void:
 	if not visible: popup_centered_clamped(Vector2i(Vector2(840, 620) * content_scale_factor), 0.9)
@@ -262,7 +242,7 @@ func _input(event: InputEvent) -> void:
 
 func _password(settings: Dictionary) -> String:
 	var connected := _connected_client(settings)
-	if connected != null: return str(connected.connection.token)
+	if connected != null and not str(settings.url).begins_with("ssh://"): return str(connected.connection.token)
 	if _attempted_passwords.has(settings.url): return _attempted_passwords[settings.url]
 	if is_instance_valid(client) and client.settings.get("url") == settings.url and not client.connection.token.is_empty():
 		return str(client.connection.token)
@@ -274,20 +254,23 @@ func _password(settings: Dictionary) -> String:
 
 func _save(in_new_window: bool) -> void:
 	var settings: Dictionary = editor.settings()
-	var address_error := Authentication.normalize_address(settings)
+	var ssh := str(settings.url).begins_with("ssh://")
+	var address_error := "" if ssh else Authentication.normalize_address(settings)
 	if not address_error.is_empty():
 		editor.form_status.text = address_error
 		return
 	var password: String = editor.password_for_submission()
-	if password.is_empty():
+	if not ssh and password.is_empty():
 		editor.form_status.text = "Enter the current password shown on the computer."
 		return
-	var error := Authentication.save_connection(settings)
+	if editing.get("url") == settings.url:
+		settings = editing.merged(settings, true)
+	var error := Authentication.save_connection(settings, str(editing.get("url", "")))
 	if not error.is_empty():
 		editor.form_status.text = error
 		return
 	if not editing.is_empty() and editing.url != settings.url:
-		error = Authentication.remove_connection(editing)
+		error = Authentication.clear_password(editing.url, str(editing.get("credential_id", "")))
 		if not error.is_empty():
 			editor.form_status.text = error
 			return
@@ -295,7 +278,11 @@ func _save(in_new_window: bool) -> void:
 	selected = settings.duplicate(true)
 	_cancel_edit()
 	_refresh_list()
-	_connect(settings, password, in_new_window)
+	if ssh:
+		_attempted_passwords[settings.url] = password
+		_connect_ssh(settings, in_new_window)
+	else:
+		_connect(settings, password, in_new_window)
 
 func _queue_connection(settings: Dictionary) -> void:
 	if _connected_client(settings) != null:
@@ -346,8 +333,8 @@ func _open(in_new_window: bool) -> void:
 		return
 	_connect(selected, password, in_new_window)
 
-static func _ssh_arguments(profile: Dictionary, interactive := false) -> PackedStringArray:
-	var args := PackedStringArray(["remote", "connect", "--terminal" if interactive else "--stdio"])
+static func _ssh_arguments(profile: Dictionary) -> PackedStringArray:
+	var args := PackedStringArray(["remote", "connect", "--stdio"])
 	for option in [["initial_session", "--workspace"], ["alias", "--alias"]]:
 		var value := str(profile.get(option[0], ""))
 		if not value.is_empty(): args.append_array([option[1], value])
@@ -357,55 +344,130 @@ static func _ssh_arguments(profile: Dictionary, interactive := false) -> PackedS
 func _connect_ssh(profile: Dictionary, in_new_window: bool) -> void:
 	var url := str(profile.url)
 	if _ssh_launches.has(url): return
+	var started_hidden := not visible
 	_ssh_launches[url] = true
+	_ssh_status[url] = "Checking SSH connection…"
 	_refresh_status()
 	var args := _ssh_arguments(profile)
 	var tunnel := preload("res://scenes/remote/SshTunnel.gd").new()
 	add_child(tunnel)
+	var log_line := func(line: String):
+		if is_instance_valid(_ssh_logs.get(url)): _ssh_logs[url].append_line(line)
+	tunnel.diagnostic.connect(log_line)
+	tunnel.progress.connect(func(message: String):
+		_ssh_status[url] = message
+		log_line.call(tr(message))
+		_refresh_status())
+	tunnel.prompt_changed.connect(_ssh_prompt_changed.bind(url, tunnel))
 	tunnel.start(args)
 	var response: Array = await tunnel.prepared
 	_ssh_launches.erase(url)
 	var settings: Dictionary = response[0]
 	if settings.is_empty() or Authentication.profile_url(settings) != url:
 		tunnel.queue_free()
+		_ssh_status[url] = "SSH connection canceled." if response[1] == -2 else "SSH connection failed."
+		log_line.call(tr(_ssh_status[url]))
+		if not visible:
+			if not started_hidden: present(client)
+			elif response[1] != -2 and is_instance_valid(client.host) and client.host.notification_overlay != null:
+				client.host.notification_overlay.post(url, tr(_ssh_status[url]))
 		_refresh_status()
-		if response[2] == 77:
-			_launch_ssh(profile)
-		else:
-			if not visible: present(client)
-			status.text = tr("SSH connection failed.") + " " + str(response[1])
 		return
-	settings.merge({"name":profile.name, "remember":profile.get("remember", false)}, true)
+	_ssh_status.erase(url)
+	_refresh_status()
+	for field in ["name", "remember", "chromium_stream"]:
+		if profile.has(field): settings[field] = profile[field]
+	var password := str(_attempted_passwords.get(url, ""))
+	if str(settings.get("token", "")).is_empty() and not password.is_empty(): settings.token = password
 	var next: Node = application.open_remote_server(client, settings, in_new_window)
 	tunnel.reparent(next)
 	next.ssh_tunnel = tunnel
+	next.connection.authenticated.connect(func(): log_line.call(tr("Connected")))
+	tunnel.ended.connect(func():
+		if next.ssh_tunnel != tunnel: return
+		next.connection.disconnect_remote()
+		_ssh_status[url] = "SSH connection failed."
+		log_line.call(tr(_ssh_status[url]))
+		_refresh_status())
 	if not in_new_window:
 		bind_client(next)
 		open_when_ready = not keep_manager_open
 		_refresh_list()
 
-func _launch_ssh(profile: Dictionary) -> void:
-	var url := str(profile.url)
-	if _ssh_launches.has(url): return
-	_ssh_launches[url] = true
+func _ssh_prompt_changed(url: String, tunnel: Node) -> void:
+	if _ssh_prompts.has(url):
+		var previous: Control = _ssh_prompts[url]
+		previous.hide()
+		previous.queue_free()
+		_ssh_prompts.erase(url)
+	if tunnel.prompt.is_empty():
+		if _ssh_launches.has(url): _ssh_status[url] = "Connecting…"
+		else: _ssh_status.erase(url)
+		_refresh_status()
+		return
+	if not visible: present(client)
+	elif form.visible: _cancel_edit()
+	_ssh_status[url] = "Signing in…"
+	for row in cards:
+		if row.settings.url != url: continue
+		var box := VBoxContainer.new()
+		box.add_theme_constant_override("separation", 8)
+		var question := preload("res://scenes/remote/SshPromptLabel.gd").new()
+		question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(question)
+		var controls := HBoxContainer.new()
+		controls.name = "Controls"
+		controls.add_theme_constant_override("separation", 8)
+		box.add_child(controls)
+		var input := preload("res://scenes/SecretInput.gd").new()
+		input.name = "Answer"
+		input.custom_minimum_size.y = 42
+		input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		question.configure(tunnel.prompt, input)
+		input.secret = true
+		controls.add_child(input)
+		var cancel := Button.new()
+		cancel.name = "Cancel"
+		cancel.icon = Card.Icons.close()
+		cancel.tooltip_text = "Cancel"
+		cancel.accessibility_name = tr("Cancel")
+		Page.style_button(cancel)
+		Card.style_danger(cancel)
+		controls.add_child(cancel)
+		var submit := Button.new()
+		submit.name = "Submit"
+		submit.icon = Card._icon("enter")
+		submit.tooltip_text = "Continue"
+		submit.accessibility_name = tr("Continue")
+		Page.style_button(submit, true)
+		for button: Button in [cancel, submit]:
+			button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			button.add_theme_constant_override("icon_max_width", 20)
+			button.custom_minimum_size = Vector2(44, 42)
+		controls.add_child(submit)
+		var answer := func():
+			var value := input.text
+			input.clear()
+			tunnel.answer(value)
+		submit.pressed.connect(answer)
+		input.text_submitted.connect(func(_value): answer.call())
+		cancel.pressed.connect(tunnel.cancel)
+		_ssh_prompts[url] = box
+		row.card.content.add_child(box)
+		row.card.content.move_child(box, 1)
+		_focus_ssh_prompt(url)
+		break
 	_refresh_status()
-	var process := OS.execute_with_pipe(preload("res://graffitty/executables.gd").cli(), _ssh_arguments(profile, true), false)
-	var code := -1
-	var errors := PackedByteArray()
-	if not process.is_empty():
-		while true:
-			var running := OS.is_process_running(process.pid)
-			var output: PackedByteArray = process.stdio.get_buffer(8192)
-			var chunk: PackedByteArray = process.stderr.get_buffer(8192)
-			errors.append_array(chunk)
-			if not running and output.is_empty() and chunk.is_empty(): break
-			await get_tree().create_timer(0.1).timeout
-		code = OS.get_process_exit_code(process.pid)
-	_ssh_launches.erase(url)
-	_refresh_status()
-	if code != 0:
-		if not visible: present(client)
-		status.text = tr("Could not open SSH terminal.") + " " + errors.get_string_from_utf8().strip_edges()
+
+func _focus_ssh_prompt(url: String) -> void:
+	var input: LineEdit = _ssh_prompts[url].get_node("Controls/Answer")
+	grab_focus()
+	input.grab_focus()
+	_scroll_to_ssh_prompt.call_deferred(url)
+
+func _scroll_to_ssh_prompt(url: String) -> void:
+	if _ssh_prompts.has(url):
+		chooser.row_scroll.ensure_control_visible(_ssh_prompts[url].get_node("Controls/Answer"))
 
 ## Connect a saved server from the Sessions panel. This window appears only
 ## when the server is unknown or has no usable password.
@@ -416,6 +478,11 @@ func connect_server(source: Node, url: String) -> void:
 	for row in cards:
 		if row.settings.url != url: continue
 		selected = row.settings
+		if _ssh_prompts.has(url):
+			if not visible: present(source)
+			elif form.visible: _cancel_edit()
+			_focus_ssh_prompt(url)
+			return
 		if _connected_client(selected) == null:
 			for candidate in get_tree().get_nodes_in_group("shared_presentations"):
 				# An attempt already under way keeps running.
@@ -423,6 +490,8 @@ func connect_server(source: Node, url: String) -> void:
 			if not url.begins_with("ssh://") and _password(selected).is_empty():
 				present(source)
 				_edit(selected)
+				grab_focus()
+				editor.token.grab_focus()
 				return
 		_open(false)
 		return
@@ -438,15 +507,6 @@ func _connect(settings: Dictionary, password: String, in_new_window: bool) -> vo
 		open_when_ready = not keep_manager_open
 		if keep_manager_open and visible: grab_focus()
 		_refresh_status()
-
-func _return_local() -> void:
-	if client.settings.get("shared_local", false):
-		hide()
-		return
-	var saved: Node = client.local_return.client
-	application.present_desktop_client(saved)
-	bind_client(saved)
-	hide()
 
 func _disconnect() -> void:
 	if client.local_return != null and is_instance_valid(client.local_return.client):
@@ -467,10 +527,11 @@ func _forget() -> void:
 	if not error.is_empty():
 		status.text = error
 		return
+	_ssh_logs.erase(selected.url)
 	_attempted_passwords.erase(selected.url)
 	for candidate in get_tree().get_nodes_in_group("shared_presentations"):
-		if not candidate.federated and candidate.settings.get("url") == selected.url:
-			candidate.settings.transient = true
+		if not candidate.federated and Authentication.profile_url(candidate.settings) == selected.url:
+			candidate.settings.forgotten = true
 			candidate.settings.remember = false
 			candidate.remember.button_pressed = false
 	selected = {}

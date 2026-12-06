@@ -6,13 +6,19 @@ On iPhone and iPad, tap **‹** immediately to the left of the tab strip’s **�
 
 ## Remember an SSH host
 
-Connect once with `gft remote connect user@computer`. In **Sessions → Servers…**, choose **Save SSH host** on its card.
+On desktop, connect once with `gft remote connect user@computer` to save the SSH destination after login and show its session in the current window. You can also add or edit `ssh://user@computer` in **Sessions → Servers…**. A bare hostname uses WebSocket on port 7183.
 
-The saved entry identifies the SSH destination, not the temporary tunnel port. It remembers your selected session. Clicking it opens a fresh tunnel; key-based SSH connections open in the current app. If SSH needs a password or host-key confirmation, an interactive terminal opens instead.
+An SSH entry keeps the destination and selected session across tunnel restarts. A direct WebSocket address for the same computer has a separate entry. Clicking it opens a fresh tunnel; key-based SSH connections open in the current app. Expand **Connection log** below the SSH server status to read live SSH output. Scroll over a long log with the trackpad or mouse wheel to read earlier lines inside the card. Collapse the log to return to the compact card.
+
+From **Sessions**, click **Connect** to open a saved SSH server in the background. If OpenSSH needs input, **Servers** opens and focuses the answer field so you can type immediately.
+
+If OpenSSH asks for an account password, a key passphrase, or confirmation of a host key, the prompt appears inside that server’s card, above the connection log. Standard SSH prompts use the app language. Hostnames, fingerprints, and custom challenges from the server appear as supplied. The password field is masked. Press **Enter** or click **↵** to submit, or click **×** to cancel.
 
 Local sessions stay under **This Computer**. Remote sessions appear under their server name, with an `ssh://` address on SSH server cards. Disconnect keeps the profile and live programs. Remove forgets the profile without stopping remote work.
 
 ## Stop remote work deliberately
+
+When a remote shell exits and its session ends, the window shows another available session on that server. If you opened the remote from a local workspace and its last session ends, the window returns to that local workspace.
 
 Closing a client closes its tunnel and leaves remote programs running. To end one session, use **Kill Session**. A private server exits after its last session ends; a server with explicitly enabled remote access stays available for later connections.
 
@@ -25,7 +31,6 @@ Use **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" 
 | Action | Result |
 | --- | --- |
 | Open in new window | Keep it beside the current workspace |
-| Return to This Computer | Return to local programs without restarting them |
 | Disconnect | Keep the saved server and its running sessions |
 | Remove | Forget the bookmark and saved password; does not stop the server |
 
@@ -45,4 +50,4 @@ gft pane list -t build/
 gft terminal send-text -t 'build/t12' --text 'hello'
 ```
 
-Use the pane IDs returned by `list-panes`. The target needs no network port.
+Use the pane IDs returned by `gft pane list`. The target needs no network port.

@@ -36,7 +36,7 @@ func _run() -> void:
 		await process_frame
 		check(manager.connection_tab.atr("Connection") == localization.catalog.messages["Connection"][language], language + " updates existing controls")
 		check(selector.get_item_metadata(selector.selected) == language, language + " updates the selector")
-		for source in ["Servers…", "This Computer", "Return to This Computer", "Open in this window", "Open in new window", "Saved servers", "Show servers at startup"]:
+		for source in ["Servers…", "This Computer", "Return to This Computer", "Open in this window", "Open in new window", "Saved servers", "Opening SSH tunnel…"]:
 			var translated: String = localization.catalog.messages[source].get(language, "")
 			check(not translated.is_empty() and str(TranslationServer.translate(source)) == translated, language + " translates " + source)
 		check(manager.chooser.content.get_combined_minimum_size().x <= manager.get_viewport_rect().size.x, language + " fits the phone viewport")
