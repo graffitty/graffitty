@@ -72,7 +72,8 @@ when a viewer requests images.
 
 The server retains imported storage independently. Owner/job disappearance ends
 the helper. Native client negotiation uses `d3d-shared-nt-v1` and a second
-PID-verified pipe. Import/read of a fresh challenge on the real D3D12 device must
+PID-verified pipe. The offer includes the D3D12 renderer’s adapter LUID so the
+server creates its challenge on the same display adapter. Import/read of a fresh challenge on the real D3D12 device must
 succeed before frame handles are offered. Acknowledgements bound resource lifetime.
 A forwarded byte stream cannot authorize another process.
 

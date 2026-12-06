@@ -706,9 +706,13 @@ func _begin_gpu(generation: int, peer: RefCounted, transport: Node) -> void:
 		return
 	gpu = stream
 	gpu_error = ""
-	var offer: Dictionary = await transport.request_action("chromium_gpu_offer", {
+	var params := {
 		"session": session_id, "mechanism": "d3d-shared-nt-v1" if OS.get_name() == "Windows" else "mach-iosurface-v1", "endpoint": stream.endpoint,
-	})
+	}
+	if OS.get_name() == "Windows":
+		var rd := RenderingServer.get_rendering_device()
+		params.adapter_luid = stream.receiver.adapter_luid(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
+	var offer: Dictionary = await transport.request_action("chromium_gpu_offer", params)
 	if not _gpu_current(generation, peer): return
 	if offer.get("type") == "error":
 		reject_gpu(str(offer.get("message", "Shared texture offer rejected")))

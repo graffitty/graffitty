@@ -30,7 +30,7 @@ std::wstring nonce_name() {
     for (auto b : bytes) { name += hex[b >> 4]; name += hex[b & 15]; }
     return name;
 }
-std::shared_ptr<Device> make_device(HANDLE shared = nullptr, ID3D11Texture2D **texture = nullptr) {
+std::shared_ptr<Device> make_device(HANDLE shared = nullptr, ID3D11Texture2D **texture = nullptr, const LUID *required = nullptr) {
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return {};
     for (UINT index = 0;; ++index) {
@@ -39,6 +39,11 @@ std::shared_ptr<Device> make_device(HANDLE shared = nullptr, ID3D11Texture2D **t
         // A software compositor sends PNGs. A successful WARP texture challenge
         // would otherwise reserve a local GPU channel that never receives a surface.
         if (!graffitty::is_hardware_adapter(adapter.Get())) continue;
+        if (required) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(adapter->GetDesc1(&desc)) || desc.AdapterLuid.LowPart != required->LowPart ||
+                desc.AdapterLuid.HighPart != required->HighPart) continue;
+        }
         auto result = std::make_shared<Device>();
         ComPtr<ID3D11Device> device;
         if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
@@ -264,7 +269,7 @@ extern "C" int gw_surface_rgba(void *p, unsigned char *out) {
     }
     surface.owner->context->Unmap(staging.Get(), 0); return 0;
 }
-extern "C" void *gw_channel_new(const char *endpoint, uint32_t expected_peer) {
+extern "C" void *gw_channel_new(const char *endpoint, uint32_t expected_peer, uint64_t renderer_luid) {
     std::wstring name; while (*endpoint) name += wchar_t(*endpoint++);
     if (!name.starts_with(L"\\\\.\\pipe\\graffitty-gpu-")) return nullptr;
     auto channel = std::make_unique<Channel>();
@@ -274,7 +279,8 @@ extern "C" void *gw_channel_new(const char *endpoint, uint32_t expected_peer) {
     ULONG pid = 0; DWORD mode = PIPE_READMODE_MESSAGE | PIPE_NOWAIT;
     if (!GetNamedPipeServerProcessId(channel->pipe.value, &pid) || pid != expected_peer ||
         !SetNamedPipeHandleState(channel->pipe.value, &mode, nullptr, nullptr)) return nullptr;
-    Surface probe; probe.owner = make_device(); if (!probe.owner) return nullptr;
+    LUID adapter{}; memcpy(&adapter, &renderer_luid, sizeof(adapter));
+    Surface probe; probe.owner = make_device(nullptr, nullptr, &adapter); if (!probe.owner) return nullptr;
     if (BCryptGenRandom(nullptr, channel->proof, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return nullptr;
     D3D11_TEXTURE2D_DESC desc{}; desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
     desc.Format = DXGI_FORMAT_R32G32B32A32_UINT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -356,6 +362,12 @@ extern "C" bool gw_bind_lifetime(void *p, uint64_t destination) {
     auto resource = reinterpret_cast<ID3D12Resource *>(destination);
     if (FAILED(resource->SetPrivateDataInterface(lifetime, receiver->imported.Get()))) return false;
     receiver->imported.Reset(); return true;
+}
+extern "C" uint64_t gw_device_luid(void *device) {
+    LUID luid = static_cast<ID3D12Device *>(device)->GetAdapterLuid();
+    uint64_t value;
+    memcpy(&value, &luid, sizeof(value));
+    return value;
 }
 extern "C" void *gw_probe_device_new() {
     ID3D12Device *device = nullptr;

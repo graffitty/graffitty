@@ -40,7 +40,12 @@ impl Channels {
                     let endpoint = value["endpoint"]
                         .as_str()
                         .ok_or("Missing native GPU endpoint")?;
-                    client.gpu.0.insert(id, (Channel::new(endpoint, pid)?, 0));
+                    #[cfg(windows)]
+                    let channel = Channel::new(endpoint, pid, value["adapter_luid"].as_i64()
+                        .ok_or("Missing D3D12 renderer adapter")? as u64)?;
+                    #[cfg(not(windows))]
+                    let channel = Channel::new(endpoint, pid)?;
+                    client.gpu.0.insert(id, (channel, 0));
                     Ok(json!({"active":false,"mechanism":MECHANISM}))
                 }
                 Some("chromium_gpu_confirm") => {
