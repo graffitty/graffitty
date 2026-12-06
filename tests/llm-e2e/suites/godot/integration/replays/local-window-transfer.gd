@@ -37,8 +37,7 @@ func play() -> void:
 	var carried_pid: int=host.active_terminal().get_shell_pid()
 	await write_marker(host,"CARRIED_OUTPUT",45)
 	check(await app.move_workspace(host,other,carried),"Actual window transfer accepts tab")
-	await hold(.5)
-	check(other.sessions.has(carried) and other.sessions[carried].term.get_shell_pid()==carried_pid and "CARRIED_OUTPUT" in str(other.sessions[carried].term.get_text(false).text),"Moving preserves tab identity, PID and actual output")
+	if not await until(func():return other.sessions.has(carried) and other.sessions[carried].term.get_shell_pid()==carried_pid and "CARRIED_OUTPUT" in str(other.sessions[carried].term.get_text(false).text),"Moving preserves tab identity, PID and actual output"): return
 	var detached: Node=await app.detach_workspace(other,carried)
 	if not check(detached!=null and detached!=other,"Transferred tab detaches into independent native window"):return
 	await until(func():return Presentation.owner_of(detached).connection.connected,"Detached window owner connects")

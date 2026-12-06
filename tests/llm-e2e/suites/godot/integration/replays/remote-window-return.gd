@@ -59,9 +59,10 @@ func play() -> void:
 	check(not "REMOTE_GREEN_DONE" in str(original.active_terminal().get_text(false).text),"Remote input cannot route to local sibling")
 	picture(remote_host,"remote-window")
 	await remote_host.create_native_window()
-	var child: Node
-	for candidate in app.hosts:
-		if candidate!=original and candidate!=remote_host:child=candidate
+	var remote_children := func():
+		return app.hosts.filter(func(candidate): return candidate != original and candidate != remote_host and candidate != local and candidate.active_terminal() != null)
+	if not await until(func(): return not remote_children.call().is_empty(), "Remote child attaches to its own terminal"): return
+	var child: Node = remote_children.call()[0]
 	if not check(child!=null,"Remote child window opens with inherited local return"):return
 	releases.append(child.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
 	if not await until(func():return Presentation.owner_of(child).connection.connected and not Presentation.owner_of(child).connection.epoch.is_empty(),"Remote child authenticates before window operations"):return

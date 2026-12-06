@@ -989,7 +989,7 @@ func open_session_window(source: Node) -> bool:
 	var created: Dictionary = await source_client.connection.request_action("create", {"session": origin, "kind": "tab", "spawn": backend._spawn_options(source, origin)})
 	var response := created
 	if created.get("type") != "error":
-		response = await source_client.connection.request_action("session_transfer", {"tab": source_client.connection.local_id(int(created.tab))})
+		response = await source_client.connection.request_action("session_transfer", {"tab": int(created.tab)})
 	if response.get("type") == "error" or not is_instance_valid(source):
 		_finish_transfer(source_client)
 		push_warning(str(response.get("message", "Could not open a new window")))
