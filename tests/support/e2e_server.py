@@ -48,6 +48,7 @@ class PrivateServer:
         candidates = [pathlib.Path(explicit)] if explicit else [ROOT/'target/debug'/('gft'+suffix), ROOT/'target/release'/('gft'+suffix)]
         self.binary = next((p.resolve() for p in candidates if p.is_file()), None)
         if self.binary is None: raise RuntimeError('Build gft before running frontend E2E tests')
+        self.env.setdefault("GRAFFITTY_BIN", str(self.binary))
         self.env.update(GRAFFITTY_SERVER=str(self.binary), GRAFFITTY_SERVER_DESCRIPTOR=str(self.descriptor))
         self.log = (self.directory/'server.log').open('wb')
         try:
