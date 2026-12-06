@@ -105,6 +105,20 @@ class TerminalOwnerApiTests(unittest.TestCase):
         path = self.directory / f"{self.pane['pid']}.input"
         return path.read_bytes() if path.exists() else b""
 
+    def test_checkpoint_checks_pane_authority_and_saves_all_local_sessions(self):
+        self.connect("other")
+        history = self.directory / "manual-history"
+        env = dict(self.env, **self.context, GRAFFITTY_CHECKPOINT_DIR=str(history))
+        command = [CLI, "checkpoint", "save"]
+        denied = subprocess.run(command, env=dict(env, GRAFFITTY_TOKEN="invalid"),
+                                capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("unauthorized", denied.stderr)
+        self.assertFalse(list(history.rglob("checkpoint-*.json")))
+        saved = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=10)
+        checkpoint = json.loads(Path(json.loads(saved.stdout)["path"]).read_text())
+        self.assertEqual(len(checkpoint["windows"]), 2)
+
     def test_send_text_is_one_bracketed_paste_with_optional_enter(self):
         self.output(b"\x1b[?2004h")
         self.rpc("terminal.get_text")
