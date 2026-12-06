@@ -22,6 +22,14 @@ dvc checkout fork/cef/artifacts/linux-arm64.dvc
 
 Use `dvc pull` instead when the outputs are available on your configured remote.
 
+## Verify H.264 support
+
+The desktop CEF recipes set `proprietary_codecs=true` and `ffmpeg_branding="Chrome"`.
+The pinned Chromium revision also enables its OpenH264 software encoder for these targets.
+The macOS nested-bundle and Windows/Linux native-backend checks play an H.264 MP4,
+then request software encoding through WebCodecs and check the decoded pixels.
+Pages choose their own WebCodecs acceleration preference.
+
 ## Replace a cached build
 
 1. Build and validate the platform's CEF fork.

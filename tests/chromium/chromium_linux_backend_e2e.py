@@ -18,6 +18,7 @@ import uuid
 from http.server import ThreadingHTTPServer
 
 from chromium_native_backend_e2e import Host as CommonHost, Site
+from h264_roundtrip import verify_h264
 
 
 class Capture:
@@ -153,6 +154,7 @@ def run(args, backend, base):
         host.call("Graffitty.resize", dict(width=640, height=480))
         host.call("Graffitty.capture", dict(enabled=True))
         host.frame((208, 32, 32))
+        h264 = verify_h264(host.call, host.session)
         host.js("document.cookie='shared=yes; path=/';localStorage.setItem('shared','yes')")
         # Real repainting, not just JS timers or CDP screenshot success.
         host.js("window.paintTimer=setInterval(()=>document.body.style.background=++ticks%2?'#2040d0':'#d02020',40)")
@@ -217,7 +219,7 @@ def run(args, backend, base):
     finally:
         host.close()
     (directory / "result.json").write_text(json.dumps(dict(platform=args.platform, backend=backend,
-        frames=host.capture.frames, diagnostics=state), indent=2))
+        h264=h264, frames=host.capture.frames, diagnostics=state), indent=2))
     print("PASS", args.platform, backend, "GPU pixels, animation, tabs, storage, presentation, backpressure, owner replacement")
 
 

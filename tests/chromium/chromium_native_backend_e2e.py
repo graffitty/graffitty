@@ -22,6 +22,8 @@ import traceback
 import uuid
 import zlib
 
+from h264_roundtrip import verify_h264
+
 
 class Site(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -293,6 +295,7 @@ def run(args, backend, directory, base):
         host.call("Graffitty.resize", dict(width=640, height=480))
         host.call("Graffitty.capture", dict(enabled=True))
         host.frame((208, 32, 32))
+        h264 = verify_h264(host.call, host.session)
         sandbox = host.renderer_sandbox()
         (directory / "renderer-sandbox.json").write_text(json.dumps(sandbox, indent=2))
         print("FRAME", backend, host.capture.latest, flush=True)
@@ -397,7 +400,7 @@ def run(args, backend, directory, base):
         # create or run the removed profile-local tab bridge.
         assert not (directory / "tab-extension").exists()
         assert not any(t["type"] == "service_worker" and t["url"].endswith("/bridge.js") for t in targets), targets
-        result = dict(backend=backend, frames=host.capture.frames, creation_ms=round(creation_ms, 1),
+        result = dict(backend=backend, h264=h264, frames=host.capture.frames, creation_ms=round(creation_ms, 1),
                       selection_ms=round(selection_ms, 1), diagnostics=host.diagnostics())
         assert result["diagnostics"]["errors"] == 0, result["diagnostics"]
     except BaseException:
