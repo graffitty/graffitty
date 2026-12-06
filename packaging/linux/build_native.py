@@ -201,7 +201,7 @@ def main():
         for patch in patches:
             run("git", "apply", patch, cwd=godot)
             applied.append(patch)
-        # A snapshot reports its own status (4.8.beta5), so the editor finds
+        # A snapshot reports its own status (4.8.rc2), so the editor finds
         # the export template built beside it.
         status = engine["version"].partition("-")[2] or "stable"
         for kind in ("editor", "template_release"):

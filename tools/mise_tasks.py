@@ -158,7 +158,7 @@ def godot_release(platform=None):
 
 
 def require_godot(launch, platform=None):
-    """Fail unless `launch` is the pinned release (4.8-beta5 reports 4.8.beta5.*).
+    """Fail unless `launch` is the pinned release (4.8-rc2 reports 4.8.rc2.*).
     A GRAFFITTY_GODOT shared between platforms would otherwise export with the
     wrong engine and templates. Returns the reported version."""
     release = godot_release(platform)

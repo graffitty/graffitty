@@ -101,14 +101,14 @@ class DevInstanceTests(unittest.TestCase):
                     for path in launch_directories: path.mkdir()
                     launches = [
                         subprocess.Popen(
-                            command,
+                            command + (["--new-session"] if index == 1 else []),
                             cwd=ROOT,
                             env=dict(env, GRAFFITTY_INITIAL_PWD=str(path.resolve())),
                             stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE,
                             text=True,
                         )
-                        for path in launch_directories
+                        for index, path in enumerate(launch_directories)
                     ]
                     for launch in launches:
                         stdout, stderr = launch.communicate(timeout=20)
