@@ -105,7 +105,12 @@ def main():
                 # others run without a window, so only it has a frame to check.
                 restored_windows = captured["windows"][-1:]
                 for actual_window, saved_window in zip(restored_windows, requested["windows"][:1]):
-                    assert actual_window["plugin"] == saved_window["plugin"], actual_window["plugin"]
+                    # The frontend records the resolved pack path when a checkpoint names an installed world.
+                    expected_plugin = saved_window["plugin"]
+                    if expected_plugin == "bistro":
+                        assert Path(actual_window["plugin"]).samefile(installed_bistro() / "bistro.pck")
+                    else:
+                        assert actual_window["plugin"] == expected_plugin, actual_window["plugin"]
                     assert actual_window["size"] == saved_window["size"], (actual_window["size"], saved_window["size"])
                     assert actual_window["position"] == saved_window["position"], (actual_window["position"], saved_window["position"])
                 ready = json.loads(Path(requested["receipt"]).read_text(encoding="utf-8"))
