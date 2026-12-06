@@ -11,14 +11,29 @@ func play() -> void:
 	if not await until(func(): return browser != null and browser.texture != null, "Chromium renders before regroup"): return
 	var browser_key := PaneAddress.key(browser.session_id)
 	var key := PaneAddress.key(terminal)
-	script.toggle(host)
+	script.settings(host)
+	var settings: Window = root.get_node("SubtabSettings")
+	script.settings(host)
+	check(root.get_node("SubtabSettings") == settings and not root.has_meta(&"monitor_subtabs"), "Opening settings twice preserves the single window until Apply")
+	settings.enabled.button_pressed = true
+	settings.canceled.emit()
+	await process_frame
+	check(not root.has_meta(&"monitor_subtabs"), "Cancel leaves the original window open on its own")
+	script.settings(host)
+	settings = root.get_node("SubtabSettings")
+	settings.enabled.button_pressed = true
+	settings.count.value = 2
+	await settings.apply()
 	var group: Node = root.get_meta(&"monitor_subtabs")
 	if not await until(func(): return not group.starting, "Owner publishes initial monitor slots"): return
 	var index := 1
 	if not check(group.windows.has(index) and not is_instance_valid(group.dialog), "Multi-monitor opens usable windows without a setup dialog"): return
 	var initial_family: int = group.active
 	group.select_subtab(root, initial_family, index)
-	script.toggle(host)
+	script.settings(host)
+	settings = group.dialog
+	settings.enabled.button_pressed = false
+	await settings.apply()
 	await wait(.3)
 	script.toggle(host)
 	group = root.get_meta(&"monitor_subtabs")
@@ -362,11 +377,21 @@ func play() -> void:
 	if not await until(func(): return group.window_count == 2 and group.windows[1] == third and group.slot_for(1) == 2, "Closing the middle window keeps the third window and its subtab"): return
 	group.arrange()
 	check(group.dialog.count.value == 2, "Window count reflects the native close")
-	group.dialog.queue_free()
-	await process_frame
+	settings = group.dialog
 	root.close_requested.emit()
-	if not await until(func(): return group.window_count == 1 and group.slot_for(0) == 2 and live_panel._desktop.get_window() == root, "Closing the original window preserves the surviving view and its dock"): return
-	group.stop()
+	if not await until(func(): return not root.has_meta(&"monitor_subtabs") and live_panel._desktop.get_window() == root, "Closing the original window leaves its survivor and dock in single-window mode"): return
+	if not check(settings.visible and not settings.enabled.button_pressed and settings.count.value == 1, "Open settings show Multi-Monitor off with one remaining window"): return
+	settings.enabled.button_pressed = true
+	if not check(settings.count.value == 2, "Turning Multi-Monitor back on proposes two windows"): return
+	await settings.apply()
+	group = root.get_meta(&"monitor_subtabs")
+	if not await until(func(): return not group.starting and group.windows.has(1), "Re-enabling Multi-Monitor opens the second window"): return
+	group.windows[1].close_requested.emit()
+	if not await until(func(): return not root.has_meta(&"monitor_subtabs"), "Closing the last secondary window turns off Multi-Monitor"): return
+	script.settings(host)
+	settings = root.get_node("SubtabSettings")
+	if not check(not settings.enabled.button_pressed and settings.count.value == 1, "Reopened settings show Multi-Monitor off"): return
+	settings.canceled.emit()
 	await wait(.3)
 	host.select_workspace(occupied)
 	bar._choose_slot(occupied, 0)

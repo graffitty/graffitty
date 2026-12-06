@@ -1912,13 +1912,7 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		entries.append({
 			"label": "View::Multi-Monitor",
 			"enabled": func(h): return preload("res://scenes/MonitorSubtabs.gd").available(h),
-			"checked": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
-			"action": func(h): preload("res://scenes/MonitorSubtabs.gd").toggle(h),
-		})
-		entries.append({
-			"label": "View::Number of Windows",
-			"enabled": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
-			"action": func(h): h.get_window().get_meta(&"monitor_subtabs").arrange(),
+			"action": func(h): preload("res://scenes/MonitorSubtabs.gd").settings(h),
 		})
 		entries.append({
 			"label": "Sessions::Remote Access Settings…",
