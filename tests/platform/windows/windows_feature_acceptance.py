@@ -72,6 +72,7 @@ def main():
                     continue
             path = directory/name/'report.json'
             case = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'status':'FAIL','reason':'No fixture report'}
+            case['status'] = case['status'].upper()
             if exit_code:
                 case.update(status='FAIL', exit_code=exit_code)
             report['cases'][name] = case
