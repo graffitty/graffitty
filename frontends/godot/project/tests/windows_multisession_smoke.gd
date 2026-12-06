@@ -112,8 +112,16 @@ func run() -> void:
 		if await wait_for(func():return host.close_dialog!=null and host.close_dialog.visible,2):
 			RenderingServer.force_draw(false)
 			host.close_dialog.get_texture().get_image().save_png(directory.path_join("window-close-dialog.png"))
-			host.close_dialog.get_ok_button().pressed.emit()
+			var kill: Button
+			for button in host.close_dialog.get_ok_button().get_parent().get_children():
+				if button is Button and button.text == "Kill Server": kill = button
+			if kill == null:
+				fail("Final local close dialog did not offer Kill Server")
+				return
+			kill.pressed.emit()
 	elif route != "cli":
 		host.request_close_tab()
+	if route in ["pane-menu", "pane-shortcut", "tab-control"] and host.close_dialog != null:
+		host.close_dialog.get_ok_button().pressed.emit()
 	await create_timer(8.0).timeout
 	fail("Frontend did not exit naturally after its final tab closed")
