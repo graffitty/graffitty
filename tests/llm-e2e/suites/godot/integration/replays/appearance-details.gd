@@ -103,26 +103,6 @@ func play() -> void:
 	dialog.shape.select(0)
 	await apply_appearance(dialog)
 	if not await command("\u001b[?25h\u001b[2 q\u001b[8;12H", Vector2i(11,7)): return
-	snap("appearance-details-application-block")
-	var window: Window = host.get_window()
-	var sibling := Window.new()
-	sibling.hide()
-	sibling.force_native = true
-	sibling.transient = true
-	sibling.size = Vector2i(160, 100)
-	window.add_child(sibling)
-	sibling.show()
-	sibling.grab_focus()
-	if not await await_window_focus(sibling): return
-	if not check(not window.has_focus(), "Terminal window loses focus"): return
-	await process_frame
-	snap("appearance-details-unfocused")
-	# Activate the terminal while this process still owns the foreground.
-	window.grab_focus()
-	if not await await_window_focus(window): return
-	sibling.hide()
-	sibling.queue_free()
-	await sibling.tree_exited
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("on"))
 	dialog.numbers.cursor_blink_interval_ms.text = "180"
@@ -157,6 +137,22 @@ func play() -> void:
 	dialog.canceled.emit()
 	await process_frame
 	check(host.world.terminal_config.background.alpha == 1, "Cancel discards unapplied appearance edits")
+	var window: Window = host.get_window()
+	if not await await_window_focus(window): return
+	snap("appearance-details-application-block")
+	var sibling := Window.new()
+	sibling.hide()
+	sibling.force_native = true
+	sibling.transient = true
+	sibling.size = Vector2i(160, 100)
+	window.add_child(sibling)
+	sibling.show()
+	sibling.grab_focus()
+	if not await await_window_focus(sibling): return
+	if not check(not window.has_focus(), "Terminal window loses focus"): return
+	await process_frame
+	snap("appearance-details-unfocused")
+	sibling.queue_free()
 	FileAccess.open(directory.path_join("appearance-metrics.json"), FileAccess.WRITE).store_string(JSON.stringify({"cell": [terminal.get_cell_size().x,terminal.get_cell_size().y],"padding":terminal.cell_padding}, "  "))
 	FileAccess.open(directory.path_join("finish"), FileAccess.WRITE).store_string("")
 	if check(await wait_file(directory.path_join("receipt.json")), "Appearance raw reader finishes"):
