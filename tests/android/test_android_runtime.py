@@ -218,6 +218,28 @@ def swiftkey_completion(adb, output, device, state_until, tap_target, command):
     state_until(lambda _: ready.is_file())
     tap_target("KeyboardButton")
     state_until(lambda s: s["ime_opened"] and s["keyboard_height"] > 0)
+    # SwiftKey keeps the last layout across app launches. On foldables each
+    # half of the split keyboard exposes a separate space bar.
+    def layout_keys():
+        xml = device.dump_hierarchy()
+        (output / "swiftkey-layout.xml").write_text(xml)
+        return {node.get("content-desc", "").split(",", 1)[0]: node.get("bounds", "")
+                for node in ET.fromstring(xml).iter("node")
+                if node.get("package") == "app.polyglot.swiftkey"}
+
+    keys = layout_keys()
+    for _ in range(4):
+        if "ㅎ" in keys:
+            break
+        bounds = next((keys[label] for label in ("Space", "Espace", "스페이스", "공백") if label in keys), "")
+        coords = list(map(int, re.findall(r"\d+", bounds)))
+        assert len(coords) == 4, "SwiftKey space bar is unavailable for layout selection"
+        left, top, right, bottom = coords
+        inset = (right - left) // 6
+        y = (top + bottom) // 2
+        device.swipe(left + inset, y, right - inset, y, .2)
+        keys = layout_keys()
+    assert "ㅎ" in keys, "Enable the Korean layout in SwiftKey Polyglot"
     for label in ("ㅎ", "ㅏ", "ㄴ", "ㄱ", "ㅡ", "ㄹ", "Move cursor right"):
         tap_ime_key(adb, device, output, label)
     # The screen already displays the suggestion before it is accepted. Read
