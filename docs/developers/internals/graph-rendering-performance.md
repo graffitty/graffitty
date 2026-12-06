@@ -32,7 +32,9 @@ every camera update.
 - Curve sampling, endpoint deformation, return-lane ordering and dash generation
   are portable Rust in `crates/scene-core/src/graph_geometry.rs`; Godot adapts the
   results. Dashes submit a multiline batch, not a draw call per dash.
-  Socket motion deforms a cached route by traveled distance, not sampled-point
+  Automatic feedback wires use displayed sockets and pane bounds to keep the
+  return lane level below both panes. On forward links, socket motion deforms
+  a cached route by traveled distance, not sampled-point
   index. Adaptive sampling puts many points in a corner and few on a straight
   run; index-based deformation creates hooks when zoom spreads the ports.
   The distance blend preserves sockets and remains independent of sample density.

@@ -241,7 +241,7 @@ func sync(rectangles: Dictionary, edges: Array, project: Callable, editable := f
 	var colors := {}
 	for output in [false, true]:
 		for key in sockets(output): colors[("out:" if output else "in:") + key] = socket_color(key, output)
-	var snapshot: Array = [sheet_sockets, colors, routing_bounds, routing_sockets, edges, tools.visual(), tools.remote_weight, editing, compact_nodes]
+	var snapshot: Array = [sheet_sockets, colors, _layout_rectangles, routing_bounds, routing_sockets, edges, tools.visual(), tools.remote_weight, editing, compact_nodes]
 	if snapshot == _sync_snapshot:
 		_project_links(project)
 		marker_layer.queue_redraw()

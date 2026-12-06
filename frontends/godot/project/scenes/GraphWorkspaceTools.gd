@@ -226,15 +226,19 @@ func route_points(key: String, a: Vector2, b: Vector2, interaction := false, rou
 	var authored: bool = not compact and not visual().routes.get(key if route_key.is_empty() else route_key, []).is_empty()
 	var resting_a: Vector2 = overlay.routing_sockets.get("out:" + key.get_slice(">", 0), a)
 	var resting_b: Vector2 = overlay.routing_sockets.get("in:" + key.get_slice(">", 1), b)
-	var route_a := a if authored else resting_a
-	var route_b := b if authored else resting_b
-	var signature: Array = [route_a, route_b, resting_a, resting_b, overlay.routing_bounds.get(Ports.node_id(key.get_slice(">", 0))), overlay.routing_bounds.get(Ports.node_id(key.get_slice(">", 1))), route_peers.get(key.get_slice(">", 1), []), visual() if authored else {}, remote_weight, compact]
+	# Return lanes must clear the displayed rectangles. Blending endpoint
+	# offsets across a resting return lane tilts it through enlarged panes.
+	var display_route := authored or resting_a.x - 20.0 > resting_b.x
+	var route_a := a if display_route else resting_a
+	var route_b := b if display_route else resting_b
+	var bounds: Dictionary = overlay._layout_rectangles if display_route else overlay.routing_bounds
+	var signature: Array = [route_a, route_b, resting_a, resting_b, bounds.get(Ports.node_id(key.get_slice(">", 0))), bounds.get(Ports.node_id(key.get_slice(">", 1))), route_peers.get(key.get_slice(">", 1), []), visual() if authored else {}, remote_weight, compact]
 	var cached: Dictionary = route_cache.get(key, {})
 	if cached.get("signature", []) != signature:
 		route_builds += 1
 		cached = {"signature": signature.duplicate(true), "route": _route_points(key, route_a, route_b, interaction, route_key)}
 		route_cache[key] = cached
-	return cached.route if authored else Geometry.deform_endpoints(cached.route, a - resting_a, b - resting_b)
+	return cached.route if display_route else Geometry.deform_endpoints(cached.route, a - resting_a, b - resting_b)
 
 func _route_points(key: String, a: Vector2, b: Vector2, interaction := false, route_key := "") -> Dictionary:
 	var route: Array = visual().routes.get(key if route_key.is_empty() else route_key, [])
@@ -242,9 +246,7 @@ func _route_points(key: String, a: Vector2, b: Vector2, interaction := false, ro
 	# authored per-edge reroutes intact, but reveal them only in expanded view.
 	if overlay.compact_nodes.has(Ports.node_id(key.get_slice(">", 0))): route = []
 	if route.is_empty():
-		var resting_a: Vector2 = overlay.routing_sockets.get("out:" + key.get_slice(">", 0), a) if overlay.sheet_geometry else a
-		var resting_b: Vector2 = overlay.routing_sockets.get("in:" + key.get_slice(">", 1), b) if overlay.sheet_geometry else b
-		return Geometry.deform_endpoints(_automatic_route(key, resting_a, resting_b), a - resting_a, b - resting_b)
+		return _automatic_route(key, a, b)
 	var anchors: Array[Vector2] = [a]
 	var ids: Array = [key.get_slice(">", 0)]
 	for id in route:
@@ -263,10 +265,12 @@ func _route_points(key: String, a: Vector2, b: Vector2, interaction := false, ro
 	return {"points": points, "first": first, "last": last}
 
 func _automatic_route(key: String, a: Vector2, b: Vector2) -> Dictionary:
-	if a.x - 20.0 > b.x:
+	var source: Vector2 = overlay.routing_sockets.get("out:" + key.get_slice(">", 0), a) if overlay.sheet_geometry else a
+	var target: Vector2 = overlay.routing_sockets.get("in:" + key.get_slice(">", 1), b) if overlay.sheet_geometry else b
+	if source.x - 20.0 > target.x:
 		var bottom := maxf(a.y, b.y)
 		for node in key.split(">"):
-			var bounds: Dictionary = overlay.routing_bounds if overlay.sheet_geometry else overlay.pane_screen_bounds
+			var bounds: Dictionary = overlay._layout_rectangles if overlay.sheet_geometry else overlay.pane_screen_bounds
 			if bounds.has(Ports.node_id(node)):
 				bottom = maxf(bottom, bounds[Ports.node_id(node)].end.y)
 		if overlay.sheet_geometry:
@@ -479,7 +483,7 @@ func draw_selection(painter: Node2D) -> void:
 				# Draw on the sheet with the pane, so perspective and curvature
 				# transform its whole outline instead of only two opposite corners.
 				selection_glow.set_corner_radius_all(roundi(radius * pane_scale))
-				selection_glow.shadow_size = maxi(1, roundi(painter.local_width(to_screen(rect.get_center()), SELECTION_GLOW_WIDTH) * pane_scale))
+				selection_glow.shadow_size = maxi(1, roundi(SELECTION_GLOW_WIDTH * pane_scale))
 				painter.sheet_style_box(selection_glow, rect)
 
 func draw_overlay() -> void:
