@@ -210,7 +210,8 @@ func inspect(target_graph: Node, key: String) -> void:
 	_limit_dirty = false
 	last_snapshot.clear()
 	_sync_paused()
-	popup_centered_clamped(DEFAULT_SIZE, 0.9)
+	# A native dialog maps logical units to backing pixels; request the logical size.
+	popup_centered_clamped(Vector2i(Vector2(DEFAULT_SIZE) * content_scale_factor), 0.9)
 	refresh(true)
 
 func _bind_graph(target: Node) -> void:
@@ -257,7 +258,6 @@ func _sync_paused() -> void:
 	var edge: Dictionary = graph.edges.get(edge_key, {}) if is_instance_valid(graph) else {}
 	paused.disabled = edge.is_empty()
 	paused.set_pressed_no_signal(bool(edge.get("muted", false)))
-	paused.text = "Resume connection" if paused.button_pressed else "Pause connection"
 
 func _pause_toggled(value: bool) -> void:
 	if value and int(last_snapshot.get("pending", 0)) > 0:
