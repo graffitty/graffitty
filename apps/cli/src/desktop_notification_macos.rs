@@ -13,6 +13,22 @@ use std::cell::RefCell;
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGSessionCopyCurrentDictionary() -> *mut AnyObject;
+}
+
+/// Whether the login session's screen is locked.
+fn screen_locked() -> bool {
+    // The CFDictionary is toll-free bridged to NSDictionary; Retained releases it.
+    let Some(session) = (unsafe { Retained::from_raw(CGSessionCopyCurrentDictionary()) }) else {
+        return false;
+    };
+    let value: Option<Retained<AnyObject>> = unsafe {
+        msg_send![&*session, objectForKey: &*NSString::from_str("CGSSessionScreenIsLocked")]
+    };
+    value.is_some_and(|v| unsafe { msg_send![&*v, boolValue] })
+}
 /// How often a waiting helper looks for its notification in the system's list.
 const VISIBLE_CHECK: Duration = Duration::from_secs(1);
 #[derive(Default)]
@@ -147,6 +163,10 @@ pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
     let mut seen = false;
     let mut visible = false;
     let mut checked: Option<Instant> = None;
+    // macOS keeps a notification out of the delivered list while the screen
+    // is locked, so only unlocked time counts toward the delivery check.
+    let mut unlocked_since: Option<Instant> = None;
+    let mut was_locked = false;
     loop {
         // A helper waits as long as its notification stays in the system's
         // list, which can be hours. Each pass frees what AppKit handed out.
@@ -167,12 +187,26 @@ pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
                 if visible {
                     seen = true;
                 }
+                if screen_locked() {
+                    was_locked = true;
+                    unlocked_since = None;
+                } else if unlocked_since.is_none() {
+                    unlocked_since = Some(Instant::now());
+                }
             }
             if should_close(&close, start, r.timeout) || (seen && !visible) {
                 center.removeDeliveredNotification(&notification);
                 return Some(Ok(json!({"clicked":false})));
             }
-            if !seen && start.elapsed() > Duration::from_secs(10) {
+            let missing =
+                !seen && unlocked_since.is_some_and(|at| at.elapsed() > Duration::from_secs(10));
+            if missing && was_locked {
+                // A notification posted on the lock screen may never enter the
+                // list; that is not a permission problem.
+                center.removeDeliveredNotification(&notification);
+                return Some(Ok(json!({"clicked":false})));
+            }
+            if missing {
                 return Some(Err(
                     "macOS did not deliver the notification; check Graffitty notification permission"
                         .into(),
