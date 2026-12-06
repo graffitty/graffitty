@@ -45,13 +45,16 @@ func play() -> void:
 	var point := Vector2.INF
 	for fraction in [Vector2(.2, .5), Vector2(.8, .5), Vector2(.5, .8)]:
 		var candidate: Vector2 = area.position + area.size * fraction
-		var screen: Vector2 = Vector2(window.position) + window.get_screen_transform() * candidate
+		var screen: Vector2 = host.application.screen_point(window, candidate)
 		if not monitor_area.has_point(candidate if dialog.is_embedded() else screen):
 			point = candidate
 			break
 	if not check(point.is_finite(), "Main workspace exposes a point outside the monitor"): return
 	await point_at(point)
-	await pinch(magnify.factor)
+	var main_gesture := magnify.duplicate() as InputEventMagnifyGesture
+	main_gesture.position = point
+	window.push_input(main_gesture, true)
+	await process_frame
 	check(view.navigation_zoom!=zoom,"Gesture in the main window still reaches workspace")
 	if monitor_only:
 		release.call()
@@ -67,6 +70,7 @@ func play() -> void:
 	var paths: PackedStringArray=[directory.path_join("a'b 한글.txt"),directory.path_join("$(Write-Output EXECUTED).txt")]
 	for path in paths:FileAccess.open(path,FileAccess.WRITE).store_string("fixture")
 	var modal:=AcceptDialog.new()
+	modal.force_native = true
 	modal.dialog_text="File drops must not type behind this dialog."
 	host.add_child(modal)
 	modal.popup_centered()
