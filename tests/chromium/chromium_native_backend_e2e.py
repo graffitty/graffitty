@@ -300,7 +300,7 @@ def run(args, backend, directory, base):
         (directory / "renderer-sandbox.json").write_text(json.dumps(sandbox, indent=2))
         print("FRAME", backend, host.capture.latest, flush=True)
         icon = host.wait(lambda: host.diagnostics()["pageDetails"][red].get("favicon"), "native favicon callback")
-        assert icon.startswith("data:image/png;base64,") and base64.b64decode(icon.split(",", 1)[1]).startswith(b"\x89PNG"), icon
+        assert base64.b64decode(icon, validate=True).startswith(b"\x89PNG\r\n\x1a\n"), icon
         details = host.diagnostics()["pageDetails"][red]
         assert details["title"] == "/red" and not details["loading"], details
         assert host.js("document.cookie='shared=yes; path=/';localStorage.setItem('shared','yes');true")

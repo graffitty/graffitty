@@ -713,6 +713,7 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance, LPWSTR, int,
     tab_shutdown();
     active = nullptr;
     pages.clear();
+    gpu.releaseDevice();
     CefShutdown();
     return 0;
 }
