@@ -5,6 +5,13 @@ var directory: String
 var terminal: Node
 var integration: Node
 
+func initial_transfer(label: String) -> bool:
+	var path := directory.path_join("initial-receipt.json")
+	if not check(await wait_file(path), "Reader publishes the first complete clipboard receipt"): return false
+	var receipt: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	var expected := int(FileAccess.get_file_as_string(directory.path_join("expected-initial-bytes")))
+	return check(receipt is Dictionary and receipt.text.to_utf8_buffer().size() == expected, label)
+
 func phase(number: int) -> void:
 	FileAccess.open(directory.path_join("phase-%d.vt" % number), FileAccess.WRITE).store_string(FileAccess.get_file_as_string(directory.path_join("command-%d.vt" % number)))
 	var marker := "PRIVATE_PHASE_%d_READY" % number
@@ -47,12 +54,7 @@ func play() -> void:
 	await type("& '%s' -u '%s' '%s'{enter}" % [python.replace("'", "''"), probe.replace("'", "''"), directory.replace("'", "''")])
 	if not check(await wait_file(directory.path_join("ready")), "Raw reader sends rich transfer and queries"):
 		return
-	var initial_bytes := int(FileAccess.get_file_as_string(directory.path_join("expected-initial-bytes")))
-	var initial_deadline := Time.get_ticks_msec() + 10000
-	while Time.get_ticks_msec() < initial_deadline:
-		if FileAccess.file_exists(directory.path_join("received-bytes")) and int(FileAccess.get_file_as_string(directory.path_join("received-bytes"))) >= initial_bytes: break
-		await process_frame
-	if not check(FileAccess.file_exists(directory.path_join("received-bytes")) and int(FileAccess.get_file_as_string(directory.path_join("received-bytes"))) == initial_bytes, "Initial rich transfer returns every expected byte before changing permissions"): return
+	if not await initial_transfer("Initial rich transfer returns every expected byte before changing permissions"): return
 	terminal.set("clipboard_read", 0)
 	await phase(1)
 	terminal.set("clipboard_write", false)

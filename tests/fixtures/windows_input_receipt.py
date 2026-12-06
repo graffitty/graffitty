@@ -79,7 +79,6 @@ def main():
         expected_path = directory / "expected-initial-bytes"
         expected_initial = int(expected_path.read_text()) if expected_path.exists() else None
         recorded_initial = False
-        progress_at = 0
         while time.monotonic() < deadline:
             try:
                 batch = [chunks.get(timeout=.2)]
@@ -97,12 +96,9 @@ def main():
                 if not response.exists():
                     grid = os.get_terminal_size()
                     publish_receipt(response, {'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()})
-            if expected_initial is not None and time.monotonic() >= progress_at:
-                if not recorded_initial and len(received) >= expected_initial:
-                    publish_receipt(directory / 'initial-receipt.json', {'text': received})
-                    recorded_initial = True
-                (directory / 'received-bytes').write_text(str(len(received)), encoding='utf-8')
-                progress_at = time.monotonic() + .1
+            if not recorded_initial and expected_initial is not None and len(received.encode("utf-8")) >= expected_initial:
+                publish_receipt(directory / 'initial-receipt.json', {'text': received})
+                recorded_initial = True
             command = directory / f"phase-{phase}.vt"
             if command.exists():
                 publish_receipt(directory / f"receipt-before-phase-{phase}.json", {"text": received})

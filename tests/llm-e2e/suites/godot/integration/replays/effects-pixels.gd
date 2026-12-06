@@ -40,7 +40,7 @@ func play() -> void:
 	var python := OS.get_environment("GRAFFITTY_INPUT_PYTHON")
 	var probe := ProjectSettings.globalize_path("res://../../../tests/fixtures/windows_input_receipt.py")
 	FileAccess.open(directory.path_join("quiet-phases"), FileAccess.WRITE).store_string("")
-	await type("& '%s' -u '%s' '%s'{enter}" % [python.replace("'", "''"), probe.replace("'", "''"), directory.replace("'", "''")])
+	await type("& '%s' -u '%s' '%s' --timeout 75{enter}" % [python.replace("'", "''"), probe.replace("'", "''"), directory.replace("'", "''")])
 	if not check(await wait_file(directory.path_join("ready")), "Effects raw reader starts in original PTY"): return
 	var release: Callable = host.effect_control.hold(["camera.zoom", "camera.tilt", "camera.drift", "camera.shake", "sheet.ripple", "sheet.curvature"])
 	await hold(1.0)

@@ -55,14 +55,15 @@ func play() -> void:
 	await process_frame
 	var panel: Node=host.diagnostic_panel
 	await until(func():return panel.panel.visible,"Messages displays rejected font")
-	panel.messages.grab_focus()
+	panel.messages.view.grab_focus()
 	panel.messages.select_all()
 	await hold(.15)
 	picture(host,"messages-selectable-error")
-	await click(on(panel.log_button))
-	await hold(.15)
-	var text: TextEdit=panel.log_viewer.get_child(0)
-	check(text.get_caret_line()==text.get_line_count()-1,"Internal log opens at most recent message")
+	await dialog_click(panel.log_button)
+	if not await until(func(): return is_instance_valid(panel.log_viewer) and panel.log_viewer.visible, "Open log displays the viewer"): return
+	var text: TextEdit = panel.log_text.view
+	var bar := text.get_v_scroll_bar()
+	await until(func(): return not text.text.is_empty() and bar.value >= bar.max_value - bar.page - 1, "Internal log opens at most recent message")
 	picture(host,"messages-open-log")
 	panel.log_viewer.canceled.emit()
 	await process_frame

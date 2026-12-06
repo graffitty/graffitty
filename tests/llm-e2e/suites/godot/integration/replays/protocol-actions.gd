@@ -41,12 +41,7 @@ func play() -> void:
 	terminal.set("clipboard_write", true)
 	terminal.set("open_hyperlinks", false)
 	if not check(await start_probe(directory), "Raw OSC52 reader starts in original shell"): return
-	var expected_initial := int(FileAccess.get_file_as_string(directory.path_join("expected-initial-bytes")))
-	var deadline := Time.get_ticks_msec() + 10000
-	while Time.get_ticks_msec() < deadline:
-		if FileAccess.file_exists(directory.path_join("received-bytes")) and int(FileAccess.get_file_as_string(directory.path_join("received-bytes"))) >= expected_initial: break
-		await process_frame
-	if not check(FileAccess.file_exists(directory.path_join("received-bytes")) and int(FileAccess.get_file_as_string(directory.path_join("received-bytes"))) == expected_initial, "Unicode OSC52 writes and BEL/ST queries cross the real PTY"): return
+	if not await initial_transfer("Unicode OSC52 writes and BEL/ST queries cross the real PTY"): return
 	terminal.set("clipboard_write", false)
 	await phase(1)
 	terminal.set("clipboard_read", 0)
@@ -77,7 +72,7 @@ func play() -> void:
 	var original_terminal: Node = terminal
 	var original_integration: Node = integration
 	host.create_terminal_window()
-	deadline = Time.get_ticks_msec() + 10000
+	var deadline := Time.get_ticks_msec() + 10000
 	while (host.sessions.size() < 2 or host.active_session_id == original_id) and Time.get_ticks_msec() < deadline: await process_frame
 	if not check(host.sessions.size() == 2 and host.active_session_id != original_id, "Create independent pane for close-with-consent check"): return
 	var closed_id: int = host.active_session_id
