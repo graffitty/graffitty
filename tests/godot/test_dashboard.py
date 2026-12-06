@@ -101,6 +101,10 @@ def keep_mise_tools(env: dict) -> None:
 
 def configure_owner(case: dict, env: dict, directory: Path) -> None:
     """Server configuration is fixture input, never written by a client replay."""
+    # Replays and recordings must launch the selected server and browser build.
+    for key in ("GRAFFITTY_TEST_SERVER", "GRAFFITTY_CHROMIUM_HOST"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     source = case.get("server_config", "")
     if not source:
         return
@@ -202,10 +206,6 @@ def test_one(case: dict, person: str, android: bool = False, headful: bool = Fal
         key: value for key, value in os.environ.items()
         if not key.startswith(("GRAFFITTY_", "CODEX_THREAD", "CODEX_INTERNAL"))
     }
-    # Nested Android-simulated runners start their own private owners. Keep the
-    # explicit test binary override so they use the same frozen build too.
-    if os.environ.get("GRAFFITTY_TEST_SERVER"):
-        env["GRAFFITTY_TEST_SERVER"] = os.environ["GRAFFITTY_TEST_SERVER"]
     clear_background(env)
     env.pop("REPLAY_RETURN_FOCUS", None)
     env["GRAFFITTY_E2E_HEADFUL"] = "1" if headful else "0"

@@ -70,6 +70,10 @@ when a viewer requests images.
 3. Publish metadata; retain the handle until the receiver opens it.
 4. Keep at most one additional newest pending frame and retry when pressure clears.
 
+When a local D3D12 frontend creates a browser, it supplies its renderer adapter LUID.
+The server passes that LUID to the Chromium GPU process so captured textures
+can be imported on the same adapter on hybrid-GPU systems.
+
 The server retains imported storage independently. Owner/job disappearance ends
 the helper. Native client negotiation uses `d3d-shared-nt-v1` and a second
 PID-verified pipe. The offer includes the D3D12 renderer’s adapter LUID so the

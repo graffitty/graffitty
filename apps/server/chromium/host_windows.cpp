@@ -87,6 +87,7 @@ static bool hasHardwareRenderer() {
                 nullptr, nullptr, nullptr))) return true;
     }
 }
+static std::wstring rendererAdapterLuid;
 static bool gpuEnabled = false;
 static uint64_t unexpectedWindowOrders = 0, unexpectedKeyEvents = 0, unexpectedActivations = 0;
 static void close_all();
@@ -618,6 +619,8 @@ class App final : public CefApp, public CefBrowserProcessHandler {
         c->AppendSwitch("disable-direct-composition"); // Validated host workaround.
     }
     void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> c) override {
+        if (!rendererAdapterLuid.empty() && c->GetSwitchValue("type") == "gpu-process")
+            c->AppendSwitchWithValue("use-adapter-luid", rendererAdapterLuid);
         c->AppendSwitch("graffitty-native-chrome-ui");
     }
     IMPLEMENT_REFCOUNTING(App);
@@ -652,6 +655,8 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance, LPWSTR, int,
             std::wstring name = argv[++i];
             if (!parseBackend(std::string(name.begin(), name.end()))) return 2;
         }
+        else if (a == L"--use-adapter-luid")
+            rendererAdapterLuid = argv[++i];
         else if (a == L"--gpu-endpoint")
             endpoint = argv[++i];
         else if (a == L"--server-control")

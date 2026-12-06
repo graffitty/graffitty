@@ -17,8 +17,8 @@ func evaluate(expression: String) -> Variant:
 
 func activate_owner(helper: String) -> int:
 	var result := [-1, []]
-	var arguments := PackedStringArray([helper, str(OS.get_process_id()), "--activate"])
-	var task := WorkerThreadPool.add_task(func(): result[0] = OS.execute("python", arguments, result[1], true))
+	var arguments := PackedStringArray(["run", "--script", helper, str(OS.get_process_id()), "--activate"])
+	var task := WorkerThreadPool.add_task(func(): result[0] = OS.execute("uv", arguments, result[1], true))
 	while not WorkerThreadPool.is_task_completed(task):
 		await process_frame
 	WorkerThreadPool.wait_for_task_completion(task)
@@ -28,13 +28,19 @@ func activate_owner(helper: String) -> int:
 func measure_motion() -> void:
 	await evaluate("window.videoTicks=0;window.videoRunning=true;function videoTick(){if(!videoRunning)return;document.body.style.background='hsl('+((++videoTicks*7)%360)+' 80% 50%)';requestAnimationFrame(videoTick)};videoTick();true")
 	await hold(2.0)
+	var state_before: Dictionary = (await chromium.request("chrome-state")).result
+	var ticks_before := int(await evaluate("videoTicks"))
 	var before: int = chromium.gpu_frames
 	var started := Time.get_ticks_msec()
 	await hold(10.0)
 	var elapsed := (Time.get_ticks_msec() - started) / 1000.0
-	var fps: float = (chromium.gpu_frames - before) / elapsed
+	var imported: int = chromium.gpu_frames - before
+	var fps: float = imported / elapsed
+	var state_after: Dictionary = (await chromium.request("chrome-state")).result
 	print("WINDOWS_CHROMIUM_MOTION ", JSON.stringify({"fps": fps, "seconds": elapsed,
-		"frames": chromium.gpu_frames - before, "shared_gpu": chromium.gpu_active,
+		"frames": imported, "focused": root.has_focus(), "frontend_fps": Engine.get_frames_per_second(),
+		"page_ticks": int(await evaluate("videoTicks")) - ticks_before,
+		"captured": state_after.gpuFrames - state_before.gpuFrames, "sent": state_after.sentFrames - state_before.sentFrames, "shared_gpu": chromium.gpu_active,
 		"size": [chromium.texture.get_width(), chromium.texture.get_height()]}))
 	check(chromium.gpu_active and fps >= 55.0, "Embedded shared-GPU video sustains display cadence")
 	await evaluate("window.videoRunning=false;document.body.style.background='#2040b0';true")
@@ -59,6 +65,7 @@ func play() -> void:
 	await camera_at_rest()
 	check(await evaluate("window.marker='first';document.body.style.background='#d04040';document.title='First';marker") == "first", "First page owns its live marker")
 	for count in [2, 3]:
+		if not await ready(func(): return not pane.chrome.tabs._settling, "Chromium tab strip is at rest before adding page %d" % count): return
 		root.get_texture().get_image().save_png(OS.get_environment("XDG_STATE_HOME").path_join("before-plus-%d.png" % count))
 		print("PLUS_POINT ", on(pane.chrome.tabs.plus), " size=", pane.chrome.tabs.plus.size)
 		await click(on(pane.chrome.tabs.plus))
@@ -74,6 +81,8 @@ func play() -> void:
 	await click(on(pane.chrome.tabs.buttons[page_ids[2]]))
 	if not await ready(func(): return chromium.selected_page_id == page_ids[2], "Surviving page IDs route to the correct tab"): return
 	check(await evaluate("window.marker") == "page3", "The third page survives first-page closure")
+	var helper: String = get_script().resource_path.get_base_dir().path_join("chromium-native.py")
+	if not check(await activate_owner(helper) == 0, "Godot is foreground for the display cadence measurement"): return
 	await measure_motion()
 	var before_zoom: float = float(await evaluate("devicePixelRatio"))
 	chromium.change_text_size(1)
@@ -87,8 +96,8 @@ func play() -> void:
 		check(not chromium.native_window_supported, "Alloy keeps browser pages inside Graffitty")
 		chromium.close()
 		return
-	var helper: String = get_script().resource_path.get_base_dir().path_join("chromium-native.py")
 	for attempt in 2:
+		await evaluate("document.body.style.background='#2040b0';true")
 		if not check(await activate_owner(helper) == 0, "The owning Godot window receives real desktop input"): return
 		await hold(.2)
 		if not check(root.has_focus(), "The owning Godot window is foreground before opening Chrome"): return
@@ -103,7 +112,7 @@ func play() -> void:
 		check(state.get("nativeFocused", false) and int(state.get("visibleWindows", 0)) == 1, "Exactly one owned native chromium is foreground")
 		check(chromium.pid == chromium_pid and await evaluate("window.marker") == "page3", "Native presentation preserves chromium identity and page state")
 		var output := OS.get_environment("XDG_STATE_HOME").path_join("native-chromium-%d.png" % attempt)
-		check(OS.execute("python", PackedStringArray([helper, str(chromium_pid), output])) == 0, "Capture and close only the owned native window")
+		check(OS.execute("uv", PackedStringArray(["run", "--script", helper, str(chromium_pid), output])) == 0, "Capture and close only the owned native window")
 		if not await ready(func(): return not chromium.native_visible, "Native close returns to embedded presentation"): return
 		var previous: int = chromium.gpu_frames
 		await evaluate("document.body.style.background='%s';true" % ["#206030", "#806020"][attempt])
