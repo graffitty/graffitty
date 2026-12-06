@@ -38,9 +38,14 @@ def compare(directory, mode):
         red_ink = ImageChops.subtract(red, ImageChops.lighter(green, blue)).point(lambda x: 255 if x > 64 else 0)
         check(count(red_ink)>20 and outline_box is not None and outline_box[3]<120, 'Red outline is confined to the terminal glyph run')
         window = load(prefix+'before-outline',False)
-        top = int((directory/'terminal-top').read_text())
-        header = (0, 0, window.width, top)
-        check(0 < top < window.height and equal(window.crop(header),load(prefix+'outline',False).crop(header)), 'Text outline leaves title and menu pixels identical')
+        regions = json.loads((directory / "header-regions.json").read_text())
+        left, bottom, tab_bottom = (regions[key] for key in ("left", "bottom", "tab_bottom"))
+        title = (left, tab_bottom, window.width, bottom)
+        tabs = (0, 0, window.width, tab_bottom)
+        after = load(prefix+'outline',False)
+        check(0 <= left < window.width and 0 < tab_bottom < bottom < window.height
+              and all(equal(window.crop(rect), after.crop(rect)) for rect in (tabs, title)),
+              'Text outline leaves title and menu pixels identical')
         block, hollow, unfocused, hidden = [mask(load(prefix+n),0) for n in ('application-block','hollow','unfocused','hidden')]
         box = block.getbbox()
         check(box is not None and count(block)==(box[2]-box[0])*(box[3]-box[1]), 'Application block fills its cursor rectangle')

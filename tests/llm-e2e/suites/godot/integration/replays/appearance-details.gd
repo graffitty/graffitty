@@ -82,7 +82,8 @@ func play() -> void:
 	await point_at(cell_point(Vector2(12.5,3.5)))
 	snap("appearance-details-before-outline")
 	var top := host.workspace_view.window_point(host.workspace_view.terminal_origin(host.pane_focus)) as Vector2
-	FileAccess.open(directory.path_join("terminal-top"), FileAccess.WRITE).store_string(str(floori(top.y)))
+	var header_regions := {"left": ceili(top.x), "bottom": floori(top.y), "tab_bottom": floori(host.workspace_view.tab_bar.get_global_rect().end.y)}
+	FileAccess.open(directory.path_join("header-regions.json"), FileAccess.WRITE).store_string(JSON.stringify(header_regions))
 	dialog = await open_appearance()
 	dialog.outline.button_pressed = true
 	dialog.numbers.text_outline_width.text = "1"
@@ -119,7 +120,10 @@ func play() -> void:
 	if not check(bottom >= 1, "Real PTY produced a history row"): return
 	terminal.scroll_to_row(bottom - 1)
 	if not await until(func(): return terminal.get_ui_state().scroll_offset == bottom - 1, "Viewport scrolls exactly one history row"): return
-	await capture_blink("appearance-details-scrolled-blink")
+	# Scrolling acknowledges the offset before the renderer publishes the shifted grid.
+	var cell_size: Vector2 = terminal.get_cell_size()
+	var cursor_center := Vector2i(Vector2.ONE * float(terminal.cell_padding) + Vector2(11.5, 8.5) * cell_size)
+	await capture_blink("appearance-details-scrolled-blink", cursor_center)
 	terminal.scroll_to_row(terminal.get_ui_state().scroll_total)
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("off"))
@@ -161,11 +165,22 @@ func play() -> void:
 	check(terminal.get_shell_pid() == pid, "Appearance preserves original shell")
 	release.call()
 
-func capture_blink(prefix: String) -> void:
+func capture_blink(prefix: String, visible_cursor := Vector2i(-1, -1)) -> void:
 	# Record distinct raster phases, not merely a preference flag.
 	var viewport: SubViewport = host.sessions[host.active_session_id].vp
-	snap(prefix + "-a")
-	var first := viewport.get_texture().get_image().get_data()
+	var start := Time.get_ticks_msec()
+	var first_image := viewport.get_texture().get_image()
+	while visible_cursor.x >= 0:
+		var color := first_image.get_pixelv(visible_cursor)
+		if color.r > .8 and color.g < .2 and color.b < .2: break
+		if Time.get_ticks_msec() - start >= 3000:
+			check(false, "Scrolled viewport renders the cursor at row 9, column 12")
+			return
+		await RenderingServer.frame_post_draw
+		first_image = viewport.get_texture().get_image()
+	first_image.save_png(directory.path_join(prefix + "-a-terminal.png"))
+	root.get_texture().get_image().save_png(directory.path_join(prefix + "-a.png"))
+	var first := first_image.get_data()
 	var deadline := Time.get_ticks_msec() + 3000
 	while Time.get_ticks_msec() < deadline:
 		await RenderingServer.frame_post_draw
