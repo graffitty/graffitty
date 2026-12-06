@@ -26,6 +26,7 @@ func play() -> void:
 	if not check(local!=null,"Separate local window opens"):return
 	releases.append(local.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
 	await until(func():return local.active_terminal()!=null and local.active_terminal().get_shell_pid()>0,"Second real local shell starts")
+	var local_client: Node = Presentation.owner_of(local)
 	var local_pid: int=local.active_terminal().get_shell_pid()
 	var local_id: int=local.active_session_id
 	local.workspace_view.overview=true
@@ -90,13 +91,9 @@ func play() -> void:
 	if not await until(func():return FileAccess.file_exists(directory.path_join("process-watch-ready")),"Remote and parked local process handles retained before detach"):return
 	var target_window: Window=child.get_window()
 	child.request_close_window()
-	if not await until(func():return child.close_dialog!=null and child.close_dialog.visible,"Remote window close exposes the detach choice"):return
-	check(child.close_dialog.get_cancel_button().has_focus(),"Remote close starts with Cancel focus")
-	check(not child.close_dialog.get_ok_button().get_parent().get_children().any(func(button): return button is Button and button.text == "Kill Server"), "Remote close never offers server shutdown")
-	await hold(.2)
-	RenderingServer.force_draw(false)
-	child.close_dialog.get_texture().get_image().save_png(directory.path_join("remote-close-choice.png"))
-	child.close_dialog.get_ok_button().pressed.emit()
+	# With an unrelated window still open, close detaches immediately.
+	if not await until(func():return is_instance_valid(local_client.host) and local_client.host.get_window() == target_window and Presentation.owner_of(local_client.host) == local_client, "Remote detach returns the local presentation in the child window"): return
+	local = local_client.host
 	await hold(.5)
 	FileAccess.open(directory.path_join("process-watch-close"),FileAccess.WRITE).close()
 	if await until(func():return FileAccess.file_exists(directory.path_join("process-receipt.json")),"Remote detach process receipt arrives"):

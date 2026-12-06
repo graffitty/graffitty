@@ -1103,6 +1103,16 @@ func move_workspace(source: Node, target: Node, id: int, index := -1, select := 
 	if source_client.connection.workspace != target_client.connection.workspace:
 		var response := await _transfer_tab(source, id, target)
 		if response.get("type") == "error": return false
+		var returning: RefCounted = source_client.local_return
+		if response.get("source_empty", false) and returning != null and returning.parked and returning.window == source.get_window() and target_client.local_return == null:
+			# The final tab carries its suspended local connection to the new window.
+			target_client.local_return = returning
+			source_client.local_return = null
+			returning.window = target.get_window()
+			if returning.client.get_parent() == source.get_window():
+				returning.client.moving_presentation = true
+				returning.client.reparent(returning.window)
+				returning.client.moving_presentation = false
 	if not source_client.primary_presentation: source_client.presentation_tabs.erase(id)
 	if not target_client.primary_presentation and id not in target_client.presentation_tabs: target_client.presentation_tabs.append(id)
 	var bundle := _take_group(source, id)
