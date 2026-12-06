@@ -117,11 +117,12 @@ func play() -> void:
 	if not check(not window.has_focus(), "Terminal window loses focus"): return
 	await process_frame
 	snap("appearance-details-unfocused")
+	# Activate the terminal while this process still owns the foreground.
+	window.grab_focus()
+	if not await await_window_focus(window): return
 	sibling.hide()
 	sibling.queue_free()
 	await sibling.tree_exited
-	window.grab_focus()
-	if not await await_window_focus(window): return
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("on"))
 	dialog.numbers.cursor_blink_interval_ms.text = "180"
