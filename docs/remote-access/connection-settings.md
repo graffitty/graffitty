@@ -4,7 +4,7 @@ Configure these on the computer running your sessions.
 
 ## Listen on the right network
 
-Open **Sessions → Remote Access Settings…** on the host. Choose **Enable remote access**, enter the **Listen IP address** and **Listen port**, then select **Save**.
+Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Remote Access Settings…** on the host. Choose **Enable remote access**, enter the **Listen IP address** and **Listen port**, then select **Save**.
 
 You can also configure startup in `~/.config/graffitty/server.toml`.
 
@@ -28,7 +28,7 @@ An unavailable address prevents sharing. Update the setting if its Tailscale add
 A bare hostname uses `ws://` on port **7183**. An explicit `wss://` address uses
 TLS and defaults to **443**.
 
-On desktop, enter `ssh://user@computer` to connect through OpenSSH. SSH and WebSocket addresses for the same computer have separate entries. Use **Sessions** to select a session after login. A saved SSH entry remembers your selection for the next connection.
+On desktop, enter `ssh://user@computer` to connect through OpenSSH. SSH and WebSocket addresses for the same computer have separate entries. Use **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">)** to select a session after login. A saved SSH entry remembers your selection for the next connection.
 Saved passwords enter the device credential store after successful login.
 
 ## Understand encryption

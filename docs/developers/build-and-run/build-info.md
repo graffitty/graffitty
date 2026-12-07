@@ -1,6 +1,6 @@
 # Build information
 
-Open **Help → Info**, select the report and copy it (Cmd/Ctrl+C or the context menu; on Android, the system Copy) to include version information in a bug report:
+Open **Help (<img class="menu-icon" src="../../images/menu/circle-help.svg" alt="" width="18" height="18">) → Info**, select the report and copy it (Cmd/Ctrl+C or the context menu; on Android, the system Copy) to include version information in a bug report:
 
 - Graffitty version and Git revision.
 - Godot version and revision.

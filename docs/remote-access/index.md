@@ -6,7 +6,7 @@ The **Graffitty server** runs your terminals, browsers, and agents on the remote
 
 On the remote computer, enable sharing using **one** of these methods.
 
-**Desktop GUI** — Open **Sessions → Remote Access Settings…** and turn on **Enable remote access**. Enter the host’s LAN or Tailscale IP, leave the port at `7183`, choose a password mode, and select **Save**.
+**Desktop GUI** — Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Remote Access Settings…** and turn on **Enable remote access**. Enter the host’s LAN or Tailscale IP, leave the port at `7183`, choose a password mode, and select **Save**.
 
 **Configuration file** — Edit `~/.config/graffitty/server.toml` (or `$XDG_CONFIG_HOME/graffitty/server.toml`). Replace the example IP with the host’s LAN or Tailscale address.
 
@@ -28,7 +28,7 @@ gft server --listen 192.0.2.10:7183
 
 ### Connect from the other device
 
-1. Open **Sessions → Servers… → Add server**, or **Add server** on Android.
+1. Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers… → Add server**.
 2. Enter the host’s LAN or Tailscale address, port, and password.
 3. Select **Save and connect**. Use **Sessions** to switch sessions after login.
 
@@ -42,7 +42,7 @@ If you have SSH access to the remote computer, run this on your **client compute
 gft remote connect user@remote-host
 ```
 
-On desktop you can also enter `ssh://user@remote-host` in **Sessions → Servers… → Add server**. A successful CLI login saves the same address. The remote session opens in the current window. Select **This Computer** in **Sessions** to return to local work.
+On desktop you can also enter `ssh://user@remote-host` in **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers… → Add server**. A successful CLI login saves the same address. The remote session opens in the current window. Select **This Computer** in **Sessions** to return to local work.
 
 **Which port?** Only the SSH port (usually `22`) needs to be reachable from your client. When this command starts a Graffitty server, it opens a port on the remote computer’s loopback address (`127.0.0.1`). SSH carries your client’s traffic to the remote computer and forwards it to that local port. You can leave port `7183` closed in the firewall.
 

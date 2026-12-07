@@ -1,6 +1,6 @@
 # Resource Monitor
 
-Open **View → Resource Monitor** to compare panes. Use **View → Pane Status**
+Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Resource Monitor** to compare panes. Use **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Pane Status**
 for only the focused pane. Click a pane row to focus it.
 
 ## Arrange the list

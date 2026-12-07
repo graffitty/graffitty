@@ -6,11 +6,11 @@ On iPhone and iPad, tap **‹** immediately to the left of the tab strip’s **�
 
 ## Remember an SSH host
 
-On desktop, connect once with `gft remote connect user@computer` to save the SSH destination after login and show its session in the current window. You can also add or edit `ssh://user@computer` in **Sessions → Servers…**. A bare hostname uses WebSocket on port 7183.
+On desktop, connect once with `gft remote connect user@computer` to save the SSH destination after login and show its session in the current window. You can also add or edit `ssh://user@computer` in **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers…**. A bare hostname uses WebSocket on port 7183.
 
 An SSH entry keeps the destination and selected session across tunnel restarts. A direct WebSocket address for the same computer has a separate entry. Clicking it opens a fresh tunnel; key-based SSH connections open in the current app. Expand **Connection log** below the SSH server status to read live SSH output. Scroll over a long log with the trackpad or mouse wheel to read earlier lines inside the card. Collapse the log to return to the compact card.
 
-From **Sessions**, click **Connect** to open a saved SSH server in the background. If OpenSSH needs input, **Servers** opens and focuses the answer field so you can type immediately.
+From **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers…**, click **Connect** to open a saved SSH server in the background. If OpenSSH needs input, **Servers** opens and focuses the answer field so you can type immediately.
 
 If OpenSSH asks for an account password, a key passphrase, or confirmation of a host key, the prompt appears inside that server’s card, above the connection log. Standard SSH prompts use the app language. Hostnames, fingerprints, and custom challenges from the server appear as supplied. The password field is masked. Press **Enter** or click **↵** to submit, or click **×** to cancel.
 

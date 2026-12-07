@@ -1,6 +1,6 @@
 # Workspace windows
 
-Open **View → Multi-Monitor**, enable **Multi-Monitor**, choose the number of windows, and click **Apply**. Each window shows its own view of a tab. Choose **View → Monitor Extension** to spread one canvas across displays.
+Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Multi-Monitor**, enable **Multi-Monitor**, choose the number of windows, and click **Apply**. Each window shows its own view of a tab. Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Monitor Extension** to spread one canvas across displays.
 
 ## Give each monitor its own Main View
 
@@ -8,7 +8,7 @@ In **Multi-Monitor**, each tab has numbered subtabs. For example, two windows ca
 
 | To | Do this |
 | --- | --- |
-| Add or remove windows | Change **Number of Windows** in **View → Multi-Monitor** and click **Apply**. The total includes the original window. Closing a window updates the count. When only one window remains, Multi-Monitor turns off automatically. Several windows can share a display. |
+| Add or remove windows | Change **Number of Windows** in **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Multi-Monitor** and click **Apply**. The total includes the original window. Closing a window updates the count. When only one window remains, Multi-Monitor turns off automatically. Several windows can share a display. |
 | Choose a subtab | Right-click a tab label or press and hold it on a touchscreen. If another window shows the subtab you choose, the two windows swap views. |
 | Move panes between views | Drag a pane by its header to the destination canvas. Keyboard focus follows the drag across monitors. Release to type in the moved pane. To reach another tab, hover over its label first. Press **Esc** to cancel. |
 | Dock a panel on another monitor | Drag the panel by its header to an edge of the destination window. |
@@ -16,9 +16,9 @@ In **Multi-Monitor**, each tab has numbered subtabs. For example, two windows ca
 
 ## Extend one workspace across monitors
 
-Choose **View → Monitor Extension**. All windows share the same tab and focused pane. Move the windows to align their views. On Wayland, use the arrangement dialog to align the views.
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Monitor Extension**. All windows share the same tab and focused pane. Move the windows to align their views. On Wayland, use the arrangement dialog to align the views.
 
-Choose **View → Monitor Extension** again to open the arrangement dialog. Drag the numbered rectangles to adjust the layout, or choose **Stop extending** to return to one view. Closing an extension window also stops extending.
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Monitor Extension** again to open the arrangement dialog. Drag the numbered rectangles to adjust the layout, or choose **Stop extending** to return to one view. Closing an extension window also stops extending.
 
 ## Open, move or close a window
 

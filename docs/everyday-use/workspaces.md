@@ -21,7 +21,7 @@ Each tab keeps its own tiling and [spacing](../customize/configuration-workspace
 2. Drag a pane outside to stash it without closing.
 3. Drag its title inside the Main border and release where the tile preview appears. If the tab was floating, this pane becomes its first tile. Connected panes stay in the overview.
 
-Double-click a title to fit its pane. **View → Fit to Main Area** returns to Main. **View → Fit to All Panes** zooms out to show every pane of the tab; choose it again to go back.
+Double-click a title to fit its pane. **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Fit to Main Area** returns to Main. **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Fit to All Panes** zooms out to show every pane of the tab; choose it again to go back.
 
 ### Main View and Overview
 
@@ -29,12 +29,12 @@ Double-click a title to fit its pane. **View → Fit to Main Area** returns to M
   pan, a gesture, or a focus jump, as long as you did not zoom since. One
   keystroke is enough, and the window sizes Main again. This survives
   switching tabs.
-- **View → Overview**, a pinch, the wheel, or zooming back by hand stays in
+- **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Overview**, a pinch, the wheel, or zooming back by hand stays in
   Overview until **Fit to Main Area**. The blue Main border shows while you
   are away from Main.
 - In Overview, this window stops sizing Main for other devices.
 
-**View → Floating Pane Physics** lets floating panes push neighbors; disable it
+**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Floating Pane Physics** lets floating panes push neighbors; disable it
 to overlap them manually.
 
 ## Organize tabs
