@@ -101,18 +101,9 @@ func play() -> void:
 	await camera_at_rest()
 	await hold(2.0)
 	if OS.get_name() == "Windows":
-		# TrackPopupMenuEx runs a native modal loop. Capture/dismiss that owned
-		# menu from a helper; the main Godot thread cannot advance this replay.
-		var helper: String = get_script().resource_path.get_base_dir().path_join("../../windows/replays/native-menu.py")
-		OS.create_process("python", [ProjectSettings.globalize_path(helper), str(OS.get_process_id()), evidence])
-		for button in host.window_menu.get_child(0).get_children():
-			if button is MenuButton and button.get_popup() == host.popup_menus.get("View"):
-				await click(on(button))
-				break
-		var path := evidence.path_join("native-menu.json")
-		if check(FileAccess.file_exists(path), "The actual native View menu was captured"):
-			var native: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+		var menu := await capture_floating_menu("View", evidence.path_join("view-menu.png"))
+		if menu != null:
 			for entry in host.menu_entries:
 				if entry.label == "View::Floating Pane Physics":
-					check(not native.items[entry.index].checked, "The native menu shows physics unchecked for this tab")
+					check(not menu.is_item_checked(entry.index), "The View menu shows physics unchecked for this tab")
 	await capture_stage("per-tab-disabled")

@@ -1,11 +1,11 @@
 extends "input-settings.gd"
 
-func pointer_button(button: int, factor := 1.0, control := false) -> void:
+func pointer_button(button: int, factor := 1.0, control := false, move_pointer := true) -> void:
 	var terminal: Node = host.active_terminal()
 	var view: Control = host.workspace_view
 	var local: Vector2 = terminal.position + Vector2.ONE * float(terminal.cell_padding) + terminal.get_cell_size() * Vector2(8.5, 5.5)
 	var at: Vector2 = view.window_point(view.terminal_origin(host.pane_focus) + local * view.terminal_scale(host.pane_focus))
-	await point_at(at)
+	if move_pointer: await point_at(at)
 	var event := InputEventMouseButton.new()
 	event.device = REPLAY_POINTER_DEVICE
 	event.position = at
@@ -41,7 +41,7 @@ func play() -> void:
 	var before: int = terminal.get_ui_state().scroll_offset
 	await pointer_button(MOUSE_BUTTON_WHEEL_LEFT, 1.0 / 6.0)
 	check(terminal.get_ui_state().scroll_offset == before, "First partial horizontal wheel is accumulated")
-	await pointer_button(MOUSE_BUTTON_WHEEL_LEFT, 1.0 / 6.0)
+	await pointer_button(MOUSE_BUTTON_WHEEL_LEFT, 1.0 / 6.0, false, false)
 	check(terminal.get_ui_state().scroll_offset == before - 1, "Second partial horizontal wheel scrolls history exactly once")
 	var zoom: float = host.world.gesture_zoom
 	var anchors := [Vector2.ZERO, Vector2(800, 500), Vector2(1600, 1000)]

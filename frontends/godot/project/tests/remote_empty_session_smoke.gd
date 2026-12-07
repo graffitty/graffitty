@@ -57,6 +57,22 @@ func run() -> void:
 	for index in 10: client.connection.sessions_changed.emit()
 	await create_timer(.2).timeout
 	check(client.connection.creations == 1, "Repeated inventories do not create more sessions")
+	var original_chooser: Callable = client.server_chooser
+	var chooser_calls := [0]
+	client.server_chooser = func(): chooser_calls[0] += 1
+	var sibling := observer(descriptor)
+	if not check(await until(func(): return sibling.sessions_known), "Sibling creator receives the remote catalog"):
+		finish(); return
+	await sibling.request_action("session_new", {})
+	var next_session: String = sibling.workspace
+	if not check(await until(func(): return client.connection.available_sessions.size() == 2 and next_session != client.connection.workspace), "Sibling remote session is ready"):
+		finish(); return
+	await client.connection.request_action("session_kill", {"name": client.connection.workspace})
+	if not check(await until(func(): return client.connection.workspace == next_session and terminal_ready() and client.host.workspace_view.tab_bar.is_visible_in_tree()), "Closing a remote session shows the sibling terminal and tab bar"):
+		finish(); return
+	check(chooser_calls[0] == 0 and not client.dialog.visible, "Session fallback keeps the server chooser and login dialog closed")
+	sibling.disconnect_remote()
+	client.server_chooser = original_chooser
 	await client.connection.request_action("session_kill", {"name": client.connection.workspace})
 	if not check(await until(func(): return client.connection.workspace.is_empty() and client.connection.available_sessions.is_empty()), "Last session closes normally"):
 		finish(); return

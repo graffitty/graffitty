@@ -416,6 +416,7 @@ pub struct Chromium {
     render_demand: Option<Option<u32>>,
     /// How a main window was created; a stopped one is relaunched from it.
     restart_profile: Option<Profile>,
+    adapter_luid: Option<i64>,
     /// Tab URLs of the last running state, selected tab first.
     last_urls: Vec<String>,
 }
@@ -431,6 +432,7 @@ impl Chromium {
         tab: u64,
         url: String,
         profile: Profile,
+        adapter_luid: Option<i64>,
         settings: &crate::settings::Chromium,
         resources: Arc<terminal_resource_monitor::Service>,
     ) -> Result<Self> {
@@ -479,6 +481,10 @@ impl Chromium {
             .arg(&gpu_capture.control)
             .arg("--url")
             .arg(&url);
+        #[cfg(windows)]
+        if let Some(luid) = adapter_luid {
+            command.arg("--use-adapter-luid").arg(format!("{},{}", luid >> 32, luid as u32));
+        }
         command.arg("--gpu-endpoint").arg(&gpu_capture.endpoint);
         #[cfg(not(target_os = "macos"))]
         command.arg("--server-pid").arg(std::process::id().to_string());
@@ -512,6 +518,7 @@ impl Chromium {
             let runtime = runtime::Runtime::new(child, gpu_capture.listener.try_clone()?, directory, temporary, profile_lock, gpu_capture.control_directory.clone(), session_directory);
             let mut chromium = Self::window(id, owner, workspace, tab, id, runtime, gpu_capture, None, resources)?;
             chromium.restart_profile = Some(restart_profile);
+            chromium.adapter_luid = adapter_luid;
             return Ok(chromium);
         }
         #[cfg(not(target_os = "macos"))]
@@ -572,6 +579,10 @@ impl Chromium {
                     page_unresponsive: false,
                     capture: Some(gpu_capture),
                 };
+                #[cfg(windows)]
+                if !cdp.wait_for_first_page(&stopping)? {
+                    return Ok(());
+                }
                 let mut last_state = Value::Null;
                 let mut last_state_check = Instant::now() - Duration::from_secs(1);
                 while !stopping.load(Ordering::Relaxed) {
@@ -652,6 +663,7 @@ impl Chromium {
             worker: Some(worker),
             render_demand: None,
             restart_profile: Some(restart_profile),
+            adapter_luid,
             // Until its first tab list, it has the page it opened with.
             last_urls: vec![url],
         })
@@ -737,7 +749,7 @@ impl Chromium {
             }
         });
         Ok(Self{video:crate::chromium_video::Pipeline::new(),id,owner,session_id,main_window,runtime,workspace,tab,state,
-            pinned_title:String::new(),revision:0,results:HashMap::new(),tx,rx,input,latest_frame,capture,stop,worker:Some(worker),render_demand:None,restart_profile:None,last_urls:Vec::new()})
+            pinned_title:String::new(),revision:0,results:HashMap::new(),tx,rx,input,latest_frame,capture,stop,worker:Some(worker),render_demand:None,restart_profile:None,adapter_luid:None,last_urls:Vec::new()})
     }
     pub fn command(&self, ticket: u64, action: String, args: Value) -> Result<()> {
         self.tx
@@ -864,7 +876,7 @@ impl Chromium {
         let restorable = |url: &&String| url.starts_with("http://") || url.starts_with("https://") || url.as_str() == "about:blank";
         let mut urls = self.last_urls.iter().filter(restorable).take(32);
         let first = urls.next().cloned().unwrap_or_else(|| "about:blank".into());
-        let chromium = Self::new(self.id, self.owner, self.workspace.clone(), self.tab, first, profile, settings, resources)?;
+        let chromium = Self::new(self.id, self.owner, self.workspace.clone(), self.tab, first, profile, self.adapter_luid, settings, resources)?;
         // Queued until the replacement is ready. A new tab becomes the
         // selected one, so select the restored first page again afterwards.
         let mut reopened = false;
@@ -1183,6 +1195,30 @@ impl Cdp {
         }
         Ok(None)
     }
+    /// The Windows host connects its control pipe before initializing CEF.
+    /// Its first page has to exist before it can forward browser-level CDP.
+    #[cfg(windows)]
+    fn wait_for_first_page(&mut self, stopping: &AtomicBool) -> Result<bool> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut request = self.send("Graffitty.diagnostics", json!({}), None)?;
+        while !stopping.load(Ordering::Relaxed) {
+            if Instant::now() >= deadline {
+                return Err("Windows Chromium did not publish its first page within 90 seconds".into());
+            }
+            let Some(reply) = self.receive()? else { continue };
+            if reply["id"] != request { continue; }
+            if let Some(error) = reply.get("error").or_else(|| reply["result"].get("error")) {
+                return Err(error.to_string().into());
+            }
+            if reply["result"]["pageTargets"].as_array().is_some_and(|pages| !pages.is_empty()) {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(25));
+            request = self.send("Graffitty.diagnostics", json!({}), None)?;
+        }
+        Ok(false)
+    }
+
     fn call(&mut self, method: &str, params: Value, page: bool) -> Result<Value> {
         let id = self.send(method, params, page.then(|| self.session.clone()))?;
         let deadline = Instant::now() + Duration::from_secs(15);

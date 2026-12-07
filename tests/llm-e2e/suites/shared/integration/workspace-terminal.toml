@@ -26,3 +26,8 @@ tools = []
 [[stages]]
 name = "Inspect scrolling and input"
 tools = []
+
+[adapters.godot]
+kind = "godot-replay"
+replay = "../../godot/integration/replays/browser-pane-create.gd"
+coverage_gaps = ["Verify shell output, weighted split resizing, drag previews and tab transfer against rendered pixels and live process identities."]

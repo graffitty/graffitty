@@ -87,7 +87,7 @@ def run(command: list[str], directory: Path, logs: Path) -> int:
     if running:
         args = command[command.index("--") + 1 :] if "--" in command else []
         allowed = ("--workspace=", "--cwd=", "--working-directory=", "--shell=")
-        if any(arg not in ("--attach-session", "--reload") and not arg.startswith(allowed) for arg in args):
+        if any(arg not in ("--attach-session", "--new-session", "--reload") and not arg.startswith(allowed) for arg in args):
             raise RuntimeError("Close the running GUI before changing rendering or configuration startup options.")
         open_window(descriptor, args)
         print("[dev] Opened a window in the running Graffitty (shared remote listener).")

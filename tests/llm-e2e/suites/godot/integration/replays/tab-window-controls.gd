@@ -2,12 +2,13 @@ extends "remote-window-return.gd"
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var release: Callable=host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES)
 	var focused: String=host.pane_focus
 	var active: int=host.workspace_layout.active
 	var pid: int=host.active_terminal().get_shell_pid()
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to the new session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate!=host:other=candidate
@@ -28,13 +29,18 @@ func play() -> void:
 	check(bar.navigation.menu.visible,"All chooser opens actual list")
 	bar.navigation.menu.hide()
 	check(await app.move_workspace(other,host,other_id),"Move sibling tab into original window")
+	if not await until(func():return app.hosts.size()==1 and host.sessions.has(other_id),"Individual transfer rehomes sibling exactly once"):return
+	await owner_at_rest()
 	bar.navigation.all_tabs.pressed.emit()
 	await process_frame
+	var original_row := -1
 	for index in bar.navigation.menu.list.item_count:
 		if int(bar.navigation.menu.list.get_item_metadata(index))==active:
-			bar.navigation.menu.list.item_activated.emit(index)
+			original_row = index
 			break
-	if not await until(func():return app.hosts.size()==1 and host.sessions.has(other_id),"Individual transfer rehomes sibling exactly once"):return
+	if not check(original_row >= 0 and bar.navigation.menu.visible, "All chooser lists original tab after transfer"): return
+	bar.navigation.menu.list.item_activated.emit(original_row)
+	if not await until(func():return host.workspace_layout.active==active and host.pane_focus==focused,"All chooser selects original tab"):return
 	await camera_at_rest()
 	check(host.pane_focus==focused and host.active_terminal().get_shell_pid()==pid and host.workspace_layout.active==active,"All chooser restores original focused tab and shell")
 	check(host.sessions[other_id].term.get_shell_pid()==other_pid,"Transferred tab retains real shell PID")
@@ -52,13 +58,15 @@ func play() -> void:
 	await hold(.8)
 	var scroll: HScrollBar=bar.tabs.get_h_scroll_bar()
 	check(scroll.max_value>scroll.page,"Real tab strip overflows")
-	var end: float=scroll.value
-	bar.navigation.previous_tabs.pressed.emit()
-	await hold(.1)
-	var back: float=scroll.value
+	# Resizing can leave the strip at either edge. Start from the left, then
+	# exercise both navigation controls across the same visible range.
+	bar.tabs.scroll_horizontal = 0
+	var start: float = scroll.value
 	bar.navigation.next_tabs.pressed.emit()
-	await hold(.1)
-	check(back<end and scroll.value>back,"Previous and Next buttons move real overflow strip")
+	var end: float = scroll.value
+	bar.navigation.previous_tabs.pressed.emit()
+	var back: float = scroll.value
+	check(end > start and back < end, "Previous and Next buttons move real overflow strip")
 	bar.navigation.all_tabs.pressed.emit()
 	await hold(.1)
 	overlay.hide()

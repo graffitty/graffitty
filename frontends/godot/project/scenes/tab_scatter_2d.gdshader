@@ -2,6 +2,7 @@ shader_type canvas_item;
 render_mode unshaded;
 // Whole 2D transition panels: pane backings, chrome and depth-mode panes.
 // Flying letters and dust render in 3D (FlightOverlay3D, cell_shatter).
+#include "res://scenes/title_ink_coverage.gdshaderinc"
 uniform float progress = 0.0;
 uniform float depth_blur = 0.0;
 uniform float depth_alpha = 1.0;
@@ -16,9 +17,8 @@ const float CENTER_WEIGHT = 1.0 - 2.0 * (NEAR_WEIGHT + FAR_WEIGHT);
 
 // A macro, not a function: passing TEXTURE as a sampler argument fails to
 // compile in the headless renderer (no custom sampler for the builtin).
-#define BLUR_ROW(uv, dx) (texture(TEXTURE, (uv)) * CENTER_WEIGHT \
-      + (texture(TEXTURE, (uv) - 0.5 * (dx)) + texture(TEXTURE, (uv) + 0.5 * (dx))) * NEAR_WEIGHT \
-      + (texture(TEXTURE, (uv) - (dx)) + texture(TEXTURE, (uv) + (dx))) * FAR_WEIGHT)
+#define BLUR_PAIR(uv, offset) (texture(TEXTURE, (uv) - (offset)) + texture(TEXTURE, (uv) + (offset)))
+#define BLUR_ROW(uv, dx) (texture(TEXTURE, (uv)) * CENTER_WEIGHT + BLUR_PAIR(uv, 0.5 * (dx)) * NEAR_WEIGHT + BLUR_PAIR(uv, dx) * FAR_WEIGHT)
 
 void fragment() {
  vec4 ink = texture(TEXTURE,UV);
@@ -50,5 +50,5 @@ void fragment() {
   }
   ink = mix(ink, sum, smoothstep(0.45, 1.25, depth_blur));
  }
- COLOR = vec4(ink.rgb / max(ink.a,0.0001), ink.a * piece_alpha * depth_alpha);
+ COLOR = vec4(ink.rgb / max(ink.a,0.0001), ink.a * piece_alpha * depth_alpha * title_ink_coverage(UV.y));
 }

@@ -122,15 +122,35 @@ func run() -> void:
 	canvas.add_child(wire_layer)
 	canvas.move_child(wire_layer, 0)
 	overlay.pulses.clear()
-	overlay._message_transferred("t1", "t2", emitted.result.events[0].event_id)
-	# Use the True output with its configured symbol for the visual preview.
-	overlay.pulses[-1].key = "t1/True>t2/in"
-	overlay.pulses[-1].distance = 110.0
+	var preview: Dictionary = graph.emit_output("t1", {"output": "True", "payload": {"text": "Approved"}})
+	graph.ack("t2", preview.result.events[0].event_id, "delivered")
+	check(overlay.pulses.size() == 1, "The current True wire receives the preview delivery")
+	if not overlay.pulses.is_empty(): overlay.pulses[-1].distance = 110.0
 	# Built-in source sockets select their own behavior.
 	for mode in ["read", "send", "turn_completed"]:
 		overlay.sockets(true)["t2/" + mode].gui_input.emit(button(Vector2.ZERO, true))
 		overlay._input(button(overlay.port_center("t3/in", false), false))
 		check(graph.edges.has("t2/" + mode + ">t3/in"), "Built-in " + mode + " socket creates its own wire")
+	# Typing zoom can move one displayed pane far below its resting lane.
+	var resting := rects.duplicate()
+	resting.t2 = Rect2(700, 0, 400, 800)
+	resting.t3 = Rect2(0, 0, 400, 800)
+	var displayed := resting.duplicate()
+	displayed.t2 = Rect2(900, 500, 500, 1100)
+	overlay.sync(displayed, graph.edges.values(), project, true, resting)
+	var feedback: Dictionary = overlay.sheet_links.filter(func(link): return link.key == "t2/read>t3/in")[0]
+	var clear_of_panes := true
+	var level_return := false
+	for i in range(1, feedback.points.size()):
+		var start: Vector2 = feedback.points[i - 1]
+		var end: Vector2 = feedback.points[i]
+		for rect: Rect2 in [displayed.t2, displayed.t3]:
+			var corners := [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
+			for j in 4:
+				if Geometry2D.segment_intersects_segment(start, end, corners[j], corners[(j + 1) % 4]) != null: clear_of_panes = false
+		if start.x - end.x > 100 and is_equal_approx(start.y, end.y) and start.y > displayed.t2.end.y:
+			level_return = true
+	check(clear_of_panes and level_return, "Read feedback returns horizontally below both displayed terminals")
 	graph.nodes["t4"] = {"provider": "shell"}
 	graph.nodes["t5"] = {"provider": "adapter"}
 	rects["t4"] = Rect2(680, 40, 180, 100)

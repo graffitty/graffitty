@@ -323,10 +323,9 @@ func _plugin_entry(path: String) -> String:
 		return ""
 	var refused := _mount_world_pack(path, world)
 	if not refused.is_empty():
-		# A copy still being made is said once; switch_world retries.
-		if _pack_waiting.is_empty() or not _pack_copies.get(path, {}).get("said", false):
-			push_warning(refused + "; world not loaded" if _pack_waiting.is_empty() else refused)
-		if not _pack_waiting.is_empty(): _pack_copies[path].said = true
+		# A pending background copy is a normal part of opening a world.
+		if _pack_waiting.is_empty():
+			push_warning(refused + "; world not loaded")
 		return ""
 	# Imported scenes refer to texture UIDs as well as paths. Register only
 	# missing IDs, preserving every resource already owned by the host.
@@ -1913,13 +1912,7 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		entries.append({
 			"label": "View::Multi-Monitor",
 			"enabled": func(h): return preload("res://scenes/MonitorSubtabs.gd").available(h),
-			"checked": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
-			"action": func(h): preload("res://scenes/MonitorSubtabs.gd").toggle(h),
-		})
-		entries.append({
-			"label": "View::Number of Windows",
-			"enabled": func(h): return h.get_window().has_meta(&"monitor_subtabs"),
-			"action": func(h): h.get_window().get_meta(&"monitor_subtabs").arrange(),
+			"action": func(h): preload("res://scenes/MonitorSubtabs.gd").settings(h),
 		})
 		entries.append({
 			"label": "Sessions::Remote Access Settings…",

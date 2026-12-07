@@ -83,10 +83,11 @@ func play() -> void:
 	var fitted_zoom: float = view.navigation_zoom
 	var fitted_center: Vector2 = view.navigation_center
 	view.show_main()
+	await camera_at_rest()
 	host.focus_pane(second)
 	press_fit()
-	await hold(0.4)
-	check(is_equal_approx(view.navigation_zoom, fitted_zoom) and view.navigation_center.is_equal_approx(fitted_center), "Platform fit shortcut matches title double-click")
+	await camera_at_rest()
+	check(same_frame(frame(), {"zoom": fitted_zoom, "center": fitted_center}), "Platform fit shortcut matches title double-click (expected %s at %s, observed %s)" % [fitted_zoom, fitted_center, frame()])
 	check(host.pane_focus == second and view.moving.is_empty(), "Fit shortcut preserves focus without starting a drag")
 	view.inspect_pane(key)
 	view.show_main()

@@ -46,7 +46,7 @@ func _run() -> void:
 ## The live owner checkpoint of the session restored from saved window `index`,
 ## read through a connection that shows nothing.
 func windowless_session(app: Node, restore: Node, index: int, saved: Dictionary) -> Dictionary:
-	var link: Node = await restore._session_link(app.hosts.back().get_parent(), str(restore.restored_sessions[index]))
+	var link: Node = await restore._session_link(preload("res://scenes/remote/DesktopPresentation.gd").owner_of(app.hosts.back()), str(restore.restored_sessions[index]))
 	if link == null:
 		print("RESTORED SESSION MISSING: ", restore.restored_sessions[index])
 		return {}

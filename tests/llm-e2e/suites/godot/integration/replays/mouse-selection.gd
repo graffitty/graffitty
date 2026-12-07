@@ -94,9 +94,17 @@ func play() -> void:
 	check(copied()=="NO_SELECTION", "Font replacement clears old selection")
 	await button_at(Vector2(4.9,1.5),false)
 	await hold(.6)
-	await click_cell(Vector2(2.5,1.5))
-	await click_cell(Vector2(2.5,1.5))
-	check(copied()=="alpha-beta", "Fresh double click works after replacement")
+	# Resizing the grid may reflow the fixture text to a different row.
+	var lines := str(terminal.get_text(false).text).split("\n")
+	var word_cell := Vector2(-1,-1)
+	for row in lines.size():
+		var column := lines[row].find("alpha-beta")
+		if column >= 0: word_cell = Vector2(column + 2.5, row + .5)
+	if not check(word_cell.y >= 0, "The word remains visible after the font change"): return
+	await click_cell(word_cell)
+	await click_cell(word_cell)
+	var selected := copied()
+	check(selected == "alpha-beta", "Fresh double click at %s selects the word after replacement (received %s)" % [word_cell, selected])
 	snap("selection-after-font")
 	FileAccess.open(directory.path_join("finish"), FileAccess.WRITE).store_string("")
 	if check(await wait_file(directory.path_join("receipt.json")), "Selection reader completes"):

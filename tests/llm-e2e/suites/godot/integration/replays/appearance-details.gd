@@ -17,7 +17,6 @@ func apply_appearance(dialog: Node) -> void:
 	dialog.canceled.emit()
 	await process_frame
 	terminal.grab_focus()
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	await hold(.1)
 
 func cell_point(cell: Vector2) -> Vector2:
@@ -28,6 +27,12 @@ func cell_point(cell: Vector2) -> Vector2:
 func snap(name: String) -> void:
 	capture(name)
 	host.sessions[host.active_session_id].vp.get_texture().get_image().save_png(directory.path_join(name + "-terminal.png"))
+
+func await_window_focus(window: Window) -> bool:
+	var deadline := Time.get_ticks_msec() + 5000
+	while not window.has_focus() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	return check(window.has_focus(), "Native window receives keyboard focus")
 
 func play() -> void:
 	directory = OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
@@ -73,10 +78,18 @@ func play() -> void:
 	snap("appearance-details-selection-red")
 	await click(cell_point(Vector2(12.5,3.5)))
 	dialog = await open_appearance()
+	await apply_appearance(dialog)
+	await point_at(cell_point(Vector2(12.5,3.5)))
+	snap("appearance-details-before-outline")
+	var top := host.workspace_view.window_point(host.workspace_view.terminal_origin(host.pane_focus)) as Vector2
+	var header_regions := {"left": ceili(top.x), "bottom": floori(top.y), "tab_bottom": floori(host.workspace_view.tab_bar.get_global_rect().end.y)}
+	FileAccess.open(directory.path_join("header-regions.json"), FileAccess.WRITE).store_string(JSON.stringify(header_regions))
+	dialog = await open_appearance()
 	dialog.outline.button_pressed = true
 	dialog.numbers.text_outline_width.text = "1"
 	dialog.colors.text_outline_color.color = Color.RED
 	await apply_appearance(dialog)
+	await point_at(cell_point(Vector2(12.5,3.5)))
 	snap("appearance-details-outline")
 	dialog = await open_appearance()
 	dialog.outline.button_pressed = false
@@ -91,11 +104,6 @@ func play() -> void:
 	dialog.shape.select(0)
 	await apply_appearance(dialog)
 	if not await command("\u001b[?25h\u001b[2 q\u001b[8;12H", Vector2i(11,7)): return
-	snap("appearance-details-application-block")
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
-	await process_frame
-	snap("appearance-details-unfocused")
-	terminal.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("on"))
 	dialog.numbers.cursor_blink_interval_ms.text = "180"
@@ -103,12 +111,20 @@ func play() -> void:
 	await capture_blink("appearance-details-blink")
 	# A real scrollback row shifts the live cursor in the viewport.
 	var rows: int = terminal.get_grid_size().y
-	if not await command("\u001b[%d;1H\n\u001b[8;12H" % rows, Vector2i(11,7)): return
-	await hold(.15)
+	# Wait for a distinct cursor position on either side of the line feed so
+	# stale coordinates cannot acknowledge a command still in ConPTY.
+	if not await command("\u001b[%d;1H" % rows, Vector2i(0, rows - 1)): return
+	if not await command("\n\u001b[8;12H", Vector2i(11, 7)): return
 	var state: Dictionary = terminal.get_ui_state()
-	terminal.scroll_to_row(int(state.scroll_offset) - 1)
-	await process_frame
-	await capture_blink("appearance-details-scrolled-blink")
+	var bottom := int(state.scroll_total) - int(state.scroll_page)
+	if not check(bottom >= 1, "Real PTY produced a history row"): return
+	terminal.scroll_to_row(bottom - 1)
+	if not await until(func(): return terminal.get_ui_state().scroll_offset == bottom - 1, "Viewport scrolls exactly one history row"): return
+	# Scrolling acknowledges the offset before the renderer publishes the shifted grid.
+	var cell_size: Vector2 = terminal.get_cell_size()
+	var cursor_local := Vector2.ONE * float(terminal.cell_padding) + Vector2(11.5, 8.5) * cell_size
+	var cursor_center := Vector2i(terminal.get_global_transform_with_canvas() * cursor_local)
+	await capture_blink("appearance-details-scrolled-blink", cursor_center)
 	terminal.scroll_to_row(terminal.get_ui_state().scroll_total)
 	dialog = await open_appearance()
 	dialog.blink.select(Appearance.BLINK.find("off"))
@@ -126,6 +142,22 @@ func play() -> void:
 	dialog.canceled.emit()
 	await process_frame
 	check(host.world.terminal_config.background.alpha == 1, "Cancel discards unapplied appearance edits")
+	var window: Window = host.get_window()
+	if not await await_window_focus(window): return
+	snap("appearance-details-application-block")
+	var sibling := Window.new()
+	sibling.hide()
+	sibling.force_native = true
+	sibling.transient = true
+	sibling.size = Vector2i(160, 100)
+	window.add_child(sibling)
+	sibling.show()
+	sibling.grab_focus()
+	if not await await_window_focus(sibling): return
+	if not check(not window.has_focus(), "Terminal window loses focus"): return
+	await process_frame
+	snap("appearance-details-unfocused")
+	sibling.queue_free()
 	FileAccess.open(directory.path_join("appearance-metrics.json"), FileAccess.WRITE).store_string(JSON.stringify({"cell": [terminal.get_cell_size().x,terminal.get_cell_size().y],"padding":terminal.cell_padding}, "  "))
 	FileAccess.open(directory.path_join("finish"), FileAccess.WRITE).store_string("")
 	if check(await wait_file(directory.path_join("receipt.json")), "Appearance raw reader finishes"):
@@ -134,9 +166,30 @@ func play() -> void:
 	check(terminal.get_shell_pid() == pid, "Appearance preserves original shell")
 	release.call()
 
-func capture_blink(prefix: String) -> void:
+func capture_blink(prefix: String, visible_cursor := Vector2i(-1, -1)) -> void:
 	# Record distinct raster phases, not merely a preference flag.
-	await hold(.04)
-	snap(prefix + "-a")
-	await hold(.19)
-	snap(prefix + "-b")
+	var viewport: SubViewport = host.sessions[host.active_session_id].vp
+	var start := Time.get_ticks_msec()
+	var first_image := viewport.get_texture().get_image()
+	while visible_cursor.x >= 0:
+		var color := first_image.get_pixelv(visible_cursor)
+		if color.r > .8 and color.g < .2 and color.b < .2: break
+		if Time.get_ticks_msec() - start >= 3000:
+			check(false, "Scrolled viewport renders the cursor at row 9, column 12")
+			return
+		await RenderingServer.frame_post_draw
+		first_image = viewport.get_texture().get_image()
+	first_image.save_png(directory.path_join(prefix + "-a-terminal.png"))
+	root.get_texture().get_image().save_png(directory.path_join(prefix + "-a.png"))
+	var first := first_image.get_data()
+	var deadline := Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < deadline:
+		await RenderingServer.frame_post_draw
+		var next := viewport.get_texture().get_image()
+		if next.get_data() != first:
+			# Save this observed phase. Another forced draw could cross the
+			# next blink boundary on a slow GPU.
+			next.save_png(directory.path_join(prefix + "-b-terminal.png"))
+			root.get_texture().get_image().save_png(directory.path_join(prefix + "-b.png"))
+			return
+	check(false, "Cursor blink changes the rendered terminal within three seconds")

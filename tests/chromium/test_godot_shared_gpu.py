@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Godot Chromium pixels, resize and reconnect over shared GPU or video."""
 from __future__ import annotations
+import contextlib, tempfile, time
 import argparse, hashlib, json, os, pathlib, platform, subprocess, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -10,12 +11,41 @@ from e2e_background import prepare_background, background_failures
 from check_godot import failed
 
 
+@contextlib.contextmanager
+def forwarded_descriptor(env, owner):
+    """Put a separate byte-only process between Godot and the owner."""
+    descriptor = json.loads(owner.descriptor.read_text())
+    local_url = descriptor['local']['url']
+    if not local_url.startswith('ipc://'):
+        raise ValueError('Expected a private Unix socket')
+    with tempfile.TemporaryDirectory(prefix='gft-forward-', dir='/tmp') as temp:
+        socket = pathlib.Path(temp) / 'forward.sock'
+        relay = subprocess.Popen([sys.executable, str(ROOT / 'tests/conformance/unix_byte_relay.py'),
+                                  str(socket), local_url.removeprefix('ipc://')])
+        try:
+            deadline = time.monotonic() + 5
+            while not socket.exists():
+                if relay.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError('Unix forwarding process did not open its socket')
+                time.sleep(.02)
+            descriptor['local']['url'] = 'ipc://' + str(socket)
+            path = pathlib.Path(temp) / 'forward.json'
+            path.write_text(json.dumps(descriptor))
+            env['GRAFFITTY_SERVER_DESCRIPTOR'] = str(path)
+            yield
+        finally:
+            relay.terminate()
+            relay.wait(timeout=5)
+            env['GRAFFITTY_SERVER_DESCRIPTOR'] = str(owner.descriptor)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--evidence', type=pathlib.Path, required=True)
-    parser.add_argument('--server', type=pathlib.Path, default=ROOT/'target/debug/gft')
+    parser.add_argument('--server', type=pathlib.Path, default=os.environ.get('GRAFFITTY_TEST_SERVER', ROOT/'target/debug/gft'))
     parser.add_argument('--godot', default=os.environ.get('GRAFFITTY_TEST_GODOT', 'godot'))
     parser.add_argument('--headful', action='store_true')
+    parser.add_argument('--unix-relay', action='store_true')
     parser.add_argument('--transport', choices=['native-gpu','video'], default='native-gpu')
     parser.add_argument('--scenario', choices=['presentation','input','monitor-extension','monitor-subtabs','monitor-session-switch'], default='presentation',
                         help='Input uses synthetic events in the actual frontend, never desktop-wide input or the OS clipboard')
@@ -36,7 +66,9 @@ def main():
         parser.error('Linux frontend acceptance requires an explicit --ozone')
     if sys.platform == 'linux' and args.transport == 'native-gpu':
         parser.error('Linux Chromium has no shared GPU channel; use --transport video')
-    if args.transport == 'video' and sys.platform != 'linux':
+    if args.unix_relay and (sys.platform != 'darwin' or args.transport != 'video'):
+        parser.error('--unix-relay requires macOS and video transport')
+    if args.transport == 'video' and sys.platform != 'linux' and not args.unix_relay:
         parser.error('Video-only frontend acceptance currently targets Linux; use native-gpu for GPU/fallback acceptance')
     if args.scenario == 'input' and (args.transport != 'native-gpu' or args.window_lifecycle or args.display_movement):
         parser.error('Input scenario requires native-gpu without window/display lifecycle options')
@@ -89,7 +121,11 @@ def main():
     }}
     try:
         shell='pwsh.exe' if os.name=='nt' else '/bin/sh'
-        with PrivateServer(env,out,shell):
+        with contextlib.ExitStack() as stack:
+            owner = stack.enter_context(PrivateServer(env,out,shell))
+            if args.unix_relay:
+                stack.enter_context(forwarded_descriptor(env, owner))
+                report['forwarding'] = 'separate Unix byte relay'
             flags=[] if args.headful else prepare_background(env,out/'guard')
             if args.ozone: flags += ['--display-driver',args.ozone]
             command=[args.godot,'--path',str(args.project.resolve()),*flags,'--script',script,'--','--shell='+shell,'--no-plugin']

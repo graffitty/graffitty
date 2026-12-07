@@ -58,7 +58,7 @@ Use the `current` path so upgrades keep the entry working.
 
 ### Thunar
 
-Under **Edit → Configure custom actions**, add:
+Under **Edit (<img class="menu-icon" src="../images/menu/square-pen.svg" alt="" width="18" height="18">) → Configure custom actions**, add:
 
 | Field | Value |
 | --- | --- |

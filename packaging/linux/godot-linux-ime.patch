@@ -1,4 +1,4 @@
-Linux input methods for Godot 4.8-beta5 (apply after wayland-decorations.patch).
+Linux input methods for Godot 4.8-rc2 (apply after wayland-decorations.patch).
 
 X11: keep XIM focus on the input context window across window manager
 focus changes and input method restarts; keep commits made while the next

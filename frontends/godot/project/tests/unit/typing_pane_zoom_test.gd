@@ -157,6 +157,8 @@ func test_zoom_preference_round_trip_copy_validation_and_camera_independence() -
 
 class MarkerHost extends Node:
 	var world: Node
+	var pane_focus := ""
+	func is_chromium_pane(key: String) -> bool: return key.begins_with("c")
 
 
 func test_blue_selection_glow_scales_with_the_pane() -> void:

@@ -41,7 +41,8 @@ func play() -> void:
 	var receipt: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("receipt.json")))
 	check(receipt.text.is_empty(),"Font recovery and shaped selections send no stray terminal input")
 	if not await until(func():return "PRIVATE_INPUT_FINISHED" in str(terminal.get_text(false).text),"Raw reader returns control to original shell"):return
-	await type("Write-Output 'FONT_RECOVERY_ALIVE_147'{enter}")
-	await until(func():return Array(str(terminal.get_text(false).text).split("\n")).any(func(line):return line.strip_edges()=="FONT_RECOVERY_ALIVE_147"),"Original shell executes a new command after font recovery")
+	# Split the token so the typed command cannot satisfy the output check.
+	await type("Write-Output ('FONT_' + 'OK'){enter}")
+	await until(func():return "FONT_OK" in str(terminal.get_text(false).text),"Original shell executes a new command after font recovery")
 	check(terminal.get_shell_pid()==pid,"Recovery retains original shell PID")
 	stop_effects.call()

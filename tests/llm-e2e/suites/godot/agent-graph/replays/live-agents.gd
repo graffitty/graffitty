@@ -182,8 +182,8 @@ func expect_assistant(key: String, marker: String) -> void:
 					check(false, provider_blocker)
 					return
 			var screen := str(agents.claude.term.get_text(false).get("text", ""))
-			if "You've hit your session limit" in screen:
-				provider_blocker = "Claude account session limit; see terminal evidence for reset time"
+			if "You've hit your session limit" in screen or "You've hit your weekly limit" in screen:
+				provider_blocker = "Claude account usage limit; see terminal evidence for reset time"
 				check(false, provider_blocker)
 				return
 		if marker in assistant_text(key) and graph.nodes.get(key, {}).get("status") == "idle":

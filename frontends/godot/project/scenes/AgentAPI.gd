@@ -144,7 +144,16 @@ func chromium_info(chromium: Node) -> Dictionary:
 func dispatch(tab_id: int, method: String, params: Dictionary) -> Dictionary:
 	if method == "application.launch_info":
 		if tab_id >= 0: return error("forbidden", "Application capability required")
-		return {"result": {"fresh_sessions": true, "script_reload": application.has_node("DevScriptReload")}}
+		var windows := {}
+		for host in application.hosts:
+			if host.is_inside_tree() and host.get_window().visible:
+				windows[host.get_window().get_instance_id()] = true
+		return {"result": {"fresh_sessions": true, "script_reload": application.has_node("DevScriptReload"), "window_count": windows.size()}}
+	if method == "application.open_remote":
+		if tab_id >= 0: return error("forbidden", "Application capability required")
+		if not application.opens_windows(): return error("unsupported", "This client presents a single window")
+		if not params.get("args") is Array: return error("invalid_params", "Expected launch arguments")
+		return application.open_remote_launch(PackedStringArray(params.args))
 	if method == "application.open_window":
 		if tab_id >= 0:
 			return error("forbidden", "Application capability required")

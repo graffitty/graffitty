@@ -14,10 +14,12 @@ class FixtureCapture extends "res://scenes/input/DictationCapture.gd":
 
 class FixtureClient extends "res://scenes/input/ClientDictation.gd":
 	var uploads := 0
-	func _upload(upload: Dictionary, protocol: RefCounted) -> void:
+	func _upload(upload: Dictionary) -> void:
+		request = HTTPRequest.new()
+		add_child(request)
 		uploads += 1
 		assert(upload.headers.has("Authorization: Bearer fixture"))
-		_completed.call_deferred(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), '{"text":"final words"}'.to_utf8_buffer(), protocol)
+		_completed.call_deferred(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), '{"text":"final words"}'.to_utf8_buffer())
 
 func direct_openai() -> void:
 	for abort in [false, true]:
@@ -169,6 +171,8 @@ func play() -> void:
 	await hold(.3)
 	dictation._press()
 	audio(dictation, 480)
+	dictation._drag(Vector2.UP * 100)
+	dictation._drag(Vector2.ZERO)
 	dictation.press_started -= 500
 	dictation._release()
 	check(dictation.bar.visible and dictation.processing, "Release waits for final transcription")
@@ -179,6 +183,16 @@ func play() -> void:
 	await host.session_backend.connection.remote_call(source_id, "terminal.press", {"key":"Enter"})
 	await hold(.3)
 	check(FileAccess.get_file_as_string(output) == "안녕 final words", "Only the final corrected transcript is inserted once")
+	var submitted := output + ".submitted"
+	await host.session_backend.connection.remote_call(source_id, "pane.send", {"enter":true, "text":"read -r line; printf '%s' \"$line\" > '" + submitted + "'"})
+	await hold(.3)
+	dictation._press()
+	audio(dictation, 480)
+	dictation._drag(Vector2.UP * 100)
+	dictation._release()
+	await settled(dictation)
+	await hold(.3)
+	check(FileAccess.file_exists(submitted) and FileAccess.get_file_as_string(submitted) == "안녕 final words", "Sliding up submits the final transcript to the terminal")
 	# Latched recording's square sends into the originally focused chromium field.
 	var created: Dictionary = await host.session_backend.connection.remote_call(source_id, "chromium.create", {"url":"about:blank"})
 	var chromium_key: String = created.get("result", {}).get("chromium", "")
@@ -196,10 +210,11 @@ func play() -> void:
 	await hold(.5)
 	dictation._press()
 	check(dictation.capture.recording, "Stop tap keeps the microphone alive until release")
+	dictation._drag(Vector2.UP * 100)
 	dictation._release()
 	await settled(dictation)
 	var result: Dictionary = await chromium.request("cdp", {"method":"Runtime.evaluate", "params":{"expression":"document.querySelector('textarea').value", "returnByValue":true}})
-	check(result.get("result", {}).get("result", {}).get("value", "") == "안녕 final words", "Square stops and inserts the final text into Chromium once")
+	check(result.get("result", {}).get("result", {}).get("value", "") == "안녕 final words\n", "Sliding the square up inserts the final text and one Enter into Chromium")
 	# Lifecycle stop preserves a draft, and server incarnation changes block send.
 	host.focus_pane(source)
 	dictation._press()

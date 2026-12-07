@@ -35,10 +35,11 @@ func shortcut(owner: Node, redo := false) -> void:
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var releases: Array[Callable]=[]
 	releases.append(host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to its session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate!=host:other=candidate

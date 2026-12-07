@@ -9,7 +9,7 @@ func cli(command: String) -> void:
 	else:
 		await type('"$GRAFFITTY_BIN" tiling ' + command + " > /dev/null; printf '%s' $? > '" + marker + "'{enter}")
 	var deadline := Time.get_ticks_msec() + 10000
-	while not FileAccess.file_exists(marker) and Time.get_ticks_msec() < deadline:
+	while (not FileAccess.file_exists(marker) or FileAccess.get_file_as_string(marker).strip_edges().is_empty()) and Time.get_ticks_msec() < deadline:
 		await process_frame
 	var ok := FileAccess.file_exists(marker) and FileAccess.get_file_as_string(marker).strip_edges() == "0"
 	check(ok, "CLI finishes successfully: " + command)

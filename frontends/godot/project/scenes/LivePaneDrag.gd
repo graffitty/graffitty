@@ -12,7 +12,31 @@ var terminals := {}
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
 const ViewportUpdates := preload("res://scenes/TerminalViewportUpdates.gd")
 
-func present(view: Control, target: Control, held: Dictionary, key: String) -> void:
+var source_tab := -1
+var wire_origin := Vector2.ZERO
+var wire_snapshot := Node2D.new()
+
+## The source tab discards its retained wire entries when another tab opens.
+## Preserve its draw commands before the tab hover can replace them.
+static func capture_wires(view: Control, keys: Array) -> Array:
+	var strokes := []
+	for layer in [view.agent_links.wire_layer, view.chromium_links.wire_layer]:
+		for entry in layer.get_children():
+			if entry.get_meta(&"wire_pane", "") in keys and not entry.commands.is_empty() and not entry.is_queued_for_deletion():
+				strokes.append({"commands": entry.commands.duplicate(), "color": entry.modulate})
+	return strokes
+
+func present(view: Control, target: Control, held: Dictionary, key: String, tab: int, strokes: Array, origin: Vector2) -> void:
+	source_tab = tab
+	wire_origin = origin
+	if wire_snapshot.get_parent() == null:
+		add_child(wire_snapshot)
+		for stroke in strokes:
+			var wire := preload("res://scenes/GraphWireLayer.gd").new()
+			wire.frozen = true
+			wire.commands = stroke.commands
+			wire.modulate = stroke.color
+			wire_snapshot.add_child(wire)
 	source = view
 	anchor = key
 	rectangles = held
@@ -75,6 +99,9 @@ func _sync() -> void:
 	if not source.panes.has(anchor): return
 	var translation := Transform2D(0.0, rectangles[anchor].position - source.panes[anchor].position)
 	if not markers.transform.is_equal_approx(translation): markers.transform = translation
+	wire_snapshot.visible = source.host.workspace_layout.active != source_tab
+	wire_snapshot.position = rectangles[anchor].position - wire_origin
+	if wire_snapshot.visible: return
 	for layer in [source.agent_links.wire_layer, source.chromium_links.wire_layer]:
 		for entry in layer.get_children():
 			if rectangles.has(entry.get_meta(&"wire_pane", "")):

@@ -100,7 +100,13 @@ func play() -> void:
 	]:
 		await say("Hold a dragged window at the %s edge" % edge[0])
 		# Independent starting geometry makes the old Overview cutoff reproducible.
-		view.set_window_rect(key, Rect2(center - Vector2(240, 150), Vector2(480, 300)))
+		if host.workspace_layout.tab(host.workspace_layout.active).tree.get("tiling", false):
+			view.toggle_tiling()
+			await owner_at_rest()
+		var start_rect := Rect2(center - Vector2(240, 150), Vector2(480, 300))
+		view.set_window_rect(key, start_rect)
+		host.session_backend.commit_workspace(host)
+		await owner_at_rest()
 		view.show_main()
 		await camera_at_rest()
 		check(not view.boundary.visible, "%s: exact Main framing hides its outline" % edge[0])
@@ -108,6 +114,7 @@ func play() -> void:
 			await point_at(view.get_global_transform_with_canvas() * center)
 			await pinch(edge[4])
 			await camera_at_rest()
+		check(view.pane_rects[key].is_equal_approx(start_rect), "%s: floating pane starts at the requested size and position (%s)" % [edge[0], view.pane_rects[key]])
 		var region: Rect2 = view.overview_region()
 		var before: Vector2 = view.navigation_center
 		var zoom: float = view.navigation_zoom

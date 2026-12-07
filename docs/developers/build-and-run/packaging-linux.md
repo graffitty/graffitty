@@ -55,7 +55,7 @@ See [release validation, publication, and install layout](linux-release-checks.m
 ## Godot engine
 
 Linux bundles use the engine pinned in `packaging/godot-engines.toml`
-(4.8-beta5), not the development pin in `mise.toml`. The build checks out that
+(4.8-rc2), not the development pin in `mise.toml`. The build checks out that
 commit and builds the editor and export template with two patches:
 
 - `frontends/godot/modules/graffitty_wayland_frame/wayland-decorations.patch`

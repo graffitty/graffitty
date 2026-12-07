@@ -167,6 +167,7 @@ func _apply_video_frame(frame: VideoFrame.Header, bytes: PackedByteArray, arrive
 		# nor a reason to ask for another keyframe.
 		if Time.get_ticks_msec() < _video_retry_at:
 			return false
+		_video_retry_at = 0
 		if not key:
 			video_resets += 1
 			connection.reset_chromium_video(session_id)
@@ -215,6 +216,8 @@ func _new_video_decoder() -> RefCounted:
 ## This is not a codec failure: the codec stays negotiated and the last
 ## presented texture stays visible.
 func release_video_decoder() -> void:
+	_video_retry_at = 0
+	_video_start_failures = 0
 	if video_decoder == null: return
 	_drop_video_decoder()
 	video_waiting_key = true
@@ -316,6 +319,11 @@ func _reject_video(reason: String) -> void:
 
 func _update_frame() -> void:
 	if not failure_reason.is_empty(): return
+	# A static page may never send another frame after its first keyframe.
+	if _video_retry_at > 0 and Time.get_ticks_msec() >= _video_retry_at:
+		_video_retry_at = 0
+		if video_waiting_key and not stream_paused and not gpu_active:
+			connection.reset_chromium_video(session_id)
 	var previous_texture := texture
 	var previous_format := frame_format
 	if gpu != null:
@@ -660,6 +668,8 @@ func _exit_tree() -> void:
 
 
 func _reset_gpu() -> void:
+	_video_retry_at = 0
+	_video_start_failures = 0
 	gpu_generation += 1
 	gpu_active = false
 	gpu_frames = 0
@@ -696,9 +706,13 @@ func _begin_gpu(generation: int, peer: RefCounted, transport: Node) -> void:
 		return
 	gpu = stream
 	gpu_error = ""
-	var offer: Dictionary = await transport.request_action("chromium_gpu_offer", {
+	var params := {
 		"session": session_id, "mechanism": "d3d-shared-nt-v1" if OS.get_name() == "Windows" else "mach-iosurface-v1", "endpoint": stream.endpoint,
-	})
+	}
+	if OS.get_name() == "Windows":
+		var rd := RenderingServer.get_rendering_device()
+		params.adapter_luid = stream.receiver.adapter_luid(rd.get_driver_resource(RenderingDevice.DRIVER_RESOURCE_LOGICAL_DEVICE, RID(), 0))
+	var offer: Dictionary = await transport.request_action("chromium_gpu_offer", params)
 	if not _gpu_current(generation, peer): return
 	if offer.get("type") == "error":
 		reject_gpu(str(offer.get("message", "Shared texture offer rejected")))

@@ -6,8 +6,7 @@ class RecordingDesktop extends Desktop:
 	var ssh_args := PackedStringArray()
 	func _connect_ssh(profile: Dictionary, _in_new_window: bool) -> void: ssh_args = _ssh_arguments(profile)
 class App extends Node:
-	var show_servers_at_startup := false
-	func set_show_servers_at_startup(value: bool) -> void: show_servers_at_startup = value
+	pass
 class Connection extends Node:
 	signal state_changed(message: String)
 	signal changed
@@ -15,6 +14,12 @@ class Connection extends Node:
 	signal session_switched
 	signal code_required
 	var workspace := "$2"
+	var server_hostname := "fixture"
+	var server_username := "tester"
+	var server_platform := "linux"
+	var server_alias := ""
+	var ssh_profile_url := ""
+	var token := ""
 	var connected := true
 	var enabled := true
 	var status_source := "Connected"
@@ -88,13 +93,30 @@ func run() -> void:
 	client.settings = {"url": "ws://127.0.0.1:39871", "credential_id": "ssh:dev@fixture",
 		"name": "Fixture", "alias": "build", "transient": true, "token": "fixture-secret", "initial_session": "$1"}
 	auth.bind(client, client.connection, client.settings, false, func(error): failures.append(str(error)))
+	client.connection.authenticated.emit()
 	client.connection.session_switched.emit()
 	desktop.present(client)
-	check(auth.saved_connections().is_empty(), "Opening an SSH tunnel offers a profile without saving it")
+	check(auth.saved_connections().size() == 1, "Successful SSH login saves one profile automatically")
 	check(desktop.cards.size() == 1 and desktop.cards[0].card.address.text == "ssh://dev@fixture", "SSH card identifies the destination without its forwarded port")
-	desktop.cards[0].card.edited.emit()
+	var locale := TranslationServer.get_locale()
+	TranslationServer.set_locale("ko")
+	check(desktop.editor.endpoint.tr(desktop.editor.endpoint.placeholder_text) == "ws://host:7183 또는 ssh://user@host", "SSH address hint uses the Korean conjunction")
+	TranslationServer.set_locale(locale)
+	var ssh_card: Card = desktop.cards[0].card
+	ssh_card.show_actions()
+	ssh_card.edit.pressed.emit()
+	check(desktop.form.visible and desktop.editor.endpoint.text == "ssh://dev@fixture", "SSH uses the regular Edit form")
+	desktop.editor.label.text = "Edited fixture"
+	desktop.editor.label.grab_focus()
+	var submit := InputEventKey.new()
+	submit.keycode = KEY_ENTER
+	submit.pressed = true
+	desktop.push_input(submit, true)
+	submit.pressed = false
+	desktop.push_input(submit, true)
+	await settle()
 	var profiles: Array = auth.saved_connections()
-	check(profiles.size() == 1 and profiles[0].url == "ssh://dev@fixture" and profiles[0].get("initial_session") == "$2", "Explicit save records the attached session and stable destination")
+	check(profiles.size() == 1 and profiles[0].url == "ssh://dev@fixture" and profiles[0].get("initial_session") == "$2" and profiles[0].name == "Edited fixture", "Editing preserves the attached session and stable SSH destination")
 	check(not "39871" in JSON.stringify(profiles) and not "fixture-secret" in JSON.stringify(profiles), "Saved SSH profile excludes tunnel endpoint and token")
 	client.connection.workspace = "$3"
 	client.connection.session_switched.emit()
@@ -107,8 +129,19 @@ func run() -> void:
 	client.connection.enabled = false
 	desktop.connect_server(client, "ssh://dev@fixture")
 	check(desktop.ssh_args == PackedStringArray(["remote", "connect", "--stdio", "--workspace", "$3", "--alias", "build", "dev@fixture"]), "Sessions reopens saved SSH host through an owned tunnel with its session and alias")
+	desktop._edit(profiles[0])
+	desktop.editor.endpoint.text = "ssh://dev@new-fixture"
+	desktop._save(false)
+	await settle()
+	profiles = auth.saved_connections()
+	check(profiles.size() == 1 and profiles[0].url == "ssh://dev@new-fixture" and profiles[0].alias == "build", "Editing an SSH address moves the profile and keeps its alias")
+	desktop._edit({})
+	desktop.editor.endpoint.text = "ssh://-invalid"
+	desktop._save(false)
+	check(desktop.form.visible and not desktop.editor.form_status.text.is_empty() and auth.saved_connections().size() == 1, "Invalid SSH destinations stay in the editor")
+	desktop._cancel_edit()
 	client.connection.connected = true
-	auth.remove_connection({"url": "ssh://dev@fixture"})
+	auth.remove_connection({"url": "ssh://dev@new-fixture"})
 	client.connection.workspace = "$4"
 	client.connection.session_switched.emit()
 	check(auth.saved_connections().is_empty(), "Session switching cannot recreate a forgotten profile")

@@ -954,6 +954,7 @@ impl Server {
                 self.sessions[&id].tab,
                 url.into(),
                 profile,
+                params.get("adapter_luid").map(|v| v.as_i64().ok_or("Expected a Windows adapter LUID")).transpose()?,
                 &self.settings.chromium,
                 Arc::clone(&self.resources),
             )?;

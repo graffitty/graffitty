@@ -19,17 +19,20 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	if is_instance_valid(shade): shade.queue_free()
-	if is_instance_valid(dialog):
-		dialog.queue_free()
+	_clipboard_cancelled()
 
 
 func _clipboard_cancelled() -> void:
+	request_id = -1
 	if is_instance_valid(shade): shade.queue_free()
 	shade = null
-	if is_instance_valid(dialog): dialog.queue_free()
+	if is_instance_valid(dialog):
+		# Hiding an embedded modal restores focus to its parent. Release the
+		# exclusive child first so accessibility can focus that parent.
+		dialog.exclusive = false
+		dialog.hide()
+		dialog.queue_free()
 	dialog = null
-	request_id = -1
 
 
 func _clipboard_read_requested(id: int, _selection: String) -> void:
@@ -38,6 +41,7 @@ func _clipboard_read_requested(id: int, _selection: String) -> void:
 		return
 	request_id = id
 	dialog = ConfirmationDialog.new()
+	dialog.dialog_hide_on_ok = false
 	dialog.title = "Clipboard access"
 	var identity: String = terminal.get_ui_state().get("title", "")
 	if is_instance_valid(host):
@@ -61,14 +65,11 @@ func _clipboard_read_requested(id: int, _selection: String) -> void:
 
 
 func _answer(allow: bool) -> void:
-	if is_instance_valid(shade): shade.queue_free()
-	shade = null
+	if request_id < 0: return
+	var answered_id := request_id
+	_clipboard_cancelled()
 	if is_instance_valid(terminal):
-		terminal.answer_clipboard_read(request_id, allow)
-	if is_instance_valid(dialog):
-		dialog.queue_free()
-	dialog = null
-	request_id = -1
+		terminal.answer_clipboard_read(answered_id, allow)
 
 
 func _audible_bell() -> void:

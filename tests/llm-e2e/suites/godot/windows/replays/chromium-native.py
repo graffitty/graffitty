@@ -1,10 +1,13 @@
+# /// script
+# dependencies = ["windows-capture==2.0.1", "Pillow>=12,<13"]
+# ///
 """Capture and close only a test-owned Chromium native window."""
 import ctypes
 from ctypes import wintypes as w
 from pathlib import Path
 import sys
 import time
-from PIL import ImageGrab
+from PIL import Image
 
 pid = int(sys.argv[1])
 output = Path(sys.argv[2]).resolve()
@@ -35,17 +38,19 @@ if sys.argv[2] == "--activate":
     # The replay runs this helper on a worker, keeping Godot's UI responsive.
     user.SetWindowPos(windows[0], w.HWND(0), 0, 0, 0, 0, 0x4013)
     time.sleep(.1)
+    user.WindowFromPoint.argtypes = [w.POINT]
+    user.WindowFromPoint.restype = w.HWND
+    hit = user.WindowFromPoint(w.POINT(rect.left + 40, rect.top + 110))
+    hit_pid = w.DWORD()
+    user.GetWindowThreadProcessId(hit, ctypes.byref(hit_pid))
+    if hit_pid.value != pid:
+        raise SystemExit(f"Click point is outside the owned Godot window (hit PID {hit_pid.value})")
     user.SetCursorPos(rect.left + 40, rect.top + 110)
     user.mouse_event(0x0002, 0, 0, 0, 0)
     user.mouse_event(0x0004, 0, 0, 0, 0)
     user.SetForegroundWindow.argtypes = [w.HWND]
     activated = user.SetForegroundWindow(windows[0])
     user.GetForegroundWindow.restype = w.HWND
-    user.WindowFromPoint.argtypes = [w.POINT]
-    user.WindowFromPoint.restype = w.HWND
-    hit = user.WindowFromPoint(w.POINT(rect.left + 40, rect.top + 110))
-    hit_pid = w.DWORD()
-    user.GetWindowThreadProcessId(hit, ctypes.byref(hit_pid))
     foreground_pid = w.DWORD()
     user.GetWindowThreadProcessId(user.GetForegroundWindow(), ctypes.byref(foreground_pid))
     print("focus target", pid, "rect", (rect.left, rect.top, rect.right, rect.bottom), "click owner", hit_pid.value, "activation", activated, "foreground", foreground_pid.value, flush=True)
@@ -56,5 +61,42 @@ if sys.argv[2] == "--activate":
         raise SystemExit("The owned Godot window did not receive desktop focus")
     raise SystemExit(0)
 output.parent.mkdir(parents=True, exist_ok=True)
-ImageGrab.grab(bbox=(rect.left, rect.top, rect.right, rect.bottom), all_screens=True).save(output)
-if not user.PostMessageW(windows[0], 0x112, 0xF060, 0): raise ctypes.WinError(ctypes.get_last_error())
+# Windows Graphics Capture reads the compositor surface of this exact HWND.
+# PrintWindow and desktop BitBlt can return blank GPU content.
+from threading import Event
+from windows_capture import WindowsCapture
+
+capture = WindowsCapture(window_hwnd=windows[0], cursor_capture=False)
+finished = Event()
+matched = False
+
+@capture.event
+def on_frame_arrived(frame, control):
+    global matched
+    image = Image.fromarray(frame.frame_buffer[:, :, [2, 1, 0]])
+    samples = image.resize((32, 32))
+    count = sum(
+        abs(r - 32) <= 12 and abs(g - 64) <= 12 and abs(b - 176) <= 12
+        for r, g, b in samples.getdata()
+    )
+    if count >= 256:
+        image.save(output)
+        matched = True
+        finished.set()
+        control.stop()
+    elif not output.exists():
+        image.save(output)
+
+@capture.event
+def on_closed():
+    finished.set()
+
+try:
+    session = capture.start_free_threaded()
+    if not finished.wait(6):
+        session.stop()
+    if not matched:
+        raise SystemExit("The owned window capture did not show the blue page marker")
+finally:
+    if not user.PostMessageW(windows[0], 0x112, 0xF060, 0):
+        raise ctypes.WinError(ctypes.get_last_error())

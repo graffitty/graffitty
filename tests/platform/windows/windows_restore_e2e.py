@@ -5,28 +5,34 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / d) for d in ("tests/support",)]
+from e2e_bistro import installed_bistro, link_bistro
 from e2e_server import PrivateServer
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--godot", type=Path, required=True)
+    parser.add_argument("--project", type=Path, default=ROOT / "frontends/godot/project")
+    parser.add_argument("--godot", type=Path, default=os.environ.get("GODOT") or shutil.which("godot"))
     parser.add_argument("--shell", choices=["powershell.exe", "pwsh.exe"], default="powershell.exe")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows is required")
+    if args.godot is None:
+        parser.error("Set GODOT or supply --godot with the native executable")
     out = args.evidence.resolve()
     out.mkdir(parents=True, exist_ok=False)
     binary = Path(os.environ.get("GRAFFITTY_TEST_SERVER", ROOT / "target/debug/gft.exe")).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_", "CODEX_", "CLAUDE_"))}
     for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
         env[f"XDG_{kind}_HOME"] = str(out / kind.lower())
+    link_bistro(out / "data", installed_bistro())
     env["GRAFFITTY_BIN"] = str(binary)
     env["GRAFFITTY_CHECKPOINT_DIR"] = str(out / "history")
     config = out / "config/graffitty/server.toml"
@@ -54,7 +60,7 @@ def main():
         for tab in window["tabs"]:
             tab["tree"].update(physics=False, tiling_gap=8.0)
             tab["graph_visual"] = {"reroutes": {}, "routes": {}, "serial": 0}
-            tab["navigation"] = {"overview": True, "center": [460.0, 340.0], "zoom": 0.8}
+            tab["navigation"] = {"overview": True, "pan_only": False, "center": [460.0, 340.0], "zoom": 0.8}
         first = window["tabs"][0]["tree"]
         first["tiling"] = True
         first["tiles"] = {"axis": "h", "children": [
@@ -81,7 +87,7 @@ def main():
             handles = []
             with PrivateServer(phase_env, directory, None) as owner:
                 with (directory / "godot.log").open("w", encoding="utf-8") as log:
-                    process = subprocess.Popen([str(args.godot), "--path", str(ROOT / "frontends/godot/project"),
+                    process = subprocess.Popen([str(args.godot), "--path", str(args.project.resolve()),
                         "--script", "tests/checkpoint_restore_acceptance.gd", "--", "--restore-checkpoint=" + str(checkpoint)],
                         env=phase_env, stdout=log, stderr=subprocess.STDOUT)
                     try:
@@ -99,10 +105,16 @@ def main():
                 # others run without a window, so only it has a frame to check.
                 restored_windows = captured["windows"][-1:]
                 for actual_window, saved_window in zip(restored_windows, requested["windows"][:1]):
+                    # The frontend records the resolved pack path when a checkpoint names an installed world.
+                    expected_plugin = saved_window["plugin"]
+                    if expected_plugin == "bistro":
+                        assert Path(actual_window["plugin"]).samefile(installed_bistro() / "bistro.pck")
+                    else:
+                        assert actual_window["plugin"] == expected_plugin, actual_window["plugin"]
                     assert actual_window["size"] == saved_window["size"], (actual_window["size"], saved_window["size"])
                     assert actual_window["position"] == saved_window["position"], (actual_window["position"], saved_window["position"])
                 ready = json.loads(Path(requested["receipt"]).read_text(encoding="utf-8"))
-                assert ready["ok"] and len(ready["panes"]) == 6, ready
+                assert ready["ok"] and len(ready["panes"]) == sum(len(w["panes"]) for w in requested["windows"]), ready
                 panes = [p for w in captured["windows"] for p in w["panes"]]
                 pids = []
                 for pane in panes:
@@ -124,8 +136,22 @@ def main():
                 if not saved:
                     saved = sorted((out / "state").rglob("checkpoint-*.json"))
                 assert saved, "Real capability save did not create a private checkpoint"
-                assert len(saved) == (1 if phase == "before" else 2), "Unexpected checkpoint written"
-                checkpoint = saved[-1]
+                assert len(saved) == (2 if phase == "before" else 4), "Unexpected checkpoint written"
+                latest = {}
+                for path in sorted(saved, key=lambda item: item.name):
+                    document = json.loads(path.read_text(encoding="utf-8"))
+                    latest[document["tag"]] = (path, document)
+                assert set(latest) == {"runtime", "desktop"}, latest.keys()
+                global_windows = latest["runtime"][1]["windows"]
+                if phase == "before":
+                    # The CLI includes the detached session as well as the presented one.
+                    assert len(global_windows) == len(requested["windows"])
+                    assert sum(len(w["panes"]) for w in global_windows) == len(ready["panes"])
+                checkpoint, desktop = latest["desktop"]
+                assert len(desktop["windows"]) == len(captured["windows"])
+                for window, capture in zip(desktop["windows"], captured["windows"]):
+                    for field in ("plugin", "position", "size"):
+                        assert window[field] == capture[field], (field, window[field], capture[field])
                 acl_env = dict(phase_env, RESTORE_ACL_PATH=str(checkpoint))
                 # A runner hosted by PowerShell 7 may export its incompatible
                 # module path to the Windows PowerShell ACL inspection process.
@@ -169,7 +195,7 @@ $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     finally:
         for handle in handles:
             kernel.CloseHandle(handle)
-        binaries = (binary, args.godot, ROOT / "frontends/godot/project/addons/graffitty/bin/libgraffitty.windows.x86_64.dll")
+        binaries = (binary, args.godot, args.project / "addons/graffitty/bin/libgraffitty.windows.x86_64.dll")
         report["sha256"] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in binaries}
         (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report))

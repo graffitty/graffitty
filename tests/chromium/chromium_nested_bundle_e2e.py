@@ -5,6 +5,7 @@ Usage: python3 tests/chromium/chromium_nested_bundle_e2e.py <Chromium GPU Host.a
 Add --context-menu to exercise macOS Start/Stop Speaking (briefly plays audio).
 Add --select-menu to check captured HTML select cancellation, reopening and selection.
 """
+import argparse
 import contextlib
 import json
 from pathlib import Path
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from h264_roundtrip import verify_h264
 
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
@@ -26,7 +29,13 @@ def unregister(root):
 
 
 def main():
-    source = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--backend", choices=("chrome", "alloy"), default="chrome")
+    parser.add_argument("--select-menu", action="store_true")
+    parser.add_argument("--context-menu", action="store_true")
+    args = parser.parse_args()
+    source = args.bundle.resolve()
     # Clone the framework on APFS without changing the source or live sessions.
     with tempfile.TemporaryDirectory(prefix="/tmp/gft-nested-") as temporary, contextlib.ExitStack() as cleanup:
         root = Path(temporary)
@@ -54,6 +63,8 @@ def main():
             standalone = subprocess.run([str(binary)], capture_output=True, timeout=10)
             assert standalone.returncode == 0, (helper.name, standalone.stderr)
         print("PASS standalone helper relaunch exits cleanly")
+        fixture = root / "index.html"
+        fixture.write_text("<title>Nested bundle test</title><h1>Ready</h1>")
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(str(root / "control"))
             listener.listen()
@@ -61,10 +72,10 @@ def main():
             with (root / "stderr.log").open("w+", errors="replace") as log:
                 process = subprocess.Popen([
                     str(host / "Contents/MacOS/probe"),
-                    "--artifacts", str(root), "--profile", str(root / "profile"),
+                    "--backend", args.backend, "--artifacts", str(root), "--profile", str(root / "profile"),
                     "--server-control", str(root / "control"),
                     "--gpu-endpoint", str(root / "gpu"),
-                    "--url", "data:text/html,<title>Nested bundle test</title><h1>Ready</h1>",
+                    "--url", fixture.as_uri(),
                 ], stdout=log, stderr=log)
                 try:
                     connection, _ = listener.accept()
@@ -123,7 +134,9 @@ def main():
                         }, session)
                         assert result["result"]["value"] == "Ready", result
                         print("PASS nested app framework lookup, renderer startup, and CDP", flush=True)
-                        if "--select-menu" in sys.argv:
+                        call("Graffitty.capture", {"enabled": True})
+                        print("PASS H.264 encode and decode", verify_h264(call, session), flush=True)
+                        if args.select_menu:
                             deadline = time.monotonic() + 10
                             while not (windows := call("Graffitty.diagnostics")["windows"]):
                                 assert time.monotonic() < deadline
@@ -175,7 +188,7 @@ def main():
                                     "awaitPromise": True}, session)
                                 selected = expected
                             print("PASS embedded select menu, repeated reopening, disabled action, checked state, cancel and selection")
-                        if "--context-menu" in sys.argv:
+                        if args.context_menu:
                             call("Runtime.evaluate", {"expression": """
                                 const h = document.querySelector('h1');
                                 h.textContent = 'Chromium speech test. '.repeat(20);

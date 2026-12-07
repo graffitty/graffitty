@@ -132,6 +132,8 @@ static func collect(hosts: Array, saved: Array, include_local := false, hidden: 
 		var key := str(settings.get("url", ""))
 		if key.is_empty() or (not include_local and key.begins_with("ssh://")): continue
 		if groups.has(key):
+			if not groups[key].local and not str(settings.get("name", "")).strip_edges().is_empty():
+				groups[key].name = settings.name
 			if str(groups[key].get("platform", "")).is_empty(): groups[key].platform = settings.get("platform", "")
 			continue
 		groups[key] = {"id": key, "local": false, "name": Names.display(settings), "platform": settings.get("platform", ""), "connected": false, "sessions": [], "peer": null, "host": null}

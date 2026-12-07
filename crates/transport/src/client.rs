@@ -715,7 +715,11 @@ pub fn reorder_connections(path: &Path, source: &str, target: &str, before: bool
 
 /// Update the server identity without ever accepting credentials in
 /// the persisted document. Read failures must not overwrite the saved list.
-pub fn upsert_connection(path: &Path, mut connection: SavedConnection) -> Result<SavedConnection> {
+pub fn upsert_connection(path: &Path, connection: SavedConnection) -> Result<SavedConnection> {
+    put_connection(path, connection, None)
+}
+
+pub fn put_connection(path: &Path, mut connection: SavedConnection, previous: Option<&str>) -> Result<SavedConnection> {
     connection.url = saved_url(&connection.url)?;
     connection.validate()?;
     // Several windows can authenticate together. Reserve generated aliases in
@@ -723,6 +727,11 @@ pub fn upsert_connection(path: &Path, mut connection: SavedConnection) -> Result
     let _lock = connections_lock(path)?;
     let mut connections = load_connections(path)?;
     for entry in &mut connections { entry.url = saved_url(&entry.url)?; }
+    if let Some(old) = previous.map(saved_url).transpose()?.filter(|old| old != &connection.url) {
+        ensure!(!connections.iter().any(|entry| entry.url == connection.url), "Server is saved more than once");
+        let entry = connections.iter_mut().find(|entry| entry.url == old).context("Source server is not saved")?;
+        entry.url = connection.url.clone();
+    }
     if connection.alias.is_empty() {
         connection.alias = connections.iter()
             .find(|entry| entry.url == connection.url && !entry.alias.is_empty())
@@ -1311,6 +1320,29 @@ mod tests {
         assert!(serde_json::from_value::<SavedConnection>(json!({
             "name":"Build", "url":"wss://example.test", "workspace":"$0"
         })).is_err());
+    }
+
+    #[test]
+    fn editing_profile_address_preserves_alias_and_order_and_rejects_collisions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let first: SavedConnection = serde_json::from_value(json!({
+            "name": "First", "url": "ssh://one", "alias": "one"
+        })).unwrap();
+        let second: SavedConnection = serde_json::from_value(json!({
+            "name": "Second", "url": "ssh://two"
+        })).unwrap();
+        save_connections(&path, &[first.clone(), second.clone()]).unwrap();
+        let mut edited = first.clone();
+        edited.alias.clear();
+        edited.url = second.url.clone();
+        let bytes = fs::read(&path).unwrap();
+        assert!(put_connection(&path, edited.clone(), Some(&first.url)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        edited.url = "ssh://three".into();
+        let saved = put_connection(&path, edited, Some(&first.url)).unwrap();
+        assert_eq!(saved.alias, first.alias);
+        assert_eq!(load_connections(&path).unwrap(), vec![saved, second]);
     }
 
     #[test]

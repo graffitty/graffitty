@@ -747,15 +747,14 @@ state, and open it after authenticated topology arrives. Use only existing
 remembered credentials from the vault; missing/expired credentials or required
 verification must still use the normal sign-in flow. Never persist plaintext
 passwords in navigation state or resurrect a removed/transient server.
-New connection editors leave the session field blank. Blank/omitted session
-selection must never create or assign the name `main`: use a remembered/existing
-session, or the server's automatic name when none exists. Explicitly typed names
-still work. Existing named sessions are not silently renamed.
+Connect through the server editor, then choose a session in Sessions.
+Check that reconnecting resumes the remembered or server-selected session.
+When the server creates its first session, it assigns the name. Existing named
+sessions keep their names.
 Explicit Disconnect clears automatic startup selection. Opening the manager or
 editor while a connection is pending cancels automatic workspace opening, without
 terminating the connection. Returning from another app while deliberately on
-those pages must not force a switch to the workspace. Desktop startup preferences
-remain unchanged. Record phone/foldable and real process-recreation evidence;
+those pages must not force a switch to the workspace. On desktop, launching the app opens the workspace; use **Sessions → Servers…** to manage connections. Record phone/foldable and real process-recreation evidence;
 unit tests are not device lifecycle acceptance.
 
 ## UI-06 — Live microphone compression and stop/cancel boundaries
@@ -770,6 +769,11 @@ Stop during provider setup must retain queued Opus and its final codec tail.
 Cancel/slide-away must discard the stream, and a new recording must reset codec
 state. Queue stalls, malformed/out-of-order batches, incomplete final batches,
 and the ten-minute decoded duration limit must fail without submitting text.
+
+With a terminal reading one line, hold the floating microphone, dictate, slide up
+and release. The final transcript must complete exactly one line. Repeat in a
+Chromium textarea and check for one trailing newline. Sliding back before
+release inserts just the words. Sliding left cancels.
 
 Use `tests/android/dictation_e2e.py` for real Godot/server transport with synthetic capture
 and a provider fixture; it also asserts that the wire payload is compressed.

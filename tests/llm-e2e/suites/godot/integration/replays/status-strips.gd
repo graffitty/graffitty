@@ -38,7 +38,8 @@ func play() -> void:
 	await host.set_pane_title(PaneAddress.key(first),"Status Alpha")
 	host.create_terminal_window("","h")
 	var deadline := Time.get_ticks_msec()+10000
-	while host.sessions.size()<2 and Time.get_ticks_msec()<deadline:await process_frame
+	while (host.active_session_id == first or host.active_terminal() == null or host.active_terminal().get_shell_pid() <= 0) and Time.get_ticks_msec()<deadline: await process_frame
+	if not check(host.active_session_id != first and host.active_terminal() != null, "Newly focused pane attaches to the split session"): return
 	var second: int = host.active_session_id
 	await host.set_pane_title(PaneAddress.key(second),"Status Beta")
 	var keys: Array[String] = [PaneAddress.key(first),PaneAddress.key(second)]

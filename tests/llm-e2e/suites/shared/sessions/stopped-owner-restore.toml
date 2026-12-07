@@ -18,3 +18,10 @@ tools = []
 [[stages]]
 name = "Inspect restored layout and exercise every new shell"
 tools = []
+
+[adapters.godot]
+kind = "python"
+script = "../../../../platform/windows/windows_feature_acceptance.py"
+args = ["--suite", "stopped-owner-restore"]
+platforms = ["windows"]
+coverage_gaps = ["Inspect both shells\u2019 before and restored window captures and record the reviewed hashes."]

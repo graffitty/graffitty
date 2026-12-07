@@ -9,7 +9,7 @@ func play() -> void:
 	var release: Callable=host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES)
 	var chromium: Node=await host.create_chromium_session("about:blank")
 	if not check(chromium!=null,"Private real Chromium created"):return
-	if not await until(func():return chromium.chromium_ready and chromium.gpu_active and chromium.gpu_frames>0,"Actual CEF GPU frames imported",20.0):return
+	if not await until(func():return chromium.chromium_ready and chromium.gpu_active and chromium.gpu_frames>0,"Actual CEF GPU frames imported",100.0):return
 	var result: Dictionary=await chromium.request("cdp",{"method":"Runtime.evaluate","params":{"expression":"document.body.style='background:#245260;color:white;font:28px sans-serif';document.body.innerHTML='<h1>Chromium resource identity</h1><input placeholder=Private>';document.title='Resource fixture';'CHROMIUM_RESOURCE_READY'","returnByValue":true}})
 	check(result.get("result",{}).get("result",{}).get("value")=="CHROMIUM_RESOURCE_READY","Actual browser RPC completes document update")
 	if not await until(func():

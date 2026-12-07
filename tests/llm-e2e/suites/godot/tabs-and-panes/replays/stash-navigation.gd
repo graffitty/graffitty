@@ -66,7 +66,7 @@ func play() -> void:
 	var compact: Label = view.pane_titles[beta]
 	check(compact.get_viewport() == view.canvas and compact.is_visible_in_tree(), "Overview keeps the readable title on the world sheet")
 	check(compact.get_theme_font_size("font_size") == 20, "Overview preserves the title's natural font size")
-	var beta_header: Control = await hover_header(beta)
+	var beta_header: Control = view.panes[beta].header
 	var beta_actions: Array = ["filetree", "chromium", "split_right", "split_down"].filter(func(part): return beta_header.has_part(part))
 	check(beta_header.modulate.a == 1 and view.panes[beta].compact_header and beta_actions.is_empty()
 		and not view.panes[beta].secondary_split_at(beta_header.get_global_transform() * (beta_header.size * Vector2(0.6, 0.5))),

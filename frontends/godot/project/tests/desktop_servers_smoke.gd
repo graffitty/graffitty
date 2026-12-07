@@ -35,7 +35,7 @@ func run() -> void:
 	if not check(await until(func(): return local.host != null and local.host.active_terminal() != null), "Local workspace opens"):
 		quit(1); return
 	if "--scenario=startup" in OS.get_cmdline_user_args():
-		check(await until(func(): return root.get_node_or_null("Servers") != null and root.get_node("Servers").visible), "Saved startup preference opens Servers after relaunch")
+		check(root.get_node_or_null("Servers") == null, "Desktop reopens directly into the workspace")
 		check(local.connection.connected and local.host.active_terminal().get_shell_pid() > 0, "Startup manager preserves usable local workspace")
 		finish(); return
 	check(root.get_node_or_null("Servers") == null, "Desktop opens directly by default")
@@ -52,6 +52,7 @@ func run() -> void:
 	menus[0].action.call(host)
 	var manager: Node = root.get_node("Servers")
 	check(manager.visible and local.connection.connected, "Manager opens without detaching local shells")
+	check(manager.chooser.list_items.get_children().all(func(item): return not item is Button) and manager.chooser.connections.find_children("*", "CheckBox", true, false).is_empty(), "Desktop server list contains only remote cards and server controls")
 	check(manager.chooser.get_script() == preload("res://scenes/remote/ServerBrowserPage.gd"), "Desktop uses the shared Android server browser page")
 	manager.chooser.add_server.pressed.emit()
 	check(manager.form.visible and not manager.chooser.visible, "Add server opens the shared editor page instead of split-pane details")
@@ -89,13 +90,15 @@ func run() -> void:
 	check(await until(func(): return app.hosts.size() == 2), "Open in new window creates a second remote presentation")
 	var child: Node
 	for candidate in app.hosts:
-		if candidate != client.host: child = candidate.get_parent()
+		if candidate != client.host: child = preload("res://scenes/remote/DesktopPresentation.gd").owner_of(candidate)
 	if is_instance_valid(child):
 		check(child.get_window() != root and child.local_return == null, "New window has an independent presentation")
 		child.detach()
 		await process_frame
 		check(client.connection.connected, "Closing new window keeps the first connection alive")
-	manager._return_local()
+	app.present_desktop_client(local)
+	manager.bind_client(local)
+	manager.hide()
 	await process_frame
 	check(local.host == host and host.active_terminal().get_shell_pid() == pid and host.active_session_id == id, "Return restores the original local shell and tab")
 	check(is_equal_approx(host.workspace_view.navigation_zoom, .75), "Return restores local navigation")
@@ -119,13 +122,12 @@ func run() -> void:
 	check(await until(func(): return manager.client.connection.connected), "Forgotten server can reconnect in its existing window: " + manager.client.connection.status_source)
 	await process_frame
 	check(Authentication.saved_connections().is_empty(), "Reconnect does not recreate a forgotten server")
-	manager._return_local()
+	app.present_desktop_client(local)
+	manager.bind_client(local)
+	manager.hide()
 	await process_frame
 	manager.present(local)
 	check(local.connection.connected, "Forget and reconnect preserve the parked local workspace")
-	manager.startup.button_pressed = true
-	var preferences := ConfigFile.new()
-	check(preferences.load(app.presentation_path()) == OK and preferences.get_value("servers", "show_at_startup") == true, "Startup preference persists")
 	finish()
 
 func finish() -> void:

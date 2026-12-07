@@ -2409,6 +2409,13 @@ func drop_zone(screen: Vector2) -> Dictionary:
 var dock_insets := Vector4.ZERO # left, right, top, bottom
 var _region := preload("res://scenes/WorkspaceRegion.gd").new()
 
+# Parallax belongs to the moving panel. At either endpoint the world uses
+# its authored eye, independent of window dimensions and static chrome.
+func set_dock_camera_travel(edges: Vector4) -> void:
+	if not is_instance_valid(host.world) or not host.world.has_method("set_dock_camera_shift"): return
+	var center_shift := Vector2(edges.x - edges.y, edges.w - edges.z) * 0.5
+	host.world.set_dock_camera_shift(center_shift / size.max(Vector2.ONE))
+
 func set_dock_insets(value: Vector4) -> void:
 	if dock_insets.is_equal_approx(value): return
 	dock_insets = value
@@ -2912,6 +2919,7 @@ func show_main(preserve_fit := false) -> void:
 		host.world.fx_cfg.set_option("state." + state, "camera.zoom", 1.0)
 		host.world.fx_last_key = -1e6
 		host.world._settle_camera_at_rest()
+		host.world._apply_camera_fx()
 	refresh()
 
 

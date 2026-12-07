@@ -37,8 +37,24 @@ func play() -> void:
 	dialog.push_input(magnify,true)
 	await process_frame
 	check(view.navigation_zoom==zoom,"Monitor viewport does not forward zoom gestures to the workspace")
-	magnify.position=Vector2(100,700)
-	root.push_input(magnify,true)
+	var window: Window = host.get_window()
+	window.grab_focus()
+	if not await until(window.has_focus, "Main window receives focus after monitor gesture"): return
+	var area: Rect2 = view.pointer.get_global_rect()
+	var monitor_area := Rect2(dialog.position, dialog.size)
+	var point := Vector2.INF
+	for fraction in [Vector2(.2, .5), Vector2(.8, .5), Vector2(.5, .8)]:
+		var candidate: Vector2 = area.position + area.size * fraction
+		var screen: Vector2 = host.application.screen_point(window, candidate)
+		if not monitor_area.has_point(candidate if dialog.is_embedded() else screen):
+			point = candidate
+			break
+	if not check(point.is_finite(), "Main workspace exposes a point outside the monitor"): return
+	await click(point)
+	if not check(window.gui_get_hovered_control() == view.pointer, "Gesture targets the workspace pointer surface"): return
+	var main_gesture := magnify.duplicate() as InputEventMagnifyGesture
+	main_gesture.position = point
+	window.push_input(main_gesture, true)
 	await process_frame
 	check(view.navigation_zoom!=zoom,"Gesture in the main window still reaches workspace")
 	if monitor_only:
@@ -55,6 +71,7 @@ func play() -> void:
 	var paths: PackedStringArray=[directory.path_join("a'b 한글.txt"),directory.path_join("$(Write-Output EXECUTED).txt")]
 	for path in paths:FileAccess.open(path,FileAccess.WRITE).store_string("fixture")
 	var modal:=AcceptDialog.new()
+	modal.force_native = true
 	modal.dialog_text="File drops must not type behind this dialog."
 	host.add_child(modal)
 	modal.popup_centered()
@@ -71,8 +88,8 @@ func play() -> void:
 	var receipt: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("receipt.json")))
 	var quoted:=PackedStringArray()
 	for path in paths:quoted.append("'"+path.replace("'","''")+"'")
-	var expected: String="\u001b[200~"+" ".join(quoted)+"\u001b[201~"
-	check(receipt.text==expected,"Native file-drop signal sends exact PowerShell quotes, Unicode and bracketed paste without a trailing separator; modal drop sends nothing: "+receipt.utf8_hex)
+	var expected: String="\u001b[200~"+" ".join(quoted)+" \u001b[201~"
+	check(receipt.text==expected,"Native file-drop signal sends exact PowerShell quotes, Unicode and bracketed paste with one trailing space; modal drop sends nothing: "+receipt.utf8_hex)
 	check(terminal.get_shell_pid()==pid,"File drops keep original live shell")
 	FileAccess.open(directory.path_join("monitor-sample.json"),FileAccess.WRITE).store_string(JSON.stringify(monitor.snapshot()))
 	release.call()

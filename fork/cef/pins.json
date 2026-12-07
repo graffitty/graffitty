@@ -7,6 +7,6 @@
   "automate_sha256": "fe0c880fd2a91ac3ab4c82301f596295cecc1901e503507e36300a5b58578dcd",
   "output": "Release_GN_arm64",
   "target": "cef_framework",
-  "gn_defines": "dcheck_always_on=false is_official_build=false is_component_build=false symbol_level=0 blink_symbol_level=0 target_cpu=\"arm64\" use_remoteexec=false",
+  "gn_defines": "dcheck_always_on=false is_official_build=false is_component_build=false symbol_level=0 blink_symbol_level=0 target_cpu=\"arm64\" use_remoteexec=false proprietary_codecs=true ffmpeg_branding=\"Chrome\"",
   "validated_toolchain": {"xcode": "26.2", "xcode_build": "17C52", "macos_sdk": "26.2", "host_arch": "arm64"}
 }

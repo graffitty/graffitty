@@ -46,13 +46,24 @@ func switch_frames(index: int, moments: Dictionary) -> Dictionary:
 					at[name] = root.get_texture().get_image()
 					if name == "crossing":
 						# Push/Pull moves whole panes: no separate letters or dust.
-						at["whole"] = not host.world.tab_fx_out.is_empty() and not host.world.tab_fx_in.is_empty()
-						for layer in host.world.tab_fx_out + host.world.tab_fx_in:
-							at["whole"] = at["whole"] and layer.get_meta("depth_mode", false) and not layer.get_meta("glyph_layer", false)
+						if host.world.get("camera_2d") != null:
+							var outgoing: Node = host.world._transition_out
+							var incoming: Node = host.world._transition_in
+							at["whole"] = (is_instance_valid(outgoing) and is_instance_valid(incoming)
+								and outgoing.depth_mode and incoming.depth_mode
+								and outgoing.glyphs.is_empty() and incoming.glyphs.is_empty())
+						else:
+							at["whole"] = not host.world.tab_fx_out.is_empty() and not host.world.tab_fx_in.is_empty()
+							for layer in host.world.tab_fx_out + host.world.tab_fx_in:
+								at["whole"] = at["whole"] and layer.get_meta("depth_mode", false) and not layer.get_meta("glyph_layer", false)
 					if name == "assembled":
-						at["departed"] = not host.world.tab_fx_out.is_empty()
-						for layer in host.world.tab_fx_out:
-							at["departed"] = at["departed"] and layer._material().get_shader_parameter("fly") >= 1.0
+						if host.world.get("camera_2d") != null:
+							var outgoing: Node = host.world._transition_out
+							at["departed"] = is_instance_valid(outgoing) and outgoing.progress >= 1.0
+						else:
+							at["departed"] = not host.world.tab_fx_out.is_empty()
+							for layer in host.world.tab_fx_out:
+								at["departed"] = at["departed"] and layer._material().get_shader_parameter("fly") >= 1.0
 			return not flying[-1],
 	)
 	check(flying[0], "The switch animates from the first frame after the click")

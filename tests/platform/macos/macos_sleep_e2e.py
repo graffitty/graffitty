@@ -167,8 +167,9 @@ def server_check(root, env, chromium):
                         return reply["result"]
                 raise AssertionError(f"{method} timed out")
 
-            handle = call("chromium.create", url="about:blank")["chromium"]
-            browser_id = int(handle[1:])
+            created = call("chromium.create", url="about:blank")
+            handle = created["chromium"]
+            browser_id = created["id"]
             remote.action("subscribe", sessions=[browser_id])
             deadline = time.monotonic() + 45
             while browser_id not in remote.frames:

@@ -6,36 +6,21 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 from contextlib import contextmanager
 from windows_protocol_actions_e2e import ROOT, dashboard, private_station
 import windows_private_desktop
 
 
 @contextmanager
-def remote_owner(env, directory, binary, enabled):
+def remote_owner(env, directory, enabled):
     if not enabled:
         yield
         return
-    scratch = directory/'remote-owner'
-    scratch.mkdir()
-    descriptor = scratch/'server.json'
-    with (scratch/'server.log').open('wb') as log:
-        process = subprocess.Popen([str(binary), 'server', '--listen', '127.0.0.1:0',
-                                    '--connection', str(descriptor), '--auth-file', str(scratch/'auth.json')],
-                                   env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        try:
-            deadline = time.monotonic()+15
-            while not descriptor.exists() and process.poll() is None and time.monotonic()<deadline:
-                time.sleep(.03)
-            if not descriptor.exists(): raise RuntimeError('Private remote owner did not start')
-            env['GRAFFITTY_REMOTE_DESCRIPTOR'] = str(descriptor)
-            yield
-        finally:
-            if process.poll() is None:
-                subprocess.run(['taskkill.exe','/PID',str(process.pid),'/T','/F'],capture_output=True,timeout=15)
-            process.wait(timeout=5)
-            (scratch/'cleanup.json').write_text(json.dumps({'pid':process.pid,'exit_code':process.returncode}))
+    # Keep independent owner credentials and holder sockets separate from the
+    # local frontend's descriptor, including under long evidence paths.
+    with dashboard.PrivateServer(env.copy(), directory/'remote-owner', None, listen='127.0.0.1:0') as owner:
+        env['GRAFFITTY_REMOTE_DESCRIPTOR'] = str(owner.descriptor)
+        yield
 
 
 def main():
@@ -62,7 +47,7 @@ def main():
         template = dict(template)
         template['server_config'] = '[terminal]\nshell=' + json.dumps([template['shell'], '-NoLogo', '-NoProfile']) + '\nlogin_shell=false\nshell_integration=true\n'
         dashboard.configure_owner(template, env, directory)
-        with dashboard.PrivateServer(env, directory, None) as owner, remote_owner(env, directory, owner.binary, args.remote_owner):
+        with dashboard.PrivateServer(env, directory, None) as owner, remote_owner(env, directory, args.remote_owner):
             for index, stage in enumerate(stages):
                 stage_directory = directory if index == 0 else directory/'fresh-frontend'
                 stage_directory.mkdir(exist_ok=True)
@@ -78,6 +63,7 @@ def main():
     keep = {'GRAFFITTY_TEST_SERVER','GRAFFITTY_TEST_GODOT','GRAFFITTY_GODOT','GRAFFITTY_CHROMIUM_HOST'}
     env = {k:v for k,v in os.environ.items() if not k.startswith(('CODEX_','CLAUDE_')) and (not k.startswith('GRAFFITTY_') or k in keep)}
     for kind in ('CONFIG','STATE','CACHE','DATA'): env['XDG_'+kind+'_HOME']=str(directory/kind.lower())
+    dashboard.share_installed_bistro(directory / 'data')
     report = {'status':'FAIL','replay':str(replay),'scope':'Native projected events and private raw PTY; inspect captures separately'}
     try:
         command = [sys.executable,'-X','utf8',__file__,'--worker','--project',str(args.project.resolve()),'--replay',str(replay),'--evidence',str(directory),'--timeout',str(args.timeout)]

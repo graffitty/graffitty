@@ -29,7 +29,9 @@ through intermediate framing and lands with the panes at the same deadline:
 there is no settling tail after it. No complete live destination may appear
 beneath its arriving copy. At completion, replacing the transition with live
 panes must not jump or flash, and the camera rests on the destination's saved
-view. Switching to an earlier tab reverses the dolly: outgoing panes shrink
+view. On a zoomed destination, compare the focused pane’s outline on the last
+animated frame and the first live draw. Its rectangle and blue glow width must match.
+Switching to an earlier tab reverses the dolly: outgoing panes shrink
 away while the incoming ones pull in from in front.
 Include coloured and dim prompt text (for example, a coloured hostname). Its
 colour and antialiased edges must match at departure and at the arrival handoff;

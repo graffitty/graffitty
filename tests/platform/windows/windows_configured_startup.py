@@ -44,6 +44,7 @@ def main():
     hashes = {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     env = {k:v for k,v in os.environ.items() if not k.startswith(('CODEX_','CLAUDE_'))}
     for kind in ('CONFIG','STATE','CACHE','DATA'): env['XDG_'+kind+'_HOME']=str(directory/kind.lower())
+    dashboard.share_installed_bistro(directory / 'data')
     report = {'status':'FAIL'}
     try:
         command = [sys.executable,'-X','utf8',__file__,'--worker','--project',str(args.project.resolve()),'--evidence',str(directory)]

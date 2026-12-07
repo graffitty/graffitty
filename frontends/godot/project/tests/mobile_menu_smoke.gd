@@ -78,6 +78,17 @@ func run() -> void:
 	expect(menu.expand_button.get_global_rect().get_center().distance_to(menu.get_global_rect().get_center()) < .5, "Ellipsis button is centered inside the collapsed pill")
 	var closed_alpha := menu.surface.bg_color.a
 	await snapshot("collapsed")
+	# Headless root.push_input can bypass embedded windows. Deliver the mouse
+	# pair to the same transparent control that receives it on Windows.
+	var catcher: Window = menu.mover._catchers["menu"]
+	for pressed in [true, false]:
+		var mouse := InputEventMouseButton.new()
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.position = menu.expand_button.get_global_rect().get_center() - Vector2(catcher.position)
+		mouse.pressed = pressed
+		catcher.get_child(0).gui_input.emit(mouse)
+	expect(menu.expanded, "Desktop catcher expands the menu on release")
+	menu.set_expanded(false, false)
 	down(menu.expand_button)
 	expect(not menu.expanded, "Press waits for release before expanding")
 	up(menu)

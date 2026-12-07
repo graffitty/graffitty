@@ -6,7 +6,7 @@ terminal scrollback, or unsaved editor buffers.
 
 ## Save and restore
 
-On desktop, open **Sessions**:
+On desktop, open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">)**:
 
 - **Save checkpoint** saves all windows and their positions.
 - **Resume manual checkpoint** opens the saved workspace in one new window.
@@ -17,7 +17,7 @@ Restore opens one window, whatever the checkpoint holds:
 
 - The window shows the first saved session.
 - Every other saved session keeps running without a window. Open it from
-  **Sessions → All Sessions…**; its tabs, layout, browsers, and graph
+  **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → All Sessions…**; its tabs, layout, browsers, and graph
   connections are already in place.
 - Existing windows stay open.
 
@@ -78,17 +78,17 @@ commands as shells; only local history may relaunch commands.
 Free space on the server shown in the warning, then select **Retry**. If the
 warning says **Storage quota exceeded**, free space owned by the server user
 or increase that user's quota. The notification names each affected save. You can also find **Retry** in
-**View → Notifications** until the server saves successfully. Open terminals can continue showing output and
+**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications** until the server saves successfully. Open terminals can continue showing output and
 receiving input while Graffitty's recovery files cannot be written. Programs
 inside a terminal can still fail when they need to write their own files.
 
 A newly attached client sees the current warnings for that server. If the
 connection drops before the server reports a cause, a **Server disconnected** notification appears in the workspace.
-Repeated losses share one card. Open **View → Notifications** for the count
+Repeated losses share one card. Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications** for the count
 and affected server names. Retrying an offline server leaves the count unchanged. Graffitty detects storage failures during file operations
 without checking free space on a timer.
 
 If the device displaying a remote workspace cannot save its view, open
-**View → Notifications**. A warning identifies full storage or an exceeded
+**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications**. A warning identifies full storage or an exceeded
 quota on that device. Free space there and Graffitty retries the pending view
 at the next autosave.

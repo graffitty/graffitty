@@ -4,7 +4,8 @@ import json, os, pathlib, shutil, subprocess, tempfile, time
 from e2e_background import clear_background
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 class PrivateServer:
-    def __init__(self, env: dict[str, str], directory: pathlib.Path, shell: str | None, startup_timeout: float = 15):
+    def __init__(self, env: dict[str, str], directory: pathlib.Path, shell: str | None, startup_timeout: float = 15, *, listen: str | None = None):
+        self.listen = listen
         self.startup_timeout = startup_timeout
         self.env, self.directory, self.shell = env, pathlib.Path(directory).resolve()/'session-owner', shell
         self.process = None; self.log = None; self.short = None; self.linked = False
@@ -20,22 +21,25 @@ class PrivateServer:
         # and 108 on Linux and Windows. The product keeps that layout and
         # reports a state directory that is too deep.
         #
-        # A deep test directory therefore runs the server from a short private
-        # directory, linked from its place, and moves it back there on exit.
+        # A short private path keeps holder sockets addressable while the
+        # evidence directory remains available to the test.
         if len(os.fsencode(self.directory/'server.holder.00000000.sock')) >= 104:
             self.short = pathlib.Path(tempfile.mkdtemp(prefix='gft-e2e-', dir=None if os.name == 'nt' else '/tmp')).resolve()
-            if len(os.fsencode(self.short/'server.holder.00000000.sock')) >= 104:
+            socket_dir = self.short/'s' if os.name == 'nt' else self.short
+            if len(os.fsencode(socket_dir/'server.holder.00000000.sock')) >= 104:
                 self.short.rmdir()
                 raise RuntimeError(f'The temporary directory is too deep for a holder socket: {self.short}')
             self.directory.parent.mkdir(parents=True, exist_ok=True)
             if os.name == 'nt':
-                # A junction needs no privilege; a symbolic link does.
+                # Keep the log on its final volume. Windows processes can hold
+                # inherited log handles after exit, preventing a cross-drive move.
                 import _winapi
-                _winapi.CreateJunction(str(self.short), str(self.directory))
+                self.directory.mkdir(exist_ok=False)
+                _winapi.CreateJunction(str(self.directory), str(socket_dir))
             else:
                 self.directory.symlink_to(self.short, target_is_directory=True)
             self.linked = True
-            self.descriptor = self.short/'server.json'
+            self.descriptor = socket_dir/'server.json'
         else:
             self.directory.mkdir(parents=True, exist_ok=False)
             self.descriptor = self.directory/'server.json'
@@ -44,6 +48,7 @@ class PrivateServer:
         candidates = [pathlib.Path(explicit)] if explicit else [ROOT/'target/debug'/('gft'+suffix), ROOT/'target/release'/('gft'+suffix)]
         self.binary = next((p.resolve() for p in candidates if p.is_file()), None)
         if self.binary is None: raise RuntimeError('Build gft before running frontend E2E tests')
+        self.env.setdefault("GRAFFITTY_BIN", str(self.binary))
         self.env.update(GRAFFITTY_SERVER=str(self.binary), GRAFFITTY_SERVER_DESCRIPTOR=str(self.descriptor))
         self.log = (self.directory/'server.log').open('wb')
         try:
@@ -54,6 +59,7 @@ class PrivateServer:
             clear_background(owner_env)
             command = [str(self.binary),"server", '--connection',str(self.descriptor),
                        '--auth-file',str(self.directory/'auth.json')]
+            if self.listen is not None: command += ['--listen', self.listen]
             if self.shell is not None: command += ['--shell', self.shell]
             self.process = subprocess.Popen(command,
                 env=owner_env,stdin=subprocess.DEVNULL,stdout=self.log,stderr=subprocess.STDOUT)
@@ -92,7 +98,9 @@ class PrivateServer:
                 'exit_code':self.process.returncode,'stopped':True},indent=2)+'\n')
         if self.log is not None:self.log.close()
         if self.short is not None and self.linked:
-            # Removes the link, not what it points to.
-            if os.name == 'nt': self.directory.rmdir()
-            else: self.directory.unlink()
-            shutil.move(str(self.short), str(self.directory))
+            if os.name == 'nt':
+                self.descriptor.parent.rmdir()  # Remove only the junction.
+                self.short.rmdir()
+            else:
+                self.directory.unlink()
+                shutil.move(str(self.short), str(self.directory))

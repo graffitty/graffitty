@@ -50,13 +50,15 @@ func _init(transport: Node) -> void:
 	connection = transport
 	is_remote = true
 	connection.acknowledged.connect(_workspace_ack)
+	if connection.has_signal("authenticated"):
+		connection.authenticated.connect(_reset_transport_requests)
 	if connection.has_signal("session_switched"):
 		connection.session_switched.connect(_session_switched)
 
 
-func _session_switched() -> void:
-	# A late reply from the previous session must not rebase its queued layout
-	# edits against the newly attached session (revisions are session scoped).
+func _reset_transport_requests() -> void:
+	# A replacement socket cannot acknowledge work sent on the old one.
+	# The next topology supplies the base for new layout edits.
 	pending_edit = -1
 	pending_tab_edit.clear()
 	pending_operations.clear()
@@ -64,10 +66,14 @@ func _session_switched() -> void:
 	_seen_layouts.clear()
 	requested_grids.clear()
 	claiming.clear()
-	area_backends.clear()
 	tab_edit_retries = 0
 	attach_claim = true
 	observed_tab = -1
+
+
+func _session_switched() -> void:
+	_reset_transport_requests()
+	area_backends.clear()
 	held_claim = false
 
 

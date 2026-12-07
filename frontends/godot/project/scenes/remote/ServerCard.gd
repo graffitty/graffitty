@@ -8,6 +8,7 @@ signal remove_requested
 const Icons := preload("res://scenes/PaneIcons.gd")
 const Names := preload("res://scenes/remote/ConnectionName.gd")
 const DANGER := preload("res://scenes/UIAccent.gd").DANGER
+var content := VBoxContainer.new()
 var heading := Label.new()
 var address := Label.new()
 var status := Label.new()
@@ -28,7 +29,8 @@ func _init() -> void:
 	add_theme_stylebox_override("panel", _surface(Color("24252b"), 8, 12))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
-	add_child(row)
+	add_child(content)
+	content.add_child(row)
 	select.name = "ServerConnectionButton"
 	select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_style_action(select)
@@ -118,7 +120,7 @@ func _init() -> void:
 
 func _ready() -> void:
 	visibility_changed.connect(func():
-		if not is_visible_in_tree(): actions.hide())
+		if actions.is_inside_tree() and actions.visible and not is_visible_in_tree(): actions.hide())
 	get_viewport().size_changed.connect(actions.hide)
 	actions.popup_hide.connect(func():
 		if is_visible_in_tree(): more.grab_focus())

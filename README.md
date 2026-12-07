@@ -75,7 +75,7 @@ Or set it up from your computer, using SSH to reach it:
 gft remote connect user@remote-host
 ```
 
-Graffitty reuses a matching installation or runs its installer for your version and the remote OS and CPU. If the remote is offline, your computer uploads the release over SSH. See [remote access](https://docs.graffitty.com/remote-access/).
+After login, the desktop app shows the remote session in the current window and saves the SSH destination under **Sessions → Servers…**. Graffitty reuses an existing remote installation. On a host without Graffitty, it installs the release for your client version and the remote OS and CPU. If the host cannot download the release, your computer uploads it over SSH. See [remote access](https://docs.graffitty.com/remote-access/).
 
 ### Plain `ssh` from a Graffitty terminal
 
@@ -84,12 +84,6 @@ Graffitty uses Ghostty, so remote computers need its terminfo. Run this once per
 ```sh
 infocmp -x xterm-ghostty | ssh user@remote-host -- tic -x -
 ```
-
-## Start using Graffitty
-
-Open Graffitty from your application launcher, then follow the
-[first steps](https://docs.graffitty.com/start-here/getting-started/) and
-[keyboard shortcuts](https://docs.graffitty.com/start-here/shortcuts/).
 
 ## Agent integration
 

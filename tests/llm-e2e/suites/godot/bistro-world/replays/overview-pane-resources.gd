@@ -4,7 +4,7 @@ extends "../../tabs-and-panes/replays/stash-outside-main-area.gd"
 func play() -> void:
 	root.content_scale_size = Vector2i(1280, 800)
 	await hold(.3)
-	if not check(host.switch_world("bistro"), "Bistro opens from its menu manifest"): return
+	if not check(await switch_to_world("bistro"), "Bistro opens from its menu manifest"): return
 	_stay_awake()
 	await camera_at_rest()
 	if host.workspace_view.physics_enabled(): await view_menu("Floating Pane Physics")
@@ -52,7 +52,7 @@ func play() -> void:
 	await hold(.4)
 	var before := {}
 	for key in keys:
-		var hovered_header: Control = await hover_header(key)
+		var hovered_header: Control = view.panes[key].header
 		check(view.panes[key].compact_header and not hovered_header.has_part("chromium") and not hovered_header.has_part("split_right"), "%s hides its tiny toolbar" % key)
 		var header: Label = view.pane_titles[key]
 		check(header.text == view.panes[key].title_for_label(header) and header.get_theme_font_size("font_size") == 20, "%s preserves its original title and header height" % key)
@@ -97,18 +97,18 @@ func play() -> void:
 	# Busy for a fixed time, not a fixed amount of work: the monitor samples
 	# about once a second and counts only live processes, so a workload that
 	# finishes between samples on a fast machine would never be seen.
-	host.sessions[first_id].term.send_text(("python -c" if OS.get_name() == "Windows" else "python3 -c") + " 'import time; end = time.time() + 6; [0 for _ in iter(lambda: time.time() < end, False)]'\n")
+	var workload := "import time; from collections import deque; end = time.monotonic() + 12; deque(iter(lambda: time.monotonic() < end, False), maxlen=0)"
+	host.sessions[first_id].term.send_text(("python -c" if OS.get_name() == "Windows" else "python3 -c") + " '" + workload + "'\n")
 	var busy := false
-	until = overlay.clock + 8
-	while overlay.clock < until:
+	var sample_deadline := Time.get_ticks_msec() + 16000
+	while Time.get_ticks_msec() < sample_deadline:
 		var data: Dictionary = host.resource_monitor_for(first_id).snapshot()
-		if data.get("cpu_valid", false) and float(data.get("cpu_percent", 0)) > 5:
+		if data.get("cpu_valid", false) and float(data.get("cpu_percent", 0)) > 5 and str(view.pane_status[first].cpu).to_float() > 5:
 			busy = true
 			break
 		await process_frame
 	var running: Array = host.resource_monitor_for(first_id).snapshot().get("processes", []).map(func(process): return process.get("name"))
 	check(busy, "The unfocused pane reports real CPU activity (processes %s, screen %s)" % [running, terminal_text(first_id).strip_edges().right(300)])
-	await hold(.3)
 	check(str(view.pane_status[first].cpu).to_float() > 5 and str(view.pane_status[first].label).begins_with(".1 (%s)" % first), "The visible caption updates CPU for the correct unfocused pane (cpu %s, label %s)" % [view.pane_status[first].cpu, view.pane_status[first].label])
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://.cache/bistro-overview"))
 	(await screen_image()).save_png("res://.cache/bistro-overview/overview.png")

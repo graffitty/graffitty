@@ -951,6 +951,7 @@ fn open_in_chromium(
             tab,
             url,
             profile,
+            None,
             &server.settings.chromium,
             std::sync::Arc::clone(&server.resources),
         )?;

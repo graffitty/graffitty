@@ -29,6 +29,7 @@ func play() -> void:
 
 	if DisplayServer.get_name() != "headless":
 		await check_tab_bar_clip(view)
+		await check_title_handoff()
 
 
 func check_tab_bar_clip(view: Control) -> void:
@@ -63,3 +64,58 @@ func check_tab_bar_clip(view: Control) -> void:
 		check(visible_below > 100, "Workspace still renders below the tab strip")
 	view.tab_bar.offset_bottom = original_bottom
 	marker.queue_free()
+
+## A saturated title swatch makes the overlapping pixels identifiable while
+## the camera moves. Opaque PTY rows expose a reversed drawing order.
+func check_title_handoff() -> void:
+	await open_tabs(2)
+	for renderer in ["flat-2d", "flat-3d"]:
+		for index in [1, 0]:
+			await select_tab(index)
+			host.switch_world(renderer)
+			host.world.fx_enabled = true
+			host.set_tab_transition_effect("push_pull")
+			host.session_backend.commit_workspace(host)
+			await owner_at_rest()
+		var view: Control = host.workspace_view
+		var pane: Control = view.panes[host.pane_focus]
+		var term: Control = host.sessions[host.active_session_id].term
+		term.send_text("printf '\\033[42m\\033[2J\\033[H'\r")
+		await camera_at_rest()
+		view.overview = true
+		view.navigation_center = pane.position + pane.size * .5
+		view.navigation_zoom = .25
+		view._apply_navigation()
+		await hold(.5)
+		var title: Label = view.pane_titles[host.pane_focus]
+		var marker := ColorRect.new()
+		marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		marker.color = Color.MAGENTA
+		var overlap_start: float = (pane.body.position.y - title.position.y) / title.scale.y
+		marker.position = Vector2(0, ceilf(overlap_start) + 1)
+		marker.size = Vector2(minf(80, title.size.x), floorf(title.size.y - marker.position.y))
+		check(marker.size.y >= 2, renderer + ": the readable title overlaps the PTY at 25% zoom")
+		title.add_child(marker)
+		await point_at(tab_grip(1))
+		var corner := on(marker, Vector2.ZERO)
+		var area := Rect2(corner, on(marker, Vector2.ONE) - corner).abs().grow(12)
+		var frames := await frames_during(tap, func(): return host.world.tab_fx_t > 0.0, 2, 120)
+		check(host.world.tab_fx_t > 0.0, renderer + ": tab animation starts")
+		var live := marker_pixels(frames[0], area)
+		for index in [1, frames.size() - 1]:
+			var flying := marker_pixels(frames[index], area)
+			check(live > 20 and flying >= live * .9,
+				"%s: the title stays above the PTY through the first motion (%d of %d pixels)" % [renderer, flying, live])
+		marker.queue_free()
+		await camera_at_rest()
+
+
+func marker_pixels(image: Image, area: Rect2) -> int:
+	var density := Vector2(image.get_size()) / root.get_visible_rect().size
+	var rect := Rect2i(Rect2(area.position * density, area.size * density)).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	var count := 0
+	for y in range(rect.position.y, rect.end.y):
+		for x in range(rect.position.x, rect.end.x):
+			var pixel := image.get_pixel(x, y)
+			if pixel.r > .65 and pixel.b > .65 and pixel.g < .25: count += 1
+	return count

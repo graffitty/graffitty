@@ -5,7 +5,7 @@ see [Configuration](configuration.md) for its location.
 
 ## Choose a world
 
-Pick a world under **View → World**. Flat 2D and Flat 3D come with the app.
+Pick a world under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World**. Flat 2D and Flat 3D come with the app.
 On desktop, the menu also lists installed worlds, including
 [Bistro](#install-the-bistro-world) and [other downloaded worlds](#add-a-downloaded-world). To open
 one every time, [set the default world](#set-the-default-world).
@@ -23,7 +23,7 @@ gft world install bistro
 This downloads the latest release into the `worlds` folder (see
 [Add a downloaded world](#add-a-downloaded-world)) after checking it against
 the release's `SHA256SUMS`. Add `--version <tag>` for a specific release.
-Restart Graffitty and choose **View → World → Bistro**.
+Restart Graffitty and choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Bistro**.
 
 App updates don't update Bistro. To update it, run the same command again and
 restart; it replaces the whole `bistro` folder.
@@ -46,7 +46,7 @@ If `XDG_DATA_HOME` is set, use `$XDG_DATA_HOME/graffitty/worlds` instead
 
 1. Download the world's zip. Pick the release made for your Graffitty version.
 2. Extract it into the `worlds` folder.
-3. Restart Graffitty and choose the world under **View → World**.
+3. Restart Graffitty and choose the world under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World**.
 
 Only install worlds from sources you trust: a world runs scripts inside
 Graffitty.
@@ -68,7 +68,7 @@ Set `path` in `client.toml` to the world Graffitty opens with, then restart:
 path = "flat-2d"
 ```
 
-Graffitty opens in Flat 2D by default on every platform. Choose **View → World → Flat 3D** for depth effects, or set `path = "flat-3d"` to start there each time.
+Graffitty opens in Flat 2D by default on every platform. Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Flat 3D** for depth effects, or set `path = "flat-3d"` to start there each time.
 
 For an installed world, use its id. For example, to start in Bistro:
 
@@ -101,7 +101,7 @@ Set gap or corner radius to `0` for no gap or square corners.
 
 - Pinch, or **Cmd+scroll** on macOS / **Ctrl+scroll** elsewhere, to zoom.
 - Right-button drag to pan.
-- Choose **View → Main Area** to reset framing.
+- Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Main Area** to reset framing.
 
 Each tab remembers its view. Rename panes and tabs with `gft pane rename`
 and `gft tab rename`; omit the name to resume automatic titles.
@@ -136,7 +136,7 @@ the session's font size and cell metrics.
 
 ## Reduce motion or frame rate
 
-Choose **View → Tab Transition / Session Transition → None** to stop transition motion.
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Tab Transition / Session Transition → None** to stop transition motion.
 See the [effects gallery](effects.md) for other choices.
 
 ```toml

@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument(
         "--scenario",
-        choices=("all", "frame", "rapid-switch", "window", "merge", "placement", "close", "close-server", "close-bounds", "close-selection", "search"),
+        choices=("all", "frame", "rapid-switch", "window", "merge", "placement", "close", "close-server", "close-policy", "close-bounds", "close-selection", "search"),
         default="all",
     )
     parser.add_argument(
@@ -39,7 +39,8 @@ def main():
     directory.mkdir(parents=True, exist_ok=False)
     results = []
     for scenario in (
-        ("frame", "rapid-switch", "window", "merge", "placement", "close", "close-server", "close-bounds", "close-selection", "search") if args.scenario == "all" else (args.scenario,)
+        ("frame", "rapid-switch", "window", "merge", "placement", "close", "close-server", "close-bounds", "close-selection", "search") if args.scenario == "all" else
+        ("close", "close-server") if args.scenario == "close-policy" else (args.scenario,)
     ):
         evidence = directory / scenario
         evidence.mkdir()

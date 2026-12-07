@@ -1,7 +1,6 @@
 Run the `tabs-and-panes/pane-repulsion` replay without native desktop input. Inspect every retained image; telemetry alone cannot prove visible pane motion. Its equivalent control
 is **View → Floating Pane Physics**. On Windows the replay captures the actual
-native menu in `native-view-menu.png` and its checked state in `native-menu.json`;
-an owned-process helper dismisses the native modal loop. Review the timed motion
+floating View menu in `view-menu.png` and checks the item directly. Review the timed motion
 PNGs, typing-pinned/resumed frames and tiled frame alongside the movie. Input
 must pin the active pane even when visual typing effects are disabled.
 

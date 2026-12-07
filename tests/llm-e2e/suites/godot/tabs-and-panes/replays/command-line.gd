@@ -85,11 +85,11 @@ func play() -> void:
 	check(host.workspace_layout.active == host.workspace_layout.tabs[0].id and host.pane_focus == panes[1], "1.2 focuses tab one's second pane")
 	await say("Pane IDs jump the same way")
 	await keys("ctrl+a")
-	await type(panes[0])
+	await type("%" + str(PaneAddress.id(panes[0])))
 	check(host.command_line_open() and line() == panes[0], "Prefix % opens the line with the pane ID typed")
 	await keys("enter")
 	await owner_at_rest()
-	check(host.pane_focus == panes[0], "%ID focuses that pane")
+	check(host.pane_focus == panes[0], "The stable terminal ID focuses that pane")
 	await say("Overview identifies panes by position and stable ID; FitToMainArea animates home")
 	var view: Control = host.workspace_view
 	view.show_overview()

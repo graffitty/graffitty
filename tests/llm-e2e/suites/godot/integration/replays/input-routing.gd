@@ -20,6 +20,11 @@ func press_key(code: int, unicode := 0) -> void:
 		host.sessions[host.active_session_id].vp.push_input(event, true)
 		await process_frame
 
+func until(condition: Callable, label: String, seconds := 15.0) -> bool:
+	var deadline := Time.get_ticks_msec()+int(seconds*1000)
+	while not condition.call() and Time.get_ticks_msec()<deadline: await process_frame
+	return check(condition.call(), label)
+
 func wait_file(path: String) -> bool:
 	var deadline := Time.get_ticks_msec() + 15000
 	while not FileAccess.file_exists(path) and Time.get_ticks_msec() < deadline:
@@ -40,7 +45,7 @@ func play() -> void:
 	config.key_sequences = [Config.KeySequence.new([KEY_G, KEY_G], "send_text:SEQ"), Config.KeySequence.new([Config.LEADER, KEY_F], "send_text:LEAD")]
 	var table := Config.KeyTable.new()
 	table.bindings = [Config.KeyBinding.new(KEY_R, "send_text:TABLE")]
-	table.timeout_ms = 200
+	table.timeout_ms = 1000
 	config.key_tables["once"] = table
 	config.modal_key_bindings.search.append(Config.KeyBinding.new(KEY_F9, "cancel"))
 	check(config.validate().is_empty(), "Configured key routes validate")
@@ -58,7 +63,7 @@ func play() -> void:
 	await press_key(KEY_R, 114)
 	await press_key(KEY_R, 114)
 	await press_key(KEY_T, 116)
-	await hold(.35)
+	await hold(float(table.timeout_ms) / 1000.0 + .2)
 	await press_key(KEY_R, 114)
 	await press_key(KEY_F8)
 	check(terminal.get_ui_state().modal == "search", "Configured key opens real terminal search")

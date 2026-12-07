@@ -99,6 +99,8 @@ func macos_native_menu(at: Vector2) -> void:
 	DirAccess.make_dir_recursive_absolute(directory)
 	var spec := directory.path_join("selection.json")
 	var menu: PopupMenu = pane.chromium_context_menu
+	var chosen := {"id": -1}
+	menu.id_pressed.connect(func(id): chosen.id = id, CONNECT_ONE_SHOT)
 	var prepare := func(value: Dictionary):
 		var index := 0
 		var selected := -1
@@ -110,8 +112,14 @@ func macos_native_menu(at: Vector2) -> void:
 	chromium.context_menu_requested.disconnect(menu.display)
 	chromium.context_menu_requested.connect(prepare, CONNECT_ONE_SHOT)
 	chromium.context_menu_requested.connect(menu.display)
-	var helper: String = get_script().resource_path.get_base_dir().path_join("native-menu.swift")
-	OS.create_process("/usr/bin/swift", [ProjectSettings.globalize_path(helper), str(OS.get_process_id()), directory, spec])
+	var source_dir := ProjectSettings.globalize_path(get_script().resource_path.get_base_dir())
+	var output: Array = []
+	var built := OS.execute("/bin/sh", [source_dir.path_join("native-menu.sh"), OS.get_executable_path(),
+		directory, source_dir.path_join("native-menu.m")], output, true)
+	if not check(built == 0, "Build the disposable AppKit menu driver: " + str(output)): return
+	OS.set_environment("GRAFFITTY_E2E_MENU_DIR", directory)
+	if not check(GDExtensionManager.load_extension(directory.path_join("menu.gdextension")) == GDExtensionManager.LOAD_STATUS_OK,
+		"Load native menu driver in the replay process"): return
 	await tap(MOUSE_BUTTON_RIGHT)
 	var receipt := directory.path_join("native-menu.json")
 	var deadline := Time.get_ticks_msec() + 20000
@@ -124,7 +132,7 @@ func macos_native_menu(at: Vector2) -> void:
 	while not selected and Time.get_ticks_msec() < deadline:
 		selected = bool(await evaluate("i.value.length>0&&i.selectionEnd-i.selectionStart===i.value.length"))
 		await process_frame
-	check(selected, "Native menu keyboard selection executes Chromium's Select All")
+	check(selected and chosen.id == 50156, "Native menu keyboard selection executes Chromium's Select All (command %d)" % chosen.id)
 	check(menu.prefer_native_menu and menu.force_native, "Desktop uses the native AppKit context menu")
 	check(chromium.context_menu_screen.distance_to(host.application.screen_point(root, at)) <= 8,
 		"Native context menu uses the clicked screen position")
@@ -179,7 +187,12 @@ func play() -> void:
 		"Actual pointer drag selects page text")
 	await point_at(page_point(Vector2(400, 280)))
 	await tap(MOUSE_BUTTON_RIGHT)
-	check(await evaluate("window.contexts") == 1, "Right-click reaches page context menu handler")
+	var context_deadline := Time.get_ticks_msec() + 2000
+	var context_count: Variant = await evaluate("window.contexts")
+	while context_count == 0 and Time.get_ticks_msec() < context_deadline:
+		await process_frame
+		context_count = await evaluate("window.contexts")
+	check(context_count == 1, "Right-click reaches page context menu handler")
 	await evaluate("window.showDefaultMenu=true; true")
 	var menu_at := page_point(Vector2(120, 115))
 	await point_at(menu_at)

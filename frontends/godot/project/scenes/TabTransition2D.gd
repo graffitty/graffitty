@@ -158,23 +158,15 @@ func build(world: Node) -> void:
 		group.set_meta("pane_scale", pane.scale)
 		add_child(group)
 		pane_groups.append(group)
-		var still := preload("res://scenes/RetainedViewport.gd").new()
-		still.disable_3d = true
-		still.transparent_bg = true
-		still.use_hdr_2d = true
-		still.size_2d_override = Vector2i(pane.size.ceil()).max(Vector2i.ONE)
-		still.size_2d_override_stretch = true
-		preload("res://scenes/EffectCaptureBudget.gd").fit(still, Vector2i((pane.size * minf(maxf(view.canvas_scale(), 1.0), 8192.0 / maxf(pane.size.x, pane.size.y))).ceil()).max(Vector2i.ONE))
-		still.render_target_update_mode = SubViewport.UPDATE_ONCE
-		still.add_child(pane.still_copy())
-		view.canvas.add_child(still)
-		captures.append(still)
-		panel(still.get_texture(), Rect2(-pane.size * 0.5, pane.size), group)
-		if not world.host.is_terminal_pane(key): continue
-		var pair: Dictionary = world.host.sessions.get(PaneAddress.id(key), {})
+		var pair: Dictionary = world.host.sessions.get(PaneAddress.id(key), {}) if world.host.is_terminal_pane(key) else {}
+		var frame: Control = pane.still_copy()
+		var header: Control = pane.take_transition_header(frame) if not pair.is_empty() else null
+		_pane_panel(frame, pane, group, view)
 		if pair.is_empty(): continue
 		var layout := Vector2(Core.layout_size(pair.vp))
 		var origin: Vector2 = (view.terminal_origin(key) - group.position) / pane.scale
+		var first_panel := panels.size()
+		var first_glyph := glyphs.size()
 		if depth_mode:
 			preload("res://scenes/TerminalViewportUpdates.gd").retain_live(pair.vp)
 			# Expand a zoomed crop before focus hides the departing pane.
@@ -183,9 +175,14 @@ func build(world: Node) -> void:
 			var item := {"sprite": panels.back(), "source": weakref(pair.vp), "size": layout}
 			live_panels.append(item)
 			pair.vp.tree_exiting.connect(_freeze_live_panel.bind(item))
-			continue
-		panel(capture(pair.vp, (1 << 17) | (1 << 19)), Rect2(origin, layout), group)
-		_build_pieces(world, pair, group, Rect2(origin, layout))
+		else:
+			panel(capture(pair.vp, (1 << 17) | (1 << 19)), Rect2(origin, layout), group)
+			_build_pieces(world, pair, group, Rect2(origin, layout))
+		for index in range(first_panel, panels.size()):
+			pane.apply_transition_title_mask(panels[index].material)
+		for index in range(first_glyph, glyphs.size()):
+			pane.apply_transition_title_mask(glyphs[index]._material())
+		_pane_panel(header, pane, group, view)
 	if depth_mode:
 		for group in pane_groups + ui_groups:
 			group.set_meta("depth_origin", group.position)
@@ -197,6 +194,23 @@ func build(world: Node) -> void:
 	# An arrival waits fully scattered until its clock starts.
 	if arriving: progress = 1.0
 	_update_pieces()
+
+func _pane_panel(drawing: Control, pane: Control, group: Node2D, view: Control) -> void:
+	var still := preload("res://scenes/RetainedViewport.gd").new()
+	still.disable_3d = true
+	still.transparent_bg = true
+	still.use_hdr_2d = true
+	still.size_2d_override = Vector2i(drawing.size.ceil()).max(Vector2i.ONE)
+	still.size_2d_override_stretch = true
+	still.oversampling = view.canvas.oversampling
+	# The cropped live canvas can rasterize fonts at a different density than this strip.
+	still.oversampling_override = view.canvas.get_oversampling()
+	preload("res://scenes/EffectCaptureBudget.gd").fit(still, Vector2i((drawing.size * minf(maxf(view.canvas_scale(), 1.0), 8192.0 / maxf(pane.size.x, pane.size.y))).ceil()).max(Vector2i.ONE))
+	still.render_target_update_mode = SubViewport.UPDATE_ONCE
+	still.add_child(drawing)
+	view.canvas.add_child(still)
+	captures.append(still)
+	panel(still.get_texture(), Rect2(-pane.size * 0.5, drawing.size), group)
 
 ## The letters and dust Flat 3D flies for this terminal, built in the 3D
 ## overlay. `local` is the terminal texture's rectangle in `group`.

@@ -2,7 +2,7 @@ extends "font-controls.gd"
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var first: int=host.active_session_id
 	var first_pid: int=host.active_terminal().get_shell_pid()
 	var browser: Node=await host.create_chromium_session("about:blank")
@@ -20,7 +20,7 @@ func play() -> void:
 	# A browser moves with its owner; there is no browser-only move.
 	var browser_host: Node=await app.detach_workspace(host,browser_tab)
 	if not check(browser_host!=null and browser_host!=host,"Browser tab detaches into another native window"):return
-	await until(func():return browser_host.get_parent().connection.connected,"Browser window authenticates in the owner workspace")
+	await until(func():return preload("res://scenes/remote/DesktopPresentation.gd").owner_of(browser_host).connection.connected,"Browser window authenticates in the owner workspace")
 	await hold(.8)
 	check(browser_host.sessions.has(first) and browser_host.chromiums.has(browser_id),"The owner terminal moves with its browser")
 	var moved: Node=browser_host.chromiums[browser_id]

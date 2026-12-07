@@ -71,3 +71,8 @@ static func _argb(color: Color) -> int:
 
 func _exit_tree() -> void:
 	if bridge != null: bridge.dispose()
+	bridge = null
+	last_state.clear()
+	_scrolled = Vector2.INF
+	# Docking reparents the same control and disposes its old Android view.
+	request_ready()

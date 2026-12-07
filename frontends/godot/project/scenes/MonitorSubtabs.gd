@@ -35,6 +35,20 @@ static func available(host: Node) -> bool:
 	var client := Desktop.owner_of(host)
 	return is_instance_valid(host.workspace_view) and is_instance_valid(client) and client.get("primary_presentation") == true and not client.federated
 
+static func settings(host: Node) -> void:
+	if not available(host): return
+	var window: Window = host.get_window()
+	if window.has_meta(&"monitor_subtabs"):
+		window.get_meta(&"monitor_subtabs").arrange()
+		return
+	var existing: Window = window.get_node_or_null("SubtabSettings")
+	if is_instance_valid(existing) and not existing.is_queued_for_deletion():
+		existing.grab_focus()
+		return
+	var editor := preload("res://scenes/SubtabArrangement.gd").new()
+	editor.host = host
+	editor.open_on(window)
+
 static func toggle(host: Node) -> void:
 	var window: Window = host.get_window()
 	if window.has_meta(&"monitor_subtabs"):
@@ -211,6 +225,12 @@ func close_view(window: Window) -> void:
 		peer.topology_signature = ""
 		peer._refresh()
 	_refresh_slots()
+	if window_count == 1:
+		if is_instance_valid(dialog):
+			dialog.enabled.set_pressed_no_signal(false)
+			dialog.group = null
+			dialog = null
+		stop()
 
 func _open_slot(slot: int) -> void:
 	var window := Window.new()
@@ -421,8 +441,8 @@ func arrange() -> void:
 		return
 	dialog = preload("res://scenes/SubtabArrangement.gd").new()
 	dialog.group = self
-	windows[primary].add_child(dialog)
-	dialog.popup_centered_clamped(Vector2i(Vector2(320, 130) * dialog.content_scale_factor), 0.9)
+	dialog.host = clients[primary].host
+	dialog.open_on(windows[primary])
 
 func destination(pane: Control, pointer: Vector2) -> int:
 	var hit: Node = app._window_at(pointer)

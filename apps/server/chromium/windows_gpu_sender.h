@@ -48,6 +48,12 @@ class GpuSender {
 
   public:
     uint64_t frames = 0, sent = 0, dropped = 0, errors = 0;
+    // Driver teardown can wait on worker threads. Release outside DLL detach.
+    void releaseDevice() {
+        fence_.Reset();
+        context_.Reset();
+        device_.Reset();
+    }
     ~GpuSender() {
         discard();
         if (pending_)

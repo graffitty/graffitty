@@ -181,6 +181,23 @@ pub(crate) fn wait_for_server(deadline: Instant) -> Result<()> {
 }
 
 pub fn capture_checkpoint() -> Result<Value> {
+    // A caller inside a pane supplies its own capability. Check it before
+    // using the local owner's separate authority to capture all its sessions.
+    match (std::env::var_os("GRAFFITTY_SOCKET"), std::env::var_os("GRAFFITTY_TOKEN")) {
+        (None, None) => {}
+        (Some(socket), Some(token)) => {
+            let socket = socket.to_str().filter(|s| !s.is_empty()).ok_or("Missing pane socket")?;
+            let token = token.to_str().filter(|s| !s.is_empty()).ok_or("Missing pane capability")?;
+            let reply = graffitty_graph_protocol::Client::new(socket, token)
+                .with_timeout(Duration::from_secs(10)).exchange("pane.list", json!({}))?;
+            if let Some(error) = reply.get("error") {
+                return Err(format!("{}: {}", error["code"].as_str().unwrap_or("request_failed"),
+                    error["message"].as_str().unwrap_or("Pane capability rejected")).into());
+            }
+            graffitty_graph_protocol::response("pane.list", reply)?;
+        }
+        _ => return Err("Checkpoint requires both the pane socket and capability".into()),
+    }
     call("session.checkpoint", json!({}))
 }
 

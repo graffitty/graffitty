@@ -1,34 +1,32 @@
 extends "terminal-tools.gd"
-
-func until(condition: Callable, label: String, seconds := 15.0) -> bool:
-	var deadline := Time.get_ticks_msec()+int(seconds*1000)
-	while not condition.call() and Time.get_ticks_msec()<deadline: await process_frame
-	return check(condition.call(), label)
+const Presentation := preload("res://scenes/remote/DesktopPresentation.gd")
 
 func picture(owner: Node, name: String) -> void:
 	RenderingServer.force_draw(false)
 	owner.get_window().get_texture().get_image().save_png(directory.path_join(name+".png"))
 
 func write_marker(owner: Node, name: String, color: int) -> void:
-	owner.active_terminal().send_text("[Console]::Write(([char]27)+'["+str(color)+"m'+([char]27)+'[2J'+([char]27)+'[H'+('"+name+"'))\r")
+	owner.active_terminal().send_text("[Console]::WriteLine(([char]27)+'["+str(color)+"m'+([char]27)+'[2J'+([char]27)+'[H'+('"+name+"'))\r")
 	await until(func():return Array(str(owner.active_terminal().get_text(false).text).split("\n")).any(func(line):return line.strip_edges()==name), "Real PTY completes "+name)
 	await hold(.3)
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var releases: Array[Callable]=[]
 	releases.append(host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
 	var original: Node=host
 	var original_pid: int=host.active_terminal().get_shell_pid()
 	var original_key: String=host.pane_focus
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to the local session"): return
 	var local: Node
 	for candidate in app.hosts:
 		if candidate!=host:local=candidate
 	if not check(local!=null,"Separate local window opens"):return
 	releases.append(local.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
 	await until(func():return local.active_terminal()!=null and local.active_terminal().get_shell_pid()>0,"Second real local shell starts")
+	var local_client: Node = Presentation.owner_of(local)
 	var local_pid: int=local.active_terminal().get_shell_pid()
 	var local_id: int=local.active_session_id
 	local.workspace_view.overview=true
@@ -43,21 +41,14 @@ func play() -> void:
 	picture(local,"window-two-blue")
 	var descriptor: Dictionary=JSON.parse_string(FileAccess.get_file_as_string(OS.get_environment("GRAFFITTY_REMOTE_DESCRIPTOR")))
 	var remote: Dictionary=descriptor.remote
-	var dialog: Node = app.show_servers(local.get_parent())
+	var dialog: Node = app.show_servers(Presentation.owner_of(local))
 	dialog._edit({})
 	dialog.editor.endpoint.text = remote.url
 	dialog.editor.token.text = remote.token
 	dialog.editor.remember.button_pressed = false
 	dialog._save(false)
-	var client: Node
-	await process_frame
-	for candidate in local.get_window().get_children():
-		if "local_return" in candidate and candidate.local_return!=null:client=candidate
-	# The parked host now belongs to the application root. Locate its descendant context.
-	if client==null:
-		for candidate in get_nodes_in_group("shared_presentations"):
-			if candidate.local_return!=null and candidate.local_return.client==local.get_parent():client=candidate
-	if not check(client!=null,"Servers manager parks the local presentation"):return
+	var client: Node = dialog.client
+	if not check(client != null and client.local_return != null and client.local_return.client == Presentation.owner_of(local), "Servers manager retains the local return target"): return
 	if not await until(func():return client.host!=null and client.connection.connected,"Independent remote owner authenticates and renders"):return
 	var remote_host: Node=client.host
 	releases.append(remote_host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
@@ -69,12 +60,13 @@ func play() -> void:
 	check(not "REMOTE_GREEN_DONE" in str(original.active_terminal().get_text(false).text),"Remote input cannot route to local sibling")
 	picture(remote_host,"remote-window")
 	await remote_host.create_native_window()
-	var child: Node
-	for candidate in app.hosts:
-		if candidate!=original and candidate!=remote_host:child=candidate
+	var remote_children := func():
+		return app.hosts.filter(func(candidate): return candidate != original and candidate != remote_host and candidate != local and candidate.active_terminal() != null)
+	if not await until(func(): return not remote_children.call().is_empty(), "Remote child attaches to its own terminal"): return
+	var child: Node = remote_children.call()[0]
 	if not check(child!=null,"Remote child window opens with inherited local return"):return
 	releases.append(child.effect_control.hold(preload("res://graffitty/effects.gd").NAMES))
-	if not await until(func():return child.get_parent().connection.connected and not child.get_parent().connection.epoch.is_empty(),"Remote child authenticates before window operations"):return
+	if not await until(func():return Presentation.owner_of(child).connection.connected and not Presentation.owner_of(child).connection.epoch.is_empty(),"Remote child authenticates before window operations"):return
 	var child_id: int=child.active_session_id
 	var child_pid: int=child.active_terminal().get_shell_pid()
 	await until(func():return child_pid>0 or child.active_terminal().get_shell_pid()>0,"Remote child owns real shell")
@@ -99,13 +91,9 @@ func play() -> void:
 	if not await until(func():return FileAccess.file_exists(directory.path_join("process-watch-ready")),"Remote and parked local process handles retained before detach"):return
 	var target_window: Window=child.get_window()
 	child.request_close_window()
-	if not await until(func():return child.close_dialog!=null and child.close_dialog.visible,"Remote window close exposes the detach choice"):return
-	check(child.close_dialog.get_cancel_button().has_focus(),"Remote close starts with Cancel focus")
-	check(not child.close_dialog.get_ok_button().get_parent().get_children().any(func(button): return button is Button and button.text == "Kill Server"), "Remote close never offers server shutdown")
-	await hold(.2)
-	RenderingServer.force_draw(false)
-	child.close_dialog.get_texture().get_image().save_png(directory.path_join("remote-close-choice.png"))
-	child.close_dialog.get_ok_button().pressed.emit()
+	# With an unrelated window still open, close detaches immediately.
+	if not await until(func():return is_instance_valid(local_client.host) and local_client.host.get_window() == target_window and Presentation.owner_of(local_client.host) == local_client, "Remote detach returns the local presentation in the child window"): return
+	local = local_client.host
 	await hold(.5)
 	FileAccess.open(directory.path_join("process-watch-close"),FileAccess.WRITE).close()
 	if await until(func():return FileAccess.file_exists(directory.path_join("process-receipt.json")),"Remote detach process receipt arrives"):

@@ -103,3 +103,21 @@ impl AppInstance {
         }
     }
 }
+
+/// A forwarded remote window keeps the CLI's tunnel owner alive. The OS
+/// releases the shared file lock when the last window closes or the app exits.
+#[derive(GodotClass)]
+#[class(base=RefCounted, no_init)]
+struct RemoteLaunchLease {
+    _file: std::fs::File,
+}
+
+#[godot_api]
+impl RemoteLaunchLease {
+    #[func]
+    fn acquire(path: GString) -> Option<Gd<Self>> {
+        let file = std::fs::File::open(path.to_string()).ok()?;
+        file.try_lock_shared().ok()?;
+        Some(Gd::from_object(Self { _file: file }))
+    }
+}

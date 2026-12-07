@@ -1304,7 +1304,7 @@ New Session action opens a real local session. The background guard passes.
 `desktop_servers_e2e.py --gpu` passes manager and startup scenarios: shared server
 editor, independent additional windows, returning locally while keeping the
 remote connected, rejected passwords, recovery, forgetting/reconnecting without
-resaving, and startup preference persistence. Session-group/unit checks (10),
+resaving, and the former startup preference. The current desktop startup check opens the workspace directly after relaunch. Session-group/unit checks (10),
 remote-manager checks (18), authentication checks (8), and the Rust Sessions mod
 reorder test pass. Earlier runs exposed a deferred-menu lifetime error and a
 copied authentication-settings bug; both were fixed before the passing runs.
@@ -2177,3 +2177,7 @@ The camera zoomed from 0.72× to 1.62×. Run-limit and duplicate-catalog filters
 had zero eligible events during pinch. The p95 presented-frame interval was
 25.5 ms with filters off and on in the continuous replay, and 17.0 ms in
 both settings when single cycles were replayed separately.
+
+### Korean composition and Right Arrow
+
+`android-runtime/android-swiftkey-completion` records the final zsh buffer after a physical device sends Korean text and SwiftKey’s Right Arrow. The raw ZLE buffer distinguishes accepted text from the suggestion drawn on screen.

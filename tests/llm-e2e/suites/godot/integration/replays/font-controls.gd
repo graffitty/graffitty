@@ -81,7 +81,7 @@ func play() -> void:
 	var invalid:=config.duplicate(true)
 	invalid.paths=["D:/missing/글꼴-없는.ttf"]
 	var rejected: Dictionary=await connection.request_action("font_config",{"config":invalid})
-	diagnostic_guard.allow("Font settings: "+str(rejected.message),"",0)
+	diagnostic_guard.allow(host.tr("Font settings: %s") % host.tr(str(rejected.message)),"",0)
 	dialog=await open_fonts()
 	dialog.advanced.button_pressed=true
 	dialog.editor.text=JSON.stringify(invalid)
@@ -96,13 +96,14 @@ func play() -> void:
 	panel.copy_messages()
 	check(DisplayServer.clipboard_get().replace("\r\n","\n")==panel.messages.get_selected_text(),"Selectable retained messages copy exact Unicode text")
 	picture(host,"messages-selectable-error")
-	await click(on(panel.log_button))
+	panel.window.float_native()
 	await process_frame
-	check(panel.log_viewer.visible and "글꼴-없는" in panel.log_viewer.get_child(0).text,"Open log remains in app with actual rejected Unicode path")
+	await dialog_click(panel.log_button)
+	if not await until(func(): return is_instance_valid(panel.log_viewer) and panel.log_viewer.visible, "Open log displays the diagnostic log viewer"): return
+	check(panel.log_viewer.visible and "글꼴-없는" in panel.log_text.text,"Open log remains in app with actual rejected Unicode path")
 	picture(host,"messages-open-log")
 	panel.log_viewer.canceled.emit()
-	panel.dismissed_revision=preload("res://graffitty/diagnostics.gd").revision
-	panel.refresh()
+	panel.dismiss_messages()
 	await process_frame
 	FileAccess.open(directory.path_join("finish"),FileAccess.WRITE).store_string("")
 	if await wait_file(directory.path_join("receipt.json")):

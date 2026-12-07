@@ -13,6 +13,110 @@
     "da": "Dansk"
   },
   "messages": {
+    "Account password for %s:": {
+      "en-US": "Account password for %s:",
+      "fr": "Mot de passe du compte %s :",
+      "pt-BR": "Senha da conta %s:",
+      "es": "Contraseña de la cuenta %s:",
+      "it": "Password dell’account %s:",
+      "ko": "%s 계정 비밀번호:",
+      "ja": "%s のアカウントパスワード:",
+      "de": "Passwort für das Konto %s:",
+      "nb": "Passord for kontoen %s:",
+      "sv": "Lösenord för kontot %s:",
+      "da": "Adgangskode til kontoen %s:"
+    },
+    "Account password:": {
+      "en-US": "Account password:",
+      "fr": "Mot de passe du compte :",
+      "pt-BR": "Senha da conta:",
+      "es": "Contraseña de la cuenta:",
+      "it": "Password dell’account:",
+      "ko": "계정 비밀번호:",
+      "ja": "アカウントパスワード:",
+      "de": "Kontopasswort:",
+      "nb": "Kontopassord:",
+      "sv": "Kontolösenord:",
+      "da": "Kontoadgangskode:"
+    },
+    "Passphrase for SSH key %s:": {
+      "en-US": "Passphrase for SSH key %s:",
+      "fr": "Phrase secrète de la clé SSH %s :",
+      "pt-BR": "Frase secreta da chave SSH %s:",
+      "es": "Frase de contraseña de la clave SSH %s:",
+      "it": "Frase segreta della chiave SSH %s:",
+      "ko": "SSH 키 %s의 암호:",
+      "ja": "SSH 鍵 %s のパスフレーズ:",
+      "de": "Passphrase für SSH-Schlüssel %s:",
+      "nb": "Passfrase for SSH-nøkkelen %s:",
+      "sv": "Lösenfras för SSH-nyckeln %s:",
+      "da": "Adgangssætning til SSH-nøglen %s:"
+    },
+    "The authenticity of host %s can't be established.": {
+      "en-US": "The authenticity of host %s can't be established.",
+      "fr": "Impossible de vérifier l’authenticité de l’hôte %s.",
+      "pt-BR": "Não foi possível verificar a autenticidade do host %s.",
+      "es": "No se puede verificar la autenticidad del servidor %s.",
+      "it": "Impossibile verificare l’autenticità dell’host %s.",
+      "ko": "호스트 %s의 신원을 확인할 수 없습니다.",
+      "ja": "ホスト %s の真正性を確認できません。",
+      "de": "Die Echtheit des Hosts %s lässt sich nicht bestätigen.",
+      "nb": "Identiteten til verten %s kan ikke bekreftes.",
+      "sv": "Identiteten för värden %s kan inte verifieras.",
+      "da": "Identiteten af værten %s kan ikke bekræftes."
+    },
+    "%s key fingerprint: %s": {
+      "en-US": "%s key fingerprint: %s",
+      "fr": "Empreinte de la clé %s : %s",
+      "pt-BR": "Impressão digital da chave %s: %s",
+      "es": "Huella de la clave %s: %s",
+      "it": "Impronta della chiave %s: %s",
+      "ko": "%s 키 지문: %s",
+      "ja": "%s 鍵のフィンガープリント: %s",
+      "de": "%s-Schlüsselfingerabdruck: %s",
+      "nb": "Fingeravtrykk for %s-nøkkel: %s",
+      "sv": "Fingeravtryck för %s-nyckel: %s",
+      "da": "Fingeraftryk for %s-nøgle: %s"
+    },
+    "This key is not known by any other names.": {
+      "en-US": "This key is not known by any other names.",
+      "fr": "Cette clé n’est connue sous aucun autre nom.",
+      "pt-BR": "Esta chave não é conhecida por outros nomes.",
+      "es": "Esta clave no se conoce con otros nombres.",
+      "it": "Questa chiave non è conosciuta con altri nomi.",
+      "ko": "이 키는 다른 이름으로 등록되어 있지 않습니다.",
+      "ja": "この鍵は他の名前では登録されていません。",
+      "de": "Dieser Schlüssel ist unter keinem anderen Namen bekannt.",
+      "nb": "Denne nøkkelen er ikke kjent under andre navn.",
+      "sv": "Den här nyckeln är inte känd under något annat namn.",
+      "da": "Denne nøgle er ikke kendt under andre navne."
+    },
+    "Continue connecting? Enter yes, no, or the fingerprint.": {
+      "en-US": "Continue connecting? Enter yes, no, or the fingerprint.",
+      "fr": "Poursuivre la connexion ? Saisissez yes, no ou l’empreinte.",
+      "pt-BR": "Continuar a conexão? Digite yes, no ou a impressão digital.",
+      "es": "¿Continuar la conexión? Escriba yes, no o la huella.",
+      "it": "Continuare la connessione? Digita yes, no o l’impronta.",
+      "ko": "연결을 계속할까요? yes, no 또는 키 지문을 입력하세요.",
+      "ja": "接続を続けますか？ yes、no、またはフィンガープリントを入力してください。",
+      "de": "Verbindung fortsetzen? Geben Sie yes, no oder den Fingerabdruck ein.",
+      "nb": "Fortsette tilkoblingen? Skriv yes, no eller fingeravtrykket.",
+      "sv": "Fortsätt ansluta? Ange yes, no eller fingeravtrycket.",
+      "da": "Fortsæt forbindelsen? Skriv yes, no eller fingeraftrykket."
+    },
+    "Connection log": {
+      "en-US": "Connection log",
+      "fr": "Journal de connexion",
+      "pt-BR": "Registro de conexão",
+      "es": "Registro de conexión",
+      "it": "Registro di connessione",
+      "ko": "연결 로그",
+      "ja": "接続ログ",
+      "de": "Verbindungsprotokoll",
+      "nb": "Tilkoblingslogg",
+      "sv": "Anslutningslogg",
+      "da": "Forbindelseslog"
+    },
     "Queue changed. Review the list and try again.": {
       "en-US": "Queue changed. Review the list and try again.",
       "fr": "La file a changé. Vérifiez la liste et réessayez.",
@@ -299,18 +403,18 @@
       "sv": "Värld",
       "da": "Verden"
     },
-    "Save SSH host": {
-      "en-US": "Save SSH host",
-      "fr": "Enregistrer l’hôte SSH",
-      "pt-BR": "Salvar host SSH",
-      "es": "Guardar servidor SSH",
-      "it": "Salva host SSH",
-      "ko": "SSH 호스트 저장",
-      "ja": "SSH ホストを保存",
-      "de": "SSH-Host speichern",
-      "nb": "Lagre SSH-vert",
-      "sv": "Spara SSH-värd",
-      "da": "Gem SSH-vært"
+    "ws://host:7183 or ssh://user@host": {
+      "en-US": "ws://host:7183 or ssh://user@host",
+      "fr": "ws://host:7183 ou ssh://user@host",
+      "pt-BR": "ws://host:7183 ou ssh://user@host",
+      "es": "ws://host:7183 o ssh://user@host",
+      "it": "ws://host:7183 o ssh://user@host",
+      "ko": "ws://host:7183 또는 ssh://user@host",
+      "ja": "ws://host:7183 または ssh://user@host",
+      "de": "ws://host:7183 oder ssh://user@host",
+      "nb": "ws://host:7183 eller ssh://user@host",
+      "sv": "ws://host:7183 eller ssh://user@host",
+      "da": "ws://host:7183 eller ssh://user@host"
     },
     "transcript read": {
       "en-US": "transcript read",
@@ -338,18 +442,57 @@
       "sv": "SSH-anslutningen misslyckades.",
       "da": "SSH-forbindelsen mislykkedes."
     },
-    "Could not open SSH terminal.": {
-      "en-US": "Could not open SSH terminal.",
-      "fr": "Impossible d’ouvrir le terminal SSH.",
-      "pt-BR": "Não foi possível abrir o terminal SSH.",
-      "es": "No se pudo abrir el terminal SSH.",
-      "it": "Impossibile aprire il terminale SSH.",
-      "ko": "SSH 터미널을 열 수 없습니다.",
-      "ja": "SSH ターミナルを開けませんでした。",
-      "de": "Das SSH-Terminal konnte nicht geöffnet werden.",
-      "nb": "Kunne ikke åpne SSH-terminalen.",
-      "sv": "Kunde inte öppna SSH-terminalen.",
-      "da": "Kunne ikke åbne SSH-terminalen."
+    "Checking SSH connection…": {
+      "en-US": "Checking SSH connection…",
+      "fr": "Vérification de la connexion SSH…",
+      "pt-BR": "Verificando a conexão SSH…",
+      "es": "Comprobando la conexión SSH…",
+      "it": "Verifica della connessione SSH…",
+      "ko": "SSH 연결 확인 중…",
+      "ja": "SSH 接続を確認中…",
+      "de": "SSH-Verbindung wird geprüft…",
+      "nb": "Kontrollerer SSH-tilkoblingen…",
+      "sv": "Kontrollerar SSH-anslutningen…",
+      "da": "Kontrollerer SSH-forbindelsen…"
+    },
+    "Preparing remote server…": {
+      "en-US": "Preparing remote server…",
+      "fr": "Préparation du serveur distant…",
+      "pt-BR": "Preparando o servidor remoto…",
+      "es": "Preparando el servidor remoto…",
+      "it": "Preparazione del server remoto…",
+      "ko": "원격 서버 준비 중…",
+      "ja": "リモートサーバーを準備中…",
+      "de": "Remoteserver wird vorbereitet…",
+      "nb": "Klargjør ekstern server…",
+      "sv": "Förbereder fjärrservern…",
+      "da": "Klargør fjernserver…"
+    },
+    "Opening SSH tunnel…": {
+      "en-US": "Opening SSH tunnel…",
+      "fr": "Ouverture du tunnel SSH…",
+      "pt-BR": "Abrindo o túnel SSH…",
+      "es": "Abriendo el túnel SSH…",
+      "it": "Apertura del tunnel SSH…",
+      "ko": "SSH 터널 여는 중…",
+      "ja": "SSH トンネルを開いています…",
+      "de": "SSH-Tunnel wird geöffnet…",
+      "nb": "Åpner SSH-tunnelen…",
+      "sv": "Öppnar SSH-tunneln…",
+      "da": "Åbner SSH-tunnelen…"
+    },
+    "SSH connection canceled.": {
+      "en-US": "SSH connection canceled.",
+      "fr": "Connexion SSH annulée.",
+      "pt-BR": "Conexão SSH cancelada.",
+      "es": "Conexión SSH cancelada.",
+      "it": "Connessione SSH annullata.",
+      "ko": "SSH 연결을 취소했습니다.",
+      "ja": "SSH 接続をキャンセルしました。",
+      "de": "SSH-Verbindung abgebrochen.",
+      "nb": "SSH-tilkoblingen ble avbrutt.",
+      "sv": "SSH-anslutningen avbröts.",
+      "da": "SSH-forbindelsen blev annulleret."
     },
     "Connect all": {
       "en-US": "Connect all",
@@ -4432,19 +4575,6 @@
       "nb": "Serverhandlinger",
       "sv": "Serveråtgärder",
       "da": "Serverhandlinger"
-    },
-    "Edit server / password": {
-      "en-US": "Edit server / password",
-      "fr": "Modifier le serveur / mot de passe",
-      "pt-BR": "Editar servidor / senha",
-      "es": "Editar servidor / contraseña",
-      "it": "Modifica server / password",
-      "ko": "서버 / 비밀번호 편집",
-      "ja": "サーバー／パスワードを編集",
-      "de": "Server / Passwort bearbeiten",
-      "nb": "Rediger server / passord",
-      "sv": "Redigera server / lösenord",
-      "da": "Rediger server / adgangskode"
     },
     "Remove saved server": {
       "en-US": "Remove saved server",
@@ -13727,19 +13857,6 @@
       "nb": "Lagrede servere",
       "sv": "Sparade servrar",
       "da": "Gemte servere"
-    },
-    "Show servers at startup": {
-      "en-US": "Show servers at startup",
-      "fr": "Afficher les serveurs au démarrage",
-      "pt-BR": "Mostrar servidores ao iniciar",
-      "es": "Mostrar servidores al iniciar",
-      "it": "Mostra i server all’avvio",
-      "ko": "시작할 때 서버 표시",
-      "ja": "起動時にサーバーを表示",
-      "de": "Server beim Start anzeigen",
-      "nb": "Vis servere ved oppstart",
-      "sv": "Visa servrar vid start",
-      "da": "Vis servere ved opstart"
     },
     "Status Line": {
       "en-US": "Status Line",

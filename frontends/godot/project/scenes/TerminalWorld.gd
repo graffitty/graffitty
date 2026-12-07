@@ -250,6 +250,7 @@ var fx_cam_pan := Vector2.ZERO
 # after this has eased toward its cursor-follow target.
 var fx_follow_pan := Vector2.ZERO
 var fly_from_distance := 1.0
+var dock_camera_shift := Vector2.ZERO
 var pose_eye := Vector3.ZERO
 var pose_forward := Vector3.FORWARD
 var pose_up := Vector3.UP
@@ -1730,6 +1731,7 @@ func _update_ime_anchor() -> void:
 	## See `docs/developers/internals/korean-input.md`.
 	if term == null or not term.has_method("set_ime_anchor"):
 		return
+	if _floating() and host.is_chromium_pane(host.pane_focus): return
 	var point := _cursor_window_point()
 	if point.x < 0.0:
 		return
@@ -2675,12 +2677,13 @@ func _fx_frame(e: float) -> Dictionary:
 	## The two states the behaviour machine moves between, blended by the eased
 	## typing factor. Named, so a preset is not limited to idle/typing.
 	var rest: Dictionary = fx_cfg.frame(String(fx_cfg.behavior["rest_state"]))
+	if e == 0.0: return _controlled_frame(rest, false, rest)
 	var active: Dictionary = fx_cfg.frame(String(fx_cfg.behavior["active_state"]))
-	return _controlled_frame(fx_cfg.blend(rest, active, e))
+	return _controlled_frame(active if e == 1.0 else fx_cfg.blend(rest, active, e), false, rest)
 
 
-func _controlled_frame(source: Dictionary, destination := false) -> Dictionary:
-	var rest: Dictionary = fx_cfg.frame(str(fx_cfg.behavior.rest_state))
+func _controlled_frame(source: Dictionary, destination := false, rest: Dictionary = {}) -> Dictionary:
+	if rest.is_empty(): rest = fx_cfg.frame(str(fx_cfg.behavior.rest_state))
 	rest["sheet.curvature_deg"] = fx_cfg.curvature_deg(rest)
 	source["sheet.curvature_deg"] = fx_cfg.curvature_deg(source)
 	return effect_control.frame(source, destination, rest)
@@ -2737,7 +2740,7 @@ func _fx_step(dt: float) -> void:
 		String(fx_cfg.behavior["active_state"] if camera_typing else fx_cfg.behavior["rest_state"])
 	)
 	destination = _controlled_frame(destination, true)
-	_prepare_adaptive_camera(fx_camera)
+	_prepare_adaptive_camera(fx_camera, camera_typing)
 	fx_camera.advance(
 		dt,
 		cursor_px,
@@ -3151,7 +3154,6 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	if not navigation_camera_active: navigation_camera.reset(sheet)
 	navigation_camera_active = true
 	navigation_camera.unbounded_pan = true
-	navigation_camera.configure(fx_cfg.scene.camera)
 	var view: Control = host.workspace_view
 	var scale: float = maxf(view.navigation_zoom, 0.01)
 	var origin: Vector2 = view.navigation_center
@@ -3161,7 +3163,7 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	navigation_camera.visible_rect = view.workspace_region().in_projection(sheet)
 	var cursor := (_camera_cursor_center() - origin) * scale + sheet * .5
 	var rest_zoom := maxf(float(fx_cfg.frame(str(fx_cfg.behavior.rest_state))["camera.zoom"]), .01)
-	_prepare_adaptive_camera(navigation_camera, scale, origin)
+	_prepare_adaptive_camera(navigation_camera, typing, scale, origin)
 	navigation_camera.advance(dt, cursor, sheet, fx_cell_px * scale,
 		float(destination["camera.zoom"]) / rest_zoom, deg_to_rad(float(destination["camera.tilt_limit_deg"])),
 		float(destination["camera.drift_px"]), float(destination["camera.drift_speed"]),
@@ -3169,12 +3171,15 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 
 
 ## Presentation adapter only: Rust owns fitting; the tracker owns content bounds.
-func _prepare_adaptive_camera(controller: Node, navigation_scale := 1.0, navigation_origin := Vector2.ZERO) -> void:
+func _prepare_adaptive_camera(controller: Node, typing := true, navigation_scale := 1.0, navigation_origin := Vector2.ZERO) -> void:
 	controller.configure(fx_cfg.scene.camera)
 	controller.adaptive_enabled = fx_enabled and fx_cfg.scene.camera.zoom_mode == "adaptive" and effect_control.allows("camera.zoom")
 	controller.adaptive_target = Vector3.ZERO
 	_adaptive_content_rect = Rect2()
 	if not controller.adaptive_enabled: return
+	# A browser owns its own input. The idle camera never consumes a terminal
+	# fit, and the next keystroke computes it from the current pane geometry.
+	if not typing and _floating() and host.is_chromium_pane(host.pane_focus): return
 	var content := _adaptive_main_rect() if fx_cfg.scene.camera.adaptive_group.main_view else Rect2()
 	var cell := Vector2.ZERO
 	var pane_scale := 1.0
@@ -3329,6 +3334,12 @@ func _camera_cursor_uv() -> Vector2:
 	)
 
 
+func set_dock_camera_shift(shift: Vector2) -> void:
+	if dock_camera_shift.is_equal_approx(shift): return
+	dock_camera_shift = shift
+	_apply_camera_fx()
+
+
 func _camera_base_frame(eye: Vector3, forward: Vector3, up: Vector3, half_x: float) -> Dictionary:
 	if _floating() and uv_du != Vector3.ZERO and uv_dv != Vector3.ZERO:
 		# At rest, the frame acts as the page that holds the windows. The authored
@@ -3347,6 +3358,9 @@ func _camera_base_frame(eye: Vector3, forward: Vector3, up: Vector3, half_x: flo
 			# may exclude chrome, so retain its center but use the rendered extent
 			# for input projection and screen-space sockets as well.
 			var height := width / _frame_aspect()
+			# Follow half the usable area's center shift. Recenter the lens on
+			# the sheet so only objects at other depths show parallax.
+			eye += (right * width * dock_camera_shift.x + wall_up * height * dock_camera_shift.y) * depth * 0.5
 			var top := (uv_origin - eye).dot(wall_up) / depth
 			return CameraMotionScript.pose(
 				eye,
@@ -3503,7 +3517,7 @@ func _contain_adaptive_camera_frame(value: Dictionary, cursor_uv: Vector2, candi
 func _adaptive_framing_enabled() -> bool:
 	# Gates stop new fitting destinations, not the displayed projection filter.
 	# Settling/holding zoom must ease its existing correction back to rest.
-	return fx_enabled and fx_cfg.scene.camera.zoom_mode == "adaptive"
+	return fx_enabled and fx_cfg != null and fx_cfg.scene.camera.zoom_mode == "adaptive"
 
 ## Return true once per takeover, while the displayed frame can still be sampled.
 func take_over_adaptive_camera() -> bool:
@@ -4652,14 +4666,18 @@ func _window_layers(
 	order := 0,
 ) -> Array:
 	var layers: Array = []
-	var frame := _build_frame_pieces(key, origin, du, dv)
-	if frame != null:
-		layers.append(frame)
+	var pane: Control = host.workspace_view.panes.get(key)
+	if pane == null or not pane.is_inside_tree(): return layers
+	var drawing: Control = pane.still_copy()
 	var pair: Dictionary = (
 		host.sessions.get(PaneAddress.id(key), { })
 		if host.is_terminal_pane(key)
 		else { }
 	)
+	var foreground: Node
+	var header: Control = pane.take_transition_header(drawing) if not pair.is_empty() else null
+	var frame := _build_frame_pieces(pane, drawing, origin, du, dv)
+	layers.append(frame)
 	if not pair.is_empty():
 		var sheet := _sheet_size()
 		var at: Vector2 = host.workspace_view.terminal_origin(key) / sheet
@@ -4721,6 +4739,7 @@ func _window_layers(
 			)
 		for layer in terminal:
 			layer.set_meta("terminal_ink", true)
+			pane.apply_transition_title_mask(layer._material())
 			terminal_effects.configure_defocus_tint(layer._material())
 			layer._material().set_shader_parameter("source_depth_plane", host.workspace_view.panes[key].texture.material.get_shader_parameter("ink_depth_plane"))
 			layer._material().set_shader_parameter(
@@ -4728,26 +4747,22 @@ func _window_layers(
 				Vector4(at.x, at.y, extent.x, extent.y),
 			)
 		layers.append_array(terminal)
+		foreground = _build_frame_pieces(pane, header, origin, du, dv)
+		layers.append(foreground)
 	for layer in layers:
 		# Overlapping windows stack as on the canvas: a lower window's text never
 		# shows through a higher one's frame.
 		var rank := 0 if layer == frame else (1 if layer.has_meta("panel") and not layer.has_meta("image_layer") else 2)
-		_set_transition_priority(layer, mini(TAB_FX_WINDOW_PRIORITY + order * 3 + rank, 120))
+		if layer == foreground: rank = 3
+		_set_transition_priority(layer, mini(TAB_FX_WINDOW_PRIORITY + order * 4 + rank, 120))
 		_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
 	return layers
 
 
-## A still of a window's frame: border, title bar, and a chromium's page.
-##
-## It is taken as the switch begins, while the window is still on the canvas,
-## and flies as one piece with the window's background: they stay while the
-## text leaves and go last, and arriving, they come first.
-func _build_frame_pieces(key: String, origin: Vector3, du: Vector3, dv: Vector3) -> Node:
+## Rasterize the pane backing or its foreground header at its sheet position.
+func _build_frame_pieces(pane: Control, drawing: Control, origin: Vector3, du: Vector3, dv: Vector3) -> Node:
 	var view: Control = host.workspace_view
-	var pane: Control = view.panes.get(key)
-	if pane == null or not pane.is_inside_tree():
-		return null
-	var layout := Vector2i(pane.size.ceil()).max(Vector2i.ONE)
+	var layout := Vector2i(drawing.size.ceil()).max(Vector2i.ONE)
 	# The canvas's texel density, so the still is as sharp as the window was.
 	var scale := minf(maxf(view.canvas_scale() * pane.scale.x, 1.0), 8192.0 / maxf(layout.x, layout.y))
 	var still := preload("res://scenes/RetainedViewport.gd").new()
@@ -4758,9 +4773,11 @@ func _build_frame_pieces(key: String, origin: Vector3, du: Vector3, dv: Vector3)
 	still.size_2d_override = layout
 	still.size_2d_override_stretch = true
 	still.oversampling = true
+	# The cropped live canvas can rasterize fonts at a different density than this strip.
+	still.oversampling_override = view.canvas.get_oversampling()
 	still.size = Vector2i((Vector2(layout) * scale).round()).max(Vector2i.ONE)
 	still.render_target_update_mode = SubViewport.UPDATE_ONCE
-	still.add_child(pane.still_copy())
+	still.add_child(drawing)
 	# Beside the terminals' viewports, which Godot draws before the views that
 	# show them: the still is there on the switch's first frame.
 	view.canvas.add_child(still)

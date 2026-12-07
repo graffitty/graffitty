@@ -75,7 +75,7 @@ func _ready() -> void:
 		expand_button: set_expanded.bind(true),
 		collapse_button: set_expanded.bind(false),
 		self: Callable(),
-	})
+	}, _catcher_pointer_input)
 	reflow()
 
 static func style_button(button: Button, icon_name: String, label: String) -> void:
@@ -106,6 +106,22 @@ func add_menu(button: MenuButton, label: String) -> void:
 	button.about_to_popup.connect(func():
 		for other in buttons.get_children():
 			if other != button: Popups.close(other.get_popup()))
+
+## The transparent floating window receives desktop clicks above embedded panels.
+## Route them through the same handles that receive touches on the menu itself.
+func _catcher_pointer_input(event: InputEventMouse) -> void:
+	var point := get_global_transform() * event.position
+	var handles: Array = [expand_button, collapse_button]
+	if buttons.get_parent_control().get_global_rect().has_point(point):
+		handles.append_array(buttons.get_children())
+	for handle: Control in handles:
+		if not handle.is_visible_in_tree() or not handle.get_global_rect().has_point(point): continue
+		var local := event.duplicate() as InputEventMouse
+		local.position = handle.get_global_transform().affine_inverse() * point
+		if handle is MenuButton: _menu_input(local, handle)
+		else: mover._surface_input(local, "menu", handle, set_expanded.bind(handle == expand_button))
+		return
+	mover._surface_input(event, "menu", self, Callable())
 
 func _menu_input(event: InputEvent, button: MenuButton) -> void:
 	var down: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed) or (event is InputEventScreenTouch and event.pressed)

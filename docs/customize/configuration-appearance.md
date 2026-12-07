@@ -1,6 +1,6 @@
 # Terminal appearance
 
-Choose **View → Effects Profile → Off** for a still workspace, or **Mild** for subtle motion.
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects Profile → Off** for a still workspace, or **Mild** for subtle motion.
 Menu choices are remembered between launches.
 
 ## Change colors
@@ -22,7 +22,7 @@ world behind them.
 
 ## Change text size
 
-Use **Edit → Fonts** for the current run. For saved fonts, use
+Use **Edit (<img class="menu-icon" src="../images/menu/square-pen.svg" alt="" width="18" height="18">) → Fonts** for the current run. For saved fonts, use
 [shell and font settings](server-configuration.md#fonts).
 Camera zoom changes framing; font size changes the terminal grid.
 
@@ -30,9 +30,9 @@ Camera zoom changes framing; font size changes the terminal grid.
 
 | Change | Menu |
 | --- | --- |
-| Choose a complete look | **View → Effects Profile** |
-| Change the cursor trail | **View → Cursor Trail** |
-| Tune individual effects | **View → Effects…** |
+| Choose a complete look | **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects Profile** |
+| Change the cursor trail | **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Cursor Trail** |
+| Tune individual effects | **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects…** |
 
 Start with **Mild** and change one effect at a time.
 The [effects gallery](effects.md) has previews and copyable settings.

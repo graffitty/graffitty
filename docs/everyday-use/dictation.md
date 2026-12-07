@@ -4,6 +4,7 @@
 | --- | --- |
 | Hold the microphone, then release | Record and insert the transcript |
 | Tap the microphone | Record hands-free; tap the square to stop |
+| Slide the floating microphone up and release | Insert the transcript and press Enter |
 | Slide left while holding | Cancel the recording |
 | Tap × on the preview | Discard the draft |
 | Double-tap, hold the second touch, then drag | Move the button; discards the recording started by the first tap |
@@ -13,7 +14,7 @@
   scrolling resumes when you return to the bottom. You can scroll with another
   finger while holding the microphone. Long drafts show a draggable scrollbar;
   finger and trackpad scrolling have momentum and elastic edges.
-- Text goes to the original terminal or browser field without pressing Enter.
+- Text goes to the original terminal or browser field without pressing Enter unless you release the floating microphone in the upward position.
 - Errors or backgrounding preserve received text as a draft.
 - Edit the draft or stop again to cancel a pending final result.
 - The recording limit is ten minutes for both server and client-side dictation.

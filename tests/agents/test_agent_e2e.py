@@ -366,7 +366,11 @@ def main():
         directory.mkdir(mode=0o700, exist_ok=False)
         if case == 'graph':
             for script in GRAPH:
-                blockers = preflight(directory) if script == 'agent_graph_smoke.gd' else []
+                blockers = []
+                if script == 'agent_graph_smoke.gd':
+                    # The server creates its Unix socket in a short private directory.
+                    with tempfile.TemporaryDirectory(prefix='ga-', dir=None if WINDOWS else '/tmp') as probe_dir:
+                        blockers = preflight(Path(probe_dir))
                 if script in GRAPH_GPU and sys.platform != 'darwin':
                     blockers = ['Samples drawn frames; run it with a GPU window']
                 env = {key: value for key, value in os.environ.items() if not key.startswith(('GRAFFITTY_', 'CODEX_THREAD', 'CODEX_SESSION'))}

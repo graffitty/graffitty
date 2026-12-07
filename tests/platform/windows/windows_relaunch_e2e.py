@@ -5,6 +5,7 @@ from ctypes import wintypes
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 import subprocess
 import sys
@@ -64,7 +65,9 @@ def main():
            if not key.startswith(("GRAFFITTY_", "CODEX_", "CLAUDE_"))}
     env.update({f"XDG_{kind}_HOME": str(directory / kind.lower())
                 for kind in ("CONFIG", "STATE", "CACHE", "DATA")})
-    descriptor = directory / "state/graffitty/server.json"
+    # Windows AF_UNIX holder sockets share the descriptor's directory.
+    runtime = tempfile.TemporaryDirectory(prefix="gft-win-")
+    descriptor = Path(runtime.name) / "server.json"
     env.update(GRAFFITTY_SERVER=str(binary), GRAFFITTY_SERVER_DESCRIPTOR=str(descriptor),
                GRAFFITTY_FFMPEG=check_encoder(), GRAFFITTY_AV1_PRESET="10")
     env.setdefault("MISE_DATA_DIR", str(Path(env["LOCALAPPDATA"]) / "mise"))
@@ -126,6 +129,7 @@ def main():
                     frontend.wait(timeout=5)
                 for process in reversed(watched):
                     process.cleanup()
+    runtime.cleanup()
     print("WINDOWS_RELAUNCH_PASS", directory)
 
 

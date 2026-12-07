@@ -9,11 +9,11 @@
 #
 # Snapshot releases are not tagged in godotengine/godot; `commit` pins the
 # source the snapshot was built from (see its godot-builds release notes).
-# `version` is the snapshot name; Godot reports it as e.g. 4.8.beta5.
+# `version` is the snapshot name; Godot reports it as e.g. 4.8.rc2.
 
 [linux]
-version = "4.8-beta5"
-commit = "a661dfdbccc664ccca57ad76c2bb5dcd8f3fc768"
+version = "4.8-rc2"
+commit = "5ba7e0ac415f3c73859c42241a0c4c174f7d29a1"
 
 [windows]
-version = "4.8-beta5"
+version = "4.8-rc2"

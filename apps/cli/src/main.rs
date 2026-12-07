@@ -450,6 +450,7 @@ fn storage_exit(error: &(dyn std::error::Error + 'static)) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(result) = remote::askpass::answer() { return integration::exit(result); }
     let argv: Vec<_> = std::env::args_os().collect();
     #[cfg(any(windows, target_os = "linux"))]
     if argv.get(1).is_some_and(|arg| arg == "internal") && argv.get(2).is_some_and(|arg| arg == "gpu-start") {

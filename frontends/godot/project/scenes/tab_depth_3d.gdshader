@@ -2,6 +2,7 @@ shader_type spatial;
 // Forward+ focuses each workspace in its own screen-space pass before alpha
 // composition. The fragment lens serves renderers without storage attachments.
 render_mode unshaded, cull_disabled, blend_mix, shadows_disabled, world_vertex_coords, depth_draw_always;
+#include "res://scenes/title_ink_coverage.gdshaderinc"
 instance uniform float workspace_clip_top = 0.0;
 uniform float stack_depth_bias = 0.0000003;
 #include "terminal_defocus.gdshaderinc"
@@ -72,6 +73,6 @@ void fragment() {
   ink = mix(ink, sum / weights, smoothstep(0.45, 1.25, radius));
  }
  ALBEDO = ink.rgb / max(ink.a, 0.0001) * terminal_defocus_gain(source_ink_depth) * ink_gain / max(exposure_compensation, 0.0001);
- ALPHA = ink.a * opacity;
+ ALPHA = ink.a * opacity * title_ink_coverage(source_uv.y);
  if (ALPHA <= 0.0001) { discard; }
 }

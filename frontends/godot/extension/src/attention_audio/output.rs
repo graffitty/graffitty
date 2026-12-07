@@ -69,7 +69,7 @@ fn desktop<T: cpal::SizedSample + cpal::FromSample<f32>>(
         rendered.store((cursor as usize).min(pcm.len()), Ordering::Relaxed);
         if cursor >= pcm.len() as f64 && !finished {
             finished = true;
-            let _ = tx.send(Ok(()));
+            let _ = tx.send(Ok(true));
         }
     }, move |e| report_output_error(&errors, e), None)
         .map_err(|e| format!("No audio output device: {e}"))?;
@@ -86,21 +86,25 @@ fn desktop<T: cpal::SizedSample + cpal::FromSample<f32>>(
 }
 
 #[cfg(not(target_os = "android"))]
-fn report_output_error(completion: &mpsc::Sender<Result<(), String>>, error: cpal::Error) {
+fn report_output_error(completion: &mpsc::Sender<Result<bool, String>>, error: cpal::Error) {
     // The stream can recover from an xrun. The watchdog detects stalled playback.
-    if error.kind() != cpal::ErrorKind::Xrun {
-        let _ = completion.send(Err(error.to_string()));
-    }
+    let result = match error.kind() {
+        cpal::ErrorKind::Xrun => return,
+        // Reopen the new default only if this sound has not already started.
+        cpal::ErrorKind::DeviceChanged => Ok(false),
+        _ => Err(error.to_string()),
+    };
+    let _ = completion.send(result);
 }
 
 #[cfg(not(target_os = "android"))]
 fn wait_for_output(
-    completion: mpsc::Receiver<Result<(), String>>, progress: &AtomicUsize, timeout: Duration,
+    completion: mpsc::Receiver<Result<bool, String>>, progress: &AtomicUsize, timeout: Duration,
 ) -> Result<bool, String> {
     let mut previous = 0;
     loop {
         match completion.recv_timeout(timeout) {
-            Ok(result) => return result.map(|()| true),
+            Ok(result) => return result,
             Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Audio output disconnected".into()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let current = progress.load(Ordering::Relaxed);
@@ -193,8 +197,15 @@ mod tests {
     fn a_transient_xrun_allows_playback_to_finish() {
         let (tx, rx) = mpsc::channel();
         report_output_error(&tx, cpal::ErrorKind::Xrun.into());
-        tx.send(Ok(())).unwrap();
+        tx.send(Ok(true)).unwrap();
         assert_eq!(wait_for_output(rx, &AtomicUsize::new(0), Duration::ZERO), Ok(true));
+    }
+
+    #[test]
+    fn route_change_stops_waiting_on_the_previous_device() {
+        let (tx, rx) = mpsc::channel();
+        report_output_error(&tx, cpal::ErrorKind::DeviceChanged.into());
+        assert_eq!(wait_for_output(rx, &AtomicUsize::new(0), Duration::ZERO), Ok(false));
     }
 
     #[test]

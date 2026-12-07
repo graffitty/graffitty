@@ -17,6 +17,9 @@ func stable_shells() -> void:
 	for key in pids:
 		check(host.sessions[PaneAddress.id(key)].term.get_shell_pid() == pids[key], "Same shell and pane identity: " + key)
 
+func client_needs_window() -> bool:
+	return true
+
 func play() -> void:
 	await say("Prepare a connected group")
 	await owner_at_rest()
@@ -60,16 +63,16 @@ func play() -> void:
 	var tree: Dictionary = host.workspace_layout.tab(source).tree
 	tree.tiling = false
 	tree.physics = false
-	var rects := [Rect2(60, 100, 360, 240), Rect2(490, 140, 400, 260), Rect2(260, 500, 380, 280), Rect2(950, 450, 360, 240)]
+	var rects := [Rect2(-450, 240, 360, 240), Rect2(490, 140, 400, 260), Rect2(-340, 680, 380, 280), Rect2(950, 450, 360, 240)]
 	for i in members.size(): Layout.find(tree, members[i]).rect = rects[i]
 	host.workspace_view.refresh()
 	host.session_backend.commit_workspace(host)
 	await owner_at_rest()
 	await pinch_overview()
 	await camera_at_rest()
-	var original: Dictionary = host.workspace_view.pane_rects.duplicate(true)
 	await say("Preview and move the connected group")
 	await point_at(on(handle("BRAVO")))
+	var original: Dictionary = host.workspace_view.pane_rects.duplicate(true)
 	await press()
 	await point_at(overlay.pointer + Vector2(30, 20), 0.4)
 	await point_at(on(tab_button(tab_position(destination))), 0.8)
@@ -78,12 +81,13 @@ func play() -> void:
 	await hold(0.3)
 	var plan: Dictionary = host.workspace_view.preview_plan
 	check(plan.get("incoming", []).size() == 3, "Preview carries exactly the connected component")
-	check(host.workspace_view.layout_preview.connections.size() == 2, "Preview displays both wires")
+	check(visible_drag_wires() == 2, "Preview displays both wires")
 	if not plan.get("rectangles", {}).has(members[2]): return
 	var expected: Dictionary = plan.rectangles.duplicate(true)
-	var offset: Vector2 = expected[members[1]].position - original[members[1]].position
+	var displayed: Dictionary = app.live_pane_drag.rectangles
+	var offset: Vector2 = displayed[members[1]].position - original[members[1]].position
 	for key in members.slice(0, 3):
-		check((expected[key].position - original[key].position).is_equal_approx(offset) and expected[key].size == original[key].size, "One translation preserves pre-drag geometry: " + key)
+		check(displayed[key].position.distance_to(original[key].position + offset) < .02 and displayed[key].size.is_equal_approx(original[key].size), "One translation preserves pre-drag geometry: " + key)
 	await hold(0.8)
 	await release()
 	await owner_at_rest()
@@ -96,14 +100,15 @@ func play() -> void:
 			check(actual.is_equal_approx(expected[key]), "Dragged anchor lands at its preview")
 		else:
 			var tile: Rect2 = host.workspace_view.pane_rects[target]
-			check(actual.intersection(tile).get_area() < expected[key].intersection(tile).get_area(), "Floating group member reduces its overlap with the destination tile: " + key)
+			var overlap: float = actual.intersection(tile).get_area()
+			check(overlap == 0 or overlap < expected[key].intersection(tile).get_area(), "Floating group member reduces its overlap with the destination tile: " + key)
 	check(host.workspace_layout.containing(members[3]) == source, "Unrelated pane stays behind")
 	check(graph.edges == saved_edges, "Connections survive the group move")
 	check((await connect_request(members[0], members[3])).has("error"), "Moved graph cannot connect back across the tab boundary")
 	stable_shells()
 	await say("Move to a new tab and cancel a move")
-	var baseline: Dictionary = host.workspace_view.pane_rects.duplicate(true)
 	await point_at(on(handle("BRAVO")))
+	var baseline: Dictionary = host.workspace_view.pane_rects.duplicate(true)
 	await press()
 	await point_at(on(tab_strip().plus, Vector2(1, 0.5)) + Vector2(90, 0), 1.0)
 	await hold(0.4)

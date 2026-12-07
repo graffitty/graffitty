@@ -19,7 +19,7 @@ def defines(arch):
     return (
         "is_official_build=false is_component_build=false dcheck_always_on=false symbol_level=0 "
         f'blink_symbol_level=0 target_cpu="{arch}" use_remoteexec=false '
-        "use_sysroot=true cef_use_gtk=false"
+        'use_sysroot=true cef_use_gtk=false proprietary_codecs=true ffmpeg_branding="Chrome"'
     )
 
 
@@ -79,6 +79,8 @@ def verify_args(out, arch):
         "use_remoteexec": "false",
         "use_sysroot": "true",
         "cef_use_gtk": "false",
+        "proprietary_codecs": "true",
+        "ffmpeg_branding": '"Chrome"',
     }
     for key, value in required.items():
         if actual.get(key) != value:

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.14] - 2026-12-06
+### :sparkles: New Features
+- add H.264 and swipe-to-submit, fix tab transfers and keyboard input ([#16](https://github.com/graffitty/graffitty/pull/16)).
+
 ## [v0.0.13] - 2026-12-05
 ### :bug: Bug Fixes
 - **ui**: animate docked panels, fix pinch-to-fit and macOS tab spacing, and highlight focused Chromium panes ([#14](https://github.com/graffitty/graffitty/pull/14)).

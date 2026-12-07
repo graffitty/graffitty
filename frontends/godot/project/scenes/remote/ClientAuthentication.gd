@@ -5,7 +5,9 @@ const Paths := preload("res://graffitty/paths.gd")
 
 static func account(url: String, credential_id := "") -> String:
 	# Endpoint-scoped: never reuse a password for another server automatically.
-	return credential_id if not credential_id.is_empty() else url.strip_edges().trim_suffix("/")
+	if not credential_id.is_empty(): return credential_id
+	if url.begins_with("ssh://"): return "ssh:" + url.trim_prefix("ssh://")
+	return url.strip_edges().trim_suffix("/")
 
 
 static func connection_path() -> String:
@@ -63,15 +65,16 @@ static func remember(settings: Dictionary, password: String) -> String:
 	return save_connection(settings.merged({"remember": true}, true))
 
 
-static func save_connection(settings: Dictionary) -> String:
-	if bool(settings.get("transient", false)): return ""
-	var ssh := str(settings.url).begins_with("ssh://")
+static func save_connection(settings: Dictionary, previous := "") -> String:
+	var url := profile_url(settings)
+	var ssh := url.begins_with("ssh://")
+	if settings.get("forgotten", false) or (settings.get("transient", false) and not ssh): return ""
 	if not ssh:
 		var error := normalize_address(settings)
 		if not error.is_empty(): return error
-	var entry := {"alias": settings.get("alias", ""), "chromium_stream": settings.get("chromium_stream", {}), "url": settings.url, "name": settings.get("name", ""), "hostname": settings.get("hostname", ""), "platform": settings.get("platform", ""), "username": settings.get("username", ""), "remember": bool(settings.get("remember", false))}
+	var entry := {"alias": settings.get("alias", ""), "chromium_stream": settings.get("chromium_stream", {}), "url": url if ssh else settings.url, "name": settings.get("name", ""), "hostname": settings.get("hostname", ""), "platform": settings.get("platform", ""), "username": settings.get("username", ""), "remember": bool(settings.get("remember", false))}
 	if ssh: entry.initial_session = str(settings.get("initial_session", ""))
-	var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").save_connection(connection_path(), entry))
+	var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").save_connection(connection_path(), entry, previous))
 	if result.has("connection"): settings.alias = result.connection.alias
 	if str(result.get("error", "")).is_empty(): _notify_connections()
 	return str(result.get("error", ""))
@@ -94,9 +97,8 @@ static func clear_password(url: String, credential_id := "") -> String:
 
 
 static func forget(url: String, credential_id := "") -> String:
-	if not url.begins_with("ssh://"):
-		var error := clear_password(url, credential_id)
-		if not error.is_empty(): return error
+	var error := clear_password(url, credential_id)
+	if not error.is_empty(): return error
 	var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").remove_connection(connection_path(), url))
 	if result.get("changed", false): _notify_connections()
 	return str(result.get("error", ""))
@@ -115,7 +117,14 @@ static func bind(owner: Node, connection: Node, settings: Dictionary, remember_p
 	var url := profile_url(settings)
 	if url.begins_with("ssh://"):
 		connection.ssh_profile_url = url
+		for profile in saved_connections():
+			if profile.url != url: continue
+			for field in ["name", "alias", "chromium_stream", "remember"]:
+				if field == "alias" and not str(settings.get("alias", "")).is_empty(): continue
+				if profile.has(field): settings[field] = profile[field]
+			break
 		connection.session_switched.connect(func():
+			settings.initial_session = connection.workspace
 			var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").update_saved_session(connection_path(), url, connection.workspace))
 			if result.has("error"): on_save_error.call(str(result.error))
 			elif result.get("changed", false):
@@ -124,6 +133,7 @@ static func bind(owner: Node, connection: Node, settings: Dictionary, remember_p
 	connection.authenticated.connect(func():
 		for field in ["hostname", "platform", "username"]:
 			settings[field] = connection.get("server_" + field)
+		if url.begins_with("ssh://") and not str(connection.workspace).is_empty(): settings.initial_session = connection.workspace
 		var save_error := save_connection(settings)
 		if not save_error.is_empty(): on_save_error.call(save_error)
 		connection.server_alias = str(settings.get("alias", ""))

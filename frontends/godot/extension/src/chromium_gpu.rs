@@ -56,6 +56,13 @@ impl IRefCounted for ChromiumGpuReceiver {
 }
 #[godot_api]
 impl ChromiumGpuReceiver {
+    #[cfg(windows)]
+    #[func]
+    fn adapter_luid(&self, device: i64) -> i64 {
+        if device == 0 { return 0; }
+        unsafe { graffitty_chromium_video::shared_gpu::device_luid(device as *mut c_void) as i64 }
+    }
+
     /// Only a kernel-authenticated socket peer may enable native import.
     #[func]
     fn start_shared(&mut self, expected_server_pid: i64) -> GString {

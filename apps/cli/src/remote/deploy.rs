@@ -247,13 +247,14 @@ fn upload_release(
     output(host, &platform.directory_command(&name, true))?;
     let installed = (|| -> Result<(), Error> {
         let mut command = Command::new("scp");
-        super::batch_options(&mut command);
+        super::askpass::configure(&mut command);
         let status = command
             .args(["-o", "ConnectTimeout=15"])
             .arg(dir.join(platform.script_name()))
             .arg(dir.join(format!("{tag}.txt")))
             .arg(dir.join(asset))
             .arg(format!("{host}:{name}/"))
+            .stdout(Stdio::from(io::stderr()))
             .status()?;
         if !status.success() {
             return Err(format!("Could not upload the release to {host} ({status})").into());

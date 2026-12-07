@@ -163,9 +163,10 @@ func run() -> void:
 		),
 		"First attachment fetches pre-existing image pixels and placement",
 	)
+	var original_pid: int = terminal(ids[0]).get_shell_pid()
 	for i in range(3):
 		select(manager.federation.connections[i])
-		terminal(ids[i]).send_text("printf 'CLIENT_%d_한글\\n'\r" % i)
+		terminal(ids[i]).send_text("GFT_CLIENT_MARKER=CLIENT_%d_한글; printf '%%s\\n' \"$GFT_CLIENT_MARKER\"\r" % i)
 		expect(
 			await until(
 				func():
@@ -241,6 +242,8 @@ func run() -> void:
 		),
 		"Live server file is resolved to pixels without client filesystem access",
 	)
+	var original_session: String = a.workspace
+	var original_generation: int = a.topology_generation
 	a.disconnect_remote()
 	terminal(ids[0]).remote_feed_stream(PackedByteArray(), 70, 20, true, false)
 	expect(
@@ -260,15 +263,16 @@ func run() -> void:
 	expect(
 		await until(
 			func():
-				return a.connected,
+				return a.connected and a.topology_generation > original_generation and a.session_view_ready(original_session),
 		),
 		"Independent reconnect",
 	)
 	select(a)
+	terminal(ids[0]).send_text("printf 'REATTACHED_%s\\n' \"$GFT_CLIENT_MARKER\"\r")
 	expect(
 		await until(
 			func():
-				return "CLIENT_0_한글" in text(ids[0]),
+				return original_pid > 0 and terminal(ids[0]).get_shell_pid() == original_pid and "REATTACHED_CLIENT_0_한글" in text(ids[0]),
 		),
 		"Reconnect preserves the server shell",
 	)
@@ -366,39 +370,39 @@ func run() -> void:
 			null,
 		)
 		expect(opened_chromium.has("result"), "Server launches headless Chromium")
-		var chromium_id := int(
-			str(opened_chromium.get("result", { }).get("chromium", "%-1")).substr(1)
+		var chromium_id := PaneAddress.id(str(opened_chromium.get("result", {}).get("chromium", "")))
+		if not host.chromiums.has(chromium_id):
+			expect(false, "Created Chromium is present in the attached workspace")
+			return
+		var chromium: Node = host.chromiums[chromium_id]
+		expect(
+			await until(
+				func():
+					return chromium.chromium_ready,
+			),
+			"Remote Chromium uses the ordinary chromium chrome",
 		)
-		if host.chromiums.has(chromium_id):
-			var chromium: Node = host.chromiums[chromium_id]
-			expect(
-				await until(
-					func():
-						return chromium.chromium_ready,
-				),
-				"Remote Chromium uses the ordinary chromium chrome",
-			)
-			var evaluated: Dictionary = await chromium.request(
-				"cdp",
-				{
-					"method": "Runtime.evaluate",
-					"params": {
-						"expression": "document.body.innerHTML='<h1>Remote 한글</h1><input id=field>'; window.remoteState=42; 42",
-						"returnByValue": true,
-					},
+		var evaluated: Dictionary = await chromium.request(
+			"cdp",
+			{
+				"method": "Runtime.evaluate",
+				"params": {
+					"expression": "document.body.innerHTML='<h1>Remote 한글</h1><input id=field>'; window.remoteState=42; 42",
+					"returnByValue": true,
 				},
-			)
-			expect(
-				evaluated.get("result", { }).get("result", { }).get("value") == 42,
-				"Chromium automation runs on the server: " + JSON.stringify(evaluated),
-			)
-			expect(
-				await until(
-					func():
-						return chromium.texture != null and chromium.frames > 0,
-				),
-				"Server chromium preview reaches the same native pane",
-			)
+			},
+		)
+		expect(
+			evaluated.get("result", { }).get("result", { }).get("value") == 42,
+			"Chromium automation runs on the server: " + JSON.stringify(evaluated),
+		)
+		expect(
+			await until(
+				func():
+					return chromium.texture != null and chromium.frames > 0,
+			),
+			"Server chromium preview reaches the same native pane",
+		)
 		select(a)
 		terminal(ids[0]).send_text(
 			"\"$GRAFFITTY_BIN\" chromium eval --target %s --expression 'window.remoteState=43; 43' && printf 'CHROMIUM_%%s_OK\\n' CLI\r"

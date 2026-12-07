@@ -349,7 +349,11 @@ func _local_fallback_session() -> String:
 
 
 func _remote_session_closed() -> void:
-	if transferring or closing_window: return
+	if transferring or closing_window or is_queued_for_deletion(): return
+	if connection.available_sessions.is_empty() and local_return != null and local_return.parked and is_instance_valid(local_return.client):
+		if not get_node("/root/TerminalApplication").desktop_presentation(self).parked:
+			detach()
+		return
 	_remote_sessions_changed()
 
 
@@ -373,7 +377,7 @@ func _reset_empty_session() -> void:
 
 
 func _remote_sessions_changed(reopen := false) -> void:
-	if settings.get("shared_local", false) or transferring or closing_window: return
+	if settings.get("shared_local", false) or transferring or closing_window or is_queued_for_deletion(): return
 	if reopen:
 		_empty_session_dismissed = false
 		if not creating_session:
@@ -383,6 +387,9 @@ func _remote_sessions_changed(reopen := false) -> void:
 		_hide_empty_session()
 		return
 	if connection.connected and connection.sessions_known and connection.workspace.is_empty() and connection.available_sessions.is_empty():
+		if _empty_session_attempted and not _empty_session_failed and not creating_session and local_return != null and local_return.parked and is_instance_valid(local_return.client):
+			detach()
+			return
 		if is_instance_valid(host): host.layout_root.hide()
 		if _empty_session_dismissed or creating_session: return
 		if not _empty_session_attempted:
@@ -419,7 +426,7 @@ func _create_remote_session() -> void:
 			empty_session.popup_centered()
 
 func _show_remote_unavailable() -> void:
-	if settings.get("shared_local", false) or connection.connected: return
+	if settings.get("shared_local", false) or connection.connected or is_queued_for_deletion(): return
 	if server_chooser.is_valid():
 		server_chooser.call()
 		return
@@ -711,6 +718,11 @@ func _refresh_body(monitor_tab := -1) -> void:
 			pending_focus_from = -1
 		switching_peer = null
 	if state.tabs.is_empty():
+		# Keep the current desktop chrome until the next session delivers its
+		# topology. An empty update can precede both the close and switch events.
+		if managed and not federated and not settings.get("shared_local", false) and connection.connected and (not connection.available_sessions.is_empty() or (local_return != null and local_return.parked)):
+			applying = false
+			return
 		if get_window().has_meta(&"monitor_subtabs") and not connection.topology.tabs.is_empty():
 			# Wait for the slot inventory when a reply precedes the full topology.
 			# The window keeps its current host, chrome and input until then.
@@ -1594,9 +1606,11 @@ func _close_local_server() -> void:
 	detach()
 
 
+var remote_launch_lease: RefCounted
 var ssh_tunnel: Node
 
 func close_ssh_tunnel() -> void:
+	remote_launch_lease = null
 	if is_instance_valid(ssh_tunnel):
 		ssh_tunnel.close()
 		ssh_tunnel.queue_free()

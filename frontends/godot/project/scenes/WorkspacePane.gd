@@ -963,12 +963,10 @@ func _edge_at(point: Vector2, touch := false) -> Vector2:
 	var tree: Dictionary = group.get("tree", { })
 	if tree.get("tiling", false) and not host.workspace_layout.find(tree, key).get("stashed", false) and not host.workspace_layout.find(tree, key).get("graph_floating", false):
 		return Vector2.ZERO
+	# A scaled header can place its buttons inside the top resize strip.
+	if not header.action_at(get_global_transform() * point).is_empty():
+		return Vector2.ZERO
 	if touch:
-		# Readable headers can put their last action close to a screen-space
-		# corner. A real button always wins over the invisible resize target.
-		var sheet_point := get_global_transform() * point
-		if not header.action_at(sheet_point).is_empty():
-			return Vector2.ZERO
 		# Measure through the displayed camera, including pane scale/tilt, so
 		# zooming out never makes a finger target smaller.
 		var view: Control = host.workspace_view
@@ -1146,6 +1144,8 @@ func _confirm_chromium_close() -> void:
 	# Modal dialogs belong to the host window. Inside the canvas this one would
 	# make the host window refuse all input, including the clicks it forwards.
 	host.add_child(dialog)
+	dialog.get_ok_button().icon = Icons.trash()
+	preload("res://scenes/DialogActionStyle.gd").apply(dialog.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
 	dialog.confirmed.connect(
 		func():
 			host.close_chromium_session(PaneAddress.id(key))
@@ -1309,6 +1309,29 @@ static func mirror_mod_views(source: Node, copy: Node) -> void:
 		copy.process_mode = Node.PROCESS_MODE_DISABLED
 	for index in mini(source.get_child_count(), copy.get_child_count()):
 		mirror_mod_views(source.get_child(index), copy.get_child(index))
+
+
+## Keep controls that draw above the terminal in a separate foreground strip.
+## A transition draws its own terminal texture between the frame and this strip.
+func take_transition_header(frame: Control) -> Control:
+	var strip := Control.new()
+	strip.clip_contents = true
+	var controls: Array[Control] = [frame.get_child(header.get_index()) as Control]
+	var title := frame.get_node_or_null("PaneTitle") as Control
+	if title != null: controls.append(title)
+	var bottom := 0.0
+	for control in controls:
+		if control.visible:
+			bottom = maxf(bottom, control.position.y + control.size.y * control.scale.y)
+	strip.size = Vector2(size.x, clampf(ceilf(bottom), 1.0, size.y))
+	for control in controls:
+		control.reparent(strip, false)
+	return strip
+
+
+func apply_transition_title_mask(material: ShaderMaterial) -> void:
+	for parameter in [&"content_clip_top", &"content_clip_feather", &"title_content_alpha"]:
+		material.set_shader_parameter(parameter, texture.material.get_shader_parameter(parameter))
 
 
 func still_copy(live_content := false) -> Control:

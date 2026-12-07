@@ -566,6 +566,32 @@ func hover_header(key: String) -> Control:
 	return header
 
 
+## Open a desktop floating-menu button and capture the presented popup viewport.
+func capture_floating_menu(group: String, destination: String) -> PopupMenu:
+	var bar: Control = host.window_menu
+	if not bar.expanded:
+		await click(on(bar.expand_button))
+		await hold(.3)
+	var button := bar.buttons.get_node_or_null(NodePath(group)) as MenuButton
+	if not check(is_instance_valid(button) and button.is_visible_in_tree(), group + " menu button is visible"): return null
+	await click(on(button))
+	var menu := button.get_popup()
+	if not check(menu.visible, group + " popup opened"): return null
+	await hold(.3)
+	RenderingServer.force_draw(false)
+	var image := menu.get_texture().get_image()
+	if not check(image != null and not image.is_empty() and image.save_png(destination) == OK, group + " popup captured"): return null
+	menu.hide()
+	return menu
+
+
+## Retained strokes drawn by the live group after hovering a different tab.
+func visible_drag_wires() -> int:
+	if not is_instance_valid(app.live_pane_drag): return 0
+	var snapshot: Node2D = app.live_pane_drag.wire_snapshot
+	return snapshot.get_children().filter(func(wire): return wire.is_visible_in_tree() and not wire.commands.is_empty() and wire.draw_count > 0).size()
+
+
 ## Window point of a pane header action (`filetree`, `chromium`,
 ## `split_right`, `split_down`, `close`).
 ##
@@ -575,9 +601,10 @@ func on_header(key: String, part: String) -> Vector2:
 	var view: Control = host.workspace_view
 	var header: Control = view.panes[key].header
 	if not header.has_part(part):
-		await point_at(view.window_point(header.get_global_transform() * Vector2(header.size.x * 0.6, header.size.y * 0.5)))
-		for i in 90:
-			if header.has_part(part): break
+		# Follow the rendered header while floating-pane physics is moving it.
+		var deadline := Time.get_ticks_msec() + 2000
+		while not header.has_part(part) and Time.get_ticks_msec() < deadline:
+			await point_at(view.window_point(header.get_global_transform() * Vector2(header.size.x * 0.6, header.size.y * 0.5)))
 			await process_frame
 		check(header.has_part(part), "Pane header shows " + part + " on hover")
 	return view.window_point(header.get_global_transform() * header.part_rect(part).get_center())
@@ -916,12 +943,21 @@ func _stay_awake() -> void:
 	host.world._set_world_awake(true)
 
 
+func switch_to_world(id: String) -> bool:
+	if host.switch_world(id): return true
+	# Installed packs can finish loading after the menu action returns.
+	var deadline := Time.get_ticks_msec() + 30000
+	while not host._awaited_world.is_empty() and Time.get_ticks_msec() < deadline:
+		await process_frame
+	return host.current_world_id() == id
+
+
 ## Opens Bistro the way the View menu does; the native menu bar is outside
 ## the window, so the replay shows the menu path and chooses the world itself.
 func open_bistro() -> bool:
 	await say("Choose View > World > Bistro")
 	overlay.key("View › World › Bistro")
-	var opened: bool = host.switch_world("bistro")
+	var opened: bool = await switch_to_world("bistro")
 	check(opened, "Bistro opens")
 	_stay_awake()
 	for i in 300:

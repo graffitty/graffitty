@@ -286,12 +286,12 @@ class GodotReleaseTests(unittest.TestCase):
         with patch.object(tasks.subprocess, "run", return_value=probe("4.7.2.stable.official.ed1daf0bf\n")):
             with patch.object(tasks, "godot_release", return_value="4.7.2-stable"):
                 self.assertEqual(tasks.require_godot("godot"), "4.7.2.stable.official.ed1daf0bf")
-            with patch.object(tasks, "godot_release", return_value="4.8-beta5"):
+            with patch.object(tasks, "godot_release", return_value="4.8-rc2"):
                 with self.assertRaises(SystemExit):
                     tasks.require_godot("godot", "windows")
         # A failed probe is no evidence, whatever it printed.
-        with patch.object(tasks.subprocess, "run", return_value=probe("4.8.beta5.official.a661dfdbc\n", 1)):
-            with patch.object(tasks, "godot_release", return_value="4.8-beta5"):
+        with patch.object(tasks.subprocess, "run", return_value=probe("4.8.rc2.official.5ba7e0ac4\n", 1)):
+            with patch.object(tasks, "godot_release", return_value="4.8-rc2"):
                 with self.assertRaises(SystemExit):
                     tasks.require_godot("godot", "windows")
 

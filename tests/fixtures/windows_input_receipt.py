@@ -11,6 +11,13 @@ import threading
 import time
 
 
+def publish_receipt(path, value):
+    # Replays start reading as soon as the receipt exists.
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(value), encoding="utf-8")
+    pending.replace(path)
+
+
 def emit_output(text):
     # An unbuffered Windows console write can accept only a prefix of a large
     # TextIOWrapper write. Keep each call bounded and check its result so the
@@ -52,10 +59,10 @@ def main():
     def read_stream():
         # getwch() filters INPUT_RECORDs to keyboard events. ReadConsoleW is
         # the VT stream boundary and includes encoded mouse reports.
+        data = ctypes.create_unicode_buffer(8192)
         while not stopping.is_set():
-            data = ctypes.create_unicode_buffer(256)
             count = wintypes.DWORD()
-            if not kernel.ReadConsoleW(modes[0][0], data, 256, ctypes.byref(count), None):
+            if not kernel.ReadConsoleW(modes[0][0], data, len(data), ctypes.byref(count), None):
                 break
             chunks.put(data[:count.value])
 
@@ -69,10 +76,18 @@ def main():
         (directory / "ready").touch()
         deadline = time.monotonic() + args.timeout
         phase = 1
-        progress_at = 0
+        expected_path = directory / "expected-initial-bytes"
+        expected_initial = int(expected_path.read_text()) if expected_path.exists() else None
+        recorded_initial = False
         while time.monotonic() < deadline:
             try:
-                received += chunks.get(timeout=.2)
+                batch = [chunks.get(timeout=.2)]
+                while True:
+                    try:
+                        batch.append(chunks.get_nowait())
+                    except queue.Empty:
+                        break
+                received += "".join(batch)
             except queue.Empty:
                 if (directory / "finish").exists():
                     break
@@ -80,18 +95,18 @@ def main():
                 response = directory / request.name.replace('grid-request-', 'grid-response-')
                 if not response.exists():
                     grid = os.get_terminal_size()
-                    response.write_text(json.dumps({'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()}), encoding='utf-8')
-            if (directory / 'expected-initial-bytes').exists() and time.monotonic() >= progress_at:
-                (directory / 'received-bytes').write_text(str(len(received)), encoding='utf-8')
-                progress_at = time.monotonic() + .1
+                    publish_receipt(response, {'columns': grid.columns, 'rows': grid.lines, 'pid': os.getpid()})
+            if not recorded_initial and expected_initial is not None and len(received.encode("utf-8")) >= expected_initial:
+                publish_receipt(directory / 'initial-receipt.json', {'text': received})
+                recorded_initial = True
             command = directory / f"phase-{phase}.vt"
             if command.exists():
-                (directory / f"receipt-before-phase-{phase}.json").write_text(json.dumps({"text": received}), encoding="utf-8")
+                publish_receipt(directory / f"receipt-before-phase-{phase}.json", {"text": received})
                 emit_output(command.read_text(encoding="utf-8"))
                 if not (directory / 'quiet-phases').exists():
                     print(f"\r\nPRIVATE_PHASE_{phase}_READY", flush=True)
                 phase += 1
-        (directory / "receipt.json").write_text(json.dumps({"text": received, "utf8_hex": received.encode("utf-8").hex(), "input_mode": modes[0][1]}), encoding="utf-8")
+        publish_receipt(directory / "receipt.json", {"text": received, "utf8_hex": received.encode("utf-8").hex(), "input_mode": modes[0][1]})
     finally:
         stopping.set()
         kernel.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]

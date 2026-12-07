@@ -1,6 +1,6 @@
 # Effect settings
 
-Choose **View → Effects Profile** to switch looks without editing files.
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects Profile** to switch looks without editing files.
 
 | Task | Guide |
 | --- | --- |

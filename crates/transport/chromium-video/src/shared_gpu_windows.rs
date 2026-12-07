@@ -5,7 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 unsafe extern "C" {
-    fn gw_channel_new(endpoint: *const i8, pid: u32) -> *mut c_void;
+    fn gw_channel_new(endpoint: *const i8, pid: u32, renderer_luid: u64) -> *mut c_void;
+    fn gw_device_luid(device: *mut c_void) -> u64;
     fn gw_channel_free(p: *mut c_void);
     fn gw_channel_confirm(p: *mut c_void) -> i32;
     fn gw_channel_send(p: *mut c_void, surface: *mut c_void, sequence: u64) -> i32;
@@ -23,6 +24,11 @@ unsafe extern "C" {
     ) -> i32;
     fn gw_bind_lifetime(p: *mut c_void, destination: u64) -> bool;
 }
+/// # Safety
+/// The pointer must refer to a live ID3D12Device.
+pub unsafe fn device_luid(device: *mut c_void) -> u64 {
+    unsafe { gw_device_luid(device) }
+}
 pub struct Channel {
     handle: *mut c_void,
     started: Instant,
@@ -30,9 +36,9 @@ pub struct Channel {
 }
 unsafe impl Send for Channel {}
 impl Channel {
-    pub fn new(endpoint: &str, pid: u32) -> Result<Self, String> {
+    pub fn new(endpoint: &str, pid: u32, renderer_luid: u64) -> Result<Self, String> {
         let name = CString::new(endpoint).map_err(|_| "Invalid GPU endpoint")?;
-        let handle = unsafe { gw_channel_new(name.as_ptr(), pid) };
+        let handle = unsafe { gw_channel_new(name.as_ptr(), pid, renderer_luid) };
         if handle.is_null() {
             return Err("Native GPU resource exchange unavailable".into());
         }
@@ -164,20 +170,21 @@ mod tests {
     #[test]
     fn actual_device_proof_and_kernel_peer_identity() {
         let name = endpoint("proof");
+        let device = Device(unsafe { gw_probe_device_new() });
+        assert!(!device.0.is_null());
+        let luid = unsafe { device_luid(device.0) };
         let mut receiver = Receiver::new(&name).unwrap();
         assert!(
-            Channel::new(&name, std::process::id() + 1).is_err(),
+            Channel::new(&name, std::process::id() + 1, luid).is_err(),
             "a descriptor PID must not override the kernel peer"
         );
         drop(receiver);
         receiver = Receiver::new(&name).unwrap();
-        let mut channel = Channel::new(&name, std::process::id()).unwrap();
+        let mut channel = Channel::new(&name, std::process::id(), luid).unwrap();
         assert!(
             !channel.confirm().unwrap(),
             "offering a texture alone is not proof"
         );
-        let device = Device(unsafe { gw_probe_device_new() });
-        assert!(!device.0.is_null(), "D3D12 test device required");
         assert!(matches!(
             unsafe { receiver.receive(std::process::id(), device.0) }.unwrap(),
             Some(Received::Probe)
@@ -188,9 +195,11 @@ mod tests {
     #[test]
     fn receiver_rejects_a_different_server_process() {
         let name = endpoint("server");
-        let mut receiver = Receiver::new(&name).unwrap();
-        let _channel = Channel::new(&name, std::process::id()).unwrap();
         let device = Device(unsafe { gw_probe_device_new() });
+        assert!(!device.0.is_null());
+        let luid = unsafe { device_luid(device.0) };
+        let mut receiver = Receiver::new(&name).unwrap();
+        let _channel = Channel::new(&name, std::process::id(), luid).unwrap();
         assert!(!device.0.is_null());
         assert!(unsafe { receiver.receive(std::process::id() + 1, device.0) }.is_err());
     }

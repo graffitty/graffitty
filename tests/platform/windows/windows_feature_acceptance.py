@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["Pillow>=12.1,<13", "websocket-client>=1.8,<2"]
+# ///
 """Compose focused Windows fixtures; each result keeps its own evidence."""
 import argparse
 import json
@@ -8,6 +11,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 GROUPS = {
+    'last-session-shutdown': [
+        (route, 'windows_last_session_e2e.py', ['--route', route, '--relaunch', '--observer'])
+        for route in ('pane-menu', 'pane-shortcut', 'shell-exit', 'shell-eof', 'tab-control', 'window-close', 'detached-exit')
+    ],
+    'stopped-owner-restore': [
+        (shell, 'windows_restore_e2e.py', ['--shell', shell + '.exe'])
+        for shell in ('powershell', 'pwsh')
+    ],
     'launch-policy': [('checkpoint','windows_private_replay.py',['--replay','tests/llm-e2e/suites/godot/integration/replays/launch-policy-seed.gd','--followup-replay','tests/llm-e2e/suites/godot/integration/replays/launch-policy-fresh.gd','--timeout','120']),
                       ('controls','windows_private_replay.py',['--replay','tests/llm-e2e/suites/godot/integration/replays/session-limit-controls.gd']),
                       ('powershell-51','windows_private_replay.py',['--shell','powershell-51','--replay','tests/llm-e2e/suites/godot/integration/replays/powershell-semantics.gd'])],
@@ -54,12 +65,18 @@ def main():
             command = [sys.executable, '-X', 'utf8', str(Path(__file__).resolve().with_name(script)), '--project', str(args.project.resolve()),
                        '--evidence', str(directory/name), *flags]
             with (directory/(name+'.log')).open('wb') as log:
-                result = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+                try:
+                    exit_code = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=180).returncode
+                except subprocess.TimeoutExpired:
+                    report['cases'][name] = {'status': 'FAIL', 'reason': 'Fixture timed out after 180 seconds'}
+                    continue
             path = directory/name/'report.json'
-            report['cases'][name] = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'status':'FAIL','reason':'No fixture report'}
-            if result.returncode or report['cases'][name]['status'] != 'PASS': break
-        report['unexecuted'] = [name for name, _, _ in GROUPS[args.suite] if name not in report['cases']]
-        report['status'] = 'PASS' if not report['unexecuted'] and all(case['status']=='PASS' for case in report['cases'].values()) else 'FAIL'
+            case = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'status':'FAIL','reason':'No fixture report'}
+            case['status'] = case['status'].upper()
+            if exit_code:
+                case.update(status='FAIL', exit_code=exit_code)
+            report['cases'][name] = case
+        report['status'] = 'PASS' if all(case['status']=='PASS' for case in report['cases'].values()) else 'FAIL'
     (directory/'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(json.dumps(report, indent=2))
     return report['status'] != 'PASS'

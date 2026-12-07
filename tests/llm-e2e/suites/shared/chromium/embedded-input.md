@@ -4,7 +4,7 @@ to select text, right-click, and scroll. Assert DOM results and a live GPU frame
 No gesture may call the chromium input API or DOM click/selection/scroll APIs.
 Run with `--headful`: AppKit native menu tracking can block while the background
 window guard suppresses its window. A hidden-window run cannot certify native
-menu keyboard navigation.
+menu keyboard navigation. The macOS replay posts arrow and Return events to its own AppKit queue and verifies the selected command and resulting DOM selection.
 The native Chrome window must remain closed. Repeat after changing pane size to
 catch page-coordinate versus GPU backing-pixel mistakes.
 

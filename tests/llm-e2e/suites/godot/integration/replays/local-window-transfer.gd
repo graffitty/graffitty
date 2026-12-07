@@ -2,11 +2,12 @@ extends "remote-window-return.gd"
 
 func play() -> void:
 	directory=OS.get_environment("GRAFFITTY_INPUT_EVIDENCE")
-	root.gui_embed_subwindows=false
+	native_subwindows()
 	var release: Callable=host.effect_control.hold(preload("res://graffitty/effects.gd").NAMES)
 	var first: int=host.active_session_id
 	var first_pid: int=host.active_terminal().get_shell_pid()
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to the new session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate!=host:other=candidate
@@ -29,17 +30,17 @@ func play() -> void:
 	await camera_at_rest()
 	check(other.workspace_view.navigation_center==saved_center and other.workspace_view.navigation_zoom==saved_zoom and other.workspace_view.pane_rects==saved_geometry and other.active_terminal().font_size==saved_font,"Local pan, zoom and fit preserve sibling camera geometry and font")
 	check(not "FIRST_WINDOW_RED" in str(other.active_terminal().get_text(false).text),"Local input stays inside its window")
+	var prior_session: int = host.active_session_id
 	host.create_session()
-	if not await until(func():return host.get_tabs().size()==2 and host.active_terminal().get_shell_pid()>0,"Transfer tab owns live PTY"):return
+	if not await until(func():return host.get_tabs().size()==2 and host.active_session_id != prior_session and host.active_terminal() != null and host.active_terminal().get_shell_pid()>0,"Transfer tab owns live PTY"):return
 	var carried: int=host.active_session_id
 	var carried_pid: int=host.active_terminal().get_shell_pid()
 	await write_marker(host,"CARRIED_OUTPUT",45)
 	check(await app.move_workspace(host,other,carried),"Actual window transfer accepts tab")
-	await hold(.5)
-	check(other.sessions.has(carried) and other.sessions[carried].term.get_shell_pid()==carried_pid and "CARRIED_OUTPUT" in str(other.sessions[carried].term.get_text(false).text),"Moving preserves tab identity, PID and actual output")
+	if not await until(func():return other.sessions.has(carried) and other.sessions[carried].term.get_shell_pid()==carried_pid and "CARRIED_OUTPUT" in str(other.sessions[carried].term.get_text(false).text),"Moving preserves tab identity, PID and actual output"): return
 	var detached: Node=await app.detach_workspace(other,carried)
 	if not check(detached!=null and detached!=other,"Transferred tab detaches into independent native window"):return
-	await until(func():return detached.get_parent().connection.connected,"Detached window owner connects")
+	await until(func():return Presentation.owner_of(detached).connection.connected,"Detached window owner connects")
 	await hold(2.8)
 	check(detached.sessions[carried].term.get_shell_pid()==carried_pid,"Detach retains carried PID")
 	overlay.hide()

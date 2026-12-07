@@ -13,13 +13,13 @@ func play() -> void:
 	if not check(await wait_file(directory.path_join("ready")), "Isolation raw reader starts"): return
 	host.create_terminal_window()
 	var deadline := Time.get_ticks_msec() + 10000
-	while host.sessions.size() < 2 and Time.get_ticks_msec() < deadline: await process_frame
-	if not check(host.sessions.size() == 2, "Independent second pane opens"): return
+	while (host.sessions.size() < 2 or host.pane_focus == original_key) and Time.get_ticks_msec() < deadline: await process_frame
+	if not check(host.sessions.size() == 2 and host.pane_focus != original_key, "Independent second pane opens"): return
 	var second: String = host.pane_focus
 	host.focus_pane(original_key)
 	await camera_at_rest()
 	await configure("lightning", "none")
-	var renderer: Node = host.world.terminal_effects
+	var renderer: Node = active_renderer(host.world)
 	if not await command("\u001b[2J\u001b[2 q\u001b[5;5H", Vector2i(4,4)): return
 	await hold(.7)
 	if not await command("\u001b[11;31H", Vector2i(30,10)): return
@@ -33,6 +33,7 @@ func play() -> void:
 	await hold(.1)
 	check(not renderer.trail.active, "Output in unfocused pane cannot move focused pane trail")
 	await host.create_native_window()
+	if not await until(func(): return app.hosts.any(func(candidate): return candidate != host and candidate.active_terminal() != null), "Sibling window attaches to its session"): return
 	var other: Node
 	for candidate in app.hosts:
 		if candidate != host: other = candidate
@@ -45,8 +46,9 @@ func play() -> void:
 	if not await command("\u001b[11;31H", Vector2i(30,10)): return
 	deadline = Time.get_ticks_msec() + 1000
 	while not renderer.trail.active and Time.get_ticks_msec() < deadline: await process_frame
-	check(renderer.trail.active and not other.world.terminal_effects.trail.active, "Live trail remains confined to its native window")
-	check(renderer.terminal != other.world.terminal_effects.terminal, "Windows bind independent terminal renderers")
+	var other_renderer: Node = active_renderer(other.world)
+	check(renderer.trail.active and not other_renderer.trail.active, "Live trail remains confined to its native window")
+	check(renderer.terminal != other_renderer.terminal, "Windows bind independent terminal renderers")
 	overlay.hide()
 	RenderingServer.force_draw(false)
 	other.get_window().get_texture().get_image().save_png(directory.path_join("unrelated-window.png"))
