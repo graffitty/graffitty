@@ -1144,6 +1144,8 @@ func _confirm_chromium_close() -> void:
 	# Modal dialogs belong to the host window. Inside the canvas this one would
 	# make the host window refuse all input, including the clicks it forwards.
 	host.add_child(dialog)
+	dialog.get_ok_button().icon = Icons.trash()
+	preload("res://scenes/DialogActionStyle.gd").apply(dialog.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
 	dialog.confirmed.connect(
 		func():
 			host.close_chromium_session(PaneAddress.id(key))

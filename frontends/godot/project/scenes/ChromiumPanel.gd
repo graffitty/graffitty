@@ -198,7 +198,10 @@ func _confirm_close() -> void:
 	close_dialog = ConfirmationDialog.new()
 	close_dialog.title = "Close chromium window?"
 	close_dialog.dialog_text = tr("This closes this chromium window and its tabs. Unsaved page state in this window will be lost.") + host.session_end_warning([id])
+	close_dialog.ok_button_text = "Close chromium window"
 	add_child(close_dialog)
+	close_dialog.get_ok_button().icon = preload("res://scenes/PaneIcons.gd").trash()
+	preload("res://scenes/DialogActionStyle.gd").apply(close_dialog.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
 	close_dialog.confirmed.connect(
 		func():
 			host.close_chromium_session(id),
