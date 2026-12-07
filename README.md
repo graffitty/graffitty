@@ -85,12 +85,6 @@ Graffitty uses Ghostty, so remote computers need its terminfo. Run this once per
 infocmp -x xterm-ghostty | ssh user@remote-host -- tic -x -
 ```
 
-## Start using Graffitty
-
-Open Graffitty from your application launcher, then follow the
-[first steps](https://docs.graffitty.com/start-here/getting-started/) and
-[keyboard shortcuts](https://docs.graffitty.com/start-here/shortcuts/).
-
 ## Agent integration
 
 To use agent status and graph orchestration, install the integration for each
