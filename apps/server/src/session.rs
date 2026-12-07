@@ -86,6 +86,9 @@ pub struct Session {
     stop: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
     geometry: Rc<Cell<(u16, u16)>>,
+    /// Rows above the cursor in its soft-wrapped line before a column resize
+    /// the program has not answered yet. See [`Session::prompt_redraw`].
+    prompt_redraw: Option<u16>,
     bell: Rc<Cell<bool>>,
     /// OSC 7501 facts, as the program reported them.
     pub program_status: graffitty_terminal_core::program_status::ProgramStatus,
@@ -542,6 +545,7 @@ impl Session {
             presentation_chunks: VecDeque::new(),
             presentation_bytes: 0,
             scene_generation: 1,
+            prompt_redraw: None,
             projection: Default::default(),
             image_cursor: None,
             scene_assets: Default::default(),
@@ -827,10 +831,49 @@ impl Session {
             if finished { self.command_input = None; }
         }
     }
+    /// Rows above the cursor that soft-wrap into the cursor's row.
+    fn wrapped_rows_above_cursor(&self) -> Option<u16> {
+        use graffitty_terminal_core::vt::{screen::Screen, terminal::{Point, PointCoordinate}};
+        if self.vt.active_screen().ok()? != Screen::Primary { return None; }
+        let wrapped = |y: u16| self.vt.grid_ref(Point::Active(PointCoordinate { x: 0, y: u32::from(y) })).ok()?.row().ok()?.is_wrapped().ok();
+        let cursor = self.vt.cursor_y().ok()?;
+        let mut top = cursor;
+        while top > 0 && wrapped(top - 1)? { top -= 1; }
+        Some(cursor - top)
+    }
+    /// Undo the reflow of the line a shell is about to redraw.
+    ///
+    /// Result: a prompt redrawn after a column resize appears once, and the
+    /// output above it stays.
+    ///
+    /// A line editor redraws as if the terminal had not reflowed: it clears
+    /// the cursor's row, moves up by the rows its line used at the old width,
+    /// then reprints. Reflow changes that row count, so the redraw would land
+    /// one row off. `above` is the pre-resize count. When the first output
+    /// after the resize starts with the redraw (`CR`, `EL`), these bytes clear
+    /// the reflowed line and put the cursor back `above` rows below its start.
+    /// They travel in the same chunk, so every replica applies them.
+    fn prompt_redraw(&self, above: u16, bytes: &[u8]) -> Option<Vec<u8>> {
+        use graffitty_terminal_core::vt::terminal::{Point, PointCoordinate};
+        if !bytes.starts_with(b"\r\x1b[K") { return None; }
+        let wrapped = |y: u16| self.vt.grid_ref(Point::Active(PointCoordinate { x: 0, y: u32::from(y) })).ok()?.row().ok()?.is_wrapped().ok();
+        let cursor = self.vt.cursor_y().ok()?;
+        let top = cursor - self.wrapped_rows_above_cursor()?;
+        let mut bottom = cursor;
+        while bottom + 1 < self.rows && wrapped(bottom)? { bottom += 1; }
+        let mut out = Vec::new();
+        for y in top..=bottom { out.extend_from_slice(format!("\x1b[{};1H\x1b[2K", y + 1).as_bytes()); }
+        out.extend_from_slice(format!("\x1b[{};1H", top + 1).as_bytes());
+        // Line feeds scroll at the bottom, as the wider layout would have.
+        out.resize(out.len() + usize::from(above), b'\n');
+        out.extend_from_slice(bytes);
+        Some(out)
+    }
     /// Apply one chunk of program output.
     fn feed(&mut self, bytes: &[u8]) {
+        let redraw = self.prompt_redraw.take().and_then(|above| self.prompt_redraw(above, bytes));
+        let bytes = redraw.as_deref().unwrap_or(bytes);
         {
-            let bytes = bytes;
             self.images.feed(&bytes);
             let (presentation, boundaries) = self.projection.feed(&bytes);
             let mut offset = 0;
@@ -1026,6 +1069,11 @@ impl Session {
         match &self.pty {
             Pty::Local { master, .. } => master.resize(PtySize { cols, rows, pixel_width, pixel_height })?,
             Pty::Held(held) => held.resize(cols, rows, pixel_width, pixel_height),
+        }
+        // Several resizes can precede one redraw; the program still assumes the
+        // layout it last drew.
+        if cols != self.columns && self.prompt_redraw.is_none() {
+            self.prompt_redraw = self.wrapped_rows_above_cursor();
         }
         self.vt
             .resize(cols, rows, self.cell.0, self.cell.1)?;
@@ -1293,6 +1341,65 @@ mod windows_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    const REFLOW_OUTPUT: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmn";
+    const REFLOW_PROMPT: &str = "1234567890abcdefghijABCDEFGHIJ>xy";
+
+    fn reflow_session() -> Session {
+        let mut s = Session::new(1, 1, "resize", "/bin/sh", "private", "capability",
+            "graffitty", None, None).unwrap();
+        s.resize(36, 7).unwrap();
+        s
+    }
+
+    fn replay_prompt_resize(steps: &[(u16, u16, &[u8])]) {
+        let mut s = reflow_session();
+        let initial = format!("{REFLOW_PROMPT}printf '%s\\n' '{REFLOW_OUTPUT}'\r\n{REFLOW_OUTPUT}\r\n{REFLOW_PROMPT}");
+        s.feed(initial.as_bytes());
+        let original = s.text(false).unwrap();
+        assert!(original.ends_with(&format!("\nABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\nabcdefghijklmn\n{REFLOW_PROMPT}")));
+        for &(cols, rows, bytes) in steps {
+            s.resize(cols, rows).unwrap();
+            s.feed(bytes);
+        }
+        assert_eq!(s.text(false).unwrap(), original);
+    }
+
+    #[test]
+    fn reflow_gpui_prompt_resize() {
+        replay_prompt_resize(&[
+            (30, 9, b"\r\x1b[K1234567890abcdefghijABCDEFGHIJ>\r>xy"),
+            (36, 7, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>xy"),
+        ]);
+    }
+
+    #[test]
+    fn reflow_godot_prompt_resize() {
+        replay_prompt_resize(&[
+            (33, 8, b"\r\x1b[K1234567890abcdefghijABCDEFGHIJ>xy \r"),
+            (30, 9, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>\r>xy"),
+            (31, 8, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>x\rxy"),
+            (33, 8, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>xy \r"),
+            (36, 7, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>xy"),
+        ]);
+    }
+
+    #[test]
+    fn reflow_preserves_unterminated_output_without_a_redraw() {
+        let mut s = reflow_session();
+        s.feed(REFLOW_OUTPUT.as_bytes());
+        let original = s.text(false).unwrap();
+        s.resize(30, 9).unwrap();
+        let narrowed = s.text(false).unwrap();
+        s.resize(36, 7).unwrap();
+        let restored = s.text(false).unwrap();
+        s.feed(b"!");
+        assert_eq!(
+            (narrowed, restored, s.text(false).unwrap()),
+            ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123\n456789abcdefghijklmn".to_owned(),
+             original.clone(), format!("{original}!"))
+        );
+    }
 
     #[test]
     fn viewer_owns_clipboard_replies_while_vt_answers_device_queries() {
