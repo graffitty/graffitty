@@ -214,7 +214,7 @@ func _edit(entry: Dictionary) -> void:
 	_load_editor(entry)
 	open_when_ready = false
 	chooser.hide()
-	form.title = "Add server" if editing.is_empty() else "Edit server / password"
+	form.title = "Add server" if editing.is_empty() else "Edit server"
 	form.show()
 	editor.endpoint.grab_focus()
 

@@ -4576,19 +4576,6 @@
       "sv": "Serveråtgärder",
       "da": "Serverhandlinger"
     },
-    "Edit server / password": {
-      "en-US": "Edit server / password",
-      "fr": "Modifier le serveur / mot de passe",
-      "pt-BR": "Editar servidor / senha",
-      "es": "Editar servidor / contraseña",
-      "it": "Modifica server / password",
-      "ko": "서버 / 비밀번호 편집",
-      "ja": "サーバー／パスワードを編集",
-      "de": "Server / Passwort bearbeiten",
-      "nb": "Rediger server / passord",
-      "sv": "Redigera server / lösenord",
-      "da": "Rediger server / adgangskode"
-    },
     "Remove saved server": {
       "en-US": "Remove saved server",
       "fr": "Supprimer le serveur enregistré",
