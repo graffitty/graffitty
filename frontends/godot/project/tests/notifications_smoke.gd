@@ -132,6 +132,7 @@ func _run() -> void:
 		release.global_position = release.position
 		Input.parse_input_event(release)
 		await process_frame
+	check(card.is_in_group(&"touch_chrome"), "A touch on a toast stays with the toast instead of panning the workspace")
 	var resting: float = card.position.x
 	await create_timer(0.4).timeout
 	await drag.call(-60.0)

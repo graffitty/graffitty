@@ -97,6 +97,8 @@ func configure(value: Dictionary, history := false) -> void:
 		close.pressed.connect(func(): dismissed.emit())
 		heading.add_child(close)
 		heading.resized.connect(_balance_top.bind(heading))
+		# A touch on the toast drags the toast; the workspace must not pan too.
+		add_to_group(&"touch_chrome")
 	if history:
 		# The history list scrolls; the text grows to fit inside it.
 		body = preload("res://scenes/SelectableText.gd").new()
