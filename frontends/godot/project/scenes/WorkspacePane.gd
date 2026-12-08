@@ -473,14 +473,27 @@ func title_for_label(label: Label) -> String:
 			title = suffix
 	var full := title
 	if title.begins_with("/") or title.begins_with("~"):
-		var font := label.get_theme_font("font")
-		var font_size := label.get_theme_font_size("font_size")
 		var budget := maxf(0, label.size.x - label.get_theme_stylebox("normal").get_minimum_size().x)
-		while title.length() > 1 and font.get_string_size(full, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > budget:
-			title = title.substr(1)
-			full = "…" + title
+		full = fit_path_title(title, label.get_theme_font("font"), label.get_theme_font_size("font_size"), budget)
 	_title_layout_cache[slot] = {"signature": signature, "text": full}
 	return full
+
+
+## `title` as is if it fits `budget`, else "…" and its longest tail that fits
+## (at least one character). Binary search: a shorter tail is never wider, so
+## this measures log(n) strings instead of one per dropped character.
+static func fit_path_title(title: String, font: Font, font_size: int, budget: float) -> String:
+	if title.length() <= 1 or font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
+		return title
+	var low := 1
+	var high := title.length() - 1
+	while low < high:
+		var middle := (low + high) >> 1
+		if font.get_string_size("…" + title.substr(middle), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
+			high = middle
+		else:
+			low = middle + 1
+	return "…" + title.substr(low)
 
 
 func _original_title() -> String:
