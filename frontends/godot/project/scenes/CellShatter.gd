@@ -80,6 +80,11 @@ func freeze_live_source() -> void:
 	_release_live_source()
 
 
+## A retiring layer's snapshots give their pixels to the next arriving frame.
+func yield_captures() -> void:
+	for view in _captures: preload("res://scenes/EffectCaptureBudget.gd").yield_capture(view)
+
+
 func _capture_texture(viewport: SubViewport, mask: int, parent: Node = null) -> Texture2D:
 	var view := capture(viewport, mask, parent)
 	if view not in _captures:

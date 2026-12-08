@@ -129,6 +129,23 @@ func run() -> void:
 	check(capture_pixels <= budget.limit() + 40, "Concurrent effect captures share a bounded pixel budget")
 	check(captures.all(func(capture): return capture.size == captures[0].size and capture.size.x > 512), "Later glyph captures retain the same detail as earlier backing captures")
 	for capture in captures: capture.free()
+	# An interrupted switch retires full snapshots; the next arrival starts sharp.
+	var retiring: Array[SubViewport] = []
+	for i in 3:
+		var capture := SubViewport.new()
+		budget.fit(capture, Vector2i(4000, 4000))
+		# Grown while flying (request_extent), together they fill the budget.
+		capture.size = Vector2i(8000, budget.limit() / 3 / 8000 + 1)
+		capture.set_meta("capture_budget_frame", -1)
+		budget.yield_capture(capture)
+		retiring.append(capture)
+	var arrival := SubViewport.new()
+	budget.fit(arrival, Vector2i(400, 60))
+	var retained := 0
+	for capture in retiring: retained += capture.size.x * capture.size.y
+	check(arrival.size == Vector2i(400, 60), "A new frame's title strip keeps full detail while snapshots retire")
+	check(retained + 400 * 60 <= budget.limit() + 40, "Retiring snapshots shrink to stay within the pixel budget")
+	for capture in retiring + [arrival]: capture.free()
 	for logical in [Vector2i(100000, 8), Vector2i(8, 100000), Vector2i(90000, 60000)]:
 		var capture := SubViewport.new()
 		var allocations: Array[Vector2i] = []

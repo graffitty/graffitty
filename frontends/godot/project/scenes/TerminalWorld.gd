@@ -5035,6 +5035,7 @@ func _retire_departing_pieces(leaving: float, interrupted := false) -> void:
 			layer.queue_free()
 			continue
 		if interrupted or not layer.get_meta("depth_mode", false): layer.freeze_live_source()
+		layer.yield_captures()
 		tab_fx_stale.append(
 			{
 				"layer": layer,
@@ -5068,6 +5069,7 @@ func _hand_over_flying_pieces() -> void:
 	for layer in tab_fx_in:
 		# Retain the interrupted arrival's last view before its source is hidden.
 		layer.freeze_live_source()
+		layer.yield_captures()
 		layer._material().set_shader_parameter("retirement_phase", landing)
 		layer._material().set_shader_parameter("retirement_time", 0.0)
 		tab_fx_stale.append(

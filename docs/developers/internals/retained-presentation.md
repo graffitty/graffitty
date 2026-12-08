@@ -35,7 +35,9 @@ or input. Live and retained views share paint operations.
 `RetainedViewport.gd` serves CellShatter/TabTransition2D and copied chrome.
 Same-frame layers share immutable state and raster targets. Growing projections
 request quarter-density steps; logical metrics/UVs stay fixed. Pixel budgets
-still apply. Stable targets do no extra rendering; sources may be destroyed.
+still apply. Retiring layers stop growing and shrink when a new frame needs
+room, so an interrupted tab switch never draws its arrival at a starved raster.
+Stable targets do no extra rendering; sources may be destroyed.
 
 ### Image capture audit
 

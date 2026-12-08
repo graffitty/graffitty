@@ -377,6 +377,8 @@ func _freeze_live_panel(item: Dictionary) -> void:
 func retire() -> void:
 	# An interrupted layer retains its last view before its source is reused.
 	for item in live_panels.duplicate(): _freeze_live_panel(item)
+	# The next arriving frame needs these pixels more than a fading snapshot.
+	for viewport in captures: preload("res://scenes/EffectCaptureBudget.gd").yield_capture(viewport)
 	if depth_mode:
 		depth_retirement = 0.0
 		return
