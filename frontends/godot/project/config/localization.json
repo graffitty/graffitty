@@ -5135,6 +5135,19 @@
       "sv": "Webbläsare",
       "da": "Chromium"
     },
+    "Chromium could not open the address": {
+      "en-US": "Chromium could not open the address",
+      "fr": "Le navigateur n’a pas pu ouvrir l’adresse",
+      "pt-BR": "O navegador não conseguiu abrir o endereço",
+      "es": "El navegador no pudo abrir la dirección",
+      "it": "Chromium non è riuscito ad aprire l’indirizzo",
+      "ko": "브라우저가 주소를 열지 못했습니다",
+      "ja": "ブラウザーでアドレスを開けませんでした",
+      "de": "Chromium konnte die Adresse nicht öffnen",
+      "nb": "Nettleseren kunne ikke åpne adressen",
+      "sv": "Webbläsaren kunde inte öppna adressen",
+      "da": "Chromium kunne ikke åbne adressen"
+    },
     "Create": {
       "en-US": "Create",
       "fr": "Créer",
