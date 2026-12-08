@@ -104,28 +104,42 @@ func _run() -> void:
 	var top: float = card.title.get_global_rect().get_center().y - card.title.get_combined_minimum_size().y * 0.5 - card.get_global_rect().position.y
 	var bottom: float = card.get_global_rect().end.y - card.body.get_global_rect().end.y
 	check(absf(top - bottom) <= 3.0, "Toast title padding matches its bottom padding (%.1f vs %.1f)" % [top, bottom])
+	# Real input through the engine, one frame per step: the card must follow
+	# the pointer during the drag, not only animate after release.
+	var follow := []
 	var drag := func(distance: float) -> void:
 		var start: Vector2 = card.get_global_rect().get_center()
+		var origin: float = card.position.x
 		var press := InputEventMouseButton.new()
 		press.button_index = MOUSE_BUTTON_LEFT
 		press.pressed = true
+		press.position = start
 		press.global_position = start
-		card._gui_input(press)
+		Input.parse_input_event(press)
+		await process_frame
 		for step in 4:
 			var move := InputEventMouseMotion.new()
-			move.global_position = start + Vector2(distance * (step + 1) / 4.0, 0)
+			move.position = start + Vector2(distance * (step + 1) / 4.0, 0)
+			move.global_position = move.position
 			move.relative = Vector2(distance / 4.0, 0)
-			card._gui_input(move)
+			move.button_mask = MOUSE_BUTTON_MASK_LEFT
+			Input.parse_input_event(move)
+			await process_frame
+			follow.append(card.position.x - origin)
 		var release := press.duplicate()
 		release.pressed = false
-		release.global_position = start + Vector2(distance, 0)
-		card._gui_input(release)
+		release.position = start + Vector2(distance, 0)
+		release.global_position = release.position
+		Input.parse_input_event(release)
+		await process_frame
 	var resting: float = card.position.x
 	await create_timer(0.4).timeout
-	drag.call(-60.0)
+	await drag.call(-60.0)
 	await create_timer(0.4).timeout
 	check(overlay.cards.has(card) and absf(card.position.x - resting) < 1.0, "Dragging a toast left springs it back")
-	drag.call(card.size.x * 0.5)
+	follow.clear()
+	await drag.call(card.size.x * 0.5)
+	check(follow.size() == 4 and follow[1] > 0.2 * card.size.x and follow[3] > follow[1], "A dragged toast follows the pointer before release (%s)" % [follow])
 	check(card.leaving, "Dragging a toast right past a third of its width dismisses it")
 	await create_timer(0.4).timeout
 	check(overlay.cards.is_empty(), "A swiped toast leaves the stack")

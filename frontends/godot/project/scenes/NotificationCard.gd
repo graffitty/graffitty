@@ -28,6 +28,8 @@ var _press_x := NAN
 var _drag_origin := 0.0
 var _flick := 0.0
 var _last_motion := 0
+## The frame of the latest motion event; polling fills only frames without one.
+var _motion_frame := -1
 
 class Mark extends Control:
 	var tint := Color.WHITE
@@ -146,27 +148,50 @@ func _gui_input(event: InputEvent) -> void:
 			_drag_origin = position.x
 			_flick = 0.0
 			_last_motion = Time.get_ticks_msec()
+			# Workspace gestures may take the motion events before the GUI does,
+			# so the card also reads the pointer every frame until release.
+			set_process(true)
 		elif not is_nan(_press_x):
-			_press_x = NAN
-			if dragging:
-				dragging = false
-				_release_drag()
-				accept_event()
+			_finish_press()
+			accept_event()
 	elif event is InputEventMouseMotion and not is_nan(_press_x):
-		var travel: float = event.global_position.x - _press_x
-		if not dragging and absf(travel) < DRAG_SLOP: return
-		if not dragging:
-			dragging = true
-			if motion != null: motion.kill()
-			if animation != null: animation.kill()
-		var now := Time.get_ticks_msec()
-		_flick = event.relative.x / maxf(0.001, (now - _last_motion) / 1000.0)
-		_last_motion = now
-		# Rightward follows the finger; leftward resists like an iOS banner.
-		var offset := travel if travel > 0.0 else travel * 0.2
-		position.x = _drag_origin + offset
-		modulate.a = 1.0 - 0.6 * clampf(offset / maxf(size.x, 1.0), 0.0, 1.0)
-		accept_event()
+		_motion_frame = Engine.get_process_frames()
+		_follow(event.global_position.x)
+		if dragging: accept_event()
+
+func _process(_delta: float) -> void:
+	if is_nan(_press_x) or leaving:
+		set_process(false)
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_press()
+		return
+	if _motion_frame != Engine.get_process_frames(): _follow(get_global_mouse_position().x)
+
+## Moves the card with the pointer from the first frame past the slop.
+func _follow(pointer_x: float) -> void:
+	var travel := pointer_x - _press_x
+	if not dragging and absf(travel) < DRAG_SLOP: return
+	if not dragging:
+		dragging = true
+		if motion != null: motion.kill()
+		if animation != null: animation.kill()
+	# Rightward follows the finger; leftward resists like an iOS banner.
+	var offset := travel if travel > 0.0 else travel * 0.2
+	var target := _drag_origin + offset
+	if is_equal_approx(target, position.x): return
+	var now := Time.get_ticks_msec()
+	_flick = (target - position.x) / maxf(0.001, (now - _last_motion) / 1000.0)
+	_last_motion = now
+	position.x = target
+	modulate.a = 1.0 - 0.6 * clampf(offset / maxf(size.x, 1.0), 0.0, 1.0)
+
+func _finish_press() -> void:
+	_press_x = NAN
+	set_process(false)
+	if dragging:
+		dragging = false
+		_release_drag()
 
 func _release_drag() -> void:
 	var offset := position.x - _drag_origin
