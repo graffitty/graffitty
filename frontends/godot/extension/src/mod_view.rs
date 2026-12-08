@@ -273,19 +273,53 @@ struct Measurer<'a> {
     paragraph: Gd<TextParagraph>,
     /// Layout runs in logical units; text is shaped at the size it is painted.
     zoom: f32,
+    measured: &'a mut HashMap<MeasureKey, (f32, f32)>,
 }
+
+/// Everything a measurement depends on: the text, the font it is shaped
+/// with, its pixel size, the wrap width and the zoom it is divided by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MeasureKey {
+    text: String,
+    weight: u8,
+    pixels: i32,
+    wrap: Option<u32>,
+    zoom: u32,
+}
+
+/// Measurements a view keeps before starting over. A panel being resized lays
+/// out the same texts every frame; shaping them again gives the same sizes.
+const MEASURED_LIMIT: usize = 4096;
 
 impl TextMeasure for Measurer<'_> {
     fn measure(&mut self, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
+        let wrap = max_width.map(|width| width * self.zoom);
+        let pixels = (font.size * self.zoom).round() as i32;
+        let weight = if font.weight >= 800 { 2 } else if font.weight >= 600 { 1 } else { 0 };
+        let key = MeasureKey { text: text.to_owned(), weight, pixels, wrap: wrap.map(f32::to_bits), zoom: self.zoom.to_bits() };
+        if let Some(size) = self.measured.get(&key) {
+            return *size;
+        }
+        let size = self.shape(text, font, wrap, pixels);
+        if self.measured.len() >= MEASURED_LIMIT {
+            self.measured.clear();
+        }
+        self.measured.insert(key, size);
+        size
+    }
+}
+
+impl Measurer<'_> {
+    fn shape(&mut self, text: &str, font: &FontSpec, wrap: Option<f32>, pixels: i32) -> (f32, f32) {
         self.paragraph.clear();
-        self.paragraph.set_width(max_width.map_or(-1.0, |width| width * self.zoom));
+        self.paragraph.set_width(wrap.unwrap_or(-1.0));
         self.paragraph.set_text_overrun_behavior(OverrunBehavior::NO_TRIMMING);
         // Painting shares this paragraph and leaves one-line settings behind
         // after a nowrap label; measuring must wrap freely, or a wrapped line is
         // laid out one line tall and the next line draws over it.
         self.paragraph.set_break_flags(LineBreakFlag::WORD_BOUND | LineBreakFlag::MANDATORY);
         self.paragraph.set_max_lines_visible(-1);
-        self.paragraph.add_string(&GString::from(text), self.fonts.for_spec(font), (font.size * self.zoom).round() as i32);
+        self.paragraph.add_string(&GString::from(text), self.fonts.for_spec(font), pixels);
         let size = self.paragraph.get_size();
         ((size.x / self.zoom).ceil(), (size.y / self.zoom).ceil())
     }
@@ -310,6 +344,8 @@ struct ModView {
     roots: Vec<String>,
     textures: HashMap<String, Gd<Texture2D>>,
     fonts: Option<UiFonts>,
+    /// Text sizes from earlier layouts with these fonts.
+    measured: HashMap<MeasureKey, (f32, f32)>,
     paragraph: Gd<TextParagraph>,
     items: Vec<Rid>,
     spinners: Vec<Spinner>,
@@ -385,7 +421,7 @@ impl IControl for ModView {
         // A default, not a ready-time override: paint-only embedded mods must
         // retain IGNORE or they intercept clicks intended for chrome below.
         base.to_init_gd().set_mouse_filter(MouseFilter::PASS);
-        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
+        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, measured: HashMap::new(), paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
     }
 
     fn ready(&mut self) {
@@ -409,6 +445,7 @@ impl IControl for ModView {
             ControlNotification::RESIZED => self.base_mut().queue_redraw(),
             ControlNotification::TRANSLATION_CHANGED | ControlNotification::THEME_CHANGED => {
                 self.fonts = None;
+                self.measured.clear();
                 self.textures.clear();
                 with_host(|host| host.invalidate_all());
                 self.base_mut().queue_redraw();
@@ -884,7 +921,7 @@ impl ModView {
     fn compute_frame(&mut self, copy: CopyId, fonts: &UiFonts) -> Option<Result<Frame, String>> {
         let zoom = self.zoom;
         let size = self.base().get_size() / zoom;
-        let mut measurer = Measurer { fonts, paragraph: self.paragraph.clone(), zoom };
+        let mut measurer = Measurer { fonts, paragraph: self.paragraph.clone(), zoom, measured: &mut self.measured };
         let mut result = if self.fit_content {
             with_host(|host| host.frame_fit(copy, &mut measurer))
         } else {
