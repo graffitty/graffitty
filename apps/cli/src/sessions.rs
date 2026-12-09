@@ -491,6 +491,18 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
         None
     }
 }
+/// The conversation a Codex TUI shows, from its daemon's loaded threads. A
+/// thread with no transcript yet has nothing to resume.
+fn codex_daemon_thread(pid: i64, env: &BTreeMap<String, String>) -> Option<String> {
+    let ports = crate::codex_discovery::listener_ports(pid);
+    if ports.is_empty() { return None; }
+    let codex_home = env.get("CODEX_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".codex"));
+    let mut rpc = crate::codex_discovery::Rpc::connect(&codex_home).ok()?;
+    let records = crate::codex_discovery::inventory(&mut rpc, &HashMap::new()).ok()?;
+    let found = crate::codex_discovery::select(&records, &ports, &codex_home).ok()?;
+    found["transcript_path"].is_string().then(|| canonical_id(&found["session_id"])).flatten()
+}
 fn canonical_id(v: &Value) -> Option<String> {
     let s = v.as_str()?;
     let id = uuid::Uuid::parse_str(s).ok()?.hyphenated().to_string();
@@ -632,6 +644,12 @@ fn agent(p: &Process, claude: &mut HashMap<BTreeMap<String, String>, Option<Valu
                 env.insert("CODEX_HOME".into(), proven.to_string_lossy().into_owned());
             }
         }
+    }
+    // Codex 0.17x writes rollouts through its app-server daemon, so the TUI
+    // holds none open. Ask the daemon which thread this TUI's listener serves,
+    // as live discovery does (agent_bridge).
+    if kind == "codex" && id.is_none() {
+        id = codex_daemon_thread(p.pid, &env);
     }
     json!({"kind":kind,"session_id":id,"executable":p.executable,"env":env,"pid":p.pid,"started":p.started})
 }
