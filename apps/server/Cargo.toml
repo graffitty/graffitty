@@ -49,3 +49,4 @@ ctrlc = { version = "3.5.2", features = ["termination"] }
 [target.'cfg(windows)'.dependencies]
 # The terminal holder link: Unix-domain sockets, as on macOS and Linux.
 uds_windows = "1.2.1"
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }

@@ -71,6 +71,9 @@ Later values win. Tables merge by key; arrays replace earlier arrays.
 | `cache` | `~/.cache/graffitty` | `XDG_CACHE_HOME` |
 | `state` | `~/.local/state/graffitty` | `XDG_STATE_HOME` |
 
+**Server log:** `state/server.log` holds today's lines. Each earlier day moves
+to `server-YYYY-MM-DD.log` and is deleted after 14 days.
+
 ## Paths in client.toml
 
 File paths (fonts, sounds, mods, worlds, and `SwitchWorld` menu items) may start

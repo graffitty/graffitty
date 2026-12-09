@@ -355,6 +355,8 @@ fn written_since(log: &Path, offset: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let mut text = String::new();
     if let Ok(mut file) = fs::File::open(log) {
+        // A server that archived yesterday's log started a new, shorter file.
+        let offset = if file.metadata().is_ok_and(|m| m.len() < offset) { 0 } else { offset };
         let mut bytes = Vec::new();
         if file.seek(SeekFrom::Start(offset)).is_ok() && file.read_to_end(&mut bytes).is_ok() {
             text = String::from_utf8_lossy(&bytes).into_owned();
@@ -397,6 +399,16 @@ mod report_tests {
             super::written_since(&log, earlier.len() as u64),
             "two; three; gft server: 127.0.0.1:7183 is in use by nginx (pid 7)"
         );
-        assert_eq!(super::written_since(&log, 10_000), "");
+        let end = std::fs::metadata(&log).unwrap().len();
+        assert_eq!(super::written_since(&log, end), "");
+    }
+
+    #[test]
+    fn a_failed_start_after_a_new_day_quotes_the_new_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("server.log");
+        // The launcher measured yesterday's longer file; the server moved it away.
+        std::fs::write(&log, "gft server: No space left on device (os error 28)\n").unwrap();
+        assert_eq!(super::written_since(&log, 10_000), "gft server: No space left on device (os error 28)");
     }
 }

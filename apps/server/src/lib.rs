@@ -5,13 +5,16 @@
 macro_rules! eprintln {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
+        let now = chrono::Local::now();
+        crate::server_log::roll(now.date_naive());
         let _ = writeln!(std::io::stderr().lock(), "{} {}",
-            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z"), format_args!($($arg)*));
+            now.format("%Y-%m-%dT%H:%M:%S%.3f%:z"), format_args!($($arg)*));
     }};
 }
 
 use graffitty_protocol::pane_id::address as pane_address;
 pub mod fonts;
+mod server_log;
 #[cfg(target_os = "macos")]
 mod macos_context;
 use graffitty_platform::process_cwd;
@@ -2303,6 +2306,10 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         return Ok(());
     }
     locked.map_err(|_| "Server already running for this connection file")?;
+    // The launchers append here; from now on each day gets its own file.
+    if let Err(error) = server_log::adopt(descriptor.with_file_name("server.log")) {
+        eprintln!("[log] Cannot rotate the server log daily: {error}");
+    }
     // Terminals a holder kept running after the previous owner left (planned
     // restart or crash). The next owner keeps that owner's identity, so the
     // programs' GRAFFITTY_SOCKET and capability tokens still reach it.
