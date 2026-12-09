@@ -2,6 +2,7 @@
 //! of these tunnels and of the lifetime of the native frontend.
 pub(crate) mod askpass;
 mod deploy;
+mod hosts;
 mod recovery;
 mod release;
 mod terminal;
@@ -65,14 +66,34 @@ fn output(host: &str, script: &str) -> Result<String, Error> {
     Ok(String::from_utf8(result.stdout)?.trim().into())
 }
 fn prepare(host: &str, binary: Option<&Path>) -> Result<Value, Error> {
+    if binary.is_none()
+        && let Some((platform, path)) = hosts::recall(host)
+    {
+        askpass::progress("Preparing remote server…");
+        match start(host, &platform, &path) {
+            Ok(descriptor) => return Ok(descriptor),
+            Err(error) => {
+                eprintln!("The remembered Graffitty on {host} did not start ({error}); checking the host again.");
+                hosts::forget(host);
+            }
+        }
+    }
     let platform = deploy::Platform::detect(host)?;
     askpass::progress("Preparing remote server…");
     let path = deploy::resolve(host, &platform, binary)?;
     // The host keeps whatever Graffitty it has; one too old to start this way
     // fails here, and only updating it there fixes that.
-    let result = output(host, &platform.start_command(&path)).map_err(|error| {
+    let descriptor = start(host, &platform, &path).map_err(|error| {
         format!("{error}\nIf Graffitty on {host} is older than this one, update it there: gft self update")
     })?;
+    if binary.is_none() {
+        hosts::remember(host, &platform, &path);
+    }
+    Ok(descriptor)
+}
+
+fn start(host: &str, platform: &deploy::Platform, path: &str) -> Result<Value, Error> {
+    let result = output(host, &platform.start_command(path))?;
     let descriptor: Value = serde_json::from_str(&result)?;
     if descriptor["protocol"] != graffitty_protocol::VERSION || descriptor["token"].as_str().is_none() {
         return Err("Unsupported server descriptor".into());
