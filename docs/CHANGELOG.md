@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.15] - 2026-12-08
 ### :bug: Bug Fixes
-- **ui**: keep pane titles sharp in interrupted tab switches, swipe notifications away, and explain failed uploads ([#17](https://github.com/graffitty/graffitty/pull/17)).
+- keep tab switches sharp, agent status consistent, and panes working after macOS logout ([#17](https://github.com/graffitty/graffitty/pull/17)).
 
 ## [v0.0.14] - 2026-12-06
 ### :sparkles: New Features
