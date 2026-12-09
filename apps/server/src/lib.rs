@@ -10,6 +10,8 @@ macro_rules! eprintln {
 
 use graffitty_protocol::pane_id::address as pane_address;
 pub mod fonts;
+#[cfg(target_os = "macos")]
+mod macos_context;
 use graffitty_platform::process_cwd;
 mod chromium_video;
 mod chromium_flow;
@@ -2205,6 +2207,9 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             std::env::consts::OS, std::env::consts::ARCH);
         return Ok(());
     }
+    // Before any thread or child: holders and panes inherit this context.
+    #[cfg(target_os = "macos")]
+    macos_context::adopt_user_context("server");
     wake::init()?;
     let Options { config, connection, shell, listen, auth_file, set_password,
         clear_password, telegram_credential, telegram_chat_id, temporary_password_length, status, ssh_attach, ssh_owner, .. } = options;

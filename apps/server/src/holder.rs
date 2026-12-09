@@ -104,6 +104,9 @@ struct Holder {
 
 /// Runs a holder on `socket` (each holder has its own; the server picks the path).
 pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
+    // Panes keep user lookup and DNS after the login session that started us ends.
+    #[cfg(target_os = "macos")]
+    crate::macos_context::adopt_user_context("holder");
     pty::raise_nofile_limit();
     pty::accept_interrupts();
     // A taken path means another holder lives there; a stale file is removed by the server.
