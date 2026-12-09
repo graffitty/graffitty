@@ -279,8 +279,6 @@ func _classify_agent(entry: Dictionary, row: Dictionary) -> bool:
 	if provider not in providers:
 		if app not in providers or status == "offline": return false
 		provider = app
-	if app == provider and status != "offline":
-		status = {"working":"busy","blocked":"waiting","error":"waiting"}.get(program.get("state", ""), "idle")
 	entry.kind = "agent"
 	entry.provider = provider
 	entry.status = {"busy":"working","waiting":"blocked","error":"blocked","offline":"offline"}.get(status, "idle")

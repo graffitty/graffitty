@@ -1056,11 +1056,21 @@ fn osc_7501_drives_unintegrated_nodes_and_unrelated_reports_preserve_hook_status
     g.observe_program_status(1, None);
     assert_eq!(g.nodes["t1"]["status"], "unintegrated");
     assert!(g.nodes["t1"].get("program_status").is_none());
-    // A hook-integrated agent keeps hook status; the record is still kept.
-    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"go"})).unwrap();
+    // The provider's own newer report replaces a hook status that missed its
+    // stop (a turn cut off by a checkpoint restore); a scan cannot undo it.
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"go","pid":9})).unwrap();
     g.observe_program_status(2, Some(&json!({"state":"idle","app":"claude-code"})));
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.observe_agent(2, &json!({"provider":"claude","pid":9,"status":"busy"}));
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    // The next hook is newer than the report and takes over until it changes.
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"again","pid":9})).unwrap();
     assert_eq!(g.nodes["t2"]["status"], "busy");
-    assert_eq!(g.nodes["t2"]["program_status"]["state"], "idle");
+    g.observe_program_status(2, Some(&json!({"state":"working","app":"claude-code"})));
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // Another program's record in the same terminal never decides an agent's status.
+    g.observe_program_status(2, Some(&json!({"state":"idle","app":"cargo"})));
+    assert_eq!(g.nodes["t2"]["status"], "busy");
     // Lifecycle hooks take status over from an earlier report.
     g.observe_program_status(1, Some(&working));
     g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop"})).unwrap();

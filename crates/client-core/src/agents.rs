@@ -105,11 +105,9 @@ impl Agents {
                 (supported(app) && (!registered || app == item.provider)).then_some((p, app))
             });
             if let Some((program, app)) = report.filter(|_| item.status != "offline") {
-                // Herdr's panel follows the terminal's root word, including on first paint.
-                item.status = match program.state.as_str() {
-                    "working" => "busy", "blocked" | "error" => "waiting",
-                    "idle" | "done" => "idle", _ => continue,
-                }.into();
+                // The server already folds the terminal's root word into
+                // `status` (graph `program_word`), so every view shows one state.
+                if !["working", "blocked", "error", "idle", "done"].contains(&program.state.as_str()) { continue; }
                 if !registered {
                     item.provider = app.into();
                     if !program.title.is_empty() { item.title = program.title.clone(); }
@@ -363,19 +361,18 @@ mod tests {
         assert_eq!(tabs.acknowledgements(), serde_json::json!([]));
     }
     #[test]
-    fn registered_agent_panel_uses_the_root_word_even_on_first_snapshot() {
+    fn panel_shows_the_server_status_not_a_second_reading_of_the_root_word() {
+        // The server folds the provider's root word into `status`; the panel
+        // never re-derives it, so it cannot disagree with the pane strip.
         for (provider, app) in [("codex","codex"), ("claude","claude-code"), ("pi","pi"), ("opencode","opencode")] {
             let mut model = Agents::default();
             let mut snapshot = input("busy", false, false);
             snapshot[0].provider = provider.into();
-            for (state, shown) in [("idle","idle"), ("working","working"), ("blocked","blocked"),
-                                    ("error","blocked"), ("done","idle")] {
-                snapshot[0].program = Some(serde_json::from_value(serde_json::json!({"state":state,"app":app})).unwrap());
+            for (status, shown) in [("idle","idle"), ("busy","working"), ("waiting","blocked")] {
+                snapshot[0].status = status.into();
+                snapshot[0].program = Some(serde_json::from_value(serde_json::json!({"state":"idle","app":app})).unwrap());
                 assert_eq!(model.observe(snapshot.clone(), 1).0[0].status, shown);
             }
-            snapshot[0].program.as_mut().unwrap().app = "cargo".into();
-            assert_eq!(model.observe(snapshot.clone(), 2).0[0].status, "working");
-            snapshot[0].program.as_mut().unwrap().app = app.into();
             snapshot[0].status = "offline".into();
             assert!(model.observe(snapshot, 3).0.is_empty());
         }
@@ -394,11 +391,13 @@ mod tests {
         assert_eq!(rows[0].status, "working");
         assert!(sounds.is_empty());
         snapshot[0].program.as_mut().unwrap().state = "blocked".into();
+        snapshot[0].status = "waiting".into();
         let (rows, sounds) = model.observe(snapshot.clone(), 11);
         assert_eq!(rows[0].section, "Needs you");
         assert_eq!(sounds, ["blocked"]);
         assert_eq!(snapshot[0].provider, "shell");
         snapshot[0].program.as_mut().unwrap().state = "done".into();
+        snapshot[0].status = "idle".into();
         snapshot[0].attention = completed(FIRST, false, false, false).remove(0).attention;
         let (rows, sounds) = model.observe(snapshot.clone(), 12);
         assert_eq!(rows[0].status, "done");

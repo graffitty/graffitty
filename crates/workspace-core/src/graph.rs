@@ -100,6 +100,23 @@ pub struct OutcomeRoute {
 }
 pub type OutcomeRoutes = BTreeMap<String, OutcomeRoute>;
 
+/// The status the provider's own OSC 7501 root record states, when the
+/// terminal's reporting program is the node's provider. Each new record sets
+/// `status`, as each hook does: the newer one wins. Hooks miss turns (a stop
+/// never sent, a turn cut off by a restore), so without this a stale hook
+/// status outlived the program's own word. Scans never override it.
+fn program_word(node: &Value) -> Option<&'static str> {
+    let program = &node["program_status"];
+    let app = match string(program, "app") { "claude-code" => "claude", app => app };
+    if app.is_empty() || app != string(node, "provider") { return None; }
+    Some(match string(program, "state") {
+        "working" => "busy",
+        "blocked" | "error" => "waiting",
+        "idle" | "done" => "idle",
+        _ => return None,
+    })
+}
+
 pub struct Graph {
     inbox_generations: HashMap<String, u64>,
     activity_clock: ActivityClock,
@@ -489,9 +506,9 @@ impl Graph {
             node.as_object_mut().unwrap().remove("codex_prompt_turn");
             node.as_object_mut().unwrap().remove("integrated");
         }
-        let claude_blocked = !replaced && node["provider"] == "claude" && node["status_source"] == "program"
-            && node["program_status"]["app"] == "claude-code" && node["program_status"]["state"] == "blocked";
-        if ((node["integrated"] == true && !codex_transition) || claude_blocked) && found.get("status") != Some(&json!("offline")) {
+        // The provider's own OSC 7501 record outranks a scan of the same process.
+        let own_report = !replaced && program_word(node).is_some();
+        if ((node["integrated"] == true && !codex_transition) || own_report) && found.get("status") != Some(&json!("offline")) {
             found.remove("status");
         }
         // Keep the status from lifecycle events or OSC 7501 when discovery only
@@ -565,9 +582,9 @@ impl Graph {
         discovered
     }
     /// Apply the terminal's OSC 7501 root record (`None` once cleared). Every
-    /// node keeps the record as `program_status`. A node without lifecycle hooks
-    /// or discovery also takes its status from it. Codex can clear a stale busy
-    /// status at its prompt, and Claude can report a blocked login.
+    /// node keeps the record as `program_status`. The provider's own record
+    /// sets its status (see [`program_word`]). A node without lifecycle hooks
+    /// or discovery also takes its status from any program's record.
     pub fn observe_program_status(&mut self, id: u64, status: Option<&Value>) {
         let Some(node) = self.nodes.get_mut(&format!("t{id}")) else { return; };
         let previous = node.clone();
@@ -575,14 +592,10 @@ impl Graph {
             Some(status) => node["program_status"] = status.clone(),
             None => { node.as_object_mut().unwrap().remove("program_status"); }
         }
-        // Claude reports authentication failures at its prompt even when no stop hook arrives.
-        let claude_blocked = node["provider"] == "claude" && matches!(string(node, "status"), "busy" | "idle")
-            && node["program_status"] != previous["program_status"] && node["program_status"]["app"] == "claude-code" && node["program_status"]["state"] == "blocked";
-        let codex_at_prompt = node["provider"] == "codex" && node["status"] == "busy"
-            && node["program_status"]["app"] == "codex"
-            && matches!(node["program_status"]["state"].as_str(), Some("idle" | "done"))
-            && (previous["program_status"]["app"] != "codex" || previous["program_status"]["state"] != node["program_status"]["state"]);
-        if !claude_blocked && !codex_at_prompt && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
+        // A record re-sent unchanged is not news: it cannot end a newer hook's turn.
+        let own_report = node["status"] != "offline" && program_word(node).is_some()
+            && node["program_status"] != previous["program_status"];
+        if !own_report && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
             attention::record_change(&self.activity_clock, node, &previous);
             if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
             return;
@@ -597,7 +610,8 @@ impl Graph {
         });
         if word.is_none() {
             node.as_object_mut().unwrap().remove("status_source");
-        } else if !codex_at_prompt {
+        } else if !own_report || matches!(previous["status"].as_str(), None | Some("unintegrated" | "unknown")) {
+            // Without hook status, the record drives the node until it clears.
             node["status_source"] = json!("program");
         }
         record_status(node, self.settings.status_history);
