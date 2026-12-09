@@ -862,7 +862,14 @@ func _draw_body() -> void:
 		draw_arc(target, 9, 0, TAU, 24, Color("c5f5e4") if valid else Color("ffd47a"), 2, true)
 
 
+## Neutral preview: a combined port has not chosen its output yet; the drop asks.
+const UNCHOSEN_WIRE := Color("8b949c")
+
+
 func draw_preview_wire(points: PackedVector2Array, source: String, previous_edge: Dictionary = {}) -> void:
+	if previous_edge.is_empty() and compact_nodes.has(Ports.node_id(source)):
+		draw_wire(self, points, UNCHOSEN_WIRE, 3, false, false)
+		return
 	var mode := Ports.mode(graph.nodes.get(Ports.node_id(source), {}), Ports.port_id(source))
 	var edge := previous_edge.duplicate()
 	if not mode.is_empty():

@@ -86,7 +86,7 @@ For custom outputs:
 - Use `"dashed"` for an agent decision, or omit it to use the host default.
 - Never declare `"dotted"`; the host reserves it for inactive connections.
 - Style is a visual hint. It does not change permissions or delivery behavior.
-- Use port metadata, not display names, to determine patterns. Drag and reconnect previews follow the same rules.
+- Use port metadata, not display names, to determine patterns. Drag and reconnect previews follow the same rules. A drag from a combined port (several outputs shown as one dot) has no port yet: it previews a neutral gray solid wire, and the drop asks which output to connect.
 
 ## CLI and MCP
 
