@@ -8,6 +8,7 @@ license = "Apache-2.0"
 default = []
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 graffitty-graph-protocol = { path = "../../crates/graph-protocol" }
 graffitty-secrets = { path = "../../crates/secrets" }
 graffitty-dictation-audio = { path = "../../crates/dictation-audio" }

@@ -1,10 +1,12 @@
 //! Session owner implementation, run by `gft server`. No Godot or windowing.
 // stderr may itself be a full server.log. A failed diagnostic must never
 // unwind the owner or its holder while they are handling another failure.
+// Each line starts with its local time, so logs can be ordered afterwards.
 macro_rules! eprintln {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+        let _ = writeln!(std::io::stderr().lock(), "{} {}",
+            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f%:z"), format_args!($($arg)*));
     }};
 }
 
