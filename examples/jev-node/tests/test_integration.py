@@ -145,7 +145,7 @@ def test_real_host_routing(provider, custom):
                                          headers={"Authorization": "Bearer 2"}).json()
                     pytest.fail(str(details))
                 selected, other = (4, 3) if custom else (3, 4)
-                output = rpc(endpoint, selected, "graph.take", {})["events"]
+                output = rpc(endpoint, selected, "graph.inbox", {})["events"]
                 assert len(output) == 1
                 assert output[0]["source"] == "t2"
                 assert output[0]["text"] == raw["text"]
@@ -154,7 +154,7 @@ def test_real_host_routing(provider, custom):
                 assert output[0]["sessions"][0]["path"] == raw["sessions"][0]["path"]
                 assert output[0]["kind"] == "turn.completed"
                 assert output[0]["run_id"]
-                assert rpc(endpoint, other, "graph.take", {})["events"] == []
+                assert rpc(endpoint, other, "graph.inbox", {})["events"] == []
                 assert len(captured) == 1
                 state = captured[0]["state"]
                 assert len(state["recent_messages"]) == 10

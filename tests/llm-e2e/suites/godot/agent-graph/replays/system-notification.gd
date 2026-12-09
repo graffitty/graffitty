@@ -91,7 +91,7 @@ func play() -> void:
 		print(host.sessions[notifier].term.get_text(false))
 		return
 	await application.agent_api.dispatch(source, "graph.emit", {"output":"send", "payload":{"text":"Graph node OSC99 test"}})
-	var inbox: Dictionary = await application.agent_api.dispatch(relay, "graph.take", {})
+	var inbox: Dictionary = await application.agent_api.dispatch(relay, "graph.inbox", {})
 	var forwarded: Dictionary = await application.agent_api.dispatch(relay, "graph.forward", {"output":"out", "event_id": inbox.result.events[0].event_id})
 	if not check(forwarded.has("result"), "Relay forwards the original event"):
 		print(forwarded)

@@ -101,18 +101,20 @@ fn real_graph_registers_icons_routes_modes_and_preserves_wires_on_metadata_chang
             None,
         )
         .unwrap();
-    let events = receiver.take().unwrap();
+    let events = receiver.inbox().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].payload, json!({"ok":true}));
     receiver.ack(&events[0].event_id).unwrap();
     source
         .event("Stop", json!({"text":"finished","completion_id":"1"}))
         .unwrap();
+    // take consumes: nothing remains to acknowledge.
     let events = receiver.take().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].source_port, "done");
     assert_eq!(events[0].event_type, "turn.completed");
-    receiver.ack(&events[0].event_id).unwrap();
+    assert!(receiver.inbox().unwrap().is_empty());
+    assert!(receiver.ack(&events[0].event_id).is_err());
     let edges = graph.borrow().snapshot()["edges"].clone();
     manifest.name = "Renamed".into();
     manifest.outputs[0].port.icon = Some("✅".into());

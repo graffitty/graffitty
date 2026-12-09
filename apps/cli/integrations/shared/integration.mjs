@@ -196,8 +196,8 @@ export class Session {
     try { await this.event(STATUS_EVENTS[status]); }
     catch (error) { this.status = previous; throw error; }
   }
-  async take() {
-    const result = await this.rpc("graph.take");
+  async inbox() {
+    const result = await this.rpc("graph.inbox");
     if (!Array.isArray(result?.events)) throw new Error("Invalid host inbox response");
     return result.events;
   }

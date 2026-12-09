@@ -35,7 +35,7 @@ def create_app(settings=None, host=None, client=None, api_key=None):
 
             async def deliver(event_id=None):
                 async with app.state.delivery_lock:
-                    batch = await connection.call("graph.take", {})
+                    batch = await connection.call("graph.inbox", {})
                     events = batch["events"]
                     if event_id is not None:
                         events = [e for e in events if e["event_id"] == event_id]

@@ -19,7 +19,7 @@ fn main() -> Result<()> {
     session.register(&manifest)?;
     loop {
         session.heartbeat()?;
-        for event in session.take()? {
+        for event in session.inbox()? {
             println!("{}", event.text);
             session.ack(&event.event_id)?;
         }

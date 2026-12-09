@@ -62,6 +62,7 @@ pub(crate) fn process(pid: i64) -> io::Result<Process> {
         }
         .into(),
         started: started(info.pbi_start_tvsec as i64),
+        start_ticks: None,
         executable,
     })
 }
@@ -183,6 +184,7 @@ pub(crate) fn process(pid: i64) -> io::Result<Process> {
         },
         state: fields[0].into(),
         started: started(boot + number(19)? / ticks),
+        start_ticks: Some(number(19)? as u64),
         executable,
     })
 }
@@ -249,7 +251,7 @@ pub(crate) fn panes(roots: &[i64]) -> Table {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn utc_identity() {
@@ -274,6 +276,10 @@ mod tests {
         assert_eq!(processes()[&(pid as i64)].started, expected);
     }
     fn with_pty_job(check: impl FnOnce(i64)) {
+        pty_job(std::path::Path::new("/bin/sleep"), check)
+    }
+    /// Run `program 60` as the foreground job of its own terminal.
+    pub(crate) fn pty_job(program: &std::path::Path, check: impl FnOnce(i64)) {
         use std::{
             fs::File,
             os::fd::FromRawFd,
@@ -295,7 +301,7 @@ mod tests {
         );
         let _master = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut command = Command::new("/bin/sleep");
+        let mut command = Command::new(program);
         command
             .arg("60")
             .stdin(slave)

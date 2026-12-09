@@ -120,7 +120,7 @@ test("real loopback subscription reconnects and preserves capability validation"
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const port = server.address().port;
   const rpc = client(`tcp://127.0.0.1:${port}`, "test-pane-capability");
-  observer = observe(rpc, async () => { await rpc("graph.take"); updates++; }, {
+  observer = observe(rpc, async () => { await rpc("graph.inbox"); updates++; }, {
     failed: () => errors++, recovered: () => recovered++,
   });
   await observer.ready;

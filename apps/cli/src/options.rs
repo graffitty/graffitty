@@ -1120,7 +1120,11 @@ pub enum GraphCommand {
     Connect(Connection),
     Disconnect(ConnectionPair),
     Read(GraphRead),
+    /// Look at messages waiting for this terminal; they stay queued.
     Inbox,
+    /// Read and remove messages waiting for this terminal, so Graffitty does
+    /// not also deliver them. Use this when acting on them.
+    Take,
     /// Send a message along an allowed graph connection.
     Send(Send),
 }
@@ -1552,6 +1556,7 @@ impl WorkspaceCommand {
                 GraphCommand::Queue => ("graph.queue".into(), json!({})),
                 GraphCommand::Adjacent => ("graph.adjacent".into(), json!({})),
                 GraphCommand::Inbox => ("graph.inbox".into(), json!({})),
+                GraphCommand::Take => ("graph.take".into(), json!({})),
                 GraphCommand::Read(a) => {
                     let mut params = json!({"node":a.node});
                     if let Some(offset) = a.offset {

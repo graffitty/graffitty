@@ -57,6 +57,9 @@ signal state_changed(message: String)
 signal video_transport_changed
 signal history_received(session: int, text: String)
 signal acknowledged(message: Dictionary)
+## The server applied this client's workspace edit `edit` (its request), and
+## every terminal it resized has already arrived on this stream.
+signal layout_applied(edit: int)
 var server_fonts := preload("res://scenes/remote/ServerFonts.gd").new()
 var shared_options: Dictionary = {}
 var authentication: RefCounted
@@ -755,6 +758,8 @@ func _receive(message: Dictionary) -> void:
 				api.graph.import_remote(self, message.graph)
 		"pane_update":
 			_apply_pane_update(message)
+		"layout_applied":
+			layout_applied.emit(int(message.edit))
 		"resources":
 			for sample in message.samples:
 				resources_received.emit(local_id(int(sample.session)), sample.snapshot, float(sample.interval))

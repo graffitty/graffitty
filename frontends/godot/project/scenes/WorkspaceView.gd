@@ -112,6 +112,9 @@ var _remote_move_offsets := {}
 var _remote_move_weight := 0.0
 var _remote_move_tab := -1
 var _inspect_tween: Tween
+## A fit to Main View that reflows this window's main area: holds the frame on
+## screen, then stretches the reflowed workspace (FitReflowTransition).
+var _fit_reflow: Control
 var _fit_return: Dictionary = { }
 var _main_magnet_held := false
 var _main_magnet_raw_center := Vector2.ZERO
@@ -1282,6 +1285,8 @@ func _finish_inspection(main_view: bool) -> void:
 	_claim_on_main = false
 	if main_view: show_main(true)
 	else: _invalidate_headers()
+	# The stretch has reached none: the live workspace shows as it is.
+	_end_fit_reflow()
 	if claim and not overview: host.session_backend.note_activity(host)
 
 
@@ -1363,7 +1368,7 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 		previous.main = return_view.main
 		previous.target = destination
 		_fit_return = previous
-		_animate_inspection(destination.center, destination.zoom, destination.main)
+		_animate_fit(destination.center, destination.zoom, destination.main)
 		return
 	previous = {
 		"key": key,
@@ -1382,8 +1387,99 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 	):
 		target = fallback
 	previous.target = target
-	_animate_inspection(target.center, target.zoom, target.main)
 	_fit_return = previous
+	_animate_fit(target.center, target.zoom, target.main)
+
+
+## Godot's fit animation. Landing on Main View with a new main area for this
+## window (it claims one there) first holds the frame on screen, as Cmd+B
+## does: no half-reflowed frame ever shows.
+func _animate_fit(target_center: Vector2, target_zoom: float, main_view: bool) -> void:
+	var backend: RefCounted = host.session_backend
+	if main_view and backend != null and backend.has_method("main_refit_needed") and backend.main_refit_needed(host):
+		_hold_fit_reflow()
+		return
+	_animate_inspection(target_center, target_zoom, main_view)
+
+
+## Captures the frame on screen, claims Main View's new area, and animates
+## once the server's `layout_applied` for the claim is in.
+func _hold_fit_reflow() -> void:
+	_end_fit_reflow()
+	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
+	const Layers := preload("res://scenes/WorkspaceLayers.gd")
+	var on_screen := FitReflow.screen_rect(self, content_rect())
+	var layer: CanvasLayer = Layers.for_window(get_window()).create_layer(Layers.Order.WORKSPACE_HOLD)
+	var transition: Control = FitReflow.new()
+	layer.add_child(transition)
+	_fit_reflow = transition
+	transition.captured.connect(_claim_fit_area)
+	transition.resumed.connect(_animate_reflowed_fit.bind(transition, on_screen))
+	transition.begin(self, _workspace_bounds())
+
+
+## Claims need Main View; the camera stays where it is until the reflow.
+func _claim_fit_area() -> void:
+	var was_overview := overview
+	overview = false
+	host.session_backend.claim_area(host)
+	overview = was_overview
+
+
+## The reflow is in: start the camera over the reflowed area where the old one
+## was on screen, stretched to its old shape, and animate both to Main View.
+func _animate_reflowed_fit(transition: Control, on_screen: Rect2) -> void:
+	if transition != _fit_reflow: return
+	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
+	var area := content_rect()
+	var main := main_frame()
+	_place_camera_over(area, on_screen)
+	var shown := FitReflow.screen_rect(self, area)
+	transition.area = area
+	transition.factor = on_screen.size / shown.size.max(Vector2.ONE) if shown.has_area() else Vector2.ONE
+	transition.sample(0.0)
+	# The toggle's Main endpoint is the reflowed one.
+	var target: Dictionary = _fit_return.get("target", {})
+	if target.get("main", false):
+		target.center = main.center
+		target.zoom = main.zoom
+		if _fit_return.get("key", "") == "@main": _fit_return.rect = area
+		elif pane_rects.has(_fit_return.get("key", "")): _fit_return.rect = pane_rects[_fit_return.key]
+	_animate_inspection(main.center, main.zoom, true)
+
+
+## Moves the camera so the canvas rect `area` has `on_screen`'s centre and
+## mean scale; the stretch corrects the aspect.
+func _place_camera_over(area: Rect2, on_screen: Rect2) -> void:
+	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
+	var mean := sqrt(on_screen.get_area() / maxf(area.get_area(), 1.0))
+	for i in 3:
+		var shown := FitReflow.screen_rect(self, area)
+		var actual := sqrt(shown.get_area() / maxf(area.get_area(), 1.0))
+		if actual > 0.0 and is_finite(actual): navigation_zoom *= mean / actual
+		_apply_navigation()
+		shown = FitReflow.screen_rect(self, area)
+		var scale := shown.size.x / maxf(area.size.x, 1.0)
+		if scale > 0.0 and is_finite(scale): navigation_center += (shown.get_center() - on_screen.get_center()) / scale
+		_apply_navigation()
+
+
+func _end_fit_reflow() -> void:
+	if is_instance_valid(_fit_reflow):
+		_fit_reflow._generation += 1
+		_fit_reflow.set_process(false)
+		_fit_reflow.hide()
+		_fit_reflow.get_parent().queue_free()
+	_fit_reflow = null
+
+
+## The workspace below the tab bar, in global coordinates.
+func _workspace_bounds() -> Rect2:
+	var rect := get_global_rect()
+	var top := rect.position.y
+	for chrome in [tab_bar, toolbar]:
+		if chrome != null and chrome.is_visible_in_tree(): top = maxf(top, chrome.get_global_rect().end.y)
+	return Rect2(rect.position.x, top, rect.size.x, maxf(rect.end.y - top, 1.0))
 
 
 ## Keyboard focus can reach every shown pane, including outside Main View.
@@ -1539,6 +1635,7 @@ func _animate_inspection(target_center: Vector2, target_zoom: float, main_view: 
 			navigation_center = start_center.lerp(target_center, weight)
 			navigation_zoom = exp(lerpf(log(start_zoom), log(target_zoom), weight))
 			_apply_navigation()
+			if is_instance_valid(_fit_reflow): _fit_reflow.sample(weight)
 			_animate_status_motion(weight),
 		0.0,
 		1.0,
@@ -2829,6 +2926,7 @@ func _cancel_main_magnet() -> void:
 
 func _cancel_inspect() -> void:
 	_claim_on_main = false
+	_end_fit_reflow()
 	if _inspect_tween != null:
 		_inspect_tween.kill()
 		_inspect_tween = null

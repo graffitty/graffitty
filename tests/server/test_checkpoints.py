@@ -202,13 +202,16 @@ class Checkpoints(unittest.TestCase):
         manifest.write_text(json.dumps(record))
         agent = json.loads(self.save().read_text())["windows"][0]["panes"][0]["agent"]
         self.assertEqual((agent["session_id"], agent["env"]), (SESSION, {"CLAUDE_CONFIG_DIR": str(account)}))
-        record["procStart"] = "Mon Sep 21 10:02:00 2026"
-        manifest.write_text(json.dumps(record))
-        self.assertIsNone(
-            json.loads(self.save().read_text())["windows"][0]["panes"][0]["agent"][
-                "session_id"
-            ]
-        )
+        # Linux Claude records /proc starttime ticks. A captured `ps` list
+        # carries no ticks, so a tick count never matches its start text.
+        for start in ("Mon Sep 21 10:02:00 2026", "43639"):
+            record["procStart"] = start
+            manifest.write_text(json.dumps(record))
+            self.assertIsNone(
+                json.loads(self.save().read_text())["windows"][0]["panes"][0]["agent"][
+                    "session_id"
+                ]
+            )
 
     def test_claude_is_found_and_resumed_in_its_own_configuration(self):
         # The helper's own configuration is another account's.

@@ -56,7 +56,7 @@ pub fn discovered_codex_success(before: &Value, after: &Value) -> bool {
 }
 
 /// The same complete incoming message is presented to native and inbox agents.
-/// Callers must pass a recipient-visible event (for example from graph.take).
+/// Callers must pass a recipient-visible event (for example from graph.inbox).
 pub fn message_prompt(event: &Value) -> String {
     format!(
         "[Graffitty message from {}; event {}; run {}]\n{}\nPayload (JSON): {}",
@@ -140,6 +140,8 @@ pub struct Graph {
     codex_turn_runs: HashMap<String, VecDeque<(String, String)>>,
     // Only heartbeat timeouts are reversible; SessionEnd is not.
     timed_out_status: HashMap<String, Value>,
+    // Events the server is pushing to a native agent right now; graph.take skips them.
+    pushing: HashSet<String>,
 }
 pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
@@ -257,7 +259,7 @@ impl Graph {
             settings,
             revision: 0, notification_revision: 0, seen: HashMap::new(), contexts: HashMap::new(),
             next_stop_at: None, expired_deadlines: HashMap::new(),
-            timed_out_status: HashMap::new(), codex_turn_runs: HashMap::new(),
+            timed_out_status: HashMap::new(), codex_turn_runs: HashMap::new(), pushing: HashSet::new(),
         }
     }
 }
@@ -280,6 +282,17 @@ impl Graph {
         self.receipts.retain(|receipt| receipt["event_id"] != event["event_id"]);
         self.receipts.push(json!({"event_id":event["event_id"],"source":event["source"],"target":event["target"],"edge":event_key(event),"edge_revision":event["edge_revision"],"status":status}));
         if self.receipts.len() > self.settings.receipts { self.receipts.remove(0); }
+    }
+    /// The server is pushing this event to its native receiver. graph.take
+    /// leaves it alone until `push_finished`, so it is never delivered twice.
+    pub fn push_started(&mut self, event_id: &str) { self.pushing.insert(event_id.to_owned()); }
+    pub fn push_finished(&mut self, event_id: &str) { self.pushing.remove(event_id); }
+    /// Say why a message still queued here is not being sent; never over a
+    /// cancellation or a delivery already under way.
+    pub fn queued_status(&mut self, event: &Value, status: &str) {
+        if self.journal.queued_here(string(event, "event_id")) {
+            self.journal.record(event, status, true);
+        }
     }
     pub fn update_delivery(&mut self, event: &Value, status: &str, pending: bool) {
         // A late provider reply can settle its worker after the user cleared history.
@@ -470,6 +483,10 @@ impl Graph {
         }
         let Some(found) = state.as_object() else { return discovered; };
         let mut found = found.clone();
+        // A discovery note explains the latest live scan only.
+        if state["status"] != "offline" && !found.contains_key("discovery_note") {
+            node.as_object_mut().unwrap().remove("discovery_note");
+        }
         // Exits and incomplete samples cannot identify a successor. Keep the
         // last verified identity to compare with the next live observation.
         for field in ["provider", "pid", "started", "session_id"] {
@@ -1343,11 +1360,16 @@ impl Graph {
                 Ok(json!({"ok":true}))
             }
             "graph.adjacent" => Ok(self.adjacent(&key)),
+            // inbox looks: events stay queued until graph.ack or graph.forward.
+            // take consumes: returned events leave the queue, are never pushed
+            // afterwards, and cannot be acknowledged. Events being pushed stay.
             "graph.inbox" | "graph.take" => {
+                let take = method == "graph.take";
                 let mut events = vec![];
+                let mut taken = HashSet::new();
                 let mut budget = 3 * 1024 * 1024;
                 for event in self.queues.get(&key).into_iter().flatten() {
-                    if !self.allowed(event) {
+                    if !self.allowed(event) || take && self.pushing.contains(string(event, "event_id")) {
                         continue;
                     }
                     let size = event.to_string().len();
@@ -1356,6 +1378,16 @@ impl Graph {
                     }
                     budget -= size;
                     events.push(self.exposed_event(event));
+                    if take { taken.insert(string(event, "event_id").to_owned()); }
+                }
+                if !taken.is_empty() {
+                    let queue = self.queues.get_mut(&key).unwrap();
+                    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(queue).into_iter().partition(|e| taken.contains(string(e, "event_id")));
+                    *queue = kept;
+                    for event in removed {
+                        self.update_delivery(&event, "read from inbox", false);
+                    }
+                    self.notification_revision = self.notification_revision.wrapping_add(1);
                 }
                 Ok(json!({"events":events}))
             }
@@ -1533,10 +1565,10 @@ mod tests {
         graph.dispatch(1, "graph.send", &json!({"to":"t2", "text":"test"})).unwrap();
         let queued = graph.notification_revision();
         assert_ne!(queued, idle);
-        assert_eq!(graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
+        assert_eq!(graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
         graph.dispatch(1, "graph.disconnect", &edge).unwrap();
         assert_ne!(graph.notification_revision(), queued);
-        assert!(graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().is_empty());
+        assert!(graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -1706,17 +1738,17 @@ mod tests {
             )
             .unwrap();
         let id = &result["events"][0]["event_id"];
-        let event = &g.dispatch(2, "graph.take", &json!({})).unwrap()["events"][0];
+        let event = &g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0];
         assert_eq!(event["source"], "t1");
         assert!(!g.can_read("t1", "t2"));
         g.dispatch(2, "graph.forward", &json!({"output":"out","event_id":id}))
             .unwrap();
-        let forwarded = &g.dispatch(3, "graph.take", &json!({})).unwrap()["events"][0];
+        let forwarded = &g.dispatch(3, "graph.inbox", &json!({})).unwrap()["events"][0];
         assert_eq!(forwarded["origin"]["source"], "t1");
         assert_eq!(forwarded["text"], "한글");
         g.dispatch(1, "graph.disconnect", &edge).unwrap();
         assert!(
-            g.dispatch(2, "graph.take", &json!({})).unwrap()["events"]
+            g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"]
                 .as_array()
                 .unwrap()
                 .is_empty()

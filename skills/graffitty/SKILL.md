@@ -266,8 +266,9 @@ input or output. Custom node outputs are Send ports, so pass `--send`.
 ## Status, inbox and cleanup
 
 - `gft graph adjacent` shows your permissions; `gft graph inbox` shows
-  pending events; `gft graph queue` shows delivery history without consuming
-  anything. Preserve an incoming `--run-id` when replying so loops stay bounded.
+  pending events without consuming them; `gft graph take` receives them, so
+  Graffitty does not deliver them again. Use take when you act on messages.
+  `gft graph queue` shows delivery history without consuming anything. Preserve an incoming `--run-id` when replying so loops stay bounded.
 - Agent status (`busy`, `waiting`, `idle`, `error`) comes from provider hooks
   and OSC 7501 reports in `gft graph list`; do not guess it from screen text.
   For a permission request or question during the task, relay it to the user.

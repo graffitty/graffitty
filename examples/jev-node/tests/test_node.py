@@ -44,7 +44,7 @@ class FakeHost:
 
     async def call(self, method, params):
         self.calls.append((method, params))
-        if method == "graph.take":
+        if method == "graph.inbox":
             return {"events": self.events.copy()}
         if method == "graph.forward":
             return {"status": self.status, "events": [{"event_id": "out-1"}]}

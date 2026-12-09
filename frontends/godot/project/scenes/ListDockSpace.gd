@@ -38,6 +38,8 @@ var _touches := {}
 var workspace_active := true
 var panels_hidden := false
 var _slide: Control
+## Holds the workspace's reservation for a new slide's capture frame.
+var _held_reservation := false
 var _reflow_pending := false
 var _mobile_resize := preload("res://scenes/MobileDockResize.gd").new()
 
@@ -105,11 +107,20 @@ func set_workspace_active(active: bool) -> void:
 ## Temporary visibility only: keep panel instances, docking and saved layout intact.
 func toggle_panels() -> void:
 	var hidden := not panels_hidden
+	# A new slide's first frame captures the workspace as displayed, so the
+	# workspace takes the new reservation only after that frame.
+	_held_reservation = not is_instance_valid(_slide)
 	if hidden: _capture_slide(true)
 	_apply_panels_hidden(hidden)
 	if not hidden: _capture_slide(false)
+	if not is_instance_valid(_slide) or not _slide.capturing(): _release_reservation()
 	if is_instance_valid(_slide):
 		_slide.play(hidden)
+
+func _release_reservation() -> void:
+	if not _held_reservation: return
+	_held_reservation = false
+	_reserve(_reserved)
 
 func _capture_slide(initially_shown: bool) -> void:
 	if is_instance_valid(_slide) or not is_visible_in_tree() or _reserved == Vector4.ZERO: return
@@ -117,9 +128,11 @@ func _capture_slide(initially_shown: bool) -> void:
 	get_parent().add_child(_slide)
 	_slide.capture(self, initially_shown)
 	_slide.finished.connect(_finish_slide)
+	_slide.captured.connect(_release_reservation)
 	get_window().size_changed.connect(_finish_slide)
 
 func _finish_slide() -> void:
+	_release_reservation()
 	if not is_instance_valid(_slide): return
 	get_window().size_changed.disconnect(_finish_slide)
 	_slide.release_panels()
@@ -861,6 +874,8 @@ static func restore_open(host: Node) -> void:
 		if saved.get(spec.persistence_key, {}).get("open", spec.open): panel_window.open(host, name)
 
 func _reserve(insets: Vector4) -> void:
+	_reserved = insets
+	if _held_reservation: return
 	var hosts := _window_hosts()
 	for ref in _hosts:
 		var old = ref.get_ref()
@@ -869,4 +884,3 @@ func _reserve(insets: Vector4) -> void:
 	for host in hosts:
 		_hosts.append(weakref(host))
 		if is_instance_valid(host.workspace_view): host.workspace_view.set_dock_insets(insets)
-	_reserved = insets

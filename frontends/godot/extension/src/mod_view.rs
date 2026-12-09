@@ -10,7 +10,7 @@ use godot::classes::text_server::{LineBreakFlag, OverrunBehavior};
 use godot::classes::{
     Control, FileAccess, Font, FontVariation, IControl, Image, ImageTexture, InputEvent, InputEventMouseButton, InputEventMouseMotion, InputEventPanGesture, InputEventScreenDrag,
     InputEventScreenTouch, RefCounted,
-    RenderingServer, ResourceLoader, StyleBoxFlat, TextParagraph, Texture2D, ThemeDb, Time, TranslationServer,
+    RenderingServer, ResourceLoader, StyleBoxFlat, TextParagraph, TextServerManager, Texture2D, ThemeDb, Time, TranslationServer,
 };
 use godot::global::{HorizontalAlignment, MouseButton};
 use godot::prelude::*;
@@ -33,6 +33,66 @@ fn with_host<R>(f: impl FnOnce(&mut Mods) -> R) -> Option<R> {
 
 fn color_of(c: graffitty_mods::Color) -> Color {
     Color::from_rgba(c.r, c.g, c.b, c.a)
+}
+
+/// `highlight(indices, colour)`: TextParagraph.draw for one left-to-right
+/// line, with the marked characters in their own colour. It follows
+/// `TextServer::shaped_text_draw` step for step (glyphs up to the trim point,
+/// then the ellipsis), so marking a character never moves the line.
+fn draw_highlighted_line(
+    paragraph: &Gd<TextParagraph>,
+    canvas: Rid,
+    at: Vector2,
+    align: TextAlign,
+    color: Color,
+    indices: &[usize],
+    mark: Color,
+) {
+    let Some(mut ts) = TextServerManager::singleton().get_primary_interface() else { return };
+    let line = paragraph.get_line_rid(0);
+    let width = paragraph.get_width();
+    let line_width = ts.shaped_text_get_width(line);
+    let mut pen = at + Vector2::new(0.0, ts.shaped_text_get_ascent(line) as f32);
+    if width > 0.0 {
+        pen.x += match align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => ((width - line_width as f32) / 2.0).floor(),
+            TextAlign::Right => width - line_width as f32,
+        };
+    }
+    let trim = ts.shaped_text_get_trim_pos(line);
+    let marked: std::collections::HashSet<i64> = indices.iter().map(|i| *i as i64).collect();
+    let mut drawn = 0.0;
+    for (i, glyph) in ts.shaped_text_get_glyphs(line).iter_shared().enumerate() {
+        if trim >= 0 && i as i64 >= trim {
+            break;
+        }
+        let advance: f32 = glyph.at("advance").to();
+        let start: i64 = glyph.at("start").to();
+        let tint = if marked.contains(&start) { mark } else { color };
+        for _ in 0..glyph.at("repeat").to::<i64>() {
+            if width > 0.0 && drawn + advance > width {
+                return;
+            }
+            let font: Rid = glyph.at("font_rid").to();
+            if font.is_valid() {
+                let offset: Vector2 = glyph.at("offset").to();
+                ts.font_draw_glyph_ex(font, canvas, glyph.at("font_size").to(), pen + offset, glyph.at("index").to()).color(tint).done();
+            }
+            pen.x += advance;
+            drawn += advance;
+        }
+    }
+    if ts.shaped_text_get_ellipsis_pos(line) >= 0 {
+        for glyph in ts.shaped_text_get_ellipsis_glyphs(line).iter_shared() {
+            let advance: f32 = glyph.at("advance").to();
+            for _ in 0..glyph.at("repeat").to::<i64>() {
+                let offset: Vector2 = glyph.at("offset").to();
+                ts.font_draw_glyph_ex(glyph.at("font_rid").to(), canvas, glyph.at("font_size").to(), pen + offset, glyph.at("index").to()).color(color).done();
+                pen.x += advance;
+            }
+        }
+    }
 }
 
 /// The SVG's own drawing size in its units: the larger root width/height, else
@@ -1141,7 +1201,7 @@ impl ModView {
                     set_corners(&mut stroke, radius, limit);
                     stroke.draw(current, r);
                 }
-                Draw::Text { rect, text, font, color, truncate, nowrap, align, frames } => {
+                Draw::Text { rect, text, font, color, truncate, nowrap, align, frames, highlight, .. } => {
                     let shown: &str = match frames {
                         Some((list, step)) if !list.is_empty() => {
                             let index = ((now / f64::from(*step)) as usize) % list.len();
@@ -1162,7 +1222,15 @@ impl ModView {
                         TextAlign::Right => HorizontalAlignment::RIGHT,
                     });
                     self.paragraph.add_string(&GString::from(shown), fonts.for_spec(font), font.size.round() as i32);
-                    self.paragraph.draw_ex(current, Vector2::new(rect.x, rect.y)).color(color_of(*color)).done();
+                    let at = Vector2::new(rect.x, rect.y);
+                    match highlight {
+                        Some((indices, mark)) if self.paragraph.get_line_count() == 1 => {
+                            draw_highlighted_line(&self.paragraph, current, at, *align, color_of(*color), indices, color_of(*mark));
+                        }
+                        _ => {
+                            self.paragraph.draw_ex(current, at).color(color_of(*color)).done();
+                        }
+                    }
                 }
                 Draw::Svg { rect, path, color, spin_ms, grayscale } => {
                     let r = rect_of(*rect);

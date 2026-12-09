@@ -77,7 +77,8 @@ fn main() -> Result<()> {
 
 | Operation | API |
 | --- | --- |
-| Receive and finish input | `take`, `ack` |
+| Receive and finish input | `inbox`, `ack` |
+| Consume input without acknowledging | `take` |
 | Route existing input | `forward` |
 | Start a new message | `emit` |
 | Report status or lifecycle | `progress`, `event` |

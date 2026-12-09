@@ -40,7 +40,7 @@ class ParallelLogIntegration(unittest.TestCase):
     def inbox(self, token):
         # Keep consuming terminal output while waiting on the separate graph socket.
         self.drain()
-        return self.call(token, "graph.take")["events"]
+        return self.call(token, "graph.inbox")["events"]
 
     def click(self, label):
         self.drain()
@@ -84,7 +84,7 @@ class ParallelLogIntegration(unittest.TestCase):
         first_payload = {"text": "first payload", "custom": {"nested": [True, None, "café"]}}
         self.call(1, "graph.emit", output="result", payload=first_payload)
         wait(lambda: "1/2  50%" in self.drain())
-        self.assertEqual(self.call(4, "graph.take")["events"], [])
+        self.assertEqual(self.call(4, "graph.inbox")["events"], [])
         self.call(2, "graph.emit", output="result", payload={"text": "second payload"})
         events = wait(lambda: self.inbox(4))
         self.assertEqual(events[0]["payload"]["inputs"][0]["payload"], first_payload)

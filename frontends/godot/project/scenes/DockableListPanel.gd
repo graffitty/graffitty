@@ -202,6 +202,12 @@ func _handle_press(event: InputEvent, handle: Control, kind: String) -> void:
 		begin_resize(_point(handle, event.position), kind)
 		handle.accept_event()
 	elif _touch < 0 and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		# A double click on a sidebar's edge folds it to its compact rail, or
+		# restores its last expanded width.
+		if event.double_click and kind == "width":
+			space.toggle_fold(side)
+			handle.accept_event()
+			return
 		begin_resize(_point(handle, event.position), kind)
 		handle.accept_event()
 

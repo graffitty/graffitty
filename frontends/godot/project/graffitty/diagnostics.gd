@@ -18,7 +18,12 @@ class AppLogger extends Logger:
 	static func engine_noise(source: String, function: String) -> bool:
 		# Godot 4.7's root Window asks for the mouse position on enter-tree even when
 		# the display server has no mouse (scene/main/window.cpp), as on iOS.
-		return OS.get_name() == "iOS" and source.ends_with("display_server.cpp") and function == "mouse_get_position"
+		if OS.get_name() == "iOS" and source.ends_with("display_server.cpp") and function == "mouse_get_position":
+			return true
+		# WebSocketPeer.poll() turns on TCP_NODELAY once the socket connects. When
+		# the server resets that connection first (a restart, a dropped tunnel),
+		# macOS refuses the option. RemoteConnection reports the closed connection.
+		return source.ends_with("net_socket_unix.cpp") and function == "set_tcp_no_delay_enabled"
 
 
 	func _log_message(message: String, _error: bool) -> void:

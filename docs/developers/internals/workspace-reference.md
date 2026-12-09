@@ -37,6 +37,29 @@ is hidden. The owner repeats it with `active: true` at most once a second
 while it has input; that starts the 3-second hold. Disconnecting or switching
 sessions clears the report.
 
+After each `workspace_edit` (a claim included), the server sends that client
+`{"type":"layout_applied","edit":<request>,"revision":<revision>}` on the same
+ordered stream. It follows the edit's reply and the resized scene of every
+subscribed terminal the edit resized, so its arrival means the client already
+has the reflowed workspace. An edit that resizes nothing gets it at once; a
+refused edit gets none. Cmd+B holds the frame on screen until this message
+for the window's own edit arrives (at most 100 ms), then slides the docks over
+the reflowed workspace. A fit (Cmd+Enter, Fit to Main Area, double-click)
+that lands on Main View with a new area for this window does the same: it
+claims on its first frame, holds until that claim's `layout_applied`, then
+animates the camera over the reflowed workspace, stretched per axis from the
+old main area's rectangle to the fitted one (`FitReflowTransition.gd`). The
+shared form lives in
+`crates/protocol/src/layout.rs`.
+
+Clients never get a half-drawn frame from a program that uses synchronized
+output (DEC mode 2026, e.g. Claude Code). While a block is open, the server
+sends a terminal's scene only up to the revision before the block; the block
+then arrives as one transaction. After 1 s (Ghostty's limit) the server ends
+the block itself. A resize ends it too, so the reflowed scene and
+`layout_applied` are never held. The owner VT, checkpoints and text reads stay
+live. Code: `SyncHold` in `apps/server/src/session.rs`.
+
 Focusing, raising, moving, or renaming a pane does not resize its terminal.
 Camera zoom changes the preview. World switches preserve shells, panes, and focus.
 

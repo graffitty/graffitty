@@ -79,7 +79,7 @@ class ParallelIntegration(unittest.TestCase):
                     def notify(source, text):
                         return rpc(endpoint, source, "agent.event", {"provider":"codex" if source == 1 else "claude", "event":"Stop", "text":text})
                     def inbox(token):
-                        return rpc(endpoint, token, "graph.take", {})["events"]
+                        return rpc(endpoint, token, "graph.inbox", {})["events"]
                     notify(1, "A first")
                     notify(1, "A second")
                     wait(lambda: "1/2  50%" in (folder / "node.log").read_text())

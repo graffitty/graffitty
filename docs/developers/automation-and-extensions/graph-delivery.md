@@ -16,6 +16,24 @@ grant permissions, not an OS sandbox.
 Inspecting a queue does not consume or resend. Progress reports, including
 failure reports, leave input pending. Acknowledge only after handling succeeds.
 
+### Inbox or take
+
+Pick one per consumer:
+
+| Call | Effect | Then |
+| --- | --- | --- |
+| `graph.inbox` (`gft graph inbox`, SDK `inbox`) | Looks; events stay queued | `forward` and `ack` each event |
+| `graph.take` (`gft graph take`, SDK `take`) | Removes the returned events; history shows "read from inbox" | Nothing: `ack`, `progress` and `forward` no longer find them |
+
+<details><summary>Race with native delivery</summary>
+
+Graffitty also pushes messages to Claude and Codex panes. A taken message
+leaves the queue, so it is never pushed afterwards. A message whose push is
+already under way is not returned by `take`; `inbox` still lists it until the
+push settles.
+
+</details>
+
 ### Retries and external effects
 
 Fan-out is not atomic: a crash can follow partial delivery. Deduplicate external

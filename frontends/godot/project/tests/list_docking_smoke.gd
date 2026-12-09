@@ -54,6 +54,16 @@ class Space extends "res://scenes/ListDockSpace.gd":
 	func _window_hosts() -> Array: return test_hosts
 
 var failures: Array[String] = []
+
+## Cmd+B holds the frame on screen until the workspace has reflowed (or
+## HOLD_SECONDS). Once it holds, end the hold as a reflow would, so the
+## tween starts at a known position. dock_slide_backdrop_smoke covers the hold.
+func moving(slide: Control) -> void:
+	for i in 60:
+		if slide._tween != null or slide._held_since >= 0: break
+		await process_frame
+	if slide._held_since >= 0: slide._resume()
+
 func check(ok: bool, message: String) -> void:
 	print("%s %s" % ["PASS" if ok else "FAIL", message])
 	if not ok: failures.append(message)
@@ -516,6 +526,8 @@ func run() -> void:
 	check(is_instance_valid(space._slide), "Cmd+B starts a transition with docked panels")
 	if is_instance_valid(space._slide):
 		var slide := space._slide
+		check(slide._tween == null, "Cmd+B holds the frame on screen until the workspace reflows")
+		await moving(slide)
 		slide._tween.pause()
 		slide._tween.custom_step(slide.STEP_SECONDS * 3)
 		if DisplayServer.get_name() != "headless":
@@ -558,15 +570,19 @@ func run() -> void:
 		check(bottom_moved, "Bottom dock moves down to hide")
 		space.toggle_panels()
 		check(space._slide == slide and slide._visual.is_equal_approx(middle), "Reversing a toggle keeps the current position")
+		await moving(slide)
+		check(slide._visual.is_equal_approx(middle), "A reversal resumes from where it held")
 		slide._tween.custom_step(2.0)
 		check(host.workspace_view.camera_travel == Vector4.ZERO, "The resting scene returns to its authored camera")
 		check(space._slide == null and space.modulate.a == 1.0, "Showing finishes with live interactive panels")
 	check(host.workspace_view.inset_changes == [Vector4.ZERO, dock_insets], "Each toggle commits one final workspace inset")
 	space.toggle_panels()
+	await moving(space._slide)
 	space._slide._tween.custom_step(2.0)
 	check(not b._desktop.is_visible_in_tree() and not a.visible, "Finished hide conceals dock and floating windows")
 	space.toggle_panels()
 	var opening := space._slide
+	await moving(opening)
 	opening._tween.pause()
 	opening._tween.custom_step(opening.STEP_SECONDS * 2)
 	check(is_equal_approx(opening._visual.x, floorf(dock_insets.x / 4) + floorf((dock_insets.x - floorf(dock_insets.x / 4)) / 4)) and a.visible, "Dock opens fast while the floating window appears immediately")

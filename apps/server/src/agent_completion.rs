@@ -262,7 +262,7 @@ mod tests {
         jobs.launched(&key);
         jobs.finish(&key, &json!({"turn_id":"B","completion_checkpoint":416,"last_message":"Answer B","size":450}), &mut graphs);
         let graph = graphs.get_mut("main").unwrap();
-        let events = graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().clone();
+        let events = graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"].as_array().unwrap().clone();
         assert_eq!(events.len(), 2);
         for (event, (answer, end)) in events.iter().zip([("Answer A",245), ("Answer B",416)]) {
             assert_eq!(event["text"], answer);
@@ -379,7 +379,7 @@ mod tests {
             assert!(graphs["main"].queues.values().all(Vec::is_empty));
             let destination = graphs.get_mut("destination").unwrap();
             if delivers {
-                let events = destination.dispatch(2, "graph.take", &json!({})).unwrap();
+                let events = destination.dispatch(2, "graph.inbox", &json!({})).unwrap();
                 let event = &events["events"][0];
                 assert_eq!(events["events"].as_array().unwrap().len(), 2);
                 assert_eq!(events["events"][1]["kind"], "agent.error");
@@ -450,7 +450,7 @@ mod tests {
                 }
                 jobs.advance(&mut graphs);
                 if !finish_first { jobs.finish(&key, &answer, &mut graphs); }
-                let received = graphs.get_mut("main").unwrap().dispatch(2,"graph.take",&json!({})).unwrap();
+                let received = graphs.get_mut("main").unwrap().dispatch(2,"graph.inbox",&json!({})).unwrap();
                 assert_eq!(received["events"].as_array().unwrap().len(), usize::from(keep), "{sample} / {finish_first}");
                 if keep { assert_eq!(received["events"][0]["text"], "Answer A"); }
             }
@@ -499,7 +499,7 @@ mod tests {
             let third = &graph.nodes["t3"];
             jobs.observe_turns("main",3,third,graph,vec![(json!({"id":"x","status":"failed","error":{"message":"independent"}}),String::new())]);
             jobs.advance(&mut graphs);
-            let first = graphs.get_mut("main").unwrap().dispatch(2,"graph.take",&json!({})).unwrap();
+            let first = graphs.get_mut("main").unwrap().dispatch(2,"graph.inbox",&json!({})).unwrap();
             assert_eq!(first["events"].as_array().unwrap().len(),1);
             assert_eq!(first["events"][0]["text"],"independent");
             graphs.get_mut("main").unwrap().queues.get_mut("t2").unwrap().clear();
@@ -515,7 +515,7 @@ mod tests {
             } else { json!({"error":"read failed"}) };
             jobs.finish(&key,&response,&mut graphs);
             jobs.advance(&mut graphs);
-            let delivered = graphs.get_mut("main").unwrap().dispatch(2,"graph.take",&json!({})).unwrap();
+            let delivered = graphs.get_mut("main").unwrap().dispatch(2,"graph.inbox",&json!({})).unwrap();
             let texts: Vec<_> = delivered["events"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap()).collect();
             assert_eq!(texts, if materialized { vec!["A answer","B failed"] } else { vec!["B failed"] });
             jobs.advance(&mut graphs);

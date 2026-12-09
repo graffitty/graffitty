@@ -7774,6 +7774,19 @@
       "sv": "mottaget i konversationen",
       "da": "modtaget i samtalen"
     },
+    "read from inbox": {
+      "en-US": "read from inbox",
+      "fr": "lu depuis la boîte de réception",
+      "pt-BR": "lida da caixa de entrada",
+      "es": "leído desde la bandeja de entrada",
+      "it": "letto dalla casella in arrivo",
+      "ko": "받은 편지함에서 읽음",
+      "ja": "受信トレイから読み取り済み",
+      "de": "aus dem Posteingang gelesen",
+      "nb": "lest fra innboksen",
+      "sv": "läst från inkorgen",
+      "da": "læst fra indbakken"
+    },
     "sent to receiver": {
       "en-US": "sent to receiver",
       "fr": "envoyé au destinataire",
@@ -8111,6 +8124,45 @@
       "nb": "avbrutt: %s",
       "sv": "avbruten: %s",
       "da": "annulleret: %s"
+    },
+    "waiting: %s": {
+      "en-US": "waiting: %s",
+      "fr": "en attente : %s",
+      "pt-BR": "aguardando: %s",
+      "es": "en espera: %s",
+      "it": "in attesa: %s",
+      "ko": "대기 중: %s",
+      "ja": "待機中：%s",
+      "de": "wartet: %s",
+      "nb": "venter: %s",
+      "sv": "väntar: %s",
+      "da": "venter: %s"
+    },
+    "Claude session record rejected (procStart mismatch)": {
+      "en-US": "Claude session record rejected (procStart mismatch)",
+      "fr": "enregistrement de session Claude refusé (procStart ne correspond pas)",
+      "pt-BR": "registro de sessão do Claude rejeitado (procStart não corresponde)",
+      "es": "registro de sesión de Claude rechazado (procStart no coincide)",
+      "it": "record di sessione Claude rifiutato (procStart non corrisponde)",
+      "ko": "Claude 세션 기록 거부됨(procStart 불일치)",
+      "ja": "Claude のセッション記録を拒否しました（procStart 不一致）",
+      "de": "Claude-Sitzungseintrag abgelehnt (procStart stimmt nicht überein)",
+      "nb": "Claude-øktoppføring avvist (procStart samsvarer ikke)",
+      "sv": "Claude-sessionspost avvisad (procStart matchar inte)",
+      "da": "Claude-sessionspost afvist (procStart passer ikke)"
+    },
+    "Claude session record rejected (pid mismatch)": {
+      "en-US": "Claude session record rejected (pid mismatch)",
+      "fr": "enregistrement de session Claude refusé (pid ne correspond pas)",
+      "pt-BR": "registro de sessão do Claude rejeitado (pid não corresponde)",
+      "es": "registro de sesión de Claude rechazado (pid no coincide)",
+      "it": "record di sessione Claude rifiutato (pid non corrisponde)",
+      "ko": "Claude 세션 기록 거부됨(pid 불일치)",
+      "ja": "Claude のセッション記録を拒否しました（pid 不一致）",
+      "de": "Claude-Sitzungseintrag abgelehnt (pid stimmt nicht überein)",
+      "nb": "Claude-øktoppføring avvist (pid samsvarer ikke)",
+      "sv": "Claude-sessionspost avvisad (pid matchar inte)",
+      "da": "Claude-sessionspost afvist (pid passer ikke)"
     },
     "receiver session changed or closed": {
       "en-US": "receiver session changed or closed",

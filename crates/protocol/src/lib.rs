@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod agent_attention;
 pub mod file_transfer;
 pub mod controller;
+pub mod layout;
 pub mod osc;
 
 /// Terminal outcomes of the owner's Codex cancellation worker. Worker errors

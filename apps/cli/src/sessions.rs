@@ -256,7 +256,22 @@ pub(crate) struct Process {
     pub(crate) tty: String,
     pub(crate) state: String,
     pub(crate) started: String,
+    /// Linux `/proc/<pid>/stat` starttime in clock ticks since boot. `started`
+    /// truncates it to seconds; providers that record ticks compare these.
+    pub(crate) start_ticks: Option<u64>,
     pub(crate) executable: String,
+}
+
+/// Whether a provider's recorded process start names this process.
+///
+/// Claude Code writes `procStart` per platform: `ps -o lstart=` text on macOS
+/// (matching `started`), and the raw `/proc` starttime ticks on Linux.
+pub(crate) fn proc_start_matches(recorded: &str, p: &Process) -> bool {
+    let recorded = recorded.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !recorded.is_empty() && recorded.bytes().all(|b| b.is_ascii_digit()) {
+        return recorded.parse::<u64>().ok().is_some_and(|ticks| Some(ticks) == p.start_ticks);
+    }
+    recorded == p.started
 }
 #[cfg(windows)]
 pub(crate) fn processes() -> HashMap<i64, Process> {
@@ -309,6 +324,7 @@ pub(crate) fn process_list(text: &str) -> HashMap<i64, Process> {
                 tty: fields[4].into(),
                 state: fields[5].into(),
                 started: fields[6..11].join(" "),
+                start_ticks: None,
                 executable: fields[11..].join(" "),
             };
             Some((p.pid, p))
@@ -571,13 +587,7 @@ fn agent(p: &Process, claude: &mut HashMap<BTreeMap<String, String>, Option<Valu
                         if r["pid"] == p.pid
                             && r["kind"] == "interactive"
                             && r["entrypoint"] == "cli"
-                            && r["procStart"]
-                                .as_str()
-                                .unwrap_or("")
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                                == p.started
+                            && r["procStart"].as_str().is_some_and(|s| proc_start_matches(s, p))
                         {
                             id = canonical_id(&r["sessionId"]);
                         }
@@ -1107,6 +1117,22 @@ mod tests {
 
     use super::*;
     #[test]
+    fn proc_start_matches_platform_specific_claude_records() {
+        let p = |start_ticks| Process { pid: 7, parent: 1, group: 7, foreground: 7, tty: String::new(), state: "S".into(),
+            started: "Wed Dec 9 06:09:37 2026".into(), start_ticks, executable: "/opt/bin/claude".into() };
+        // macOS: `ps -o lstart=` text, with its padding.
+        assert!(proc_start_matches("Wed Dec  9 06:09:37 2026", &p(None)));
+        assert!(!proc_start_matches("Wed Dec 9 06:09:38 2026", &p(None)));
+        // Linux: /proc starttime ticks, compared exactly rather than in seconds.
+        assert!(proc_start_matches("43639", &p(Some(43639))));
+        assert!(!proc_start_matches("43640", &p(Some(43639))));
+        // Ticks never match a process without them; text always compares as text.
+        assert!(!proc_start_matches("43639", &p(None)));
+        assert!(proc_start_matches("Wed Dec 9 06:09:37 2026", &p(Some(43639))));
+        assert!(!proc_start_matches("", &p(Some(43639))));
+        assert!(!proc_start_matches("99999999999999999999999", &p(Some(43639))));
+    }
+    #[test]
     fn background_session_names_the_conversation_it_was_forked_from() {
         let session = "/opt/claude/versions/2 --session-id new-id --fork-session --resume /Users/Shared/my projects/gft/old-id.jsonl --reply-on-resume";
         let host = "/opt/claude/claude --bg-pty-host /tmp/pty.sock 67 16 -- /opt/claude/versions/2 --session-id new-id --fork-session --resume /tmp/other-id.jsonl";
@@ -1121,7 +1147,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_foreground_uses_unique_agent_descendant() {
-        let row = |pid, parent, executable: &str| Process { pid, parent, started: "100".into(), executable: executable.into(), group: 0, foreground: 0, tty: String::new(), state: String::new() };
+        let row = |pid, parent, executable: &str| Process { pid, parent, started: "100".into(), start_ticks: None, executable: executable.into(), group: 0, foreground: 0, tty: String::new(), state: String::new() };
         let mut table = HashMap::from([(10, row(10, 1, "pwsh.exe")), (11, row(11, 10, "claude.exe")), (12, row(12, 2, "codex.exe"))]);
         assert_eq!(foreground(10, &table).unwrap().pid, 11);
         table.insert(13, row(13, 10, "codex.exe"));
@@ -1130,7 +1156,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_foreground_resolves_provider_shim_but_not_sibling_workers() {
-        let row = |pid, parent, executable: &str| Process { pid, parent, started: "100".into(), executable: executable.into(), group: 0, foreground: 0, tty: String::new(), state: String::new() };
+        let row = |pid, parent, executable: &str| Process { pid, parent, started: "100".into(), start_ticks: None, executable: executable.into(), group: 0, foreground: 0, tty: String::new(), state: String::new() };
         let mut table = HashMap::from([
             (10, row(10, 1, "pwsh.exe")),
             (11, row(11, 10, r"C:\shims\claude.exe")),
@@ -1184,6 +1210,7 @@ mod tests {
             tty: "ttys001".into(),
             state: "S".into(),
             started: "now".into(),
+            start_ticks: None,
             executable: "/bin/node".into(),
         };
         let mut table = HashMap::from([
@@ -1251,6 +1278,7 @@ mod tests {
             tty: "ttys001".into(),
             state: "S".into(),
             started: "now".into(),
+            start_ticks: None,
             executable: "/bin/zsh".into(),
         };
         let child = Process {

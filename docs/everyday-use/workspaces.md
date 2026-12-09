@@ -33,6 +33,9 @@ Double-click a title to fit its pane. **View (<img class="menu-icon" src="../ima
   Overview until **Fit to Main Area**. The blue Main border shows while you
   are away from Main.
 - In Overview, this window stops sizing Main for other devices.
+- If the window or its side panels changed while you were away, returning to
+  Main resizes the panes to fit. The panes grow or shrink in one smooth
+  motion.
 
 **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Floating Pane Physics** lets floating panes push neighbors; disable it
 to overlap them manually.
@@ -62,6 +65,7 @@ See [window transfers](multi-window.md).
 | CPU/memory across panes | View → Resource Monitor |
 | Focused pane details | View → Pane Status, or its context menu |
 | Hide/restore side panels and status bar (docked panels slide toward their edge) | Cmd+B on macOS/iOS; Ctrl+Shift+B elsewhere |
+| Fold a side panel to its compact rail, or widen it again | Double-click the gap between the panel and the terminals |
 | Leave programs running | [Sessions](sessions.md) |
 | Save a layout for later recreation | [Checkpoints](checkpoints.md) |
 

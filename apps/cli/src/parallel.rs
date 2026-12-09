@@ -158,7 +158,7 @@ pub fn run(args: Parallel) -> Result<()> {
         }
         graph_session.heartbeat()?;
         let adjacent = rpc("graph.adjacent", json!({}))?;
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         let accepted = state.ingest(
             wires(&adjacent),
             &batch,

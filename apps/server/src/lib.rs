@@ -25,6 +25,7 @@ mod video_datagram;
 mod chromium_gpu;
 mod terminal_scene;
 mod pane_updates;
+mod layout_applied;
 use graffitty_remote_auth as auth;
 #[cfg(not(windows))]
 mod chromium_capture;
@@ -166,6 +167,8 @@ struct Client {
     input_sequences: HashMap<u64, u64>,
     resources_at: Instant,
     resources_enabled: bool,
+    /// This client's workspace edits waiting for their resized terminals.
+    layouts: Vec<layout_applied::Pending>,
 }
 fn client_video_pacing(c: &Client, id: u64) -> u64 {
     if c.video_isolated.contains(&id) { c.frontend_client } else { 0 }
@@ -574,6 +577,9 @@ impl Server {
             } else if key.starts_with("cancel:") {
                 native_delivery::finish_cancel(&mut self.native_pending, &mut self.graphs, &context, &result);
             } else if key.starts_with("deliver:") {
+                if let Some(graph) = self.graphs.get_mut(context["workspace"].as_str().unwrap_or("")) {
+                    graph.push_finished(context["event"]["event_id"].as_str().unwrap_or(""));
+                }
                 if result["threadNotStarted"] == true {
                     // Still queued here; retry after the thread's first turn.
                     let target = format!("{}/{}", context["workspace"].as_str().unwrap_or(""), pane_address(context["id"].as_u64().unwrap_or(0)));
@@ -645,6 +651,7 @@ impl Server {
             self.scan_at = Instant::now();
         }
         self.codex_not_started.retain(|_, at| at.elapsed() < Duration::from_secs(2));
+        let (mut waiting, mut pushing) = (Vec::new(), Vec::new());
         for (workspace, graph) in &self.graphs {
             for (key, queue) in &graph.queues {
                 let Some(event) = queue.first() else {
@@ -670,6 +677,10 @@ impl Server {
                     continue;
                 }
                 if provider == "claude" && node["socket_path"].as_str().unwrap_or("").is_empty() {
+                    // Show why the head message cannot be sent yet.
+                    let status = node["discovery_note"].as_str()
+                        .map_or("queued in Graffitty".to_owned(), |note| format!("waiting: {note}"));
+                    waiting.push((workspace.clone(), event.clone(), status));
                     continue;
                 }
                 let id = key
@@ -678,8 +689,17 @@ impl Server {
                     .unwrap_or(0);
                 if self.sessions.get(&id).is_none_or(|s| s.typing_guard.blocked()) { continue; }
                 let text = graph.delivery_prompt(event);
-                self.workers.start(&self.cli,format!("deliver:{id}"),json!({"op":if provider=="codex"{"codex_queue"}else{"claude_send"},"target":node,"text":text,"event_id":event["event_id"]}),json!({"id":id,"workspace":workspace,"target":node,"inbox_generation":graph.inbox_generation(key),"event":event,"text":text}));
+                if self.workers.start(&self.cli,format!("deliver:{id}"),json!({"op":if provider=="codex"{"codex_queue"}else{"claude_send"},"target":node,"text":text,"event_id":event["event_id"]}),json!({"id":id,"workspace":workspace,"target":node,"inbox_generation":graph.inbox_generation(key),"event":event,"text":text})) {
+                    pushing.push((workspace.clone(), event["event_id"].as_str().unwrap_or("").to_owned()));
+                }
             }
+        }
+        for (workspace, event, status) in waiting {
+            if let Some(graph) = self.graphs.get_mut(&workspace) { graph.queued_status(&event, &status); }
+        }
+        // graph.take must not also hand these to the receiver.
+        for (workspace, event_id) in pushing {
+            if let Some(graph) = self.graphs.get_mut(&workspace) { graph.push_started(&event_id); }
         }
         self.graphs.iter().any(|(key, graph)| before.get(key) != Some(&graph.notification_revision()))
     }
@@ -1430,6 +1450,7 @@ impl Server {
             return send(c, json!({"type":"ack","request":value["request"]}));
         }
         if matches!(kind, "workspace_get" | "workspace_edit") {
+            let mut resized = None;
             let result = (|| -> Result<Value, Error> {
                 workspace::reconcile(self, &c.workspace, kind == "workspace_get")?;
                 let state = if kind == "workspace_edit" {
@@ -1453,17 +1474,26 @@ impl Server {
                     }
                     let state = self.workspace_state.edit(&c.workspace, revision, edit)?;
                     if let Some(tab) = claimed { self.size_claims.claim(&c.workspace, tab, c.frontend_client); }
+                    let before = layout_applied::generations(&self.sessions, &c.workspace);
                     workspace::sync_terminal_geometry(self, &c.workspace)?;
+                    resized = Some((state.revision, layout_applied::resized(&self.sessions, &before)));
                     state
                 } else { self.workspace_state.snapshot(&c.workspace) };
                 if kind == "workspace_edit" { self.save_owner_state()?; }
                 Ok(json!({"type":"ack","request":value["request"],"workspace":self.workspaces.id(&c.workspace),"workspace_state":state}))
             })();
-            return send(c, match result {
+            let resized = resized.filter(|_| result.is_ok());
+            send(c, match result {
                 Ok(reply) => reply,
                 Err(error) => json!({"type":"error","request":value["request"],"message":error.to_string(),
                     "workspace":self.workspaces.id(&c.workspace),"workspace_state":self.workspace_state.snapshot(&c.workspace)}),
-            });
+            })?;
+            // After the reply and the resized scenes, the edit is on this client.
+            if let (Some((revision, terminals)), Some(edit)) = (resized, value["request"].as_u64()) {
+                let applied = graffitty_protocol::layout::LayoutApplied { edit, revision };
+                layout_applied::track(c, &self.sessions, applied, terminals)?;
+            }
+            return Ok(());
         }
         if kind == "auth_settings" || kind == "auth_reload" {
             let result = if !c.socket.is_local() {
@@ -1827,7 +1857,7 @@ impl Server {
                 "close" => {
                     self.close(id);
                 }
-                _ => return Err("Unknown action".into()),
+                other => return Err(format!("Unknown action: {other}").into()),
             }
             if matches!(kind, "input" | "text" | "paste") {
                 let session = self.sessions.get_mut(&id).ok_or("Session closed")?;
@@ -2000,6 +2030,7 @@ impl Server {
             };
             terminal_scene::send_updates(c, s)?;
         }
+        layout_applied::flush(c, &self.sessions)?;
         if c.socket.pending_bytes() < 256 * 1024 {
             if let Some(bytes) = c.scenes.asset(&mut self.sessions, c.socket.is_local()) { queue(c, Message::Binary(bytes.into()))?; }
         }
@@ -2166,7 +2197,7 @@ fn new_client(socket: Connection, network_generation: u64) -> Client {
         gpu: Default::default(),
         video_codecs:None, video_rejected:HashMap::new(), video_quality:chromium_video::Quality::default(), chromium_viewports:HashMap::new(), chromium_paused:Default::default(), chromium_png:false, video_isolated:Default::default(), video_cursors:HashMap::new(), chromium_flow:HashMap::new(),
         datagram_key:None, datagram:None,
-        notifications:HashMap::new(),input_sequences:HashMap::new(),resources_at:Instant::now(),resources_enabled:true }
+        notifications:HashMap::new(),input_sequences:HashMap::new(),resources_at:Instant::now(),resources_enabled:true,layouts:vec![] }
 }
 /// Allow a launcher time to connect or retry. While any client is attached or
 /// authenticating, a never-opened SSH owner stays available indefinitely.

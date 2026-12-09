@@ -575,7 +575,7 @@ pub fn reader(mut args: ReadSessionFile) -> Result<()> {
         if !active {
             continue;
         }
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         for incoming in &batch {
             let result = (|| -> Result<Value> {
                 let content = gather_sessions(&args, Some(incoming), last, rpc)?;

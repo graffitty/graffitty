@@ -1061,7 +1061,7 @@ fn run_node(service: Service, args: Messaging, demo: bool) -> Result<()> {
             continue;
         }
         poll = Instant::now();
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         let next = batch.first().cloned();
         let Some(next) = next else {
             continue;
@@ -1126,7 +1126,7 @@ fn run_node(service: Service, args: Messaging, demo: bool) -> Result<()> {
                 if STOP.load(Ordering::Relaxed) {
                     return;
                 }
-                let still_pending = rpc("graph.take", json!({})).map(|batch| {
+                let still_pending = rpc("graph.inbox", json!({})).map(|batch| {
                     batch["events"].as_array().is_some_and(|events| {
                         events.iter().any(|event| event["event_id"] == pending_id)
                     })

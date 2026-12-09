@@ -430,7 +430,7 @@ fn begin(
             "graph.ack",
             json!({"event_id":event["event_id"],"status":"delivered"}),
         ) {
-            let inbox = host.call("graph.take", json!({}))?;
+            let inbox = host.call("graph.inbox", json!({}))?;
             if inbox["events"]
                 .as_array()
                 .is_some_and(|events| !events.iter().any(|e| e["event_id"] == event["event_id"]))
@@ -555,7 +555,7 @@ pub fn run(provider: Provider, args: AgentPlayback) -> Result<()> {
                     interactive,
                 )?;
             } else if poll.elapsed() >= Duration::from_millis(150) {
-                let inbox = host.call("graph.take", json!({}))?;
+                let inbox = host.call("graph.inbox", json!({}))?;
                 if let Some(event) = inbox["events"].as_array().and_then(|a| a.first()) {
                     let prompt = event["text"].as_str().unwrap_or("");
                     begin(

@@ -51,6 +51,17 @@ func note_activity(_host: Node, _claim := true) -> void:
 	pass
 
 
+## Every workspace edit this window made is applied, its terminals included.
+func layout_settled(_host: Node) -> bool:
+	return true
+
+
+## Whether showing Main View now makes this window claim a new main area,
+## which reflows the terminals: a fit to Main View then holds its frame first.
+func main_refit_needed(_host: Node) -> bool:
+	return false
+
+
 ## Arrival geometry must reflect the acknowledged layout and its terminal grid.
 func transition_layout_ready(_host: Node) -> bool:
 	return true

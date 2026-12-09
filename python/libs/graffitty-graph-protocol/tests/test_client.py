@@ -45,5 +45,5 @@ def test_size_and_remote_endpoint_rejected_without_connecting():
         with pytest.raises(ValueError, match="exceeds"):
             await Client("/missing", "test").call("graph.emit", {"text": "x" * MAX_REQUEST})
         with pytest.raises(ValueError, match="loopback"):
-            await Client("tcp://192.0.2.1:123", "test").call("graph.take", {})
+            await Client("tcp://192.0.2.1:123", "test").call("graph.inbox", {})
     asyncio.run(check())

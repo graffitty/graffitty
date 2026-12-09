@@ -318,6 +318,53 @@ class TerminalSceneTests(unittest.TestCase):
             finally:
                 slow.socket.close()
 
+    def _write(self, owner, name, data):
+        source = owner.path / name
+        source.write_bytes(data)
+        owner.peer.send(type="text", session=owner.peer.id, text=str(source) + "\n")
+
+    def _no_frame_for(self, owner, seconds):
+        """Fails on any terminal transaction within `seconds`."""
+        owner.peer.socket.settimeout(seconds)
+        try:
+            with self.assertRaises(socket.timeout):
+                while True:
+                    header, _ = owner.peer.read()
+                    self.assertNotEqual(header.get("type"), "terminal", header)
+        finally:
+            owner.peer.socket.settimeout(15)
+
+    def test_synchronized_output_arrives_as_one_finished_frame(self):
+        with Owner() as owner:
+            owner.output(b"OLD_FRAME")
+            self._write(owner, "sync-start.vt", b"\x1b[?2026h\x1b[2J\x1b[HHALF")
+            self._no_frame_for(owner, .4)
+            self._write(owner, "sync-end.vt", b"_DRAWN @@SYNC_DONE@@\x1b[?2026l")
+            packets = owner.peer.until(b"@@SYNC_DONE@@")
+            terminals = [(h, p) for h, p in packets if h.get("type") == "terminal"]
+            self.assertEqual(sum(h["scene"]["commit"] for h, _ in terminals), 1)
+            self.assertIn(b"\x1b[2J\x1b[HHALF_DRAWN @@SYNC_DONE@@", b"".join(p for _, p in terminals))
+
+    def test_unfinished_synchronized_output_shows_after_one_second(self):
+        with Owner() as owner:
+            started = time.monotonic()
+            self._write(owner, "sync-stuck.vt", b"\x1b[?2026h\x1b[2J\x1b[H@@STUCK@@")
+            self._no_frame_for(owner, .7)
+            owner.peer.until(b"@@STUCK@@")
+            self.assertLess(time.monotonic() - started, 3)
+
+    def test_resize_shows_a_held_terminal_at_once(self):
+        with Owner() as owner:
+            self._write(owner, "sync-resize.vt", b"\x1b[?2026h\x1b[2J\x1b[HHALF")
+            self._no_frame_for(owner, .3)
+            started = time.monotonic()
+            owner.peer.send(type="resize", session=owner.peer.id, columns=61, rows=17)
+            while True:
+                header, _ = owner.peer.read()
+                if header.get("type") == "terminal" and header["columns"] == 61 and header["scene"]["commit"]:
+                    break
+            self.assertLess(time.monotonic() - started, .5)
+
     def test_erase_does_not_reset_or_transfer_retained_pixels(self):
         with Owner() as owner:
             for i in range(6):

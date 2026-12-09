@@ -74,7 +74,7 @@ class DropdownIntegration(unittest.TestCase):
         self.send(b'X')
         wait(lambda: 'aX한글z' in self.drain())
         self.click_text('[ Send ]')
-        events = wait(lambda: self.call(2, 'graph.take')['events'])
+        events = wait(lambda: self.call(2, 'graph.inbox')['events'])
         self.assertEqual(events[0]['text'], 'aX한글z')
 
     def test_notification_boolean_and_occasion_dropdowns(self):
@@ -147,17 +147,17 @@ class DropdownIntegration(unittest.TestCase):
         self.click_text('[ Pause ]')
         wait(lambda: '[ Start ]' in self.drain())
         time.sleep(1.1)
-        self.assertEqual(self.call(2, 'graph.take')['events'], [])
+        self.assertEqual(self.call(2, 'graph.inbox')['events'], [])
         self.click_text('[ Start ]')
         wait(lambda: '[ Pause ]' in self.drain())
         wait(lambda: 'Complete' in self.drain() and '[ Start ]' in self.drain())
-        events = self.call(2, 'graph.take')['events']
+        events = self.call(2, 'graph.inbox')['events']
         self.assertEqual(len(events), 1)
         self.call(2, 'graph.ack', event_id=events[0]['event_id'], status='delivered')
         self.click_text('[ Start ]')
         wait(lambda: '[ Pause ]' in self.drain())
         wait(lambda: 'Complete' in self.drain() and '[ Start ]' in self.drain())
-        self.assertEqual(len(self.call(2, 'graph.take')['events']), 1)
+        self.assertEqual(len(self.call(2, 'graph.inbox')['events']), 1)
 
     def test_filter_status_start_pause_retains_queued_input(self):
         self.form('filter')
@@ -170,9 +170,9 @@ class DropdownIntegration(unittest.TestCase):
         wait(lambda: '[ Start ]' in self.drain())
         self.call(1, 'graph.emit', output='result', payload={'text': 'held while paused'})
         time.sleep(.4)
-        self.assertEqual(self.call(2, 'graph.take')['events'], [])
+        self.assertEqual(self.call(2, 'graph.inbox')['events'], [])
         self.click_text('[ Start ]')
-        events = wait(lambda: self.call(2, 'graph.take')['events'])
+        events = wait(lambda: self.call(2, 'graph.inbox')['events'])
         self.assertEqual(events[0]['text'], 'held while paused')
 
 if __name__ == '__main__': unittest.main()

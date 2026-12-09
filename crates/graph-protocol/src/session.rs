@@ -136,17 +136,26 @@ impl<R: Rpc> Session<R> {
         }
         Ok(())
     }
+    /// Look at pending events. They stay queued until `ack` or `forward`.
+    pub fn inbox_raw(&self) -> Result<Vec<Value>> {
+        self.events("graph.inbox")
+    }
+    pub fn inbox(&self) -> Result<Vec<Event>> {
+        parse(self.inbox_raw()?)
+    }
+    /// Consume pending events: the host removes them and records them as read
+    /// from the inbox. They cannot be acknowledged or forwarded afterwards.
     pub fn take_raw(&self) -> Result<Vec<Value>> {
-        self.call("graph.take", json!({}))?["events"]
+        self.events("graph.take")
+    }
+    pub fn take(&self) -> Result<Vec<Event>> {
+        parse(self.take_raw()?)
+    }
+    fn events(&self, method: &str) -> Result<Vec<Value>> {
+        self.call(method, json!({}))?["events"]
             .as_array()
             .cloned()
             .ok_or_else(|| "Invalid host inbox response".into())
-    }
-    pub fn take(&self) -> Result<Vec<Event>> {
-        self.take_raw()?
-            .into_iter()
-            .map(|v| Ok(serde_json::from_value(v)?))
-            .collect()
     }
     pub fn ack(&self, event_id: &str) -> Result<()> {
         self.ack_with_status(event_id, "delivered")
@@ -213,6 +222,9 @@ impl<R: Rpc> Session<R> {
         )?;
         Ok(())
     }
+}
+fn parse(events: Vec<Value>) -> Result<Vec<Event>> {
+    events.into_iter().map(|v| Ok(serde_json::from_value(v)?)).collect()
 }
 impl<R: Rpc> Drop for Session<R> {
     fn drop(&mut self) {

@@ -37,7 +37,7 @@ pub fn run(args: PayloadInspector) -> Result<()> {
     let mut stdout = io::stdout().lock();
     while !STOP.load(Ordering::Relaxed) {
         graph_session.heartbeat()?;
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         for event in &batch {
             if STOP.load(Ordering::Relaxed) {
                 break;
