@@ -304,6 +304,8 @@ var primary_app := false
 ## This launch was handed to the app already running and is exiting before it
 ## shows a window or attaches to the server.
 var forwarded := false
+## Why the running app did not take this launch; shown once in the first window.
+var handover_failure := ""
 
 
 ## Desktop runs one app per session server (crates/graph-protocol/src/application.rs).
@@ -341,7 +343,9 @@ func _hand_over_launch() -> int:
 			printerr("Graffitty is already running and refused this launch: " + str(gate.message))
 			return 1
 	# Not answered: run on our own rather than leave the user with nothing.
-	push_warning("The running Graffitty did not answer (%s); starting another app" % str(gate.message))
+	# The first window shows it as a notification (register_host).
+	handover_failure = str(gate.message)
+	print("The running Graffitty did not answer (%s); starting another app" % handover_failure)
 	return -1
 
 
@@ -593,6 +597,8 @@ func register_host(host: Node) -> void:
 		get_tree().auto_accept_quit = false
 		get_tree().root.gui_embed_subwindows = preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 	hosts.append(host)
+	# Deferred: the host adds its notification overlay after registering.
+	if not handover_failure.is_empty(): _post_handover_failure.call_deferred(host)
 	mods.watch_host(host)
 	mods.queue_refresh()
 	agent_attention.watch_host(host)
@@ -623,6 +629,15 @@ func refresh_remote_access() -> Error:
 
 ## The owner may already share by configuration. Until it answers, the menu
 ## cannot know, so report the state as busy and refresh menus afterward.
+func _post_handover_failure(host: Node) -> void:
+	if handover_failure.is_empty() or not is_instance_valid(host): return
+	var reason := handover_failure
+	handover_failure = ""
+	notifications.post(tr("Started another Graffitty"),
+		tr("The running Graffitty did not answer, so this window runs separately.") + "\n" + reason,
+		host, "warning", 20.0, "handover-failed", {"title": "Started another Graffitty"})
+
+
 func _sync_remote_access() -> void:
 	remote_access_busy = true
 	await refresh_remote_access()

@@ -14767,6 +14767,32 @@
       "nb": "Avslutt utvidelse",
       "sv": "Avsluta utökning",
       "da": "Afslut udvidelse"
+    },
+    "Started another Graffitty": {
+      "en-US": "Started another Graffitty",
+      "fr": "Une autre instance de Graffitty a été lancée",
+      "pt-BR": "Outra instância do Graffitty foi iniciada",
+      "es": "Se inició otra instancia de Graffitty",
+      "it": "È stata avviata un’altra istanza di Graffitty",
+      "ko": "다른 Graffitty를 시작했습니다",
+      "ja": "別の Graffitty を起動しました",
+      "de": "Eine weitere Graffitty-Instanz wurde gestartet",
+      "nb": "Startet en annen Graffitty",
+      "sv": "Startade en annan Graffitty",
+      "da": "Startede en anden Graffitty"
+    },
+    "The running Graffitty did not answer, so this window runs separately.": {
+      "en-US": "The running Graffitty did not answer, so this window runs separately.",
+      "fr": "Le Graffitty en cours d’exécution n’a pas répondu ; cette fenêtre fonctionne donc séparément.",
+      "pt-BR": "O Graffitty em execução não respondeu, então esta janela funciona separadamente.",
+      "es": "El Graffitty en ejecución no respondió, así que esta ventana funciona por separado.",
+      "it": "Il Graffitty in esecuzione non ha risposto, quindi questa finestra funziona separatamente.",
+      "ko": "실행 중인 Graffitty가 응답하지 않아 이 창은 따로 실행됩니다.",
+      "ja": "実行中の Graffitty が応答しなかったため、このウィンドウは別に動作します。",
+      "de": "Das laufende Graffitty hat nicht geantwortet, daher läuft dieses Fenster separat.",
+      "nb": "Graffitty som kjører, svarte ikke, så dette vinduet kjører separat.",
+      "sv": "Graffitty som körs svarade inte, så det här fönstret körs separat.",
+      "da": "Den kørende Graffitty svarede ikke, så dette vindue kører separat."
     }
   }
 }
