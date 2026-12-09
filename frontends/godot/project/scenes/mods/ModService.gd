@@ -493,6 +493,9 @@ func _publish_sessions() -> void:
 	var saved := _saved_connections
 	var saved_urls := saved.map(func(entry): return str(entry.get("url", "")))
 	var groups: Array = application.session_groups(saved, application.opens_windows())
+	if application.has_method("server_progress"):
+		for group in groups:
+			if not group.connected and not group.local: group.progress = application.server_progress(group.id)
 	# Each window's list marks only the session that window shows (`sessions@<window>`);
 	# the plain key, for views without a window, marks every shown session.
 	var texts := {"sessions": JSON.stringify(SessionsModel.rows(groups, saved_urls, null))}

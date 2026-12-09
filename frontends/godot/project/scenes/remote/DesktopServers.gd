@@ -182,7 +182,20 @@ func _connected_client(settings: Dictionary) -> Node:
 			return candidate
 	return null
 
+## What a connection to `url` is doing while it starts, already translated
+## ("Preparing remote server…"); empty when it is not starting. The Sessions
+## panel shows it in place of Connect.
+func progress(url: String) -> String:
+	if _ssh_launches.has(url): return tr(str(_ssh_status.get(url, "Connecting…")))
+	for candidate in get_tree().get_nodes_in_group("shared_presentations"):
+		if candidate.is_queued_for_deletion() or candidate.federated: continue
+		if Authentication.profile_url(candidate.settings) == url and candidate.connection.enabled and not candidate.connection.connected:
+			return tr("Connecting…")
+	return ""
+
 func _refresh_status() -> void:
+	# The Sessions panel mirrors each server's start-up progress.
+	if application != null and application.get("mods") != null: application.mods.queue_refresh()
 	if not is_instance_valid(client): return
 	var saved := Authentication.saved_connections()
 	var connected_count := entries.filter(func(entry): return _connected_client(entry) != null).size()

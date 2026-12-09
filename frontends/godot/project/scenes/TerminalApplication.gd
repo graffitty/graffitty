@@ -135,6 +135,17 @@ func show_servers(source: Node) -> Node:
 	return manager
 
 ## Connect a saved server without showing the Servers window.
+## A starting connection's progress text for `url`, from any window's servers
+## manager (see DesktopServers.progress); empty when none is starting.
+func server_progress(url: String) -> String:
+	for host in hosts:
+		if not is_instance_valid(host): continue
+		var manager: Node = host.get_window().get_node_or_null("Servers")
+		if manager != null:
+			var text: String = manager.progress(url)
+			if not text.is_empty(): return text
+	return ""
+
 func connect_server(source: Node, url: String) -> void:
 	servers_window(source).connect_server(source, url)
 
