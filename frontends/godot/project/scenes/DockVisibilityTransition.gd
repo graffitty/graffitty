@@ -26,7 +26,19 @@ var _visual := Vector4.ZERO
 var _layout := Vector4.ZERO
 var _tween: Tween
 var _captured := false
+## Whether the reservation shrinks (hiding, or folding a sidebar to its rail).
 var _hidden := false
+## The reservation the slide ends at: none when hiding, the panels' layout
+## when showing, folding or unfolding.
+var _target := Vector4.ZERO
+## A fold changes one sidebar's width, not the docks' visibility: the world
+## camera keeps its eye.
+var _fold := false
+## The folding sidebar, and its edge (as a reservation) at the width its
+## panels are laid out for. Its panels stay at their side and are clipped at
+## the moving edge, so the sidebar narrows and widens in place.
+var _fold_side := ""
+var _fold_edge := 0.0
 ## While held: when the workspace last took a reservation.
 var _held_since := -1
 var _held_frame := 0
@@ -36,6 +48,8 @@ var _generation := 0
 ## owner gives the workspace its new reservation now.
 signal captured
 signal finished
+## The docks' edges on screen changed.
+signal moved(insets: Vector4)
 
 func capture(space: Control, initially_shown: bool) -> void:
 	var bounds: Rect2 = space.bounds()
@@ -143,6 +157,23 @@ func capturing() -> bool:
 	return _main != null and not _captured
 
 func play(hidden: bool) -> void:
+	_fold = false
+	_target = Vector4.ZERO if hidden else _insets
+	_play(hidden)
+
+## A sidebar folds to its rail or unfolds (double-click on its gap): the
+## panels already lay out for `insets`, which the slide ends at. As Cmd+B,
+## the frame on screen holds until the reflow, then the edge moves.
+func play_to(insets: Vector4, side := "", edge := 0.0) -> void:
+	_fold = true
+	_fold_side = side
+	_fold_edge = edge
+	_insets = insets
+	_target = insets
+	var change := insets - _visual
+	_play(change.x + change.y + change.z + change.w < 0.0)
+
+func _play(hidden: bool) -> void:
 	if _tween: _tween.kill()
 	_tween = null
 	_hidden = hidden
@@ -202,7 +233,7 @@ func layout_settled() -> bool:
 func _resume() -> void:
 	_held_since = -1
 	set_process(false)
-	_layout = Vector4.ZERO if _hidden else _insets
+	_layout = _target
 	_set_source(_layout)
 	_workspace.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_slide()
@@ -214,7 +245,7 @@ func _set_source(insets: Vector4) -> void:
 	_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
 
 func _slide() -> void:
-	var target := Vector4.ZERO if _hidden else _insets
+	var target := _target
 	_tween = create_tween()
 	# Brood War glue menu timing. Interpolate between the 20 ms positions
 	# so high-refresh displays preserve the motion without repeating frames.
@@ -235,7 +266,7 @@ func _draw_insets(value: Vector4) -> void:
 	_visual = value
 	if _main and _main.visible:
 		if is_instance_valid(_view) and _view.is_visible_in_tree() and not _view.overview:
-			_view.set_dock_camera_travel(value * (_insets - value) / _insets.max(Vector4.ONE))
+			_view.set_dock_camera_travel(Vector4.ZERO if _fold else value * (_insets - value) / _insets.max(Vector4.ONE))
 			var rect := _main_rect(value)
 			_main.position = rect.position
 			_main.size = rect.size
@@ -243,8 +274,9 @@ func _draw_insets(value: Vector4) -> void:
 			if is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
 			_main.hide()
 			if _backdrop: _backdrop.hide()
-	var travel := _insets - value
+	var travel := Vector4.ZERO if _fold else _insets - value
 	for item in _panels:
+		_clip_fold(item, value)
 		var offset := Vector2.ZERO
 		match item[2]:
 			"left": offset.x = -travel.x
@@ -252,3 +284,23 @@ func _draw_insets(value: Vector4) -> void:
 			"top": offset.y = -travel.z
 			"bottom": offset.y = travel.w
 		item[1].position = offset - position
+	moved.emit(value)
+
+## A folding sidebar's panel shows up to the moving edge; others draw whole.
+func _clip_fold(item: Array, value: Vector4) -> void:
+	var motion: Node2D = item[1]
+	var rid := motion.get_canvas_item()
+	if not _fold or item[2] != _fold_side or item[2] not in ["left", "right"] or not is_instance_valid(item[0]):
+		RenderingServer.canvas_item_set_clip(rid, false)
+		RenderingServer.canvas_item_set_custom_rect(rid, false)
+		return
+	var panel: Control = item[0]
+	var far := 100000.0
+	var clip: Rect2
+	if item[2] == "left":
+		var inner := panel.position.x + panel.size.x - (_fold_edge - value.x)
+		clip = Rect2(-far, -far, inner + far, 2 * far)
+	else:
+		clip = Rect2(panel.position.x + (_fold_edge - value.y), -far, far, 2 * far)
+	RenderingServer.canvas_item_set_custom_rect(rid, true, clip)
+	RenderingServer.canvas_item_set_clip(rid, true)

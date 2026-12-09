@@ -64,6 +64,96 @@ func moving(slide: Control) -> void:
 		await process_frame
 	if slide._held_since >= 0: slide._resume()
 
+## One fold sample: the sidebar narrows or widens in place.
+func fold_sample(space: Control, slide: Control, panel: Control, band: Control, edge: int, wide: Rect2, label: String) -> float:
+	var v: float = slide._visual[edge]
+	var area: Rect2 = space.bounds()
+	check(Rect2(panel.position, panel.size).is_equal_approx(wide) and not panel.dialog.compact, "%s: the panel keeps its full list, never the rail mid-way" % label)
+	var anchored := true
+	for item in slide._panels:
+		if item[0] == panel: anchored = (item[1].position + slide.position).is_zero_approx()
+	check(anchored, "%s: the panel's outer edge stays at the window edge (no panning)" % label)
+	# The clip edge is the panel's visible inner edge.
+	var inner: float = panel.position.x + panel.size.x - (slide._fold_edge - v) if edge == 0 else panel.position.x + (slide._fold_edge - v)
+	var expected := area.position.x + v if edge == 0 else area.end.x - v
+	check(is_equal_approx(inner, expected), "%s: the visible panel edge is the moving edge" % label)
+	if slide._main:
+		var workspace: Rect2 = slide._main.get_global_rect()
+		check(is_equal_approx(workspace.position.x if edge == 0 else workspace.end.x, slide.global_position.x + (v if edge == 0 else slide.size.x - v)), "%s: the workspace edge meets the panel's inner edge" % label)
+	if is_instance_valid(band):
+		check(is_equal_approx(band.position.x if edge == 0 else band.position.x + band.size.x, expected + space.gap() if edge == 0 else expected - space.gap()), "%s: the band between the sidebars follows the edge" % label)
+	return v
+
+## Double-click on a sidebar's gap: the sidebar shrinks to its rail and
+## grows back in place at Cmd+B's pace, reversible mid-way.
+func fold_case(space: Control, host: Node, band: Control) -> void:
+	var side := "left" if not space.column("left").is_empty() else "right"
+	var edge := 0 if side == "left" else 1
+	var panel: Control = space.column(side)[0]
+	var wide := Rect2(panel.position, panel.size)
+	var wide_insets: Vector4 = host.workspace_view.insets
+	space.toggle_fold(side, true)
+	var slide: Control = space._slide
+	check(is_instance_valid(slide) and slide._tween == null, "Fold holds the frame on screen until the workspace reflows")
+	if not is_instance_valid(slide): return
+	await moving(slide)
+	var rail: float = host.workspace_view.insets[edge]
+	check(rail < wide_insets[edge] and slide._target[edge] == rail, "Fold reserves the rail once, before the slide")
+	slide._tween.pause()
+	var last := fold_sample(space, slide, panel, band, edge, wide, "Folding")
+	var narrowing := true
+	for i in 8:
+		slide._tween.custom_step(slide.STEP_SECONDS * 0.5)
+		var v := fold_sample(space, slide, panel, band, edge, wide, "Folding")
+		narrowing = narrowing and v <= last and v >= rail
+		last = v
+	check(narrowing and last < wide_insets[edge] and last > rail, "Folding narrows steadily between the full width and the rail")
+	if DisplayServer.get_name() != "headless":
+		# Live content beyond the moving edge is cut off; near the window edge it shows.
+		var inks := []
+		# Near the window edge, and 4 px inside the full-width inner edge.
+		for x in [10.0, panel.size.x - 4.0] if edge == 0 else [panel.size.x - 10.0, 4.0]:
+			# A Node2D keeps its place inside the panel's container.
+			var ink := Node2D.new()
+			panel.add_child(ink)
+			ink.position = Vector2(x, panel.size.y * 0.5)
+			ink.draw.connect(func(): ink.draw_rect(Rect2(-3, -3, 6, 6), Color.LIME))
+			inks.append(ink)
+		await RenderingServer.frame_post_draw
+		var image := root.get_texture().get_image()
+		var scale := Vector2(image.get_size()) / root.get_visible_rect().size
+		var seen: Array = inks.map(func(ink): return image.get_pixelv(Vector2i(ink.global_position * scale)).g > 0.8)
+		check(seen[0] and not seen[1], "Folding Metal frame clips the panel at its moving edge, anchored at the window edge")
+		for ink in inks: ink.queue_free()
+	slide._tween.custom_step(2.0)
+	check(space._slide == null and panel.dialog.compact and panel.size.x < space.COMPACT_WIDTH, "The rail's own layout comes when the fold ends")
+	# Unfold, then double-click again mid-way: it turns back from that width.
+	space.toggle_fold(side, true)
+	slide = space._slide
+	await moving(slide)
+	slide._tween.pause()
+	check(not panel.dialog.compact and Rect2(panel.position, panel.size).is_equal_approx(wide), "Unfolding shows the full list at once, clipped at the rail")
+	last = fold_sample(space, slide, panel, band, edge, wide, "Unfolding")
+	var widening := true
+	for i in 4:
+		slide._tween.custom_step(slide.STEP_SECONDS * 0.5)
+		var v := fold_sample(space, slide, panel, band, edge, wide, "Unfolding")
+		widening = widening and v >= last
+		last = v
+	check(widening and last > rail and last < wide_insets[edge], "Unfolding widens steadily from the rail")
+	space.toggle_fold(side, true)
+	check(space._slide == slide and is_equal_approx(slide._visual[edge], last), "Folding again mid-way keeps the current width")
+	await moving(slide)
+	slide._tween.pause()
+	check(is_equal_approx(slide._visual[edge], last), "The reversal resumes from where it held")
+	slide._tween.custom_step(slide.STEP_SECONDS * 2)
+	check(slide._visual[edge] < last, "The reversal narrows from the current width")
+	slide._tween.custom_step(2.0)
+	space.toggle_fold(side, true)
+	await moving(space._slide)
+	space._slide._tween.custom_step(2.0)
+	check(space._slide == null and Rect2(panel.position, panel.size).is_equal_approx(wide) and host.workspace_view.insets.is_equal_approx(wide_insets), "Unfolding ends at the expanded width")
+
 func check(ok: bool, message: String) -> void:
 	print("%s %s" % ["PASS" if ok else "FAIL", message])
 	if not ok: failures.append(message)
@@ -635,6 +725,7 @@ func run() -> void:
 	check(status._desktop.is_visible_in_tree(), "Status bar returns after showing panels")
 	check(host.workspace_view.insets.is_equal_approx(dock_insets), "Showing panels restores workspace insets")
 	check(Rect2(status._desktop.position, status._desktop.size).is_equal_approx(status_rect), "Status bar placement survives hiding")
+	await fold_case(space, host, status._desktop)
 	status.queue_free()
 	await process_frame
 	space.show_preview(space.plan(first, Vector2(1278, 200)))

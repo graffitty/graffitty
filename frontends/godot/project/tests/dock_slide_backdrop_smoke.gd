@@ -12,6 +12,9 @@ const Transition := preload("res://scenes/DockVisibilityTransition.gd")
 const Background := preload("../../../../tests/llm-e2e/replay/background.gd")
 const RESERVED := Vector4(200, 0, 0, 60)
 const MIDWAY := Vector4(100, 0, 0, 30)
+## The left sidebar folded to its rail, and halfway there.
+const FOLDED := Vector4(52, 0, 0, 60)
+const FOLD_MIDWAY := Vector4(120, 0, 0, 60)
 
 class World extends Node:
 	var background_2d := TextureRect.new()
@@ -113,6 +116,74 @@ func frame() -> Image:
 	await RenderingServer.frame_post_draw
 	return root.get_texture().get_image()
 
+## Double-clicking a sidebar's gap folds it to its rail: the same hold, then
+## the edge slides over the stretched, reflowed workspace; reversible.
+func fold_case(host: Host, dock_layer: CanvasLayer, space: Space, rendering: bool) -> void:
+	var world := host.world
+	world.background_2d.modulate.a = 1.0
+	world.foreground.color = Color(1, 0, 1)
+	space._reserved = RESERVED
+	var resting: Image = null
+	if rendering:
+		world.foreground.hide()
+		resting = await frame()
+		world.foreground.show()
+		await frame()
+	var slide := Transition.new()
+	dock_layer.add_child(slide)
+	slide.capture(space, true)
+	var captures := [0]
+	slide.captured.connect(func(): captures[0] += 1)
+	host.session_backend.ready = false
+	host.workspace_view.camera_travel = Vector4.ONE
+	# ListDockSpace.toggle_fold: the panels lay out for the rail, then play_to.
+	space._reserved = FOLDED
+	slide.play_to(FOLDED)
+	for i in 10:
+		if slide._captured: break
+		await process_frame
+	check(captures[0] == 1 and slide._tween == null and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED, "Fold: after its first frame the workspace image holds and the edge waits")
+	check(slide._hidden and slide._target == FOLDED and slide._visual == RESERVED, "Fold: the slide shrinks from the wide sidebar to its rail")
+	world.foreground.color = Color(0, 1, 0)
+	if rendering:
+		var held := await frame()
+		var center := Vector2(slide._main_rect(RESERVED).get_center()) + slide.global_position
+		check(pixel_error(at(held, center), Color(1, 0, 1)) < 0.03, "Fold: a held frame keeps the workspace as displayed, never a half-reflowed one")
+	slide._held_since = Time.get_ticks_msec()
+	for i in 3: await process_frame
+	check(slide._held_since >= 0 and slide._tween == null, "Fold: the hold lasts until layout_applied")
+	host.session_backend.ready = true
+	for i in 200:
+		if slide._held_since < 0: break
+		await process_frame
+	check(slide._held_since < 0 and slide._tween != null and slide._layout == FOLDED, "Fold: on layout_applied the edge moves over the live reflowed workspace")
+	check(host.workspace_view.camera_travel == Vector4.ZERO, "Fold: the world camera keeps its eye")
+	slide._tween.kill()
+	slide._draw_insets(FOLD_MIDWAY)
+	var main_rect: Rect2 = slide._main.get_global_rect()
+	check(main_rect.is_equal_approx(Rect2(slide.global_position + Vector2(FOLD_MIDWAY.x, FOLD_MIDWAY.z), slide.size - Vector2(FOLD_MIDWAY.x + FOLD_MIDWAY.y, FOLD_MIDWAY.z + FOLD_MIDWAY.w))), "Fold: the workspace fills the area the moving edge leaves")
+	if rendering:
+		var sliding := await frame()
+		var error := gap_error(sliding, resting, space.bounds(), main_rect)
+		check(error < 3.0 / 255.0, "Fold: the gap shows the resting backdrop (worst %.4f)" % error)
+		check(pixel_error(at(sliding, main_rect.get_center()), Color(0, 1, 0)) < 0.03, "Fold: the moving workspace shows the reflow")
+	# Double-click again mid-fold: hold the frame on screen, no recapture, and
+	# slide back to the wide sidebar from where the edge is.
+	space._reserved = RESERVED
+	slide.play_to(RESERVED)
+	check(slide._tween == null and slide._held_since >= 0 and captures[0] == 1 and not slide._hidden and slide._visual == FOLD_MIDWAY, "Fold: a reversal mid-way holds the frame and turns back from the current edge")
+	host.session_backend.ready = true
+	for i in 200:
+		if slide._held_since < 0: break
+		await process_frame
+	check(slide._tween != null and slide._layout == RESERVED, "Fold: the reversal unfolds over the reflowed workspace")
+	slide.release_panels()
+	slide.free()
+
+func at(image: Image, point: Vector2) -> Color:
+	var scale := Vector2(image.get_size()) / root.get_visible_rect().size
+	return image.get_pixelv(Vector2i(point * scale))
+
 func run() -> void:
 	root.size = Vector2i(800, 500)
 	root.transparent = true
@@ -212,6 +283,7 @@ func run() -> void:
 		check(slide._tween == null and slide._held_since >= 0 and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED and captures[0] == 1 and slide._layout == Vector4.ZERO, "A reversal holds the frame on screen without recapturing" + description)
 		slide.release_panels()
 		slide.free()
+	await fold_case(host, dock_layer, space, rendering)
 	host.workspace_view.overview = true
 	var overview := Transition.new()
 	dock_layer.add_child(overview)
