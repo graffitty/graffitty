@@ -1,0 +1,24 @@
+required_frontends = ["godot"]
+
+name = "tab-transition-headers"
+instructions = "tab-transition-headers.md"
+goal = "A tab switch shows each pane title exactly as it looked before and after: zoomed-out titles never gain their action icons mid-animation, on touch or desktop."
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Zoom both tabs out"
+tools = []
+
+[[stages]]
+name = "Switch tabs"
+tools = []
+
+[[stages]]
+name = "Compare titles before, during and after"
+tools = []
+
+[adapters.godot]
+kind = "godot-replay"
+replay = "../../godot/flat-world/replays/tab-transition-headers.gd"

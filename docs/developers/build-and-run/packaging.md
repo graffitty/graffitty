@@ -5,6 +5,8 @@
 | macOS | [Build the app](packaging-macos.md) | Apple Silicon app in a `tar.gz` |
 | Linux | [Build release archives](packaging-linux.md) | One tarball per CPU |
 | Windows | [Build the release archive](packaging-windows.md) | x64 `zip`, installed by `install.ps1` |
+| Android | `GRAFFITTY_ANDROID_KEYSTORE=<local .properties> mise run android:build`, then copy `build/android/graffitty.apk` to `dist/graffitty-android.apk` | Signed APK |
+| iOS | [Build the release IPA](ios.md#release-ipa) | Unsigned IPA; each person signs it with iLoader |
 
 ## Prepare
 
@@ -34,9 +36,10 @@ Installing and updating read one release listing, served by the website at
 - `<name>` is the file an installer asks for, such as `graffitty-macos-arm64.tar.gz`.
 - `<address>` is exactly where that file is: an https URL. Releases are published on this repository's GitHub releases, so it is `https://github.com/graffitty/graffitty/releases/download/<tag>/<name>`, which the tool fills in.
 
-1. Build every archive with the same `GRAFFITTY_BUILD_VERSION`; each `gft --version` must equal the tag without its `v`.
-2. Create the GitHub release tagged `v<version>` on this repository and upload the archives to it. The website cannot hold them: its host limits a file to 25 MiB.
-3. Write the listing entry into the website checkout, then deploy the website:
+1. Set the app version in the package metadata: `frontends/godot/project/export_presets.cfg` (Android name and code), `frontends/godot/ios/export_presets.cfg`, `packaging/macos/package_macos.py` and `packaging/windows/export_presets.cfg`.
+2. Build every archive with the same `GRAFFITTY_BUILD_VERSION`; each `gft --version` must equal the tag without its `v`. Without it the version comes from the last tag, such as `0.0.14+37.g81b46f2`.
+3. Create the GitHub release tagged `v<version>` on this repository and upload the archives, the APK and the IPA to it. The website cannot hold them: its host limits a file to 25 MiB.
+4. Write the listing entry into the website checkout, then deploy the website:
 
 ```sh
 python3 tools/release_listing.py --version v0.1.0 --latest \

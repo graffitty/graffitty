@@ -272,6 +272,7 @@ func play() -> void:
 	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)
 	bar.window_menu.id_pressed.emit(3)
 	if not await until(func(): return is_instance_valid(host.close_dialog), "Close Tab asks before closing a tab containing Chromium"): return
+	check(host.close_dialog.get_ok_button().icon == preload("res://scenes/PaneIcons.gd").trash(), "Close Tab confirms with the red trash, like Close Pane")
 	host.close_dialog.hide()
 	bar._show_window_menu(occupied)
 	preload("res://scenes/PopupChrome.gd").close(bar.window_menu)

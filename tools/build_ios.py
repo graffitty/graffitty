@@ -10,10 +10,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PROJECT = ROOT / "frontends/godot/project"
 OUTPUT = ROOT / "build/ios"
+# The release asset: unsigned, so each person signs it with their own Apple ID.
+IPA = ROOT / "dist/graffitty-ios-arm64-unsigned.ipa"
+# Godot will not export without a team ID. The unsigned build gives it this
+# placeholder; it only reaches the Xcode project, which builds with signing off.
+UNSIGNED_TEAM = "0000000000"
 MIN_IOS = "16.0"
 TARGET = "aarch64-apple-ios"
 BUNDLE_ID = "app.graffitty.client"
@@ -97,7 +103,10 @@ def preset_option(preset, key):
 
 
 def export_preset(team):
-    if not re.fullmatch(r"[A-Z0-9]{10}", team):
+    """The preset for a signed build; team None exports the unsigned release IPA."""
+    if team is None:
+        team = UNSIGNED_TEAM
+    elif not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise ValueError("Set IOS_DEVELOPMENT_TEAM (10-character Apple team ID), or pass --team")
     preset = read(ROOT / "frontends/godot/ios/export_presets.cfg")
     # The script and preset must agree; there is one source of truth for each.
@@ -274,16 +283,21 @@ def verify_export(exported, project):
 
 def signing_team(app):
     result = subprocess.run(["codesign", "-dv", str(app)], cwd=ROOT, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     match = re.search(r"^TeamIdentifier=(\S+)$", result.stdout, re.M)
     return match[1] if match else None
 
 
 def verify_app(app, team):
-    """Check the signed bundle itself: identity, deployment target, binaries, localizations."""
-    run("codesign", "--verify", "--deep", "--strict", str(app))
-    if signing_team(app) != team:
-        raise RuntimeError(f"App is not signed by team {team}")
+    """Check the bundle itself: signature (none when team is None), deployment target, binaries, localizations."""
+    if team is None:
+        signed = [path for path in app.rglob("*") if path.name in ("_CodeSignature", "embedded.mobileprovision")]
+        if signed or signing_team(app):
+            raise RuntimeError(f"The release IPA must be unsigned, but has {signed or 'a signature'}")
+    else:
+        run("codesign", "--verify", "--deep", "--strict", str(app))
+        if signing_team(app) != team:
+            raise RuntimeError(f"App is not signed by team {team}")
     info = plistlib.loads((app / "Info.plist").read_bytes())
     if info.get("MinimumOSVersion") != MIN_IOS:
         raise RuntimeError(f"App minimum OS is not {MIN_IOS}")
@@ -308,6 +322,17 @@ def verify_app(app, team):
     return info
 
 
+def package_ipa(app, target=IPA):
+    """Zip the app as Payload/Graffitty.app, the layout iLoader and other signers read."""
+    with tempfile.TemporaryDirectory() as work:
+        payload = Path(work) / "Payload"
+        shutil.copytree(app, payload / app.name, symlinks=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.unlink(missing_ok=True)
+        run("ditto", "-c", "-k", "--norsrc", "--keepParent", str(payload), str(target))
+    return target
+
+
 def checked_godot(launch, *args):
     result = subprocess.run([launch, *args], cwd=ROOT, text=True, encoding="utf-8", errors="replace",
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -323,6 +348,7 @@ def main():
     parser.add_argument("--skip-native", action="store_true", help="Reuse the existing iOS extension")
     parser.add_argument("--export-only", action="store_true", help="Generate the Xcode project without building it")
     parser.add_argument("--device", help="Install and launch on this connected device ID (never committed)")
+    parser.add_argument("--ipa", action="store_true", help=f"Build the unsigned Release IPA for a release: {IPA.relative_to(ROOT)}")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("iOS exports require macOS and Xcode")
@@ -330,8 +356,11 @@ def main():
         parser.error("--native-only cannot be combined with export/install options")
     if args.export_only and args.device:
         parser.error("--device requires an app build, not --export-only")
+    if args.ipa and (args.native_only or args.export_only or args.device):
+        parser.error("--ipa builds the whole unsigned app; it cannot be combined with --native-only, --export-only or --device")
+    team = None if args.ipa else args.team
     if not args.native_only:
-        export_preset(args.team)  # Fail before compiling if signing configuration is absent.
+        export_preset(team)  # Fail before compiling if signing configuration is absent.
         if not HOST_LIBRARY.is_file():
             raise RuntimeError("Godot's headless import needs the host extension; run `mise run dev:build` first")
     if not args.skip_native:
@@ -343,7 +372,7 @@ def main():
         return
     from mise_tasks import godot, require_godot
     run("uv", "run", "tools/build_info.py")
-    stage = stage_project(args.team)
+    stage = stage_project(team)
     launch = godot()
     require_godot(launch)
     checked_godot(launch, "--headless", "--editor", "--path", str(stage), "--import")
@@ -351,7 +380,8 @@ def main():
     if exported.exists():
         shutil.rmtree(exported)
     exported.mkdir(parents=True)
-    checked_godot(launch, "--headless", "--path", str(stage), "--export-debug", "iOS", str(exported / "Graffitty.zip"))
+    export = "--export-release" if args.ipa else "--export-debug"
+    checked_godot(launch, "--headless", "--path", str(stage), export, "iOS", str(exported / "Graffitty.zip"))
     project = exported / "Graffitty.xcodeproj"
     if not project.exists():
         raise RuntimeError(f"Godot did not produce {project}")
@@ -365,15 +395,21 @@ def main():
     if args.export_only:
         print(f"Open {project} in Xcode; deployment target is iOS {MIN_IOS}.")
         return
-    app = OUTPUT / "derived/Build/Products/Debug-iphoneos/Graffitty.app"
+    configuration = "Release" if args.ipa else "Debug"
+    app = OUTPUT / f"derived/Build/Products/{configuration}-iphoneos/Graffitty.app"
     if app.exists():
         shutil.rmtree(app)  # Verify this build, not a stale bundle.
-    run("xcodebuild", "-project", str(project), "-scheme", "Graffitty", "-configuration", "Debug",
+    if args.ipa:
+        signing = ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
+    else:
+        signing = ["-allowProvisioningUpdates", f"DEVELOPMENT_TEAM={team}", "CODE_SIGN_STYLE=Automatic"]
+    run("xcodebuild", "-project", str(project), "-scheme", "Graffitty", "-configuration", configuration,
         "-sdk", "iphoneos", "-destination", "generic/platform=iOS", "-derivedDataPath", str(OUTPUT / "derived"),
-        "-allowProvisioningUpdates", f"DEVELOPMENT_TEAM={args.team}", "CODE_SIGN_STYLE=Automatic",
-        f"IPHONEOS_DEPLOYMENT_TARGET={MIN_IOS}", "build")
-    verify_app(app, args.team)
+        *signing, f"IPHONEOS_DEPLOYMENT_TARGET={MIN_IOS}", "build")
+    verify_app(app, team)
     print(f"Built {app} (minimum iOS {MIN_IOS})")
+    if args.ipa:
+        print(f"Packaged {package_ipa(app)} (unsigned)")
     if args.device:
         install(args.device, app)
 

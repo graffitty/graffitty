@@ -1057,6 +1057,12 @@ func _update_compact_headers(for_transition := false) -> void:
 			var fit := minf(area.size.x / pane.size.x, area.size.y / pane.size.y) * .9
 			var shown := navigation_transform.x.length()
 			compact = eligible and shown < fit * .5
+		if not eligible:
+			# Hold the header as it was last laid out while the presentation
+			# moves (a tab switch, a camera flight) or the pane is hidden.
+			# Transition captures mirror this live header, so a change here
+			# would pop icons onto, or off, the panes in flight.
+			compact = pane.compact_header
 		if not pane_titles.has(key):
 			var title := preload("res://scenes/mods/PaneTitle.gd").new()
 			title.name = "PaneTitle"
@@ -1080,7 +1086,7 @@ func _update_compact_headers(for_transition := false) -> void:
 		pane.header.set_available_width(header_width)
 		pane.header.size = Vector2(header_width, 30)
 		var title_height := title.get_theme_font("font").get_height(title.get_theme_font_size("font_size"))
-		pane.set_compact_header(compact, title_height * title.scale.y)
+		if eligible: pane.set_compact_header(compact, title_height * title.scale.y)
 		var handle_rect: Rect2 = pane.title_handle_rect()
 		title.position = Vector2(maxf(2.0, handle_rect.position.x), 1.0)
 		title.size = Vector2(maxf(0.0, minf(pane.size.x - 2.0, handle_rect.end.x) - title.position.x) / title.scale.x,

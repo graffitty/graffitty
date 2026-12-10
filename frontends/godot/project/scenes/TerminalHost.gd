@@ -1061,6 +1061,7 @@ func request_close_terminal(index := -1) -> void:
 	close_dialog.ok_button_text = "Close Pane"
 	_name_largest_close(close_dialog, [index])
 	add_child(close_dialog)
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(
 		func():
 			if _tab_definitions.any(
@@ -1077,6 +1078,13 @@ func request_close_terminal(index := -1) -> void:
 	)
 	close_dialog.popup_centered(Vector2i(460, 150))
 	close_dialog.get_cancel_button().grab_focus()
+
+
+## Close Pane, Close Tab and Close Window confirm alike, as the chromium and Kill Session
+## confirmations do: a red button with the trash.
+func _style_close_button(dialog: ConfirmationDialog) -> void:
+	dialog.get_ok_button().icon = preload("res://scenes/PaneIcons.gd").trash()
+	preload("res://scenes/DialogActionStyle.gd").apply(dialog.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
 
 
 func _close_terminal_pane(index: int) -> void:
@@ -2754,6 +2762,7 @@ func request_close_window() -> void:
 	close_dialog.dialog_text = "Close all workspaces in this window? Running processes and unsaved chromium state will be lost."
 	close_dialog.ok_button_text = "Close Window"
 	add_child(close_dialog)
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(close_window)
 	close_dialog.visibility_changed.connect(
 		func():
@@ -2932,7 +2941,7 @@ func request_close_tab(index := -1) -> void:
 	close_dialog.ok_button_text = 'Close Tab'
 	_name_largest_close(close_dialog, keys.map(func(key): return PaneAddress.id(str(key))))
 	add_child(close_dialog)
-	preload("res://scenes/DialogActionStyle.gd").apply(close_dialog.get_ok_button(), Color("ad3434"))
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(_close_group.bind(id))
 	close_dialog.visibility_changed.connect(
 		func():
