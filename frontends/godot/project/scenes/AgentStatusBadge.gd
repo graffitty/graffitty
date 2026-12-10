@@ -38,7 +38,7 @@ const DURATION_REFRESH := 30.0
 static func icon(file: String) -> Texture2D:
 	var textures := _textures()
 	if not textures.has(file):
-		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "python.svg", "chromium.svg", "chromium-white.svg"] else "lucide/") + file
+		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "antigravity.svg", "copilot.svg", "python.svg", "chromium.svg", "chromium-white.svg"] else "lucide/") + file
 		# Standard exports ship imported textures rather than raw SVG sources.
 		if ResourceLoader.exists(path, "Texture2D"):
 			textures[file] = load(path) as Texture2D
@@ -92,6 +92,14 @@ func _init() -> void:
 	tree_entered.connect(_sync_spinner_processing)
 	set_process(false)
 
+## The agent a pane shows (Rust `programs::agent`): `{key, name, logo}`, or
+## empty without an integrated provider or an OSC 7501 report (`app`).
+static func program(provider: String, app := "") -> Dictionary:
+	return AgentsCore.program(provider, app)
+
+
+## `provider` is an agent key: an integrated provider, a reported program, or
+## a custom node's provider.
 func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> void:
 	_custom = is_custom(provider, manifest)
 	visible = not manifest.is_empty() or (not provider.is_empty() and provider != "shell")
@@ -100,11 +108,12 @@ func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> v
 		status_name = ""
 		set_process(false)
 		return
-	logo.visible = provider.to_lower() in ["codex", "claude", "opencode", "pi"]
+	var shown: Dictionary = AgentsCore.shown(provider) if not provider.is_empty() else {}
+	logo.visible = shown.get("logo") != null and not str(shown.get("logo", "")).is_empty()
 	if logo.visible:
-		logo.texture = icon({"claude":"claude-code.svg", "codex":"codex.png", "opencode":"opencode.svg", "pi":"pi.svg"}[provider.to_lower()])
+		logo.texture = icon(str(shown.logo))
 	provider_label.visible = not logo.visible
-	provider_label.text = provider.capitalize() if not provider.is_empty() else tr("Node")
+	provider_label.text = str(shown.name) if not provider.is_empty() else tr("Node")
 	var display_name: String = manifest.get("name", "")
 	if not logo.visible and not display_name.is_empty():
 		provider_label.text = display_name

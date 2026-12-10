@@ -905,10 +905,14 @@ func get_tab_menu_items() -> Array[Dictionary]:
 			var description := "%s — %s" % [key, title]
 			if is_terminal_pane(key) and agent_api != null:
 				var agent: Dictionary = agent_api.graph.public_node(key).duplicate(true)
-				if str(agent.get("provider", "")) not in ["", "shell"]:
+				var Badge := preload("res://scenes/AgentStatusBadge.gd")
+				var program: Variant = agent.get("program_status")
+				var shown := Badge.program(str(agent.get("provider", "")), str(program.get("app", "")) if program is Dictionary else "")
+				if shown.is_empty() and str(agent.get("provider", "")) not in ["", "shell"]: shown = AgentsCore.shown(str(agent.provider))
+				if not shown.is_empty():
 					agent.title = description
 					agents.append(agent)
-					description += " · %s · %s" % [str(agent.provider).capitalize(), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.get("status", "unknown")), preload("res://scenes/AgentStatusBadge.gd").is_custom(str(agent.provider), agent.get("manifest", {})))]
+					description += " · %s · %s" % [str(shown.name), Badge.status_label(str(agent.get("status", "unknown")), Badge.is_custom(str(agent.provider), agent.get("manifest", {})))]
 			descriptions.append(description)
 			var monitor := resource_monitor_for(id)
 			samples.append(monitor.snapshot() if monitor != null else {})

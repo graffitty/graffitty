@@ -5,7 +5,10 @@ static func agents(nodes: Array) -> Array:
  for node: Dictionary in nodes:
   var provider := str(node.get("provider", ""))
   var manifest: Dictionary = node.get("manifest", {}) if provider not in ["codex", "claude", "opencode", "pi"] else {}
-  if (provider.is_empty() or provider == "shell") and manifest.is_empty(): continue
+  var program: Variant = node.get("program_status")
+  var agent: Dictionary = preload("res://scenes/AgentStatusBadge.gd").program(provider, str(program.get("app", "")) if program is Dictionary else "")
+  if agent.is_empty() and manifest.is_empty(): continue
+  if manifest.is_empty(): provider = str(agent.key)
   var status := str(node.get("status", "unknown"))
   if status == "busy": status = "running"
   var key := provider + ":" + status + ":" + str(manifest.get("name", ""))

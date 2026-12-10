@@ -75,8 +75,6 @@ pub fn description(server: &Server, key: &str) -> Value {
         "agents":agents, "agent_tree":tree})
 }
 
-const AGENT_APPS: [&str; 4] = ["pi", "claude", "codex", "opencode"];
-
 /// Every agent in a session, so clients list agents of sessions they do not
 /// show.
 ///
@@ -134,8 +132,9 @@ impl CatalogTitle {
     }
 }
 
+/// Any program reporting OSC 7501 status is an agent, as in herdr.
 fn agent_app<'a>(provider: &'a Value, program: &'a Value) -> Option<&'a str> {
-    [provider.as_str(), program["app"].as_str()].into_iter().flatten().find(|app| AGENT_APPS.contains(app))
+    graffitty_terminal_core::program_status::agent_key(provider.as_str().unwrap_or(""), program["app"].as_str().unwrap_or(""))
 }
 
 /// Only connected panes contribute to a background session's agent tree.
@@ -429,6 +428,8 @@ mod tests {
             assert_eq!(seen["attention"], graph.snapshot()["nodes"][0]["attention"]);
         }
         assert!(super::agent_summary(1, &json!({"provider":"shell","status":"idle"}), "Shell").is_none());
+        let agy = super::agent_summary(1, &json!({"provider":"shell","status":"idle","program_status":{"app":"agy","state":"working"}}), "agy").unwrap();
+        assert_eq!(super::agent_app(&agy["provider"], &agy["program"]), Some("antigravity"));
         assert!(super::agent_summary(1, &json!({"kind":"custom","provider":"custom","status":"waiting"}), "Node").is_none());
     }
 

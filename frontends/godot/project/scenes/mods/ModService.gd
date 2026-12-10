@@ -239,8 +239,10 @@ static func pane_status(terminal_host: Node, key: String, position := 0) -> Dict
 		var node: Dictionary = terminal_host.agent_api.graph.public_node(key)
 		var manifest: Dictionary = node.get("manifest", {})
 		var provider := str(node.get("provider", ""))
-		if not manifest.is_empty() or (not provider.is_empty() and provider != "shell"):
-			result["agent"] = agent_badge(provider, str(node.get("status", "unknown")), manifest, node.get("status_history", []))
+		var program: Variant = node.get("program_status")
+		var agent := Badge.program(provider, str(program.get("app", "")) if program is Dictionary else "")
+		if not manifest.is_empty() or not agent.is_empty():
+			result["agent"] = agent_badge(provider if agent.is_empty() else str(agent.key), str(node.get("status", "unknown")), manifest, node.get("status_history", []))
 	return result
 
 
@@ -259,9 +261,9 @@ static func pane_resources(data: Dictionary, key: String, position := 0) -> Dict
 ## or a name, a node icon's glyph, the status glyph with its colour and spin,
 ## when the status began, and the history tooltip.
 static func agent_badge(provider: String, status: String, manifest: Dictionary, history: Array) -> Dictionary:
-	var logos := {"claude": "claude-code.svg", "codex": "codex.png", "opencode": "opencode.svg", "pi": "pi.svg"}
-	var logo: Variant = logos.get(provider.to_lower())
-	var name: String = provider.capitalize() if not provider.is_empty() else TranslationServer.translate("Node")
+	var shown: Dictionary = AgentsCore.shown(provider) if not provider.is_empty() else {}
+	var logo: Variant = shown.get("logo")
+	var name: String = str(shown.name) if not provider.is_empty() else TranslationServer.translate("Node")
 	var display_name := str(manifest.get("name", ""))
 	if logo == null and not display_name.is_empty(): name = display_name
 	var spec: Dictionary = preload("res://scenes/NodeIcon.gd").validate(manifest.get("icon", {})).get("icon", {})

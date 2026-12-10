@@ -17,6 +17,19 @@ func test_offline_icons_keep_their_identity_and_elapsed_time() -> void:
 		expect(badge.logo.material == null and badge.logo.texture == artwork, "Returning online restores the original artwork")
 		badge.free()
 
+func test_a_program_reporting_status_shows_as_its_agent() -> void:
+	expect(Badge.program("shell", "agy").get("key") == "antigravity", "OSC 7501 app agy is Antigravity")
+	expect(Badge.program("shell", "github-copilot").get("key") == "copilot", "github-copilot is Copilot")
+	expect(Badge.program("shell", "").is_empty(), "A plain shell is not an agent")
+	var badge := Badge.new()
+	for key in ["antigravity", "copilot"]:
+		badge.set_agent(key, "busy")
+		expect(badge.visible and badge.logo.visible and badge.logo.texture != null, "%s shows its logo" % key)
+	badge.set_agent("my-agent", "idle")
+	expect(badge.visible and not badge.logo.visible and badge.provider_label.text == "my-agent", "An unknown program keeps the name it reports")
+	badge.free()
+	expect(Mods.agent_badge("antigravity", "busy", {}, []).logo == "antigravity.svg", "The status strip gets the same logo")
+
 func test_a_stopped_custom_node_reads_not_receiving() -> void:
 	var badge := Badge.new()
 	badge.set_agent("", "offline", {"name":"Slack sender"})

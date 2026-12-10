@@ -9,7 +9,9 @@
 import { View, div, svg, image, h_flex, v_flex } from "graffitty-ui";
 import { resources, theme, props, tr } from "graffitty";
 
-const LOGOS = { claude: "claude-code.svg", codex: "codex.png", opencode: "opencode.svg", pi: "pi.svg" };
+const LOGOS = { claude: "claude-code.svg", codex: "codex.png", opencode: "opencode.svg", pi: "pi.svg", antigravity: "antigravity.svg", copilot: "copilot.svg" };
+// Logos drawn in their own colors; the rest are one-color glyphs.
+const COLORED = new Set(["pi", "antigravity"]);
 const STATUS = {
   running: ["loader-circle.svg", "#8ab4f8", true], busy: ["loader-circle.svg", "#8ab4f8", true],
   idle: ["circle-check.svg", "#89ddbd", false], waiting: ["circle-pause.svg", "#ffd078", false], blocked: ["circle-pause.svg", "#ffd078", false],
@@ -42,7 +44,7 @@ function badge(agent, t, row, tooltip) {
   return h_flex().id("agent").gap(6).items_center().flex_none()
     .when(!row, (el) => el.flex_wrap())
     .tooltip(tooltip ?? `${name} · ${agent.label}`)
-    .when(Boolean(logo), (el) => el.child((logo.endsWith(".png") || provider === "pi" ? image(logo) : svg(logo).text_color(t.foreground)).size(20).flex_none().when(agent.status === "offline", icon => icon.grayscale().opacity(0.55))))
+    .when(Boolean(logo), (el) => el.child((logo.endsWith(".png") || COLORED.has(provider) ? image(logo) : svg(logo).text_color(t.foreground)).size(20).flex_none().when(agent.status === "offline", icon => icon.grayscale().opacity(0.55))))
     .when(!logo, (el) => el.child(div().text_size(12).truncate().child(name)))
     .child(svg(icon).size(20).flex_none().text_color(tint).when(spins, (el) => el.spin(2000)))
     .when(Boolean(since), (el) => el.child(div().text_size(11).text_color(t.dim).child(since)));
