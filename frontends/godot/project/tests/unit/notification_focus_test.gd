@@ -52,34 +52,65 @@ func test_original_sender_and_closed_pane_fallbacks() -> void:
 	api.free()
 	app.free()
 
-class CountingService extends Service:
-	var launched: Array[String] = []
+class SharedService extends Service:
+	var sent: Array[Dictionary] = []
 	func native_supported() -> bool: return true
-	func _launch(id: int, terminal: Control, request: Dictionary) -> void:
-		launched.append(request.id)
-		pending.append({"id": id, "native_id": request.id, "expires": 0, "terminal": weakref(terminal), "request": request, "icon_path": ""})
+	func _start_helper() -> bool: return true
+	func _send(message: Dictionary) -> void: sent.append(message)
 
 func _request(id: String) -> Dictionary:
-	return {"id": id, "focus": false, "report": false, "close_report": true}
+	return {"id": id, "focus": false, "report": true, "close_report": true, "buttons": [], "timeout": 0,
+		"icon_names": [], "app_name": "", "icon": PackedByteArray()}
 
-func test_the_oldest_notification_makes_room_at_the_limit() -> void:
-	var service := CountingService.new()
-	var terminal := TerminalStub.new()
-	for index in Service.LIMIT: service._show(3, terminal, _request("n%d" % index))
-	expect(service.pending.size() == Service.LIMIT, "The limit's worth of notifications are open")
-	service._show(3, terminal, _request("new"))
-	var oldest: Dictionary = service.pending[0]
-	expect(oldest.get("closing", false) and service.pending.size() == Service.LIMIT, "The oldest is asked to close; no extra helper starts yet")
-	expect("new" not in service.launched, "The new one waits for the slot")
-	service._show(3, terminal, _request("newer"))
-	expect(service.pending[1].get("closing", false) and not service.pending[2].get("closing", false), "A second arrival takes the next oldest")
-	service._show(3, terminal, _request("new"))
-	expect(not service.pending[2].get("closing", false), "An update to a waiting notification takes no further slot")
-	service._finished(oldest, {"clicked": true})
-	service.pending[5].closing = true
-	service._show(3, terminal, _request("third"))
-	expect(service.pending[5].has("successor") and not service.pending[2].get("closing", false), "A slot already closing is used before an unread one is closed")
-	expect(service.launched[-1] == "new" and service.pending.size() == Service.LIMIT, "The new one shows once the slot is free")
-	expect(terminal.replies == [Service.Protocol.reply("n0", "close")], "The one that made room reports a close, not a click")
-	terminal.free()
+func _service() -> SharedService:
+	var service := SharedService.new()
+	var app := App.new()
+	app.agent_api = API.new()
+	app.agent_api.set("runtime_directory", OS.get_temp_dir())
+	service.application = app
+	return service
+
+func _free(service: SharedService) -> void:
+	service.application.agent_api.free()
+	service.application.free()
 	service.free()
+
+func test_one_helper_shows_every_notification_and_reports_each_by_id() -> void:
+	var service := _service()
+	var terminal := TerminalStub.new()
+	for index in 40: service._show(3, terminal, _request("n%d" % index))
+	expect(service.pending.size() == 40 and service.sent.size() == 40, "Every notification shows at once, with no slot limit")
+	expect(service.sent.all(func(m): return m.has("show")), "Each one is a show request to the shared helper")
+	var second: Dictionary = service.pending[1]
+	service._receive([{"native_id": second.native_id, "clicked": true, "button": 0}])
+	expect(service.pending.size() == 39 and second not in service.pending, "An outcome ends only its own notification")
+	expect(terminal.replies == [Service.Protocol.reply("n1", "", ""), Service.Protocol.reply("n1", "close")], "The click reaches the sender that asked for it")
+	service._receive([{"native_id": "unknown", "clicked": true}])
+	expect(service.pending.size() == 39, "An outcome for a finished notification is ignored")
+	terminal.free()
+	_free(service)
+
+func test_closing_and_updating_send_close_by_id() -> void:
+	var service := _service()
+	var terminal := TerminalStub.new()
+	service._show(3, terminal, _request("a"))
+	var first: Dictionary = service.pending[0]
+	service._show(3, terminal, _request("a"))
+	expect(service.sent[-1] == {"close": first.native_id}, "An update closes the shown one by its id")
+	expect(service.pending.size() == 1, "The update waits for the close")
+	service._receive([{"native_id": first.native_id, "clicked": false}])
+	expect(service.pending.size() == 1 and service.pending[0].native_id != first.native_id, "The update then shows as its own notification")
+	expect(terminal.replies.is_empty(), "A replaced notification reports nothing")
+	terminal.free()
+	_free(service)
+
+func test_a_helper_that_exits_ends_its_notifications() -> void:
+	var service := _service()
+	var terminal := TerminalStub.new()
+	service._show(3, terminal, _request("a"))
+	service._show(3, terminal, _request("b"))
+	service._helper_exited()
+	expect(service.pending.is_empty() and service.helper.is_empty(), "Nothing waits on a helper that is gone")
+	expect(terminal.replies == [Service.Protocol.reply("a", "close"), Service.Protocol.reply("b", "close")], "Each sender hears its notification closed")
+	terminal.free()
+	_free(service)

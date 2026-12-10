@@ -6,8 +6,16 @@ extends "../../../../replay/replay.gd"
 class Desktop extends "res://scenes/SystemNotifications.gd":
 	var clicked := true
 	var request_path: String
+	# One fake helper for every notification: each answers after 0.7 s with a
+	# click (or not, per `clicked` when it was sent) unless it was closed first.
 	func _spawn_helper() -> Dictionary:
-		return OS.execute_with_pipe("python" if OS.get_name() == "Windows" else "python3", ["-c", "import json,sys,os,queue,threading; request=json.loads(sys.stdin.readline()); open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(request)); q=queue.Queue(); threading.Thread(target=lambda:q.put(os.read(0,1024)),daemon=True).start()\ntry: q.get(timeout=.7); closed=True\nexcept queue.Empty: closed=False\nprint(json.dumps({'clicked':not closed and sys.argv[2]=='yes','button':2}),flush=True)", request_path, "yes" if clicked else "no"])
+		var fake := "import json,sys,threading,time\nlock=threading.Lock(); shown=set()\ndef finish(i,result):\n    with lock:\n        if i not in shown: return\n        shown.discard(i)\n    print(json.dumps(dict(result,native_id=i)),flush=True)\ndef later(i,clicked):\n    time.sleep(.7); finish(i,{'clicked':clicked,'button':2})\nfor line in sys.stdin:\n    m=json.loads(line)\n    if 'show' in m:\n        r=m['show']; open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(r))\n        with lock: shown.add(r['native_id'])\n        threading.Thread(target=later,args=(r['native_id'],r.get('fake_clicked',False)),daemon=True).start()\n    elif 'close' in m: finish(m['close'],{'clicked':False})\n"
+		return OS.execute_with_pipe("python" if OS.get_name() == "Windows" else "python3", ["-u", "-c", fake, request_path])
+	func _send(message: Dictionary) -> void:
+		if message.has("show"):
+			message = message.duplicate(true)
+			message.show["fake_clicked"] = clicked
+		super._send(message)
 
 func emit_osc(id: int, message: String) -> void:
 	var python := "python" if OS.get_name() == "Windows" else "python3"

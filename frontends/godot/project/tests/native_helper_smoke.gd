@@ -4,7 +4,7 @@ func _initialize() -> void:
 	call_deferred("run")
 
 static func exchange(pipe: FileAccess) -> Dictionary:
-	pipe.store_line('{"title":""}')
+	pipe.store_line('{"show":{"native_id":"smoke","title":""}}')
 	pipe.flush()
 	var response = JSON.parse_string(pipe.get_line())
 	return response if response is Dictionary else {}
@@ -18,9 +18,10 @@ func run() -> void:
 	var deadline := Time.get_ticks_msec() + 10000
 	while thread.is_alive() and Time.get_ticks_msec() < deadline:
 		await process_frame
-	if thread.is_alive(): OS.kill(process.pid)
+	# The shared helper waits for more requests; stop it either way.
+	OS.kill(process.pid)
 	var response: Dictionary = thread.wait_to_finish()
-	var passed: bool = response.get("error") == "Notification title is empty"
+	var passed: bool = response.get("native_id") == "smoke" and response.get("error") == "Notification title is empty"
 	print("NATIVE_HELPER_PASS" if passed else "NATIVE_HELPER_FAIL", " ", binary, " ", response)
 	thread = null
 	process.clear()

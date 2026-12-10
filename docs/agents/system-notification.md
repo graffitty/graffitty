@@ -31,7 +31,8 @@ Use **Tab / Shift+Tab** between fields. **Enter / Space / F2** opens a dropdown;
 arrows choose and **Enter** confirms. **Esc** cancels it. **Ctrl+C** stops the node.
 The OS may hide banners before the requested expiry.
 
-Graffitty keeps at most 32 notifications open. When another arrives, the oldest one closes to make room.
+Notifications stay in the system's list until you click, dismiss or clear them.
+One background helper shows all of them, however many are open.
 
 ## Choose where a click takes you
 
