@@ -157,3 +157,26 @@ func test_touch_tile_dividers_are_screen_sized_without_detaching_tiles() -> void
 		expect(view.panes["t1"]._edge_at(Vector2(-10, 100), true) == Vector2.ZERO, "Tiled panes cannot be resized as floating windows")
 	view.projection = Vector2.ONE
 	expect(view.dividers_at(divider.rect.get_center() + Vector2(20, 0)).is_empty(), "Mouse divider hitboxes remain unchanged")
+
+class StubHeader extends "res://scenes/PaneHeader.gd":
+	var area := Rect2()
+	func covers(sheet_point: Vector2) -> bool: return area.has_point(sheet_point)
+
+func test_the_header_wins_over_a_tiling_divider() -> void:
+	var view := fixture()
+	view.host.workspace_layout.tab(1).tree.tiling = true
+	view.refresh()
+	for key in ["t1", "t2"]:
+		view.panes[key].position = view.pane_rects[key].position
+		view.panes[key].size = view.pane_rects[key].size
+	var divider: Dictionary = Layout.tile_dividers(view.host.workspace_layout.tab(1).tree.tiles, view.content_rect(), [], 8.0)[0]
+	# Inside the divider's 12-unit mouse grip, over the next tile's header.
+	var point: Vector2 = Vector2(divider.rect.end.x + 6, view.pane_rects["t2"].position.y + 4) if divider.axis == "h" \
+		else Vector2(view.pane_rects["t2"].position.x + 40, divider.rect.end.y + 6)
+	expect(view.window_at(point) == "t2", "The point is on the neighboring tile")
+	expect(not view.dividers_at(point).is_empty(), "Without a button there, the divider grip resizes")
+	var header := StubHeader.new()
+	header.area = Rect2(point - Vector2(2, 2), Vector2(4, 4))
+	view.panes["t2"].header = header
+	expect(view.dividers_at(point).is_empty(), "The title and buttons under the grip get the click and drag")
+	header.free()

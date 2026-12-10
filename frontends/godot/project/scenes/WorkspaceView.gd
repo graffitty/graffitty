@@ -349,6 +349,8 @@ func dividers_at(point: Vector2, touch := false) -> Array[Dictionary]:
 		and (
 			Layout.find(tree, over).get("stashed", false)
 			or Layout.find(tree, over).get("graph_floating", false)
+			# The header (title and buttons) wins over the divider grip, which grows with zoom.
+			or panes[over].header.covers(canvas_root.get_global_transform() * point)
 		)
 	):
 		return result

@@ -112,6 +112,11 @@ func has_part(part: String) -> bool:
 func part_rect(part: String) -> Rect2:
  return view.hit_rect(part) if view != null else Rect2()
 
+## Whether a sheet point is on this header: its title and buttons take the
+## pointer before a tiling divider's grip.
+func covers(sheet_point: Vector2) -> bool:
+ return is_visible_in_tree() and Rect2(Vector2.ZERO, size).has_point(get_global_transform().affine_inverse() * sheet_point)
+
 func action_at(sheet_point: Vector2) -> String:
  if not is_visible_in_tree(): return ""
  var local := get_global_transform().affine_inverse() * sheet_point
