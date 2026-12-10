@@ -144,7 +144,6 @@ func run() -> void:
 	tools.selected = {"t0": true}
 	tools.fit_connected()
 	check(view.navigation_center == tools.bounds_for(["t0", "t1"]).get_center(), "Fit connected includes connected neighbors")
-	check(tools.related({"source": "t0", "target": "t1"}) and not tools.related({"source": "t1", "target": "t2"}), "Selection highlights incident links and dims unrelated links")
 	# Do not overwrite an external agent's newer edge edit with undo.
 	tools.begin_edit()
 	graph.disconnect_nodes("t0", "t1")

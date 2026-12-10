@@ -68,10 +68,6 @@ func selection() -> Array:
 	if view != null and overlay.ports.has(view.host.pane_focus): return [view.host.pane_focus]
 	return []
 
-func related(link: Dictionary) -> bool:
-	var keys := selection()
-	return keys.is_empty() or link.source in keys or link.target in keys or visual().routes.get(overlay.link_key(link), []).any(func(id): return id in keys)
-
 func clean_edges() -> Dictionary:
 	var result: Dictionary = overlay.graph.edges.duplicate(true)
 	# Undo compares editable wire settings. Recreating the same wire assigns
