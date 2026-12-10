@@ -184,17 +184,27 @@ gft tiling balance-sizes
 gft tiling status
 ```
 
-| Operation | Meaning |
-| --- | --- |
-| `layout` | Change the tab's root mode/orientation; multiple choices toggle |
-| `split` | Choose the next insertion direction; does not create a pane |
-| `focus`, `move` | Select a geometric tiled neighbor, or reinsert beside it |
-| `join-with` | Group the focused tile and neighbor with opposite orientation |
-| `balance-sizes` | Reset nested sibling proportions |
+| Operation | Answered by | Meaning |
+| --- | --- | --- |
+| `status` | Server | The tab's shared layout: mode, split tree, focused pane, pane rectangles |
+| `layout` | Server | Change the tab's root mode/orientation; multiple choices toggle |
+| `split` | Server | Choose the next insertion direction; does not create a pane |
+| `new-window` | Server | Open a pane beside the focused one |
+| `move` | Server | Reinsert the focused tile beside a geometric neighbor |
+| `join-with` | Server | Group the focused tile and neighbor with opposite orientation |
+| `balance-sizes` | Server | Reset nested sibling proportions |
+| `focus` | Window | Focus a geometric tiled neighbor in this window |
+| `view` | Window | Show Main or Overview in this window |
 
-Mutations require an active tab and no drag in progress. Hidden and stashed panes
-are excluded. Read-only `status` works for inactive tabs.
-Directions return `no_neighbor` at an edge.
+Server operations work with no window open, in any tab of the session, and
+every window shows the result. Window operations need a Graffitty window
+showing the session (`frontend_unavailable` otherwise) and its active tab
+(`inactive_tab`). With several windows on this computer showing the session,
+the window that last typed into the calling terminal answers; then the one
+that last typed anywhere in the session, then one showing the caller's tab,
+then the first one opened. Text sent with `gft pane send` or other CLI typing
+counts as no window's input. Hidden and stashed panes are excluded. Directions return
+`no_neighbor` at an edge.
 
 This AeroSpace-inspired subset has no move-out, accordion, or monitor commands.
 Use `gft pane select` to include floating panes.

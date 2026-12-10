@@ -94,6 +94,9 @@ pub struct Session {
     pub program_status: graffitty_terminal_core::program_status::ProgramStatus,
     /// Set when the root record changed; the owner applies it to the graph.
     pub program_status_changed: bool,
+    /// The window that last typed into this terminal. Window-only requests
+    /// from this terminal (`tiling.view`, `tiling.focus`) go there first.
+    pub typed_by: Option<u64>,
     program_reports: Rc<std::cell::RefCell<Vec<graffitty_terminal_core::program_status::StatusReport>>>,
     /// OSC 4723 claim nonces this terminal printed; the owner matches them.
     pub claim_nonces: Rc<std::cell::RefCell<Vec<String>>>,
@@ -655,6 +658,7 @@ impl Session {
             bell,
             program_status: Default::default(),
             program_status_changed: false,
+            typed_by: None,
             program_reports,
             claim_nonces,
             effect_holds: Default::default(),

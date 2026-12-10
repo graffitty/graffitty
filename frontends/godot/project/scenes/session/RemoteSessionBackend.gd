@@ -316,9 +316,9 @@ func transition_layout_ready(host: Node) -> bool:
 
 
 ## Whether showing Main View now makes this window claim a new main area for
-## the visible tab, as arriving there would (sync_window_area): a fit to Main
-## View then claims first and holds its frame until the reflow is in. Another
-## client's area stays until input here, so it never needs a refit.
+## the visible tab: a fit to Main View then claims first and holds its frame
+## until the reflow is in. Zooming to Main View is input, like a keystroke, so
+## it also takes an area another client sized.
 func main_refit_needed(host: Node) -> bool:
 	var tab: int = host.workspace_layout.active
 	if "connections" in connection:
@@ -326,7 +326,7 @@ func main_refit_needed(host: Node) -> bool:
 			if backend.connection == connection.owners.get(tab): return backend.main_refit_needed(host)
 		return false
 	if not fit_main_view or not authoritative() or not connection.connected or host.layout_transaction: return false
-	if tab < 0 or tab != _visible_tab(host) or size_owner(tab) == "other": return false
+	if tab < 0 or tab != _visible_tab(host): return false
 	if not connection.topology.get("workspace_state", {}).get("tabs", {}).has(str(tab)): return false
 	var view: Control = host.workspace_view
 	if not is_instance_valid(view) or view.size.x < 32 or view.size.y < 72: return false

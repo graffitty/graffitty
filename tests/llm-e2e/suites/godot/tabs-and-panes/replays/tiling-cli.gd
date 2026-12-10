@@ -2,12 +2,14 @@ extends "main-area-tiling.gd"
 
 
 
-func cli(command: String) -> void:
+## Runs `gft tiling <command>` in the focused terminal and returns its JSON reply.
+func cli(command: String) -> Dictionary:
 	var marker := OS.get_environment("XDG_STATE_HOME").path_join("tiling-cli-%d-%d" % [OS.get_process_id(), Time.get_ticks_usec()])
+	var output := marker + ".json"
 	if OS.get_name() == "Windows":
-		await type("& $env:GRAFFITTY_BIN tiling %s > $null; [IO.File]::WriteAllText('%s', [string]$LASTEXITCODE){enter}" % [command, marker.replace("'", "''")])
+		await type("& $env:GRAFFITTY_BIN tiling %s > '%s'; [IO.File]::WriteAllText('%s', [string]$LASTEXITCODE){enter}" % [command, output.replace("'", "''"), marker.replace("'", "''")])
 	else:
-		await type('"$GRAFFITTY_BIN" tiling ' + command + " > /dev/null; printf '%s' $? > '" + marker + "'{enter}")
+		await type('"$GRAFFITTY_BIN" tiling ' + command + " > '" + output + "'; printf '%s' $? > '" + marker + "'{enter}")
 	var deadline := Time.get_ticks_msec() + 10000
 	while (not FileAccess.file_exists(marker) or FileAccess.get_file_as_string(marker).strip_edges().is_empty()) and Time.get_ticks_msec() < deadline:
 		await process_frame
@@ -16,8 +18,11 @@ func cli(command: String) -> void:
 	if not ok:
 		print("CLI_FAILURE ", command, " ", host.workspace_layout.tab(host.workspace_layout.active).tree, " focus=", host.pane_focus)
 		print("CLI_TERMINAL ", host.active_terminal().get_text(false).get("text", ""))
+	var reply = JSON.parse_string(FileAccess.get_file_as_string(output)) if FileAccess.file_exists(output) else null
 	DirAccess.remove_absolute(marker)
+	DirAccess.remove_absolute(output)
 	await process_frame
+	return reply if reply is Dictionary else {}
 
 
 func play() -> void:
@@ -67,19 +72,21 @@ func play() -> void:
 	check(view.overview, "CLI shows Overview")
 	await cli("view main")
 	check(not view.overview, "CLI returns to Main")
-	var state: Dictionary = await app.agent_api.dispatch(caller, "tiling.status", { })
-	check(state.get("result", { }).get("panes", []).size() == 4, "Status reports all four panes")
+	var state: Dictionary = await cli("status")
+	check(state.get("result", { }).get("panes", []).size() == 4, "The server's status reports all four panes")
 	await open_tabs(2)
 	var active: int = host.workspace_layout.active
+	# The server owns the shared layout; only this window's view refuses a
+	# terminal in another tab.
 	var rejected: Dictionary = await app.agent_api.dispatch(
 		caller,
-		"tiling.layout",
-		{ "layouts": ["floating"] },
+		"tiling.view",
+		{ "mode": "overview" },
 	)
 	check(
 		rejected.get("error", { }).get("code") == "inactive_tab"
-		and host.workspace_layout.active == active,
-		"An inactive tab cannot steal focus or change layout",
+		and host.workspace_layout.active == active and not view.overview,
+		"A terminal in another tab cannot change this window's view",
 	)
 	check(
 		host.sessions[caller].term.get_shell_pid() == pid,

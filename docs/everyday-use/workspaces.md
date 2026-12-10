@@ -85,6 +85,10 @@ gft tiling view main
 `gft pane select -L/-D/-U/-R` includes floating neighbors;
 `gft tiling focus left` stays tiled. Use `gft tiling --help` for options.
 
+Layout commands work even when the Graffitty app is closed; the app shows the
+result when you open the session. `view` and `focus` need the app showing the
+session.
+
 ## Starting directories
 
 `gft-gui --cwd /path/to/project` sets the launch directory.

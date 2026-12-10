@@ -34,6 +34,15 @@ impl Claims {
             self.views.remove(&client);
         }
     }
+    /// Clients showing this tab, those with a pane in Main first.
+    pub fn showing(&self, workspace: &str, tab: u64) -> Vec<u64> {
+        let mut clients: Vec<_> = self.views.iter()
+            .filter(|(_, (name, id, _))| name == workspace && *id == tab)
+            .map(|(client, (_, _, focus))| (focus.is_empty(), *client))
+            .collect();
+        clients.sort();
+        clients.into_iter().map(|(_, client)| client).collect()
+    }
     fn shown_focus(&self, workspace: &str, tab: u64, client: u64) -> Option<&str> {
         self.views.get(&client)
             .filter(|(name, id, _)| name == workspace && *id == tab)

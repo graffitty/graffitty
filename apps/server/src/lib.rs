@@ -73,6 +73,7 @@ mod agent_watch;
 mod terminal_api;
 mod controller;
 mod terminal_run;
+mod tiling_api;
 mod graph_wiring;
 mod filetree;
 mod dictation;
@@ -1133,6 +1134,14 @@ impl Server {
         Ok(result)
     }
     fn request(&mut self, id: u64, method: &str, params: &Value) -> Result<api::Reply, Error> {
+        if frontend::needs_window(method) {
+            // No window showing this session took it (lib.rs routes those first).
+            return Err(api::error("frontend_unavailable", &format!(
+                "{method} needs a Graffitty window showing this session, and none is open. Open the session in the Graffitty app, then retry.")));
+        }
+        if tiling_api::handles(method) {
+            return tiling_api::dispatch(self, id, method, params).map(|result| api::Reply::Ready(json!({"result":result})));
+        }
         if method == "navigator.input" {
             let session = self.sessions.get(&id).ok_or("Unknown navigator pane")?;
             navigator::input(&self.settings.navigator, session.foreground(), params)
@@ -1792,6 +1801,10 @@ impl Server {
                 .get_mut(&id)
                 .filter(|s| s.workspace == c.workspace)
                 .ok_or("Session is not in this workspace")?;
+            if matches!(kind, "input" | "text" | "paste" | "clipboard_reply") {
+                session.typed_by = Some(c.frontend_client);
+                self.frontend.note_input(&c.workspace, c.frontend_client);
+            }
             match kind {
                 "terminal_theme" => {
                     if !c.subscribed.contains(&id) { return Err("Terminal is not subscribed".into()); }
@@ -2618,6 +2631,13 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                         .ok_or("Invalid pane capability")?;
                     let workspace = session.workspace.clone();
                     let mut id = session.id;
+                    // The window that typed into the calling terminal, then the
+                    // one that typed in this workspace last (agents and scripts
+                    // typing through the CLI count as neither), then one
+                    // showing the caller's tab.
+                    let mut preferred: Vec<u64> = session.typed_by.into_iter().collect();
+                    preferred.extend(server.frontend.typed(&workspace));
+                    preferred.extend(server.size_claims.showing(&workspace, session.tab));
                     let mut value = request.value.clone();
                     holder_upgrade::inherited_target(session, &mut value["params"]);
                     if value["method"] == "navigator.focus" {
@@ -2635,7 +2655,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                     }
                     server
                         .frontend
-                        .enqueue(&workspace, id, &value, request.reply.clone())?;
+                        .enqueue(&workspace, id, &value, request.reply.clone(), &preferred)?;
                     Ok(())
                 })();
                 if let Err(error) = routed {

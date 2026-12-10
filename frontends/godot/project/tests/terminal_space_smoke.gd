@@ -74,49 +74,22 @@ func run() -> void:
 			check(matches[0].action == entry.action, "Default snapshot menu dispatches %s" % entry.action)
 			check(matches[0].get("tag", "manual") == entry.get("tag", "manual"), "Default snapshot menu uses the correct history")
 	for entry in host._workspace_menu_entries():
-		if not entry.label.begins_with("View::"): continue
+		if not entry.label.begins_with("View::") or not entry.has("enabled"): continue
 		check(entry.enabled.call(host), "View action enabled for TerminalSpace")
 	var first: String = host.pane_focus
 	var terminal_id := PaneAddress.id(first)
 	var pid: int = host.sessions[terminal_id].term.get_shell_pid()
-	var response := Commands.dispatch(
-		host,
-		terminal_id,
-		"tiling.layout",
-		{ "layouts": ["h_tiles"] },
-	)
-	check(response.has("result") and response.result.tiling, "CLI enables horizontal tiles")
-	Commands.dispatch(host, terminal_id, "tiling.new-window", { })
-	await create_timer(0.2).timeout
-	var second: String = host.pane_focus
-	Commands.dispatch(host, terminal_id, "tiling.new-window", { })
-	await create_timer(0.2).timeout
-	var third: String = host.pane_focus
-	Commands.dispatch(host, terminal_id, "tiling.focus", { "direction": "left" })
-	check(host.pane_focus == second, "Directional focus picks the adjacent tile")
-	Commands.dispatch(host, terminal_id, "tiling.join-with", { "direction": "right" })
+	# Shared layout commands run on the server (crates/workspace-core tiling
+	# tests); this window answers tiling.focus and tiling.view.
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
-	check(
-		group.tree.tiles.axis == "h" and group.tree.tiles.children[1].axis == "v",
-		"Join-with creates AeroSpace's opposite-axis group",
-	)
-	Commands.dispatch(host, terminal_id, "tiling.move", { "direction": "down" })
-	check(
-		host.workspace_view.pane_rects[second].position.y
-		> host.workspace_view.pane_rects[third].position.y,
-		"Move down places the focused tile after its neighbor",
-	)
+	group.tree["tiling"] = true
+	host.workspace_view.refresh()
+	# This fixture has no session server, so it cannot create panes; the
+	# stash checks below use the one pane it has.
+	var third: String = first
 	var before: Dictionary = group.tree.duplicate(true)
-	response = Commands.dispatch(
-		host,
-		terminal_id,
-		"tiling.layout",
-		{ "layouts": ["floating", "invalid"] },
-	)
-	check(
-		response.has("error") and group.tree == before,
-		"Invalid layout lists make no partial mutation",
-	)
+	var response := Commands.dispatch(host, terminal_id, "tiling.focus", { "direction": "diagonal" })
+	check(response.has("error") and group.tree == before, "An invalid direction changes nothing")
 	Commands.dispatch(host, terminal_id, "tiling.view", { "mode": "overview" })
 	check(host.workspace_view.overview, "CLI opens Overview")
 	Commands.dispatch(host, terminal_id, "tiling.view", { "mode": "main" })
@@ -149,18 +122,18 @@ func run() -> void:
 		"Basic world has no canvas, tiling controls or main-area view",
 	)
 	for entry in host._workspace_menu_entries():
-		if not entry.label.begins_with("View::"): continue
+		if not entry.label.begins_with("View::") or not entry.has("enabled"): continue
 		check(not entry.enabled.call(host), "View action disabled for basic world")
 	check(
 		not host.world._floating(),
 		"Basic terminal is rendered independently of workspace layout",
 	)
 	check(
-		Commands.dispatch(host, terminal_id, "tiling.layout", { "layouts": ["tiles"] }).get("error", { }).get(
+		Commands.dispatch(host, terminal_id, "tiling.view", { "mode": "overview" }).get("error", { }).get(
 			"code"
 		)
 		== "unsupported_layout",
-		"CLI cannot opt an unwilling world into tiling",
+		"A world without TerminalSpace has no Main or Overview",
 	)
 	check(host.sessions[terminal_id].term.get_shell_pid() == pid, "Opting out preserves the shell")
 	check(host.switch_world(""), "Return to full TerminalSpace")

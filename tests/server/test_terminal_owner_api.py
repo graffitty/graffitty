@@ -157,6 +157,40 @@ class TerminalOwnerApiTests(unittest.TestCase):
         self.eventually(lambda: self.received() == ("한🙂".encode() + b"\x1bb") * 3)
         self.assertEqual(self.cli("terminal", "press", "Ctrl+u")["keys_sent"], 1)
 
+    def test_window_requests_go_to_the_window_that_typed(self):
+        first, second = self.peer, self.connect()
+        for peer in (first, second):
+            self.assertNotIn("error", peer.action("frontend_register", generation=1))
+
+        def answered_by(expected):
+            connection = socket.socket(socket.AF_UNIX)
+            self.addCleanup(connection.close)
+            connection.settimeout(5)
+            connection.connect(self.context["GRAFFITTY_SOCKET"].removeprefix("ipc://"))
+            connection.sendall(json.dumps(dict(version=1, id="view", token=self.context["GRAFFITTY_TOKEN"],
+                method="tiling.view", params={"mode": "overview"})).encode() + b"\n")
+            event = expected.until(lambda m: m.get("type") == "frontend_request")
+            self.assertEqual(event["method"], "tiling.view")
+            expected.action("frontend_reply", ticket=event["ticket"], response={"result": {"view": "overview"}})
+            with connection.makefile("rb") as stream:
+                self.assertEqual(json.loads(stream.readline())["result"], {"view": "overview"})
+
+        # No window typed yet: the first registered one answers.
+        answered_by(first)
+        # The window that typed into the calling terminal answers.
+        second.action("text", self.id, text="a")
+        answered_by(second)
+        first.action("text", self.id, text="b")
+        answered_by(first)
+        # Typing through the CLI is no window's input.
+        self.cli("terminal", "send-text", "--text", "c")
+        answered_by(first)
+        # The typing window closed: the one that typed before it answers.
+        second.action("text", self.id, text="d")
+        second.socket.close()
+        self.eventually(lambda: "error" not in self.api("terminal.get_text"))
+        answered_by(first)
+
     def test_controller_resolves_across_sessions_without_changing_view_or_pane_scope(self):
         other = self.connect("project")
         pane = other.topology["panes"][0]

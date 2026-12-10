@@ -501,7 +501,7 @@ func test_a_fit_to_main_view_knows_when_it_reflows_the_main_area() -> void:
 	expect(not f.backend.main_refit_needed(f.host), "Once claimed, the pending area is the fitted one")
 	release(f)
 	var other := fixture("other")
-	expect(not other.backend.main_refit_needed(other.host), "Another client's area stays until input here: no reflow")
+	expect(other.backend.main_refit_needed(other.host), "Zooming to Main View is input: it takes another client's area")
 	release(other)
 	var following := fixture("self", false)
 	expect(not following.backend.main_refit_needed(following.host), "Follow Server never claims")
