@@ -177,7 +177,7 @@ func _update_agents(row: Button, agents: Array, font: Font, font_size: int, fore
   var group: HBoxContainer = groups[key]
   var badge: Node = group.get_child(0)
   badge.set_agent(agent.provider, agent.status, manifest)
-  badge.tooltip_text = "%s · %s\n%s" % [str(manifest.get("name", str(agent.provider).capitalize())), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.status)), "\n".join(agent.titles)]
+  badge.tooltip_text = "%s · %s\n%s" % [str(manifest.get("name", str(agent.provider).capitalize())), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.status), preload("res://scenes/AgentStatusBadge.gd").is_custom(str(agent.provider), manifest)), "\n".join(agent.titles)]
   group.tooltip_text = badge.tooltip_text
   group.get_child(1).text = str(agent.count) if agent.count > 1 else ""
   detail.move_child(group, detail.get_child_count() - 1)

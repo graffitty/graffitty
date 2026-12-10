@@ -908,7 +908,7 @@ func get_tab_menu_items() -> Array[Dictionary]:
 				if str(agent.get("provider", "")) not in ["", "shell"]:
 					agent.title = description
 					agents.append(agent)
-					description += " · %s · %s" % [str(agent.provider).capitalize(), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.get("status", "unknown")))]
+					description += " · %s · %s" % [str(agent.provider).capitalize(), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.get("status", "unknown")), preload("res://scenes/AgentStatusBadge.gd").is_custom(str(agent.provider), agent.get("manifest", {})))]
 			descriptions.append(description)
 			var monitor := resource_monitor_for(id)
 			samples.append(monitor.snapshot() if monitor != null else {})

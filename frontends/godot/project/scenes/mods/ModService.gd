@@ -275,11 +275,12 @@ static func agent_badge(provider: String, status: String, manifest: Dictionary, 
 		"waiting", "blocked": file = "circle-pause.svg"; tint = "#ffd078"
 		"offline": file = "circle-x.svg"; tint = "#a0a0a0"
 		"error", "failed": file = "circle-alert.svg"; tint = "#ff8080"
-	var label := Badge.status_label(status)
+	var custom := Badge.is_custom(provider, manifest)
+	var label := Badge.status_label(status, custom)
 	var since := Badge.status_since(history, status)
 	return {"provider": provider, "logo": logo, "name": name, "symbol": str(spec.get("text", "")),
 		"status": status, "status_label": label, "icon": file, "tint": tint, "spinning": status in ["running", "busy"],
-		"since": since if since >= 0.0 else null, "tooltip": Badge.history_tooltip("%s · %s" % [name, label], history)}
+		"since": since if since >= 0.0 else null, "tooltip": Badge.history_tooltip("%s · %s" % [name, label], history, custom)}
 
 
 ## The workspace prefix: whether it is armed and the key that arms it.

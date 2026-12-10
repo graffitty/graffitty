@@ -119,6 +119,8 @@ fn program_word(node: &Value) -> Option<&'static str> {
 
 pub struct Graph {
     inbox_generations: HashMap<String, u64>,
+    /// Event IDs each custom node has read from its inbox and not yet acknowledged.
+    held: HashMap<String, HashSet<String>>,
     activity_clock: ActivityClock,
     settings: NodeSettings,
     pub nodes: BTreeMap<String, Value>,
@@ -252,7 +254,7 @@ impl Graph {
         Self {
             activity_clock,
             owner_wiring: None,
-            inbox_generations: HashMap::new(),
+            inbox_generations: HashMap::new(), held: HashMap::new(),
             nodes: BTreeMap::new(), edges: BTreeMap::new(), queues: BTreeMap::new(),
             receipts: Vec::new(), runs: HashMap::new(), run_limits: HashMap::new(),
             default_run_limit: settings.run_messages, journal: crate::graph_journal::Journal::with_limits(settings.delivery_history, settings.delivery_transitions),
@@ -317,6 +319,27 @@ impl Graph {
             }
         }
         exposed
+    }
+    /// Custom nodes send no turn events, so their queue sets their status:
+    /// busy while they hold an event read from the inbox and not yet
+    /// acknowledged, error while one of their events is marked failed, idle
+    /// otherwise. Counting held events keeps parallel handlers from
+    /// overwriting each other. A stopped node stays offline unless it failed.
+    fn settle_custom_nodes(&mut self) {
+        for (key, node) in self.nodes.iter_mut().filter(|(_, node)| is_custom_node(node)) {
+            let queue = self.queues.get(key).map_or(&[][..], Vec::as_slice);
+            let held = self.held.entry(key.clone()).or_default();
+            held.retain(|id| queue.iter().any(|event| event["event_id"] == id.as_str()));
+            let status = if queue.iter().any(|event| event["progress"]["status"] == "failed") { "error" }
+                else if node["status"] == "offline" { continue }
+                else if held.is_empty() { "idle" } else { "busy" };
+            if node["status"] == status { continue; }
+            let previous = node.clone();
+            node["status"] = json!(status);
+            record_status(node, self.settings.status_history);
+            attention::record_change(&self.activity_clock, node, &previous);
+            self.notification_revision = self.notification_revision.wrapping_add(1);
+        }
     }
     fn clear_queue(&mut self, key: &str) {
         *self.inbox_generations.entry(key.to_owned()).or_default() += 1;
@@ -984,6 +1007,7 @@ impl Graph {
     }
     pub fn dispatch(&mut self, id: u64, method: &str, p: &Value) -> Result<Value> {
         let result = self.dispatch_inner(id, method, p);
+        self.settle_custom_nodes();
         if result.is_ok() && !matches!(method, "agent.seen" | "agent.heartbeat" | "graph.adjacent" | "graph.list" | "graph.read" | "graph.inbox" | "graph.take") {
             self.notification_revision = self.notification_revision.wrapping_add(1);
         }
@@ -1158,6 +1182,8 @@ impl Graph {
                 }
                 if replaced && p["session_id"].is_null() { node.as_object_mut().unwrap().remove("session_id"); }
                 if replaced || (starting && !reconnect) || p["event"] == "SessionEnd" { self.codex_turn_runs.remove(&key); }
+                // A new process has read nothing yet, even from a resumed inbox.
+                if starting { self.held.remove(&key); }
                 let was_waiting = node["status"] == "waiting";
                 if p["event"] == "SessionStart" {
                     node["transport"] = json!(p["transport"].as_str().unwrap_or("native"));
@@ -1366,7 +1392,7 @@ impl Graph {
             "graph.inbox" | "graph.take" => {
                 let take = method == "graph.take";
                 let mut events = vec![];
-                let mut taken = HashSet::new();
+                let mut returned = HashSet::new();
                 let mut budget = 3 * 1024 * 1024;
                 for event in self.queues.get(&key).into_iter().flatten() {
                     if !self.allowed(event) || take && self.pushing.contains(string(event, "event_id")) {
@@ -1378,11 +1404,15 @@ impl Graph {
                     }
                     budget -= size;
                     events.push(self.exposed_event(event));
-                    if take { taken.insert(string(event, "event_id").to_owned()); }
+                    returned.insert(string(event, "event_id").to_owned());
                 }
-                if !taken.is_empty() {
+                if !take {
+                    if is_custom_node(&self.nodes[&key]) { self.held.entry(key.clone()).or_default().extend(returned); }
+                    return Ok(json!({"events":events}));
+                }
+                if !returned.is_empty() {
                     let queue = self.queues.get_mut(&key).unwrap();
-                    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(queue).into_iter().partition(|e| taken.contains(string(e, "event_id")));
+                    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(queue).into_iter().partition(|e| returned.contains(string(e, "event_id")));
                     *queue = kept;
                     for event in removed {
                         self.update_delivery(&event, "read from inbox", false);

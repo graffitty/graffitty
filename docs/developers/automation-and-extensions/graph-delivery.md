@@ -29,6 +29,21 @@ Inspector says how far it got:
 `received in conversation` says the message arrived, not that the agent
 finished the work.
 
+### Custom node status
+
+A custom node's badge comes from its queue. You don't report it:
+
+| Badge | When |
+| --- | --- |
+| Running | It read events with `inbox` and has not acknowledged all of them |
+| Done | Every event it read is acknowledged, with or without output |
+| Error | One of its events has a `failed` progress report, even after the node stops |
+| Not receiving | The node stopped (`SessionEnd`, such as SDK `stop()`) |
+
+Running clears only when the last held event is acknowledged, so parallel
+handlers can't hide each other. Events read with `take` leave the queue at
+once and never show Running.
+
 ### Inbox or take
 
 Pick one per consumer:

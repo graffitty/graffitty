@@ -368,6 +368,55 @@ fn send(g: &mut Graph, run: &str) -> Result<Value> {
 }
 
 #[test]
+fn a_custom_node_works_while_it_holds_events_it_read() {
+    let mut g = graph();
+    let first = send(&mut g, "a").unwrap()["event_id"].clone();
+    let second = send(&mut g, "b").unwrap()["event_id"].clone();
+    // Queued but not yet read: the node has not started on it.
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // One handler finishing must not hide the other one still running.
+    g.dispatch(2, "graph.ack", &json!({"event_id":first})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // Acknowledged without output (a sink, such as a Slack sender) is done too.
+    g.dispatch(2, "graph.ack", &json!({"event_id":second})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    let history: Vec<_> = g.nodes["t2"]["status_history"].as_array().unwrap().iter().map(|e| e["status"].clone()).collect();
+    assert_eq!(history, [json!("idle"), json!("busy"), json!("idle")]);
+}
+
+#[test]
+fn a_failed_event_marks_the_custom_node_failed_even_after_it_stops() {
+    let mut g = graph();
+    let event = send(&mut g, "a").unwrap()["event_id"].clone();
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    g.dispatch(2, "graph.progress", &json!({"event_id":event,"status":"failed","message":"handler failed"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    g.dispatch(2, "agent.event", &json!({"event":"SessionEnd"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    // A restarted node that reads the event again and acknowledges it recovers.
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":22,"resume_inbox":true})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    g.dispatch(2, "graph.ack", &json!({"event_id":event})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+}
+
+#[test]
+fn a_stopped_custom_node_stays_offline_with_events_waiting() {
+    let mut g = graph();
+    send(&mut g, "a").unwrap();
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    g.dispatch(2, "agent.event", &json!({"event":"SessionEnd"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "offline");
+    // A new process has read nothing from the resumed inbox yet.
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":22,"resume_inbox":true})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+}
+
+#[test]
 fn providerless_nodes_register_resume_and_forward_without_inventing_sessions() {
     let mut g = graph();
     // Older adapter registrations normalize to the same providerless kind.

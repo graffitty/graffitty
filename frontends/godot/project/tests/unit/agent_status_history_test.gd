@@ -17,6 +17,17 @@ func test_offline_icons_keep_their_identity_and_elapsed_time() -> void:
 		expect(badge.logo.material == null and badge.logo.texture == artwork, "Returning online restores the original artwork")
 		badge.free()
 
+func test_a_stopped_custom_node_reads_not_receiving() -> void:
+	var badge := Badge.new()
+	badge.set_agent("", "offline", {"name":"Slack sender"})
+	expect(badge.tooltip_text == "Slack sender · Not receiving", "A stopped custom node is not called offline")
+	badge.status_history = [{"at":"2030-01-01T00:31:15+00:00", "status":"offline"}]
+	expect(badge._get_tooltip(Vector2.ZERO).contains("· Not receiving"), "Its history says the same")
+	badge.set_agent("codex", "offline", {"name":"Codex"})
+	expect(badge.tooltip_text.ends_with("· Offline"), "An agent that left stays offline")
+	badge.free()
+	expect(Mods.agent_badge("", "offline", {"name":"Slack sender"}, []).status_label == "Not receiving", "Mods get the same label")
+
 func test_providerless_nodes_keep_their_name_and_status() -> void:
 	var badge := Badge.new()
 	badge.set_agent("", "idle", {"name":"Manual Prompt", "inputs":[], "outputs":[]})

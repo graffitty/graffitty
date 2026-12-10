@@ -3458,6 +3458,19 @@
       "sv": "Frånkopplad",
       "da": "Offline"
     },
+    "Not receiving": {
+      "en-US": "Not receiving",
+      "fr": "Ne reçoit pas",
+      "pt-BR": "Não está recebendo",
+      "es": "No recibe",
+      "it": "Non riceve",
+      "ko": "수신 안 함",
+      "ja": "受信していません",
+      "de": "Empfängt nicht",
+      "nb": "Tar ikke imot",
+      "sv": "Tar inte emot",
+      "da": "Modtager ikke"
+    },
     "Ready to connect": {
       "en-US": "Ready to connect",
       "fr": "Prêt à se connecter",
