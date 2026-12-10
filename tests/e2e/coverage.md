@@ -434,6 +434,49 @@ check once. `floating_buttons_smoke.gd`, `floating_capture_smoke.gd`,
 suite (layer-order test updated) and simulated `android-list-docking` and
 `android-text-size` pass. The `⋯` menu pill is unchanged (menu layer). No device run yet.
 
+## Swipe-up Enter slide track (UI-02, UI-06)
+
+Passed on 2026-12-10, SM-T733 tablet, `com.graffitty.client` 0.0.15 built from
+this branch, `adb` input and mid-swipe screenshots:
+
+- A press or a tap on the keyboard button shows no track; a tap toggled the
+  keyboard.
+- Rising shows a neutral track exactly the drawn button's width, centred on it,
+  and only the 80 px travel longer, ↵ at its top. At the end the button's top
+  meets the track's top, covering ↵, and the whole track is purple.
+- A 52 dp slide left `echo public-ok` unsent; a full slide ran it.
+- A hold with 5 dp of jitter moved the button and sent nothing.
+
+Not checked on a device: the microphone's track (no RECORD_AUDIO grant on that
+install) and swiping a notification away (no notice could be raised there; the
+`notifications_smoke` swipe checks pass headless). `floating_buttons_smoke`
+passes its keyboard checks on the real `RemoteManager.add_keyboard_button`
+(tap, still hold, hold after a rise, track fit, Enter only at the end); its
+"floating panel keeps touches on its title" check fails before this change too.
+
+## Touch selection: copy pill and handles (UI-15)
+
+Passed on 2026-12-11, SM-T733 tablet (Android), `com.graffitty.client` 0.0.15
+built from this branch, `adb` input and screenshots:
+
+- A double tap selected a word with the keyboard down. The copy pill showed
+  above it, with accent teardrop handles at both ends.
+- Tapping the pill copied (Android's "Copied" toast), cleared the highlight,
+  hid the pill and handles, and left the keyboard closed with no resize.
+- The end handle extended the selection three rows; the pill hid mid-drag and
+  returned on release. The start handle held at the top edge scrolled into
+  history. At the top row the pill went below the selection.
+- A tap elsewhere cleared everything; a small swipe hid the pill and kept the
+  handles; scrolling the selection off screen hid both.
+- Unchanged on the same build: the keyboard button's tap toggle, hold to move,
+  and the slide track's Enter.
+
+Not tested on a device: iOS/iPadOS and any other touch platform, and the pill
+inside the terminal's top when a selection fills it (headless only).
+`touch_selection_smoke.gd` passes (0 failures, including the MobilePointer
+hooks); `touch_scroll_smoke.gd` (33) and unit `mobile_pointer` (1) and
+`touch_navigation` (22) pass.
+
 ## Touch controls: `[touch]`, mod faces, clean outlines (UI-01, UI-02)
 
 The Android-only "Android controls" profile is now "touch controls"

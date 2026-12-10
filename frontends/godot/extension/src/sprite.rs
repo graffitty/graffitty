@@ -576,6 +576,7 @@ fn half_disc(canvas: Rid, cell: Rect2, fg: Color, light: i32, flip: bool, fill: 
 
 /// Axis-aligned rect in cell pixels.
 fn rect(canvas: Rid, cell: Rect2, x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
+    let (x1, y1) = (reach_edge(x1, cell.size.x), reach_edge(y1, cell.size.y));
     RenderingServer::singleton().canvas_item_add_rect(
         canvas,
         Rect2::new(
@@ -584,6 +585,14 @@ fn rect(canvas: Rid, cell: Rect2, x0: f32, y0: f32, x1: f32, y1: f32, color: Col
         ),
         color,
     );
+}
+
+/// Layouts above work in whole points, but a pixel-grid cell can be
+/// fractional (8.38 pt at 2.625x). A fill ending at the truncated edge, or
+/// rounded past it, ends exactly on the real edge: short, `─` breaks between
+/// cells; long, translucent shades `░▒▓` overlap and show a light seam.
+fn reach_edge(end: f32, size: f32) -> f32 {
+    if end >= size.floor() { size } else { end }
 }
 
 /// Filled polygon in cell pixels. Godot polygons have no antialiasing, so
@@ -643,4 +652,17 @@ fn cubic(p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p1: (f32, f32), t: f32)
         u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
     };
     (f(p0.0, c1.0, c2.0, p1.0), f(p0.1, c1.1, c2.1, p1.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reach_edge;
+
+    #[test]
+    fn strokes_reach_a_fractional_cell_edge() {
+        assert_eq!(reach_edge(8.0, 8.38), 8.38, "a truncated right edge meets the next cell");
+        assert_eq!(reach_edge(8.0, 8.0), 8.0, "whole cells are unchanged");
+        assert_eq!(reach_edge(4.0, 8.38), 4.0, "a stroke stopping at the centre stays there");
+        assert_eq!(reach_edge(9.0, 8.62), 8.62, "a fill rounded past the edge does not overlap the next cell");
+    }
 }

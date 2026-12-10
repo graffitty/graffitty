@@ -37,7 +37,7 @@ Use **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" 
 - Switching servers restores each view's selected session, tab, pane, and camera.
 - Temporary network loss leaves the workspace visible with offline status while retrying.
 - Input typed offline is discarded, not replayed later.
-- Android can reconnect its last server when remembered credentials are available.
+- On Android, startup opens the server you watched last as soon as it connects. If it is offline or still connecting after 3 seconds, the next recent server that is connected opens instead; the rest keep connecting in the background. Disconnect removes a server from this list.
 - **Detach** keeps programs running. **Kill Session** ends the selected session and its programs.
 
 ### Target a remote pane from the CLI

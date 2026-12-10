@@ -902,7 +902,7 @@ func get_tab_menu_items() -> Array[Dictionary]:
 			var id := PaneAddress.id(key)
 			var title := pane_title(key).replace("\n", " ")
 			panes.append({"key": key, "title": title, "ordinal": panes.size() + 1})
-			var description := "%s — %s" % [key, title]
+			var description := "%s — %s" % [public_key(key), title]
 			if is_terminal_pane(key) and agent_api != null:
 				var agent: Dictionary = agent_api.graph.public_node(key).duplicate(true)
 				var Badge := preload("res://scenes/AgentStatusBadge.gd")
@@ -930,6 +930,17 @@ func pane_is_presented(key: String) -> bool:
 	return world != null and active_session_id == PaneAddress.id(key) and pane_focus == key
 
 
+## The address agents and `gft` use for a pane. A remote client numbers panes
+## locally so panes of several servers cannot collide; people see the
+## server's own address.
+func public_key(key: String) -> String:
+	if not session_backend.is_remote: return key
+	var connection: Node = navigator.connection_for(key)
+	if not is_instance_valid(connection) or not connection.has_method("wire_id"): return key
+	var wire: int = connection.wire_id(PaneAddress.id(key))
+	return PaneAddress.key(wire) if wire > 0 else key
+
+
 ## A pane's title as the tab list shows it.
 func pane_title(key: String) -> String:
 	var id := PaneAddress.id(key)
@@ -941,7 +952,7 @@ func pane_title(key: String) -> String:
 		return str(model.title)
 	var tab := workspace_layout.tab(workspace_layout.containing(key))
 	var position := WorkspaceLayout.numbered_keys(tab.get("tree", {}), tab.get("focused", "")).find(key) + 1
-	return ".%d (%s)" % [position, key] if position > 0 else key
+	return ".%d (%s)" % [position, public_key(key)] if position > 0 else public_key(key)
 
 
 func create_chromium_session(
@@ -2414,6 +2425,11 @@ func _build_window_menu() -> void:
 			parent.add_check_item(_menu_leaf(entry), index)
 		else:
 			parent.add_item(_menu_leaf(entry), index)
+		if action == "ClosePane" and floating_ui:
+			# Destructive, as in WorkspacePane's title menu: the red trash.
+			var pane_icons := preload("res://scenes/PaneIcons.gd")
+			parent.set_item_icon(index, pane_icons.menu_icon(parent, pane_icons.trash()))
+			preload("res://scenes/PopupChrome.gd").mark_danger(parent, index)
 		var key: InputEventKey = entry.get("shortcut")
 		if key != null:
 			parent.set_item_accelerator(index, key.get_keycode_with_modifiers())

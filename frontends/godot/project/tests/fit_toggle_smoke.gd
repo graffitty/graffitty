@@ -53,6 +53,14 @@ func play() -> void:
  view.fit_to_main_area()
  await hold(.4)
  assert_frame(view, custom, "Fit Main can reverse after a rapid sequence")
+ # Main's outline fades out during the flight instead of vanishing on landing.
+ view.fit_to_main_area()
+ view._inspect_tween.custom_step(.15)
+ check(view.boundary.visible and view.boundary.modulate.a > .05 and view.boundary.modulate.a < .95, "Main's outline fades while Fit Main flies in")
+ await hold(.4)
+ check(not view.boundary.visible and view.overview_fade == 1.0, "Main's outline is gone once Fit Main lands")
+ view.fit_to_main_area()
+ await hold(.4)
  if OS.get_name() == "macOS":
   await keys("cmd+shift+enter")
   await hold(.4)

@@ -552,19 +552,23 @@ func set_fit_main_view(enabled: bool) -> void:
 		host._update_menu()
 
 
+## The options that pick client.toml and remembered.toml.
+func config_args() -> PackedStringArray:
+	return OS.get_cmdline_user_args()
+
+
+## client.toml's `[touch] scroll_fingers`, else the last View → Terminal Touch
+## Scrolling choice (remembered.toml), as the GPUI client reads it.
 func _load_terminal_touch_scroll_fingers() -> int:
-	var config := ConfigFile.new()
-	if config.load(presentation_path()) != OK:
-		return 1
-	var value: Variant = config.get_value("touch", "terminal_scroll_fingers", 1)
-	return value if value is int and value in [1, 3] else 1
+	var value := int(preload("res://config/UserConfig.gd").touch_config(config_args()).scroll_fingers)
+	return value if value in [1, 3] else 1
 
 
 func set_terminal_touch_scroll_fingers(count: int) -> void:
 	if count not in [1, 3]:
 		return
 	terminal_touch_scroll_fingers = count
-	_save_presentation()
+	preload("res://config/UserConfig.gd").remember(config_args(), {"touch": {"scroll_fingers": count}})
 	for host in hosts:
 		if is_instance_valid(host):
 			host._update_menu()
@@ -573,7 +577,6 @@ func set_terminal_touch_scroll_fingers(count: int) -> void:
 func _save_presentation() -> void:
 	var config := ConfigFile.new()
 	config.set_value("main_view", "fit_to_window", fit_main_view)
-	config.set_value("touch", "terminal_scroll_fingers", terminal_touch_scroll_fingers)
 	var path := presentation_path()
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	if config.save(path + ".tmp") != OK or DirAccess.rename_absolute(path + ".tmp", path) != OK:

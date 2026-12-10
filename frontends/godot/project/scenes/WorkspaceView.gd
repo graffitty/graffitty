@@ -112,6 +112,9 @@ var _remote_move_offsets := {}
 var _remote_move_weight := 0.0
 var _remote_move_tab := -1
 var _inspect_tween: Tween
+## Overview decorations (Main View's outline, the selected panes' glow) fade
+## out while a fit flies into Main View, reaching zero as it lands.
+var overview_fade := 1.0
 ## A fit to Main View that reflows this window's main area: holds the frame on
 ## screen, then stretches the reflowed workspace (FitReflowTransition).
 var _fit_reflow: Control
@@ -501,8 +504,22 @@ func sync_canvas() -> void:
 	canvas_root.size = Vector2(layout)
 
 
+## Texel density for a raster shown at `value` screen-pixel density. At the
+## screen's own density (Main View) it is exact, so a fractional scale such as
+## Android's 2.625x maps texels 1:1 to pixels; rounding it up to 3x resampled
+## every glyph. Zoomed views round up to half steps to limit re-rasterizing.
+static func raster_density(value: float, screen: float) -> float:
+	if absf(value - screen) < 0.01: return screen
+	return ceilf(maxf(value, 1.0) * 2.0) / 2.0
+
+
+func screen_density() -> float:
+	return maxf(get_viewport().get_final_transform().get_scale().x, 1.0)
+
+
 func _canvas_raster_size(physical: float) -> Vector2i:
-	var density := ceilf(maxf(physical, 1.0) * _canvas_raster_zoom() * 2.0) / 2.0
+	physical = maxf(physical, 1.0)
+	var density := raster_density(physical * _canvas_raster_zoom(), physical)
 	var scale := ViewportUpdates.bounded_scale(raster_region.size, density, ViewportUpdates.target_pixel_limit())
 	return Vector2i((raster_region.size * scale).floor()).max(Vector2i.ONE)
 
@@ -615,6 +632,7 @@ func update_raster_region() -> void:
 			Rect2(region.position / full.size, region.size / full.size)
 		)
 	boundary.visible = main_boundary_visible()
+	boundary.modulate.a = overview_fade
 	# Also supports custom worlds that publish their camera through this method.
 	_links_dirty = true
 	_invalidate_headers()
@@ -1277,6 +1295,7 @@ func _animate_status_motion(weight: float) -> void:
 
 
 func _finish_inspection(main_view: bool) -> void:
+	overview_fade = 1.0
 	_animate_status_motion(1.0)
 	if not _status_motion.is_empty():
 		_status_placements = _status_motion.placements
@@ -1636,6 +1655,7 @@ func _animate_inspection(target_center: Vector2, target_zoom: float, main_view: 
 			begin_navigation_render()
 			navigation_center = start_center.lerp(target_center, weight)
 			navigation_zoom = exp(lerpf(log(start_zoom), log(target_zoom), weight))
+			overview_fade = 1.0 - weight if main_view and overview else 1.0
 			_apply_navigation()
 			if is_instance_valid(_fit_reflow): _fit_reflow.sample(weight)
 			_animate_status_motion(weight),
@@ -2421,8 +2441,24 @@ func _pointer_left() -> void:
 
 
 ## Match visible GUI stacking before raw graph handlers can consume a click.
+## Touch chrome (floating buttons, scrollbars, notifications) owns the touches
+## on it, and a held gesture raises a full-screen shield in the same group. The
+## graph reads input before GUI, so it checks both here: no wire highlight or
+## tooltip under a finger that is sliding a floating button.
+func _over_touch_chrome(point: Vector2) -> bool:
+	var shown := get_tree().get_nodes_in_group(&"touch_chrome").filter(func(control):
+		return control is Control and control.get_viewport() == get_viewport() and control.is_visible_in_tree())
+	return covers(shown, point)
+
+
+static func covers(controls: Array, point: Vector2) -> bool:
+	return controls.any(func(control: Control):
+		return Rect2(Vector2.ZERO, control.size).has_point(control.get_global_transform_with_canvas().affine_inverse() * point))
+
+
 func graph_pointer_allowed(point: Vector2) -> bool:
 	if not is_visible_in_tree() or not foreground_clip.is_visible_in_tree(): return false
+	if _over_touch_chrome(point): return false
 	var local := foreground_clip.get_global_transform_with_canvas().affine_inverse() * point
 	if not Rect2(Vector2.ZERO, foreground_clip.size).has_point(local): return false
 	return not preload("res://scenes/mods/PanelWindow.gd").blocks_workspace_pointer(host, point)
@@ -2929,6 +2965,7 @@ func _cancel_main_magnet() -> void:
 func _cancel_inspect() -> void:
 	_claim_on_main = false
 	_end_fit_reflow()
+	overview_fade = 1.0
 	if _inspect_tween != null:
 		_inspect_tween.kill()
 		_inspect_tween = null

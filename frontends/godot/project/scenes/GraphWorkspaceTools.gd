@@ -465,6 +465,8 @@ func outlined_panes() -> Array:
 
 func draw_selection(painter: Node2D) -> void:
 	if view != null:
+		# Main View keeps a focused page's outline; overview selection fades with Main's.
+		var kept: String = view.host.pane_focus if view.host.is_chromium_pane(view.host.pane_focus) else ""
 		for key in outlined_panes():
 			if view.pane_rects.has(key):
 				var rect: Rect2 = view.pane_rects[key]
@@ -480,6 +482,7 @@ func draw_selection(painter: Node2D) -> void:
 				# transform its whole outline instead of only two opposite corners.
 				selection_glow.set_corner_radius_all(roundi(radius * pane_scale))
 				selection_glow.shadow_size = maxi(1, roundi(SELECTION_GLOW_WIDTH * pane_scale))
+				selection_glow.shadow_color.a = 0.85 * (1.0 if key == kept else view.overview_fade)
 				painter.sheet_style_box(selection_glow, rect)
 
 func draw_overlay() -> void:

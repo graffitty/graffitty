@@ -241,7 +241,7 @@ static func terminal_key_conditions(args: PackedStringArray) -> Dictionary:
 ## keys: built-in key names, or {label, action, text?}; buttons: button names.
 static func touch_config(args: PackedStringArray) -> Dictionary:
 	var touch := _section(args, "touch")
-	return {"keys": Array(touch.get("keys", [])), "buttons": Array(touch.get("buttons", []))}
+	return {"keys": Array(touch.get("keys", [])), "buttons": Array(touch.get("buttons", [])), "scroll_fingers": int(touch.get("scroll_fingers", 1))}
 
 
 static func prefix_config(args: PackedStringArray) -> Settings.PrefixSettings:

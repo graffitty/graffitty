@@ -31,8 +31,10 @@ use libghostty_vt::fmt::Formatter;
 use libghostty_vt::style::{Palette as VtPalette, RgbColor, StyleColor, Underline};
 use libghostty_vt::terminal::{
     ColorScheme, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes, DeviceType, Mode,
-    PrimaryDeviceAttributes, ScrollViewport, SecondaryDeviceAttributes, SizeReportSize,
+    Point as VtPoint, PointCoordinate as VtPointCoordinate, PointSpace, PrimaryDeviceAttributes,
+    ScrollViewport, SecondaryDeviceAttributes, SizeReportSize,
 };
+use libghostty_vt::selection::{Order as SelectionOrder, Selection as VtSelection};
 use libghostty_vt::{
     Error as VtError, Terminal as Vt, build_info, focus, mouse, paste,
 };
@@ -774,6 +776,10 @@ impl Terminal {
         let bytes = st.input.encode_key(&st.vt, &key, false);
         if !bytes.is_empty() {
             st.writer.write_key(bytes, is_ime_commit(&key));
+            // Typing ends a selection, as a key typed on the terminal does.
+            if !st.frozen() {
+                let _ = st.vt.set_selection(None);
+            }
             st.needs_paint = true;
             if self.render_active && effects && let Some(unicode) = typing_unicode(&key) {
                 let cell = Vector2i::new(i32::from(st.cursor_cell.0), i32::from(st.cursor_cell.1));
@@ -904,6 +910,99 @@ impl Terminal {
     #[func]
     fn get_scroll_stretch(&self) -> f64 {
         self.state.as_ref().map_or(0.0, |st| f64::from(st.pull()))
+    }
+
+    /// The ends of the selection, for the touch handles and copy pill
+    /// (`TouchSelection.gd`): `start` and `end` are their cells' rects in this
+    /// control's pixels, in reading order, each missing while scrolled out of
+    /// view. Empty without a selection, and in copy mode or quick select,
+    /// which keep their own.
+    #[func]
+    fn touch_selection(&self) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let Some(st) = self.state.as_ref() else { return out };
+        if st.copy.is_some() || st.quick_select.is_some() {
+            return out;
+        }
+        let Ok(Some(selection)) = st.vt.selection() else { return out };
+        let Ok(ordered) = selection.to_ordered(&st.vt, SelectionOrder::Forward) else { return out };
+        let (pad, cell) = (st.geo.pad, Vector2::new(st.geo.cell_w, st.geo.cell_h));
+        out.set("selected", true);
+        for (key, end) in [("start", ordered.start()), ("end", ordered.end())] {
+            if let Ok(Some(at)) = st.vt.point_from_grid_ref(&end, PointSpace::Viewport) {
+                let corner = Vector2::new(pad + f32::from(at.x) * cell.x, pad + at.y as f32 * cell.y);
+                out.set(key, Rect2::new(corner, cell));
+            }
+        }
+        out
+    }
+
+    /// Start dragging a selection handle: the end (`end`) or the start. The
+    /// other end stays where it is, even as output moves the rows.
+    #[func]
+    fn touch_selection_grab(&mut self, end: bool) -> bool {
+        let Some(st) = self.state.as_mut() else { return false };
+        st.touch_grab = None;
+        let Ok(Some(selection)) = st.vt.selection() else { return false };
+        let Ok(ordered) = selection.to_ordered(&st.vt, SelectionOrder::Forward) else { return false };
+        let fixed = if end { ordered.start() } else { ordered.end() };
+        let Ok(Some(at)) = st.vt.point_from_grid_ref(&fixed, PointSpace::Screen) else { return false };
+        let Ok(anchor) = st.vt.track_grid_ref(VtPoint::Screen(at)) else { return false };
+        st.touch_grab = Some(TouchGrab { anchor, end, rectangle: ordered.is_rectangle() });
+        true
+    }
+
+    /// Move the grabbed handle to `point` in this control's pixels: the bottom
+    /// left corner of the start's cell, or the bottom right of the end's.
+    /// `scroll` -1 or 1 first scrolls a row up or down (a handle held at an
+    /// edge); the point then stays inside the rows on screen.
+    #[func]
+    fn touch_selection_drag(&mut self, point: Vector2, scroll: i64) -> bool {
+        let Some(st) = self.state.as_mut() else { return false };
+        let Some(grab) = st.touch_grab.as_ref() else { return false };
+        if scroll != 0 {
+            st.vt.scroll_viewport(ScrollViewport::Delta(scroll.signum() as isize));
+        }
+        let (pad, cw, ch) = (st.geo.pad, st.geo.cell_w.max(1.0), st.geo.cell_h.max(1.0));
+        let cols = i64::from(st.vt.cols().unwrap_or(1).max(1));
+        let rows = i64::from(st.vt.rows().unwrap_or(1).max(1));
+        let edge = ((point.x - pad) / cw).round() as i64 - i64::from(grab.end);
+        let x = edge.clamp(0, cols - 1) as u16;
+        let y = (((point.y - pad) / ch) - 0.5).floor().clamp(0.0, (rows - 1) as f32) as u32;
+        let Ok(Some(anchor)) = grab.anchor.snapshot(&st.vt) else { return false };
+        let Ok(moving) = st.vt.grid_ref(VtPoint::Viewport(VtPointCoordinate { x, y })) else { return false };
+        let selection = if grab.end {
+            VtSelection::new(anchor, moving, grab.rectangle)
+        } else {
+            VtSelection::new(moving, anchor, grab.rectangle)
+        };
+        let _ = st.vt.set_selection(Some(&selection));
+        st.ui_state_dirty = true;
+        st.needs_paint = true;
+        true
+    }
+
+    /// The handle was let go.
+    #[func]
+    fn touch_selection_release(&mut self) {
+        if let Some(st) = self.state.as_mut() {
+            st.touch_grab = None;
+        }
+    }
+
+    /// The copy pill: copy the selection to the clipboard, then clear it, as
+    /// Android does. Returns whether there was text to copy.
+    #[func]
+    fn touch_copy_selection(&mut self) -> bool {
+        let Some(st) = self.state.as_mut() else { return false };
+        let Some(text) = st.selection_text() else { return false };
+        DisplayServer::singleton().clipboard_set(text.as_str());
+        st.copied = Some(text);
+        st.touch_grab = None;
+        let _ = st.vt.set_selection(None);
+        st.ui_state_dirty = true;
+        st.needs_paint = true;
+        true
     }
 
     /// Absolute scrollback row, independent of mouse-reporting/TUI modes.
@@ -3620,6 +3719,14 @@ impl Terminal {
     }
 }
 
+/// The selection end that stays put while the other end's handle is dragged.
+struct TouchGrab {
+    anchor: libghostty_vt::screen::TrackedGridRef,
+    /// The end's handle is dragged, else the start's.
+    end: bool,
+    rectangle: bool,
+}
+
 /// Grid geometry derived from the font metrics and control size.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -3847,6 +3954,8 @@ struct State {
     touch_scrolled: Option<(i64, bool)>,
     last_scroll: Option<std::time::Instant>,
     autoscroll_accum: f64,
+    /// A touch selection handle being dragged (`touch_selection_grab`).
+    touch_grab: Option<TouchGrab>,
     focused: bool,
     win_focused: bool,
     reported_focus: bool,
@@ -4218,6 +4327,7 @@ impl State {
             touch_scrolled: None,
             last_scroll: None,
             autoscroll_accum: 0.0,
+            touch_grab: None,
             focused: false,
             win_focused: true,
             reported_focus: false,
@@ -4878,24 +4988,25 @@ impl State {
 
     /// Copy the active selection to the system (or primary) clipboard.
     fn copy_selection(&self, primary: bool) {
-        let Ok(Some(mut formatter)) = Formatter::new_selection(&self.vt) else { return };
-        if formatter.set_trim(true).and_then(|f| f.set_unwrap(false)).is_err() { return }
-        let Ok(bytes) = formatter.format_alloc(None) else { return };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return;
-        };
-        if text.is_empty() {
-            return;
-        }
+        let Some(text) = self.selection_text() else { return };
         let mut ds = DisplayServer::singleton();
         if primary {
             // Godot warns on every call where no primary clipboard exists.
             if ds.has_feature(DisplayFeature::CLIPBOARD_PRIMARY) {
-                ds.clipboard_set_primary(text);
+                ds.clipboard_set_primary(text.as_str());
             }
         } else {
-            ds.clipboard_set(text);
+            ds.clipboard_set(text.as_str());
         }
+    }
+
+    /// The active selection's text as copied; `None` when there is none.
+    fn selection_text(&self) -> Option<String> {
+        let Ok(Some(mut formatter)) = Formatter::new_selection(&self.vt) else { return None };
+        if formatter.set_trim(true).and_then(|f| f.set_unwrap(false)).is_err() { return None }
+        let bytes = formatter.format_alloc(None).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        (!text.is_empty()).then(|| text.to_owned())
     }
 
     /// Paste, encoded through libghostty (strips controls, bracketed paste).

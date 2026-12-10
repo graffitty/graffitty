@@ -393,9 +393,13 @@ impl From<TouchAction> for TouchKey {
 
 // Touch controls: the key strip above the soft keyboard and the floating
 // buttons, in the order they appear. Omitted lists keep the defaults.
+// `scroll_fingers` is how many fingers scroll a terminal: 1 (the default)
+// or 3, which leaves one finger to select text. View → Terminal Touch
+// Scrolling remembers the choice.
 section!(TouchSection {
     keys: Vec<TouchKey>,
-    buttons: Vec<TouchButton>
+    buttons: Vec<TouchButton>,
+    scroll_fingers: u8
 });
 
 /// The shipped key strip, left to right. A narrow screen shows the start and
@@ -873,6 +877,7 @@ fn resolve_touch(touch: TouchSection) -> TouchSection {
     TouchSection {
         keys: Some(touch.keys.unwrap_or_else(|| DEFAULT_TOUCH_KEYS.map(TouchKey::Key).to_vec())),
         buttons: Some(touch.buttons.unwrap_or_else(|| DEFAULT_TOUCH_BUTTONS.to_vec())),
+        scroll_fingers: Some(touch.scroll_fingers.unwrap_or(1)),
     }
 }
 
@@ -917,6 +922,12 @@ fn validate_touch(touch: &TouchSection) -> Result<(), String> {
             return Err(format!("touch.buttons lists {} twice", touch_name(button)));
         }
         buttons.push(*button);
+    }
+    if let Some(count) = touch.scroll_fingers
+        && count != 1
+        && count != 3
+    {
+        return Err(format!("touch.scroll_fingers is {count}; use 1 or 3"));
     }
     Ok(())
 }

@@ -341,6 +341,7 @@ fn touch_defaults_keep_the_shipped_strip_and_buttons() {
     let touch = resolve_documents(vec![], Platform::Android).unwrap().settings.touch;
     assert_eq!(touch.keys.unwrap(), DEFAULT_TOUCH_KEYS.map(TouchKey::Key).to_vec());
     assert_eq!(touch.buttons.unwrap(), DEFAULT_TOUCH_BUTTONS.to_vec());
+    assert_eq!(touch.scroll_fingers, Some(1), "One finger scrolls a terminal");
 }
 
 #[test]
@@ -379,6 +380,7 @@ fn touch_rejects_unknown_duplicate_and_unsupported_entries() {
     assert!(reject("[touch]\nkeys = [\"ctrl\", \"ctrl\"]\n").contains("touch.keys lists ctrl twice"));
     assert!(reject("[touch]\nbuttons = [\"keyboard\", \"keyboard\"]\n").contains("touch.buttons lists keyboard twice"));
     assert!(reject("[touch]\nbuttons = [\"monitor\"]\n").contains("monitor"));
+    assert!(reject("[touch]\nscroll_fingers = 2\n").contains("use 1 or 3"));
     assert!(reject("[touch]\nkeys = [{ label = \"x\", action = \"SendText\" }]\n").contains("SendText requires a nonempty text"));
     assert!(reject("[touch]\nkeys = [{ label = \"x\", action = \"Agents\", text = \"a\" }]\n").contains("only SendText has one"));
     assert!(reject("[touch]\nkeys = [{ label = \" \", action = \"Agents\" }]\n").contains("nonempty label"));

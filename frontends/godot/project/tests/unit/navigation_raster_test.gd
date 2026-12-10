@@ -72,7 +72,9 @@ func test_canvas_starts_at_backing_density_and_rerasterizes_zoom_in_half_steps()
 	view.raster_region = Rect2(-32, -32, 320, 240)
 	expect(view._canvas_raster_size(1.0) == Vector2i(320, 240), "1× backing at rest")
 	expect(view._canvas_raster_size(2.0) == Vector2i(640, 480), "2× backing at rest")
-	expect(view._canvas_raster_size(1.25) == Vector2i(480, 360), "Fractional backing rounds up to a half step")
+	expect(view._canvas_raster_size(1.25) == Vector2i(400, 300), "Fractional backing stays exact at rest, so texels map 1:1 to pixels")
+	expect(View.raster_density(2.625, 2.625) == 2.625, "Android's 2.625x Main View is not rounded up to 3x")
+	expect(View.raster_density(2.625 * 1.2, 2.625) == 3.5, "A zoomed view still rounds up to a half step")
 	world.fx_cam_zoom = 1.16
 	expect(view._canvas_raster_size(2.0) == Vector2i(800, 600), "Large zoom still refines immediately")
 	world.fx_cam_zoom = 1.0

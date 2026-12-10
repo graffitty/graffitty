@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 /// `*` matches any one name. World tables are remembered per world: their
 /// transitions, and settings chosen from `SetWorldSetting` menu entries.
 /// A world's `terminal` override is the user's alone.
-pub const KEYS: [&[&str]; 5] = [
+pub const KEYS: [&[&str]; 6] = [
     &["effects", "profile"],
+    &["touch", "scroll_fingers"],
     &["effects", "disabled"],
     &["effects", "camera", "dof_blur_tint"],
     &["terminal", "effects"],
@@ -81,6 +82,12 @@ pub fn load(
         }
     }
     config::resolve_documents(documents, platform)
+}
+
+/// View → Terminal Touch Scrolling: 1 or 3 fingers scroll a terminal.
+pub fn remember_touch_scroll_fingers(path: &Path, count: u8) -> Result<(), String> {
+    let touch = toml::Table::from_iter([("scroll_fingers".into(), i64::from(count).into())]);
+    remember(path, toml::Table::from_iter([("touch".into(), touch.into())]))
 }
 
 /// Merge `choice` (a client.toml fragment) into the remembered file. Tables
@@ -193,6 +200,18 @@ mod tests {
         assert_eq!(flat["terminal_window"]["blur_radius"].as_integer(), Some(4));
         assert_eq!(worlds["bistro"]["session_switch"]["effect"].as_str(), Some("none"));
         assert_eq!(worlds["my-world"]["weather"]["kind"].as_str(), Some("none"));
+    }
+
+    #[test]
+    fn terminal_touch_scrolling_is_remembered_below_client_toml() {
+        let remembered = file("scroll-fingers", "");
+        remember_touch_scroll_fingers(&remembered, 3).unwrap();
+        let fingers = |files: &[PathBuf]| {
+            load(files, Some(&remembered), Platform::Android, &config::Dirs::default()).unwrap().settings.touch.scroll_fingers
+        };
+        assert_eq!(fingers(&[]), Some(3));
+        assert_eq!(fingers(&[file("scroll-fingers-client", "[touch]\nscroll_fingers = 1\n")]), Some(1), "client.toml wins");
+        assert!(remember_touch_scroll_fingers(&remembered, 2).is_err(), "Only 1 or 3");
     }
 
     #[test]

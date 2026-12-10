@@ -7,8 +7,10 @@ Use the key strip above the soft keyboard and the floating keyboard, text-size a
 - **Ctrl / Alt / Shift:** tap to cycle off → next key → locked.
 - **Arrows:** hold to repeat.
 - **Slide the strip sideways:** reach more keys or bring them closer to your thumb. Past either end it stretches and springs back.
+- **Drag on a terminal:** scroll with one finger. To select with one finger instead, choose **View → Terminal Touch Scrolling → Three Fingers**; three fingers then scroll.
 - **Shift, then drag on a terminal:** select text, including in mouse-aware apps.
 - **Copy / Paste:** use the terminal clipboard actions.
+- **Copy a touch selection:** double-tap a word (or double-tap and drag) and lift. Tap the copy pill above the selection; the keyboard stays closed. Drag either purple handle to grow or shrink the selection; hold it at the top or bottom edge to scroll.
 - **Dialog text:** long-press or double-tap to select, then use Android's Copy toolbar.
 - **Lists and menus:** drag to scroll; pulling past either end stretches and springs back.
 - **Microphone:** see [dictation](dictation.md).
@@ -22,6 +24,7 @@ In `client.toml`:
 keys = ["copy", "paste", "escape", "tab", "ctrl", "alt", "shift",
         "left", "down", "up", "right", "home", "end", "page_up", "page_down"]
 buttons = ["keyboard", "text_size", "microphone"]
+scroll_fingers = 1  # or 3; otherwise the last Terminal Touch Scrolling choice
 ```
 
 - Reorder entries to change their order.

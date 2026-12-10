@@ -5,8 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [v0.0.15] - 2026-12-08
-### :bug: Bug Fixes
-- deliver Linux Claude graph messages, keep panes working after macOS logout, and stop redraw flicker ([#17](https://github.com/graffitty/graffitty/pull/17)).
+### :sparkles: New Features
+- copy terminal text by touch, slide to send Enter, sharpen Android text, open the last server first, and fix Linux graph delivery and macOS logout ([#17](https://github.com/graffitty/graffitty/pull/17)).
 
 ## [v0.0.14] - 2026-12-06
 ### :sparkles: New Features

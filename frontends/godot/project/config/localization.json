@@ -8268,18 +8268,18 @@
       "sv": "Klart",
       "da": "Færdig"
     },
-    "Tap to toggle keyboard; hold to move": {
-      "en-US": "Tap to toggle keyboard; hold to move",
-      "fr": "Touchez pour afficher ou masquer le clavier ; maintenez pour déplacer",
-      "pt-BR": "Toque para mostrar ou ocultar o teclado; segure para mover",
-      "es": "Toca para mostrar u ocultar el teclado; mantén pulsado para mover",
-      "it": "Tocca per mostrare o nascondere la tastiera; tieni premuto per spostare",
-      "ko": "탭하여 키보드 표시·숨기기, 길게 눌러 이동",
-      "ja": "タップでキーボードを切り替え、長押しで移動",
-      "de": "Tippen zum Ein-/Ausblenden der Tastatur; zum Verschieben gedrückt halten",
-      "nb": "Trykk for å vise eller skjule tastaturet; hold for å flytte",
-      "sv": "Tryck för att visa eller dölja tangentbordet; håll för att flytta",
-      "da": "Tryk for at vise eller skjule tastaturet; hold for at flytte"
+    "Tap to toggle keyboard; swipe up for Enter; hold to move": {
+      "en-US": "Tap to toggle keyboard; swipe up for Enter; hold to move",
+      "fr": "Touchez pour afficher ou masquer le clavier ; balayez vers le haut pour Entrée ; maintenez pour déplacer",
+      "pt-BR": "Toque para mostrar ou ocultar o teclado; deslize para cima para Enter; segure para mover",
+      "es": "Toca para mostrar u ocultar el teclado; desliza hacia arriba para Intro; mantén pulsado para mover",
+      "it": "Tocca per mostrare o nascondere la tastiera; scorri verso l'alto per Invio; tieni premuto per spostare",
+      "ko": "탭하여 키보드 표시·숨기기, 위로 밀어 Enter, 길게 눌러 이동",
+      "ja": "タップでキーボードを切り替え、上にスワイプで Enter、長押しで移動",
+      "de": "Tippen zum Ein-/Ausblenden der Tastatur; nach oben wischen für Eingabe; zum Verschieben gedrückt halten",
+      "nb": "Trykk for å vise eller skjule tastaturet; sveip opp for Enter; hold for å flytte",
+      "sv": "Tryck för att visa eller dölja tangentbordet; svep uppåt för Enter; håll för att flytta",
+      "da": "Tryk for at vise eller skjule tastaturet; stryg opad for Enter; hold for at flytte"
     },
     "Recording · %s": {
       "en-US": "Recording · %s",

@@ -233,7 +233,9 @@ func publish_pane(terminal_host: Node, key: String, status: Dictionary) -> void:
 ## `position` is the pane's place among its tab's panes (0 for none).
 static func pane_status(terminal_host: Node, key: String, position := 0) -> Dictionary:
 	var source: Node = terminal_host.resource_monitor_for(PaneAddress.id(key))
-	var result := pane_resources(source.snapshot() if source != null else {}, key, position)
+	var shown: String = terminal_host.public_key(key) if terminal_host.has_method("public_key") else key
+	var result := pane_resources(source.snapshot() if source != null else {}, shown, position)
+	result.pane = key
 	result["agent"] = null
 	if terminal_host.is_terminal_pane(key) and terminal_host.get("agent_api") != null:
 		var node: Dictionary = terminal_host.agent_api.graph.public_node(key)

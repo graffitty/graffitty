@@ -122,3 +122,31 @@ func test_status_strip_corner_remains_available_when_edges_are_blocked() -> void
 	var placed := View.place_status_strips(desired, Rect2(0, 0, 380, 330), owners, obstacles, [Rect2(179, 268, 12, 14)])
 	expect(placed[0].has_area(), "A corner remains a fallback when full edges are obstructed")
 	expect(placed[0].position.x < owners[0].position.x and placed[0].position.y < owners[0].position.y, "Fallback can extend above the owner's left edge")
+
+class RemoteBackend extends RefCounted:
+	var is_remote := true
+	var connection: Node
+
+class RemoteHost extends Host:
+	func public_key(key: String) -> String: return "t100" if key == "t13" else key
+
+func test_a_remote_pane_shows_the_servers_address() -> void:
+	var host = load("res://scenes/TerminalHost.gd").new()
+	var connection = preload("res://scenes/remote/RemoteConnection.gd").new()
+	connection.namespace_ids = true
+	var ids: Dictionary[int, int] = {100: 13}
+	connection.local_ids = ids
+	var backend := RemoteBackend.new()
+	backend.connection = connection
+	host.session_backend = backend
+	host.navigator.host = host
+	expect(host.public_key("t13") == "t100", "A remote client's local pane number reads as the server's address")
+	host.session_backend = preload("res://scenes/session/SessionBackend.gd").new()
+	expect(host.public_key("t13") == "t13", "A local server's address is unchanged")
+	var remote := RemoteHost.new()
+	var status: Dictionary = Mods.pane_status(remote, "t13", 2)
+	expect(status.label == ".2 (t100)" and status.pane == "t13", "The status strip names the server's pane; routing keeps the local key")
+	remote.monitor.free()
+	remote.free()
+	connection.free()
+	host.free()

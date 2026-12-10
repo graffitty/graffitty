@@ -356,29 +356,31 @@ func test_terminal_scroll_can_become_pinch_without_selection() -> void:
 
 class Application extends "res://scenes/TerminalApplication.gd":
 	var test_path: String
+	var test_args: PackedStringArray
 	func presentation_path() -> String: return test_path
+	func config_args() -> PackedStringArray: return test_args
 
-func test_terminal_scroll_preference_persists_with_main_view_setting() -> void:
+func test_terminal_scroll_fingers_are_remembered_unless_client_toml_sets_them() -> void:
+	var previous := OS.get_environment("XDG_STATE_HOME")
+	OS.set_environment("XDG_STATE_HOME", cache_directory().path_join("graffitty-scroll-fingers-%d" % OS.get_process_id()))
 	var app := Application.new()
 	app.test_path = cache_directory().path_join("touch-presentation-%d.conf" % OS.get_process_id())
 	DirAccess.remove_absolute(app.test_path)
+	app.test_args = PackedStringArray([client_toml("scroll-unset", "[terminal]\nfont_size = 14\n")])
 	expect(app.terminal_touch_scroll_fingers == 1 and app._load_terminal_touch_scroll_fingers() == 1, "One-finger scrolling is the default")
 	app.set_terminal_touch_scroll_fingers(3)
 	app.set_fit_main_view(false)
 	var reloaded := Application.new()
 	reloaded.test_path = app.test_path
-	reloaded.terminal_touch_scroll_fingers = reloaded._load_terminal_touch_scroll_fingers()
-	reloaded.fit_main_view = reloaded._load_fit_main_view()
-	expect(reloaded.terminal_touch_scroll_fingers == 3 and not reloaded.fit_main_view, "Three-finger preference survives restart and main view changes")
-	reloaded.set_terminal_touch_scroll_fingers(1)
-	expect(app._load_terminal_touch_scroll_fingers() == 1 and not app._load_fit_main_view(), "Changing touch mode preserves the main view preference")
+	reloaded.test_args = app.test_args
+	expect(reloaded._load_terminal_touch_scroll_fingers() == 3 and not reloaded._load_fit_main_view(), "Three fingers survive a restart and a main view change")
 	reloaded.set_terminal_touch_scroll_fingers(2)
-	expect(reloaded.terminal_touch_scroll_fingers == 1, "Unsupported finger counts are rejected")
-	for invalid in [2, "3", 3.0, true]:
-		var config := ConfigFile.new()
-		config.set_value("touch", "terminal_scroll_fingers", invalid)
-		config.save(app.test_path)
-		expect(app._load_terminal_touch_scroll_fingers() == 1, "Invalid saved values use the default")
+	expect(reloaded.terminal_touch_scroll_fingers == 1 and app._load_terminal_touch_scroll_fingers() == 3, "Unsupported finger counts are rejected")
+	reloaded.test_args = PackedStringArray([client_toml("scroll-pinned", "[touch]\nscroll_fingers = 1\n")])
+	expect(reloaded._load_terminal_touch_scroll_fingers() == 1, "client.toml's scroll_fingers wins over the last choice")
+	reloaded.test_args = PackedStringArray([client_toml("scroll-invalid", "[touch]\nscroll_fingers = 2\n")])
+	expect(reloaded._load_terminal_touch_scroll_fingers() == 1, "An invalid client.toml value uses the default")
+	OS.set_environment("XDG_STATE_HOME", previous)
 	DirAccess.remove_absolute(app.test_path)
 	reloaded.free()
 	app.free()
