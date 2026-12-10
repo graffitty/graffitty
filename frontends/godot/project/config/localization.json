@@ -260,8 +260,8 @@
       "sv": "användarens begäran",
       "da": "brugeranmodning"
     },
-    "started or removed in Codex": {
-      "en-US": "started or removed in Codex",
+    "left Codex queue": {
+      "en-US": "left Codex queue",
       "fr": "retiré de la file de Codex",
       "pt-BR": "saiu da fila do Codex",
       "es": "salió de la cola de Codex",

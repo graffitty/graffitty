@@ -787,7 +787,7 @@ fn queue_acceptance_remains_pending_until_the_receiver_starts() {
     let row = g.journal.snapshot("")["events"][0].clone();
     assert_eq!(row["edge_revision"],revision);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
-    g.record_delivery(&row, "started or removed in Codex", false);
+    g.record_delivery(&row, "left Codex queue", false);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
     assert!(!g.native_pending(sent["event_id"].as_str().unwrap()));
     assert_eq!(g.journal.snapshot("")["pending"], 0);
@@ -1214,4 +1214,33 @@ fn take_consumes_what_inbox_only_shows() {
     g.push_finished(first["event_id"].as_str().unwrap());
     assert_eq!(ids(&g.dispatch(2, "graph.take", &json!({})).unwrap()), [first["event_id"].clone()]);
     assert!(g.queues["t2"].is_empty());
+}
+
+#[test]
+fn a_late_prompt_confirms_a_message_the_queue_poll_lost() {
+    let mut g = graph();
+    let sent = send(&mut g, "run").unwrap();
+    let prompt = g.delivery_prompt(&g.queues["t2"][0]);
+    g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"queued in Codex"})).unwrap();
+    let row = g.journal.snapshot("")["events"][0].clone();
+    // The queue poll saw it leave Codex's queue before the prompt hook arrived.
+    g.record_delivery(&row, "left Codex queue", false);
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"UserPromptSubmit","prompt":prompt})).unwrap();
+    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
+}
+
+#[test]
+fn codex_discovery_confirms_a_message_that_left_the_queue() {
+    let mut g = graph();
+    g.dispatch(2, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"s","pid":2})).unwrap();
+    let sent = send(&mut g, "run").unwrap();
+    let id = sent["event_id"].as_str().unwrap().to_owned();
+    g.dispatch(2, "graph.ack", &json!({"event_id":id,"status":"queued in Codex"})).unwrap();
+    let row = g.journal.snapshot("")["events"][0].clone();
+    g.record_delivery(&row, "left Codex queue", false);
+    // A daemon-hosted Codex sends no prompt hook; its turn list names the message.
+    let mut state = g.nodes["t2"].clone();
+    state["received_event_ids"] = json!([id]);
+    g.observe_agent(2, &state);
+    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
 }

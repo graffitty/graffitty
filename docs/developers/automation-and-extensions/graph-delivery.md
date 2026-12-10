@@ -16,6 +16,19 @@ grant permissions, not an OS sandbox.
 Inspecting a queue does not consume or resend. Progress reports, including
 failure reports, leave input pending. Acknowledge only after handling succeeds.
 
+A message to Codex goes into Codex's own queue. Its status in the Queue
+Inspector says how far it got:
+
+| Status | Meaning |
+| --- | --- |
+| `queued in Codex` | Codex accepted it; it waits for the current turn to end |
+| `left Codex queue` | It left the queue; Graffitty has not yet seen it in the conversation |
+| `received in conversation` | It started a turn |
+
+`left Codex queue` that stays means someone removed the message in Codex.
+`received in conversation` says the message arrived, not that the agent
+finished the work.
+
 ### Inbox or take
 
 Pick one per consumer:
