@@ -127,6 +127,14 @@ func fold_case(space: Control, host: Node, band: Control) -> void:
 		for ink in inks: ink.queue_free()
 	slide._tween.custom_step(2.0)
 	check(space._slide == null and panel.dialog.compact and panel.size.x < space.COMPACT_WIDTH, "The rail's own layout comes when the fold ends")
+	# The animated fold ends exactly where a plain fold does: the rail, as
+	# narrow as a drag allows, with the terminal right after it.
+	var rail_width: float = space.COLLAPSED_WIDTH * space.side_scale(side)
+	var animated: Vector4 = host.workspace_view.insets
+	check(is_equal_approx(rail_width, space.MIN_PANEL * space.side_scale(side)) and is_equal_approx(panel.size.x, rail_width) and is_equal_approx(animated[edge], rail_width + space.gap()), "An animated fold ends at the rail (%s px) and the terminal starts right after it: %s" % [panel.size.x, animated])
+	space.toggle_fold(side)
+	space.toggle_fold(side)
+	check(host.workspace_view.insets.is_equal_approx(animated) and is_equal_approx(panel.size.x, rail_width), "A plain fold ends at the same rail as the animated one")
 	# Unfold, then double-click again mid-way: it turns back from that width.
 	space.toggle_fold(side, true)
 	slide = space._slide
@@ -326,7 +334,7 @@ func run() -> void:
 	for window in [a, b]:
 		for edge in ["left", "right"]:
 			var original_width: float = space.widths[edge]
-			for width in [44.0, 240.0, 120.0, 44.0]:
+			for width in [40.0, 240.0, 120.0, 40.0]:
 				space.widths[edge] = width
 				var preview_plan: Dictionary = space.plan(window._desktop, Vector2(1, 200), edge)
 				space.show_preview(preview_plan)
@@ -491,7 +499,7 @@ func run() -> void:
 	check(first.size.x > 300 and is_equal_approx(first.size.x + space.gap(), host.workspace_view.insets.x), "Sidebar width plus configured outside margin reserves content")
 	var expanded: float = space.widths.left
 	space.toggle_fold("left")
-	check(first.size.x == 44 and a.compact and b.compact and not first._header.visible, "Folded sidebar is a narrow strip without an expand button")
+	check(first.size.x == space.COLLAPSED_WIDTH and a.compact and b.compact and not first._header.visible, "Folded sidebar is a narrow strip without an expand button")
 	first.begin_resize(first._edge.get_global_rect().get_center(), "width")
 	first.resize_to(first._edge.get_global_rect().get_center() - Vector2(100, 0))
 	first.finish()

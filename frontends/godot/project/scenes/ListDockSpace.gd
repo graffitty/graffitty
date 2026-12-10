@@ -7,7 +7,9 @@ extends Control
 const Paths := preload("res://graffitty/paths.gd")
 const MIN_CENTER := 320.0
 const MIN_PANEL := 40.0
-const COLLAPSED_WIDTH := 44.0
+## A folded sidebar's rail is as narrow as a drag can make it: a rail row
+## (a two-digit number and a status dot) fits in 40 px at 100%.
+const COLLAPSED_WIDTH := MIN_PANEL
 const MIN_HEIGHT := 100.0
 ## Band rows shrink to one status-strip row; below the old minimum they are compact.
 const MIN_BAND_HEIGHT := 32.0

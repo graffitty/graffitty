@@ -13,7 +13,7 @@ const Background := preload("../../../../tests/llm-e2e/replay/background.gd")
 const RESERVED := Vector4(200, 0, 0, 60)
 const MIDWAY := Vector4(100, 0, 0, 30)
 ## The left sidebar folded to its rail, and halfway there.
-const FOLDED := Vector4(52, 0, 0, 60)
+const FOLDED := Vector4(48, 0, 0, 60)
 const FOLD_MIDWAY := Vector4(120, 0, 0, 60)
 
 class World extends Node:
