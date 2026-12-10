@@ -85,9 +85,6 @@ gft tiling view main
 `gft pane select -L/-D/-U/-R` includes floating neighbors;
 `gft tiling focus left` stays tiled. Use `gft tiling --help` for options.
 
-- **Layout commands work with the app closed.** The app shows the result when you open the session.
-- **`view` and `focus` need the app open** on that session.
-
 ## Starting directories
 
 `gft-gui --cwd /path/to/project` sets the launch directory.

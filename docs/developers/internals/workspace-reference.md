@@ -196,8 +196,6 @@ gft tiling status
 | `focus` | Window | Focus a geometric tiled neighbor in this window |
 | `view` | Window | Show Main or Overview in this window |
 
-**Server operations** work in any tab, with no window open. Every window shows the result.
-
 **Window operations** change one window's view. They need:
 
 - a Graffitty window showing the session (otherwise `frontend_unavailable`)
