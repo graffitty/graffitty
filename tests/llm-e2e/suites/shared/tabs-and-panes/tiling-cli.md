@@ -18,6 +18,12 @@ Run `layout floating tiling` twice. The first call switches to floating without 
 
 Run `view overview`, then `view main`. These must use the same view controls as the toolbar. `balance-sizes` must leave equal sibling sizes.
 
-The server owns the tab's shared layout: `status`, `layout`, `split`, `new-window`, `move`, `join-with` and `balance-sizes` work with no Graffitty window open, and every window shows the result. `view` and `focus` change one window's view: from an inactive tab they fail with `inactive_tab` without selecting that tab, in a basic world that does not opt into `TerminalSpace` they fail with `unsupported_layout`, and with no window open they fail with `frontend_unavailable` (`tests/server/tiling_e2e.py`).
+The server owns the shared layout. `status`, `layout`, `split`, `new-window`, `move`, `join-with` and `balance-sizes` must work with no Graffitty window open, and every window must show the result.
+
+`view` and `focus` change one window's view. They must fail with:
+
+- `inactive_tab` from an inactive tab, without selecting that tab
+- `unsupported_layout` in a basic world without `TerminalSpace`
+- `frontend_unavailable` with no window open (`tests/server/tiling_e2e.py`)
 
 Report PASS, FAIL, or BLOCKED, with commands, before/after layouts and shell PID continuity. The authoring opt-in boundary is also exercised by `tests/terminal_space_smoke.gd`.

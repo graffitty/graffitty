@@ -4,10 +4,13 @@ Prefer [Node handlers](graph-python.md) for ordinary nodes.
 Use `await node.serve()` inside an existing asyncio application; `node.run()`
 owns a standalone loop. `node.stop()` stops after the current event.
 
-When a node stops taking events, end its session: `node.stop()` does, and so
-does leaving `async with Session()`. Both send `SessionEnd`, so the graph shows
-the node offline while its terminal keeps the output. A node that keeps
-heartbeating after its loop ends still looks ready for work.
+**End the session when the node stops taking events.** Call `node.stop()` or
+leave `async with Session()`. Both send `SessionEnd`:
+
+- The graph shows the node offline.
+- Its terminal keeps the output.
+
+A node that keeps heartbeating after its loop ends still looks ready for work.
 
 ## Use your own event loop
 

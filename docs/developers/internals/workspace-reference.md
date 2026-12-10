@@ -196,15 +196,25 @@ gft tiling status
 | `focus` | Window | Focus a geometric tiled neighbor in this window |
 | `view` | Window | Show Main or Overview in this window |
 
-Server operations work with no window open, in any tab of the session, and
-every window shows the result. Window operations need a Graffitty window
-showing the session (`frontend_unavailable` otherwise) and its active tab
-(`inactive_tab`). With several windows on this computer showing the session,
-the window that last typed into the calling terminal answers; then the one
-that last typed anywhere in the session, then one showing the caller's tab,
-then the first one opened. Text sent with `gft pane send` or other CLI typing
-counts as no window's input. Hidden and stashed panes are excluded. Directions return
-`no_neighbor` at an edge.
+**Server operations** work in any tab, with no window open. Every window shows the result.
+
+**Window operations** change one window's view. They need:
+
+- a Graffitty window showing the session (otherwise `frontend_unavailable`)
+- the caller's tab active in that window (otherwise `inactive_tab`)
+
+<details><summary>Which window answers when several show the session</summary>
+
+1. The window that last typed into the calling terminal.
+2. The window that last typed anywhere in the session.
+3. A window showing the caller's tab.
+4. The first window opened.
+
+Text from `gft pane send` and other CLI typing is no window's input.
+
+</details>
+
+Hidden and stashed panes are excluded. Directions return `no_neighbor` at an edge.
 
 This AeroSpace-inspired subset has no move-out, accordion, or monitor commands.
 Use `gft pane select` to include floating panes.
