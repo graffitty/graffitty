@@ -75,7 +75,7 @@ export class OpenCodeIntegration {
       this.handled.add(lastAssistant.id);
     }
     await session.observeStatus(snapshot.waiting ? "waiting" : snapshot.status === "running" ? "busy" : "idle");
-    const events = await session.take();
+    const events = await session.inbox();
     for (const [event, messageID] of this.pending) {
       if (events.some(item => item.event_id === event)) continue;
       await this.api.cancel({ sessionID: id, messageID });

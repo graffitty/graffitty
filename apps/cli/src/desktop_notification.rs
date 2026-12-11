@@ -1,4 +1,9 @@
-//! One native notification per helper, with explicit close/expiry and action results.
+//! One helper per app shows every native notification.
+//!
+//! Input, one JSON object per line: `{"show": Request}` or `{"close": native_id}`.
+//! Output, one line per notification when it ends: `{"native_id", "clicked",
+//! "button"}` or `{"native_id", "error"}`. End of input clears the helper's
+//! notifications and exits it.
 use crate::agent_bridge::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +29,12 @@ pub(super) struct Request {
     pub types: Vec<String>,
 }
 
+pub(super) enum Command {
+    Show(Request),
+    Close(String),
+}
+
+#[cfg(not(target_os = "macos"))]
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -32,10 +43,46 @@ fn xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Reports how one notification ended.
+pub(super) fn emit(native_id: &str, result: Value) {
+    let mut line = json!({"native_id": native_id});
+    if let (Some(line), Value::Object(result)) = (line.as_object_mut(), result) {
+        line.extend(result);
+    }
+    // The app may have quit; nobody is left to tell.
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+/// A command from one input line; a bad `show` is answered at once.
+fn command(line: &str) -> Option<Command> {
+    let value: Value = serde_json::from_str(line).ok()?;
+    if let Some(id) = value["close"].as_str() {
+        return Some(Command::Close(id.to_owned()));
+    }
+    let id = value["show"]["native_id"].as_str()?.to_owned();
+    let request = (line.len() <= 1024 * 1024)
+        .then(|| serde_json::from_value::<Request>(value["show"].clone()).ok())
+        .flatten();
+    match request {
+        Some(request) if !request.title.is_empty() => Some(Command::Show(request)),
+        Some(_) => { emit(&id, json!({"error": "Notification title is empty"})); None }
+        None => { emit(&id, json!({"error": "Notification request is invalid or too large"})); None }
+    }
+}
+
 pub fn run() -> Result<()> {
-    let response = deliver().unwrap_or_else(|e| json!({"error":e.to_string()}));
-    writeln!(std::io::stdout().lock(), "{response}")?;
-    Ok(())
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(command) = command(&line)
+                && tx.send(command).is_err()
+            {
+                break;
+            }
+        }
+    });
+    platform::serve(rx)
 }
 /// Explicit native frontend request. Offscreen replay never launches this mode.
 pub fn bell() -> Result<()> {
@@ -53,30 +100,25 @@ pub fn bell() -> Result<()> {
     }
     Ok(())
 }
-fn deliver() -> Result<Value> {
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    if line.len() > 1024 * 1024 {
-        return Err("Notification request too large".into());
+
+/// Takes the commands that arrived; `false` once input has ended.
+pub(super) fn receive(commands: &mpsc::Receiver<Command>, wait: Duration, mut each: impl FnMut(Command)) -> bool {
+    match commands.recv_timeout(wait) {
+        Ok(command) => each(command),
+        Err(mpsc::RecvTimeoutError::Timeout) => return true,
+        Err(mpsc::RecvTimeoutError::Disconnected) => return false,
     }
-    let request: Request = serde_json::from_str(&line)?;
-    if request.title.is_empty() {
-        return Err("Notification title is empty".into());
-    }
-    let (close_tx, close_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if serde_json::from_str::<Value>(&line).is_ok_and(|v| v["close"] == true) {
-                break;
-            }
+    loop {
+        match commands.try_recv() {
+            Ok(command) => each(command),
+            Err(mpsc::TryRecvError::Empty) => return true,
+            Err(mpsc::TryRecvError::Disconnected) => return false,
         }
-        let _ = close_tx.send(());
-    });
-    platform::deliver(request, close_rx)
+    }
 }
-fn should_close(close: &mpsc::Receiver<()>, start: Instant, timeout: i64) -> bool {
-    close.try_recv().is_ok() || (timeout > 0 && start.elapsed().as_millis() >= timeout as u128)
+
+fn expired(start: Instant, timeout: i64) -> bool {
+    timeout > 0 && start.elapsed().as_millis() >= timeout as u128
 }
 
 #[cfg(target_os = "macos")]
@@ -89,8 +131,10 @@ mod platform;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
     use super::*;
-    use notify_rust::{Hint, Notification, NotificationResponse, Timeout, Urgency};
-    pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
+    use notify_rust::{Hint, Notification, NotificationHandle, NotificationResponse, Timeout, Urgency};
+    use std::collections::HashMap;
+
+    fn notification(r: &Request) -> Notification {
         let mut n = Notification::new();
         n.appname(if r.app_name.is_empty() {
             "Graffitty"
@@ -131,11 +175,15 @@ mod platform {
             };
             n.hint(Hint::SoundName(sound.to_owned()));
         }
-        let handle = n.show()?;
-        let native_id = handle.id();
-        let (tx, rx) = mpsc::channel();
+        n
+    }
+
+    /// Waits for the click or dismissal on its own thread.
+    fn watch(native_id: String, handle: NotificationHandle, outcomes: mpsc::Sender<(String, Value)>) {
         std::thread::spawn(move || {
-            let result = handle.wait_for_response(|response: &NotificationResponse| {
+            let reply = outcomes.clone();
+            let id = native_id.clone();
+            let result = handle.wait_for_response(move |response: &NotificationResponse| {
                 let value = match response {
                     NotificationResponse::Default => json!({"clicked":true,"button":0}),
                     NotificationResponse::Action(key) => {
@@ -143,29 +191,94 @@ mod platform {
                     }
                     _ => json!({"clicked":false}),
                 };
-                let _ = tx.send(value);
+                let _ = reply.send((id.clone(), value));
             });
             if let Err(e) = result {
-                let _ = tx.send(json!({"error":e.to_string()}));
+                let _ = outcomes.send((native_id, json!({"error":e.to_string()})));
             }
         });
-        let start = Instant::now();
+    }
+
+    struct Shown {
+        id: u32,
+        start: Instant,
+        timeout: i64,
+    }
+
+    fn close(id: u32) -> Result<()> {
+        let connection = zbus::blocking::Connection::session()?;
+        let proxy = zbus::blocking::Proxy::new(
+            &connection,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )?;
+        let _: () = proxy.call("CloseNotification", &(id,))?;
+        Ok(())
+    }
+
+    pub fn serve(commands: mpsc::Receiver<Command>) -> Result<()> {
+        let (outcomes, finished) = mpsc::channel();
+        let mut shown: HashMap<String, Shown> = HashMap::new();
         loop {
-            if let Ok(result) = rx.try_recv() {
-                return Ok(result);
+            let open = receive(&commands, Duration::from_millis(100), |command| match command {
+                Command::Show(r) => match notification(&r).show() {
+                    Ok(handle) => {
+                        shown.insert(r.native_id.clone(), Shown { id: handle.id(), start: Instant::now(), timeout: r.timeout });
+                        watch(r.native_id, handle, outcomes.clone());
+                    }
+                    Err(e) => emit(&r.native_id, json!({"error":e.to_string()})),
+                },
+                Command::Close(native_id) => {
+                    if let Some(n) = shown.remove(&native_id) {
+                        let result = close(n.id).map_or_else(|e| json!({"error":e.to_string()}), |_| json!({"clicked":false}));
+                        emit(&native_id, result);
+                    }
+                }
+            });
+            // A notification already closed here has been reported.
+            while let Ok((native_id, value)) = finished.try_recv() {
+                if shown.remove(&native_id).is_some() {
+                    emit(&native_id, value);
+                }
             }
-            if should_close(&close, start, r.timeout) {
-                let connection = zbus::blocking::Connection::session()?;
-                let proxy = zbus::blocking::Proxy::new(
-                    &connection,
-                    "org.freedesktop.Notifications",
-                    "/org/freedesktop/Notifications",
-                    "org.freedesktop.Notifications",
-                )?;
-                let _: () = proxy.call("CloseNotification", &(native_id,))?;
-                return Ok(json!({"clicked":false}));
+            let ended: Vec<String> = shown.iter().filter(|(_, n)| !open || expired(n.start, n.timeout)).map(|(id, _)| id.clone()).collect();
+            for native_id in ended {
+                if let Some(n) = shown.remove(&native_id) {
+                    let _ = close(n.id);
+                    emit(&native_id, json!({"clicked":false}));
+                }
             }
-            std::thread::sleep(Duration::from_millis(25));
+            if !open {
+                return Ok(());
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_name_the_notification_they_act_on() {
+        assert!(matches!(command(r#"{"close":"n1"}"#), Some(Command::Close(id)) if id == "n1"));
+        let show = command(r#"{"show":{"native_id":"n2","title":"Done","buttons":["Open"]}}"#);
+        assert!(matches!(show, Some(Command::Show(r)) if r.native_id == "n2" && r.buttons == ["Open"]));
+        // Answered at once with an error instead of being shown.
+        assert!(command(r#"{"show":{"native_id":"n3","title":""}}"#).is_none());
+        assert!(command(r#"{"title":"no envelope"}"#).is_none());
+    }
+
+    #[test]
+    fn receive_takes_every_waiting_command_and_notices_the_end_of_input() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Command::Close("a".into())).unwrap();
+        tx.send(Command::Close("b".into())).unwrap();
+        let mut seen = Vec::new();
+        assert!(receive(&rx, Duration::ZERO, |c| if let Command::Close(id) = c { seen.push(id) }));
+        assert_eq!(seen, ["a", "b"]);
+        drop(tx);
+        assert!(!receive(&rx, Duration::MAX, |_| {}));
     }
 }

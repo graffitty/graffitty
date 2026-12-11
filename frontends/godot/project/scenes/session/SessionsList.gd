@@ -165,5 +165,6 @@ static func rows(groups: Array, saved_urls: Array, window: Node) -> Array:
 		for row in group.sessions:
 			sessions.append({"id": row.id, "name": row.name, "viewing": row.viewing if window == null else window in row.viewers})
 		result.append({"id": group.id, "name": group.name, "local": group.local, "connected": group.connected,
-			"platform": str(group.get("platform", "")), "saved": saved_urls.has(group.id), "sessions": sessions})
+			"platform": str(group.get("platform", "")), "saved": saved_urls.has(group.id), "sessions": sessions,
+			"progress": str(group.get("progress", ""))})
 	return result

@@ -29,6 +29,18 @@ App Store packaging is not implemented.
 
 Build completion produces an archive/export; it is not yet device acceptance.
 
+## Release IPA
+
+Releases ship one **unsigned** Release IPA. Each person signs it with their own Apple ID using iLoader ([install guide](../../start-here/install.md)).
+
+```sh
+GRAFFITTY_BUILD_VERSION=<version> python3 tools/build_ios.py --ipa
+```
+
+- Output: `dist/graffitty-ios-arm64-unsigned.ipa`, containing `Payload/Graffitty.app`.
+- Needs no Apple account or team. Godot still requires a team ID to export, so the script gives it a placeholder that only reaches the Xcode project; Xcode builds with signing off.
+- The script fails if any signature or provisioning profile ends up in the app.
+
 ## Install on a device
 
 1. Unlock and trust the device; enable Developer Mode where available.

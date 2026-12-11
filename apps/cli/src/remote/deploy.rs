@@ -74,6 +74,20 @@ impl Platform {
         Ok(Self { os, arch })
     }
 
+    /// A platform read back from remote host memory.
+    pub fn known(os: &str, arch: &str) -> Option<Self> {
+        let os = ["linux", "macos", "windows"].into_iter().find(|known| *known == os)?;
+        (!arch.is_empty()).then(|| Self { os, arch: arch.to_owned() })
+    }
+
+    pub fn os(&self) -> &'static str {
+        self.os
+    }
+
+    pub fn arch(&self) -> &str {
+        &self.arch
+    }
+
     fn windows(&self) -> bool {
         self.os == "windows"
     }

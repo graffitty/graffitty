@@ -316,7 +316,7 @@ pub fn run(args: Filter) -> Result<()> {
             continue;
         }
         last_poll = Instant::now();
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         let Some(event) = batch.first()
         else {
             continue;

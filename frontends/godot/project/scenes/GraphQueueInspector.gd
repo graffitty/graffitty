@@ -370,7 +370,7 @@ static func clock(value: Variant, full := false) -> String:
 	return (text if full else text.substr(11)) + " UTC"
 
 static func status_label(status: String) -> String:
-	for prefix in ["failed: ", "cancel failed: ", "cancellation pending: ", "cancelled: "]:
+	for prefix in ["failed: ", "cancel failed: ", "cancellation pending: ", "cancelled: ", "waiting: "]:
 		if status.begins_with(prefix):
 			return String(TranslationServer.translate(prefix + "%s")) % String(TranslationServer.translate(status.trim_prefix(prefix)))
 	return String(TranslationServer.translate(status))

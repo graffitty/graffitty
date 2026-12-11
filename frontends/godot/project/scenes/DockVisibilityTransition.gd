@@ -1,15 +1,55 @@
 extends Control
-## Slide live dock contents over the live workspace. Only the final dock
-## reservation reaches the session that owns the terminal grid.
+## Slide live dock contents over the stretched final workspace. Only the
+## final dock reservation reaches the session that owns the terminal grid.
+##
+## Never present a half-updated workspace: while the workspace takes a new
+## reservation, the screen keeps the frame it shows, docks included, until
+## the server's `layout_applied` for this window's edits has arrived (the
+## stream is ordered, so the reflowed terminals are already here). The slide
+## then starts (or continues) with the reflowed workspace. HOLD_SECONDS only
+## guards against an unresponsive server; each expiry is counted. Inside the
+## moving main rect a stretched capture shows the workspace; outside, only
+## the world backdrop shows, as in a resting dock gap.
 const STEP_SECONDS := 0.020
+## Longest hold for the server's `layout_applied` before the slide moves anyway.
+const HOLD_SECONDS := 0.100
+## Holds that ended on HOLD_SECONDS rather than on `layout_applied`.
+static var hold_timeouts := 0
 var _panels := []
 var _main: ColorRect
+var _backdrop: TextureRect
+var _workspace: SubViewport
 var _view: Control
 var _insets := Vector4.ZERO
 var _visual := Vector4.ZERO
+## The reservation the captured workspace is laid out for.
+var _layout := Vector4.ZERO
 var _tween: Tween
+var _captured := false
+## Whether the reservation shrinks (hiding, or folding a sidebar to its rail).
+var _hidden := false
+## The reservation the slide ends at: none when hiding, the panels' layout
+## when showing, folding or unfolding.
+var _target := Vector4.ZERO
+## A fold changes one sidebar's width, not the docks' visibility: the world
+## camera keeps its eye.
+var _fold := false
+## The folding sidebar, and its edge (as a reservation) at the width its
+## panels are laid out for. Its panels stay at their side and are clipped at
+## the moving edge, so the sidebar narrows and widens in place.
+var _fold_side := ""
+var _fold_edge := 0.0
+## While held: when the workspace last took a reservation.
+var _held_since := -1
+var _held_frame := 0
+var _generation := 0
 
+## The first frame's capture of the workspace as displayed is kept. The
+## owner gives the workspace its new reservation now.
+signal captured
 signal finished
+## The docks' edges on screen changed.
+signal moved(insets: Vector4)
 
 func capture(space: Control, initially_shown: bool) -> void:
 	var bounds: Rect2 = space.bounds()
@@ -19,6 +59,7 @@ func capture(space: Control, initially_shown: bool) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	_insets = space._reserved
 	_visual = _insets if initially_shown else Vector4.ZERO
+	_layout = _visual
 	for host in space._window_hosts():
 		if host.layout_root.is_visible_in_tree() and is_instance_valid(host.workspace_view):
 			_view = host.workspace_view
@@ -33,7 +74,8 @@ func capture(space: Control, initially_shown: bool) -> void:
 		RenderingServer.canvas_item_set_parent(panel.get_canvas_item(), motion.get_canvas_item())
 		_panels.append([panel, motion, panel.side])
 
-func _capture_main() -> void:
+## `shader` draws the captured workspace into `_main`.
+func _capture_main(shader: Shader = preload("res://scenes/dock_workspace_scale.gdshader")) -> void:
 	_main = ColorRect.new()
 	# Screen-texture copies force alpha to one. Draw the workspace canvas
 	# into an RGBA viewport; the dock's separate CanvasLayer stays outside it.
@@ -49,16 +91,55 @@ func _capture_main() -> void:
 	workspace.world_2d = window.find_world_2d()
 	workspace.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	add_child(workspace)
+	_workspace = workspace
 	workspace.canvas_transform = window.canvas_transform
+	_capture_backdrop()
 	var shader_material := ShaderMaterial.new()
-	shader_material.shader = preload("res://scenes/dock_workspace_scale.gdshader")
+	shader_material.shader = shader
 	shader_material.set_shader_parameter("workspace", workspace.get_texture())
 	_main.material = shader_material
 	_main.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_main)
 
+## The live workspace has its final layout everywhere, so outside the moving
+## main rect it would show terminals where the gaps between docks show the
+## world backdrop at rest. The capture above renders that same world texture,
+## so the workspace cannot be culled there. Instead, redraw Flat 2D's
+## background alone, as its world viewport and composite draw it, and replace
+## the workspace pixels under it. The stretched capture covers the main rect.
+func _capture_backdrop() -> void:
+	var host: Node = _view.get("host")
+	if not is_instance_valid(host) or not is_instance_valid(host.world) or not "background_2d" in host.world: return
+	var container: SubViewportContainer = host.world_container
+	var world_viewport: SubViewport = host.world_viewport
+	var backdrop := SubViewport.new()
+	backdrop.disable_3d = true
+	backdrop.gui_disable_input = true
+	backdrop.transparent_bg = world_viewport.transparent_bg
+	backdrop.use_hdr_2d = world_viewport.use_hdr_2d
+	backdrop.size = world_viewport.size
+	backdrop.size_2d_override = world_viewport.size_2d_override
+	backdrop.size_2d_override_stretch = world_viewport.size_2d_override_stretch
+	backdrop.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	backdrop.add_child(host.world.background_2d.duplicate())
+	add_child(backdrop)
+	_backdrop = TextureRect.new()
+	_backdrop.texture = backdrop.get_texture()
+	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_backdrop.stretch_mode = TextureRect.STRETCH_SCALE
+	_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader_material := ShaderMaterial.new()
+	shader_material.shader = preload("res://scenes/dock_backdrop.gdshader")
+	_backdrop.material = shader_material
+	_backdrop.position = get_global_transform_with_canvas().affine_inverse() * container.get_global_transform_with_canvas().origin
+	_backdrop.size = container.size * container.get_global_transform_with_canvas().get_scale()
+	add_child(_backdrop)
+
 func release_panels() -> void:
 	if _tween: _tween.kill()
+	_generation += 1
+	_held_since = -1
+	set_process(false)
 	if _main and is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
 	for item in _panels:
 		if not is_instance_valid(item[0]): continue
@@ -70,15 +151,101 @@ func release_panels() -> void:
 func _main_rect(insets: Vector4) -> Rect2:
 	return Rect2(Vector2(insets.x, insets.z), (size - Vector2(insets.x + insets.y, insets.z + insets.w)).max(Vector2.ONE))
 
+## Whether the workspace still waits for this slide's first frame before it
+## takes the new reservation.
+func capturing() -> bool:
+	return _main != null and not _captured
+
 func play(hidden: bool) -> void:
+	_fold = false
+	_target = Vector4.ZERO if hidden else _insets
+	_play(hidden)
+
+## A sidebar folds to its rail or unfolds (double-click on its gap): the
+## panels already lay out for `insets`, which the slide ends at. As Cmd+B,
+## the frame on screen holds until the reflow, then the edge moves.
+func play_to(insets: Vector4, side := "", edge := 0.0) -> void:
+	_fold = true
+	_fold_side = side
+	_fold_edge = edge
+	_insets = insets
+	_target = insets
+	var change := insets - _visual
+	_play(change.x + change.y + change.z + change.w < 0.0)
+
+func _play(hidden: bool) -> void:
 	if _tween: _tween.kill()
-	var target := Vector4.ZERO if hidden else _insets
-	if _main:
-		var source := _main_rect(target)
-		var viewport_size := get_viewport_rect().size
-		var origin := get_global_transform_with_canvas() * source.position
-		_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
+	_tween = null
+	_hidden = hidden
+	_generation += 1
 	_draw_insets(_visual)
+	if not _main:
+		_slide()
+		return
+	_set_source(_layout)
+	if _captured:
+		# Reversed: the reservation changed again. Keep the frame on screen.
+		_hold()
+		return
+	# Draw the workspace as it is on screen once, then keep that image.
+	_workspace.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var generation := _generation
+	if DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+	if generation != _generation or not is_instance_valid(_workspace) or is_queued_for_deletion(): return
+	_captured = true
+	_hold()
+	captured.emit()
+
+## Freeze the capture at the frame on screen until the reflow is in.
+func _hold() -> void:
+	_workspace.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_held_since = Time.get_ticks_msec()
+	_held_frame = Engine.get_process_frames()
+	set_process(true)
+
+func _process(_delta: float) -> void:
+	if _held_since < 0:
+		set_process(false)
+		return
+	# The workspace refits and claims its area on the frame after the
+	# reservation changes; only then can readiness mean the new layout.
+	if Engine.get_process_frames() <= _held_frame + 1: return
+	if layout_settled():
+		_resume()
+	elif Time.get_ticks_msec() - _held_since >= HOLD_SECONDS * 1000.0:
+		_hold_expired()
+		_resume()
+
+## HOLD_SECONDS passed without `layout_applied`: count and log it.
+func _hold_expired() -> void:
+	hold_timeouts += 1
+	print("Dock slide: no layout_applied within %d ms; sliding anyway (%d so far)" % [int(HOLD_SECONDS * 1000.0), hold_timeouts])
+
+## The server has applied this window's edits for the new reservation.
+func layout_settled() -> bool:
+	if not is_instance_valid(_view): return true
+	var host: Node = _view.get("host")
+	if not is_instance_valid(host) or not "session_backend" in host or host.session_backend == null: return true
+	return host.session_backend.layout_settled(host)
+
+## Show the live, reflowed workspace from this frame on and move the docks.
+func _resume() -> void:
+	_held_since = -1
+	set_process(false)
+	_layout = _target
+	_set_source(_layout)
+	_workspace.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_slide()
+
+func _set_source(insets: Vector4) -> void:
+	var source := _main_rect(insets)
+	var viewport_size := get_viewport_rect().size
+	var origin := get_global_transform_with_canvas() * source.position
+	_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
+
+func _slide() -> void:
+	var target := _target
 	_tween = create_tween()
 	# Brood War glue menu timing. Interpolate between the 20 ms positions
 	# so high-refresh displays preserve the motion without repeating frames.
@@ -88,33 +255,28 @@ func play(hidden: bool) -> void:
 		var next := target
 		for edge in 4:
 			var distance := absf(target[edge] - start[edge])
-			var step := outward_step if hidden else (distance if distance <= 3.0 else floorf(distance / 4.0))
+			var step := outward_step if _hidden else (distance if distance <= 3.0 else floorf(distance / 4.0))
 			next[edge] = move_toward(start[edge], target[edge], maxf(step, 1.0))
 		_tween.tween_method(_draw_insets, start, next, STEP_SECONDS)
 		start = next
 		outward_step *= 2.0
 	_tween.tween_callback(func(): finished.emit())
-	# Draw the new workspace at the old visual extent before moving the docks.
-	if _main and DisplayServer.get_name() != "headless":
-		var pending := _tween
-		pending.pause()
-		await RenderingServer.frame_post_draw
-		if pending == _tween and pending.is_valid() and not is_queued_for_deletion():
-			pending.play()
 
 func _draw_insets(value: Vector4) -> void:
 	_visual = value
 	if _main and _main.visible:
 		if is_instance_valid(_view) and _view.is_visible_in_tree() and not _view.overview:
-			_view.set_dock_camera_travel(value * (_insets - value) / _insets.max(Vector4.ONE))
+			_view.set_dock_camera_travel(Vector4.ZERO if _fold else value * (_insets - value) / _insets.max(Vector4.ONE))
 			var rect := _main_rect(value)
 			_main.position = rect.position
 			_main.size = rect.size
 		else:
 			if is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
 			_main.hide()
-	var travel := _insets - value
+			if _backdrop: _backdrop.hide()
+	var travel := Vector4.ZERO if _fold else _insets - value
 	for item in _panels:
+		_clip_fold(item, value)
 		var offset := Vector2.ZERO
 		match item[2]:
 			"left": offset.x = -travel.x
@@ -122,3 +284,23 @@ func _draw_insets(value: Vector4) -> void:
 			"top": offset.y = -travel.z
 			"bottom": offset.y = travel.w
 		item[1].position = offset - position
+	moved.emit(value)
+
+## A folding sidebar's panel shows up to the moving edge; others draw whole.
+func _clip_fold(item: Array, value: Vector4) -> void:
+	var motion: Node2D = item[1]
+	var rid := motion.get_canvas_item()
+	if not _fold or item[2] != _fold_side or item[2] not in ["left", "right"] or not is_instance_valid(item[0]):
+		RenderingServer.canvas_item_set_clip(rid, false)
+		RenderingServer.canvas_item_set_custom_rect(rid, false)
+		return
+	var panel: Control = item[0]
+	var far := 100000.0
+	var clip: Rect2
+	if item[2] == "left":
+		var inner := panel.position.x + panel.size.x - (_fold_edge - value.x)
+		clip = Rect2(-far, -far, inner + far, 2 * far)
+	else:
+		clip = Rect2(panel.position.x + (_fold_edge - value.y), -far, far, 2 * far)
+	RenderingServer.canvas_item_set_custom_rect(rid, true, clip)
+	RenderingServer.canvas_item_set_clip(rid, true)

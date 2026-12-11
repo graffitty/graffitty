@@ -42,7 +42,7 @@ fn delayed_outcomes_follow_the_same_receiver_inbox_as_already_queued_events() {
             }
             if !deliver_first { deliver(&mut moved); }
             for id in [2,3] {
-                let events = moved.dispatch(id, "graph.take", &json!({})).unwrap();
+                let events = moved.dispatch(id, "graph.inbox", &json!({})).unwrap();
                 let texts: Vec<_> = events["events"].as_array().unwrap().iter().map(|e| string(e,"text")).collect();
                 let wanted = if id == 3 || receiver == "resume" { vec!["Answer A","B failed"] } else { vec![] };
                 assert_eq!(texts, wanted, "{receiver} / {deliver_first} / {id}");
@@ -82,7 +82,7 @@ fn provider_inbox_uses_real_ports_queue_runs_titles_and_completions() {
     graph.dispatch(2, "graph.connect", &json!({"from":"t2","to":"t3","turn_completed":true})).unwrap();
     for prompt in ["First question", "Second question"] {
         graph.dispatch(1, "graph.send", &json!({"to":"t2","text":prompt})).unwrap();
-        let event = graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"][0].clone();
+        let event = graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0].clone();
         assert_eq!(event["text"], prompt);
         graph.dispatch(2, "graph.ack", &json!({"event_id":event["event_id"],"status":"delivered"})).unwrap();
         let header = format!("[Graffitty message from t1; event {}; run {}]\n{prompt}", string(&event,"event_id"), string(&event,"run_id"));
@@ -365,6 +365,55 @@ fn send(g: &mut Graph, run: &str) -> Result<Value> {
         "graph.send",
         &json!({"to":"t2","text":"private","run_id":run}),
     )
+}
+
+#[test]
+fn a_custom_node_works_while_it_holds_events_it_read() {
+    let mut g = graph();
+    let first = send(&mut g, "a").unwrap()["event_id"].clone();
+    let second = send(&mut g, "b").unwrap()["event_id"].clone();
+    // Queued but not yet read: the node has not started on it.
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // One handler finishing must not hide the other one still running.
+    g.dispatch(2, "graph.ack", &json!({"event_id":first})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // Acknowledged without output (a sink, such as a Slack sender) is done too.
+    g.dispatch(2, "graph.ack", &json!({"event_id":second})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    let history: Vec<_> = g.nodes["t2"]["status_history"].as_array().unwrap().iter().map(|e| e["status"].clone()).collect();
+    assert_eq!(history, [json!("idle"), json!("busy"), json!("idle")]);
+}
+
+#[test]
+fn a_failed_event_marks_the_custom_node_failed_even_after_it_stops() {
+    let mut g = graph();
+    let event = send(&mut g, "a").unwrap()["event_id"].clone();
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    g.dispatch(2, "graph.progress", &json!({"event_id":event,"status":"failed","message":"handler failed"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    g.dispatch(2, "agent.event", &json!({"event":"SessionEnd"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    // A restarted node that reads the event again and acknowledges it recovers.
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":22,"resume_inbox":true})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "error");
+    g.dispatch(2, "graph.ack", &json!({"event_id":event})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+}
+
+#[test]
+fn a_stopped_custom_node_stays_offline_with_events_waiting() {
+    let mut g = graph();
+    send(&mut g, "a").unwrap();
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    g.dispatch(2, "agent.event", &json!({"event":"SessionEnd"})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "offline");
+    // A new process has read nothing from the resumed inbox yet.
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":22,"resume_inbox":true})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.dispatch(2, "graph.inbox", &json!({})).unwrap();
+    assert_eq!(g.nodes["t2"]["status"], "busy");
 }
 
 #[test]
@@ -787,7 +836,7 @@ fn queue_acceptance_remains_pending_until_the_receiver_starts() {
     let row = g.journal.snapshot("")["events"][0].clone();
     assert_eq!(row["edge_revision"],revision);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
-    g.record_delivery(&row, "started or removed in Codex", false);
+    g.record_delivery(&row, "left Codex queue", false);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
     assert!(!g.native_pending(sent["event_id"].as_str().unwrap()));
     assert_eq!(g.journal.snapshot("")["pending"], 0);
@@ -815,12 +864,12 @@ fn automatic_session_references_follow_current_read_permission() {
     )
     .unwrap();
     assert_eq!(
-        g.dispatch(2, "graph.take", &json!({})).unwrap()["events"][0]["sessions"][0]["path"],
+        g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0]["sessions"][0]["path"],
         json!(path)
     );
     assert_eq!(g.queues["t2"][0]["sessions"][0]["checkpoint"]["byte_offset"], std::fs::metadata(&path).unwrap().len());
     g.dispatch(1, "graph.disconnect", &read_edge).unwrap();
-    let event = g.dispatch(2, "graph.take", &json!({})).unwrap()["events"][0].clone();
+    let event = g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0].clone();
     assert_eq!(event["sessions"][0]["id"], "source-session");
     assert!(event["sessions"][0].get("path").is_none());
     assert!(event["sessions"][0].get("checkpoint").is_none());
@@ -915,7 +964,7 @@ fn native_and_inbox_prompts_preserve_the_same_complete_visible_event() {
     g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
     g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"source-session","text":"Ready","payload":{"review":true},"content":[{"type":"text","text":"Details"}],"renderings":{"slack":{"text":"Review"}}})).unwrap();
     let raw = g.queues["t2"][0].clone();
-    let inbox = g.dispatch(2, "graph.take", &json!({})).unwrap();
+    let inbox = g.dispatch(2, "graph.inbox", &json!({})).unwrap();
     let prompt = message_prompt(&inbox["events"][0]);
     assert_eq!(g.delivery_prompt(&raw), prompt);
     let envelope: Value = serde_json::from_str(prompt.split_once("\nPayload (JSON): ").unwrap().1).unwrap();
@@ -983,7 +1032,7 @@ fn opencode_has_native_ports_and_switching_sessions_revokes_old_queue() {
     assert_eq!(graph.queues["t1"][0]["text"], "done");
     assert!(graph.can_read("t2","t1"));
     graph.dispatch(2,"agent.event",&json!({"provider":"opencode","event":"SessionStart","transport":"inbox","pid":2,"session_id":"ses_second"})).unwrap();
-    assert!(graph.dispatch(2,"graph.take",&json!({})).unwrap()["events"].as_array().unwrap().is_empty());
+    assert!(graph.dispatch(2,"graph.inbox",&json!({})).unwrap()["events"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1004,7 +1053,7 @@ fn pi_has_native_ports_and_switching_sessions_revokes_old_queue() {
     assert_eq!(graph.queues["t1"][0]["text"], "done");
     assert!(graph.can_read("t2","t1"));
     graph.dispatch(2,"agent.event",&json!({"provider":"pi","event":"SessionStart","transport":"inbox","pid":2,"session_id":"ses_second"})).unwrap();
-    assert!(graph.dispatch(2,"graph.take",&json!({})).unwrap()["events"].as_array().unwrap().is_empty());
+    assert!(graph.dispatch(2,"graph.inbox",&json!({})).unwrap()["events"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1056,11 +1105,21 @@ fn osc_7501_drives_unintegrated_nodes_and_unrelated_reports_preserve_hook_status
     g.observe_program_status(1, None);
     assert_eq!(g.nodes["t1"]["status"], "unintegrated");
     assert!(g.nodes["t1"].get("program_status").is_none());
-    // A hook-integrated agent keeps hook status; the record is still kept.
-    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"go"})).unwrap();
+    // The provider's own newer report replaces a hook status that missed its
+    // stop (a turn cut off by a checkpoint restore); a scan cannot undo it.
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"go","pid":9})).unwrap();
     g.observe_program_status(2, Some(&json!({"state":"idle","app":"claude-code"})));
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    g.observe_agent(2, &json!({"provider":"claude","pid":9,"status":"busy"}));
+    assert_eq!(g.nodes["t2"]["status"], "idle");
+    // The next hook is newer than the report and takes over until it changes.
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":"again","pid":9})).unwrap();
     assert_eq!(g.nodes["t2"]["status"], "busy");
-    assert_eq!(g.nodes["t2"]["program_status"]["state"], "idle");
+    g.observe_program_status(2, Some(&json!({"state":"working","app":"claude-code"})));
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    // Another program's record in the same terminal never decides an agent's status.
+    g.observe_program_status(2, Some(&json!({"state":"idle","app":"cargo"})));
+    assert_eq!(g.nodes["t2"]["status"], "busy");
     // Lifecycle hooks take status over from an earlier report.
     g.observe_program_status(1, Some(&working));
     g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop"})).unwrap();
@@ -1145,4 +1204,92 @@ fn transcript_reads_use_the_granting_wire_without_sending_messages() {
     }
     graph.record_read("t1", "t2");
     assert_eq!(graph.receipts[1]["edge"], "t1/turn_completed>t2/in");
+}
+
+#[test]
+fn queued_message_shows_why_it_waits_until_discovery_clears() {
+    let mut g = graph();
+    let sent = send(&mut g, "run").unwrap();
+    let event = g.queues["t2"][0].clone();
+    assert_eq!(event["event_id"], sent["event_id"]);
+    let status = |g: &Graph| g.journal.snapshot("")["events"][0]["status"].clone();
+    g.queued_status(&event, "waiting: Claude session record rejected (procStart mismatch)");
+    assert_eq!(status(&g), "waiting: Claude session record rejected (procStart mismatch)");
+    assert_eq!(g.journal.snapshot("")["events"][0]["pending"], true);
+    g.queued_status(&event, "queued in Graffitty");
+    assert_eq!(status(&g), "queued in Graffitty");
+    // A cancellation or a delivery in progress keeps its own status.
+    g.journal.record(&event, "cancellation pending: user request", true);
+    g.queued_status(&event, "waiting: anything");
+    assert_eq!(status(&g), "cancellation pending: user request");
+
+    // The note belongs to the latest live scan only.
+    let mut g = Graph::default();
+    g.add(1, "Claude".into());
+    let rejected = json!({"provider":"claude","pid":7,"started":"s","status":"unknown","socket_path":null,
+        "discovery_note":"Claude session record rejected (procStart mismatch)"});
+    g.observe_agent(1, &rejected);
+    assert_eq!(g.nodes["t1"]["discovery_note"], rejected["discovery_note"]);
+    assert!(g.nodes["t1"]["socket_path"].is_null());
+    g.observe_agent(1, &json!({"provider":"claude","pid":7,"started":"s","status":"idle","socket_path":"/tmp/c.sock"}));
+    assert!(g.nodes["t1"].get("discovery_note").is_none());
+    assert_eq!(g.nodes["t1"]["socket_path"], "/tmp/c.sock");
+}
+
+#[test]
+fn take_consumes_what_inbox_only_shows() {
+    let mut g = graph();
+    let first = send(&mut g, "run").unwrap();
+    let second = send(&mut g, "run").unwrap();
+    let ids = |v: &Value| v["events"].as_array().unwrap().iter().map(|e| e["event_id"].clone()).collect::<Vec<_>>();
+    // inbox looks without consuming.
+    assert_eq!(ids(&g.dispatch(2, "graph.inbox", &json!({})).unwrap()), [first["event_id"].clone(), second["event_id"].clone()]);
+    assert_eq!(g.queues["t2"].len(), 2);
+    // An event being pushed natively is left for that push.
+    g.push_started(first["event_id"].as_str().unwrap());
+    let before = g.notification_revision();
+    assert_eq!(ids(&g.dispatch(2, "graph.take", &json!({})).unwrap()), [second["event_id"].clone()]);
+    assert_ne!(g.notification_revision(), before, "taking changes the queue");
+    assert_eq!(ids(&g.dispatch(2, "graph.inbox", &json!({})).unwrap()), [first["event_id"].clone()]);
+    let history = g.journal.snapshot("");
+    let row = |id: &Value| history["events"].as_array().unwrap().iter().find(|r| &r["event_id"] == id).unwrap().clone();
+    assert_eq!((row(&second["event_id"])["status"].clone(), row(&second["event_id"])["pending"].clone()), (json!("read from inbox"), json!(false)));
+    assert_eq!(row(&first["event_id"])["status"], "queued in Graffitty");
+    // A taken event is finished: it cannot be acknowledged, and is not taken twice.
+    assert!(g.dispatch(2, "graph.ack", &json!({"event_id":second["event_id"]})).is_err());
+    let idle = g.notification_revision();
+    assert!(ids(&g.dispatch(2, "graph.take", &json!({})).unwrap()).is_empty());
+    assert_eq!(g.notification_revision(), idle, "an empty take is read-only");
+    g.push_finished(first["event_id"].as_str().unwrap());
+    assert_eq!(ids(&g.dispatch(2, "graph.take", &json!({})).unwrap()), [first["event_id"].clone()]);
+    assert!(g.queues["t2"].is_empty());
+}
+
+#[test]
+fn a_late_prompt_confirms_a_message_the_queue_poll_lost() {
+    let mut g = graph();
+    let sent = send(&mut g, "run").unwrap();
+    let prompt = g.delivery_prompt(&g.queues["t2"][0]);
+    g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"queued in Codex"})).unwrap();
+    let row = g.journal.snapshot("")["events"][0].clone();
+    // The queue poll saw it leave Codex's queue before the prompt hook arrived.
+    g.record_delivery(&row, "left Codex queue", false);
+    g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"UserPromptSubmit","prompt":prompt})).unwrap();
+    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
+}
+
+#[test]
+fn codex_discovery_confirms_a_message_that_left_the_queue() {
+    let mut g = graph();
+    g.dispatch(2, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"s","pid":2})).unwrap();
+    let sent = send(&mut g, "run").unwrap();
+    let id = sent["event_id"].as_str().unwrap().to_owned();
+    g.dispatch(2, "graph.ack", &json!({"event_id":id,"status":"queued in Codex"})).unwrap();
+    let row = g.journal.snapshot("")["events"][0].clone();
+    g.record_delivery(&row, "left Codex queue", false);
+    // A daemon-hosted Codex sends no prompt hook; its turn list names the message.
+    let mut state = g.nodes["t2"].clone();
+    state["received_event_ids"] = json!([id]);
+    g.observe_agent(2, &state);
+    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
 }

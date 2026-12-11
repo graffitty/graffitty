@@ -85,6 +85,7 @@ func _fill() -> void:
 		cards.append(card)
 		card.minimum_size_changed.connect(func(): _arrange.call_deferred(false))
 		card.dismissed.connect(_dismiss.bind(card))
+		card.swiped.connect(_dismiss.bind(card, true))
 		card.modulate.a = 0
 		_arrange(false)
 		var target := card.position
@@ -102,7 +103,8 @@ func _arrange(animate := true) -> void:
 		card.size = Vector2(width, 0)
 		var target := Vector2(viewport.x - width - 16, y)
 		y += maxf(card.size.y, card.get_combined_minimum_size().y) + 12
-		if card.leaving: continue
+		# A dragged card follows the pointer; it rejoins the column on release.
+		if card.leaving or card.dragging: continue
 		if card.motion != null: card.motion.kill()
 		if animate:
 			card.motion = create_tween()
@@ -117,19 +119,24 @@ func _process(delta: float) -> void:
 
 func _process_body(delta: float) -> void:
 	for card in cards.duplicate():
-		if card.leaving or card.entry.get("active", false): continue
+		if card.leaving or card.dragging or card.entry.get("active", false): continue
 		if card.get_global_rect().has_point(get_viewport().get_mouse_position()): continue
 		card.remaining -= delta
 		if card.remaining <= 0: _dismiss(card)
 
-func _dismiss(card: Card) -> void:
+## A swiped card keeps its momentum off the right edge.
+func _dismiss(card: Card, swiped := false) -> void:
 	if card.leaving: return
 	card.leaving = true
+	card.dragging = false
 	if card.animation != null: card.animation.kill()
 	if card.motion != null: card.motion.kill()
 	card.animation = create_tween().set_parallel(true)
 	card.animation.tween_property(card, "modulate:a", 0.0, 0.2)
-	card.animation.tween_property(card, "position:x", card.position.x + 36, 0.2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	if swiped:
+		card.animation.tween_property(card, "position:x", get_viewport().get_visible_rect().size.x + 16, 0.2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	else:
+		card.animation.tween_property(card, "position:x", card.position.x + 36, 0.2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	card.animation.chain().tween_callback(func():
 		cards.erase(card)
 		card.queue_free()

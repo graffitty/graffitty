@@ -176,7 +176,7 @@ func test_mobile_restore_and_offline_keep_workspace_intent() -> void:
 	manager.session_passwords[key] = input.token
 	manager.view_state.remember_connection(key)
 	manager.dialog.hide()
-	manager._restore_last_connection()
+	manager._restore_recent_connections()
 	var transport: Node = manager.transports[key]
 	expect(manager.open_when_ready == key and transport.workspace.is_empty() and transport.preferred_session == "$1", "Startup authenticates the server before restoring the remembered session")
 	expect(manager.restore_cover.visible, "Startup labels the server list while it returns to the last workspace")
@@ -196,7 +196,7 @@ func test_mobile_restore_and_offline_keep_workspace_intent() -> void:
 	manager._show_chooser()
 	expect(manager.open_when_ready.is_empty(), "Intentional manager navigation cancels automatic opening")
 	manager._disconnect(key)
-	expect(manager.view_state.last_connection.is_empty(), "Explicit disconnect prevents automatic restart reconnection")
+	expect(key not in manager.view_state.recent_connections, "Explicit disconnect prevents automatic restart reconnection")
 	manager.view.host.free()
 	manager.view.free()
 	manager.federation.free()
@@ -229,7 +229,7 @@ func test_startup_attempts_all_saved_servers_and_back_cancels_pending_navigation
 		if port != 3: manager.session_passwords[key] = entry.token
 		keys.append(key)
 	manager.view_state.remember_connection(keys[0])
-	manager._restore_last_connection()
+	manager._restore_recent_connections()
 	expect(manager.transports.size() == 2 and manager.states[keys[2]].state == "password", "One missing password leaves both other connection attempts running")
 	var ready: Node = manager.transports[keys[0]]
 	ready.connected = true
@@ -392,7 +392,7 @@ func test_restore_without_remembered_password_requires_sign_in() -> void:
 	input.erase("token")
 	var key: String = manager._remember_entry(input, "disconnected", "Ready to connect")
 	manager.view_state.remember_connection(key)
-	manager._restore_last_connection()
+	manager._restore_recent_connections()
 	expect(manager.transports.is_empty() and manager.states[key].state == "password", "Automatic restore cannot bypass missing credentials")
 	expect(not manager.restore_cover.visible, "A server that needs a password shows the list without the label")
 	expect(manager.open_when_ready.is_empty(), "Failed automatic restore leaves navigation under user control")
@@ -402,13 +402,13 @@ func test_restore_without_remembered_password_requires_sign_in() -> void:
 func test_restore_ignores_removed_and_transient_connections() -> void:
 	var manager := remembered_manager()
 	manager.view_state.remember_connection("missing")
-	manager._restore_last_connection()
+	manager._restore_recent_connections()
 	expect(manager.transports.is_empty(), "Removed servers are not resurrected")
 	var input := settings()
 	input.transient = true
 	var key: String = manager._remember_entry(input, "disconnected", "Ready to connect")
 	manager.view_state.remember_connection(key)
-	manager._restore_last_connection()
+	manager._restore_recent_connections()
 	expect(manager.transports.is_empty(), "Transient invitations are never automatically restored")
 	manager.federation.free()
 	manager.free()
@@ -582,3 +582,57 @@ func test_server_activation_connects_without_navigation_and_connect_all_starts()
 	expect(manager.starts == 1 and manager._open_all_when_ready, "Connect all starts a ready workspace or waits for one")
 	manager.federation.free()
 	manager.free()
+
+func recent_pair(manager: Node) -> Array:
+	manager.dialog.hide()
+	manager.view = View.new()
+	manager.view.host = Host.new()
+	var keys := []
+	for port in [1, 2]:
+		var entry := settings()
+		entry.url = "ws://127.0.0.1:%d" % port
+		var key: String = manager._remember_entry(entry, "disconnected", "")
+		manager.session_passwords[key] = entry.token
+		keys.append(key)
+	manager.view_state.remember_connection(keys[1])
+	manager.view_state.remember_connection(keys[0])
+	manager._restore_recent_connections()
+	var second: Node = manager.transports[keys[1]]
+	second.connected = true
+	second.workspace = "$1"
+	second.server_fonts.ready = true
+	second.topology = {"workspace": "$1", "tabs": [{"id": 10, "title": "main"}], "panes": []}
+	return keys
+
+func free_manager(manager: Node) -> void:
+	manager.view.host.free()
+	manager.view.free()
+	manager.federation.free()
+	manager.free()
+
+func test_slow_last_server_hands_startup_to_the_next_recent_one() -> void:
+	var manager := remembered_manager()
+	var keys := recent_pair(manager)
+	expect(manager.open_when_ready == keys[0], "Startup first waits for the server watched last")
+	manager._try_auto_open(keys[1], manager.transports[keys[1]])
+	expect(manager.navigation.current == manager.navigation.Space.MANAGER, "Within the grace period another server does not jump ahead")
+	manager._restore_fallback()
+	expect(manager.navigation.current == manager.navigation.Space.WORKSPACE and manager.federation.selected == manager.transports[keys[1]], "After the grace period the connected recent server opens")
+	expect(manager.transports.has(keys[0]), "The slow server keeps connecting in the background")
+	free_manager(manager)
+
+func test_failed_last_server_opens_a_connected_recent_one_at_once() -> void:
+	var manager := remembered_manager()
+	var keys := recent_pair(manager)
+	manager._connection_failed("offline", keys[0], manager.transports[keys[0]])
+	expect(manager.navigation.current == manager.navigation.Space.WORKSPACE and manager.federation.selected == manager.transports[keys[1]], "An offline server never holds startup")
+	free_manager(manager)
+
+func test_back_to_the_list_cancels_the_startup_fallback() -> void:
+	var manager := remembered_manager()
+	var keys := recent_pair(manager)
+	manager._show_chooser()
+	manager._restore_fallback()
+	manager._try_auto_open(keys[1], manager.transports[keys[1]])
+	expect(manager.navigation.current == manager.navigation.Space.MANAGER, "Choosing the list stops automatic opening")
+	free_manager(manager)

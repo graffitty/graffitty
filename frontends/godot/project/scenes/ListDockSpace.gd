@@ -7,7 +7,9 @@ extends Control
 const Paths := preload("res://graffitty/paths.gd")
 const MIN_CENTER := 320.0
 const MIN_PANEL := 40.0
-const COLLAPSED_WIDTH := 44.0
+## A folded sidebar's rail is as narrow as a drag can make it: a rail row
+## (a two-digit number and a status dot) fits in 40 px at 100%.
+const COLLAPSED_WIDTH := MIN_PANEL
 const MIN_HEIGHT := 100.0
 ## Band rows shrink to one status-strip row; below the old minimum they are compact.
 const MIN_BAND_HEIGHT := 32.0
@@ -38,6 +40,16 @@ var _touches := {}
 var workspace_active := true
 var panels_hidden := false
 var _slide: Control
+## Holds the workspace's reservation for a new slide's capture frame.
+var _held_reservation := false
+## A sidebar folding or unfolding (double-click on its gap): its side, and
+## the wider of the two widths. Its panels keep that width's layout, clipped
+## at the moving edge, so the content never switches between the full list
+## and the rail mid-way; the rail's own layout comes when the fold ends.
+var _fold_side := ""
+var _fold_width := 0.0
+## Where the fold's edges are on screen: bands between the sidebars follow.
+var _fold_visual := Vector4.ZERO
 var _reflow_pending := false
 var _mobile_resize := preload("res://scenes/MobileDockResize.gd").new()
 
@@ -105,11 +117,20 @@ func set_workspace_active(active: bool) -> void:
 ## Temporary visibility only: keep panel instances, docking and saved layout intact.
 func toggle_panels() -> void:
 	var hidden := not panels_hidden
+	# A new slide's first frame captures the workspace as displayed, so the
+	# workspace takes the new reservation only after that frame.
+	_held_reservation = not is_instance_valid(_slide)
 	if hidden: _capture_slide(true)
 	_apply_panels_hidden(hidden)
 	if not hidden: _capture_slide(false)
+	if not is_instance_valid(_slide) or not _slide.capturing(): _release_reservation()
 	if is_instance_valid(_slide):
 		_slide.play(hidden)
+
+func _release_reservation() -> void:
+	if not _held_reservation: return
+	_held_reservation = false
+	_reserve(_reserved)
 
 func _capture_slide(initially_shown: bool) -> void:
 	if is_instance_valid(_slide) or not is_visible_in_tree() or _reserved == Vector4.ZERO: return
@@ -117,15 +138,20 @@ func _capture_slide(initially_shown: bool) -> void:
 	get_parent().add_child(_slide)
 	_slide.capture(self, initially_shown)
 	_slide.finished.connect(_finish_slide)
+	_slide.captured.connect(_release_reservation)
 	get_window().size_changed.connect(_finish_slide)
 
 func _finish_slide() -> void:
+	_release_reservation()
 	if not is_instance_valid(_slide): return
 	get_window().size_changed.disconnect(_finish_slide)
 	_slide.release_panels()
 	_slide.hide()
 	_slide.queue_free()
 	_slide = null
+	if not _fold_side.is_empty():
+		_fold_side = ""
+		reflow()
 	if panels_hidden and is_inside_tree():
 		visible = false
 		_update_tool_visibility()
@@ -272,15 +298,18 @@ func width_limit(side: String) -> float:
 	var count := 1 + int(not column(other).is_empty())
 	return maxf(MIN_PANEL, bounds().size.x - center_minimum() - count * gap() - (count - 1) * MIN_PANEL)
 
-func _column_rect(side: String, left: Array, right: Array) -> Rect2:
+## `folding`: the panels' layout while a fold slides, at the wider width.
+func _column_rect(side: String, left: Array, right: Array, folding := false) -> Rect2:
 	var rect := bounds()
 	var spacing := gap()
 	var count := int(not left.is_empty()) + int(not right.is_empty())
+	var wide := {"left": widths.left, "right": widths.right}
+	if folding and not _fold_side.is_empty(): wide[_fold_side] = _fold_width
 	# Existing docks take priority over the preferred center width. Resizing
 	# the app must never change panel ownership or persisted placement.
 	var available := maxf(count * MIN_PANEL, rect.size.x - center_minimum() - count * spacing)
-	var l := clampf(widths.left, MIN_PANEL, available - (MIN_PANEL if not right.is_empty() else 0)) if not left.is_empty() else 0.0
-	var r := clampf(widths.right, MIN_PANEL, available - l) if not right.is_empty() else 0.0
+	var l := clampf(wide.left, MIN_PANEL, available - (MIN_PANEL if not right.is_empty() else 0)) if not left.is_empty() else 0.0
+	var r := clampf(wide.right, MIN_PANEL, available - l) if not right.is_empty() else 0.0
 	return Rect2(Vector2(rect.position.x + spacing if side == "left" else rect.end.x - spacing - r, rect.position.y + spacing), Vector2(l if side == "left" else r, maxf(0, rect.size.y - 2 * spacing)))
 
 static func compact_for(side: String, extent: Vector2) -> bool:
@@ -359,6 +388,10 @@ func _band_span(left: Array, right: Array) -> Vector2:
 	var r := _column_rect("right", left, right)
 	var start := (l.end.x if not left.is_empty() else area.position.x) + gap()
 	var end := (r.position.x if not right.is_empty() else area.end.x) - gap()
+	if not _fold_side.is_empty():
+		# Mid-fold the bands span between the sidebars' moving edges.
+		start = area.position.x + (_fold_visual.x if not left.is_empty() else 0.0) + gap()
+		end = area.end.x - (_fold_visual.y if not right.is_empty() else 0.0) - gap()
 	return Vector2(start, maxf(0, end - start))
 
 ## Rects per row of a band, outermost first, given its heights.
@@ -678,7 +711,7 @@ func reflow() -> void:
 				band_heights[_candidate.side] = _candidate.heights
 	var l := _column_rect("left", left, right)
 	var r := _column_rect("right", left, right)
-	for pair in [[left, l, "left"], [right, r, "right"]]:
+	for pair in [[left, _column_rect("left", left, right, true), "left"], [right, _column_rect("right", left, right, true), "right"]]:
 		var items: Array = pair[0]
 		var weights := items.map(func(p): return p.weight)
 		# Only a column candidate carries flat `items`/`weights`; a band candidate
@@ -735,14 +768,47 @@ func rescale(panel: Control, previous: float) -> void:
 	reflow()
 	save_layout()
 
-func toggle_fold(side: String) -> void:
+## Folds a sidebar to its compact rail or restores its width. `animate` (a
+## double-click on its gap) slides the edge as Cmd+B does: the frame on screen
+## holds until the workspace has reflowed, then the edge moves over it.
+func toggle_fold(side: String, animate := false) -> void:
+	# One sidebar folds at a time; another side's fold ends where it is going.
+	if animate and not _fold_side.is_empty() and _fold_side != side: _finish_slide()
+	var before: float = widths[side]
 	if widths[side] < COMPACT_WIDTH * side_scale(side):
 		widths[side] = expanded_widths[side]
 	else:
 		expanded_widths[side] = widths[side]
 		widths[side] = COLLAPSED_WIDTH * side_scale(side)
+	if not animate or not workspace_active or panels_hidden:
+		reflow()
+		save_layout()
+		return
+	# As toggle_panels: a new slide's first frame captures the workspace as
+	# displayed, so the workspace takes the new reservation only after it.
+	_held_reservation = not is_instance_valid(_slide)
+	_capture_slide(true)
+	if is_instance_valid(_slide):
+		# Keep the full list, clipped at the moving edge; reversed mid-way,
+		# the wider width is still the expanded one.
+		if _fold_side.is_empty(): _fold_visual = _reserved
+		_fold_width = maxf(maxf(before, widths[side]), _fold_width if _fold_side == side else 0.0)
+		_fold_side = side
+		if not _slide.moved.is_connected(_fold_moved): _slide.moved.connect(_fold_moved)
 	reflow()
+	if is_instance_valid(_slide):
+		if not _slide.capturing(): _release_reservation()
+		var columns := [column("left"), column("right")]
+		var wide := _column_rect(side, columns[0], columns[1], true).size.x + gap()
+		_slide.play_to(_reserved, side, wide)
+	else: _release_reservation()
 	save_layout()
+
+## The fold's edge moved: lay the bands out between the visible edges.
+func _fold_moved(visual: Vector4) -> void:
+	if _fold_side.is_empty(): return
+	_fold_visual = visual
+	reflow()
 
 static func _valid_key(key: String) -> bool:
 	return key in PANEL_KEYS or (key.begins_with("panel:") and key.length() > 6)
@@ -861,6 +927,8 @@ static func restore_open(host: Node) -> void:
 		if saved.get(spec.persistence_key, {}).get("open", spec.open): panel_window.open(host, name)
 
 func _reserve(insets: Vector4) -> void:
+	_reserved = insets
+	if _held_reservation: return
 	var hosts := _window_hosts()
 	for ref in _hosts:
 		var old = ref.get_ref()
@@ -869,4 +937,3 @@ func _reserve(insets: Vector4) -> void:
 	for host in hosts:
 		_hosts.append(weakref(host))
 		if is_instance_valid(host.workspace_view): host.workspace_view.set_dock_insets(insets)
-	_reserved = insets

@@ -25,13 +25,17 @@ func group(id: int, pane: int) -> Dictionary:
 func store() -> RefCounted:
 	return Views.new(cache_directory().path_join("views-%d.json" % Time.get_ticks_usec()))
 
-func test_last_connection_survives_restart_and_explicit_clear() -> void:
+func test_recent_connections_survive_restart_newest_first_and_explicit_forget() -> void:
 	var views := store()
 	var key := JSON.stringify(["ws://example.test:7183", "main"])
+	for other in ["a", "b", "c", "d"]: views.remember_connection(other)
 	views.remember_connection(key)
-	expect(Views.new(views.path).last_connection == key, "Last connection survives process recreation")
-	views.remember_connection("")
-	expect(Views.new(views.path).last_connection.is_empty(), "Explicit disconnect is persisted")
+	var reloaded: Array[String] = Views.new(views.path).recent_connections
+	expect(Array(reloaded) == [key, "d", "c", "b"], "The last %d servers survive process recreation, newest first" % Views.RECENT_LIMIT)
+	views.remember_connection("c")
+	expect(Array(Views.new(views.path).recent_connections) == ["c", key, "d", "b"], "Watching a server again moves it to the front")
+	views.forget_connection(key)
+	expect(key not in Views.new(views.path).recent_connections, "Explicit disconnect is persisted")
 	DirAccess.remove_absolute(views.path)
 
 func test_restart_restores_owner_ids_camera_and_pane_without_sharing_geometry() -> void:
@@ -184,11 +188,11 @@ func test_failed_save_retries_unchanged_state_and_preserves_prior_view() -> void
 	views.remember_connection("latest")
 	expect(views.save_pending and Views.warned_paths.has(views.path), "One reported outage keeps the save pending")
 	expect(service.history.size() == before + 1 and service.history.back().localization.title == "Workspace layout", "Repeated write failures produce one readable notification")
-	expect(Views.new(original_path).last_connection == "original", "A failed write preserves the prior view")
+	expect(Array(Views.new(original_path).recent_connections) == ["original"], "A failed write preserves the prior view")
 	DirAccess.remove_absolute(original_path)
 	views.remember_connection("latest")
 	expect(not views.save_pending and not Views.warned_paths.has(views.path), "A successful retry clears the warning")
-	expect(Views.new(views.path).last_connection == "latest", "An unchanged view is retried after storage recovers")
+	expect(Views.new(views.path).recent_connections.front() == "latest", "An unchanged view is retried after storage recovers")
 	DirAccess.remove_absolute(views.path)
 	DirAccess.remove_absolute(original_path)
 	app.notifications = previous_service

@@ -107,14 +107,26 @@ class Session:
             await self.call("agent.heartbeat", {})
             self._heartbeat_at = time.monotonic()
 
+    async def inbox_raw(self) -> list[dict]:
+        """Look at pending events. They stay queued until ack or forward."""
+        return await self._events("graph.inbox")
+
+    async def inbox(self) -> list[Event]:
+        return [Event.model_validate(event) for event in await self.inbox_raw()]
+
     async def take_raw(self) -> list[dict]:
-        result = await self.call("graph.take", {})
-        if not isinstance(result.get("events"), list):
-            raise ValueError("Invalid host inbox response")
-        return result["events"]
+        """Consume pending events: the host removes them and records them as
+        read from the inbox. They cannot be acknowledged or forwarded afterwards."""
+        return await self._events("graph.take")
 
     async def take(self) -> list[Event]:
         return [Event.model_validate(event) for event in await self.take_raw()]
+
+    async def _events(self, method: str) -> list[dict]:
+        result = await self.call(method, {})
+        if not isinstance(result.get("events"), list):
+            raise ValueError("Invalid host inbox response")
+        return result["events"]
 
     async def ack(self, event_id: str, status: str = "delivered"):
         await self.call("graph.ack", dict(event_id=event_id, status=status))

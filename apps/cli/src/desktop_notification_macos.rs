@@ -9,7 +9,7 @@ use objc2_foundation::{
     NSArray, NSDate, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSUserNotification,
     NSUserNotificationAction, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::{HashMap, HashSet}};
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
@@ -29,11 +29,12 @@ fn screen_locked() -> bool {
     };
     value.is_some_and(|v| unsafe { msg_send![&*v, boolValue] })
 }
-/// How often a waiting helper looks for its notification in the system's list.
+/// How often the helper looks for its notifications in the system's list.
 const VISIBLE_CHECK: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct State {
-    result: RefCell<Option<Value>>,
+    /// Clicks by notification identifier, taken by the serve loop.
+    results: RefCell<Vec<(String, Value)>>,
 }
 define_class!(
     #[unsafe(super(NSObject))]
@@ -57,18 +58,12 @@ define_class!(
                 .and_then(|a| a.identifier())
                 .and_then(|s| s.to_string().parse::<u32>().ok())
                 .unwrap_or(0);
-            *self.ivars().result.borrow_mut() = Some(json!({"clicked":true,"button":button}));
+            let id = notification.identifier().map(|id| id.to_string()).unwrap_or_default();
+            self.ivars().results.borrow_mut().push((id, json!({"clicked":true,"button":button})));
         }
     }
 );
-pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
-    notify_rust::set_application("dev.graffitty.terminal")?;
-    let delegate: Retained<Delegate> =
-        unsafe { msg_send![super(Delegate::alloc().set_ivars(State::default())), init] };
-    let center = NSUserNotificationCenter::defaultUserNotificationCenter();
-    unsafe {
-        center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    }
+fn notification(r: &Request) -> Retained<NSUserNotification> {
     let notification = NSUserNotification::new();
     notification.setIdentifier(Some(&NSString::from_str(&r.native_id)));
     notification.setTitle(Some(&NSString::from_str(&r.title)));
@@ -158,64 +153,118 @@ pub fn deliver(r: Request, close: mpsc::Receiver<()>) -> Result<Value> {
             }
         }
     }
-    center.deliverNotification(&notification);
-    let start = Instant::now();
-    let mut seen = false;
-    let mut visible = false;
-    let mut checked: Option<Instant> = None;
+    notification
+}
+
+struct Shown {
+    notification: Retained<NSUserNotification>,
+    start: Instant,
+    timeout: i64,
+    seen: bool,
+    visible: bool,
     // macOS keeps a notification out of the delivered list while the screen
     // is locked, so only unlocked time counts toward the delivery check.
-    let mut unlocked_since: Option<Instant> = None;
-    let mut was_locked = false;
+    unlocked_since: Option<Instant>,
+    was_locked: bool,
+}
+
+impl Shown {
+    /// How it ends now, if it does: cleared from the list, expired, or never delivered.
+    fn outcome(&self) -> Option<Value> {
+        if expired(self.start, self.timeout) || (self.seen && !self.visible) {
+            return Some(json!({"clicked":false}));
+        }
+        let missing = !self.seen && self.unlocked_since.is_some_and(|at| at.elapsed() > Duration::from_secs(10));
+        // A notification posted on the lock screen may never enter the list;
+        // that is not a permission problem.
+        match (missing, self.was_locked) {
+            (true, true) => Some(json!({"clicked":false})),
+            (true, false) => Some(json!({"error":"macOS did not deliver the notification; check Graffitty notification permission"})),
+            _ => None,
+        }
+    }
+}
+
+pub fn serve(commands: mpsc::Receiver<Command>) -> Result<()> {
+    notify_rust::set_application("dev.graffitty.terminal")?;
+    let delegate: Retained<Delegate> =
+        unsafe { msg_send![super(Delegate::alloc().set_ivars(State::default())), init] };
+    let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+    unsafe {
+        center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    }
+    let mut shown: HashMap<String, Shown> = HashMap::new();
+    let mut checked: Option<Instant> = None;
     loop {
-        // A helper waits as long as its notification stays in the system's
-        // list, which can be hours. Each pass frees what AppKit handed out.
-        let outcome = objc2::rc::autoreleasepool(|_| {
-            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.025));
-            if let Some(result) = delegate.ivars().result.borrow_mut().take() {
-                center.removeDeliveredNotification(&notification);
-                return Some(Ok(result));
+        // Each pass frees what AppKit handed out; the helper can run for hours.
+        let open = objc2::rc::autoreleasepool(|_| {
+            // Nothing shown: sleep until the app asks for something.
+            let wait = if shown.is_empty() {
+                Duration::MAX
+            } else {
+                NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.1));
+                Duration::ZERO
+            };
+            let open = receive(&commands, wait, |command| match command {
+                Command::Show(r) => {
+                    let notification = notification(&r);
+                    center.deliverNotification(&notification);
+                    shown.insert(r.native_id, Shown {
+                        notification, start: Instant::now(), timeout: r.timeout,
+                        seen: false, visible: false, unlocked_since: None, was_locked: false,
+                    });
+                }
+                Command::Close(native_id) => {
+                    if let Some(n) = shown.remove(&native_id) {
+                        center.removeDeliveredNotification(&n.notification);
+                        emit(&native_id, json!({"clicked":false}));
+                    }
+                }
+            });
+            for (native_id, result) in delegate.ivars().results.take() {
+                if let Some(n) = shown.remove(&native_id) {
+                    center.removeDeliveredNotification(&n.notification);
+                    emit(&native_id, result);
+                }
             }
             // Listing delivered notifications asks the notification service;
             // once a second notices a cleared notification soon enough.
-            if checked.is_none_or(|at| at.elapsed() >= VISIBLE_CHECK) {
+            if !shown.is_empty() && checked.is_none_or(|at| at.elapsed() >= VISIBLE_CHECK) {
                 checked = Some(Instant::now());
-                visible = center.deliveredNotifications().iter().any(|n| {
-                    n.identifier()
-                        .is_some_and(|id| id.to_string() == r.native_id)
-                });
-                if visible {
-                    seen = true;
+                let delivered: HashSet<String> = center
+                    .deliveredNotifications()
+                    .iter()
+                    .filter_map(|n| n.identifier().map(|id| id.to_string()))
+                    .collect();
+                let locked = screen_locked();
+                for (native_id, n) in shown.iter_mut() {
+                    n.visible = delivered.contains(native_id);
+                    n.seen |= n.visible;
+                    if locked {
+                        n.was_locked = true;
+                        n.unlocked_since = None;
+                    } else if n.unlocked_since.is_none() {
+                        n.unlocked_since = Some(Instant::now());
+                    }
                 }
-                if screen_locked() {
-                    was_locked = true;
-                    unlocked_since = None;
-                } else if unlocked_since.is_none() {
-                    unlocked_since = Some(Instant::now());
+            }
+            let ended: Vec<(String, Value)> = shown
+                .iter()
+                .filter_map(|(id, n)| if open { n.outcome() } else { Some(json!({"clicked":false})) }.map(|v| (id.clone(), v)))
+                .collect();
+            for (native_id, result) in ended {
+                if let Some(n) = shown.remove(&native_id) {
+                    // An undelivered one is not in the list to remove.
+                    if result.get("error").is_none() {
+                        center.removeDeliveredNotification(&n.notification);
+                    }
+                    emit(&native_id, result);
                 }
             }
-            if should_close(&close, start, r.timeout) || (seen && !visible) {
-                center.removeDeliveredNotification(&notification);
-                return Some(Ok(json!({"clicked":false})));
-            }
-            let missing =
-                !seen && unlocked_since.is_some_and(|at| at.elapsed() > Duration::from_secs(10));
-            if missing && was_locked {
-                // A notification posted on the lock screen may never enter the
-                // list; that is not a permission problem.
-                center.removeDeliveredNotification(&notification);
-                return Some(Ok(json!({"clicked":false})));
-            }
-            if missing {
-                return Some(Err(
-                    "macOS did not deliver the notification; check Graffitty notification permission"
-                        .into(),
-                ));
-            }
-            None
+            open
         });
-        if let Some(outcome) = outcome {
-            return outcome;
+        if !open {
+            return Ok(());
         }
     }
 }

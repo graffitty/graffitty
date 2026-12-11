@@ -12,8 +12,10 @@ var path: String
 var entries: Dictionary = {}
 ## Last session used per server, so reopening a saved server returns to it.
 var sessions: Dictionary = {}
-## Saved connection identity only; never credentials or a transient invite.
-var last_connection := ""
+## Saved connection identities, most recently watched first; never
+## credentials or a transient invite. Startup opens the first that connects.
+const RECENT_LIMIT := 4
+var recent_connections: Array[String] = []
 
 ## All windows saving remote-views.json update the same in-memory document.
 static func shared() -> RefCounted:
@@ -31,8 +33,11 @@ func _init(location := "", persistent := true) -> void:
 	if document is Dictionary and document.get("version") == VERSION and document.get("connections") is Dictionary:
 		entries = document.connections
 		if document.get("sessions") is Dictionary: sessions = document.sessions
-		if document.get("last_connection", "") is String:
-			last_connection = document.get("last_connection", "")
+		var recent: Variant = document.get("recent_connections", [])
+		if recent is Array:
+			for key in recent:
+				if key is String and not key.is_empty() and key not in recent_connections: recent_connections.append(key)
+			recent_connections.resize(mini(recent_connections.size(), RECENT_LIMIT))
 
 static func _key(transport: Node) -> String:
 	return JSON.stringify([transport.url.strip_edges().trim_suffix("/"), transport.workspace]).sha256_text()
@@ -45,8 +50,16 @@ func session(address: String) -> String:
 	return value if value is String else ""
 
 func remember_connection(key: String) -> void:
-	if last_connection == key and not save_pending: return
-	last_connection = key
+	if not recent_connections.is_empty() and recent_connections[0] == key and not save_pending: return
+	recent_connections.erase(key)
+	recent_connections.push_front(key)
+	recent_connections.resize(mini(recent_connections.size(), RECENT_LIMIT))
+	_save()
+
+## An explicit disconnect or removal: startup no longer opens this server.
+func forget_connection(key: String) -> void:
+	if key not in recent_connections and not save_pending: return
+	recent_connections.erase(key)
 	_save()
 
 func remember_session(transport: Node) -> void:
@@ -128,7 +141,7 @@ static func _navigation(value: Variant) -> bool:
 func _save() -> void:
 	if path.is_empty(): return
 	save_pending = true
-	var document := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "last_connection": last_connection})
+	var document := JSON.stringify({"version": VERSION, "connections": entries, "sessions": sessions, "recent_connections": recent_connections})
 	var failure: Dictionary = ClassDB.class_call_static("RemoteClientCore", "save_view", ProjectSettings.globalize_path(path), document)
 	if not failure.is_empty():
 		_save_failed(failure)

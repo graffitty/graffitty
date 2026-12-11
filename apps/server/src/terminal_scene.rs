@@ -133,24 +133,33 @@ impl Replication {
         self.assets.push_back((session, asset, 0));
         Ok(())
     }
+    /// Whether the client has the whole scene of `session` at `generation`
+    /// or later.
+    pub fn delivered(&self, session: u64, generation: u64) -> bool {
+        self.cursors.get(&session).is_some_and(|c| c.generation >= generation)
+    }
     pub fn forget(&mut self, session: u64) {
         self.cursors.remove(&session);
     }
     pub fn terminal(&mut self, session: &mut Session) -> Result<Option<Vec<u8>>, Error> {
         if !self.flow.available() { return Ok(None); }
         let cursor = self.cursors.entry(session.id).or_default();
+        // During a synchronized-output block (DEC mode 2026) the client gets
+        // the scene from just before it; the block arrives whole once it ends.
+        let (target, generation) = session.sync_hold()
+            .map_or((session.revision, session.scene_generation), |h| (h.revision, h.generation));
         // Never replay an obsolete unfinished delta when a complete current
         // state is available. Finish snapshots to guarantee progress even under
         // continuous output; the next transaction samples the latest owner.
         if session.scene_ready() && cursor.pending.as_ref().is_some_and(|p|
-            !p.snapshot && p.revision != session.revision) {
+            !p.snapshot && p.revision != target) {
             cursor.pending = None;
             cursor.resnapshot = true;
         }
         if cursor.pending.is_none()
             && (cursor.resnapshot
-                || cursor.revision != session.revision
-                || cursor.generation != session.scene_generation)
+                || cursor.revision != target
+                || cursor.generation != generation)
         {
             let behind = session
                 .presentation_chunks
@@ -158,7 +167,7 @@ impl Replication {
                 .is_some_and(|(r, _)| cursor.revision + 1 < *r);
             let snapshot = cursor.resnapshot
                 || cursor.revision == 0
-                || cursor.generation != session.scene_generation
+                || cursor.generation != generation
                 || behind
                 // A few missed revisions can be tiny scrolling deltas.
                 // Replacing those with the entire scrollback amplifies
@@ -168,29 +177,33 @@ impl Replication {
                 // Keep one chunk of deltas; collapse larger redraw backlogs.
                 || checkpoint_backlog(
                     session.presentation_chunks.iter()
-                        .filter(|(r, _)| *r > cursor.revision)
+                        .filter(|(r, _)| *r > cursor.revision && *r <= target)
                         .map(|(_, bytes)| bytes.len()).sum(),
                     session.scene_ready(),
                 );
             // A checkpoint cannot serialize an unfinished control string. Live
             // projected text can still flow while an image is being received.
-            if snapshot && !session.scene_ready() {
+            // A held scene has a snapshot only after a resize; others wait.
+            if snapshot && session.sync_hold().map_or(!session.scene_ready(), |h| h.snapshot.is_none()) {
                 return Ok(None);
             }
             cursor.resnapshot = false;
-            let mut bytes = if snapshot {
-                session.scene_checkpoint()?
-            } else {
-                Arc::new(
+            let mut bytes = match session.sync_hold() {
+                Some(h) if snapshot => h.snapshot.clone().unwrap(),
+                None if snapshot => session.scene_checkpoint()?,
+                _ => Arc::new(
                     session
                         .presentation_chunks
                         .iter()
-                        .filter(|(r, _)| *r > cursor.revision)
+                        .filter(|(r, _)| *r > cursor.revision && *r <= target)
                         .flat_map(|(_, bytes)| bytes.iter().copied())
                         .collect(),
-                )
+                ),
             };
-            let graphics = session.scene_graphics()?;
+            let graphics = match session.sync_hold() {
+                Some(h) => h.graphics.clone().unwrap_or_else(|| cursor.graphics.clone()),
+                None => session.scene_graphics()?,
+            };
             let metadata = if snapshot || cursor.graphics != graphics {
                 serde_json::to_vec(&graphics)?
             } else {
@@ -203,9 +216,9 @@ impl Replication {
             cursor.pending = Some(Pending {
                 bytes,
                 offset: 0,
-                revision: session.revision,
+                revision: target,
                 base: cursor.revision,
-                generation: session.scene_generation,
+                generation,
                 snapshot,
                 graphics,
                 columns: session.columns,
@@ -404,6 +417,151 @@ mod tests {
         flow.tag(&mut header, CHUNK);
         assert!(!flow.available(), "A full chunk exhausts the remaining byte budget");
         assert!(flow.bytes <= CHUNK * 2);
+    }
+
+    /// One owner, one client cursor, output in exactly the chunks sent.
+    struct Scene {
+        session: Session,
+        output: std::sync::mpsc::SyncSender<Vec<u8>>,
+        replication: Replication,
+    }
+    impl Scene {
+        fn new() -> Self {
+            let mut session = Session::new(1, 1, "sync-output", "/bin/sh", "private", "capability",
+                "graffitty", None, None).unwrap();
+            let output = session.scripted_output();
+            let mut scene = Scene { session, output, replication: Replication::default() };
+            assert!(scene.frames()[0].0["scene"]["snapshot"].as_bool().unwrap());
+            scene
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.output.send(bytes.to_vec()).unwrap();
+            self.session.poll();
+        }
+        /// Every committed transaction the client receives now: header, payload.
+        fn frames(&mut self) -> Vec<(serde_json::Value, Vec<u8>)> {
+            let mut frames: Vec<(serde_json::Value, Vec<u8>)> = Vec::new();
+            let mut open = false;
+            while let Some(packet) = self.replication.terminal(&mut self.session).unwrap() {
+                assert_eq!(&packet[..4], b"GRT2");
+                let length = u32::from_le_bytes(packet[4..8].try_into().unwrap()) as usize;
+                let header: serde_json::Value = serde_json::from_slice(&packet[8..8 + length]).unwrap();
+                let payload = &packet[8 + length..];
+                if open { frames.last_mut().unwrap().1.extend_from_slice(payload); }
+                else { frames.push((header.clone(), payload.to_vec())); }
+                open = !header["scene"]["commit"].as_bool().unwrap();
+            }
+            assert!(!open, "A transaction stopped half sent");
+            frames
+        }
+        fn text(&mut self) -> String {
+            let frames = self.frames();
+            assert_eq!(frames.len(), 1, "Expected exactly one frame");
+            String::from_utf8_lossy(&frames[0].1).into_owned()
+        }
+    }
+
+    #[test]
+    fn synchronized_output_reaches_clients_as_one_finished_frame() {
+        let mut scene = Scene::new();
+        scene.write(b"OLD_FRAME");
+        assert!(scene.text().contains("OLD_FRAME"));
+        // Bytes before the block in the same chunk are not held.
+        scene.write(b"BEFORE\x1b[?2026h\x1b[2J\x1b[HHALF");
+        let before = scene.text();
+        assert!(before.contains("BEFORE") && !before.contains("\x1b[2J") && !before.contains("HALF"), "{before:?}");
+        scene.write(b"_DRAWN");
+        assert!(scene.frames().is_empty(), "No frame while the block is open");
+        scene.write(b" FINAL\x1b[?2026l");
+        let finished = scene.text();
+        assert!(finished.contains("\x1b[2J\x1b[HHALF") && finished.contains("_DRAWN FINAL"), "{finished:?}");
+        assert!(scene.frames().is_empty());
+        // The owner VT never waits: text reads see the live screen.
+        assert!(scene.session.text(false).unwrap().contains("HALF_DRAWN FINAL"));
+    }
+
+    #[test]
+    fn a_block_that_ends_and_restarts_in_one_chunk_shows_its_finished_frame() {
+        let mut scene = Scene::new();
+        scene.write(b"\x1b[?2026h\x1b[2JFIRST\x1b[?2026l\x1b[?2026h\x1b[2JSECOND");
+        let text = scene.text();
+        assert!(text.contains("FIRST") && !text.contains("SECOND"), "{text:?}");
+        scene.write(b"\x1b[?2026l");
+        assert!(scene.text().contains("SECOND"));
+    }
+
+    #[test]
+    fn a_block_that_never_ends_shows_after_the_timeout() {
+        let mut scene = Scene::new();
+        scene.write(b"\x1b[?2026h\x1b[2JSTUCK");
+        assert!(scene.frames().is_empty());
+        std::thread::sleep(crate::session::SYNC_TIMEOUT + std::time::Duration::from_millis(50));
+        scene.session.poll();
+        let text = scene.text();
+        // Replicas leave the mode with the owner.
+        assert!(text.contains("STUCK") && text.ends_with("\x1b[?2026l"), "{text:?}");
+        assert!(scene.session.sync_hold().is_none());
+        // Output after the timeout flows until the program starts another block.
+        scene.write(b"LATER");
+        assert!(scene.text().contains("LATER"));
+        scene.write(b"\x1b[?2026h\x1b[2JNEXT");
+        assert!(scene.frames().is_empty());
+    }
+
+    #[test]
+    fn resize_ends_a_block_and_its_scene_reaches_the_client() {
+        let mut scene = Scene::new();
+        scene.write(b"\x1b[?2026h\x1b[2JHALF");
+        assert!(scene.frames().is_empty());
+        scene.session.resize(40, 10).unwrap();
+        let generation = scene.session.scene_generation;
+        assert!(!scene.replication.delivered(1, generation));
+        let frames = scene.frames();
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].0["scene"]["snapshot"].as_bool().unwrap());
+        assert_eq!(frames[0].0["columns"], 40);
+        assert!(scene.replication.delivered(1, generation), "layout_applied can follow");
+    }
+
+    #[test]
+    fn a_block_started_after_a_resize_still_delivers_the_reflowed_scene() {
+        let mut scene = Scene::new();
+        scene.write(b"REFLOWED");
+        scene.frames();
+        scene.session.resize(40, 10).unwrap();
+        let generation = scene.session.scene_generation;
+        // The program's SIGWINCH redraw starts before this client is served.
+        scene.write(b"\x1b[?2026h\x1b[2JREDRAW");
+        let frames = scene.frames();
+        assert_eq!(frames.len(), 1);
+        let text = String::from_utf8_lossy(&frames[0].1);
+        assert!(frames[0].0["scene"]["snapshot"].as_bool().unwrap());
+        assert!(text.contains("REFLOWED") && !text.contains("REDRAW"), "{text:?}");
+        assert!(scene.replication.delivered(1, generation), "layout_applied is not held");
+        scene.write(b"\x1b[?2026l");
+        assert!(scene.text().contains("REDRAW"));
+    }
+
+    #[test]
+    fn a_new_client_during_a_block_never_sees_it_half_drawn() {
+        let mut scene = Scene::new();
+        scene.write(b"SETTLED");
+        scene.frames();
+        // The first block at this scene generation keeps a snapshot of the
+        // frame before it, so a client that joins now starts from that.
+        scene.write(b"\x1b[?2026h\x1b[2JHALF");
+        let mut early = Replication::default();
+        let packet = early.terminal(&mut scene.session).unwrap().unwrap();
+        let text = String::from_utf8_lossy(&packet);
+        assert!(text.contains("SETTLED") && !text.contains("HALF"), "{text:?}");
+        scene.write(b"\x1b[?2026l");
+        // Later blocks keep no snapshot: a client that joins waits for the end.
+        scene.write(b"\x1b[?2026h\x1b[2JAGAIN");
+        let mut late = Replication::default();
+        assert!(late.terminal(&mut scene.session).unwrap().is_none());
+        scene.write(b"\x1b[?2026l");
+        let packet = late.terminal(&mut scene.session).unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&packet).contains("AGAIN"));
     }
 
 }

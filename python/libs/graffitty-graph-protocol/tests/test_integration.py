@@ -112,14 +112,14 @@ def test_real_graph_round_trip_and_lifecycle(tmp_path, language):
         rpc(1, "graph.connect", **{"from": "t1", "from_port": "turn_completed", "to": "t3", "to_port": "in"})
         rpc(3, "graph.connect", **{"from": "t3", "from_port": "out", "to": "t4", "to_port": "in"})
         rpc(1, "agent.event", provider="claude", event="Stop", text="hello graph")
-        events = wait(lambda: rpc(4, "graph.take")["events"], processes)
+        events = wait(lambda: rpc(4, "graph.inbox")["events"], processes)
         assert len(events) == 1
         event = events[0]
         assert event["text"] == "HELLO GRAPH"
         assert event["sessions"][0]["path"] == str(transcript)
         assert event["sessions"][0]["checkpoint"]["byte_offset"] == transcript.stat().st_size
         assert event["origin"]["source"] == "t1" and event["caused_by"] == event["origin"]["event_id"]
-        wait(lambda: not rpc(3, "graph.take")["events"], processes)
+        wait(lambda: not rpc(3, "graph.inbox")["events"], processes)
         rpc(4, "graph.ack", event_id=event["event_id"], status="delivered")
         # The same SDK forwards a Manual Prompt-style source without a session.
         # Reusing the agent pane also checks stale transcript metadata is cleared.
@@ -127,10 +127,10 @@ def test_real_graph_round_trip_and_lifecycle(tmp_path, language):
         rpc(1, "agent.register", name="Manual Prompt", inputs=[], outputs=[dict(id="out")])
         rpc(1, "graph.connect", **{"from":"t1", "from_port":"out", "to":"t3", "to_port":"in"})
         rpc(1, "graph.emit", output="out", text="manual prompt", payload={"text":"manual prompt"})
-        forwarded = wait(lambda: rpc(4, "graph.take")["events"], processes)[0]
+        forwarded = wait(lambda: rpc(4, "graph.inbox")["events"], processes)[0]
         assert forwarded["text"] == "MANUAL PROMPT" and forwarded["sessions"] == []
         assert forwarded["origin"]["source"] == "t1"
-        wait(lambda: not rpc(3, "graph.take")["events"], processes)
+        wait(lambda: not rpc(3, "graph.inbox")["events"], processes)
         node.send_signal(signal.SIGTERM)
         assert node.wait(timeout=8) == 0
         assert next(n for n in rpc(1, "graph.list")["nodes"] if n["node"] == "t3")["status"] == "offline"

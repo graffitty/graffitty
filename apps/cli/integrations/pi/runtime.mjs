@@ -51,7 +51,7 @@ export class PiIntegration {
     }
     await session.observeStatus(snapshot.waiting ? "waiting" : snapshot.idle ? "idle" : "busy");
     if (snapshot.closing) return;
-    const events = await session.take();
+    const events = await session.inbox();
     for (const id of this.pending.keys()) if (!events.some(event => event.event_id === id)) this.pending.delete(id);
     for (const event of events) {
       const id = event.event_id;

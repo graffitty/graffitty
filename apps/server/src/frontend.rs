@@ -23,7 +23,18 @@ pub fn handles(method: &str) -> bool {
             | "chromium.select"
             | "chromium.present"
             | "chromium.create"
-    ) || method.starts_with("tiling.")
+            | "tiling.view"
+            | "tiling.focus"
+    )
+}
+
+/// Presentation methods with no server fallback: without a window showing
+/// the session they fail with `frontend_unavailable`.
+pub fn needs_window(method: &str) -> bool {
+    handles(method) && !matches!(
+        method,
+        "navigator.focus" | "identify" | "window.set_title" | "tab.set_title" | "chromium.create"
+    )
 }
 
 /// Recovery checkpoints and terminal text capture are owned by the server.
@@ -48,8 +59,20 @@ pub struct Broker {
     generations: HashMap<u64, u64>,
     pending: BTreeMap<u64, Pending>,
     sequence: u64,
+    /// Clients that typed into each workspace, most recent last.
+    typed: HashMap<String, Vec<u64>>,
 }
 impl Broker {
+    /// A window sent keyboard input to a terminal in this workspace.
+    pub fn note_input(&mut self, workspace: &str, client: u64) {
+        let typed = self.typed.entry(workspace.into()).or_default();
+        typed.retain(|id| *id != client);
+        typed.push(client);
+    }
+    /// Clients that typed into this workspace, most recent first.
+    pub fn typed(&self, workspace: &str) -> impl Iterator<Item = u64> + '_ {
+        self.typed.get(workspace).into_iter().flat_map(|typed| typed.iter().rev().copied())
+    }
     pub fn has_owner(&self, workspace: &str) -> bool {
         self.owners
             .get(workspace)
@@ -70,20 +93,21 @@ impl Broker {
         }
         owners.front() == Some(&client)
     }
+    /// Sends the request to the first `preferred` window registered for the
+    /// workspace, or else the first registered one.
     pub fn enqueue(
         &mut self,
         workspace: &str,
         session: u64,
         value: &Value,
         reply: SyncSender<Value>,
+        preferred: &[u64],
     ) -> Result<(), &'static str> {
         if self.pending.len() >= MAX_PENDING {
             return Err("Too many pending frontend requests");
         }
-        let owner = self
-            .owners
-            .get(workspace)
-            .and_then(|o| o.front())
+        let owners = self.owners.get(workspace).ok_or("No local presentation frontend is connected")?;
+        let owner = preferred.iter().find(|client| owners.contains(client)).or(owners.front())
             .copied()
             .ok_or("No local presentation frontend is connected")?;
         self.sequence += 1;
@@ -136,6 +160,10 @@ impl Broker {
     }
     pub fn disconnect(&mut self, client: u64) {
         self.generations.remove(&client);
+        for typed in self.typed.values_mut() {
+            typed.retain(|id| *id != client);
+        }
+        self.typed.retain(|_, typed| !typed.is_empty());
         for owners in self.owners.values_mut() {
             owners.retain(|id| *id != client);
         }
@@ -185,8 +213,7 @@ mod tests {
                 "one",
                 7,
                 &json!({"id":"cli","method":"identify","params":{}}),
-                tx,
-            )
+                tx, &[])
             .unwrap();
         assert!(broker.events("one", 11).is_empty());
         assert!(broker.events("two", 10).is_empty());
@@ -235,11 +262,11 @@ mod tests {
         let mut receivers = vec![];
         for id in 0..MAX_PENDING {
             let (tx, rx) = mpsc::sync_channel(1);
-            broker.enqueue("one", 7, &json!({"id":id}), tx).unwrap();
+            broker.enqueue("one", 7, &json!({"id":id}), tx, &[]).unwrap();
             receivers.push(rx);
         }
         let (tx, _) = mpsc::sync_channel(1);
-        assert!(broker.enqueue("one", 7, &json!({}), tx).is_err());
+        assert!(broker.enqueue("one", 7, &json!({}), tx, &[]).is_err());
         assert_eq!(broker.events("one", 10).len(), 8);
         broker.disconnect(10);
         assert!(broker.has_owner("one"));
@@ -249,7 +276,7 @@ mod tests {
                 .all(|rx| rx.try_recv().unwrap()["error"]["code"] == "frontend_closed")
         );
         let (tx, rx) = mpsc::sync_channel(1);
-        broker.enqueue("one", 7, &json!({}), tx).unwrap();
+        broker.enqueue("one", 7, &json!({}), tx, &[]).unwrap();
         assert_eq!(broker.events("one", 11).len(), 1);
         broker.expire(|_, _| false);
         assert_eq!(rx.try_recv().unwrap()["error"]["code"], "frontend_timeout");
@@ -257,11 +284,33 @@ mod tests {
         assert!(!broker.has_owner("one"));
     }
     #[test]
+    fn requests_go_to_the_window_that_typed_and_fall_back_to_the_first() {
+        let mut broker = Broker::default();
+        broker.register("one", 10, 1);
+        broker.register("one", 11, 1);
+        let send = |broker: &mut Broker, preferred: &[u64]| {
+            let (tx, _rx) = mpsc::sync_channel(1);
+            broker.enqueue("one", 7, &json!({}), tx, preferred).unwrap();
+            [10, 11, 12].into_iter().find(|client| !broker.events("one", *client).is_empty())
+        };
+        assert_eq!(send(&mut broker, &[11]), Some(11), "The window that typed answers");
+        // A remote client typed last: it cannot answer, so the next one does.
+        broker.note_input("one", 11);
+        broker.note_input("one", 12);
+        let typed: Vec<_> = broker.typed("one").collect();
+        assert_eq!(typed, [12, 11]);
+        assert_eq!(send(&mut broker, &typed), Some(11));
+        // With no window that typed, the first registered one answers.
+        broker.disconnect(11);
+        assert_eq!(broker.typed("one").collect::<Vec<_>>(), [12]);
+        assert_eq!(send(&mut broker, &[11, 12]), Some(10));
+    }
+    #[test]
     fn elapsed_requests_release_capacity_and_cannot_reply_later() {
         let mut broker = Broker::default();
         broker.register("one", 1, 1);
         let (tx, rx) = mpsc::sync_channel(1);
-        broker.enqueue("one", 7, &json!({}), tx).unwrap();
+        broker.enqueue("one", 7, &json!({}), tx, &[]).unwrap();
         broker.pending.get_mut(&1).unwrap().started = Instant::now() - TIMEOUT;
         broker.expire(|_, _| true);
         assert_eq!(rx.try_recv().unwrap()["error"]["code"], "frontend_timeout");
@@ -273,14 +322,14 @@ mod tests {
         let mut broker = Broker::default();
         broker.register("one", 10, 1);
         let (tx, rx) = mpsc::sync_channel(1);
-        broker.enqueue("one", 7, &json!({}), tx).unwrap();
+        broker.enqueue("one", 7, &json!({}), tx, &[]).unwrap();
         let stale = broker.events("one", 10).pop().unwrap();
         assert_eq!(stale["generation"], 1);
         broker.disconnect(10);
         assert_eq!(rx.try_recv().unwrap()["error"]["code"], "frontend_closed");
         broker.register("one", 10, 3);
         let (tx, _) = mpsc::sync_channel(1);
-        broker.enqueue("one", 7, &json!({}), tx).unwrap();
+        broker.enqueue("one", 7, &json!({}), tx, &[]).unwrap();
         assert_eq!(broker.events("one", 10)[0]["generation"], 3);
         assert!(
             broker

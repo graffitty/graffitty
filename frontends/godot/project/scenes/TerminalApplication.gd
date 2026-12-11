@@ -135,6 +135,17 @@ func show_servers(source: Node) -> Node:
 	return manager
 
 ## Connect a saved server without showing the Servers window.
+## A starting connection's progress text for `url`, from any window's servers
+## manager (see DesktopServers.progress); empty when none is starting.
+func server_progress(url: String) -> String:
+	for host in hosts:
+		if not is_instance_valid(host): continue
+		var manager: Node = host.get_window().get_node_or_null("Servers")
+		if manager != null:
+			var text: String = manager.progress(url)
+			if not text.is_empty(): return text
+	return ""
+
 func connect_server(source: Node, url: String) -> void:
 	servers_window(source).connect_server(source, url)
 
@@ -304,6 +315,8 @@ var primary_app := false
 ## This launch was handed to the app already running and is exiting before it
 ## shows a window or attaches to the server.
 var forwarded := false
+## Why the running app did not take this launch; shown once in the first window.
+var handover_failure := ""
 
 
 ## Desktop runs one app per session server (crates/graph-protocol/src/application.rs).
@@ -341,7 +354,9 @@ func _hand_over_launch() -> int:
 			printerr("Graffitty is already running and refused this launch: " + str(gate.message))
 			return 1
 	# Not answered: run on our own rather than leave the user with nothing.
-	push_warning("The running Graffitty did not answer (%s); starting another app" % str(gate.message))
+	# The first window shows it as a notification (register_host).
+	handover_failure = str(gate.message)
+	print("The running Graffitty did not answer (%s); starting another app" % handover_failure)
 	return -1
 
 
@@ -537,19 +552,23 @@ func set_fit_main_view(enabled: bool) -> void:
 		host._update_menu()
 
 
+## The options that pick client.toml and remembered.toml.
+func config_args() -> PackedStringArray:
+	return OS.get_cmdline_user_args()
+
+
+## client.toml's `[touch] scroll_fingers`, else the last View → Terminal Touch
+## Scrolling choice (remembered.toml), as the GPUI client reads it.
 func _load_terminal_touch_scroll_fingers() -> int:
-	var config := ConfigFile.new()
-	if config.load(presentation_path()) != OK:
-		return 1
-	var value: Variant = config.get_value("touch", "terminal_scroll_fingers", 1)
-	return value if value is int and value in [1, 3] else 1
+	var value := int(preload("res://config/UserConfig.gd").touch_config(config_args()).scroll_fingers)
+	return value if value in [1, 3] else 1
 
 
 func set_terminal_touch_scroll_fingers(count: int) -> void:
 	if count not in [1, 3]:
 		return
 	terminal_touch_scroll_fingers = count
-	_save_presentation()
+	preload("res://config/UserConfig.gd").remember(config_args(), {"touch": {"scroll_fingers": count}})
 	for host in hosts:
 		if is_instance_valid(host):
 			host._update_menu()
@@ -558,7 +577,6 @@ func set_terminal_touch_scroll_fingers(count: int) -> void:
 func _save_presentation() -> void:
 	var config := ConfigFile.new()
 	config.set_value("main_view", "fit_to_window", fit_main_view)
-	config.set_value("touch", "terminal_scroll_fingers", terminal_touch_scroll_fingers)
 	var path := presentation_path()
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	if config.save(path + ".tmp") != OK or DirAccess.rename_absolute(path + ".tmp", path) != OK:
@@ -593,6 +611,8 @@ func register_host(host: Node) -> void:
 		get_tree().auto_accept_quit = false
 		get_tree().root.gui_embed_subwindows = preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 	hosts.append(host)
+	# Deferred: the host adds its notification overlay after registering.
+	if not handover_failure.is_empty(): _post_handover_failure.call_deferred(host)
 	mods.watch_host(host)
 	mods.queue_refresh()
 	agent_attention.watch_host(host)
@@ -623,6 +643,15 @@ func refresh_remote_access() -> Error:
 
 ## The owner may already share by configuration. Until it answers, the menu
 ## cannot know, so report the state as busy and refresh menus afterward.
+func _post_handover_failure(host: Node) -> void:
+	if handover_failure.is_empty() or not is_instance_valid(host): return
+	var reason := handover_failure
+	handover_failure = ""
+	notifications.post(tr("Started another Graffitty"),
+		tr("The running Graffitty did not answer, so this window runs separately.") + "\n" + reason,
+		host, "warning", 20.0, "handover-failed", {"title": "Started another Graffitty"})
+
+
 func _sync_remote_access() -> void:
 	remote_access_busy = true
 	await refresh_remote_access()

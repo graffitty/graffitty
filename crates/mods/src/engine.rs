@@ -48,6 +48,7 @@ const BEHAVIORS: &[&str] = &[
     "mode",
     "spin",
     "frames",
+    "highlight",
     "loop",
     "transition",
     "spring",

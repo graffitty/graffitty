@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import pathlib
 import plistlib
 import shutil
@@ -88,8 +89,8 @@ def assemble(godot: pathlib.Path, output: pathlib.Path) -> None:
         "CFBundleDisplayName": "Graffitty",
         "CFBundleIconFile": "Graffitty.icns",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.0.14",
-        "CFBundleVersion": "14",
+        "CFBundleShortVersionString": "0.0.15",
+        "CFBundleVersion": "15",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSServices": [{
@@ -141,7 +142,9 @@ def assemble(godot: pathlib.Path, output: pathlib.Path) -> None:
                 "--force",
                 "--deep",
                 "--sign",
-                "-",
+                # A fixed identity keeps macOS privacy grants (Screen Recording,
+                # Accessibility) across rebuilds; ad hoc signatures lose them.
+                os.environ.get("GRAFFITTY_MACOS_SIGN_IDENTITY") or "-",
                 "--options",
                 "runtime",
                 "--entitlements",

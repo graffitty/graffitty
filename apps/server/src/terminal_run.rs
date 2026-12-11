@@ -76,7 +76,7 @@ fn optional_string(params: &Value, key: &str) -> Result<Option<String>, Error> {
     }
 }
 
-fn reject_unknown(params: &Value, allowed: &[&str]) -> Result<(), Error> {
+pub(crate) fn reject_unknown(params: &Value, allowed: &[&str]) -> Result<(), Error> {
     let object = params.as_object().ok_or_else(|| api::error("invalid_params", "Expected object params"))?;
     if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(api::error("invalid_params", &format!("Unsupported parameter: {key}")));
@@ -119,7 +119,7 @@ fn resolve_pane(server: &Server, workspace: &str, tab: u64, caller: u64, target:
     Ok(key)
 }
 
-fn apply_layout(server: &mut Server, workspace: &str, tab: u64, layout: TabLayout) -> Result<(), Error> {
+pub(crate) fn apply_layout(server: &mut Server, workspace: &str, tab: u64, layout: TabLayout) -> Result<(), Error> {
     workspace::sync(server, workspace)?;
     let revision = server.workspace_state.snapshot(workspace).revision;
     server.workspace_state.edit(workspace, revision, Edit::Tab { tab, layout, settings: None })?;

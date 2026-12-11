@@ -18,7 +18,7 @@ async def main():
             name="Print messages", inputs=[InputPort(id="in")], outputs=[]))
         while True:
             await session.heartbeat()
-            for event in await session.take():
+            for event in await session.inbox():
                 print(event.text, flush=True)
                 await session.ack(event.event_id)
             await asyncio.sleep(0.1)

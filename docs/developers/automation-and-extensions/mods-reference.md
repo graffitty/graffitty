@@ -48,6 +48,7 @@ drag it to move or dock. Desktop floating panels use native windows; Android emb
 | Interaction | `id`, `tooltip`, `tooltip_on_truncate` (show the full text when `truncate` adds an ellipsis), `on_click`, `on_mouse_down`, `on_mouse_move` |
 | Scrolling | `overflow_x_scroll()` or `overflow_x_scrollbar()` for horizontal scrolling, `overflow_y_scroll()` or `overflow_y_scrollbar()` for vertical scrolling. Chain both axes when needed. |
 | Animation | `.spin(900)`, `.frames(["⠋", "⠙"], 90)` |
+| Highlight | `text(label).highlight([0, 3], "#ffd078")` colours those characters (Unicode positions) without reshaping or moving the line. Use it for search matches instead of splitting text into separate children. |
 
 Give the container a bounded size and its scrolling children a width or height
 they keep, for example with `.flex_none()`. The dominant axis of a swipe selects

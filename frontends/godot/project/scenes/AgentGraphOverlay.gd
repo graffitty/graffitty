@@ -727,10 +727,8 @@ func _draw_sheet_links(painter: Node2D) -> void:
 			continue
 		if tools.preview_detached(link_key(link)): continue
 		var points: PackedVector2Array = link.points
-		var alpha := 1.0 if tools.related(link) else 0.22
 		var paused := _edge_paused(graph.edges.get(link_key(link), {}))
 		var color := Color("80909e") if paused else socket_color(link.get("from_socket", link.source), true)
-		color.a = alpha
 		var width := (2.5 if tools.hovered == link_key(link) else 1.5) * maxf(1.0, 1.0 / _wire_screen_scale)
 		var draw_path: bool = tools.visual().routes.get(link_key(link), []).is_empty()
 		var pattern := wire_pattern(graph.edges.get(link_key(link), {}))
@@ -749,14 +747,9 @@ func _draw_sheet_links(painter: Node2D) -> void:
 		segment.edges = segment.edges.filter(func(key): return not compact_nodes.has(graph.edges[key].from))
 		if segment.edges.is_empty(): continue
 		if not tools.visual().reroutes.has(segment.from) and not tools.visual().reroutes.has(segment.to): continue
-		var related := false
-		for key in segment.edges:
-			var edge: Dictionary = graph.edges[key]
-			related = related or tools.related({"source": edge.from, "target": edge.to, "key": key, "from_socket": Ports.endpoint(edge, true), "to_socket": Ports.endpoint(edge, false)})
 		var first_edge: Dictionary = graph.edges[segment.edges[0]]
 		var paused: bool = segment.edges.all(func(key): return _edge_paused(graph.edges[key]))
 		var color := Color("80909e") if paused else socket_color(Ports.endpoint(first_edge, true), true)
-		color.a = 1.0 if related else 0.22
 		if painter.frozen:
 			color.a *= tools.segment_dim(_layout_project.call(segment.points[0]), _layout_project.call(segment.points[-1]))
 		var dashed: bool = segment.edges.all(func(key): return wire_pattern(graph.edges[key]) != "solid")
@@ -771,7 +764,6 @@ func _draw_compact_bundle(painter: Node2D, bundle: String, link: Dictionary, mem
 		if tools.preview_detached(key): continue
 		var edge: Dictionary = graph.edges.get(key, {})
 		var color := socket_color(Ports.endpoint(edge, true), true)
-		color.a = 1.0 if tools.related(link) else 0.22
 		styles.append([color, wire_pattern(edge)])
 	if styles.is_empty(): return
 	# Compact bundles carry several colors and must stay readable zoomed out.
@@ -862,7 +854,14 @@ func _draw_body() -> void:
 		draw_arc(target, 9, 0, TAU, 24, Color("c5f5e4") if valid else Color("ffd47a"), 2, true)
 
 
+## Neutral preview: a combined port has not chosen its output yet; the drop asks.
+const UNCHOSEN_WIRE := Color("8b949c")
+
+
 func draw_preview_wire(points: PackedVector2Array, source: String, previous_edge: Dictionary = {}) -> void:
+	if previous_edge.is_empty() and compact_nodes.has(Ports.node_id(source)):
+		draw_wire(self, points, UNCHOSEN_WIRE, 3, false, false)
+		return
 	var mode := Ports.mode(graph.nodes.get(Ports.node_id(source), {}), Ports.port_id(source))
 	var edge := previous_edge.duplicate()
 	if not mode.is_empty():

@@ -11,7 +11,7 @@ export default function (pi, { home, Type }) {
   let events = [];
   let observer;
   const runtime = new PiIntegration(rpc, home, (request) => {
-    // Recheck after graph.take: never edit drafts, steer an active run or put
+    // Recheck after graph.inbox: never edit drafts, steer an active run or put
     // revocable graph work into Pi's non-cancellable follow-up queue.
     const accepted = !closing && !waiting && context.isIdle() && !context.hasPendingMessages()
       && request.sessionID === context.sessionManager.getSessionId();

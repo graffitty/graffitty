@@ -46,7 +46,10 @@ impl Upload {
     }
     pub fn accept(&mut self, response: &Value) -> Result<Option<String>> {
         if let Some(error) = response.get("error") { bail!("{}", error["message"].as_str().unwrap_or("File upload failed")); }
-        let receipt: Receipt = serde_json::from_value(response["result"].clone())?;
+        // A lost connection or timeout answers with a transport error, not a receipt.
+        if response["type"] == "error" { bail!("{}", response["message"].as_str().unwrap_or("File upload failed")); }
+        let Some(result) = response.get("result").filter(|result| !result.is_null()) else { bail!("File upload was not acknowledged") };
+        let receipt: Receipt = serde_json::from_value(result.clone())?;
         let (end, sent) = self.awaiting.ok_or_else(|| anyhow::anyhow!("Unexpected file upload acknowledgment"))?;
         ensure!(receipt.id == self.id && end == receipt.received
             && receipt.pane.starts_with('t') && graffitty_protocol::pane_id::parse(&receipt.pane).is_some()
@@ -91,5 +94,14 @@ mod tests {
         assert_eq!(last["upload"]["offset"], FIRST_CHUNK);
         assert_eq!(upload.accept(&receipt(bytes.len(), Some("/fixture/image.png"))).unwrap().as_deref(), Some("/fixture/image.png"));
         assert!(upload.next().is_none());
+    }
+
+    #[test]
+    fn transport_errors_report_their_message() {
+        let mut upload = Upload::new("image.png".into(), vec![1; 8], true).unwrap();
+        upload.next().unwrap();
+        let lost = json!({"type":"error","code":"owner_unavailable","message":"Session owner disconnected or timed out"});
+        assert_eq!(upload.accept(&lost).unwrap_err().to_string(), "Session owner disconnected or timed out");
+        assert_eq!(upload.accept(&json!({"type":"ack"})).unwrap_err().to_string(), "File upload was not acknowledged");
     }
 }

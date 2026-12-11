@@ -152,7 +152,7 @@ impl GraphState {
                 if failed || handoff
                     || matches!(
                         row.status.as_str(),
-                        "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "transcript read"
+                        "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "read from inbox" | "transcript read"
                     )
                 {
                     changes.transfers.push(Transfer {

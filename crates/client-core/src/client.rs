@@ -5,7 +5,7 @@ use graffitty_protocol::{ChromiumId, SessionId};
 use graffitty_transport::ipc::{self as ipc, Packet};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     io,
     time::{Duration, Instant},
 };
@@ -36,7 +36,8 @@ pub struct Client {
     controller_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     graph: crate::graph_state::GraphState,
     sequence: u64,
-    pending: BTreeSet<u64>,
+    /// Each pending request's `type`, so a failure can say what was refused.
+    pending: BTreeMap<u64, String>,
     replies: BTreeMap<u64, Value>,
     queued: VecDeque<Event>,
     read_error: Option<io::Error>,
@@ -139,19 +140,21 @@ impl Client {
             .context("Session request IDs exhausted")?;
         value["request"] = json!(self.sequence);
         if let Some(bytes) = bytes { self.send_binary(&value, bytes)?; } else { self.send(&value)?; }
-        self.pending.insert(self.sequence);
+        self.pending.insert(self.sequence, value["type"].as_str().unwrap_or_default().to_owned());
         Ok(self.sequence)
     }
 
     pub fn take_reply(&mut self, sequence: u64) -> Option<Result<Value>> {
+        let kind = self.pending.get(&sequence).cloned().unwrap_or_default();
         let reply = self.take_reply_message(sequence)?;
         Some(if reply["type"] == "error" {
-            Err(anyhow!(
-                reply["message"]
-                    .as_str()
-                    .unwrap_or("Server error")
-                    .to_owned()
-            ))
+            let message = reply["message"].as_str().unwrap_or("Server error");
+            // The server's catch-all names no request; say which one it refused.
+            if message == "Unknown action" && !kind.is_empty() {
+                Err(anyhow!("Unknown action: {kind}"))
+            } else {
+                Err(anyhow!(message.to_owned()))
+            }
         } else {
             Ok(reply)
         })
@@ -300,7 +303,7 @@ impl Client {
                         self.graph.replace(0,None);
                     }
                     if let Some(id) = value["request"].as_u64() {
-                        if self.pending.contains(&id) {
+                        if self.pending.contains_key(&id) {
                             self.replies.insert(id, value);
                         }
                     } else {

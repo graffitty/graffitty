@@ -56,7 +56,7 @@ pub fn discovered_codex_success(before: &Value, after: &Value) -> bool {
 }
 
 /// The same complete incoming message is presented to native and inbox agents.
-/// Callers must pass a recipient-visible event (for example from graph.take).
+/// Callers must pass a recipient-visible event (for example from graph.inbox).
 pub fn message_prompt(event: &Value) -> String {
     format!(
         "[Graffitty message from {}; event {}; run {}]\n{}\nPayload (JSON): {}",
@@ -100,8 +100,27 @@ pub struct OutcomeRoute {
 }
 pub type OutcomeRoutes = BTreeMap<String, OutcomeRoute>;
 
+/// The status the provider's own OSC 7501 root record states, when the
+/// terminal's reporting program is the node's provider. Each new record sets
+/// `status`, as each hook does: the newer one wins. Hooks miss turns (a stop
+/// never sent, a turn cut off by a restore), so without this a stale hook
+/// status outlived the program's own word. Scans never override it.
+fn program_word(node: &Value) -> Option<&'static str> {
+    let program = &node["program_status"];
+    let app = match string(program, "app") { "claude-code" => "claude", app => app };
+    if app.is_empty() || app != string(node, "provider") { return None; }
+    Some(match string(program, "state") {
+        "working" => "busy",
+        "blocked" | "error" => "waiting",
+        "idle" | "done" => "idle",
+        _ => return None,
+    })
+}
+
 pub struct Graph {
     inbox_generations: HashMap<String, u64>,
+    /// Event IDs each custom node has read from its inbox and not yet acknowledged.
+    held: HashMap<String, HashSet<String>>,
     activity_clock: ActivityClock,
     settings: NodeSettings,
     pub nodes: BTreeMap<String, Value>,
@@ -123,6 +142,8 @@ pub struct Graph {
     codex_turn_runs: HashMap<String, VecDeque<(String, String)>>,
     // Only heartbeat timeouts are reversible; SessionEnd is not.
     timed_out_status: HashMap<String, Value>,
+    // Events the server is pushing to a native agent right now; graph.take skips them.
+    pushing: HashSet<String>,
 }
 pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
@@ -233,14 +254,14 @@ impl Graph {
         Self {
             activity_clock,
             owner_wiring: None,
-            inbox_generations: HashMap::new(),
+            inbox_generations: HashMap::new(), held: HashMap::new(),
             nodes: BTreeMap::new(), edges: BTreeMap::new(), queues: BTreeMap::new(),
             receipts: Vec::new(), runs: HashMap::new(), run_limits: HashMap::new(),
             default_run_limit: settings.run_messages, journal: crate::graph_journal::Journal::with_limits(settings.delivery_history, settings.delivery_transitions),
             settings,
             revision: 0, notification_revision: 0, seen: HashMap::new(), contexts: HashMap::new(),
             next_stop_at: None, expired_deadlines: HashMap::new(),
-            timed_out_status: HashMap::new(), codex_turn_runs: HashMap::new(),
+            timed_out_status: HashMap::new(), codex_turn_runs: HashMap::new(), pushing: HashSet::new(),
         }
     }
 }
@@ -263,6 +284,17 @@ impl Graph {
         self.receipts.retain(|receipt| receipt["event_id"] != event["event_id"]);
         self.receipts.push(json!({"event_id":event["event_id"],"source":event["source"],"target":event["target"],"edge":event_key(event),"edge_revision":event["edge_revision"],"status":status}));
         if self.receipts.len() > self.settings.receipts { self.receipts.remove(0); }
+    }
+    /// The server is pushing this event to its native receiver. graph.take
+    /// leaves it alone until `push_finished`, so it is never delivered twice.
+    pub fn push_started(&mut self, event_id: &str) { self.pushing.insert(event_id.to_owned()); }
+    pub fn push_finished(&mut self, event_id: &str) { self.pushing.remove(event_id); }
+    /// Say why a message still queued here is not being sent; never over a
+    /// cancellation or a delivery already under way.
+    pub fn queued_status(&mut self, event: &Value, status: &str) {
+        if self.journal.queued_here(string(event, "event_id")) {
+            self.journal.record(event, status, true);
+        }
     }
     pub fn update_delivery(&mut self, event: &Value, status: &str, pending: bool) {
         // A late provider reply can settle its worker after the user cleared history.
@@ -287,6 +319,27 @@ impl Graph {
             }
         }
         exposed
+    }
+    /// Custom nodes send no turn events, so their queue sets their status:
+    /// busy while they hold an event read from the inbox and not yet
+    /// acknowledged, error while one of their events is marked failed, idle
+    /// otherwise. Counting held events keeps parallel handlers from
+    /// overwriting each other. A stopped node stays offline unless it failed.
+    fn settle_custom_nodes(&mut self) {
+        for (key, node) in self.nodes.iter_mut().filter(|(_, node)| is_custom_node(node)) {
+            let queue = self.queues.get(key).map_or(&[][..], Vec::as_slice);
+            let held = self.held.entry(key.clone()).or_default();
+            held.retain(|id| queue.iter().any(|event| event["event_id"] == id.as_str()));
+            let status = if queue.iter().any(|event| event["progress"]["status"] == "failed") { "error" }
+                else if node["status"] == "offline" { continue }
+                else if held.is_empty() { "idle" } else { "busy" };
+            if node["status"] == status { continue; }
+            let previous = node.clone();
+            node["status"] = json!(status);
+            record_status(node, self.settings.status_history);
+            attention::record_change(&self.activity_clock, node, &previous);
+            self.notification_revision = self.notification_revision.wrapping_add(1);
+        }
     }
     fn clear_queue(&mut self, key: &str) {
         *self.inbox_generations.entry(key.to_owned()).or_default() += 1;
@@ -453,6 +506,10 @@ impl Graph {
         }
         let Some(found) = state.as_object() else { return discovered; };
         let mut found = found.clone();
+        // A discovery note explains the latest live scan only.
+        if state["status"] != "offline" && !found.contains_key("discovery_note") {
+            node.as_object_mut().unwrap().remove("discovery_note");
+        }
         // Exits and incomplete samples cannot identify a successor. Keep the
         // last verified identity to compare with the next live observation.
         for field in ["provider", "pid", "started", "session_id"] {
@@ -489,9 +546,9 @@ impl Graph {
             node.as_object_mut().unwrap().remove("codex_prompt_turn");
             node.as_object_mut().unwrap().remove("integrated");
         }
-        let claude_blocked = !replaced && node["provider"] == "claude" && node["status_source"] == "program"
-            && node["program_status"]["app"] == "claude-code" && node["program_status"]["state"] == "blocked";
-        if ((node["integrated"] == true && !codex_transition) || claude_blocked) && found.get("status") != Some(&json!("offline")) {
+        // The provider's own OSC 7501 record outranks a scan of the same process.
+        let own_report = !replaced && program_word(node).is_some();
+        if ((node["integrated"] == true && !codex_transition) || own_report) && found.get("status") != Some(&json!("offline")) {
             found.remove("status");
         }
         // Keep the status from lifecycle events or OSC 7501 when discovery only
@@ -565,9 +622,9 @@ impl Graph {
         discovered
     }
     /// Apply the terminal's OSC 7501 root record (`None` once cleared). Every
-    /// node keeps the record as `program_status`. A node without lifecycle hooks
-    /// or discovery also takes its status from it. Codex can clear a stale busy
-    /// status at its prompt, and Claude can report a blocked login.
+    /// node keeps the record as `program_status`. The provider's own record
+    /// sets its status (see [`program_word`]). A node without lifecycle hooks
+    /// or discovery also takes its status from any program's record.
     pub fn observe_program_status(&mut self, id: u64, status: Option<&Value>) {
         let Some(node) = self.nodes.get_mut(&format!("t{id}")) else { return; };
         let previous = node.clone();
@@ -575,14 +632,10 @@ impl Graph {
             Some(status) => node["program_status"] = status.clone(),
             None => { node.as_object_mut().unwrap().remove("program_status"); }
         }
-        // Claude reports authentication failures at its prompt even when no stop hook arrives.
-        let claude_blocked = node["provider"] == "claude" && matches!(string(node, "status"), "busy" | "idle")
-            && node["program_status"] != previous["program_status"] && node["program_status"]["app"] == "claude-code" && node["program_status"]["state"] == "blocked";
-        let codex_at_prompt = node["provider"] == "codex" && node["status"] == "busy"
-            && node["program_status"]["app"] == "codex"
-            && matches!(node["program_status"]["state"].as_str(), Some("idle" | "done"))
-            && (previous["program_status"]["app"] != "codex" || previous["program_status"]["state"] != node["program_status"]["state"]);
-        if !claude_blocked && !codex_at_prompt && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
+        // A record re-sent unchanged is not news: it cannot end a newer hook's turn.
+        let own_report = node["status"] != "offline" && program_word(node).is_some()
+            && node["program_status"] != previous["program_status"];
+        if !own_report && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
             attention::record_change(&self.activity_clock, node, &previous);
             if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
             return;
@@ -597,7 +650,8 @@ impl Graph {
         });
         if word.is_none() {
             node.as_object_mut().unwrap().remove("status_source");
-        } else if !codex_at_prompt {
+        } else if !own_report || matches!(previous["status"].as_str(), None | Some("unintegrated" | "unknown")) {
+            // Without hook status, the record drives the node until it clears.
             node["status_source"] = json!("program");
         }
         record_status(node, self.settings.status_history);
@@ -953,6 +1007,7 @@ impl Graph {
     }
     pub fn dispatch(&mut self, id: u64, method: &str, p: &Value) -> Result<Value> {
         let result = self.dispatch_inner(id, method, p);
+        self.settle_custom_nodes();
         if result.is_ok() && !matches!(method, "agent.seen" | "agent.heartbeat" | "graph.adjacent" | "graph.list" | "graph.read" | "graph.inbox" | "graph.take") {
             self.notification_revision = self.notification_revision.wrapping_add(1);
         }
@@ -1127,6 +1182,8 @@ impl Graph {
                 }
                 if replaced && p["session_id"].is_null() { node.as_object_mut().unwrap().remove("session_id"); }
                 if replaced || (starting && !reconnect) || p["event"] == "SessionEnd" { self.codex_turn_runs.remove(&key); }
+                // A new process has read nothing yet, even from a resumed inbox.
+                if starting { self.held.remove(&key); }
                 let was_waiting = node["status"] == "waiting";
                 if p["event"] == "SessionStart" {
                     node["transport"] = json!(p["transport"].as_str().unwrap_or("native"));
@@ -1329,11 +1386,16 @@ impl Graph {
                 Ok(json!({"ok":true}))
             }
             "graph.adjacent" => Ok(self.adjacent(&key)),
+            // inbox looks: events stay queued until graph.ack or graph.forward.
+            // take consumes: returned events leave the queue, are never pushed
+            // afterwards, and cannot be acknowledged. Events being pushed stay.
             "graph.inbox" | "graph.take" => {
+                let take = method == "graph.take";
                 let mut events = vec![];
+                let mut returned = HashSet::new();
                 let mut budget = 3 * 1024 * 1024;
                 for event in self.queues.get(&key).into_iter().flatten() {
-                    if !self.allowed(event) {
+                    if !self.allowed(event) || take && self.pushing.contains(string(event, "event_id")) {
                         continue;
                     }
                     let size = event.to_string().len();
@@ -1342,6 +1404,20 @@ impl Graph {
                     }
                     budget -= size;
                     events.push(self.exposed_event(event));
+                    returned.insert(string(event, "event_id").to_owned());
+                }
+                if !take {
+                    if is_custom_node(&self.nodes[&key]) { self.held.entry(key.clone()).or_default().extend(returned); }
+                    return Ok(json!({"events":events}));
+                }
+                if !returned.is_empty() {
+                    let queue = self.queues.get_mut(&key).unwrap();
+                    let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(queue).into_iter().partition(|e| returned.contains(string(e, "event_id")));
+                    *queue = kept;
+                    for event in removed {
+                        self.update_delivery(&event, "read from inbox", false);
+                    }
+                    self.notification_revision = self.notification_revision.wrapping_add(1);
                 }
                 Ok(json!({"events":events}))
             }
@@ -1519,10 +1595,10 @@ mod tests {
         graph.dispatch(1, "graph.send", &json!({"to":"t2", "text":"test"})).unwrap();
         let queued = graph.notification_revision();
         assert_ne!(queued, idle);
-        assert_eq!(graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
+        assert_eq!(graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
         graph.dispatch(1, "graph.disconnect", &edge).unwrap();
         assert_ne!(graph.notification_revision(), queued);
-        assert!(graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().is_empty());
+        assert!(graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -1692,17 +1768,17 @@ mod tests {
             )
             .unwrap();
         let id = &result["events"][0]["event_id"];
-        let event = &g.dispatch(2, "graph.take", &json!({})).unwrap()["events"][0];
+        let event = &g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0];
         assert_eq!(event["source"], "t1");
         assert!(!g.can_read("t1", "t2"));
         g.dispatch(2, "graph.forward", &json!({"output":"out","event_id":id}))
             .unwrap();
-        let forwarded = &g.dispatch(3, "graph.take", &json!({})).unwrap()["events"][0];
+        let forwarded = &g.dispatch(3, "graph.inbox", &json!({})).unwrap()["events"][0];
         assert_eq!(forwarded["origin"]["source"], "t1");
         assert_eq!(forwarded["text"], "한글");
         g.dispatch(1, "graph.disconnect", &edge).unwrap();
         assert!(
-            g.dispatch(2, "graph.take", &json!({})).unwrap()["events"]
+            g.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"]
                 .as_array()
                 .unwrap()
                 .is_empty()

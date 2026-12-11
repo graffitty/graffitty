@@ -10,6 +10,31 @@ static func texture_limit() -> int:
 	var device := RenderingServer.get_rendering_device()
 	return mini(device.limit_get(RenderingDevice.LIMIT_MAX_TEXTURE_SIZE_2D), 16384) if device != null else 8192
 
+## A retiring capture stops growing and may shrink when a new frame needs room.
+static func yield_capture(viewport: SubViewport) -> void:
+	if is_instance_valid(viewport): viewport.set_meta("capture_yielding", true)
+
+## Shrinks yielding captures not allocated in `frame` by about `deficit` pixels.
+static func _reclaim(deficit: int, frame: int) -> int:
+	if deficit <= 0: return 0
+	var yielding: Array[SubViewport] = []
+	var pixels := 0
+	for reference in _targets:
+		var target: SubViewport = reference.get_ref()
+		if target.get_meta("capture_yielding", false) and target.get_meta("capture_budget_frame") != frame:
+			yielding.append(target)
+			pixels += target.size.x * target.size.y
+	if pixels <= 0: return 0
+	var scale := sqrt(maxf(0.0, float(pixels - deficit)) / pixels)
+	var freed := 0
+	for target in yielding:
+		var before := target.size.x * target.size.y
+		target.size = Vector2i((Vector2(target.size) * scale).floor()).max(Vector2i(2, 2))
+		# Re-rasterize the retained drawing at its smaller size.
+		target.render_target_update_mode = SubViewport.UPDATE_ONCE
+		freed += before - target.size.x * target.size.y
+	return freed
+
 static func fit(viewport: SubViewport, desired: Vector2i) -> void:
 	_targets = _targets.filter(func(reference): return is_instance_valid(reference.get_ref()) and not reference.get_ref().is_queued_for_deletion())
 	var frame := Engine.get_process_frames()
@@ -32,6 +57,9 @@ static func fit(viewport: SubViewport, desired: Vector2i) -> void:
 			requested += request.x * request.y
 		else:
 			used += target.size.x * target.size.y
+	# Retiring snapshots give pixels back so a new frame never starts starved:
+	# an interrupted tab switch otherwise drew its arriving titles at 2x2.
+	used -= _reclaim(mini(limit() / 3, requested) - (limit() - used), frame)
 	# Allocate the complete frame together before its first draw. Greedy
 	# allocation let pane backings consume everything before glyphs arrived.
 	# Reserve room for two retiring snapshots and the next arriving frame.

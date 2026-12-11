@@ -11,6 +11,9 @@ const Icons := preload("res://scenes/PaneIcons.gd")
 var host: Node
 var floating: Node
 var button := Button.new()
+## The floating microphone's swipe-up track: its swipe up sends with Enter.
+const SlideTrack := preload("res://scenes/input/SlideTrack.gd")
+var track := SlideTrack.new()
 var overlay := CanvasLayer.new()
 var bar := PanelContainer.new()
 var preview_scroll := preload("res://scenes/input/DictationPreview.gd").new()
@@ -48,6 +51,8 @@ var swipe_enter := false
 var send_enter := false
 var press_position := Vector2.ZERO
 var mic_position := Vector2.ZERO
+## The pressed microphone as drawn: its slide track lines up with it.
+var mic_drawn := Rect2()
 ## Whether the floating microphone button is shown (client.toml `[touch] buttons`).
 var show_button := true
 
@@ -69,14 +74,20 @@ func _ready() -> void:
 		# without its floating button.
 		button.hide()
 		add_child(button)
+		add_child(track)
 	elif floating != null:
 		floating.add("microphone", button, Vector2(0.8, 1.0), _press, _release, false, discard, _drag)
+		# Beneath the floating buttons, so the microphone travels over it.
+		floating.add_child(track)
+		floating.move_child(track, 0)
 		preload("res://scenes/input/TouchFace.gd").attach(button, {"part": "button", "button": "microphone"})
 	else:
 		button.gui_input.connect(_button_input)
 		button.button_down.connect(_press)
 		button.button_up.connect(_release)
 		host.workspace_view.toolbar.add_child(button)
+		# No floating layer, no swipe up: the track stays hidden.
+		add_child(track)
 	_build_bar()
 	bar.hide()
 	get_viewport().gui_focus_changed.connect(func(_control): _claim_keyboard())
@@ -199,6 +210,7 @@ func _press() -> void:
 	press_started = Time.get_ticks_msec()
 	press_position = button.get_global_mouse_position()
 	mic_position = button.global_position
+	mic_drawn = SlideTrack.drawn_rect(button)
 	press_stopping = bar.visible
 	if not bar.visible:
 		target = host.pane_focus
@@ -224,6 +236,9 @@ func _drag(delta: Vector2) -> bool:
 	swipe_enter = upward and distance >= threshold
 	button.global_position = mic_position + (Vector2.UP if upward else Vector2.LEFT) * minf(distance, threshold)
 	slide_hint.modulate.a = 1.0 - minf(distance / threshold, 1.0)
+	# The track shows once the finger rises (never on a tap); sliding toward
+	# cancel fades it.
+	track.follow(mic_drawn, distance if upward else 0.0, swipe_enter, 1.0 if upward else 1.0 - minf(distance / threshold, 1.0))
 	if not upward and distance >= threshold:
 		# FloatingButtons owns cancellation and the animated return to its anchor.
 		if floating == null: discard()
@@ -246,6 +261,7 @@ func _reset_gesture() -> void:
 	press_stopping = false
 	slide_hint.hide()
 	slide_hint.modulate.a = 1
+	track.finish()
 
 func _button_input(event: InputEvent) -> void:
 	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:

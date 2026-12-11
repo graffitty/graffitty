@@ -42,6 +42,18 @@ pub(crate) fn provider_home(provider: &str) -> PathBuf {
         std::env::current_dir().unwrap_or_default().join(path)
     }
 }
+/// Why a Claude session registry record does not belong to this process.
+/// The registry is keyed by PID, so a recycled PID can leave a stale record.
+fn claude_record_rejection(record: &Value, p: &crate::sessions::Process) -> Option<&'static str> {
+    if record["pid"].as_i64().is_some_and(|id| id != p.pid) {
+        return Some("Claude session record rejected (pid mismatch)");
+    }
+    if record["procStart"].as_str().is_some_and(|s| !crate::sessions::proc_start_matches(s, p)) {
+        return Some("Claude session record rejected (procStart mismatch)");
+    }
+    None
+}
+
 fn claude_directory(root: &Value, pid: i64) -> PathBuf {
     // A hook's home belongs to that process, never to the whole workspace.
     if integer(&root["agent_pid"]) == Some(pid) {
@@ -188,32 +200,30 @@ pub fn scan(roots: &Value) -> Value {
         if kind == "claude" {
             let dir = claude_directory(root, p.pid);
             if let Some(r) = read_json(&dir.join(format!("sessions/{}.json", p.pid))) {
-                // Registry records are PID-bound; reject recycled process records.
-                let normalize = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-                if r["pid"].as_i64().is_some_and(|id| id != p.pid)
-                    || r["procStart"]
+                // Registry records are PID-bound; reject recycled process records,
+                // and say why: without the record, delivery waits for a socket.
+                if let Some(reason) = claude_record_rejection(&r, &p) {
+                    state["discovery_note"] = json!(reason);
+                    state["socket_path"] = Value::Null;
+                } else {
+                    state["session_id"] = r["sessionId"].clone();
+                    state["socket_path"] = r["messagingSocketPath"].clone();
+                    state["registry_dir"] = json!(dir.join("sessions"));
+                    state["status"] = json!(match r["status"].as_str().unwrap_or("unknown") {
+                        "idle" => "idle",
+                        "busy" | "working" => "busy",
+                        "waiting" | "blocked" => "waiting",
+                        _ => "unknown",
+                    });
+                    if let Some(id) = r["sessionId"]
                         .as_str()
-                        .is_some_and(|s| normalize(s) != normalize(&p.started))
-                {
-                    continue;
-                }
-                state["session_id"] = r["sessionId"].clone();
-                state["socket_path"] = r["messagingSocketPath"].clone();
-                state["registry_dir"] = json!(dir.join("sessions"));
-                state["status"] = json!(match r["status"].as_str().unwrap_or("unknown") {
-                    "idle" => "idle",
-                    "busy" | "working" => "busy",
-                    "waiting" | "blocked" => "waiting",
-                    _ => "unknown",
-                });
-                if let Some(id) = r["sessionId"]
-                    .as_str()
-                    .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-                {
-                    if let Some(path) =
-                        find_transcript(&dir.join("projects"), &format!("{id}.jsonl"), 3)
+                        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
                     {
-                        state["transcript_path"] = json!(path);
+                        if let Some(path) =
+                            find_transcript(&dir.join("projects"), &format!("{id}.jsonl"), 3)
+                        {
+                            state["transcript_path"] = json!(path);
+                        }
                     }
                 }
             }
@@ -795,6 +805,48 @@ mod codex_discovery_tests {
         assert_eq!(live, json!({}));
         assert_eq!(reused["t1"]["status"], "offline");
         assert_eq!(scan(&roots(&started))["t1"]["status"], "offline");
+    }
+
+    #[test]
+    fn claude_record_rejection_names_its_reason() {
+        let p = crate::sessions::Process { pid: 7, parent: 1, group: 7, foreground: 7, tty: String::new(), state: "S".into(),
+            started: "Wed Dec 9 06:09:37 2026".into(), start_ticks: Some(43639), executable: "/opt/bin/claude".into() };
+        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"43639"}), &p), None);
+        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"Wed Dec  9 06:09:37 2026"}), &p), None);
+        assert_eq!(claude_record_rejection(&json!({}), &p), None);
+        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"43640"}), &p),
+            Some("Claude session record rejected (procStart mismatch)"));
+        assert_eq!(claude_record_rejection(&json!({"pid":8,"procStart":"43639"}), &p),
+            Some("Claude session record rejected (pid mismatch)"));
+    }
+
+    /// A Claude pane's registry record is accepted by its platform's start
+    /// form, and a rejected one leaves a reason instead of no observation.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn scan_reads_claude_record_by_platform_start_and_reports_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        fs::copy("/bin/sleep", &claude).unwrap();
+        crate::process_inventory::tests::pty_job(&claude, |pid| {
+            let p = crate::sessions::process(pid).unwrap();
+            let home = dir.path().join("home");
+            fs::create_dir_all(home.join("sessions")).unwrap();
+            let write = |start: String| fs::write(home.join(format!("sessions/{pid}.json")), json!({
+                "pid":pid,"procStart":start,"sessionId":"11111111-1111-4111-8111-111111111111",
+                "messagingSocketPath":"/tmp/claude.sock","status":"idle"}).to_string()).unwrap();
+            let roots = json!([{"node":"t1","pid":pid,"agent_pid":pid,"provider_home":home}]);
+            // This platform's own form is accepted.
+            write(p.start_ticks.map_or(p.started.clone(), |ticks| ticks.to_string()));
+            let found = &scan(&roots)["t1"];
+            assert_eq!(found["socket_path"], "/tmp/claude.sock");
+            assert!(found.get("discovery_note").is_none());
+            // Any other start is another process's record.
+            write(p.start_ticks.map_or("1".into(), |ticks| (ticks + 1).to_string()));
+            let found = &scan(&roots)["t1"];
+            assert_eq!((found["provider"].as_str(), found["socket_path"].is_null()), (Some("claude"), true));
+            assert_eq!(found["discovery_note"], "Claude session record rejected (procStart mismatch)");
+        });
     }
 
     #[test]

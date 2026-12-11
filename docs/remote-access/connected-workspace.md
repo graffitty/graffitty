@@ -45,7 +45,7 @@ A running `gft remote connect --no-gui --alias build` checks for silent connecti
 | Double-tap a pane title | Fit the pane |
 | Long press | Open context actions |
 
-- Use the keyboard button to show or hide the keyboard.
+- Use the keyboard button to show or hide the keyboard. Slide it up and release to press Enter. A track with ↵ at its top appears as you slide; it turns purple once releasing will send.
 - The key strip provides Esc, Ctrl, Alt, Tab, Shift, and arrows, regardless of server OS.
 - External keyboards use **Ctrl+Shift+C/V** for copy/paste; **Ctrl+C** remains terminal interrupt.
 - Changing servers or hiding the keyboard clears modifiers.

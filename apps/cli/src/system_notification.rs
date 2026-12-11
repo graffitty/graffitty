@@ -283,7 +283,7 @@ pub fn run(args: SystemNotification) -> Result<()> {
         if paused {
             continue;
         }
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         for event in &batch {
             let id = event["event_id"].as_str().ok_or("Missing event ID")?;
             let (title, body, _) = content(event, &settings.title);

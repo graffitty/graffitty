@@ -2,6 +2,11 @@ extends PanelContainer
 ## Native 2D card inspired by nvim-notify's colored border/title hierarchy.
 const DesktopText := preload("res://scenes/DesktopText.gd")
 signal dismissed
+## Dragged right past the threshold, or flicked right: the overlay flies it off.
+signal swiped
+const MARGIN := 14.0
+## Movement before a press becomes a drag, so a tap on the text stays a tap.
+const DRAG_SLOP := 8.0
 const COLORS := {"info": Color("7aa2f7"), "success": Color("9ece6a"), "warning": Color("e0af68"), "error": Color("f7768e")}
 var entry: Dictionary
 var remaining := 0.0
@@ -18,6 +23,13 @@ var retry_button: Button
 var progress_bar: ProgressBar
 var progress_label: Label
 var mark: Mark
+var dragging := false
+var _press_x := NAN
+var _drag_origin := 0.0
+var _flick := 0.0
+var _last_motion := 0
+## The frame of the latest motion event; polling fills only frames without one.
+var _motion_frame := -1
 
 class Mark extends Control:
 	var tint := Color.WHITE
@@ -43,7 +55,7 @@ func configure(value: Dictionary, history := false) -> void:
 	style.set_border_width_all(1)
 	style.border_width_left = 3
 	style.set_corner_radius_all(9)
-	style.set_content_margin_all(14)
+	style.set_content_margin_all(MARGIN)
 	style.shadow_color = Color(0, 0, 0, 0.22)
 	style.shadow_size = 10
 	add_theme_stylebox_override("panel", style)
@@ -84,6 +96,9 @@ func configure(value: Dictionary, history := false) -> void:
 		close.custom_minimum_size = Vector2(44, 44) if preload("res://scenes/input/InteractionProfile.gd").touch_controls() else Vector2(30, 30)
 		close.pressed.connect(func(): dismissed.emit())
 		heading.add_child(close)
+		heading.resized.connect(_balance_top.bind(heading))
+		# A touch on the toast drags the toast; the workspace must not pan too.
+		add_to_group(&"touch_chrome")
 	if history:
 		# The history list scrolls; the text grows to fit inside it.
 		body = preload("res://scenes/SelectableText.gd").new()
@@ -117,6 +132,78 @@ func configure(value: Dictionary, history := false) -> void:
 		progress_label.add_theme_font_size_override("font_size", DesktopText.size(13))
 		column.add_child(progress_label)
 	refresh()
+
+## The close button's touch target is taller than the title. Let it reach into
+## the top padding so the title sits as far from the top as the text from the bottom.
+func _balance_top(heading: Control) -> void:
+	var natural := maxf(mark.custom_minimum_size.y, title.get_combined_minimum_size().y)
+	var top := maxf(2.0, MARGIN - (heading.size.y - natural) * 0.5)
+	var style := get_theme_stylebox("panel") as StyleBoxFlat
+	if not is_equal_approx(style.content_margin_top, top): style.content_margin_top = top
+
+func _gui_input(event: InputEvent) -> void:
+	if is_history or leaving: return
+	# Touch arrives as emulated mouse input, so one path serves both.
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_press_x = event.global_position.x
+			_drag_origin = position.x
+			_flick = 0.0
+			_last_motion = Time.get_ticks_msec()
+			# Workspace gestures may take the motion events before the GUI does,
+			# so the card also reads the pointer every frame until release.
+			set_process(true)
+		elif not is_nan(_press_x):
+			_finish_press()
+			accept_event()
+	elif event is InputEventMouseMotion and not is_nan(_press_x):
+		_motion_frame = Engine.get_process_frames()
+		_follow(event.global_position.x)
+		if dragging: accept_event()
+
+func _process(_delta: float) -> void:
+	if is_nan(_press_x) or leaving:
+		set_process(false)
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_press()
+		return
+	if _motion_frame != Engine.get_process_frames(): _follow(get_global_mouse_position().x)
+
+## Moves the card with the pointer from the first frame past the slop.
+func _follow(pointer_x: float) -> void:
+	var travel := pointer_x - _press_x
+	if not dragging and absf(travel) < DRAG_SLOP: return
+	if not dragging:
+		dragging = true
+		if motion != null: motion.kill()
+		if animation != null: animation.kill()
+	# Rightward follows the finger; leftward resists like an iOS banner.
+	var offset := travel if travel > 0.0 else travel * 0.2
+	var target := _drag_origin + offset
+	if is_equal_approx(target, position.x): return
+	var now := Time.get_ticks_msec()
+	_flick = (target - position.x) / maxf(0.001, (now - _last_motion) / 1000.0)
+	_last_motion = now
+	position.x = target
+	modulate.a = 1.0 - 0.6 * clampf(offset / maxf(size.x, 1.0), 0.0, 1.0)
+
+func _finish_press() -> void:
+	_press_x = NAN
+	set_process(false)
+	if dragging:
+		dragging = false
+		_release_drag()
+
+func _release_drag() -> void:
+	var offset := position.x - _drag_origin
+	if offset > size.x * 0.35 or (offset > DRAG_SLOP and _flick > 900.0 and Time.get_ticks_msec() - _last_motion < 120):
+		swiped.emit()
+		return
+	if animation != null: animation.kill()
+	animation = create_tween().set_parallel(true)
+	animation.tween_property(self, "position:x", _drag_origin, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	animation.tween_property(self, "modulate:a", 1.0, 0.22)
 
 func refresh() -> void:
 	if retry_button != null: retry_button.visible = not entry.resolved and entry.retry.is_valid()

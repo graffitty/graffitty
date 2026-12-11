@@ -93,6 +93,16 @@ Don't:
 
 - Keep backups or second copies.
 
+## Building a release
+
+Recipes for every platform: `docs/developers/build-and-run/packaging.md`.
+
+Do:
+
+- Set the app version in the package metadata listed there.
+- Build every platform with `GRAFFITTY_BUILD_VERSION=<version>`; otherwise the app reports the last tag plus commits.
+- iOS: release the unsigned IPA from `python3 tools/build_ios.py --ipa`, not a team-signed build.
+
 ## Restarting
 
 Do:

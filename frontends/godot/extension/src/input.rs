@@ -5,10 +5,12 @@ use godot::classes::{InputEventKey, InputEventWithModifiers};
 use godot::global::Key as GKey;
 use godot::obj::Gd;
 use libghostty_vt::key::{self, Key};
+use libghostty_vt::screen::{GridRef, TrackedGridRef};
 use libghostty_vt::selection::gesture::{
-    Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
+    Autoscroll, AutoscrollTickEvent, Behavior, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
 };
-use libghostty_vt::terminal::{Point, PointCoordinate};
+use libghostty_vt::selection::{Order, Selection, SelectLineOptions, SelectWordOptions};
+use libghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
 use libghostty_vt::{Terminal, mouse};
 
 /// Pixel geometry for mapping surface positions to cells.
@@ -80,10 +82,22 @@ pub struct Input {
     autoscroll: AutoscrollTickEvent<'static>,
     epoch: Instant,
     buf: Vec<u8>,
+    /// A Shift+press resizing the selection: the end that stays, and the unit
+    /// (cell, word or line) the selection was made in.
+    extend: Option<Extend>,
+}
+
+struct Extend {
+    fixed: TrackedGridRef,
+    unit: Behavior,
+    rectangle: bool,
 }
 
 impl Input {
-    pub fn reset_tracking(&mut self, vt: &Terminal<'static, 'static>) { self.gesture.reset(vt); }
+    pub fn reset_tracking(&mut self, vt: &Terminal<'static, 'static>) {
+        self.extend = None;
+        self.gesture.reset(vt);
+    }
     pub fn new() -> libghostty_vt::error::Result<Self> {
         let mut press = PressEvent::new()?;
         press.set_repeat_interval(std::time::Duration::from_millis(500))?;
@@ -99,6 +113,7 @@ impl Input {
             autoscroll: AutoscrollTickEvent::new()?,
             epoch: Instant::now(),
             buf: Vec::with_capacity(64),
+            extend: None,
         })
     }
 
@@ -332,6 +347,61 @@ impl Input {
         }
     }
 
+    /// Shift+press with a selection: resize it instead of starting anew.
+    /// Outside it, the end on the press's side moves there, so it grows that
+    /// way; inside, the end last moved (where the drag that made it ended)
+    /// moves, so it shrinks from that side. A word or line selection stays in
+    /// whole words or lines. Returns false, changing nothing, without a
+    /// selection.
+    pub fn selection_extend_press(
+        &mut self,
+        term: &Terminal<'static, 'static>,
+        x: f32,
+        y: f32,
+        geo: MouseGeometry,
+    ) -> bool {
+        let Ok(Some(selection)) = term.selection() else { return false };
+        let Ok(ordered) = selection.to_ordered(term, Order::Forward) else { return false };
+        let Ok(at) = term.grid_ref(geo.viewport_point(term, x, y)) else { return false };
+        let (Some(first), Some(last), Some(press), Some(moved)) = (
+            screen_order(term, &ordered.start()),
+            screen_order(term, &ordered.end()),
+            screen_order(term, &at),
+            screen_order(term, &selection.end()),
+        ) else {
+            return false;
+        };
+        let fixed = match (press < first, press > last) {
+            (true, _) => ordered.end(),
+            (_, true) => ordered.start(),
+            _ if moved == last => ordered.start(),
+            _ => ordered.end(),
+        };
+        let Ok(Some(point)) = term.point_from_grid_ref(&fixed, PointSpace::Screen) else { return false };
+        let Ok(fixed) = term.track_grid_ref(Point::Screen(point)) else { return false };
+        let unit = self.gesture.behavior(term).unwrap_or(Behavior::Cell);
+        self.extend = Some(Extend { fixed, unit, rectangle: selection.is_rectangle() });
+        self.extend_to(term, at);
+        true
+    }
+
+    /// Move the extending end to `at`, keeping the other end and the unit.
+    fn extend_to(&self, term: &Terminal<'static, 'static>, at: GridRef<'_>) {
+        let Some(extend) = self.extend.as_ref() else { return };
+        let Ok(Some(fixed)) = extend.fixed.snapshot(term) else { return };
+        let after = screen_order(term, &at) >= screen_order(term, &fixed);
+        let unit = match extend.unit {
+            Behavior::Word => term.select_word(SelectWordOptions::new(at.clone())).ok().flatten(),
+            Behavior::Line => term.select_line(SelectLineOptions::new(at.clone())).ok().flatten(),
+            _ => None,
+        };
+        let moving = unit
+            .and_then(|unit| unit.to_ordered(term, Order::Forward).ok())
+            .map_or(at, |unit| if after { unit.end() } else { unit.start() });
+        // The fixed end first, so the moving one is the end a later Shift+press moves.
+        let _ = term.set_selection(Some(&Selection::new(fixed, moving, extend.rectangle)));
+    }
+
     pub fn selection_drag(
         &mut self,
         term: &Terminal<'static, 'static>,
@@ -341,6 +411,12 @@ impl Input {
         geo: MouseGeometry,
     ) {
         let point = geo.viewport_point(term, x, y);
+        if self.extend.is_some() {
+            if let Ok(at) = term.grid_ref(point) {
+                self.extend_to(term, at);
+            }
+            return;
+        }
         let Ok(grid_ref) = term.grid_ref(point) else {
             return;
         };
@@ -368,6 +444,9 @@ impl Input {
         y: f32,
         geo: MouseGeometry,
     ) {
+        if self.extend.take().is_some() {
+            return;
+        }
         let point = geo.viewport_point(term, x, y);
         let grid_ref = term.grid_ref(point).ok();
         let _ = self.release.apply(&mut self.gesture, term, grid_ref);
@@ -635,4 +714,9 @@ mod tests {
         assert_eq!(key_text(u32::from('u'), 'u', key::Mods::SUPER, press), None);
         assert_eq!(key_text(u32::from('U'), 'u', key::Mods::CTRL | key::Mods::SHIFT, key::Action::Release), None);
     }
+}
+
+/// A grid position's reading order on the screen: row, then column.
+fn screen_order(term: &Terminal<'static, 'static>, at: &GridRef<'_>) -> Option<(u32, u16)> {
+    term.point_from_grid_ref(at, PointSpace::Screen).ok().flatten().map(|point| (point.y, point.x))
 }

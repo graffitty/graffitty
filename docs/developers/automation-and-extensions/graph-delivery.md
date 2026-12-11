@@ -16,6 +16,52 @@ grant permissions, not an OS sandbox.
 Inspecting a queue does not consume or resend. Progress reports, including
 failure reports, leave input pending. Acknowledge only after handling succeeds.
 
+A message to Codex goes into Codex's own queue. Its status in the Queue
+Inspector says how far it got:
+
+| Status | Meaning |
+| --- | --- |
+| `queued in Codex` | Codex accepted it; it waits for the current turn to end |
+| `left Codex queue` | It left the queue; Graffitty has not yet seen it in the conversation |
+| `received in conversation` | It started a turn |
+
+`left Codex queue` that stays means someone removed the message in Codex.
+`received in conversation` says the message arrived, not that the agent
+finished the work.
+
+### Custom node status
+
+A custom node's badge comes from its queue. You don't report it:
+
+| Badge | When |
+| --- | --- |
+| Running | It read events with `inbox` and has not acknowledged all of them |
+| Done | Every event it read is acknowledged, with or without output |
+| Error | One of its events has a `failed` progress report, even after the node stops |
+| Not receiving | The node stopped (`SessionEnd`, such as SDK `stop()`) |
+
+Running clears only when the last held event is acknowledged, so parallel
+handlers can't hide each other. Events read with `take` leave the queue at
+once and never show Running.
+
+### Inbox or take
+
+Pick one per consumer:
+
+| Call | Effect | Then |
+| --- | --- | --- |
+| `graph.inbox` (`gft graph inbox`, SDK `inbox`) | Looks; events stay queued | `forward` and `ack` each event |
+| `graph.take` (`gft graph take`, SDK `take`) | Removes the returned events; history shows "read from inbox" | Nothing: `ack`, `progress` and `forward` no longer find them |
+
+<details><summary>Race with native delivery</summary>
+
+Graffitty also pushes messages to Claude and Codex panes. A taken message
+leaves the queue, so it is never pushed afterwards. A message whose push is
+already under way is not returned by `take`; `inbox` still lists it until the
+push settles.
+
+</details>
+
 ### Retries and external effects
 
 Fan-out is not atomic: a crash can follow partial delivery. Deduplicate external

@@ -5,6 +5,9 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 var connection: Node
 var pending_operations: Dictionary = {}
 var pending_edit := -1
+## Requests of this window's workspace edits awaiting `layout_applied`: until
+## then some terminals they resized have not reached this client.
+var layout_waits: Dictionary = {}
 var pending_tab_edit: Dictionary = {}
 var tab_edit_retries := 0
 var queued_edits: Dictionary = {}
@@ -50,6 +53,8 @@ func _init(transport: Node) -> void:
 	connection = transport
 	is_remote = true
 	connection.acknowledged.connect(_workspace_ack)
+	if connection.has_signal("layout_applied"):
+		connection.layout_applied.connect(func(edit: int): layout_waits.erase(edit))
 	if connection.has_signal("authenticated"):
 		connection.authenticated.connect(_reset_transport_requests)
 	if connection.has_signal("session_switched"):
@@ -60,6 +65,7 @@ func _reset_transport_requests() -> void:
 	# A replacement socket cannot acknowledge work sent on the old one.
 	# The next topology supplies the base for new layout edits.
 	pending_edit = -1
+	layout_waits.clear()
 	pending_tab_edit.clear()
 	pending_operations.clear()
 	queued_edits.clear()
@@ -307,6 +313,24 @@ func transition_layout_ready(host: Node) -> bool:
 			if operation is Dictionary and int(operation.get("resize", -1)) == id: return false
 		if host.sessions[id].term.get_grid_size() != Vector2i(int(pane.columns), int(pane.rows)): return false
 	return true
+
+
+## Whether showing Main View now makes this window claim a new main area for
+## the visible tab: a fit to Main View then claims first and holds its frame
+## until the reflow is in. Zooming to Main View is input, like a keystroke, so
+## it also takes an area another client sized.
+func main_refit_needed(host: Node) -> bool:
+	var tab: int = host.workspace_layout.active
+	if "connections" in connection:
+		for backend in _area_backends():
+			if backend.connection == connection.owners.get(tab): return backend.main_refit_needed(host)
+		return false
+	if not fit_main_view or not authoritative() or not connection.connected or host.layout_transaction: return false
+	if tab < 0 or tab != _visible_tab(host): return false
+	if not connection.topology.get("workspace_state", {}).get("tabs", {}).has(str(tab)): return false
+	var view: Control = host.workspace_view
+	if not is_instance_valid(view) or view.size.x < 32 or view.size.y < 72: return false
+	return not _same_area(_presented_area(tab), fit_rect(host, view.viewport_content_rect()))
 
 
 ## Claims these (by default all presented) tabs' main area for this window's
@@ -655,6 +679,17 @@ func _send_workspace_edit() -> void:
 		payload.claim = true
 		if claiming.has(int(pending_tab_edit.tab)): claiming[int(pending_tab_edit.tab)].sent = true
 	pending_edit = connection.send_action("workspace_edit", -1, payload)
+	if pending_edit >= 0: layout_waits[pending_edit] = true
+
+
+## The server has applied every workspace edit this window sent or queued,
+## area claims included, and the terminals they resized are here: each sent
+## edit's `layout_applied` arrived after its reflowed scenes.
+func layout_settled(host: Node) -> bool:
+	if "connections" in connection:
+		for backend in _area_backends():
+			if not backend.layout_settled(host): return false
+	return pending_edit < 0 and queued_edits.is_empty() and layout_waits.is_empty()
 
 
 func _workspace_ack(message: Dictionary) -> void:
@@ -667,6 +702,8 @@ func _workspace_ack(message: Dictionary) -> void:
 		if request >= 0: pending_operations[request] = true
 	if int(message.get("request", -1)) != pending_edit: return
 	pending_edit = -1
+	# A refused edit applies nothing; no `layout_applied` follows.
+	if message.get("type") == "error": layout_waits.erase(int(message.request))
 	var attempted := pending_tab_edit
 	pending_tab_edit = {}
 	if message.get("type") == "error":

@@ -10,6 +10,15 @@ var failures := 0
 class FakeHost extends RefCounted:
 	pass
 
+## RemoteManager's real keyboard button, recording its toggles and keys.
+class KeyboardManager extends "res://scenes/remote/RemoteManager.gd":
+	var toggles := 0
+	func _toggle_keyboard() -> void: toggles += 1
+
+class Keys extends Control:
+	var pressed: Array[int] = []
+	func press_key(key: int) -> void: pressed.append(key)
+
 class FakeView extends Control:
 	var host := FakeHost.new()
 	var tab_bar: Control
@@ -157,6 +166,12 @@ func run() -> void:
 	drag(held, held.get_global_rect().get_center() + Vector2(60, 0))
 	mouse(held, held.get_global_rect().get_center(), false)
 	check(calls.is_empty() and held.position == spot, "A quick swipe neither moves the keyboard nor toggles it")
+	buttons.set_swipe("keyboard", func(): calls.append("swipe"))
+	mouse(held, held.get_global_rect().get_center())
+	drag(held, held.get_global_rect().get_center() + Vector2(0, -90))
+	mouse(held, held.get_global_rect().get_center() + Vector2(0, -90), false)
+	check(calls == ["swipe"], "A swipe off a button with a swipe action runs it instead of the tap")
+	calls.clear()
 	var touch := InputEventScreenTouch.new()
 	touch.index = 2
 	touch.position = button.size / 2
@@ -270,5 +285,67 @@ func run() -> void:
 	fake.free()
 	pointer.free()
 	root.size = original
+	keyboard_button()
 	print("FLOATING_BUTTONS_%s" % ["PASS" if failures == 0 else "FAIL"])
 	quit(0 if failures == 0 else 1)
+
+
+## RemoteManager.add_keyboard_button: a tap toggles, a still hold moves it,
+## and a swipe up rides a SlideTrack that fits it to Enter.
+func keyboard_button() -> void:
+	const SlideTrack := preload("res://scenes/input/SlideTrack.gd")
+	var manager := KeyboardManager.new()
+	manager.floating = layer(OS.get_cache_dir().path_join("graffitty-floating-keyboard-%d.conf" % Time.get_ticks_usec()))
+	manager.keybar = Keys.new()
+	var button := manager.add_keyboard_button()
+	var buttons: CanvasLayer = manager.floating
+	var start := button.get_global_rect().get_center()
+	mouse(button, start)
+	mouse(button, start, false)
+	check(manager.toggles == 1 and not manager.keyboard_track.visible, "A keyboard tap toggles it and shows no track")
+	buttons._last_tap = {}
+	var spot := button.position
+	mouse(button, start)
+	drag(button, start + Vector2(2, -(SlideTrack.SHOW_RISE - 2)))
+	check(button.position == spot and not manager.keyboard_track.is_shown(), "A hold's jitter leaves the keyboard still and shows no track")
+	buttons._gesture.at -= Floating.HOLD_MS + 1
+	buttons._process(0.0)
+	check(buttons.is_repositioning(), "A still keyboard hold starts the move")
+	drag(button, start + Vector2(-60, -40))
+	mouse(button, start + Vector2(-60, -40), false)
+	check(manager.toggles == 1 and button.position.x < spot.x - 40, "The hold moves the keyboard without toggling it")
+	buttons._last_tap = {}
+	start = button.get_global_rect().get_center()
+	spot = button.position
+	mouse(button, start)
+	drag(button, start + Vector2(0, -(SlideTrack.SHOW_RISE + 3)))
+	check(manager.keyboard_track.is_shown(), "Rising past 10 px shows the track")
+	buttons._gesture.at -= Floating.HOLD_MS + 1
+	buttons._process(0.0)
+	check(buttons.is_repositioning(), "A rise short of the hold slop still lets the hold move the keyboard")
+	check(not manager.keyboard_track.visible and button.position == spot, "Starting the move hides the track and puts the button back: %s vs %s" % [button.position, spot])
+	mouse(button, start, false)
+	check(manager.toggles == 1 and manager.keybar.pressed.is_empty(), "That move neither toggles nor sends")
+	buttons._last_tap = {}
+	start = button.get_global_rect().get_center()
+	mouse(button, start)
+	var drawn := SlideTrack.drawn_rect(button)
+	var track: Control = manager.keyboard_track
+	drag(button, start + Vector2(0, -40))
+	var fits := is_equal_approx(track.global_position.x, drawn.position.x) and is_equal_approx(track.size.x, drawn.size.x)
+	check(track.visible and not track.is_armed() and fits, "Halfway the track is neutral, as wide as the drawn button and lined up with it: %s vs %s" % [Rect2(track.global_position, track.size), drawn])
+	check(is_equal_approx(track.global_position.y, drawn.position.y - SlideTrack.TRAVEL) and is_equal_approx(track.size.y, drawn.size.y + SlideTrack.TRAVEL), "The track is just the button plus its travel")
+	drag(button, start + Vector2(0, -(SlideTrack.TRAVEL + 10)))
+	var armed := SlideTrack.drawn_rect(button)
+	check(track.is_armed() and is_equal_approx(armed.position.y, track.global_position.y) and is_equal_approx(armed.position.x, track.global_position.x), "At the end the track is purple and the button's top meets its top, over ↵")
+	mouse(button, start + Vector2(0, -(SlideTrack.TRAVEL + 10)), false)
+	check(manager.keybar.pressed == [KEY_ENTER] and manager.toggles == 1 and not track.visible, "Lifting there sends Enter and hides the track")
+	buttons._last_tap = {}
+	start = button.get_global_rect().get_center()
+	mouse(button, start)
+	drag(button, start + Vector2(0, -40))
+	mouse(button, start + Vector2(0, -40), false)
+	check(manager.keybar.pressed == [KEY_ENTER] and manager.toggles == 1, "Lifting short of the end sends nothing")
+	buttons.free()
+	manager.keybar.free()
+	manager.free()

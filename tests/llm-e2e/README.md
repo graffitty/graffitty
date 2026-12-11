@@ -35,6 +35,10 @@ the curved typing surface's depth, tint, and live-to-capture handoffs.
 `flat-world/tab-transition` checks Push/Pull: whole panes on one shared clock,
 both dolly directions, a camera landing at the same deadline on the destination’s
 saved view in both Flat and Flat 2D, including interrupted switches.
+`flat-world/tab-transition-headers` checks before/after parity of pane titles:
+zoomed-out titles keep their icons (none on touch, the focused close button on
+desktop) in every frame of a switch, and the first and last animated frames add
+no header ink to the still frames around them.
 `agent-graph/connected-surfaces` starts real Neovim and chromium processes and
 drags the mixed component from each child and parent: direct chromium, filetree,
 opened editor, preview chromium, and owner. It checks every connection endpoint,

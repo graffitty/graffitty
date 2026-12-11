@@ -25,6 +25,11 @@ impl Journal {
             .is_some_and(|row| row["pending"] == true && matches!(row["status"].as_str(), Some("queued in Codex" | "queue acceptance unconfirmed")))
     }
     pub fn contains(&self, id: &str) -> bool { self.entries.contains_key(id) }
+    /// Still waiting in Graffitty: queued, or waiting with a stated reason.
+    pub fn queued_here(&self, id: &str) -> bool {
+        self.entries.get(id).is_some_and(|row| row["pending"] == true
+            && row["status"].as_str().is_some_and(|s| s == "queued in Graffitty" || s.starts_with("waiting: ")))
+    }
 
     pub fn cancellation_requested(&self, id: &str) -> bool {
         self.entries.get(id).is_some_and(|row| row["pending"] == true &&

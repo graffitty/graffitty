@@ -23,6 +23,7 @@ COPYFILE_DISABLE=1 tar -czf dist/graffitty-macos-arm64.tar.gz -C "$package_dir" 
 - `COPYFILE_DISABLE=1` keeps Finder metadata (`._*` files) out of the archive; the signature needs none of it.
 - The app includes Godot, Chromium and CLI tools.
 - Signing is ad hoc, not notarized. `install.sh` downloads with `curl`, which leaves no quarantine flag, and clears one if present.
+- **Keep privacy grants across rebuilds:** set `GRAFFITTY_MACOS_SIGN_IDENTITY` to a code-signing identity from `security find-identity -v -p codesigning` (its hash or name). macOS then keeps Screen Recording and Accessibility after each reinstall. Without it, every build is ad hoc and needs the grants again.
 
 ## Validate and install locally
 

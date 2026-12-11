@@ -130,7 +130,7 @@ class AgentWatch(unittest.TestCase):
                 edge = {"from": f"t{sender}", "to": f"t{pane['id']}", "send": True}
                 rpc(path, sender_token, "graph.connect", edge)
                 rpc(path, sender_token, "graph.send", {"to": edge["to"], "text": "wait for typing"})
-                event_id = rpc(path, token, "graph.take")["events"][0]["event_id"]
+                event_id = rpc(path, token, "graph.inbox")["events"][0]["event_id"]
                 ready = lambda: rpc(path, token, "agent.delivery", {"event_id": event_id})["ready"]
                 self.assertTrue(ready())
                 viewer.action("text", pane["id"], text="x")
@@ -152,7 +152,7 @@ class AgentWatch(unittest.TestCase):
                 rpc(path, sender_token, "graph.disconnect", edge)
                 time.sleep(3.1)
                 self.assertFalse(ready(), "quiet expiry must not revive a revoked message")
-                self.assertEqual(rpc(path, token, "graph.take")["events"], [])
+                self.assertEqual(rpc(path, token, "graph.inbox")["events"], [])
                 for viewer in viewers:
                     viewer.socket.close()
                 # Drain prior graph changes before the restart checks.
@@ -175,7 +175,7 @@ class AgentWatch(unittest.TestCase):
                 self.assertEqual(restored["sessions"][0]["token"], token)
                 sub, reply = watch(path, token)
                 self.assertTrue(reply["result"]["watching"])
-                self.assertIsInstance(rpc(path, token, "graph.take")["events"], list)
+                self.assertIsInstance(rpc(path, token, "graph.inbox")["events"], list)
                 rpc(path, token, "agent.event", dict(provider="pi", event="SessionStart", session_id="watch-fixture", transport="inbox", integrated=True))
                 self.assertEqual(sub.read()["method"], "graph.changed")
                 # Keep another workspace alive: closing the subscribed pane must

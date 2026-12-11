@@ -115,7 +115,7 @@ class AgentPlaybackTests(unittest.TestCase):
                     nonlocal count
                     count += 1
                     def received():
-                        events = self.rpc(sink, "graph.take")["events"]
+                        events = self.rpc(sink, "graph.inbox")["events"]
                         return events if len(events) >= count else None
                     events = wait(received)
                     self.assertEqual(len(events), count)
@@ -128,7 +128,7 @@ class AgentPlaybackTests(unittest.TestCase):
                 send("\x01" + "\x1b[C" * 5 + "\x0bvalue")  # Ctrl+A, right, Ctrl+K.
                 send("\x1b[13;2uline two\x1b[13;3u끝")  # Shift+Enter and Alt+Enter.
                 wait(lambda: "line two" in self.text(pane) and "끝" in self.text(pane))
-                self.assertEqual(len(self.rpc(sink, "graph.take")["events"]), count)
+                self.assertEqual(len(self.rpc(sink, "graph.inbox")["events"]), count)
                 send("\r")
                 emitted("keep value\nline two\n끝")
                 send("scratch\x01\x1b[A\r")  # Recall and resubmit the multiline prompt.
@@ -184,7 +184,7 @@ class AgentPlaybackTests(unittest.TestCase):
         # message itself off the screen, so wait for the notice's last words;
         # the transcript below proves which message arrived.
         wait(lambda: "permission laundering." in self.text(claude))
-        events = wait(lambda: self.rpc(sink, "graph.take")["events"])
+        events = wait(lambda: self.rpc(sink, "graph.inbox")["events"])
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["text"], "Reviewed. All checks pass.")
         wait(lambda: "Worked for 18m 40s • 11:13 PM" in self.text(codex))
@@ -264,17 +264,17 @@ class AgentPlaybackTests(unittest.TestCase):
         self.rpc(source, "graph.emit", output="out", payload={"text": "첫 질문"})
         wait(lambda: self.node(agent)["status"] == "busy")
         self.rpc(source, "graph.emit", output="out", payload={"text": "remove this"})
-        self.assertEqual(len(self.rpc(agent, "graph.take")["events"]), 1)
+        self.assertEqual(len(self.rpc(agent, "graph.inbox")["events"]), 1)
         self.rpc(source, "graph.disconnect", **{"from": f"t{source}", "to": f"t{agent}"})
-        self.assertEqual(self.rpc(agent, "graph.take")["events"], [])
-        events = wait(lambda: self.rpc(sink, "graph.take")["events"])
+        self.assertEqual(self.rpc(agent, "graph.inbox")["events"], [])
+        events = wait(lambda: self.rpc(sink, "graph.inbox")["events"])
         self.assertEqual(events[0]["text"], "안녕하세요 첫 질문")
         self.assertEqual(self.node(agent)["title"], "첫 질문")
         self.peer.action("text", agent, text="interrupt me\r")
         wait(lambda: self.node(agent)["status"] == "busy")
         self.peer.action("text", agent, text="\x1b")
         wait(lambda: self.node(agent)["status"] == "idle")
-        self.assertEqual(len(self.rpc(sink, "graph.take")["events"]), 1)
+        self.assertEqual(len(self.rpc(sink, "graph.inbox")["events"]), 1)
         # The idle event can arrive before the PTY's next rendered frame.
         wait(lambda: "Conversation interrupted" in self.text(agent))
 

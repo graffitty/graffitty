@@ -10,6 +10,8 @@ class View extends Control:
 	var tab_bar := Control.new()
 	var toolbar: Control
 	var insets := Vector4.ZERO
+	var camera_travel := Vector4.ZERO
+	func set_dock_camera_travel(value: Vector4) -> void: camera_travel = value
 	func _ready() -> void:
 		add_child(tab_bar)
 		tab_bar.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)

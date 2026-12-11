@@ -18,7 +18,7 @@ These are workspace RPC methods. For CLI examples, see [Browser automation](agen
 | `chromium.scroll` | `chromium`, `x`, `y` pixel deltas |
 | `chromium.eval` | `chromium`, `expression`; returns JSON-serializable result |
 | `chromium.wait` | `chromium`, optional `selector` or `text`, `timeout_ms` ≤30000; default waits for document complete |
-| `chromium.present` | `chromium`, `mode`: native/embedded |
+| `chromium.present` | `chromium`, `mode`: native/embedded; needs a Graffitty window showing the session, else `frontend_unavailable`. Without a window, read the page with `chromium.snapshot` or `chromium.eval` |
 | `chromium.attach` | `chromium`; returns single-client `endpoint`, `lease`, `target_id`, `expires_in_ms`; same workspace only, macOS |
 | `chromium.detach` | `chromium`, `lease`; releases only the matching attachment, preserving chromium/page state |
 | `chromium.close` | `chromium`; closes this Chromium window and its tabs; sibling windows retain the shared session |

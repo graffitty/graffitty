@@ -230,11 +230,39 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Providers that register hooks or plugins and own their graph identity.
+pub const INTEGRATED: [&str; 4] = ["pi", "claude", "codex", "opencode"];
+
+/// herdr-app's `match` aliases from defaults/programs.json: reported `app` → agent key.
+const ALIASES: [(&str, &str); 3] = [("claude-code", "claude"), ("agy", "antigravity"), ("github-copilot", "copilot")];
+
+/// A reported `app` as an agent key: `claude-code` is `claude`, `agy` is `antigravity`.
+pub fn app_key(app: &str) -> &str {
+    let app = app.trim();
+    ALIASES.iter().find(|(alias, _)| *alias == app).map_or(app, |(_, key)| key)
+}
+
+/// The agent a pane is: its integrated provider, else any program reporting
+/// status, as in herdr. `None` for a pane with neither.
+pub fn agent_key<'a>(provider: &'a str, app: &'a str) -> Option<&'a str> {
+    if INTEGRATED.contains(&provider) { return Some(provider); }
+    Some(app_key(app)).filter(|key| !key.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn any_reporting_program_is_an_agent() {
+        assert_eq!(agent_key("shell", "agy"), Some("antigravity"));
+        assert_eq!(agent_key("", "github-copilot"), Some("copilot"));
+        assert_eq!(agent_key("shell", " my-agent "), Some("my-agent"));
+        assert_eq!(agent_key("codex", "cargo"), Some("codex"));
+        assert_eq!(agent_key("shell", ""), None);
+    }
 
     fn report(state: &'static str, id: &str) -> StatusReport {
         StatusReport {

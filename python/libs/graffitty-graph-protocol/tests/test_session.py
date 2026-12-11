@@ -16,7 +16,7 @@ def test_explicit_session_lifecycle_and_delivery():
         with pytest.raises(RuntimeError, match="application failed"):
             async with Session(host, provider="telegram") as session:
                 await session.register(Manifest(inputs=[], outputs=[]))
-                events = await session.take()
+                events = await session.inbox()
                 assert events[0].event_id == EVENT["event_id"]
                 await session.emit(Output(port="out", text="hello"), run_id="run", outcome="approved")
                 await session.forward(events[0].event_id, Output(port="out", payload=None))

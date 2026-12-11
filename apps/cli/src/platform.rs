@@ -72,6 +72,7 @@ pub(crate) fn process(pid: i64) -> std::io::Result<crate::sessions::Process> {
             executable,
             started: (((start.dwHighDateTime as u64) << 32) | start.dwLowDateTime as u64)
                 .to_string(),
+            start_ticks: None,
         })
     }
 }

@@ -92,7 +92,7 @@ class Node:
 
     async def _consume(self):
         while not self._stop.is_set():
-            for raw in await self.session.take_raw():
+            for raw in await self.session.inbox_raw():
                 if self._stop.is_set():
                     break
                 try:

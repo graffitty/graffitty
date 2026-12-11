@@ -92,6 +92,22 @@ class IosBuildTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ios.export_preset(team)
 
+    def test_unsigned_ipa_export_uses_the_placeholder_team(self):
+        preset = ios.export_preset(None)
+        self.assertEqual(ios.preset_option(preset, "application/app_store_team_id"), ios.UNSIGNED_TEAM)
+
+    def test_ipa_holds_the_app_under_payload(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work) / "Graffitty.app"
+            (app / "Frameworks").mkdir(parents=True)
+            (app / "Info.plist").write_bytes(b"plist")
+            ipa = ios.package_ipa(app, Path(work) / "out/app.ipa")
+            with zipfile.ZipFile(ipa) as archive:
+                names = set(archive.namelist())
+        self.assertIn("Payload/Graffitty.app/Info.plist", names)
+        self.assertFalse([name for name in names if not name.startswith("Payload/") or "/._" in name])
+
     def test_mach_o_deployment_target_must_be_exact_ios_18(self):
         ios.check_build_version(BUILD_VERSION.format(platform="IOS", minos="16.0"), "ok")
         ios.check_build_version(BUILD_VERSION.format(platform="IOS", minos="16.0.0"), "ok")

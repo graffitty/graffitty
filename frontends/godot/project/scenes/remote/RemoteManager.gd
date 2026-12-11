@@ -14,6 +14,8 @@ const ServerCard := preload("res://scenes/remote/ServerCard.gd")
 const ServerStart := preload("res://scenes/remote/ServerStart.gd")
 const AboutDialog := preload("res://scenes/AboutDialog.gd")
 const Accent := preload("res://scenes/UIAccent.gd")
+const Dictation := preload("res://scenes/input/Dictation.gd")
+const SlideTrack := preload("res://scenes/input/SlideTrack.gd")
 var about_dialog: AboutDialog
 var connect_all := Button.new()
 var touch_start: ServerStart
@@ -79,6 +81,11 @@ var keybar: Control
 var dictation: Node
 ## Draggable keyboard, microphone and text-size controls above the workspace.
 var floating: CanvasLayer
+var keyboard_track: Control
+var keyboard_button: Button
+var keyboard_origin := Vector2.ZERO
+var keyboard_drawn := Rect2()
+var keyboard_enter := false
 var font_cache_status := Label.new()
 var font_cache_clear: Button
 var font_cache_updated := -1000
@@ -153,12 +160,7 @@ func _ready() -> void:
 				var touch_buttons: Array = preload("res://config/UserConfig.gd").touch_config(OS.get_cmdline_user_args()).buttons
 				var Face := preload("res://scenes/input/TouchFace.gd")
 				if "keyboard" in touch_buttons:
-					var keyboard := Button.new()
-					keyboard.name = "KeyboardButton"
-					keyboard.icon = preload("res://scenes/PaneIcons.gd").keyboard()
-					keyboard.tooltip_text = "Tap to toggle keyboard; hold to move"
-					floating.add("keyboard", keyboard, Vector2.ONE, Callable(), _toggle_keyboard, true)
-					Face.attach(keyboard, {"part": "button", "button": "keyboard"})
+					Face.attach(add_keyboard_button(), {"part": "button", "button": "keyboard"})
 				if "text_size" in touch_buttons:
 					var text_size := preload("res://scenes/input/TextSizeButton.gd").new()
 					text_size.stepped.connect(view.host.change_text_size)
@@ -166,7 +168,7 @@ func _ready() -> void:
 				if is_instance_valid(dictation):
 					remove_child(dictation)
 					dictation.queue_free()
-				dictation = preload("res://scenes/input/Dictation.gd").new()
+				dictation = Dictation.new()
 				dictation.host = view.host
 				dictation.floating = floating
 				dictation.show_button = "microphone" in touch_buttons
@@ -361,18 +363,56 @@ func _load_connections() -> void:
 				var key := _connection_key(settings)
 				if not entries.has(key): _remember_entry(settings, "disconnected", "Ready to connect")
 		if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
-			_restore_last_connection()
+			_restore_recent_connections()
 
-func _restore_last_connection() -> void:
-	var key: String = view_state.last_connection
-	if entries.has(key) and not entries[key].get("transient", false):
+## Startup returns to the most recently watched server as soon as it connects.
+## If that server has not connected after RESTORE_GRACE seconds, or fails, the
+## next recent server that is connected (or connects first) opens instead.
+## Every saved server keeps connecting in the background; an offline one
+## never holds startup.
+const RESTORE_GRACE := 3.0
+var _restore_candidates: Array[String] = []
+var _restore_any := false
+
+func _restore_recent_connections() -> void:
+	_restore_candidates.clear()
+	_restore_any = false
+	for key in view_state.recent_connections:
+		if entries.has(key) and not entries[key].get("transient", false): _restore_candidates.append(key)
+	if not _restore_candidates.is_empty():
 		_restoring = true
-		open_when_ready = key
+		open_when_ready = _restore_candidates[0]
 	for saved in entries:
 		if entries[saved].get("transient", false): continue
-		if not transports.has(saved) and open_connection(entries[saved]) == null and open_when_ready == saved:
-			open_when_ready = ""
+		if not transports.has(saved) and open_connection(entries[saved]) == null:
+			_restore_candidates.erase(saved)
+			if open_when_ready == saved: open_when_ready = ""
 	if not open_when_ready.is_empty(): _open_workspace(open_when_ready)
+	elif not _restore_candidates.is_empty(): _restore_fallback()
+	if _restore_candidates.size() > 1 and is_inside_tree():
+		get_tree().create_timer(RESTORE_GRACE).timeout.connect(_restore_fallback)
+
+## The remembered server is slow or failed: open whichever recent server is,
+## or first becomes, connected.
+func _restore_fallback() -> void:
+	if _restore_candidates.is_empty() or navigation.current != navigation.Space.MANAGER or dialog.visible: return
+	if _restore_connected(open_when_ready): return
+	_restore_any = true
+	for key in _restore_candidates:
+		if _restore_connected(key):
+			_restoring = true
+			open_when_ready = key
+			_open_workspace(key)
+			return
+
+func _restore_connected(key: String) -> bool:
+	return transports.has(key) and transports[key].connected
+
+## A failed recent server hands startup to the next one.
+func _restore_failed(key: String) -> void:
+	if key not in _restore_candidates: return
+	_restore_candidates.erase(key)
+	_restore_fallback()
 
 
 func _connected_transition(key: String) -> void:
@@ -393,6 +433,10 @@ func _try_auto_open(key: String, transport: Node) -> void:
 	if transports.get(key) != transport or not transport.connected: return
 	if _open_all_when_ready: _start_connected_workspace()
 	elif open_when_ready == key: _open_workspace(key)
+	elif _restore_any and key in _restore_candidates and navigation.current == navigation.Space.MANAGER and not _restore_connected(open_when_ready):
+		_restoring = true
+		open_when_ready = key
+		_open_workspace(key)
 
 
 func _connection_key(settings: Dictionary) -> String:
@@ -628,6 +672,7 @@ func _authentication_failed(message: String, key: String, transport: Node) -> vo
 	else:
 		_set_state(key, "password", "Sign-in failed · %s\nThe temporary password may have changed. Enter the current password shown on the computer.", [str(message)])
 	if open_when_ready == key: open_when_ready = ""
+	_restore_failed(key)
 
 func _connection_failed(message: String, key: String, transport: Node) -> void:
 	if transports.get(key) != transport: return
@@ -635,6 +680,7 @@ func _connection_failed(message: String, key: String, transport: Node) -> void:
 	if open_when_ready == key: open_when_ready = ""
 	_stop_transport(key)
 	_set_state(key, "error", "Connection error · %s", [message])
+	_restore_failed(key)
 
 func _stop_transport(key: String) -> void:
 	if not transports.has(key): return
@@ -646,7 +692,8 @@ func _stop_transport(key: String) -> void:
 	federation.remove(transport)
 
 func _disconnect(key: String) -> void:
-	if view_state.last_connection == key: view_state.remember_connection("")
+	view_state.forget_connection(key)
+	_restore_candidates.erase(key)
 	_stop_transport(key)
 	if open_when_ready == key: open_when_ready = ""
 	_set_state(key, "disconnected", "Disconnected · Server is still saved")
@@ -678,7 +725,8 @@ func _remove_server(key: String) -> void:
 	if not error.is_empty():
 		_show_save_error(error)
 		return
-	if view_state.last_connection == key: view_state.remember_connection("")
+	view_state.forget_connection(key)
+	_restore_candidates.erase(key)
 	_stop_transport(key)
 	session_passwords.erase(key)
 	entries.erase(key)
@@ -769,6 +817,59 @@ func _hide_keyboard() -> void:
 	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		DisplayServer.virtual_keyboard_hide()
 
+## The floating keyboard button: a tap toggles the keyboard, a hold moves it,
+## and a swipe up sends Enter, as the microphone's does. Its track
+## (SlideTrack) shows once the finger rises, never on a tap or a hold, and
+## turns purple once lifting will send.
+func add_keyboard_button() -> Button:
+	keyboard_button = Button.new()
+	keyboard_button.name = "KeyboardButton"
+	keyboard_button.icon = preload("res://scenes/PaneIcons.gd").keyboard()
+	keyboard_button.tooltip_text = "Tap to toggle keyboard; swipe up for Enter; hold to move"
+	floating.add("keyboard", keyboard_button, Vector2.ONE, _keyboard_press, _keyboard_tap, true, _keyboard_cancel, _keyboard_drag)
+	floating.set_swipe("keyboard", _keyboard_swipe_enter)
+	return keyboard_button
+
+func _keyboard_press() -> void:
+	keyboard_origin = keyboard_button.global_position
+	keyboard_drawn = SlideTrack.drawn_rect(keyboard_button)
+	keyboard_enter = false
+	if not is_instance_valid(keyboard_track):
+		keyboard_track = SlideTrack.new()
+		# Beneath the floating buttons, so the keyboard travels over it.
+		floating.add_child(keyboard_track)
+		floating.move_child(keyboard_track, 0)
+
+func _keyboard_drag(delta: Vector2) -> bool:
+	# Dictation._drag's 80 px; sideways the button stays put.
+	var upward := -delta.y > absf(delta.x) and delta.y < 0
+	var distance := -delta.y if upward else 0.0
+	keyboard_enter = distance >= SlideTrack.TRAVEL
+	keyboard_track.follow(keyboard_drawn, distance, keyboard_enter)
+	# A tap's or a hold's jitter leaves it still: it rides only a shown track.
+	if keyboard_track.is_shown():
+		keyboard_button.global_position = keyboard_origin + Vector2.UP * minf(distance, SlideTrack.TRAVEL)
+	return false
+
+## The hold to move began (or the system canceled the press): back to where
+## the press started, so the move picks it up there.
+func _keyboard_cancel() -> void:
+	_keyboard_swipe_end()
+	keyboard_button.global_position = keyboard_origin
+
+func _keyboard_swipe_end() -> void:
+	keyboard_enter = false
+	if is_instance_valid(keyboard_track): keyboard_track.finish()
+
+func _keyboard_tap() -> void:
+	_keyboard_swipe_end()
+	_toggle_keyboard()
+
+func _keyboard_swipe_enter() -> void:
+	var enter := keyboard_enter
+	_keyboard_swipe_end()
+	if enter and is_instance_valid(keybar): keybar.press_key(KEY_ENTER)
+
 func _toggle_keyboard() -> void:
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		return
@@ -804,6 +905,8 @@ func _show_chooser() -> void:
 	# Explicit navigation cancels pending automatic entry.
 	_start_empty_when_ready = false
 	_open_all_when_ready = false
+	_restore_candidates.clear()
+	_restore_any = false
 	open_when_ready = ""
 	if is_instance_valid(dictation): dictation.stop()
 	_set_workspace_visible(false)

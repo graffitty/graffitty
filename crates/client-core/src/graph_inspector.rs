@@ -67,7 +67,7 @@ fn clock(value: &Value, full: bool) -> String {
 }
 
 fn status(language: &str, source: &str) -> String {
-    for prefix in ["failed: ", "cancel failed: ", "cancellation pending: ", "cancelled: "] {
+    for prefix in ["failed: ", "cancel failed: ", "cancellation pending: ", "cancelled: ", "waiting: "] {
         if let Some(reason) = source.strip_prefix(prefix) {
             return text(language, &format!("{prefix}%s")).replace("%s", &text(language, reason));
         }

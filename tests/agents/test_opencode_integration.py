@@ -85,7 +85,7 @@ class OpenCodeIntegration(unittest.TestCase):
                     with self.watch_lock:
                         self.watches.append(peer.dup())
                     continue
-                result = {"events": self.queue.copy()} if method == "graph.take" else {"ok": True}
+                result = {"events": self.queue.copy()} if method == "graph.inbox" else {"ok": True}
                 if method == "agent.event":
                     # Like the server: the reply carries the registered transport,
                     # and a missing one asks the integration to register again.
@@ -217,7 +217,7 @@ class OpenCodeIntegration(unittest.TestCase):
         self.assertNotIn("session_id", start)
         self.assertNotIn("transcript_path", start)
         self.assertNotIn("restore", start, "A home screen has no conversation to reopen")
-        self.assertFalse(any(r["method"] == "graph.take" for r in self.requests))
+        self.assertFalse(any(r["method"] == "graph.inbox" for r in self.requests))
         request = self.reply(request, self.snapshot([], session=""))
         self.assertEqual(len(self.lifecycle("SessionStart")), 1)
         request = self.reply(request, self.snapshot([]))

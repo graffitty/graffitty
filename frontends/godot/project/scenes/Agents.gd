@@ -273,16 +273,11 @@ func _classify_agent(entry: Dictionary, row: Dictionary) -> bool:
 	var provider: String = row.get("provider", "")
 	var status: String = row.get("status", "")
 	var program: Variant = row.get("program")
-	var providers := ["pi", "claude", "codex", "opencode"]
-	var app := str(program.get("app", "")) if program is Dictionary else ""
-	if app == "claude-code": app = "claude"
-	if provider not in providers:
-		if app not in providers or status == "offline": return false
-		provider = app
-	if app == provider and status != "offline":
-		status = {"working":"busy","blocked":"waiting","error":"waiting"}.get(program.get("state", ""), "idle")
+	var agent: Dictionary = AgentsCore.program(provider, str(program.get("app", "")) if program is Dictionary else "")
+	# A reported program is an agent while it runs; an integrated one also offline.
+	if agent.is_empty() or (agent.key != provider and status == "offline"): return false
 	entry.kind = "agent"
-	entry.provider = provider
+	entry.provider = agent.key
 	entry.status = {"busy":"working","waiting":"blocked","error":"blocked","offline":"offline"}.get(status, "idle")
 	return true
 

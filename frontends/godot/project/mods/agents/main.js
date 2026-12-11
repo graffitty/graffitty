@@ -16,8 +16,11 @@ const RANK = { blocked: 3, working: 2, done: 1, idle: 0 };
 const SECTION_COLOR = { "Needs you": "blocked", Done: "done", Working: "working" };
 const ICONS = {
   claude: "claude-code.svg", pi: "pi.svg", codex: "codex.png", opencode: "opencode.svg",
+  antigravity: "antigravity.svg", copilot: "copilot.svg",
   python: "python.svg", chromium: "chromium.svg", filetree: "folder-tree.svg",
 };
+// Logos drawn in their own colors; the rest are one-color glyphs.
+const COLORED = new Set(["pi", "chromium", "antigravity"]);
 
 function duration(seconds) {
   const m = Math.floor(Math.max(seconds, 0) / 60);
@@ -30,7 +33,7 @@ function duration(seconds) {
 // Provider artwork keeps its own colors; interface glyphs follow the tint.
 function icon(name, size, status) {
   const file = ICONS[name] ?? "square-terminal.svg";
-  return (file.endsWith(".png") || name === "pi" || name === "chromium" ? image(file) : svg(file).text_color("#ffffff"))
+  return (file.endsWith(".png") || COLORED.has(name) ? image(file) : svg(file).text_color("#ffffff"))
     .size(size).flex_none().when(status === "offline", el => el.grayscale().opacity(0.55));
 }
 

@@ -171,6 +171,12 @@ func _sync_catcher(id: String) -> void:
 
 
 ## True while a finger or pointer is down on this button.
+## A hold-to-move button's `swipe` runs, instead of its cancel, when a press
+## that slid off it lifts: the keyboard's swipe up sends Enter.
+func set_swipe(id: String, swipe: Callable) -> void:
+	entries[id].swipe = swipe
+
+
 func is_held(id: String) -> bool:
 	return _gesture.get("id") == id
 
@@ -410,7 +416,8 @@ func _finish(canceled := false) -> void:
 	elif gesture.dragging:
 		_save_position(gesture.id, entry.button.position)
 	elif entry.hold_to_move and gesture.moved:
-		if entry.cancel.is_valid(): entry.cancel.call()
+		if entry.get("swipe", Callable()).is_valid(): entry.swipe.call()
+		elif entry.cancel.is_valid(): entry.cancel.call()
 	elif gesture.get("release", entry.release).is_valid():
 		gesture.get("release", entry.release).call()
 		if not gesture.moved and not gesture.double_hold and Time.get_ticks_msec() - gesture.at < HOLD_MS:

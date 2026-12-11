@@ -8,8 +8,12 @@ var pending: Array[Dictionary] = []
 var protocols: Dictionary = {}
 var serial := 0
 var focus_bindings: Dictionary = {}
-## Notifications open at once; each one is a running helper process.
-const LIMIT := 32
+## One helper process shows every notification; a reader thread collects
+## each one's outcome, keyed by native_id.
+var helper: Dictionary = {}
+var reader: Thread
+var _outcomes: Array[Dictionary] = []
+var _outcomes_lock := Mutex.new()
 
 func native_supported() -> bool:
 	# The helper is a desktop executable; Android/iOS have no native adapter.
@@ -73,16 +77,10 @@ func command(terminal: Control, packet: String) -> void:
 			var ids: PackedStringArray = []
 			for job in pending:
 				if job.id == owner.id and not job.request.id.is_empty() and not job.get("closing", false): ids.append(job.request.id)
-				# One waiting for a slot is as alive to its sender as one on screen.
-				if job.has("successor") and job.successor.id == owner.id and not job.successor.request.id.is_empty(): ids.append(job.successor.request.id)
 			terminal.send_text(Protocol.reply(draft.id, "alive", ",".join(ids)))
 		"close":
 			if draft.id.is_empty(): return
 			for job in pending:
-				# One still waiting for a slot is withdrawn before it shows.
-				if job.has("successor") and job.successor.id == owner.id and job.successor.request.id == draft.id:
-					if job.successor.request.get("close_report", false): terminal.send_text(Protocol.reply(draft.id, "close"))
-					job.erase("successor")
 				if job.id == owner.id and job.request.id == draft.id:
 					job.erase("replacement")
 					_close(job)
@@ -96,6 +94,7 @@ func command(terminal: Control, packet: String) -> void:
 func _close(job: Dictionary) -> void:
 	if job.get("closing", false): return
 	job.closing = true
+	_send({"close": job.native_id})
 
 
 func activate(native_id: String, button := 0) -> bool:
@@ -128,35 +127,15 @@ func _show(id: int, terminal: Control, request: Dictionary) -> void:
 		if request.get("close_report", false): terminal.send_text(Protocol.reply(request.id, "close"))
 		return
 	if not request.id.is_empty():
-		# An update to one still waiting for a slot replaces it there.
-		for job in pending:
-			if job.has("successor") and job.successor.id == id and job.successor.request.id == request.id:
-				job.successor.request = request
-				job.successor.terminal = weakref(terminal)
-				return
 		for job in pending:
 			if job.id == id and job.request.id == request.id:
 				job["replacement"] = request
 				_close(job)
 				return
-	if pending.size() >= LIMIT:
-		# At the limit, the oldest notification closes and the new one takes
-		# its slot. One left unread in the system's list keeps its helper for
-		# as long as it stays there, so the slots do not free by themselves.
-		# A slot that is already closing is taken before an unread one is closed.
-		for closing in [true, false]:
-			for job in pending:
-				if job.has("successor") or job.get("closing", false) != closing: continue
-				job["successor"] = {"id": id, "terminal": weakref(terminal), "request": request}
-				_close(job)
-				return
-		# Every slot already has an arrival waiting for it.
-		push_warning("System notification limit reached (32 pending)")
-		return
 	_launch(id, terminal, request)
 
 
-## Starts the helper that shows one notification and waits for its outcome.
+## Asks the helper to show one notification.
 func _launch(id: int, terminal: Control, request: Dictionary) -> void:
 	serial += 1
 	var wire := request.duplicate()
@@ -171,53 +150,82 @@ func _launch(id: int, terminal: Control, request: Dictionary) -> void:
 			if file != null: file.store_buffer(bytes)
 	wire.erase("icon")
 	wire["icon_path"] = icon_path
-	var process := _spawn_helper()
-	if process.is_empty():
+	if not _start_helper():
 		if not icon_path.is_empty(): DirAccess.remove_absolute(icon_path)
 		push_warning("Could not start the native notification helper")
 		return
-	var thread := Thread.new()
-	var ready := Semaphore.new()
-	thread.start(_exchange.bind(process.stdio, JSON.stringify(wire), ready))
 	pending.append({"id": id, "native_id":wire.native_id, "expires":Time.get_ticks_msec()+int(request.timeout) if int(request.timeout)>0 else 0,
-		"terminal": weakref(terminal), "request": request, "icon_path": icon_path, "process": process, "thread": thread, "ready": ready, "written": false})
+		"terminal": weakref(terminal), "request": request, "icon_path": icon_path})
+	_send({"show": wire})
+
+func _start_helper() -> bool:
+	if not helper.is_empty(): return true
+	helper = _spawn_helper()
+	if helper.is_empty(): return false
+	reader = Thread.new()
+	reader.start(_read.bind(helper.stdio, _outcomes, _outcomes_lock))
+	return true
+
+func _send(message: Dictionary) -> void:
+	if helper.is_empty(): return
+	helper.stdio.store_line(JSON.stringify(message))
+	helper.stdio.flush()
 
 func _spawn_helper() -> Dictionary:
 	var binary := preload("res://graffitty/executables.gd").cli()
 	return OS.execute_with_pipe(binary, ["--desktop-notification"])
 
-static func _exchange(pipe: FileAccess, request: String, ready: Semaphore) -> Dictionary:
-	pipe.store_line(request)
-	pipe.flush()
-	ready.post()
-	var line := pipe.get_line()
-	# Closing the app terminates an outstanding helper and produces ordinary
-	# EOF. Do not turn that empty response into an engine JSON parsing error.
-	var parser := JSON.new()
-	if line.is_empty() or parser.parse(line) != OK or not parser.data is Dictionary:
-		return {"error": "Native notification helper exited without a valid response"}
-	return parser.data
+## Collects outcome lines until the helper's output ends. Quitting the app
+## kills the helper, which ends its output like any other exit.
+static func _read(pipe: FileAccess, outcomes: Array[Dictionary], lock: Mutex) -> void:
+	while true:
+		var line := pipe.get_line()
+		if line.is_empty(): return
+		var parsed: Variant = JSON.parse_string(line)
+		if not parsed is Dictionary or not parsed.has("native_id"): continue
+		lock.lock()
+		outcomes.append(parsed)
+		lock.unlock()
 
 func _process(_dt: float) -> void:
 	for key in focus_bindings.keys():
 		if focus_bindings[key].expires < Time.get_ticks_msec(): focus_bindings.erase(key)
-	for job in pending.duplicate():
-		if not job.written and job.ready.try_wait(): job.written = true
-		if job.get("closing", false) and job.written and not job.get("close_sent", false) and job.thread.is_alive():
-			job.process.stdio.store_line('{"close":true}')
-			job.process.stdio.flush()
-			job.close_sent = true
-		if job.thread.is_alive(): continue
-		var response: Dictionary = job.thread.wait_to_finish()
-		if not job.icon_path.is_empty(): DirAccess.remove_absolute(job.icon_path)
-		_finished(job, response)
+	var exited := reader != null and not reader.is_alive()
+	_outcomes_lock.lock()
+	var outcomes := _outcomes.duplicate()
+	_outcomes.clear()
+	_outcomes_lock.unlock()
+	_receive(outcomes)
+	if exited: _helper_exited()
 	for id in protocols.keys():
 		if application.host_for_workspace(id) == null:
 			protocols.erase(id)
 			for job in pending:
 				if job.id == id: _close(job)
 
-## Reports a notification whose helper has ended, then shows what waited for its slot.
+## Ends each notification the helper reported on.
+func _receive(outcomes: Array) -> void:
+	for outcome in outcomes:
+		for job in pending:
+			if job.native_id != outcome.native_id: continue
+			var response: Dictionary = outcome.duplicate()
+			response.erase("native_id")
+			if not job.icon_path.is_empty(): DirAccess.remove_absolute(job.icon_path)
+			_finished(job, response)
+			break
+
+## A helper that exits answers nothing more; its notifications end with an
+## error and the next one starts a new helper.
+func _helper_exited() -> void:
+	if reader != null: reader.wait_to_finish()
+	reader = null
+	if not helper.is_empty() and OS.is_process_running(helper.pid): OS.kill(helper.pid)
+	helper = {}
+	for job in pending.duplicate():
+		if not job.icon_path.is_empty(): DirAccess.remove_absolute(job.icon_path)
+		_finished(job, {"error": "Native notification helper exited without a valid response"})
+
+## Reports how a notification ended, or shows the update that replaced it.
 func _finished(job: Dictionary, response: Dictionary) -> void:
 	if job.has("activation"): response = {"clicked":true,"button":job.activation}
 	pending.erase(job)
@@ -234,15 +242,11 @@ func _finished(job: Dictionary, response: Dictionary) -> void:
 					var button: int = response.get("button", 0)
 					terminal.send_text(Protocol.reply(request.id, "", str(button) if button > 0 else ""))
 			if request.close_report: terminal.send_text(Protocol.reply(request.id, "close"))
-	if job.has("successor"):
-		var next: Dictionary = job.successor
-		var next_terminal: Control = next.terminal.get_ref()
-		if next_terminal != null: _show(next.id, next_terminal, next.request)
 
 
 func _exit_tree() -> void:
+	if not helper.is_empty() and OS.is_process_running(helper.pid): OS.kill(helper.pid)
+	if reader != null: reader.wait_to_finish()
 	for job in pending:
-		if OS.is_process_running(job.process.pid): OS.kill(job.process.pid)
-		job.thread.wait_to_finish()
 		if not job.icon_path.is_empty(): DirAccess.remove_absolute(job.icon_path)
 	pending.clear()

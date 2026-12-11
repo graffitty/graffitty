@@ -357,13 +357,14 @@ func _resize_terminal_preview() -> void:
 		_sync_terminal_grid.call_deferred()
 	# The same texel density as the canvas, so zoomed text stays sharp.
 	var pane_scale: float = self.scale.x
-	var scale: float = ceilf(maxf(host.workspace_view.canvas_scale() * pane_scale, 1.0) * 2.0) / 2.0
+	var screen: float = host.workspace_view.screen_density()
+	var scale: float = host.workspace_view.raster_density(host.workspace_view.canvas_scale() * pane_scale, screen)
 	var full := Rect2(Vector2.ZERO, Vector2(extent))
 	var origin: Vector2 = host.workspace_view.terminal_origin(key)
 	# The texture can be supersampled or budget-limited. Snap the grid to the
 	# presenting window, independently of that intermediate texture density.
 	var window_scale := get_window().content_scale_factor
-	if DisplayServer.get_name() in ["Windows", "Wayland", "X11"] and pair.term.has_method("set_pixel_grid"):
+	if DisplayServer.get_name() in ["Windows", "Wayland", "X11", "Android"] and pair.term.has_method("set_pixel_grid"):
 		var density := 0.0
 		if not is_equal_approx(window_scale, roundf(window_scale)): density = window_scale * pane_scale
 		var grid_origin := origin + Vector2(padding.x, padding.y) * pane_scale
@@ -396,7 +397,7 @@ func _resize_terminal_preview() -> void:
 	scale = ViewportUpdates.bounded_scale(region.size, scale, pixel_budget)
 	var raster := Vector2i((region.size * scale).floor()).max(Vector2i.ONE)
 	if pair.term.has_method('set_raster_scale'):
-		pair.term.set_raster_scale(ceilf(scale * 2.0) / 2.0)
+		pair.term.set_raster_scale(host.workspace_view.raster_density(scale, screen))
 	# Focus, title and monitor updates must never touch terminal geometry.
 	if (
 		extent == _layout_extent and font_size == _layout_font and padding == _layout_padding
@@ -473,14 +474,27 @@ func title_for_label(label: Label) -> String:
 			title = suffix
 	var full := title
 	if title.begins_with("/") or title.begins_with("~"):
-		var font := label.get_theme_font("font")
-		var font_size := label.get_theme_font_size("font_size")
 		var budget := maxf(0, label.size.x - label.get_theme_stylebox("normal").get_minimum_size().x)
-		while title.length() > 1 and font.get_string_size(full, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > budget:
-			title = title.substr(1)
-			full = "…" + title
+		full = fit_path_title(title, label.get_theme_font("font"), label.get_theme_font_size("font_size"), budget)
 	_title_layout_cache[slot] = {"signature": signature, "text": full}
 	return full
+
+
+## `title` as is if it fits `budget`, else "…" and its longest tail that fits
+## (at least one character). Binary search: a shorter tail is never wider, so
+## this measures log(n) strings instead of one per dropped character.
+static func fit_path_title(title: String, font: Font, font_size: int, budget: float) -> String:
+	if title.length() <= 1 or font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
+		return title
+	var low := 1
+	var high := title.length() - 1
+	while low < high:
+		var middle := (low + high) >> 1
+		if font.get_string_size("…" + title.substr(middle), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
+			high = middle
+		else:
+			low = middle + 1
+	return "…" + title.substr(low)
 
 
 func _original_title() -> String:

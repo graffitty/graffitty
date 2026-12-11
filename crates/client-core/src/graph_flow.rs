@@ -119,7 +119,7 @@ impl Flow {
                 && self.known.get(id).map(String::as_str) != Some(status)
             {
                 let failed = status.starts_with("failed") || status.starts_with("cancel");
-                if failed || handoff || matches!(status, "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "transcript read") {
+                if failed || handoff || matches!(status, "sent to receiver" | "submitted" | "delivered" | "received in conversation" | "read from inbox" | "transcript read") {
                     self.pulses.retain(|pulse| pulse.event_id != id);
                     let edge = event_edge(row);
                     if failed || live.contains(&edge) {

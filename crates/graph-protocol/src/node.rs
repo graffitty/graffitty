@@ -170,7 +170,7 @@ impl Node {
                 if let Ok(error) = error.try_recv() {
                     return Err(error.into());
                 }
-                for raw in session.take_raw()? {
+                for raw in session.inbox_raw()? {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }

@@ -7,8 +7,10 @@ static var _viewports: Array[WeakRef] = []
 static func pixel_budget() -> int:
 	return 8_000_000 if OS.has_feature("android") or OS.has_feature("ios") else 32_000_000
 
+## One texture may cover a whole phone or tablet screen at its own density
+## (a 1968x2184 foldable is 4.3 MP): a smaller cap resamples Main View text.
 static func target_pixel_limit() -> int:
-	return 4_000_000 if OS.has_feature("android") or OS.has_feature("ios") else 20_000_000
+	return 6_000_000 if OS.has_feature("android") or OS.has_feature("ios") else 20_000_000
 
 static func bounded_scale(extent: Vector2, density: float, pixels: int) -> float:
 	var side_limit := MAX_SIDE / maxf(extent.x, extent.y)

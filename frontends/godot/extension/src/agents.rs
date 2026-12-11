@@ -56,6 +56,18 @@ impl AgentsCore {
             Err(e) => { godot_error!("Invalid pane resources input: {e}"); Variant::nil() }
         }
     }
+    /// The agent a pane shows (`programs::agent`): `{key, name, logo}`, or
+    /// empty for a pane with no integrated provider and no OSC 7501 report.
+    #[func]
+    fn program(provider: GString, app: GString) -> VarDictionary {
+        graffitty_client_core::programs::agent(&provider.to_string(), &app.to_string())
+            .map_or_else(VarDictionary::new, |program| to_variant(&serde_json::json!(program)).to())
+    }
+    /// Name and logo for an agent key (`programs::shown`): `{key, name, logo}`.
+    #[func]
+    fn shown(key: GString) -> VarDictionary {
+        to_variant(&serde_json::json!(graffitty_client_core::programs::shown(&key.to_string()))).to()
+    }
     #[func]
     fn pin(&mut self, id: GString, pinned: bool) { self.state.pin(id.to_string(), pinned); }
     #[func]

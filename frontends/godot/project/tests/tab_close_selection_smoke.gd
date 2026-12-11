@@ -144,6 +144,7 @@ func run() -> void:
 	deadline = Time.get_ticks_msec() + 10000
 	while host.close_dialog == null and Time.get_ticks_msec() < deadline: await process_frame
 	check(host.close_dialog != null and host.close_dialog.title == "Stop server?", "Closing the final pane asks before stopping the server")
+	check(host.close_dialog != null and host.close_dialog.get_ok_button().icon == preload("res://scenes/PaneIcons.gd").trash(), "The pane close confirmation shows the red trash")
 	if host.close_dialog != null: host.close_dialog.get_ok_button().pressed.emit()
 	await create_timer(5).timeout
 	check(false, "Closing the final pane quits normally")

@@ -247,6 +247,10 @@ fn number(value: &Bridged, name: &str) -> Result<f32, String> {
     value.as_f32().ok_or_else(|| format!("{name}: expected a number"))
 }
 
+pub(crate) fn parse_color(value: &Bridged, name: &str, palette: &HashMap<String, Color>) -> Result<Color, String> {
+    color(value, name, palette)
+}
+
 fn color(value: &Bridged, name: &str, palette: &HashMap<String, Color>) -> Result<Color, String> {
     let text = value.as_str().ok_or_else(|| format!("{name}: expected a colour string"))?;
     Color::parse(text, palette).ok_or_else(|| format!("{name}: unknown colour {text:?}"))

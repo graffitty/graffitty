@@ -4,7 +4,7 @@
 | --- | --- |
 | Hold the microphone, then release | Record and insert the transcript |
 | Tap the microphone | Record hands-free; tap the square to stop |
-| Slide the floating microphone up and release | Insert the transcript and press Enter |
+| Slide the floating microphone up and release | Insert the transcript and press Enter. A track with ↵ at its top appears as you slide; it turns purple once releasing will send |
 | Slide left while holding | Cancel the recording |
 | Tap × on the preview | Discard the draft |
 | Double-tap, hold the second touch, then drag | Move the button; discards the recording started by the first tap |

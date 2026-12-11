@@ -37,6 +37,29 @@ is hidden. The owner repeats it with `active: true` at most once a second
 while it has input; that starts the 3-second hold. Disconnecting or switching
 sessions clears the report.
 
+After each `workspace_edit` (a claim included), the server sends that client
+`{"type":"layout_applied","edit":<request>,"revision":<revision>}` on the same
+ordered stream. It follows the edit's reply and the resized scene of every
+subscribed terminal the edit resized, so its arrival means the client already
+has the reflowed workspace. An edit that resizes nothing gets it at once; a
+refused edit gets none. Cmd+B holds the frame on screen until this message
+for the window's own edit arrives (at most 100 ms), then slides the docks over
+the reflowed workspace. A fit (Cmd+Enter, Fit to Main Area, double-click)
+that lands on Main View with a new area for this window does the same: it
+claims on its first frame, holds until that claim's `layout_applied`, then
+animates the camera over the reflowed workspace, stretched per axis from the
+old main area's rectangle to the fitted one (`FitReflowTransition.gd`). The
+shared form lives in
+`crates/protocol/src/layout.rs`.
+
+Clients never get a half-drawn frame from a program that uses synchronized
+output (DEC mode 2026, e.g. Claude Code). While a block is open, the server
+sends a terminal's scene only up to the revision before the block; the block
+then arrives as one transaction. After 1 s (Ghostty's limit) the server ends
+the block itself. A resize ends it too, so the reflowed scene and
+`layout_applied` are never held. The owner VT, checkpoints and text reads stay
+live. Code: `SyncHold` in `apps/server/src/session.rs`.
+
 Focusing, raising, moving, or renaming a pane does not resize its terminal.
 Camera zoom changes the preview. World switches preserve shells, panes, and focus.
 
@@ -161,17 +184,35 @@ gft tiling balance-sizes
 gft tiling status
 ```
 
-| Operation | Meaning |
-| --- | --- |
-| `layout` | Change the tab's root mode/orientation; multiple choices toggle |
-| `split` | Choose the next insertion direction; does not create a pane |
-| `focus`, `move` | Select a geometric tiled neighbor, or reinsert beside it |
-| `join-with` | Group the focused tile and neighbor with opposite orientation |
-| `balance-sizes` | Reset nested sibling proportions |
+| Operation | Answered by | Meaning |
+| --- | --- | --- |
+| `status` | Server | The tab's shared layout: mode, split tree, focused pane, pane rectangles |
+| `layout` | Server | Change the tab's root mode/orientation; multiple choices toggle |
+| `split` | Server | Choose the next insertion direction; does not create a pane |
+| `new-window` | Server | Open a pane beside the focused one |
+| `move` | Server | Reinsert the focused tile beside a geometric neighbor |
+| `join-with` | Server | Group the focused tile and neighbor with opposite orientation |
+| `balance-sizes` | Server | Reset nested sibling proportions |
+| `focus` | Window | Focus a geometric tiled neighbor in this window |
+| `view` | Window | Show Main or Overview in this window |
 
-Mutations require an active tab and no drag in progress. Hidden and stashed panes
-are excluded. Read-only `status` works for inactive tabs.
-Directions return `no_neighbor` at an edge.
+**Window operations** change one window's view. They need:
+
+- a Graffitty window showing the session (otherwise `frontend_unavailable`)
+- the caller's tab active in that window (otherwise `inactive_tab`)
+
+<details><summary>Which window answers when several show the session</summary>
+
+1. The window that last typed into the calling terminal.
+2. The window that last typed anywhere in the session.
+3. A window showing the caller's tab.
+4. The first window opened.
+
+Text from `gft pane send` and other CLI typing is no window's input.
+
+</details>
+
+Hidden and stashed panes are excluded. Directions return `no_neighbor` at an edge.
 
 This AeroSpace-inspired subset has no move-out, accordion, or monitor commands.
 Use `gft pane select` to include floating panes.

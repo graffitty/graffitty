@@ -25,7 +25,11 @@ func run() -> void:
 		if manager.visible: opened.append(true))
 	app.mods.run(local.host, "ConnectServer", {"server": URL})
 	var answered := false
+	var progress_shown := false
 	while Time.get_ticks_msec() < deadline:
+		# The Sessions panel shows the start-up progress in place of Connect.
+		for group in app.mods.get_meta(&"session_groups", []):
+			if group.id == URL and not str(group.get("progress", "")).is_empty(): progress_shown = true
 		if manager.visible and not answered:
 			if not prompted or not manager._ssh_prompts.has(URL):
 				printerr("Servers opened without an SSH challenge"); quit(1); return
@@ -46,6 +50,8 @@ func run() -> void:
 			var groups: Array = app.session_groups(Authentication.saved_connections(), true)
 			if not groups.any(func(group): return group.id == URL and group.connected and group.name == "Development server" and not group.sessions.is_empty()):
 				printerr("Connected Sessions group lost the saved server name or session"); quit(1); return
+			if not progress_shown:
+				printerr("Sessions never showed the SSH start-up progress"); quit(1); return
 			if answered != prompted or opened.is_empty() == prompted:
 				printerr("Unexpected password dialog history"); quit(1); return
 			print("PASS Sessions Connect, password required = ", prompted)

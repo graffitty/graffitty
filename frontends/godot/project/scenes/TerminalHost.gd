@@ -902,13 +902,17 @@ func get_tab_menu_items() -> Array[Dictionary]:
 			var id := PaneAddress.id(key)
 			var title := pane_title(key).replace("\n", " ")
 			panes.append({"key": key, "title": title, "ordinal": panes.size() + 1})
-			var description := "%s — %s" % [key, title]
+			var description := "%s — %s" % [public_key(key), title]
 			if is_terminal_pane(key) and agent_api != null:
 				var agent: Dictionary = agent_api.graph.public_node(key).duplicate(true)
-				if str(agent.get("provider", "")) not in ["", "shell"]:
+				var Badge := preload("res://scenes/AgentStatusBadge.gd")
+				var program: Variant = agent.get("program_status")
+				var shown := Badge.program(str(agent.get("provider", "")), str(program.get("app", "")) if program is Dictionary else "")
+				if shown.is_empty() and str(agent.get("provider", "")) not in ["", "shell"]: shown = AgentsCore.shown(str(agent.provider))
+				if not shown.is_empty():
 					agent.title = description
 					agents.append(agent)
-					description += " · %s · %s" % [str(agent.provider).capitalize(), preload("res://scenes/AgentStatusBadge.gd").status_label(str(agent.get("status", "unknown")))]
+					description += " · %s · %s" % [str(shown.name), Badge.status_label(str(agent.get("status", "unknown")), Badge.is_custom(str(agent.provider), agent.get("manifest", {})))]
 			descriptions.append(description)
 			var monitor := resource_monitor_for(id)
 			samples.append(monitor.snapshot() if monitor != null else {})
@@ -926,6 +930,17 @@ func pane_is_presented(key: String) -> bool:
 	return world != null and active_session_id == PaneAddress.id(key) and pane_focus == key
 
 
+## The address agents and `gft` use for a pane. A remote client numbers panes
+## locally so panes of several servers cannot collide; people see the
+## server's own address.
+func public_key(key: String) -> String:
+	if not session_backend.is_remote: return key
+	var connection: Node = navigator.connection_for(key)
+	if not is_instance_valid(connection) or not connection.has_method("wire_id"): return key
+	var wire: int = connection.wire_id(PaneAddress.id(key))
+	return PaneAddress.key(wire) if wire > 0 else key
+
+
 ## A pane's title as the tab list shows it.
 func pane_title(key: String) -> String:
 	var id := PaneAddress.id(key)
@@ -937,7 +952,7 @@ func pane_title(key: String) -> String:
 		return str(model.title)
 	var tab := workspace_layout.tab(workspace_layout.containing(key))
 	var position := WorkspaceLayout.numbered_keys(tab.get("tree", {}), tab.get("focused", "")).find(key) + 1
-	return ".%d (%s)" % [position, key] if position > 0 else key
+	return ".%d (%s)" % [position, public_key(key)] if position > 0 else public_key(key)
 
 
 func create_chromium_session(
@@ -1046,6 +1061,7 @@ func request_close_terminal(index := -1) -> void:
 	close_dialog.ok_button_text = "Close Pane"
 	_name_largest_close(close_dialog, [index])
 	add_child(close_dialog)
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(
 		func():
 			if _tab_definitions.any(
@@ -1062,6 +1078,13 @@ func request_close_terminal(index := -1) -> void:
 	)
 	close_dialog.popup_centered(Vector2i(460, 150))
 	close_dialog.get_cancel_button().grab_focus()
+
+
+## Close Pane, Close Tab and Close Window confirm alike, as the chromium and Kill Session
+## confirmations do: a red button with the trash.
+func _style_close_button(dialog: ConfirmationDialog) -> void:
+	dialog.get_ok_button().icon = preload("res://scenes/PaneIcons.gd").trash()
+	preload("res://scenes/DialogActionStyle.gd").apply(dialog.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
 
 
 func _close_terminal_pane(index: int) -> void:
@@ -2410,6 +2433,11 @@ func _build_window_menu() -> void:
 			parent.add_check_item(_menu_leaf(entry), index)
 		else:
 			parent.add_item(_menu_leaf(entry), index)
+		if action == "ClosePane" and floating_ui:
+			# Destructive, as in WorkspacePane's title menu: the red trash.
+			var pane_icons := preload("res://scenes/PaneIcons.gd")
+			parent.set_item_icon(index, pane_icons.menu_icon(parent, pane_icons.trash()))
+			preload("res://scenes/PopupChrome.gd").mark_danger(parent, index)
 		var key: InputEventKey = entry.get("shortcut")
 		if key != null:
 			parent.set_item_accelerator(index, key.get_keycode_with_modifiers())
@@ -2734,6 +2762,7 @@ func request_close_window() -> void:
 	close_dialog.dialog_text = "Close all workspaces in this window? Running processes and unsaved chromium state will be lost."
 	close_dialog.ok_button_text = "Close Window"
 	add_child(close_dialog)
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(close_window)
 	close_dialog.visibility_changed.connect(
 		func():
@@ -2912,7 +2941,7 @@ func request_close_tab(index := -1) -> void:
 	close_dialog.ok_button_text = 'Close Tab'
 	_name_largest_close(close_dialog, keys.map(func(key): return PaneAddress.id(str(key))))
 	add_child(close_dialog)
-	preload("res://scenes/DialogActionStyle.gd").apply(close_dialog.get_ok_button(), Color("ad3434"))
+	_style_close_button(close_dialog)
 	close_dialog.confirmed.connect(_close_group.bind(id))
 	close_dialog.visibility_changed.connect(
 		func():

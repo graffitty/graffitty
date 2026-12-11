@@ -22,6 +22,7 @@ var status_icon := TextureRect.new()
 var status_slot := Control.new()
 var spinning := false
 var status_name := ""
+var _custom := false
 ## Server-recorded status changes; the last entry starts the current status.
 var status_history: Array = []:
 	set(value):
@@ -37,7 +38,7 @@ const DURATION_REFRESH := 30.0
 static func icon(file: String) -> Texture2D:
 	var textures := _textures()
 	if not textures.has(file):
-		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "python.svg", "chromium.svg", "chromium-white.svg"] else "lucide/") + file
+		var path := "res://assets/icons/" + ("" if file in ["codex.png", "claude-code.svg", "opencode.svg", "pi.svg", "antigravity.svg", "copilot.svg", "python.svg", "chromium.svg", "chromium-white.svg"] else "lucide/") + file
 		# Standard exports ship imported textures rather than raw SVG sources.
 		if ResourceLoader.exists(path, "Texture2D"):
 			textures[file] = load(path) as Texture2D
@@ -91,18 +92,28 @@ func _init() -> void:
 	tree_entered.connect(_sync_spinner_processing)
 	set_process(false)
 
+## The agent a pane shows (Rust `programs::agent`): `{key, name, logo}`, or
+## empty without an integrated provider or an OSC 7501 report (`app`).
+static func program(provider: String, app := "") -> Dictionary:
+	return AgentsCore.program(provider, app)
+
+
+## `provider` is an agent key: an integrated provider, a reported program, or
+## a custom node's provider.
 func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> void:
+	_custom = is_custom(provider, manifest)
 	visible = not manifest.is_empty() or (not provider.is_empty() and provider != "shell")
 	if not visible:
 		spinning = false
 		status_name = ""
 		set_process(false)
 		return
-	logo.visible = provider.to_lower() in ["codex", "claude", "opencode", "pi"]
+	var shown: Dictionary = AgentsCore.shown(provider) if not provider.is_empty() else {}
+	logo.visible = shown.get("logo") != null and not str(shown.get("logo", "")).is_empty()
 	if logo.visible:
-		logo.texture = icon({"claude":"claude-code.svg", "codex":"codex.png", "opencode":"opencode.svg", "pi":"pi.svg"}[provider.to_lower()])
+		logo.texture = icon(str(shown.logo))
 	provider_label.visible = not logo.visible
-	provider_label.text = provider.capitalize() if not provider.is_empty() else tr("Node")
+	provider_label.text = str(shown.name) if not provider.is_empty() else tr("Node")
 	var display_name: String = manifest.get("name", "")
 	if not logo.visible and not display_name.is_empty():
 		provider_label.text = display_name
@@ -117,7 +128,7 @@ func set_agent(provider: String, status: String, manifest: Dictionary = {}) -> v
 	logo.material = _offline_material if status == "offline" else null
 	node_symbol.material = _offline_material if status == "offline" else null
 	provider_label.modulate.a = 0.55 if status == "offline" else 1.0
-	tooltip_text = "%s · %s" % [provider_label.text, status_label(status)]
+	tooltip_text = "%s · %s" % [provider_label.text, status_label(status, _custom)]
 	var changed := status != status_name
 	status_name = status
 	_update_duration()
@@ -203,7 +214,14 @@ func _refresh_duration() -> void:
 		duration_label.text = elapsed(Time.get_unix_time_from_system() - _since)
 
 
-static func status_label(status: String) -> String:
+## A custom node: it has a manifest and no agent provider.
+static func is_custom(provider: String, manifest: Dictionary) -> bool:
+	return not manifest.is_empty() and provider.to_lower() not in ["codex", "claude", "opencode", "pi"]
+
+
+## A stopped custom node is not broken; it no longer takes events.
+static func status_label(status: String, custom := false) -> String:
+	if custom and status == "offline": return TranslationServer.translate("Not receiving")
 	match status:
 		"busy", "running": return TranslationServer.translate("Running")
 		"idle": return TranslationServer.translate("Done")
@@ -212,12 +230,12 @@ static func status_label(status: String) -> String:
 
 func _get_tooltip(_at_position: Vector2) -> String:
 	if not visible: return ""
-	return history_tooltip(tooltip_text, status_history)
+	return history_tooltip(tooltip_text, status_history, _custom)
 
 
 ## The hover text: identity and status, then the server's recent status
 ## changes newest first, in the client's local time.
-static func history_tooltip(title: String, history: Array) -> String:
+static func history_tooltip(title: String, history: Array, custom := false) -> String:
 	if history.is_empty(): return title
 	var offset := int(Time.get_time_zone_from_system().bias)
 	var zone := "UTC%s%02d:%02d" % ["+" if offset >= 0 else "-", absi(offset) / 60, absi(offset) % 60]
@@ -227,5 +245,5 @@ static func history_tooltip(title: String, history: Array) -> String:
 		var timestamp := local_timestamp(str(entry.get("at", "")), offset)
 		if timestamp.is_empty(): continue
 		var identity := str(entry.get("provider", "")).capitalize()
-		lines.append("%s · %s%s" % [timestamp, status_label(str(entry.get("status", "unknown"))), " (%s)" % identity if not identity.is_empty() else ""])
+		lines.append("%s · %s%s" % [timestamp, status_label(str(entry.get("status", "unknown")), custom), " (%s)" % identity if not identity.is_empty() else ""])
 	return "\n".join(lines)

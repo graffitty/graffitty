@@ -19,6 +19,10 @@ func run() -> void:
  check(command.last_error().is_empty(), "Command-line mod renders: " + command.last_error())
  check("5%" in tabs.texts() and tabs.hit_rect("panes").has_area(), "Tab metrics and pane-count hit region survive migration")
  check("All Sessions" in command.texts(), "Command completion text comes from the mod")
+ # A highlighted match recolours letters inside one run; splitting it into
+ # separate runs adds gaps that move the text as the search changes.
+ check("1: Editor" in tabs.texts(), "Tab title and its match stay one text run")
+ check("Sessions" in command.texts(), "Command name and its match stay one text run")
  tabs.queue_free()
  command.queue_free()
  await process_frame

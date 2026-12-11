@@ -1,6 +1,11 @@
 extends SceneTree
 const Graph := preload("res://tests/support/ServerGraph.gd")
 const Overlay := preload("res://scenes/AgentGraphOverlay.gd")
+## Records preview wires instead of drawing them.
+class RecordingOverlay extends "res://scenes/AgentGraphOverlay.gd":
+	var wires := []
+	func draw_wire(_painter: CanvasItem, _points: PackedVector2Array, color: Color, _width: float, dashed: bool, dotted := false) -> void:
+		wires.append({"color": color, "dashed": dashed, "dotted": dotted})
 var failures := 0
 func _initialize() -> void: call_deferred("run")
 func check(ok: bool, label: String) -> void:
@@ -25,7 +30,7 @@ func run() -> void:
 	# Socket resize callbacks must settle instead of exhausting the message queue.
 	canvas.add_theme_font_size_override("font_size", 40)
 	root.add_child(canvas)
-	var overlay := Overlay.new()
+	var overlay := RecordingOverlay.new()
 	canvas.add_child(overlay)
 	overlay.graph = graph
 	var rectangles := {"t1": Rect2(0, 0, 120, 60), "t2": Rect2(300, 0, 120, 60), "t3": Rect2(300, 180, 120, 60)}
@@ -71,7 +76,16 @@ func run() -> void:
 			var center: Vector2 = overlay.port_center(key, true)
 			check(center.y >= 0 and center.y <= 240, "Expanded port stays within projected terminal height")
 	check(graph.edges == saved and rectangles["t1"].size.y == 60, "Presentation never mutates graph or terminal dimensions")
+	var line := PackedVector2Array([Vector2.ZERO, Vector2(50, 0)])
+	overlay.wires.clear()
+	overlay.draw_preview_wire(line, "t1/out0")
+	check(overlay.wires.size() == 1 and overlay.wires[0].color == Color("ff0000") and overlay.wires[0].dashed, "An expanded port previews its own color and pattern")
 	overlay.sync(rectangles, graph.edges.values(), func(p): return p, true)
+	overlay.wires.clear()
+	overlay.draw_preview_wire(line, "t1/out0")
+	var neutral: Dictionary = overlay.wires[0] if overlay.wires.size() == 1 else {}
+	check(not neutral.is_empty() and neutral.color.s < 0.15 and not neutral.dashed and not neutral.dotted,
+		"A combined port previews a neutral gray solid wire until the drop asks which output")
 	overlay._connect_compact("t1/out0", "t3/in")
 	var menu: PopupMenu
 	for child in overlay.get_children():

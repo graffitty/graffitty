@@ -94,6 +94,9 @@ pub struct Session {
     pub program_status: graffitty_terminal_core::program_status::ProgramStatus,
     /// Set when the root record changed; the owner applies it to the graph.
     pub program_status_changed: bool,
+    /// The window that last typed into this terminal. Window-only requests
+    /// from this terminal (`tiling.view`, `tiling.focus`) go there first.
+    pub typed_by: Option<u64>,
     program_reports: Rc<std::cell::RefCell<Vec<graffitty_terminal_core::program_status::StatusReport>>>,
     /// OSC 4723 claim nonces this terminal printed; the owner matches them.
     pub claim_nonces: Rc<std::cell::RefCell<Vec<String>>>,
@@ -102,6 +105,76 @@ pub struct Session {
     effect_messages: Rc<std::cell::RefCell<Vec<graffitty_protocol::osc::Effects>>>,
     /// Drop VT replies while replaying output a previous server already answered.
     muted: Rc<Cell<bool>>,
+    /// Whether the VT is in a synchronized-output block (DEC mode 2026), as
+    /// its render-hold callback reports.
+    render_hold: Rc<Cell<bool>>,
+    /// The block clients are waiting out. See [`SyncHold`].
+    sync: Option<SyncHold>,
+    /// Scene generation of the last snapshot taken when a block began.
+    sync_snapshot_generation: u64,
+}
+
+/// How long a synchronized-output block may hold back frames. Ghostty's
+/// limit, `sync_reset_ms = 1000` in `src/termio/Thread.zig`.
+pub const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// A synchronized-output block (DEC mode 2026) in progress.
+///
+/// Result: clients keep the last finished frame, then get the block's result
+/// in one transaction. Only frames wait; the owner VT, checkpoints and text
+/// reads stay live.
+pub struct SyncHold {
+    started: std::time::Instant,
+    /// The last revision before the block: what clients may see.
+    pub revision: u64,
+    pub generation: u64,
+    /// Graphics at `revision`; `None` when the block began mid-chunk.
+    pub graphics: Option<graffitty_protocol::terminal_scene::Graphics>,
+    /// Snapshot at `revision`, taken only when the scene generation changed
+    /// (a resize), so a client owed a snapshot is not held.
+    pub snapshot: Option<Arc<Vec<u8>>>,
+}
+
+/// Cuts output before each `CSI ? 2026 h` and after each `CSI ? 2026 l`, so a
+/// block's first and last bytes start and end a revision.
+fn sync_pieces(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut pieces = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while let Some(at) = bytes[i..].iter().position(|&b| b == 0x1b) {
+        i += at;
+        let rest = &bytes[i..];
+        if rest.starts_with(SYNC_BEGIN) {
+            if i > start { pieces.push(&bytes[start..i]); start = i; }
+            i += SYNC_BEGIN.len();
+        } else if rest.starts_with(SYNC_END) {
+            i += SYNC_END.len();
+            pieces.push(&bytes[start..i]);
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() { pieces.push(&bytes[start..]); }
+    pieces
+}
+
+/// Whether `bytes` ends outside any escape sequence, so a replica can take
+/// more control bytes after it.
+fn ends_in_ground(bytes: &[u8]) -> bool {
+    let tail = &bytes[bytes.len().saturating_sub(64)..];
+    let Some(at) = tail.iter().rposition(|&b| b == 0x1b) else {
+        // No escape in the tail; a long control string is the projection's to track.
+        return true;
+    };
+    match &tail[at + 1..] {
+        [] => false,
+        [b'[', rest @ ..] => rest.last().is_some_and(|b| (0x40..=0x7e).contains(b)),
+        [b']' | b'P' | b'_' | b'^' | b'X', ..] => false,
+        [b'(' | b')' | b'*' | b'+' | b'#' | b'%' | b' ', rest @ ..] => !rest.is_empty(),
+        _ => true,
+    }
 }
 
 /// Where the session's PTY lives: in this process, or in the terminal holder
@@ -134,6 +207,7 @@ struct Terminal_ {
     claim_nonces: Rc<std::cell::RefCell<Vec<String>>>,
     effect_messages: Rc<std::cell::RefCell<Vec<graffitty_protocol::osc::Effects>>>,
     muted: Rc<Cell<bool>>,
+    render_hold: Rc<Cell<bool>>,
 }
 
 /// What a new or adopted session is made of, before its VT exists.
@@ -520,7 +594,7 @@ impl Session {
             resource_boundary,
             pty, input, output, stop, discard,
         } = parts;
-        let Terminal_ { vt, query_theme, geometry, cell_geometry, bell, program_reports, claim_nonces, effect_messages, muted } =
+        let Terminal_ { vt, query_theme, geometry, cell_geometry, bell, program_reports, claim_nonces, effect_messages, muted, render_hold } =
             Self::terminal(columns, rows, cell, limits, input.clone())?;
         Ok(Self {
             id,
@@ -584,11 +658,15 @@ impl Session {
             bell,
             program_status: Default::default(),
             program_status_changed: false,
+            typed_by: None,
             program_reports,
             claim_nonces,
             effect_holds: Default::default(),
             effect_messages,
             muted,
+            render_hold,
+            sync: None,
+            sync_snapshot_generation: 0,
         })
     }
     /// Takes over a terminal its holder kept running across a server restart.
@@ -744,6 +822,9 @@ impl Session {
         let bell = Rc::new(Cell::new(false));
         let bell_event = bell.clone();
         vt.on_bell(move |_| bell_event.set(true))?;
+        let render_hold = Rc::new(Cell::new(false));
+        let hold = render_hold.clone();
+        vt.on_render_hold(move |_, held| hold.set(held))?;
         vt.on_xtversion(|_| Some("graffitty-server"))?;
         // Setting this also makes the VT answer `OSC 7501 ; ?` support queries.
         let program_reports = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -784,7 +865,7 @@ impl Session {
                 tertiary: Default::default(),
             })
         })?;
-        Ok(Terminal_ { vt, query_theme, geometry, cell_geometry, bell, program_reports, claim_nonces, effect_messages, muted })
+        Ok(Terminal_ { vt, query_theme, geometry, cell_geometry, bell, program_reports, claim_nonces, effect_messages, muted, render_hold })
     }
     pub fn terminal_theme(&self) -> &graffitty_protocol::terminal_theme::Theme {
         self.query_theme.theme()
@@ -819,7 +900,12 @@ impl Session {
         if !self.exited && ended {
             self.clipboard.reset();
             self.exited = true;
+            // A program that exits mid-block left its last output final.
+            self.sync = None;
             self.revision += 1;
+        }
+        if self.sync.as_ref().is_some_and(|hold| hold.started.elapsed() >= SYNC_TIMEOUT) {
+            self.release_sync();
         }
         if let Some(job) = self.command_input.as_mut() {
             let finished = job.poll(&self.vt, &self.input, self.exited);
@@ -873,12 +959,78 @@ impl Session {
     fn feed(&mut self, bytes: &[u8]) {
         let redraw = self.prompt_redraw.take().and_then(|above| self.prompt_redraw(above, bytes));
         let bytes = redraw.as_deref().unwrap_or(bytes);
+        for piece in sync_pieces(bytes) {
+            if self.sync.is_none() && piece.starts_with(SYNC_BEGIN) {
+                self.begin_sync();
+            }
+            let before = (self.revision, self.scene_generation);
+            self.apply(piece);
+            if !self.render_hold.get() {
+                self.sync = None;
+            } else if self.sync.is_none() {
+                // The block began inside this piece, after bytes that were
+                // not cut off: clients wait at the revision before it.
+                self.sync = Some(SyncHold { started: std::time::Instant::now(),
+                    revision: before.0, generation: before.1, graphics: None, snapshot: None });
+            }
+        }
+    }
+    /// Records the frame clients keep while the block that starts next runs.
+    fn begin_sync(&mut self) {
+        let generation = self.scene_generation;
+        let snapshot = if self.scene_ready() && (self.scene_checkpoint.is_some() || generation != self.sync_snapshot_generation) {
+            self.sync_snapshot_generation = generation;
+            self.scene_checkpoint().ok()
+        } else {
+            None
+        };
+        let graphics = self.scene_graphics().ok();
+        self.sync = Some(SyncHold { started: std::time::Instant::now(), revision: self.revision, generation, graphics, snapshot });
+    }
+    /// The synchronized-output block clients are waiting out, if any.
+    pub fn sync_hold(&self) -> Option<&SyncHold> { self.sync.as_ref() }
+    /// Replaces the PTY output with a channel the test writes, so output
+    /// arrives in exactly the chunks the test sends.
+    #[cfg(test)]
+    pub(crate) fn scripted_output(&mut self) -> SyncSender<Vec<u8>> {
+        let (sender, receiver) = mpsc::sync_channel(64);
+        self.output = receiver;
+        sender
+    }
+    /// Ends a block that outlived [`SYNC_TIMEOUT`], like Ghostty: output shows
+    /// again until the program starts another block.
+    fn release_sync(&mut self) {
+        self.sync = None;
+        self.render_hold.set(false);
+        let _ = self.vt.set_mode(graffitty_terminal_core::vt::terminal::Mode::SYNC_OUTPUT, false);
+        // Replicas leave the mode too, unless that would split a sequence.
+        let ground = self.projection.at_boundary()
+            && self.presentation_chunks.back().is_none_or(|(_, bytes)| ends_in_ground(bytes));
+        if ground {
+            self.publish(SYNC_END.to_vec());
+        } else {
+            self.revision += 1;
+        }
+    }
+    /// Makes `presentation` the next revision.
+    fn publish(&mut self, presentation: Vec<u8>) {
+        self.presentation_bytes += presentation.len();
+        self.presentation_chunks.push_back((self.revision + 1, presentation));
+        while self.presentation_bytes > 2 * 1024 * 1024 || self.presentation_chunks.len() > 4096 {
+            if let Some((_, old)) = self.presentation_chunks.pop_front() { self.presentation_bytes -= old.len(); }
+        }
+        self.checkpoint = None;
+        self.scene_checkpoint = None;
+        self.scene_graphics = None;
+        self.revision += 1;
+    }
+    fn apply(&mut self, bytes: &[u8]) {
         {
-            self.images.feed(&bytes);
-            let (presentation, boundaries) = self.projection.feed(&bytes);
+            self.images.feed(bytes);
+            let (presentation, boundaries) = self.projection.feed(bytes);
             let mut offset = 0;
             let mut events: Vec<_> = boundaries.into_iter().map(|(end, boundary)| (end, 1, None, Some(boundary))).collect();
-            self.observer.feed_each(&bytes, |end, event| events.push((end, 0, Some(event), None)));
+            self.observer.feed_each(bytes, |end, event| events.push((end, 0, Some(event), None)));
             events.sort_by_key(|(end, priority, ..)| (*end, *priority));
             for (end, _, event, boundary) in events {
                 self.vt.vt_write(&bytes[offset..end]);
@@ -997,15 +1149,7 @@ impl Session {
                 }
             }
             self.images.prune(&mut self.vt);
-            self.presentation_bytes += presentation.len();
-            self.presentation_chunks.push_back((self.revision + 1, presentation));
-            while self.presentation_bytes > 2 * 1024 * 1024 || self.presentation_chunks.len() > 4096 {
-                if let Some((_, old)) = self.presentation_chunks.pop_front() { self.presentation_bytes -= old.len(); }
-            }
-            self.checkpoint = None;
-            self.scene_checkpoint = None;
-            self.scene_graphics = None;
-            self.revision += 1;
+            self.publish(presentation);
         }
     }
     pub fn input(&self, bytes: Vec<u8>) -> Result<(), Error> {
@@ -1075,8 +1219,10 @@ impl Session {
         if cols != self.columns && self.prompt_redraw.is_none() {
             self.prompt_redraw = self.wrapped_rows_above_cursor();
         }
+        // Resizing ends a synchronized-output block, so the reflow shows now.
         self.vt
             .resize(cols, rows, self.cell.0, self.cell.1)?;
+        self.sync = None;
         self.columns = cols;
         self.rows = rows;
         self.geometry.set((cols, rows));
@@ -1399,6 +1545,17 @@ mod tests {
             ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123\n456789abcdefghijklmn".to_owned(),
              original.clone(), format!("{original}!"))
         );
+    }
+
+    #[test]
+    fn synchronized_output_blocks_start_and_end_their_own_pieces() {
+        assert_eq!(sync_pieces(b"plain"), [b"plain".as_slice()]);
+        assert_eq!(sync_pieces(b"a\x1b[?2026hb\x1b[?2026lc\x1b[?2026hd"),
+            [b"a".as_slice(), b"\x1b[?2026hb\x1b[?2026l", b"c", b"\x1b[?2026hd"]);
+        assert!(ends_in_ground(b"text\x1b[31m") && ends_in_ground(b"") && ends_in_ground(b"\x1b7"));
+        for partial in [b"x\x1b".as_slice(), b"\x1b[3", b"\x1b]0;title", b"\x1b("] {
+            assert!(!ends_in_ground(partial), "{partial:?}");
+        }
     }
 
     #[test]

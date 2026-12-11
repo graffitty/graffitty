@@ -165,6 +165,7 @@ mod tests {
             tty: "tty1".into(),
             state: "S".into(),
             started: pid.to_string(),
+            start_ticks: None,
             executable: executable.into(),
         }
     }

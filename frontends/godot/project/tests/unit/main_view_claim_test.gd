@@ -8,6 +8,7 @@ const PHONE := Rect2(0, 34, 412, 846)
 
 class Transport extends Node:
 	signal acknowledged(message: Dictionary)
+	signal layout_applied(edit: int)
 	signal state_changed(message: String)
 	signal changed
 	var connected := true
@@ -28,6 +29,7 @@ class View extends Control:
 	var visible_area := Rect2(0, 34, 1280, 766)
 	var panes := {}
 	var pane_rects := {}
+	var overview := false
 	func window_fit_rect() -> Rect2: return fit
 	func viewport_content_rect() -> Rect2: return visible_area
 
@@ -137,6 +139,33 @@ func accept(f: Dictionary, owner := "self") -> void:
 	f.transport.topology.workspace_revision = state.revision
 	f.backend._workspace_ack({"type": "ack", "request": f.backend.pending_edit, "workspace_state": state})
 	topology(f, owner, rect_of(message.edit.settings.area))
+
+
+func test_layout_settles_only_on_its_own_layout_applied() -> void:
+	var f := fixture("other")
+	f.backend.sync_window_area(f.host)
+	f.backend.note_activity(f.host)
+	var request: int = f.backend.pending_edit
+	expect(request >= 0 and not f.backend.layout_settled(f.host), "A sent claim is not settled")
+	accept(f)
+	expect(not f.backend.layout_settled(f.host), "The reply alone does not mean the resized terminals arrived")
+	f.transport.layout_applied.emit(request - 1)
+	expect(not f.backend.layout_settled(f.host), "A stale acknowledgement does not settle the claim")
+	f.transport.layout_applied.emit(request + 7)
+	expect(not f.backend.layout_settled(f.host), "Another edit's acknowledgement does not settle the claim")
+	f.transport.layout_applied.emit(request)
+	expect(f.backend.layout_settled(f.host), "Its own layout_applied settles the claim")
+	release(f)
+
+
+func test_a_refused_edit_does_not_wait_for_layout_applied() -> void:
+	var f := fixture("other")
+	f.backend.sync_window_area(f.host)
+	f.backend.note_activity(f.host)
+	var request: int = f.backend.pending_edit
+	f.backend._workspace_ack({"type": "error", "request": request, "message": "Workspace edit failed"})
+	expect(f.backend.layout_settled(f.host), "No layout_applied follows an error, so nothing is pending")
+	release(f)
 
 
 func test_attaching_with_fit_claims_the_main_area_for_this_window() -> void:
@@ -455,4 +484,39 @@ func test_overview_blocks_fit_until_a_pane_is_back_in_main() -> void:
 	f.host.workspace_layout.tabs[0].focused = "t1"
 	f.backend.note_activity(f.host)
 	expect(claims(f).size() == 1, "Input with a pane in Main takes the area, whatever pane another client focuses")
+	release(f)
+
+
+func test_a_fit_to_main_view_knows_when_it_reflows_the_main_area() -> void:
+	var f := fixture("self")
+	expect(f.backend.main_refit_needed(f.host), "The owner returning to Main View with another window size claims a new area")
+	topology(f, "self", FIT)
+	expect(not f.backend.main_refit_needed(f.host), "An area already fitted to this window needs no reflow")
+	f.host.workspace_view.fit = Rect2(0, 34, 1052, 766)
+	expect(f.backend.main_refit_needed(f.host), "Docks changed while away from Main View: arriving claims the new area")
+	f.host.workspace_view.overview = true
+	expect(f.backend.main_refit_needed(f.host), "Asked from Overview, before the camera arrives")
+	f.host.workspace_view.overview = false
+	f.backend.claim_area(f.host)
+	expect(not f.backend.main_refit_needed(f.host), "Once claimed, the pending area is the fitted one")
+	release(f)
+	var other := fixture("other")
+	expect(other.backend.main_refit_needed(other.host), "Zooming to Main View is input: it takes another client's area")
+	release(other)
+	var following := fixture("self", false)
+	expect(not following.backend.main_refit_needed(following.host), "Follow Server never claims")
+	release(following)
+
+
+func test_a_fit_claim_holds_until_its_own_layout_applied() -> void:
+	var f := fixture("self")
+	f.backend.claim_area(f.host)
+	var request: int = f.backend.pending_edit
+	expect(claims(f).size() == 1 and rect_of(claims(f)[0].edit.settings.area) == FIT, "The fit claims this window's area")
+	accept(f)
+	expect(not f.backend.layout_settled(f.host), "The reply alone does not release the fit's hold")
+	f.transport.layout_applied.emit(request + 1)
+	expect(not f.backend.layout_settled(f.host), "Another edit's acknowledgement does not release it")
+	f.transport.layout_applied.emit(request)
+	expect(f.backend.layout_settled(f.host), "Its own layout_applied releases it")
 	release(f)

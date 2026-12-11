@@ -65,9 +65,6 @@ fn rank(s: &str) -> u8 {
 fn section(r: u8) -> &'static str {
     match r { 4 => "Needs you", 3 => "Done", 2 => "Working", _ => "Idle" }
 }
-fn app_name(provider: &str) -> &str {
-    match provider { "pi" => "Pi", "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", other => other }
-}
 /// Sounds stay local. A new completion token can alert across a missed busy
 /// snapshot, but startup and repeated snapshots of that event stay quiet.
 fn alert(previous: Option<&Agent>, next: &str, event: Option<&str>, looking: bool) -> Option<&'static str> {
@@ -95,21 +92,18 @@ impl Agents {
         let mut groups = HashMap::new();
         let mut order = HashMap::new();
         for mut item in input {
-            let supported = |app: &str| ["pi", "claude", "codex", "opencode"].contains(&app);
-            // A shell/SSH/tmux pane can report an agent through OSC without
-            // registering provider hooks. Use its explicit app for this list,
-            // without changing the server's graph provider or permissions.
-            let registered = supported(&item.provider);
+            // Any program reporting OSC 7501 is an agent, as in herdr, including
+            // through SSH or tmux. Its app names this row only; the server's
+            // graph provider and permissions stay unchanged.
+            let registered = graffitty_terminal_core::program_status::INTEGRATED.contains(&item.provider.as_str());
             let report = item.program.as_ref().and_then(|p| {
-                let app = if p.app == "claude-code" { "claude" } else { &p.app };
-                (supported(app) && (!registered || app == item.provider)).then_some((p, app))
+                let app = graffitty_terminal_core::program_status::app_key(&p.app);
+                (!app.is_empty() && (!registered || app == item.provider)).then_some((p, app))
             });
             if let Some((program, app)) = report.filter(|_| item.status != "offline") {
-                // Herdr's panel follows the terminal's root word, including on first paint.
-                item.status = match program.state.as_str() {
-                    "working" => "busy", "blocked" | "error" => "waiting",
-                    "idle" | "done" => "idle", _ => continue,
-                }.into();
+                // The server already folds the terminal's root word into
+                // `status` (graph `program_word`), so every view shows one state.
+                if !["working", "blocked", "error", "idle", "done"].contains(&program.state.as_str()) { continue; }
                 if !registered {
                     item.provider = app.into();
                     if !program.title.is_empty() { item.title = program.title.clone(); }
@@ -118,7 +112,7 @@ impl Agents {
                 continue;
             }
             // Herdr: a row is never blank; without a title it reads as its program.
-            if item.title.trim().is_empty() { item.title = app_name(&item.provider).into(); }
+            if item.title.trim().is_empty() { item.title = crate::programs::shown(&item.provider).name; }
             if let Some(group) = item.group.take() { groups.insert(item.id.clone(), group); }
             if !["busy", "waiting", "idle", "error"].contains(&item.status.as_str()) {
                 leaders.insert(item.id.clone(), item);
@@ -363,19 +357,18 @@ mod tests {
         assert_eq!(tabs.acknowledgements(), serde_json::json!([]));
     }
     #[test]
-    fn registered_agent_panel_uses_the_root_word_even_on_first_snapshot() {
+    fn panel_shows_the_server_status_not_a_second_reading_of_the_root_word() {
+        // The server folds the provider's root word into `status`; the panel
+        // never re-derives it, so it cannot disagree with the pane strip.
         for (provider, app) in [("codex","codex"), ("claude","claude-code"), ("pi","pi"), ("opencode","opencode")] {
             let mut model = Agents::default();
             let mut snapshot = input("busy", false, false);
             snapshot[0].provider = provider.into();
-            for (state, shown) in [("idle","idle"), ("working","working"), ("blocked","blocked"),
-                                    ("error","blocked"), ("done","idle")] {
-                snapshot[0].program = Some(serde_json::from_value(serde_json::json!({"state":state,"app":app})).unwrap());
+            for (status, shown) in [("idle","idle"), ("busy","working"), ("waiting","blocked")] {
+                snapshot[0].status = status.into();
+                snapshot[0].program = Some(serde_json::from_value(serde_json::json!({"state":"idle","app":app})).unwrap());
                 assert_eq!(model.observe(snapshot.clone(), 1).0[0].status, shown);
             }
-            snapshot[0].program.as_mut().unwrap().app = "cargo".into();
-            assert_eq!(model.observe(snapshot.clone(), 2).0[0].status, "working");
-            snapshot[0].program.as_mut().unwrap().app = app.into();
             snapshot[0].status = "offline".into();
             assert!(model.observe(snapshot, 3).0.is_empty());
         }
@@ -394,11 +387,13 @@ mod tests {
         assert_eq!(rows[0].status, "working");
         assert!(sounds.is_empty());
         snapshot[0].program.as_mut().unwrap().state = "blocked".into();
+        snapshot[0].status = "waiting".into();
         let (rows, sounds) = model.observe(snapshot.clone(), 11);
         assert_eq!(rows[0].section, "Needs you");
         assert_eq!(sounds, ["blocked"]);
         assert_eq!(snapshot[0].provider, "shell");
         snapshot[0].program.as_mut().unwrap().state = "done".into();
+        snapshot[0].status = "idle".into();
         snapshot[0].attention = completed(FIRST, false, false, false).remove(0).attention;
         let (rows, sounds) = model.observe(snapshot.clone(), 12);
         assert_eq!(rows[0].status, "done");
@@ -591,6 +586,20 @@ mod tests {
         let (rows, _) = b.observe(input("busy", false, false), 99);
         assert_eq!(rows[0].section, "Pinned"); assert_eq!(rows[0].at, 20);
         assert!(b.restore(r#"{"version":0,"pins":[],"changed":{}}"#).is_err());
+    }
+    #[test] fn any_reporting_program_is_an_agent_named_as_herdr_names_it() {
+        let mut a = Agents::default();
+        let mut items = Vec::new();
+        for (index, app) in ["agy", "github-copilot", "my-agent"].into_iter().enumerate() {
+            let mut item = input("busy", false, false).remove(0);
+            (item.id, item.provider, item.title) = (format!("server/epoch/{index}"), "shell".into(), String::new());
+            item.program = Some(serde_json::from_value(serde_json::json!({"state":"working","app":app})).unwrap());
+            items.push(item);
+        }
+        let (rows, _) = a.observe(items, 1);
+        let mut shown: Vec<_> = rows.iter().map(|r| (r.provider.as_str(), r.title.as_str())).collect();
+        shown.sort();
+        assert_eq!(shown, [("antigravity", "Antigravity"), ("copilot", "Copilot"), ("my-agent", "my-agent")]);
     }
     #[test] fn untitled_rows_read_as_their_program() {
         let mut a = Agents::default();

@@ -25,6 +25,11 @@ var scroll_target := ""
 # Recordings inject their frame clock: slow encoding must not turn a short
 # touch into a long press. Interactive clients keep the monotonic real clock.
 var clock_msec: Callable = Time.get_ticks_msec
+## The copy pill and handles of a terminal selection made by touch
+## (TouchSelection), created when the first touch ends.
+var selection: CanvasLayer
+## This gesture scrolled or pinched: lifting it does not bring the pill back.
+var _touch_moved_view := false
 
 
 func _ready() -> void:
@@ -172,6 +177,9 @@ func _input(event: InputEvent) -> void:
 	var zone := Navigation.Zone.WORKSPACE
 	if event is InputEventScreenTouch and event.pressed:
 		zone = _zone(event.position)
+		# Any new touch on the workspace may scroll, tap or select anew.
+		if zone == Navigation.Zone.WORKSPACE and gestures.fingers.is_empty(): _touch_moved_view = false
+		if zone == Navigation.Zone.WORKSPACE and selection != null: selection.workspace_touched()
 		if zone == Navigation.Zone.WORKSPACE and gestures.fingers.is_empty():
 			gestures.set_remote_swipe_width(size.x if remote_swipe_enabled else 0.0)
 			var target := _scroll_target(event.position)
@@ -182,8 +190,23 @@ func _input(event: InputEvent) -> void:
 	if gestures.handle(event, clock_msec.call(), zone):
 		last_touch = clock_msec.call()
 		get_viewport().set_input_as_handled()
+		if event is InputEventScreenTouch and not event.pressed and gestures.fingers.is_empty():
+			if not _touch_moved_view:
+				# After the deferred release reaches the terminal.
+				_touch_released.call_deferred(event.position)
+			elif selection != null:
+				selection.view_released()
 	elif event is InputEventScreenTouch and event.pressed and gestures.fingers.is_empty():
 		gestures.stop_scroll()
+
+
+func _touch_released(point: Vector2) -> void:
+	if not is_inside_tree() or not is_instance_valid(view) or view.host == null: return
+	if selection == null:
+		selection = preload("res://scenes/input/TouchSelection.gd").new()
+		selection.view = view
+		add_child(selection)
+	selection.touch_released(point)
 
 
 ## A surface's contact became half of a pinch. Release it there without a click;
@@ -307,6 +330,7 @@ func _fling_scrolled(sequence: int) -> Variant:
 	return term.touch_scrolled(sequence) if is_instance_valid(term) else null
 
 func _scroll(anchor: Vector2, delta: Vector2, stage: String) -> void:
+	_touch_moved_view = true
 	# Content follows the fingers. Match native pan units on the Mac simulator.
 	var event := InputEventPanGesture.new()
 	event.position = anchor
@@ -327,6 +351,7 @@ func _scroll(anchor: Vector2, delta: Vector2, stage: String) -> void:
 	_dispatch_pointer.call_deferred(event, pointer_generation)
 
 func _pinch(previous_center: Vector2, center: Vector2, factor: float) -> void:
+	_touch_moved_view = true
 	if not is_instance_valid(view) or not view.is_inside_tree(): return
 	var local: Transform2D = view.get_global_transform_with_canvas().affine_inverse()
 	view.pinch_workspace(local * previous_center, local * center, factor)

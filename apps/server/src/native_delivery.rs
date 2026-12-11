@@ -109,7 +109,7 @@ pub(super) fn finish_poll(pending: &mut Pending, graphs: &mut HashMap<String, Gr
                     }
                     continue;
                 }
-                let status = if current["submission_id"].is_null() { "delivery unconfirmed" } else { "started or removed in Codex" };
+                let status = if current["submission_id"].is_null() { "delivery unconfirmed" } else { "left Codex queue" };
                 g.update_delivery(&current["event"], status, false);
                 pending.remove(id);
                 continue;
@@ -134,7 +134,7 @@ pub(super) fn finish_cancel(pending: &mut Pending, graphs: &mut HashMap<String, 
         .or_else(|| submission.process_ended.then_some(CodexCancelOutcome::ProcessEnded));
     let status = match outcome {
         Some(CodexCancelOutcome::Deleted) => "cancelled in Codex".to_owned(),
-        Some(CodexCancelOutcome::Absent) => "already started or removed in Codex; cannot recall".to_owned(),
+        Some(CodexCancelOutcome::Absent) => "already left Codex queue; cannot recall".to_owned(),
         Some(CodexCancelOutcome::ProcessEnded) => "cancellation unconfirmed: original Codex process ended".to_owned(),
         None => {
             submission.cancelling = false;
@@ -222,7 +222,7 @@ mod tests {
         for poll_first in [false, true] {
             for (reply, expected) in [
                 (json!(CodexCancelOutcome::Deleted), "cancelled in Codex"),
-                (json!(CodexCancelOutcome::Absent), "already started or removed in Codex; cannot recall"),
+                (json!(CodexCancelOutcome::Absent), "already left Codex queue; cannot recall"),
                 (json!(CodexCancelOutcome::Absent), "received in conversation"),
                 (json!(CodexCancelOutcome::ProcessEnded), "cancellation unconfirmed: original Codex process ended"),
                 (json!({"error":{"message":"lost reply"}}), "cancellation unconfirmed: original Codex process ended"),
@@ -354,7 +354,7 @@ mod tests {
             assert!(pending.is_empty());
             assert!(cancellations(&mut pending, &graphs).is_empty());
             assert_eq!(graphs["one"].receipts.last().unwrap()["status"], if deleted {
-                "cancelled in Codex" } else { "already started or removed in Codex; cannot recall" });
+                "cancelled in Codex" } else { "already left Codex queue; cannot recall" });
         }
     }
 
@@ -428,7 +428,7 @@ mod tests {
                 assert!(graphs[owner].native_pending(id));
                 finish_poll(&mut pending, &mut graphs, &poll, &json!({"outcome":"listed","submissions":{}}));
                 assert!(pending.is_empty());
-                assert_eq!(graphs[owner].receipts.last().unwrap()["status"], "started or removed in Codex");
+                assert_eq!(graphs[owner].receipts.last().unwrap()["status"], "left Codex queue");
             }
         }
     }

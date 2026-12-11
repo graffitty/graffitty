@@ -65,7 +65,7 @@ class FilterIntegration(unittest.TestCase):
             self.call(3, "graph.connect", **{"from":"t3", "from_port":port, "to":f"t{target}", "to_port":"in"})
 
     def inbox(self, token):
-        return self.call(token, "graph.take")["events"]
+        return self.call(token, "graph.inbox")["events"]
 
     def test_config_file_and_cli_routes_transforms_and_inspector_fanout(self):
         config = self.folder / "filter.json"

@@ -612,7 +612,7 @@ fn run_with(args: Systemone, mut mock: Option<mock::Scenario>) -> Result<()> {
             continue;
         }
         poll = Instant::now();
-        let batch = graph_session.take_raw()?;
+        let batch = graph_session.inbox_raw()?;
         let Some(event) = batch.first() else {
             continue;
         };

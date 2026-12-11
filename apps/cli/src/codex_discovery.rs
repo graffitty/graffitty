@@ -147,11 +147,15 @@ fn origin_port(origin: &str) -> Option<u16> {
 
 /// Read through the last observed turn, including its final outcome if it was
 /// still running at the previous poll. A newly attached thread needs only a baseline.
-fn turn_updates(rpc: &mut Rpc, thread_id: &str, baseline: Option<&Value>) -> Result<(Value, Vec<Value>)> {
+/// The latest turn, turns that finished since `baseline`, and the graph event
+/// IDs of user messages in the turns read. Codex keeps a queued message's
+/// client ID on the user message of the turn it starts.
+fn turn_updates(rpc: &mut Rpc, thread_id: &str, baseline: Option<&Value>) -> Result<(Value, Vec<Value>, Vec<String>)> {
     let mut cursor = Value::Null;
     let mut pages = HashSet::new();
     let mut latest = Value::Null;
     let mut outcomes = vec![];
+    let mut received = vec![];
     'pages: loop {
         let mut params = json!({"threadId":thread_id,"sortDirection":"desc","itemsView":"summary",
             "limit":if baseline.is_some() { 16 } else { 1 }});
@@ -160,11 +164,15 @@ fn turn_updates(rpc: &mut Rpc, thread_id: &str, baseline: Option<&Value>) -> Res
             Ok(page) => page,
             Err(error) if cursor.is_null() && baseline.is_none_or(Value::is_null)
                 && error.downcast_ref::<RpcError>().is_some_and(|e| e.before_first_turn(thread_id)) =>
-                return Ok((Value::Null, vec![])),
+                return Ok((Value::Null, vec![], vec![])),
             Err(error) => return Err(error),
         };
         for turn in page["data"].as_array().ok_or("Missing turn summaries")? {
             let summary = json!({"id":turn["id"],"status":turn["status"],"error":turn["error"]});
+            received.extend(turn["items"].as_array().into_iter().flatten()
+                .filter(|item| item["type"] == "userMessage")
+                .filter_map(|item| uuid::Uuid::parse_str(item["clientId"].as_str()?).ok())
+                .map(|id| id.simple().to_string()));
             if latest.is_null() { latest = summary.clone(); }
             let prior = baseline.filter(|old| old["id"] == turn["id"]);
             if matches!(turn["status"].as_str(), Some("completed" | "failed")) && baseline.is_some()
@@ -178,7 +186,7 @@ fn turn_updates(rpc: &mut Rpc, thread_id: &str, baseline: Option<&Value>) -> Res
         if !pages.insert(cursor.to_string()) { return Err("Codex turn pagination did not advance".into()); }
     }
     outcomes.reverse();
-    Ok((latest, outcomes))
+    Ok((latest, outcomes, received))
 }
 
 /// All loaded root threads with their configured TUI listener origins. Metadata only.
@@ -209,9 +217,10 @@ pub fn inventory(rpc: &mut Rpc, baselines: &HashMap<&str, &Value>) -> Result<Vec
                         let mut record = json!({"thread":thread,"port":port});
                         if thread["path"].is_string() {
                             match turn_updates(rpc, id, baselines.get(id).copied()) {
-                                Ok((latest, outcomes)) => {
+                                Ok((latest, outcomes, received)) => {
                                     record["turn"] = latest;
                                     record["turn_outcomes"] = json!(outcomes);
+                                    record["received_event_ids"] = json!(received);
                                 }
                                 Err(error) => record["turn_error"] = json!(error.to_string()),
                             }
@@ -271,6 +280,7 @@ pub fn select(records: &[Value], ports: &HashSet<u16>, home: &Path) -> Result<Va
     if let Some(turn) = record.get("turn") {
         state["observed_turn"] = turn.clone();
         if let Some(outcomes) = record.get("turn_outcomes") { state["turn_outcomes"] = outcomes.clone(); }
+        if let Some(received) = record.get("received_event_ids") { state["received_event_ids"] = received.clone(); }
     }
     Ok(state)
 }
@@ -417,7 +427,10 @@ mod tests {
                 ),
                 (
                     "thread/turns/list",
-                    json!({"data":[{"id":"retry","status":"inProgress","items":[]},{"id":"b","status":"completed"},{"id":"a","status":"completed"}],"nextCursor":"older"}),
+                    json!({"data":[{"id":"retry","status":"inProgress","items":[
+                        {"type":"userMessage","clientId":"5d093c9f-8a71-4726-b797-f3a4c2aab15b"},
+                        {"type":"userMessage","clientId":null},{"type":"agentMessage","id":"m"}]},
+                        {"id":"b","status":"completed"},{"id":"a","status":"completed"}],"nextCursor":"older"}),
                 ),
                 (
                     "thread/turns/list",
@@ -466,9 +479,11 @@ mod tests {
         assert_eq!(records.len(), 1);
         let state = select(&records, &HashSet::from([54726]), Path::new("/codex")).unwrap();
         assert_eq!(state["observed_turn"]["status"], "inProgress");
+        // A queued graph message that started a turn is in the conversation.
+        assert_eq!(state["received_event_ids"], json!(["5d093c9f8a714726b797f3a4c2aab15b"]));
         assert_eq!(state["turn_outcomes"], json!([{"id":"failed-turn","status":"failed","error":{"message":"Rate limit exceeded"}},
             {"id":"a","status":"completed","error":null},{"id":"b","status":"completed","error":null}]));
-        let (_, unchanged) = turn_updates(&mut rpc, "11111111-1111-4111-8111-111111111111", state.get("observed_turn")).unwrap();
+        let (_, unchanged, _) = turn_updates(&mut rpc, "11111111-1111-4111-8111-111111111111", state.get("observed_turn")).unwrap();
         assert!(unchanged.is_empty());
         assert!(state["observed_turn"].get("items").is_none());
         assert_eq!(

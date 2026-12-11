@@ -113,7 +113,7 @@ class WindowsGraph(unittest.TestCase):
     def register(self, token, output="out"):
         self.call(token,"agent.event",kind="custom",event="SessionStart",session_id=f"adapter-{token}")
         self.call(token,"agent.register",name=f"Source {token}",inputs=[{"id":"in"}],outputs=[{"id":output}])
-    def inbox(self, token): return self.call(token,"graph.take")["events"]
+    def inbox(self, token): return self.call(token,"graph.inbox")["events"]
     def manifest(self, token, name):
         return next((n["manifest"] for n in self.call(1,"graph.list")["nodes"] if n["node"] == f"t{token}" and n.get("manifest",{}).get("name") == name),None)
     def node(self, token, command, *args, terminal=False, env=None):

@@ -6,6 +6,9 @@ enum Order {
 	CONTENT = 0,
 	BROWSER = 1,
 	WORLD_CHROME = 2,
+	## A reflowing fit's held, then stretched, workspace (FitReflowTransition),
+	## beneath the docks.
+	WORKSPACE_HOLD = 24,
 	DOCK = 25,
 	TRANSITION = 30,
 	MENU = 90,

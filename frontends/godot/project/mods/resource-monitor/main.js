@@ -16,8 +16,11 @@ import { paneResources, run, theme, props, shared, setShared, scrollOffset, scro
 
 const ICONS = {
   claude: "claude-code.svg", pi: "pi.svg", codex: "codex.png", opencode: "opencode.svg",
+  antigravity: "antigravity.svg", copilot: "copilot.svg",
   python: "python.svg", chromium: "chromium.svg", filetree: "folder-tree.svg",
 };
+// Logos drawn in their own colors; the rest are one-color glyphs.
+const COLORED = new Set(["pi", "chromium", "antigravity"]);
 // `first`: the direction the first click sorts; numbers start with the largest.
 const COLUMNS = {
   title: { label: "Title", width: 180, min: 80, first: "asc" },
@@ -41,7 +44,7 @@ const EASE = 0.35; // share of the remaining distance a column moves per step
 
 function icon(name, size) {
   const file = ICONS[name] ?? "square-terminal.svg";
-  return file.endsWith(".png") || name === "pi" || name === "chromium" ? image(file).size(size).flex_none() : svg(file).size(size).flex_none().text_color("#ffffff");
+  return file.endsWith(".png") || COLORED.has(name) ? image(file).size(size).flex_none() : svg(file).size(size).flex_none().text_color("#ffffff");
 }
 
 const cpuText = (v) => (v == null ? "—" : `${v.toFixed(v < 10 ? 1 : 0)}%`);

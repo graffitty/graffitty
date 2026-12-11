@@ -30,6 +30,7 @@ pub mod graph_state;
 pub mod agent_attention;
 pub mod agents;
 pub mod agents_tree;
+pub mod programs;
 pub mod pane_resources;
 pub use graffitty_transport::controller;
 

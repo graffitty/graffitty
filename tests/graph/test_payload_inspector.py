@@ -44,12 +44,12 @@ class PayloadInspectorIntegration(unittest.TestCase):
                         call(1, "graph.connect", **{"from":"t1", "from_port":"result", "to":f"t{target}", "to_port":port})
                     payload = {"text":"hello\nsecond line", "nested":{"arbitrary":[None, False, 42, "한글"]}}
                     call(1, "graph.emit", output="result", payload=payload)
-                    wait(lambda: not call(3, "graph.take")["events"] and bool((folder / "events.jsonl").read_text()))
+                    wait(lambda: not call(3, "graph.inbox")["events"] and bool((folder / "events.jsonl").read_text()))
                     event = captured()[0]
                     self.assertEqual(event["sessions"], [])
                     self.assertEqual(event["payload"], payload)
                     self.assertNotIn("\u001b", (folder / "events.jsonl").read_text())
-                    other = call(4, "graph.take")["events"]
+                    other = call(4, "graph.inbox")["events"]
                     self.assertEqual(len(other), 1)
                     self.assertEqual(other[0]["payload"], payload)
                     self.assertNotEqual(other[0]["event_id"], event["event_id"])
@@ -61,13 +61,13 @@ class PayloadInspectorIntegration(unittest.TestCase):
                     self.assertEqual(node.returncode, 0)
                     # Queue while offline, then resume without losing the pending capture.
                     call(1, "graph.emit", output="result", payload=["non-object", {"value": True}])
-                    self.assertEqual(len(call(3, "graph.take")["events"]), 1)
+                    self.assertEqual(len(call(3, "graph.inbox")["events"]), 1)
                     node = launch("--json", "--once", "--name", "Debug branch")
                     node.wait(timeout=10)
                     self.assertEqual(node.returncode, 0)
                     self.assertEqual(captured()[1]["payload"], ["non-object", {"value": True}])
-                    self.assertEqual(call(3, "graph.take")["events"], [])
-                    self.assertEqual(len(call(4, "graph.take")["events"]), 2)
+                    self.assertEqual(call(3, "graph.inbox")["events"], [])
+                    self.assertEqual(len(call(4, "graph.inbox")["events"]), 2)
                     # Built-in Turn completion notifications retain session paths and checkpoints.
                     session = folder / "claude.jsonl"
                     session.write_text('{"custom":"not normalized"}\n')

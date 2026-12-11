@@ -233,14 +233,18 @@ func publish_pane(terminal_host: Node, key: String, status: Dictionary) -> void:
 ## `position` is the pane's place among its tab's panes (0 for none).
 static func pane_status(terminal_host: Node, key: String, position := 0) -> Dictionary:
 	var source: Node = terminal_host.resource_monitor_for(PaneAddress.id(key))
-	var result := pane_resources(source.snapshot() if source != null else {}, key, position)
+	var shown: String = terminal_host.public_key(key) if terminal_host.has_method("public_key") else key
+	var result := pane_resources(source.snapshot() if source != null else {}, shown, position)
+	result.pane = key
 	result["agent"] = null
 	if terminal_host.is_terminal_pane(key) and terminal_host.get("agent_api") != null:
 		var node: Dictionary = terminal_host.agent_api.graph.public_node(key)
 		var manifest: Dictionary = node.get("manifest", {})
 		var provider := str(node.get("provider", ""))
-		if not manifest.is_empty() or (not provider.is_empty() and provider != "shell"):
-			result["agent"] = agent_badge(provider, str(node.get("status", "unknown")), manifest, node.get("status_history", []))
+		var program: Variant = node.get("program_status")
+		var agent := Badge.program(provider, str(program.get("app", "")) if program is Dictionary else "")
+		if not manifest.is_empty() or not agent.is_empty():
+			result["agent"] = agent_badge(provider if agent.is_empty() else str(agent.key), str(node.get("status", "unknown")), manifest, node.get("status_history", []))
 	return result
 
 
@@ -259,9 +263,9 @@ static func pane_resources(data: Dictionary, key: String, position := 0) -> Dict
 ## or a name, a node icon's glyph, the status glyph with its colour and spin,
 ## when the status began, and the history tooltip.
 static func agent_badge(provider: String, status: String, manifest: Dictionary, history: Array) -> Dictionary:
-	var logos := {"claude": "claude-code.svg", "codex": "codex.png", "opencode": "opencode.svg", "pi": "pi.svg"}
-	var logo: Variant = logos.get(provider.to_lower())
-	var name: String = provider.capitalize() if not provider.is_empty() else TranslationServer.translate("Node")
+	var shown: Dictionary = AgentsCore.shown(provider) if not provider.is_empty() else {}
+	var logo: Variant = shown.get("logo")
+	var name: String = str(shown.name) if not provider.is_empty() else TranslationServer.translate("Node")
 	var display_name := str(manifest.get("name", ""))
 	if logo == null and not display_name.is_empty(): name = display_name
 	var spec: Dictionary = preload("res://scenes/NodeIcon.gd").validate(manifest.get("icon", {})).get("icon", {})
@@ -275,11 +279,12 @@ static func agent_badge(provider: String, status: String, manifest: Dictionary, 
 		"waiting", "blocked": file = "circle-pause.svg"; tint = "#ffd078"
 		"offline": file = "circle-x.svg"; tint = "#a0a0a0"
 		"error", "failed": file = "circle-alert.svg"; tint = "#ff8080"
-	var label := Badge.status_label(status)
+	var custom := Badge.is_custom(provider, manifest)
+	var label := Badge.status_label(status, custom)
 	var since := Badge.status_since(history, status)
 	return {"provider": provider, "logo": logo, "name": name, "symbol": str(spec.get("text", "")),
 		"status": status, "status_label": label, "icon": file, "tint": tint, "spinning": status in ["running", "busy"],
-		"since": since if since >= 0.0 else null, "tooltip": Badge.history_tooltip("%s · %s" % [name, label], history)}
+		"since": since if since >= 0.0 else null, "tooltip": Badge.history_tooltip("%s · %s" % [name, label], history, custom)}
 
 
 ## The workspace prefix: whether it is armed and the key that arms it.
@@ -493,6 +498,9 @@ func _publish_sessions() -> void:
 	var saved := _saved_connections
 	var saved_urls := saved.map(func(entry): return str(entry.get("url", "")))
 	var groups: Array = application.session_groups(saved, application.opens_windows())
+	if application.has_method("server_progress"):
+		for group in groups:
+			if not group.connected and not group.local: group.progress = application.server_progress(group.id)
 	# Each window's list marks only the session that window shows (`sessions@<window>`);
 	# the plain key, for views without a window, marks every shown session.
 	var texts := {"sessions": JSON.stringify(SessionsModel.rows(groups, saved_urls, null))}

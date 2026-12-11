@@ -82,6 +82,29 @@ underlying pane input.
 ## UI-02 — Floating keyboard, monitor, and mouse-mode buttons
 
 - Keyboard button opens/closes the IME.
+- Keyboard button swipe up sends Enter to the focused pane.
+  - Same 80 px as the microphone. Sideways the button stays put, and a swipe
+    short of 80 px does nothing.
+  - Slide track: nothing shows on a tap or a hold to move, and the button
+    stays still until it does. Once the finger rises 10 px, a rounded track
+    fades in (120 ms): exactly the drawn button's width, lined up with it, and
+    only its 80 px travel longer, with ↵ fixed at the top end. The button
+    travels up it; at 80 px its top meets the track's top, covering ↵, the
+    whole track turns the pressed-button purple, and lifting sends. Below that
+    it stays neutral and lifting does nothing.
+  - A hold still moves it after a rise short of the 16 px hold slop: the
+    track hides and the button returns to the finger's start (`SlideTrack.gd`,
+    `RemoteManager.add_keyboard_button`, `_keyboard_drag`,
+    `FloatingButtons.set_swipe`).
+- While a floating button is pressed, slid or moved, nothing else reacts: no
+  graph wire highlights or tooltips under or away from the finger
+  (`WorkspaceView.graph_pointer_allowed` yields to `touch_chrome`, which
+  includes the held gesture's shield).
+- View → Terminal Touch Scrolling (One Finger / Three Fingers): with Three
+  Fingers a one-finger drag on a terminal selects and three fingers scroll.
+  Read from client.toml `[touch] scroll_fingers`; the menu choice is
+  remembered in `remembered.toml`
+  (`TerminalApplication.set_terminal_touch_scroll_fingers`).
 - Monitor button shows the host-confirmed active display number and a compact
   `1 | 2 | 3` chooser containing only real outputs.
 - Mouse-mode button has a meaningful active-mode icon and an icon-plus-label chooser.
@@ -773,7 +796,12 @@ and the ten-minute decoded duration limit must fail without submitting text.
 With a terminal reading one line, hold the floating microphone, dictate, slide up
 and release. The final transcript must complete exactly one line. Repeat in a
 Chromium textarea and check for one trailing newline. Sliding back before
-release inserts just the words. Sliding left cancels.
+release inserts just the words. Sliding left cancels. While recording, "< Slide
+to cancel" sits left of the held button. Holding still shows nothing else.
+Rising 10 px fades in the slide track (the keyboard button's, UI-02): the
+button's width, ↵ fixed at its top, the button travelling up it to cover ↵, the
+whole track purple from 80 px, where lifting sends. Sliding toward cancel fades
+the track (`SlideTrack.gd`, `Dictation._drag`).
 
 Use `tests/android/dictation_e2e.py` for real Godot/server transport with synthetic capture
 and a provider fixture; it also asserts that the wire payload is compressed.
@@ -846,7 +874,9 @@ Device-level configuration and microphone checks for this mode remain pending.
 ### UI-09 — Workspace manager connections and mobile start
 
 On mobile startup, attempt every saved server and restore the last workspace
-when it is ready. A server needing a corrected password leaves the other
+when it is ready. With the last-watched server offline or slower than 3 s,
+verify the next recently watched server that is connected opens instead, and
+that no offline server holds startup. A server needing a corrected password leaves the other
 attempts running. With two saved servers and the manager open, connect the first
 and verify the list stays open. Connect the second and verify automatic entry.
 Android Back or the iOS **‹** immediately left of the tab-strip **⌄** menu returns to Servers. Further status
@@ -941,3 +971,30 @@ The IME/messages dismissal fixture expands the compact dock row into its
 floating window before tapping Dismiss. Compact rows use their close chrome.
 Floating-control persistence checks read the current physical-display profile,
 including portrait/landscape geometry, rather than the default profile file.
+
+## UI-15 — Touch selection: copy pill and handles
+
+Applies to every touch-controls platform (`InteractionProfile.touch_controls()`:
+Android, iOS/iPadOS, touch tablets). A desktop mouse selection is unchanged.
+Make a selection by touch (double tap, double-tap drag, Shift then drag, or a
+one-finger drag with Three Fingers scrolling) and lift the finger.
+
+- A copy pill appears above the selection (below when there is no room; inside
+  the top of the terminal when the selection fills it). It shows the strip's
+  copy icon, has the tooltip/accessible name "Copy", and takes no focus.
+- Tapping it copies the selection, clears the highlight (as Android does) and
+  hides the pill and handles. The keyboard must not open and nothing resizes.
+- Accent teardrop handles sit at the start (bottom left) and end (bottom right).
+  Dragging either moves only that end, past the other end too. Held at the top
+  or bottom edge, a handle scrolls one row every 60 ms. The pill hides during
+  the drag and returns on release.
+- A new touch on the workspace (tap, scroll, pinch) hides the pill; a scroll's
+  lift does not bring it back. Tapping elsewhere clears the selection. Typing
+  clears the selection and the handles.
+- Unchanged: double tap and double-tap drag select; a long press is a right
+  click with One Finger scrolling; the floating keyboard button toggles the
+  keyboard only on a plain tap and moves on a hold; the slide track.
+
+Code: `scenes/input/TouchSelection.gd`, `MobilePointer._touch_released`,
+`Terminal.touch_selection*` (Rust). Headless: `tests/touch_selection_smoke.gd`.
+Record each platform separately; a pass on Android does not establish iOS.

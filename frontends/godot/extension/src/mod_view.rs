@@ -10,7 +10,7 @@ use godot::classes::text_server::{LineBreakFlag, OverrunBehavior};
 use godot::classes::{
     Control, FileAccess, Font, FontVariation, IControl, Image, ImageTexture, InputEvent, InputEventMouseButton, InputEventMouseMotion, InputEventPanGesture, InputEventScreenDrag,
     InputEventScreenTouch, RefCounted,
-    RenderingServer, ResourceLoader, StyleBoxFlat, TextParagraph, Texture2D, ThemeDb, Time, TranslationServer,
+    RenderingServer, ResourceLoader, StyleBoxFlat, TextParagraph, TextServerManager, Texture2D, ThemeDb, Time, TranslationServer,
 };
 use godot::global::{HorizontalAlignment, MouseButton};
 use godot::prelude::*;
@@ -33,6 +33,66 @@ fn with_host<R>(f: impl FnOnce(&mut Mods) -> R) -> Option<R> {
 
 fn color_of(c: graffitty_mods::Color) -> Color {
     Color::from_rgba(c.r, c.g, c.b, c.a)
+}
+
+/// `highlight(indices, colour)`: TextParagraph.draw for one left-to-right
+/// line, with the marked characters in their own colour. It follows
+/// `TextServer::shaped_text_draw` step for step (glyphs up to the trim point,
+/// then the ellipsis), so marking a character never moves the line.
+fn draw_highlighted_line(
+    paragraph: &Gd<TextParagraph>,
+    canvas: Rid,
+    at: Vector2,
+    align: TextAlign,
+    color: Color,
+    indices: &[usize],
+    mark: Color,
+) {
+    let Some(mut ts) = TextServerManager::singleton().get_primary_interface() else { return };
+    let line = paragraph.get_line_rid(0);
+    let width = paragraph.get_width();
+    let line_width = ts.shaped_text_get_width(line);
+    let mut pen = at + Vector2::new(0.0, ts.shaped_text_get_ascent(line) as f32);
+    if width > 0.0 {
+        pen.x += match align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => ((width - line_width as f32) / 2.0).floor(),
+            TextAlign::Right => width - line_width as f32,
+        };
+    }
+    let trim = ts.shaped_text_get_trim_pos(line);
+    let marked: std::collections::HashSet<i64> = indices.iter().map(|i| *i as i64).collect();
+    let mut drawn = 0.0;
+    for (i, glyph) in ts.shaped_text_get_glyphs(line).iter_shared().enumerate() {
+        if trim >= 0 && i as i64 >= trim {
+            break;
+        }
+        let advance: f32 = glyph.at("advance").to();
+        let start: i64 = glyph.at("start").to();
+        let tint = if marked.contains(&start) { mark } else { color };
+        for _ in 0..glyph.at("repeat").to::<i64>() {
+            if width > 0.0 && drawn + advance > width {
+                return;
+            }
+            let font: Rid = glyph.at("font_rid").to();
+            if font.is_valid() {
+                let offset: Vector2 = glyph.at("offset").to();
+                ts.font_draw_glyph_ex(font, canvas, glyph.at("font_size").to(), pen + offset, glyph.at("index").to()).color(tint).done();
+            }
+            pen.x += advance;
+            drawn += advance;
+        }
+    }
+    if ts.shaped_text_get_ellipsis_pos(line) >= 0 {
+        for glyph in ts.shaped_text_get_ellipsis_glyphs(line).iter_shared() {
+            let advance: f32 = glyph.at("advance").to();
+            for _ in 0..glyph.at("repeat").to::<i64>() {
+                let offset: Vector2 = glyph.at("offset").to();
+                ts.font_draw_glyph_ex(glyph.at("font_rid").to(), canvas, glyph.at("font_size").to(), pen + offset, glyph.at("index").to()).color(color).done();
+                pen.x += advance;
+            }
+        }
+    }
 }
 
 /// The SVG's own drawing size in its units: the larger root width/height, else
@@ -273,19 +333,53 @@ struct Measurer<'a> {
     paragraph: Gd<TextParagraph>,
     /// Layout runs in logical units; text is shaped at the size it is painted.
     zoom: f32,
+    measured: &'a mut HashMap<MeasureKey, (f32, f32)>,
 }
+
+/// Everything a measurement depends on: the text, the font it is shaped
+/// with, its pixel size, the wrap width and the zoom it is divided by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MeasureKey {
+    text: String,
+    weight: u8,
+    pixels: i32,
+    wrap: Option<u32>,
+    zoom: u32,
+}
+
+/// Measurements a view keeps before starting over. A panel being resized lays
+/// out the same texts every frame; shaping them again gives the same sizes.
+const MEASURED_LIMIT: usize = 4096;
 
 impl TextMeasure for Measurer<'_> {
     fn measure(&mut self, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
+        let wrap = max_width.map(|width| width * self.zoom);
+        let pixels = (font.size * self.zoom).round() as i32;
+        let weight = if font.weight >= 800 { 2 } else if font.weight >= 600 { 1 } else { 0 };
+        let key = MeasureKey { text: text.to_owned(), weight, pixels, wrap: wrap.map(f32::to_bits), zoom: self.zoom.to_bits() };
+        if let Some(size) = self.measured.get(&key) {
+            return *size;
+        }
+        let size = self.shape(text, font, wrap, pixels);
+        if self.measured.len() >= MEASURED_LIMIT {
+            self.measured.clear();
+        }
+        self.measured.insert(key, size);
+        size
+    }
+}
+
+impl Measurer<'_> {
+    fn shape(&mut self, text: &str, font: &FontSpec, wrap: Option<f32>, pixels: i32) -> (f32, f32) {
         self.paragraph.clear();
-        self.paragraph.set_width(max_width.map_or(-1.0, |width| width * self.zoom));
+        self.paragraph.set_width(wrap.unwrap_or(-1.0));
         self.paragraph.set_text_overrun_behavior(OverrunBehavior::NO_TRIMMING);
         // Painting shares this paragraph and leaves one-line settings behind
         // after a nowrap label; measuring must wrap freely, or a wrapped line is
         // laid out one line tall and the next line draws over it.
         self.paragraph.set_break_flags(LineBreakFlag::WORD_BOUND | LineBreakFlag::MANDATORY);
         self.paragraph.set_max_lines_visible(-1);
-        self.paragraph.add_string(&GString::from(text), self.fonts.for_spec(font), (font.size * self.zoom).round() as i32);
+        self.paragraph.add_string(&GString::from(text), self.fonts.for_spec(font), pixels);
         let size = self.paragraph.get_size();
         ((size.x / self.zoom).ceil(), (size.y / self.zoom).ceil())
     }
@@ -310,6 +404,8 @@ struct ModView {
     roots: Vec<String>,
     textures: HashMap<String, Gd<Texture2D>>,
     fonts: Option<UiFonts>,
+    /// Text sizes from earlier layouts with these fonts.
+    measured: HashMap<MeasureKey, (f32, f32)>,
     paragraph: Gd<TextParagraph>,
     items: Vec<Rid>,
     spinners: Vec<Spinner>,
@@ -385,7 +481,7 @@ impl IControl for ModView {
         // A default, not a ready-time override: paint-only embedded mods must
         // retain IGNORE or they intercept clicks intended for chrome below.
         base.to_init_gd().set_mouse_filter(MouseFilter::PASS);
-        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
+        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, measured: HashMap::new(), paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
     }
 
     fn ready(&mut self) {
@@ -409,6 +505,7 @@ impl IControl for ModView {
             ControlNotification::RESIZED => self.base_mut().queue_redraw(),
             ControlNotification::TRANSLATION_CHANGED | ControlNotification::THEME_CHANGED => {
                 self.fonts = None;
+                self.measured.clear();
                 self.textures.clear();
                 with_host(|host| host.invalidate_all());
                 self.base_mut().queue_redraw();
@@ -884,7 +981,7 @@ impl ModView {
     fn compute_frame(&mut self, copy: CopyId, fonts: &UiFonts) -> Option<Result<Frame, String>> {
         let zoom = self.zoom;
         let size = self.base().get_size() / zoom;
-        let mut measurer = Measurer { fonts, paragraph: self.paragraph.clone(), zoom };
+        let mut measurer = Measurer { fonts, paragraph: self.paragraph.clone(), zoom, measured: &mut self.measured };
         let mut result = if self.fit_content {
             with_host(|host| host.frame_fit(copy, &mut measurer))
         } else {
@@ -1104,7 +1201,7 @@ impl ModView {
                     set_corners(&mut stroke, radius, limit);
                     stroke.draw(current, r);
                 }
-                Draw::Text { rect, text, font, color, truncate, nowrap, align, frames } => {
+                Draw::Text { rect, text, font, color, truncate, nowrap, align, frames, highlight, .. } => {
                     let shown: &str = match frames {
                         Some((list, step)) if !list.is_empty() => {
                             let index = ((now / f64::from(*step)) as usize) % list.len();
@@ -1125,7 +1222,15 @@ impl ModView {
                         TextAlign::Right => HorizontalAlignment::RIGHT,
                     });
                     self.paragraph.add_string(&GString::from(shown), fonts.for_spec(font), font.size.round() as i32);
-                    self.paragraph.draw_ex(current, Vector2::new(rect.x, rect.y)).color(color_of(*color)).done();
+                    let at = Vector2::new(rect.x, rect.y);
+                    match highlight {
+                        Some((indices, mark)) if self.paragraph.get_line_count() == 1 => {
+                            draw_highlighted_line(&self.paragraph, current, at, *align, color_of(*color), indices, color_of(*mark));
+                        }
+                        _ => {
+                            self.paragraph.draw_ex(current, at).color(color_of(*color)).done();
+                        }
+                    }
                 }
                 Draw::Svg { rect, path, color, spin_ms, grayscale } => {
                     let r = rect_of(*rect);

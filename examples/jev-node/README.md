@@ -78,7 +78,7 @@ uv run uvicorn fastapi_node:app --host 127.0.0.1 --port 8765
 ```
 
 Run one worker, without `--reload`. Startup registers provider `adapter` with
-the current terminal's identity. A background task polls `graph.take` every
+the current terminal's identity. A background task polls `graph.inbox` every
 750 ms, while an independent task maintains heartbeats during model calls.
 Shutdown sends `SessionEnd`. To expose the optional HTTP interface on its own
 Unix socket, replace the host/port flags with `--uds /tmp/jev-http.sock`. This is

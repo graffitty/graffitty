@@ -18,7 +18,7 @@ class Host:
         self.calls.append((method, params))
         if method == self.fail:
             raise RuntimeError("Connection removed")
-        if method == "graph.take":
+        if method == "graph.inbox":
             return {"events": [EVENT]}
         return {"status": "queued"} if method == "graph.forward" else {"ok": True}
 
@@ -35,7 +35,7 @@ def test_registration_forward_ack_shutdown():
 
         await node.serve()
         methods = [m for m, p in host.calls]
-        assert methods == ["agent.event", "agent.register", "graph.take", "graph.forward", "graph.ack", "agent.event"]
+        assert methods == ["agent.event", "agent.register", "graph.inbox", "graph.forward", "graph.ack", "agent.event"]
         assert host.calls[0][1]["resume_inbox"] is True
         assert host.calls[0][1]["kind"] == "custom"
         assert "provider" not in host.calls[0][1] and "session_id" not in host.calls[0][1]

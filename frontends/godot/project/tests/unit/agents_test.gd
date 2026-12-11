@@ -158,10 +158,11 @@ class Peer extends Node:
 	var connected := true
 	var workspace := "$2"
 	var catalog_revision := 1
+	# The server folds an OSC-only agent's record into `status` (graph program_word).
 	var available_sessions := [
 		{"id": "$1", "name": "other", "agents": [
 			{"pane": 3, "provider": "claude", "status": "waiting", "title": "", "program": null},
-			{"pane": 4, "provider": "shell", "status": "unintegrated", "title": "", "program": {"state": "working", "app": "codex", "title": "", "msg": "Refactor"}}]},
+			{"pane": 4, "provider": "shell", "status": "busy", "title": "", "program": {"state": "working", "app": "codex", "title": "", "msg": "Refactor"}}]},
 		{"id": "$2", "automatic_name": "graffitty", "agents": [
 			{"pane": 7, "provider": "pi", "status": "busy", "title": "", "program": null}]}]
 	func wire_id(id: int) -> int: return 7 if id == 1 else id
@@ -186,7 +187,8 @@ func test_catalog_only_agent_keeps_local_focus_and_traversal() -> void:
 	host.workspace_layout.active = 1
 	app.agent_attention.in_view = func(h): return h == host
 	peer.available_sessions = [{"id":"$2","agents":[
-		{"pane":7,"provider":"codex","status":"busy","program":{"state":"idle","app":"codex"}},
+		# The server already replaced the stale busy with Codex's own idle record.
+		{"pane":7,"provider":"codex","status":"idle","program":{"state":"idle","app":"codex"}},
 		{"pane":8,"provider":"claude","status":"idle"}]}]
 	var panel := preload("res://scenes/Agents.gd").new()
 	panel.application = app
@@ -194,7 +196,7 @@ func test_catalog_only_agent_keeps_local_focus_and_traversal() -> void:
 	panel.refresh()
 	var focused := panel.rows.filter(func(row): return row.focused)
 	expect(focused.size() == 1 and focused[0].key == "t1", "Wire t7 highlights the locally focused t1 before graph delivery")
-	expect(focused.size() == 1 and focused[0].status == "idle", "A restored Codex root report clears a stale busy spinner on first paint")
+	expect(focused.size() == 1 and focused[0].status == "idle", "A restored Codex shows the server's status on first paint")
 	panel.step(1)
 	expect(host.revealed == "t8", "Keyboard traversal advances from the catalog-only focused pane")
 	panel.free()

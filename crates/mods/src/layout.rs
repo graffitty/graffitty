@@ -99,6 +99,10 @@ pub enum Draw {
         align: TextAlign,
         /// `frames(list, ms)`: the frontend shows one string after another.
         frames: Option<(Vec<String>, f32)>,
+        /// `highlight(indices, colour)`: these characters (counted in Unicode
+        /// scalar values) take the colour. Only the colour changes; the line is
+        /// shaped and placed exactly as without it.
+        highlight: Option<(Vec<usize>, Color)>,
     },
     Svg {
         rect: Rect,
@@ -330,6 +334,7 @@ struct Resolved {
     hover_style: bool,
     spin_ms: Option<f32>,
     frames: Option<(Vec<String>, f32)>,
+    highlight: Option<(Vec<usize>, Color)>,
 }
 
 enum Leaf {
@@ -434,6 +439,7 @@ impl<'a> Build<'a> {
         let mut hover_style = false;
         let mut spin_ms = None;
         let mut frames = None;
+        let mut highlight = None;
         let mut hover_ops: Vec<SpecId> = Vec::new();
         for op in &node.ops {
             match op {
@@ -460,6 +466,14 @@ impl<'a> Build<'a> {
                         if !list.is_empty() {
                             frames = Some((list, step));
                         }
+                    }
+                    "highlight" => {
+                        let Some(Bridged::List(indices)) = args.first() else {
+                            return Err("highlight(indices, colour): indices must be a list of character positions".into());
+                        };
+                        let indices = indices.iter().filter_map(Bridged::as_f32).filter(|i| *i >= 0.0).map(|i| i as usize).collect();
+                        let colour = args.get(1).ok_or("highlight(indices, colour): needs a colour")?;
+                        highlight = Some((indices, style::parse_color(colour, "highlight", self.palette)?));
                     }
                     "cursor" => {
                         style.paint.cursor_pointer = args.first().and_then(Bridged::as_str) == Some("pointer");
@@ -493,7 +507,7 @@ impl<'a> Build<'a> {
                 }
             }
         }
-        Ok(Resolved { style, key, tooltip, handlers, size_change, hover_style, spin_ms, frames })
+        Ok(Resolved { style, key, tooltip, handlers, size_change, hover_style, spin_ms, frames, highlight })
     }
 
     fn add(&mut self, id: SpecId, parent_key: &str, index: usize, inherited: Inherited) -> Result<NodeId, String> {
@@ -625,6 +639,7 @@ impl<'a> Build<'a> {
                     nowrap: next.nowrap,
                     align: next.align,
                     frames: resolved.frames.clone(),
+                    highlight: resolved.highlight.as_ref().map(|(indices, colour)| (indices.clone(), fade(*colour))),
                 });
             }
             Some(Component::Svg(path)) => {
@@ -756,6 +771,26 @@ mod tests {
         arena.attach(root, label).unwrap();
         let frame = compute(&arena, root, Some((200.0, 28.0)), &mut Interaction::default(), &mut MonospaceMeasure, &HashMap::new()).unwrap();
         assert!(frame.animated_text);
+    }
+
+    #[test]
+    fn highlight_colours_characters_inside_one_text_run() {
+        let (mut arena, root) = arena_with_row();
+        let label = arena.push(Component::Text("graffitty".into()));
+        let indices = Bridged::List(vec![Bridged::Number(0.0), Bridged::Number(3.0)]);
+        arena.record(label, SpecOp::Method("highlight", vec![indices, Bridged::Str("#ffd078".into())])).unwrap();
+        arena.attach(root, label).unwrap();
+        let frame = compute(&arena, root, Some((200.0, 28.0)), &mut Interaction::default(), &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        let texts: Vec<_> = frame.draws.iter().filter_map(|d| match d {
+            Draw::Text { text, highlight, .. } if text.contains("ffi") => Some((text.clone(), highlight.clone())),
+            _ => None,
+        }).collect();
+        assert_eq!(texts.len(), 1, "one run, so the match cannot move its neighbours");
+        let (text, highlight) = &texts[0];
+        assert_eq!(text, "graffitty");
+        let (indices, colour) = highlight.clone().unwrap();
+        assert_eq!(indices, vec![0, 3]);
+        assert!((colour.r - 1.0).abs() < 0.01 && (colour.g - 0xd0 as f32 / 255.0).abs() < 0.01);
     }
 
     #[test]

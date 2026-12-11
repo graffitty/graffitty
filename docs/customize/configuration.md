@@ -59,6 +59,7 @@ Later values win. Tables merge by key; arrays replace earlier arrays.
 
 - **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications:** open notification history.
 - Hover a notification to pause dismissal.
+- Drag or swipe a notification to the right to dismiss it.
 - History keeps the last 1,000 notices until cleared or the app exits.
 
 ## Desktop file locations
@@ -69,6 +70,9 @@ Later values win. Tables merge by key; arrays replace earlier arrays.
 | `data` | `~/.local/share/graffitty` | `XDG_DATA_HOME` |
 | `cache` | `~/.cache/graffitty` | `XDG_CACHE_HOME` |
 | `state` | `~/.local/state/graffitty` | `XDG_STATE_HOME` |
+
+**Server log:** `state/server.log` holds today's lines. Each earlier day moves
+to `server-YYYY-MM-DD.log` and is deleted after 14 days.
 
 ## Paths in client.toml
 

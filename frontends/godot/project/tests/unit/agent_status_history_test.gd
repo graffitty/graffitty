@@ -17,6 +17,30 @@ func test_offline_icons_keep_their_identity_and_elapsed_time() -> void:
 		expect(badge.logo.material == null and badge.logo.texture == artwork, "Returning online restores the original artwork")
 		badge.free()
 
+func test_a_program_reporting_status_shows_as_its_agent() -> void:
+	expect(Badge.program("shell", "agy").get("key") == "antigravity", "OSC 7501 app agy is Antigravity")
+	expect(Badge.program("shell", "github-copilot").get("key") == "copilot", "github-copilot is Copilot")
+	expect(Badge.program("shell", "").is_empty(), "A plain shell is not an agent")
+	var badge := Badge.new()
+	for key in ["antigravity", "copilot"]:
+		badge.set_agent(key, "busy")
+		expect(badge.visible and badge.logo.visible and badge.logo.texture != null, "%s shows its logo" % key)
+	badge.set_agent("my-agent", "idle")
+	expect(badge.visible and not badge.logo.visible and badge.provider_label.text == "my-agent", "An unknown program keeps the name it reports")
+	badge.free()
+	expect(Mods.agent_badge("antigravity", "busy", {}, []).logo == "antigravity.svg", "The status strip gets the same logo")
+
+func test_a_stopped_custom_node_reads_not_receiving() -> void:
+	var badge := Badge.new()
+	badge.set_agent("", "offline", {"name":"Slack sender"})
+	expect(badge.tooltip_text == "Slack sender · Not receiving", "A stopped custom node is not called offline")
+	badge.status_history = [{"at":"2030-01-01T00:31:15+00:00", "status":"offline"}]
+	expect(badge._get_tooltip(Vector2.ZERO).contains("· Not receiving"), "Its history says the same")
+	badge.set_agent("codex", "offline", {"name":"Codex"})
+	expect(badge.tooltip_text.ends_with("· Offline"), "An agent that left stays offline")
+	badge.free()
+	expect(Mods.agent_badge("", "offline", {"name":"Slack sender"}, []).status_label == "Not receiving", "Mods get the same label")
+
 func test_providerless_nodes_keep_their_name_and_status() -> void:
 	var badge := Badge.new()
 	badge.set_agent("", "idle", {"name":"Manual Prompt", "inputs":[], "outputs":[]})

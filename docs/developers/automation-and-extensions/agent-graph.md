@@ -86,7 +86,7 @@ For custom outputs:
 - Use `"dashed"` for an agent decision, or omit it to use the host default.
 - Never declare `"dotted"`; the host reserves it for inactive connections.
 - Style is a visual hint. It does not change permissions or delivery behavior.
-- Use port metadata, not display names, to determine patterns. Drag and reconnect previews follow the same rules.
+- Use port metadata, not display names, to determine patterns. Drag and reconnect previews follow the same rules. A drag from a combined port (several outputs shown as one dot) has no port yet: it previews a neutral gray solid wire, and the drop asks which output to connect.
 
 ## CLI and MCP
 
@@ -99,6 +99,7 @@ gft graph connect --from t1 --to t2 --send --turn-completed
 gft graph read --node t1
 ```
 
+- `graph take` receives the messages waiting for this terminal and removes them, so Graffitty does not also deliver them. `graph inbox` only looks. See [inbox or take](graph-delivery.md#inbox-or-take).
 - `graph read` returns a session-file reference by default, avoiding a full transcript in the model's context.
 - Add `--offset 0` to read bounded content; continue from the returned `next_offset`.
 - For Claude, use the actual user turns to identify the latest prompt. A fork can contain a `last-prompt` record copied from its parent even when its own turns are missing.

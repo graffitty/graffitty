@@ -127,6 +127,13 @@ export default class Sessions extends View {
       .hover((h) => h.bg(t.hover)).cursor_pointer().on_click(go).child(div().truncate().child(text));
   }
 
+  // A starting connection: what it is doing, as the Servers dialog shows it. Not clickable.
+  progress(t, id, text) {
+    return h_flex().id(id).px(8).h(28).gap(6).flex_none().items_center().text_size(14).text_color(t.dim)
+      .child(svg("loader-circle.svg").size(14).flex_none().spin(2000))
+      .child(div().flex_1().min_w(0).truncate().child(text));
+  }
+
   // A server's header: its OS, name, a + for a new session, the connection dot, the fold chevron.
   header(t, group, groups) {
     const name = group.local ? tr("This Computer") : group.name;
@@ -205,7 +212,8 @@ export default class Sessions extends View {
     for (const group of groups) {
       rows.push(this.header(t, group, groups));
       if (this.folded.has(group.id)) continue;
-      if (!group.connected && !group.local) rows.push(this.action(t, `connect-${group.id}`, tr("Connect"), () => run("ConnectServer", { server: group.id })));
+      if (!group.connected && !group.local && group.progress) rows.push(this.progress(t, `connect-${group.id}`, group.progress));
+      else if (!group.connected && !group.local) rows.push(this.action(t, `connect-${group.id}`, tr("Connect"), () => run("ConnectServer", { server: group.id })));
       else if (group.sessions.length === 0) rows.push(this.action(t, `empty-${group.id}`, tr("New Session"), () => run("NewSession", { server: group.id })));
       else for (const s of group.sessions) rows.push(this.row(t, group, s));
     }

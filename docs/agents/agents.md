@@ -3,6 +3,8 @@
 Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents**, or run `:Agents` from the prefix command line.
 
 See Claude, Codex, Pi and OpenCode across connected servers and sessions.
+Any other program that reports [OSC 7501](#status-from-other-programs) status
+shows too, such as Antigravity (`agy`) and GitHub Copilot.
 
 ## Priority and connected panes
 
@@ -33,6 +35,20 @@ cannot clear a newer completion. Receipts retry after a connection interruption.
 Codex discovery reads the latest complete lifecycle record even when a long turn
 has pushed it outside the transcript preview. Its original timestamp survives a
 server restart; partial trailing records do not change the displayed state.
+
+## Status from other programs
+
+A program that reports OSC 7501 status appears in this panel and the pane's
+status strip while it runs. Antigravity and Copilot show their logos; other
+programs show the name they report.
+
+These agents show status only: message delivery and transcript reads need an
+integrated agent (Claude, Codex, Pi or OpenCode).
+
+| Program | Setup |
+| --- | --- |
+| Antigravity (`agy`) | None: it reports on its own. `AGY_CLI_OSC7501=off` turns it off. |
+| GitHub Copilot CLI (`copilot`) | None: it reports on its own. |
 
 ## Client-only sound configuration
 

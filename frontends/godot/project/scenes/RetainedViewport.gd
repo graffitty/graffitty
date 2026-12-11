@@ -72,7 +72,7 @@ func _raster_changed() -> void:
 
 
 func request_extent(extent: Vector2) -> void:
-	if not extent.is_finite(): return
+	if not extent.is_finite() or get_meta("capture_yielding", false): return
 	# Grow in quarter-density steps, retaining the best raster until retirement.
 	# This avoids reallocating a texture for every fractional camera movement.
 	var logical := Vector2(Core.layout_size(self)).max(Vector2.ONE)
