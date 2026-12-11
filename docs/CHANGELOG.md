@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.15] - 2026-12-11
 ### :sparkles: New Features
-- copy terminal text by touch, slide to send Enter, sharpen Android text, open the last server first, and fix Linux graph delivery and macOS logout ([#17](https://github.com/graffitty/graffitty/pull/17)).
+- copy terminal text by touch, slide to send and show more agents; fix Linux graph delivery, flicker and macOS logout ([#17](https://github.com/graffitty/graffitty/pull/17)).
 
 ## [v0.0.14] - 2026-12-06
 ### :sparkles: New Features
