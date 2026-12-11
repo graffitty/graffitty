@@ -1,13 +1,16 @@
 extends CanvasLayer
 ## Touch selection in a terminal, as on Android: when a selection made by
-## touch ends, a copy pill floats above it (below when there is no room) and
+## touch ends, a translucent copy pill floats clear of it on the side the
+## finger lifted (below after a drag down, above after a drag up; the other
+## side when there is no room, its middle when it fills the screen), and
 ## teardrop handles sit at both ends.
 ##
 ## - Tapping the pill copies the selection and clears it. Nothing takes focus,
 ##   so the keyboard stays as it was and nothing resizes.
 ## - Dragging a handle moves that end; held at the top or bottom edge, it
 ##   scrolls. The pill hides during the drag and returns after.
-## - A new touch on the workspace hides the pill. A tap or typing clears the
+## - A new touch on the workspace hides the pill. After a scroll or pan it
+##   returns once the selection rests on screen. A tap or typing clears the
 ##   selection, which hides the handles too.
 ##
 ## MobilePointer creates it, so only touch controls get it; a desktop mouse
@@ -20,6 +23,8 @@ const CHROME := &"touch_chrome"
 const PILL := Vector2(52, 40)
 ## Between the pill and the selected rows.
 const GAP := 8.0
+## The pill's fill; the text behind it shows through.
+const FILL := 0.62
 ## The handle's drop; its touch target is TARGET square.
 const RADIUS := 11.0
 const TARGET := 44.0
@@ -28,6 +33,9 @@ const EDGE := 24.0
 const SCROLL_MS := 60
 ## The pill fades in and out over this long; a fading-out pill takes no taps.
 const FADE := 0.12
+## After a scroll lifts, the selection must keep still this long (a fling
+## included) before the pill returns.
+const REST_MS := 150
 
 ## The handle drawn at one end: a circle with a square corner pointing at
 ## the selection's edge, like Android's.
@@ -64,11 +72,17 @@ var handles: Array[Handle] = [Handle.new(false), Handle.new(true)]
 var _pill_wanted := false
 var _pill_shown := false
 var _pill_fade: Tween
+## The pill sits by the end the finger last touched: the end (true) or the start.
+var _near_end := true
 ## A handle being dragged: end, finger (-1 for a mouse), offset from the finger
 ## to the handle's tip, the finger's last point and the last edge scroll.
 var _drag := {}
 ## A selected row's height on screen.
 var _row := 0.0
+## A scroll or pan lifted: bring the pill back once the ends stop moving.
+var _await_rest := false
+var _rest_since := 0
+var _last_tips := []
 
 
 func _init() -> void:
@@ -82,8 +96,8 @@ func _init() -> void:
 	pill.add_to_group(CHROME)
 	for state in ["normal", "hover", "pressed", "disabled"]:
 		var style := StyleBoxFlat.new()
-		style.bg_color = Color(0.07, 0.09, 0.12, 0.92)
-		if state == "pressed": style.bg_color = Color(preload("res://scenes/UIAccent.gd").ACTIVE, .95)
+		style.bg_color = Color(0.07, 0.09, 0.12, FILL)
+		if state == "pressed": style.bg_color = Color(preload("res://scenes/UIAccent.gd").ACTIVE, .9)
 		style.border_color = Color(1, 1, 1, 0.16)
 		style.set_border_width_all(1)
 		style.set_corner_radius_all(int(PILL.y / 2))
@@ -131,14 +145,21 @@ func _show_pill(shown: bool) -> void:
 
 
 ## A touch selection may have just ended in the focused pane: show the pill
-## and handles if it left a selection.
-func touch_released() -> void:
+## and handles if it left a selection. `point`, where the finger lifted, puts
+## the pill by the nearer end (a drag upward ends at the start).
+func touch_released(point = null) -> void:
 	if not _drag.is_empty() or not is_instance_valid(view) or view.host == null: return
 	var focused = view.host.get("pane_focus")
 	if not focused is String or not view.host.has_method("is_terminal_pane") or not view.host.is_terminal_pane(focused): return
 	var term := _terminal(focused)
 	if term == null or term.touch_selection().is_empty(): return
 	key = focused
+	_near_end = true
+	var pane: Control = view.panes.get(key)
+	if point is Vector2 and is_instance_valid(pane):
+		var tips := _tips(term, pane, term.touch_selection())
+		if tips[0] != null and (tips[1] == null or point.distance_to(tips[0]) < point.distance_to(tips[1])):
+			_near_end = false
 	_pill_wanted = true
 	set_process(true)
 	_update()
@@ -147,7 +168,15 @@ func touch_released() -> void:
 ## A new touch began on the workspace: it may scroll, tap or select anew.
 func workspace_touched() -> void:
 	_pill_wanted = false
+	_await_rest = false
 	_show_pill(false)
+
+
+## A scroll or pan of the workspace lifted; a fling may still be moving it.
+func view_released() -> void:
+	if not is_active(): return
+	_await_rest = true
+	_rest_since = Time.get_ticks_msec()
 
 
 func copy() -> bool:
@@ -164,6 +193,7 @@ func close() -> void:
 	key = ""
 	_drag = {}
 	_pill_wanted = false
+	_await_rest = false
 	_hide_all()
 
 
@@ -195,42 +225,72 @@ func _update() -> void:
 		close()
 		return
 	var clip := _visible_rect(term, pane)
-	var tips := [null, null]
+	var tips := _tips(term, pane, selection)
 	for end in 2:
-		var cell = selection.get("end" if end else "start")
 		var handle := handles[end]
-		if cell == null:
+		if tips[end] == null:
 			handle.hide()
 			continue
-		var rect: Rect2 = cell
+		var rect: Rect2 = selection.get("end" if end else "start")
 		_row = _screen(term, pane, rect.end).y - _screen(term, pane, rect.position).y
-		var tip := _screen(term, pane, rect.end if end else Vector2(rect.position.x, rect.end.y))
-		tips[end] = tip
+		var tip: Vector2 = tips[end]
 		handle.visible = clip.grow(1).has_point(tip)
 		handle.position = (tip - handle.tip()).round()
+	if _await_rest:
+		var now := Time.get_ticks_msec()
+		if tips != _last_tips: _rest_since = now
+		elif now - _rest_since >= REST_MS and (handles[0].visible or handles[1].visible):
+			_await_rest = false
+			_pill_wanted = true
+	_last_tips = tips
 	_show_pill(_pill_wanted and _drag.is_empty())
 	if _pill_shown: _place_pill(term, pane, selection, clip)
 
 
-## Above the selection's top row, centered over it; below its bottom row and
-## handles when the top has no room.
+## Where each end's handle points, on screen: the start cell's bottom left
+## and the end cell's bottom right; null for an end scrolled out of the rows.
+func _tips(term: Control, pane: Control, selection: Dictionary) -> Array:
+	var tips := [null, null]
+	for end in 2:
+		var cell = selection.get("end" if end else "start")
+		if cell != null:
+			var rect: Rect2 = cell
+			tips[end] = _screen(term, pane, rect.end if end else Vector2(rect.position.x, rect.end.y))
+	return tips
+
+
+## Clear of the selected text, on the side of the end the finger last
+## touched: below the last row and its handles for the end, above the first
+## row for the start. The other side when the screen has no room there; the
+## middle of what shows of the selection when neither has, as Android's
+## toolbar does. Across, it is centered on that end.
 func _place_pill(term: Control, pane: Control, selection: Dictionary, clip: Rect2) -> void:
 	var start = selection.get("start")
 	var end = selection.get("end")
+	# An end scrolled out of the rows is past that edge of the terminal.
 	var top := clip.position.y if start == null else _screen(term, pane, (start as Rect2).position).y
 	var bottom := clip.end.y if end == null else _screen(term, pane, (end as Rect2).end).y
 	var center := clip.get_center().x
-	if start != null and end != null and is_equal_approx((start as Rect2).position.y, (end as Rect2).position.y):
-		center = (_screen(term, pane, (start as Rect2).position).x + _screen(term, pane, (end as Rect2).end).x) / 2
+	var near = end if _near_end else start
+	if near == null: near = start if _near_end else end
+	if near != null:
+		var rect: Rect2 = near
+		center = _screen(term, pane, rect.end if near == end else rect.position).x
 	var screen := Rect2(Vector2.ZERO, get_viewport().get_visible_rect().size)
-	# Above; below when there is no room; inside the top of the terminal when
-	# the selection fills it, as Android's toolbar does.
-	var room := maxf(screen.position.y, clip.position.y)
-	var y := top - GAP - PILL.y
-	if y < room:
-		y = bottom + 2 * RADIUS + GAP
-		if y + PILL.y > minf(screen.end.y, clip.end.y):
-			y = room + GAP
+	# The pill may leave the terminal: a short pane still has the screen.
+	var below := bottom + 2 * RADIUS + GAP
+	var above := top - GAP - PILL.y
+	var fits_below := below + PILL.y <= screen.end.y
+	var fits_above := above >= screen.position.y
+	var y := 0.0
+	if near == null or near == end:
+		if fits_below: y = below
+		elif fits_above: y = above
+	else:
+		if fits_above: y = above
+		elif fits_below: y = below
+	if not fits_below and not fits_above:
+		y = (maxf(top, clip.position.y) + minf(bottom, clip.end.y) - PILL.y) / 2
 	var x := clampf(center - PILL.x / 2, screen.position.x + GAP, screen.end.x - GAP - PILL.x)
 	pill.position = Vector2(x, clampf(y, screen.position.y, screen.end.y - PILL.y)).round()
 
@@ -316,6 +376,7 @@ func _move(point: Vector2) -> void:
 func _release() -> void:
 	var term := _terminal(key)
 	if term != null: term.touch_selection_release()
+	_near_end = _drag.end
 	_drag = {}
 	_pill_wanted = true
 	_update()

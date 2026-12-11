@@ -10,7 +10,7 @@ Use the key strip above the soft keyboard and the floating keyboard, text-size a
 - **Drag on a terminal:** scroll with one finger. To select with one finger instead, choose **View → Terminal Touch Scrolling → Three Fingers**; three fingers then scroll.
 - **Shift, then drag on a terminal:** select text, including in mouse-aware apps.
 - **Copy / Paste:** use the terminal clipboard actions.
-- **Copy a touch selection:** double-tap a word (or double-tap and drag) and lift. Tap the copy pill above the selection; the keyboard stays closed. Drag either purple handle to grow or shrink the selection; hold it at the top or bottom edge to scroll.
+- **Copy a touch selection:** double-tap a word (or double-tap and drag) and lift. Tap the copy pill beside the end you touched last: below the selection after a drag down, above it after a drag up (the other side when the screen has no room). It hides while you scroll and returns when the text stops. The keyboard stays closed. Drag either purple handle to grow or shrink the selection; hold it at the top or bottom edge to scroll.
 - **Dialog text:** long-press or double-tap to select, then use Android's Copy toolbar.
 - **Lists and menus:** drag to scroll; pulling past either end stretches and springs back.
 - **Microphone:** see [dictation](dictation.md).

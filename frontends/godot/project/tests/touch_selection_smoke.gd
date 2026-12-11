@@ -31,11 +31,13 @@ class Pointer extends "res://scenes/input/MobilePointer.gd":
 	func _scroll_target(_position: Vector2) -> String: return "t1"
 	func _pointer(_event: InputEventMouse) -> void: pass
 	func _scroll(anchor: Vector2, delta: Vector2, stage: String) -> void: _touch_moved_view = true
-	func _touch_released() -> void: released += 1
+	func _touch_released(_point: Vector2) -> void: released += 1
 
 class Overlay extends CanvasLayer:
 	var touched := 0
+	var rested := 0
 	func workspace_touched() -> void: touched += 1
+	func view_released() -> void: rested += 1
 
 func _initialize() -> void:
 	var isolated := OS.get_cache_dir().path_join("graffitty-touch-selection-%d" % OS.get_process_id())
@@ -74,6 +76,10 @@ func select(viewport: SubViewport, from: Vector2, to: Vector2) -> void:
 	await settle()
 
 func run() -> void:
+	# The screen is the terminal, so room on screen is room in the terminal.
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_IGNORE
+	root.content_scale_size = Vector2i(640, 400)
+	await settle()
 	var viewport := SubViewport.new()
 	viewport.size = Vector2i(640, 400)
 	viewport.gui_disable_input = false
@@ -127,8 +133,15 @@ func run() -> void:
 	check((handles[0].position + handles[0].tip()).is_equal_approx(Vector2(start.position.x, start.end.y).round()), "The start handle's corner is at the start cell's bottom left")
 	check((handles[1].position + handles[1].tip()).is_equal_approx(end.end.round()), "The end handle's corner is at the end cell's bottom right")
 	var pill: Button = overlay.pill
-	check(pill.position.y + pill.size.y <= start.position.y - overlay.GAP + 1, "The pill floats above the selection")
-	check(absf(pill.get_rect().get_center().x - (start.position.x + end.end.x) / 2) <= 1.0, "The pill is centred over a one-row selection")
+	# The pill's centre over x, kept on screen.
+	var over := func(x: float) -> bool: return absf(pill.get_rect().get_center().x - maxf(x, overlay.GAP + overlay.PILL.x / 2)) <= 1.0
+	check(is_equal_approx(pill.position.y, roundf(end.end.y + 2 * overlay.RADIUS + overlay.GAP)), "The pill floats below the selection and its handles, clear of the text")
+	check((pill.get_theme_stylebox("normal") as StyleBoxFlat).bg_color.a <= 0.7, "The pill is translucent")
+	check(absf(pill.get_rect().get_center().x - end.end.x) <= 1.0, "With no lift point, the pill sits over the selection's end")
+	overlay.touch_released(at.call(2, 8))
+	check(over.call(start.position.x), "Lifted by the start, the pill sits over the start")
+	overlay.touch_released(at.call(9, 8))
+	check(absf(pill.get_rect().get_center().x - end.end.x) <= 1.0, "Lifted by the end, the pill sits over the end")
 	check(pill.focus_mode == Control.FOCUS_NONE and pill.is_in_group(&"touch_chrome"), "The pill takes no focus and keeps touches from the terminal")
 	check(pill.tooltip_text == "Copy" and pill.get_node_or_null("Face") != null, "The pill shows the copy icon and is named Copy")
 	await create_timer(overlay.FADE + 0.1).timeout
@@ -157,6 +170,7 @@ func run() -> void:
 	overlay._release()
 	check(overlay.is_pill_shown(), "The pill returns when the handle is let go")
 	check((handles[1].position + handles[1].tip()).is_equal_approx(selection.end.end.round()), "The end handle follows its end")
+	check(absf(pill.get_rect().get_center().x - selection.end.end.x) <= 1.0 and pill.position.y >= selection.end.end.y + overlay.GAP, "The pill returns below, by the end handle just let go")
 
 	# Drag the start handle up a row and left a cell.
 	selection = terminal.touch_selection()
@@ -167,6 +181,7 @@ func run() -> void:
 	check(moved.start.position.is_equal_approx(selection.start.position + Vector2(-cell.x, -cell.y)), "Dragging the start handle moves the start")
 	check(moved.end.position.is_equal_approx(selection.end.position), "The end stays put")
 	overlay._release()
+	check(over.call(moved.start.position.x) and pill.get_rect().end.y <= moved.start.position.y - overlay.GAP + 1, "The pill returns above the selection, by the start handle just let go")
 
 	# Held at the top edge, the start handle scrolls into history.
 	var before: float = terminal.get_ui_state().scroll_offset
@@ -209,15 +224,69 @@ func run() -> void:
 	overlay._update()
 	check(not overlay.is_active() and not handles[0].visible, "Typing clears the selection and hides the handles")
 
-	# Near the top of the terminal, the pill goes below the selection.
-	await select(viewport, at.call(2, 0), at.call(6, 0))
+	# A smooth scroll moves the ends, and the handles, with the drawn rows.
+	await select(viewport, at.call(2, 8), at.call(9, 10))
+	overlay.touch_released(at.call(9, 10))
+	var resting: Dictionary = terminal.touch_selection()
+	var position: float = terminal.get_ui_state().scroll_offset
+	terminal.scroll_to_position(position - 0.5)
+	overlay._update()
+	var shifted: Dictionary = terminal.touch_selection()
+	check(absf(shifted.start.position.y - resting.start.position.y - cell.y / 2) <= 0.01 and absf(shifted.end.position.y - resting.end.position.y - cell.y / 2) <= 0.01, "Half a row of smooth scroll moves the ends half a row: %s -> %s" % [resting, shifted])
+	check((handles[1].position + handles[1].tip()).is_equal_approx(shifted.end.end.round()), "The handle follows the drawn row, not the whole row")
+	grab = handles[1].position + handles[1].tip()
+	overlay._grab(handles[1], grab, 0)
+	overlay._move(grab + Vector2(0, -2))
+	check(terminal.touch_selection().end.position.is_equal_approx(shifted.end.position), "Dragging a handle mid-scroll keeps the row drawn under it")
+	overlay._release()
+	terminal.scroll_to_position(position)
+	overlay.close()
+
+	# A scroll hides the pill; it returns once the selection rests on screen.
+	await select(viewport, at.call(2, 8), at.call(9, 8))
+	overlay.touch_released(at.call(9, 8))
+	overlay.workspace_touched()
+	overlay.view_released()
+	for step in 4:
+		terminal.scroll_to_position(position - 0.25 * (step + 1))
+		await process_frame
+	check(not overlay.is_pill_shown(), "While a fling still moves the selection, the pill stays hidden")
+	await create_timer(overlay.REST_MS / 1000.0 + 0.1).timeout
+	check(overlay.is_pill_shown(), "Once the selection rests on screen, the pill returns")
+	overlay.workspace_touched()
+	overlay.view_released()
+	terminal.scroll_to_position(position - 40)
+	await create_timer(overlay.REST_MS / 1000.0 + 0.1).timeout
+	check(not overlay.is_pill_shown() and overlay.is_active(), "Scrolled off screen, the selection brings no pill back")
+	terminal.scroll_to_position(position)
+	await create_timer(overlay.REST_MS / 1000.0 + 0.1).timeout
+	check(overlay.is_pill_shown(), "Scrolled back into view, the pill returns")
+	overlay.close()
+
+	# Dragged up over many rows: above the selection, by the start where the
+	# finger lifted.
+	await select(viewport, at.call(40, 12), at.call(4, 5))
+	overlay.touch_released(at.call(4, 5))
+	selection = terminal.touch_selection()
+	check(absf(pill.get_rect().get_center().x - selection.start.position.x) <= 1.0, "Dragged up, the pill sits across by the start where the finger lifted")
+	check(is_equal_approx(pill.position.y, roundf(selection.start.position.y - overlay.GAP - overlay.PILL.y)), "Dragged up, the pill sits just above the selection, clear of it")
+	# Dragged up to the top row: no room above, so below.
+	await select(viewport, at.call(40, 3), at.call(4, 0))
+	overlay.touch_released(at.call(4, 0))
+	selection = terminal.touch_selection()
+	check(is_equal_approx(pill.position.y, roundf(selection.end.end.y + 2 * overlay.RADIUS + overlay.GAP)), "Dragged up to the top, the pill goes below the selection")
+	# Near the bottom of the terminal, the pill goes above the selection.
+	await select(viewport, at.call(2, 19), at.call(6, 19))
 	overlay.touch_released()
 	selection = terminal.touch_selection()
-	check(pill.position.y >= selection.end.end.y + overlay.GAP, "With no room above, the pill goes below the selection and its handles")
+	check(pill.get_rect().end.y <= selection.start.position.y - overlay.GAP + 1, "With no room below, the pill goes above the selection")
 	# A selection filling the terminal leaves no room either side.
-	await select(viewport, at.call(2, 0), at.call(6, 19))
+	await select(viewport, at.call(2, 0), at.call(40, 19))
 	overlay.touch_released()
-	check(is_equal_approx(pill.position.y, overlay.GAP), "With no room either side, the pill sits inside the top of the terminal")
+	selection = terminal.touch_selection()
+	# The middle of what shows of it: the last row runs past the terminal's edge.
+	var middle: float = (maxf(selection.start.position.y, 0) + minf(selection.end.end.y, terminal.size.y)) / 2
+	check(absf(pill.get_rect().get_center().y - middle) <= 1.0, "With no room either side, the pill sits in the middle of the selection")
 	overlay.close()
 	check(not overlay.is_active(), "Closing hides everything")
 	await pointer_hooks()
@@ -256,7 +325,7 @@ func pointer_hooks() -> void:
 		pointer._input(drag)
 	contact(pointer, false, drag.position, 2200)
 	await settle()
-	check(pointer.selection.touched == 2 and pointer.released == 1, "A scroll hides the pill and its lift does not bring it back")
+	check(pointer.selection.touched == 2 and pointer.released == 1 and pointer.selection.rested == 1, "A scroll hides the pill; its lift waits for the selection to rest")
 	pointer.selection.free()
 	pointer.view.free()
 	pointer.free()

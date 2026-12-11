@@ -12,6 +12,16 @@ Press **Ctrl+Shift+F** to search terminal output. Press **Esc** to leave.
 
 For more motions, see [Copy mode keys](copy-mode.md).
 
+## Change a mouse selection
+
+**Shift+click** (or Shift+drag) resizes the selection instead of starting a new one:
+
+- **Outside it:** it grows to the click, keeping the other end.
+- **Inside it:** the end you dragged last moves there, so it shrinks from that side.
+- A double-click (word) or triple-click (line) selection grows by whole words or lines.
+
+With no selection, Shift+drag selects, even in programs that use the mouse.
+
 ## Find something quickly
 
 | Task | Shortcut |

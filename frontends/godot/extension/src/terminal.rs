@@ -915,12 +915,15 @@ impl Terminal {
     /// The ends of the selection, for the touch handles and copy pill
     /// (`TouchSelection.gd`): `start` and `end` are their cells' rects in this
     /// control's pixels, in reading order, each missing while scrolled out of
-    /// view. Empty without a selection, and in copy mode or quick select,
-    /// which keep their own.
+    /// view. They move with the drawn rows, through a smooth scroll's sub-row
+    /// offset and the overscroll stretch. Empty without a selection, and in
+    /// copy mode or quick select, which keep their own.
     #[func]
     fn touch_selection(&self) -> VarDictionary {
         let mut out = VarDictionary::new();
+        let height = self.base().get_size().y;
         let Some(st) = self.state.as_ref() else { return out };
+        let drawn = st.content_transform(height);
         if st.copy.is_some() || st.quick_select.is_some() {
             return out;
         }
@@ -931,7 +934,8 @@ impl Terminal {
         for (key, end) in [("start", ordered.start()), ("end", ordered.end())] {
             if let Ok(Some(at)) = st.vt.point_from_grid_ref(&end, PointSpace::Viewport) {
                 let corner = Vector2::new(pad + f32::from(at.x) * cell.x, pad + at.y as f32 * cell.y);
-                out.set(key, Rect2::new(corner, cell));
+                let (from, to) = (drawn * corner, drawn * (corner + cell));
+                out.set(key, Rect2::new(from, to - from));
             }
         }
         out
@@ -958,11 +962,14 @@ impl Terminal {
     /// edge); the point then stays inside the rows on screen.
     #[func]
     fn touch_selection_drag(&mut self, point: Vector2, scroll: i64) -> bool {
+        let height = self.base().get_size().y;
         let Some(st) = self.state.as_mut() else { return false };
         let Some(grab) = st.touch_grab.as_ref() else { return false };
         if scroll != 0 {
             st.vt.scroll_viewport(ScrollViewport::Delta(scroll.signum() as isize));
         }
+        // The rows are drawn shifted by a smooth scroll; find the cell drawn there.
+        let point = st.content_transform(height).affine_inverse() * point;
         let (pad, cw, ch) = (st.geo.pad, st.geo.cell_w.max(1.0), st.geo.cell_h.max(1.0));
         let cols = i64::from(st.vt.cols().unwrap_or(1).max(1));
         let rows = i64::from(st.vt.rows().unwrap_or(1).max(1));
@@ -3432,8 +3439,14 @@ impl Terminal {
                     } else {
                         None
                     };
-                st.input
-                    .selection_press(&st.vt, pos.x, pos.y, st.geo.mouse());
+                // Shift+press resizes a selection (see `selection_extend_press`).
+                let extended = mods.contains(VtMods::SHIFT)
+                    && index == MouseButton::LEFT
+                    && st.input.selection_extend_press(&st.vt, pos.x, pos.y, st.geo.mouse());
+                if !extended {
+                    st.input
+                        .selection_press(&st.vt, pos.x, pos.y, st.geo.mouse());
+                }
                 st.selecting = true;
                 st.selection_button = index.ord();
                 st.needs_paint = true;

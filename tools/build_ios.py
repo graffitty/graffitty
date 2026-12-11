@@ -22,7 +22,7 @@ IPA = ROOT / "dist/graffitty-ios-arm64-unsigned.ipa"
 UNSIGNED_TEAM = "0000000000"
 MIN_IOS = "16.0"
 TARGET = "aarch64-apple-ios"
-BUNDLE_ID = "app.graffitty.client"
+BUNDLE_ID = "com.graffitty.client"
 IOS_LIBRARY = PROJECT / "addons/graffitty/bin/libgraffitty.ios.arm64.dylib"
 # The headless import runs the editor on this Mac, so it loads the host extension.
 HOST_LIBRARY = PROJECT / "addons/graffitty/bin/libgraffitty.macos.dylib"

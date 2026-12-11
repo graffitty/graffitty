@@ -190,20 +190,23 @@ func _input(event: InputEvent) -> void:
 	if gestures.handle(event, clock_msec.call(), zone):
 		last_touch = clock_msec.call()
 		get_viewport().set_input_as_handled()
-		if event is InputEventScreenTouch and not event.pressed and gestures.fingers.is_empty() and not _touch_moved_view:
-			# After the deferred release reaches the terminal.
-			_touch_released.call_deferred()
+		if event is InputEventScreenTouch and not event.pressed and gestures.fingers.is_empty():
+			if not _touch_moved_view:
+				# After the deferred release reaches the terminal.
+				_touch_released.call_deferred(event.position)
+			elif selection != null:
+				selection.view_released()
 	elif event is InputEventScreenTouch and event.pressed and gestures.fingers.is_empty():
 		gestures.stop_scroll()
 
 
-func _touch_released() -> void:
+func _touch_released(point: Vector2) -> void:
 	if not is_inside_tree() or not is_instance_valid(view) or view.host == null: return
 	if selection == null:
 		selection = preload("res://scenes/input/TouchSelection.gd").new()
 		selection.view = view
 		add_child(selection)
-	selection.touch_released()
+	selection.touch_released(point)
 
 
 ## A surface's contact became half of a pinch. Release it there without a click;
