@@ -12,14 +12,12 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 REQUIRED = (
     "Graffitty.exe",
-    "GraffittyRuntime.exe",
     "tools/gft.exe",
     "tools/gft-gui.cmd",
     "tools/conpty.dll",
     "tools/OpenConsole.exe",
     "licenses/conpty-LICENSE.txt",
     "licenses/FFmpeg-COPYING.LGPLv2.1",
-    "libgraffitty.windows.x86_64.dll",
     "chromium-windows/graffitty_chromium.exe",
     "chromium-windows/graffitty_chromium.dll",
     "chromium-windows/libcef.dll",
@@ -50,6 +48,8 @@ def validate_bundle(bundle: Path) -> None:
         if path.is_symlink():
             raise ValueError(f"Installer payload must not contain symlinks: {path}")
         if path.name in {
+            "GraffittyRuntime.exe",
+            "libgraffitty.windows.x86_64.dll",
             ".git",
             ".dvc",
             "target",

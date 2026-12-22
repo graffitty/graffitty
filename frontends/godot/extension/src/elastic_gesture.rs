@@ -8,14 +8,6 @@ use godot::prelude::*;
 
 use crate::scroll::{ElasticGesture, ScrollGesture};
 
-/// Godot's macOS backend scales native scroll pixels by 0.03 into pan
-/// gesture deltas; Wayland forwards pixels unscaled.
-pub(crate) const PAN_TO_PIXELS: f64 = if cfg!(target_os = "macos") {
-    1.0 / 0.03
-} else {
-    1.0
-};
-
 /// Monotonic seconds, for rubber band timing.
 pub(crate) fn clock() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

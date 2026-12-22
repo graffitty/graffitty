@@ -17,7 +17,7 @@
 //! its terminals end and the server skips takeover.
 
 use crate::holder_proto::{self as proto, Exit, Goodbye, HeldTerminal};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -25,7 +25,7 @@ use std::os::unix::net::UnixStream;
 use uds_windows::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Output chunks a session may have queued before its holder link waits.
@@ -65,12 +65,20 @@ pub fn build_id() -> String {
 pub(crate) fn spawn_apart(cmd: &mut std::process::Command) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
+        // On macOS a pre_exec hook forces fork in a multithreaded process.
+        // libnotify can abort in its child handler before our hook even runs.
+        // Let Command use posix_spawn and detach in the fresh gft process.
+        #[cfg(target_os = "macos")]
+        cmd.env("GRAFFITTY_INTERNAL_SETSID", "1");
+        #[cfg(not(target_os = "macos"))]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
         }
         let mut child = cmd.spawn()?;
         // Either peer may outlive the other. Reap ours even after the link closes.
@@ -119,6 +127,15 @@ struct Route {
 struct RouteState {
     exit: Mutex<Option<Exit>>,
     foreground: AtomicI32,
+    /// Output received after handover goodbye started, once the bounded channel must not block.
+    overflow: Mutex<VecDeque<Vec<u8>>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GoodbyeState {
+    Running,
+    Handover,
+    Shutdown,
 }
 
 /// One holder process and our connection to it.
@@ -131,6 +148,8 @@ pub struct Link {
     routes: Mutex<HashMap<u32, Route>>,
     pending: Mutex<HashMap<u32, mpsc::SyncSender<Result<proto::Spawned, String>>>>,
     bye: Mutex<Option<mpsc::Receiver<()>>>,
+    goodbye: Mutex<GoodbyeState>,
+    goodbye_changed: Condvar,
     alive: AtomicBool,
 }
 
@@ -162,15 +181,51 @@ impl Link {
         crate::wake::notify();
     }
 
+    fn deliver_output(&self, output: &mpsc::SyncSender<Vec<u8>>, state: &RouteState, mut payload: Vec<u8>) {
+        // Once goodbye starts, the main thread is waiting for BYE instead of
+        // polling sessions; keep draining so BYE cannot deadlock behind OUTPUT.
+        let mut mode = *self.goodbye.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            match mode {
+                GoodbyeState::Handover => {
+                    state.overflow.lock().unwrap_or_else(|p| p.into_inner()).push_back(payload);
+                    return;
+                }
+                GoodbyeState::Shutdown => return,
+                GoodbyeState::Running => {}
+            }
+            match output.try_send(payload) {
+                Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => return,
+                Err(mpsc::TrySendError::Full(unsent)) => {
+                    payload = unsent;
+                    let guard = self.goodbye.lock().unwrap_or_else(|p| p.into_inner());
+                    mode = *guard;
+                    if mode != GoodbyeState::Running {
+                        continue;
+                    }
+                    let (guard, _) = self
+                        .goodbye_changed
+                        .wait_timeout(guard, Duration::from_millis(1))
+                        .unwrap_or_else(|p| p.into_inner());
+                    mode = *guard;
+                }
+            }
+        }
+    }
+
     /// Handles the holder's frames until it says goodbye (true) or the link ends (false).
     fn frames(&self, stream: &mut UnixStream) -> io::Result<bool> {
         while let Some((kind, id, payload)) = proto::read(stream)? {
             match kind {
                 proto::OUTPUT => {
-                    let output = self.routes.lock().unwrap_or_else(|p| p.into_inner()).get(&id).map(|r| r.output.clone());
-                    if let Some(output) = output {
-                        // A session that stopped reading (closing) must not stall the others.
-                        let _ = output.send(payload);
+                    let route = self
+                        .routes
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&id)
+                        .map(|r| (r.output.clone(), r.state.clone()));
+                    if let Some((output, state)) = route {
+                        self.deliver_output(&output, &state, payload);
                         crate::wake::notify();
                     }
                 }
@@ -256,6 +311,11 @@ impl Held {
             self.asked.set(Instant::now());
             self.link.send(proto::frame(proto::FOREGROUND, self.id, &[]));
         }
+    }
+
+    /// Output buffered after handover goodbye started, in arrival order after `output`.
+    pub fn take_overflow(&self) -> VecDeque<Vec<u8>> {
+        std::mem::take(&mut *self.state.overflow.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// The holder forgets the terminal (hanging up leftovers that hold it).
@@ -429,6 +489,8 @@ impl Holders {
             routes: Default::default(),
             pending: Default::default(),
             bye: Mutex::new(Some(bye_rx)),
+            goodbye: Mutex::new(GoodbyeState::Running),
+            goodbye_changed: Condvar::new(),
             alive: AtomicBool::new(true),
         });
         if !current {
@@ -521,10 +583,17 @@ impl Holders {
 
     /// Ends every link on purpose and waits until each holder confirms.
     pub fn goodbye(&mut self, mode: Goodbye) {
+        let next = if mode == Goodbye::Shutdown {
+            GoodbyeState::Shutdown
+        } else {
+            GoodbyeState::Handover
+        };
         let byes: Vec<mpsc::Receiver<()>> = self
             .links
             .iter()
             .filter_map(|link| {
+                *link.goodbye.lock().unwrap_or_else(|p| p.into_inner()) = next;
+                link.goodbye_changed.notify_all();
                 link.send(proto::json_frame(proto::GOODBYE, 0, &mode));
                 link.bye.lock().unwrap_or_else(|p| p.into_inner()).take()
             })
@@ -533,6 +602,11 @@ impl Holders {
             let _ = rx.recv_timeout(Duration::from_secs(6));
         }
         self.links.clear();
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn take_over_for_test(&mut self, stream: UnixStream, require_current: bool) -> io::Result<Vec<Adopted>> {
+        self.take_over(stream, require_current)
     }
 
     /// Holders of another build that still run terminals, and how many
@@ -580,4 +654,68 @@ fn detached_children_are_reaped_while_the_parent_lives() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn goodbye_handover_drains_backlogged_output_without_deadlock() {
+    let (mut holder_side, server_side) = UnixStream::pair().unwrap();
+    let total_chunks = ROUTE_CHUNKS + 32;
+    let fake_holder = std::thread::spawn(move || {
+        let (kind, _, _) = proto::read(&mut holder_side).unwrap().unwrap();
+        assert_eq!(kind, proto::HELLO);
+        let welcome = proto::Welcome {
+            version: proto::VERSION,
+            instance: "test-holder".into(),
+            pid: std::process::id(),
+            build: build_id(),
+            previous: "none".into(),
+            terminals: vec![HeldTerminal {
+                id: 1,
+                pid: std::process::id(),
+                tty: String::new(),
+                job: String::new(),
+                cols: 80,
+                rows: 24,
+                exit: None,
+            }],
+        };
+        holder_side.write_all(&proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
+        holder_side.write_all(&proto::frame(proto::TAIL, 1, &[])).unwrap();
+        for i in 0..total_chunks {
+            holder_side
+                .write_all(&proto::frame(proto::OUTPUT, 1, format!("chunk-{i}\n").as_bytes()))
+                .unwrap();
+        }
+        let (kind, _, payload) = proto::read(&mut holder_side).unwrap().unwrap();
+        assert_eq!(kind, proto::GOODBYE);
+        assert_eq!(proto::parse::<Goodbye>(&payload).unwrap(), Goodbye::Handover);
+        holder_side.write_all(&proto::frame(proto::BYE, 0, &[])).unwrap();
+    });
+
+    let mut holders = Holders::new(Path::new("/tmp/test-handover.json"), Vec::new());
+    let mut adopted = holders.take_over(server_side, true).unwrap();
+    assert_eq!(adopted.len(), 1);
+    let Adopted { held, output, .. } = adopted.pop().unwrap();
+
+    // Let Link::frames fill ROUTE_CHUNKS and block before goodbye starts.
+    std::thread::sleep(Duration::from_millis(50));
+
+    let started = Instant::now();
+    holders.goodbye(Goodbye::Handover);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "goodbye deadlocked on backlogged output"
+    );
+    fake_holder.join().unwrap();
+
+    let mut received = Vec::new();
+    while let Ok(bytes) = output.try_recv() {
+        received.push(String::from_utf8(bytes).unwrap());
+    }
+    for bytes in held.take_overflow() {
+        received.push(String::from_utf8(bytes).unwrap());
+    }
+    let expected: Vec<String> = (0..total_chunks).map(|i| format!("chunk-{i}\n")).collect();
+    assert_eq!(received, expected);
 }

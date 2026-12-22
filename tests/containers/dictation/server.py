@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Own an isolated server and loopback Gemini/OpenAI fixtures; no real keys."""
+"""Own an isolated server and loopback live Gemini/OpenAI fixtures; no real keys.
+
+Only the live WebSocket APIs exist. Any other request (a batch transcription
+or file upload) is recorded as a fixture error and fails the case.
+"""
 import base64
 import hashlib
 import json
@@ -59,14 +63,38 @@ class Provider(BaseHTTPRequestHandler):
         finally:
             self.close_connection = True
 
+    def refuse(self):
+        record(event="fixture-error", detail=f"non-live request {self.command} {self.path}")
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    do_POST = do_PUT = do_DELETE = do_PATCH = refuse
+
+    def preview(self, openai):
+        """Interim words while the microphone is still held."""
+        record(event="preview")
+        if openai:
+            self.send({"type": "conversation.item.input_audio_transcription.delta", "item_id": "word", "delta": "안녕 draft"})
+        else:
+            self.send({"serverContent": {"interimInputTranscription": {"text": "안녕 draft"}}})
+
+    def final(self, openai, text):
+        if openai:
+            self.send({"type": "conversation.item.input_audio_transcription.completed", "item_id": "word", "transcript": text})
+        else:
+            self.send({"serverContent": {"inputTranscription": {"text": text}, "generationComplete": True}})
+
     def session(self):
         openai = provider_name == "openai"
         key_ok = (self.headers.get("Authorization") == "Bearer invalid-test-key" if openai
                   else self.headers.get("x-goog-api-key") == "invalid-test-key")
         record(event="connection", key_is_dummy=key_ok, path=self.path, mode=mode)
         assert key_ok
-        if openai:
-            assert self.path == "/v1/realtime?intent=transcription"
+        assert self.path == ("/v1/realtime?intent=transcription" if openai else
+            "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
         error = {"error": {"code": 400, "status": "INVALID_ARGUMENT",
                            "message": "Sensitive provider detail: invalid-test-key",
                            "details": [{"reason": "API_KEY_INVALID"}]}}
@@ -98,11 +126,12 @@ class Provider(BaseHTTPRequestHandler):
             audio = setup["session"]["audio"]["input"]
             assert audio["format"] == {"type": "audio/pcm", "rate": 24000}
             assert audio["turn_detection"] is None and audio["noise_reduction"] is None
-            assert audio["transcription"]["model"] == model
-            assert audio["transcription"]["languages"] == ["ko"]
-            assert (audio["transcription"].get("delay") == "minimal") == (model == "gpt-live-transcribe")
+            assert audio["transcription"] == {"model": model, "languages": ["ko"], "delay": "minimal"}
         else:
-            assert setup["setup"]["model"] == "models/gemini-3.5-transcribe-live"
+            assert setup["setup"]["model"] == f"models/{model}"
+            assert setup["setup"]["generationConfig"] == {"responseModalities": ["TEXT"]}
+            assert setup["setup"]["inputAudioTranscription"] == {"mode": "VERBATIM", "languageCodes": ["ko-KR"]}
+            assert setup["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"] is True
         if mode == "bad-key-event":
             self.error("invalid_api_key") if openai else self.send(error)
             time.sleep(.3)
@@ -111,13 +140,15 @@ class Provider(BaseHTTPRequestHandler):
             self.error("insufficient_quota" if mode == "quota-event" else "model_not_found")
             time.sleep(.3)
             return
-        assert openai
         if mode == "setup-timeout":
             time.sleep(15)
             return
         if mode == "early-stop":
             time.sleep(1)
-        self.send({"type": "session.updated"})
+        self.send({"type": "session.updated"} if openai else {"setupComplete": {}})
+        (self.openai_turn if openai else self.gemini_turn)()
+
+    def openai_turn(self):
         total = 0
         while True:
             event = self.receive()
@@ -128,15 +159,15 @@ class Provider(BaseHTTPRequestHandler):
                 pcm = base64.b64decode(event["audio"], validate=True)
                 assert len(pcm) % 2 == 0 and 0 < len(pcm) <= 4800
                 record(event="audio", bytes=len(pcm))
-                if total == 0 and model == "gpt-live-transcribe" and mode != "empty-commit":
-                    self.send({"type": "conversation.item.input_audio_transcription.delta", "item_id": "word", "delta": "안녕 draft"})
+                if total == 0 and mode != "empty-commit":
+                    self.preview(True)
                 total += len(pcm)
                 if mode == "cancel":
                     time.sleep(.7)
-                    self.send({"type": "conversation.item.input_audio_transcription.completed", "item_id": "word", "transcript": "must never insert"})
+                    self.final(True, "must never insert")
             elif event["type"] == "input_audio_buffer.commit":
                 assert total >= 4800
-                record(event="commit", bytes=total)
+                record(event="stop", bytes=total)
                 if mode == "empty-commit":
                     self.error("input_audio_buffer_commit_empty")
                 elif mode == "failed-event":
@@ -151,7 +182,48 @@ class Provider(BaseHTTPRequestHandler):
                 else:
                     self.send({"type": "input_audio_buffer.committed", "item_id": "word", "previous_item_id": None})
                     time.sleep(.15)
-                    self.send({"type": "conversation.item.input_audio_transcription.completed", "item_id": "word", "transcript": "안녕 final words"})
+                    self.final(True, "안녕 final words")
+                time.sleep(.3)
+                return
+            else:
+                raise AssertionError(event)
+
+    def gemini_turn(self):
+        total = 0
+        started = False
+        while True:
+            event = self.receive()
+            if event is None:
+                record(event="closed", bytes=total)
+                return
+            live = event["realtimeInput"]
+            if "activityStart" in live:
+                assert not started and total == 0
+                started = True
+            elif "audio" in live:
+                assert started and live["audio"]["mimeType"] == "audio/pcm;rate=16000"
+                pcm = base64.b64decode(live["audio"]["data"], validate=True)
+                assert len(pcm) % 2 == 0 and 0 < len(pcm) <= 3200
+                record(event="audio", bytes=len(pcm))
+                if total == 0:
+                    self.preview(False)
+                total += len(pcm)
+                if mode == "cancel":
+                    time.sleep(.7)
+                    self.final(False, "must never insert")
+            elif "activityEnd" in live:
+                assert started and total >= 3200
+                record(event="stop", bytes=total)
+                if mode == "disconnect":
+                    self.wfile.write(b"\x88\x02\x03\xf0")  # Policy close 1008.
+                    self.wfile.flush()
+                    return
+                if mode == "final-timeout":
+                    time.sleep(15)
+                    return
+                self.send({"serverContent": {"turnComplete": True}})
+                time.sleep(.15)
+                self.final(False, "안녕 final words")
                 time.sleep(.3)
                 return
             else:

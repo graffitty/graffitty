@@ -1,10 +1,10 @@
 # Agents and attention sounds
 
-Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents**, or run `:Agents` from the prefix command line.
+Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents Panel**, or run `:Agents` from the prefix command line.
 
-See Claude, Codex, Pi and OpenCode across connected servers and sessions.
-Any other program that reports [OSC 7501](#status-from-other-programs) status
-shows too, such as Antigravity (`agy`) and GitHub Copilot.
+See Claude, Codex, Pi, OpenCode and [Antigravity (`agy`)](antigravity.md)
+across connected servers and sessions. Other programs that report
+[OSC 7501](#status-from-other-programs), such as GitHub Copilot, also appear.
 
 ## Priority and connected panes
 
@@ -16,7 +16,7 @@ shows too, such as Antigravity (`agy`) and GitHub Copilot.
 | Working | Running a turn |
 | Idle | Ready for more work |
 
-- Selecting an agent uses the same camera framing as prefix pane navigation: tiled panes return to Main view, and clipped or offscreen panes are brought into view without fitting a single pane.
+- Selecting an agent uses the same camera framing as prefix pane navigation: tiled panes return to Main View, and clipped or offscreen panes are brought into view without fitting a single pane.
 - When an agent reports OSC 7501 status, its row spins while the agent reports `working`. A blocked or error report shows **Needs you**. After work ends, an unread completion shows **Done**.
 - The highlight follows the selected agent pane in each window. Clicking the Agents panel leaves that row highlighted, including when the selected agent is a child. Switching servers in that window moves the highlight to the new server’s selected agent.
 - Hover an agent to pin it.
@@ -42,13 +42,13 @@ A program that reports OSC 7501 status appears in this panel and the pane's
 status strip while it runs. Antigravity and Copilot show their logos; other
 programs show the name they report.
 
-These agents show status only: message delivery and transcript reads need an
-integrated agent (Claude, Codex, Pi or OpenCode).
+For message delivery and transcript reads, [connect an agent](agent-setup.md).
+Antigravity reports status even when launched directly.
 
 | Program | Setup |
 | --- | --- |
-| Antigravity (`agy`) | None: it reports on its own. `AGY_CLI_OSC7501=off` turns it off. |
-| GitHub Copilot CLI (`copilot`) | None: it reports on its own. |
+| Antigravity (`agy`) | Status is automatic. `AGY_CLI_OSC7501=off` turns it off. |
+| GitHub Copilot CLI (`copilot`) | Status is automatic. |
 
 ## Client-only sound configuration
 

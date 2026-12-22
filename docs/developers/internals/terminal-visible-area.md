@@ -79,7 +79,7 @@ adaptive_group = { main_view = true, filetree = 0.25, chromium = false, spawned 
 
 | Relation | Included peers |
 | --- | --- |
-| `main_view` | Main area for focused tiled panes; boolean |
+| `main_view` | Main View for focused tiled panes; boolean |
 | `filetree` | Open tree or its owner |
 | `chromium` | Opened browser viewers, including filetree viewers |
 | `spawned` | `gft pane run` children or parent |

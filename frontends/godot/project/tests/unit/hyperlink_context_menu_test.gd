@@ -64,6 +64,27 @@ func test_non_web_links_open_and_copy_but_not_chromium() -> void:
 	menu.free()
 
 
+func test_link_menu_routes_each_browser_separately() -> void:
+	var menu := Menu.new()
+	menu._ready()
+	var opened: Array[String] = []
+	var chromium: Array[String] = []
+	menu.open_in_browser_requested.connect(func(uri: String): opened.append(uri))
+	menu.show_in_chromium_requested.connect(func(uri: String): chromium.append(uri))
+	expect(menu.get_item_index(Menu.Action.CHROMIUM) >= 0, "All devices offer Graffitty Chromium")
+	var uri := "https://example.test/page"
+	menu.offer(uri, true, true)
+	var open := menu.get_item_index(Menu.Action.BROWSER)
+	expect(menu.get_item_text(open) == "Open in Browser" and not menu.is_item_disabled(open), "Web links still open in the client browser")
+	expect(not menu.is_item_disabled(menu.get_item_index(Menu.Action.COPY)), "Web links can still be copied")
+	menu.id_pressed.emit(Menu.Action.CHROMIUM)
+	expect(chromium == [uri] and opened.is_empty(), "Chromium opens only in the workspace")
+	menu.offer(uri, true, true)
+	menu.id_pressed.emit(Menu.Action.BROWSER)
+	expect(opened == [uri] and chromium == [uri], "Open in Browser only hands off to the device")
+	menu.free()
+
+
 func test_menu_rebinds_after_terminal_replacement_and_disconnects_on_exit() -> void:
 	var first: Control = ClassDB.instantiate("Terminal")
 	var second: Control = ClassDB.instantiate("Terminal")

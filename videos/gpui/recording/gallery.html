@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GPUI · <!-- title --></title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#121618;color:#ecf2ed}
+body{max-width:1520px;margin:6vh auto;padding:0 4vw}
+header,footer,p{color:#a4b4b6}header{font:600 .8rem monospace;letter-spacing:.14em}
+h1{font-size:clamp(2rem,4vw,3.6rem);letter-spacing:-.04em;margin:.4em 0}
+h2{font-size:1.2rem;font-weight:550}a,header{color:#8cdec6}a{float:right}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:2rem}
+article{border-top:1px solid #455053}video{width:100%;display:block;border-radius:8px;background:#090b0c}
+p,footer{font-size:.87rem;line-height:1.6}footer{margin-top:2rem}
+button{font:inherit;font-weight:600;background:#8cdec6;color:#112b21;border:0;border-radius:2em;padding:.6em 1.2em;margin:0;cursor:pointer}
+nav{display:flex;align-items:center;gap:.6em;flex-wrap:wrap;margin:0 0 2em}
+input{flex:1;accent-color:#8cdec6;min-width:160px}output{font:14px monospace}
+button.secondary,select{background:#293334;color:#ecf2ed}
+select{font:inherit;border:1px solid #455053;border-radius:.5em;padding:.5em}
+</style>
+<header>GPUI &nbsp; / &nbsp; 60 FPS &nbsp; / &nbsp; AV1</header>
+<h1><!-- title --></h1>
+<nav aria-label="Compare recordings">
+<button id="play" type="button">Replay all</button>
+<button id="toggle" class="secondary" type="button">Play all</button>
+<select id="rate" aria-label="Playback speed">
+<option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option>
+</select>
+<button class="secondary" id="prev" type="button" aria-label="Previous frame">−1</button>
+<button class="secondary" id="next" type="button" aria-label="Next frame">+1</button>
+<input aria-label="Frame" type="range" min="0" value="0" step="1">
+<output></output>
+</nav>
+<main><!-- clips --></main>
+<footer>Local recordings · <!-- effect --> · Silent</footer>
+<script>
+const clips = [...document.querySelectorAll('video')];
+const bar = document.querySelector('input');
+const last = clip => Number(clip.dataset.frames) - 1;
+const position = clip => Math.min(last(clip), Math.floor(clip.currentTime * 60));
+bar.max = Math.max(...clips.map(last));
+let leader = null;
+function display(frame) {
+  bar.value = frame;
+  document.querySelector('output').textContent = `Frame ${bar.value} / ${bar.max}`;
+}
+function seek(frame) {
+  leader = null;
+  display(frame);
+  for (const clip of clips) {
+    clip.pause();
+    clip.currentTime = (Math.min(last(clip), bar.valueAsNumber) + 0.5) / 60;
+  }
+}
+bar.oninput = () => seek(bar.valueAsNumber);
+document.querySelector('#prev').onclick = () => seek(bar.valueAsNumber - 1);
+document.querySelector('#next').onclick = () => seek(bar.valueAsNumber + 1);
+const toggle = document.querySelector('#toggle');
+const rate = document.querySelector('#rate');
+rate.onchange = () => {
+  for (const clip of clips) clip.playbackRate = Number(rate.value);
+};
+for (const clip of clips) {
+  clip.onplay = () => {
+    if (!clip.paused && (!leader || leader.paused || last(clip) > last(leader))) leader = clip;
+    toggle.textContent = clips.some(c => !c.paused) ? 'Pause all' : 'Play all';
+  };
+  clip.ontimeupdate = () => {
+    if (clip === leader) display(position(clip));
+  };
+  clip.onpause = () => {
+    if (clip === leader) {
+      display(position(clip));
+      leader = clips.find(c => !c.paused) || null;
+    }
+    toggle.textContent = clips.some(c => !c.paused) ? 'Pause all' : 'Play all';
+  };
+}
+function playFrom(frame) {
+  for (const clip of clips) {
+    if (frame > last(clip)) {
+      clip.pause();
+      clip.currentTime = (last(clip) + 0.5) / 60;
+      continue;
+    }
+    clip.currentTime = frame / 60;
+    clip.playbackRate = Number(rate.value);
+    clip.play().catch(error => {
+      if (error.name !== 'AbortError') document.querySelector('footer').textContent =
+        'This browser could not play the recording. Open the MP4 in an AV1 player.';
+    });
+  }
+}
+document.querySelector('#play').onclick = () => playFrom(0);
+toggle.onclick = () => {
+  const playing = clips.find(clip => !clip.paused);
+  if (playing) seek(position(leader || playing));
+  else playFrom(bar.valueAsNumber === Number(bar.max) ? 0 : bar.valueAsNumber);
+};
+display(0);
+</script>
+</html>

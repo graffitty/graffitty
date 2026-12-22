@@ -84,12 +84,28 @@ def main():
             client.has_output(root, "FOREIGN_DONE")
             assert json.loads((tmp / "foreign.json").read_text())["error"]["code"] == "forbidden"
             checks.append("placement in another tab is refused")
-            # Closing the parent ends the dependent child; the survivor forgets it.
+            # Keep a worker and its watcher independent of the launching pane.
+            client.text(root, f'"$GRAFFITTY_BIN" pane run --outlive-parent --name watcher > {tmp}/watch.json; echo WATCH_""READY\r')
+            client.has_output(root, "WATCH_READY")
+            watcher = json.loads((tmp / "watch.json").read_text())["result"]
+            assert watcher["dies_with_parent"] is False, watcher
+            watch = int(watcher["pane"][1:])
+            client.until(lambda: any(p["id"] == watch and p.get("spawned_by") == root for p in client.topology["panes"]))
+            for worker in (free, watch):
+                client.text(worker, 'saved_pid=$$; echo SHELL_""READY\r')
+                client.has_output(worker, "SHELL_READY")
             client.action("close", root)
             client.until(lambda: all(p["id"] != child for p in client.topology["panes"]))
-            client.until(lambda: pane(client, free).get("spawned_by") is None)
-            assert any(p["id"] == free for p in client.topology["panes"])
+            for worker in (free, watch):
+                client.until(lambda: pane(client, worker).get("spawned_by") is None)
+                client.text(worker, 'test "$saved_pid" = "$$" && echo STILL_""RUNNING\r')
+                client.has_output(worker, "STILL_RUNNING")
             checks.append("children close with their parent unless --outlive-parent")
+            client.action("close", free)
+            client.until(lambda: all(p["id"] != free for p in client.topology["panes"]))
+            client.text(watch, 'test "$saved_pid" = "$$" && echo WATCH_""ALIVE\r')
+            client.has_output(watch, "WATCH_ALIVE")
+            checks.append("the watcher keeps its original shell after both parent and worker close")
             client.ws.close()
         finally:
             server.terminate()

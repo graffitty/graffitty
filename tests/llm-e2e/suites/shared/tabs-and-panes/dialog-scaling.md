@@ -11,7 +11,7 @@ fields inherit the same policy. An unexpected error dialog is a failure.
 
 Dialog actions form a compact group aligned to the right. In a narrow/mobile
 dialog, complete buttons wrap onto multiple rows and each row stays right aligned.
-Cancel remains the last action and keeps keyboard focus while resizing. Check all
+Cancel precedes the primary action and keeps keyboard focus when selected while resizing. Check all
 supported languages, especially French: `Annuler` must stay on one line, never
 leave its final `r` on another line. The window-close dialog's confirm action is
 `Detach` (`연결만 끊기` in Korean). Changing the language or rotating must

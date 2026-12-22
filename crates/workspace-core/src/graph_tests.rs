@@ -85,7 +85,8 @@ fn provider_inbox_uses_real_ports_queue_runs_titles_and_completions() {
         let event = graph.dispatch(2, "graph.inbox", &json!({})).unwrap()["events"][0].clone();
         assert_eq!(event["text"], prompt);
         graph.dispatch(2, "graph.ack", &json!({"event_id":event["event_id"],"status":"delivered"})).unwrap();
-        let header = format!("[Graffitty message from t1; event {}; run {}]\n{prompt}", string(&event,"event_id"), string(&event,"run_id"));
+        let header = message_prompt(&event);
+        assert!(header.starts_with("[Graffitty message from t1 (Codex); event "));
         graph.dispatch(2, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","prompt":header,"title":"First question"})).unwrap();
         assert_eq!(graph.nodes["t2"]["status"], "busy");
         graph.observe_agent(2, &json!({"provider":"shell","status":"offline","pid":99}));
@@ -187,7 +188,7 @@ fn inbox_registration_expires_and_native_session_resets_transport() {
 
 #[test]
 fn status_history_records_hook_transitions_with_offsets_and_survives_snapshots() {
-    for provider in ["claude", "codex", "opencode", "pi"] {
+    for provider in ["claude", "codex", "opencode", "pi", "antigravity"] {
         let mut graph = Graph::default();
         graph.add(1, "Agent".into());
         let before = chrono::Utc::now();
@@ -207,7 +208,11 @@ fn status_history_records_hook_transitions_with_offsets_and_survives_snapshots()
                 .dispatch(
                     1,
                     "agent.event",
-                    &json!({"provider":provider,"event":event,"session_id":"test"}),
+                    &if provider == "antigravity" && event == "SessionStart" {
+                        json!({"provider":provider,"event":event,"session_id":"test","transport":"inbox"})
+                    } else {
+                        json!({"provider":provider,"event":event,"session_id":"test"})
+                    },
                 )
                 .unwrap();
         }
@@ -331,6 +336,50 @@ fn graph() -> Graph {
     g
 }
 #[test]
+fn delete_all_rejects_equal_count_replacement_in_pending_and_trimmed_history() {
+    let mut g = graph();
+    g.journal = crate::graph_journal::Journal::with_limits(1, 5);
+    let edge = "t1/out>t2/in";
+    let mut request = g.edges[edge].clone();
+    let send = |g: &mut Graph| {
+        g.dispatch(1, "graph.send", &json!({"to":"t2","text":"test"})).unwrap()["event_id"].clone()
+    };
+    let a = send(&mut g);
+    let b = send(&mut g);
+    request["pending"] = json!(true);
+    request["all_count"] = json!(2);
+    let snapshot = g.dispatch(1, "graph.queue", &json!({"edge":edge})).unwrap();
+    request["all_token"] = snapshot["by_edge"][edge]["delete_scope"]["pending_token"].clone();
+    assert!(request["all_token"].is_string());
+    let mut mixed = request.clone();
+    mixed["event_ids"] = json!([a]);
+    assert!(g.dispatch(1, "graph.queue.delete", &mixed).is_err());
+    let mut empty = request.clone();
+    empty["all_token"] = json!("");
+    assert!(g.dispatch(1, "graph.queue.delete", &empty).is_err());
+    g.dispatch(2, "graph.ack", &json!({"event_id":a})).unwrap();
+    let c = send(&mut g);
+    let before = g.snapshot();
+    assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
+    assert_eq!(g.snapshot(), before);
+    assert_eq!(g.queues["t2"].len(), 2);
+
+    request["pending"] = json!(false);
+    request["all_count"] = json!(1);
+    request["all_token"] = before["journal"]["by_edge"][edge]["delete_scope"]["history_token"].clone();
+    g.dispatch(2, "graph.ack", &json!({"event_id":b})).unwrap();
+    assert!(!g.journal.contains(a.as_str().unwrap()));
+    assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
+    assert!(g.journal.contains(b.as_str().unwrap()));
+    request["all_token"] = g.journal_snapshot()["by_edge"][edge]["delete_scope"]["history_token"].clone();
+    send(&mut g);
+    g.dispatch(1, "graph.send", &json!({"to":"t3","text":"other wire"})).unwrap();
+    g.dispatch(1, "graph.queue.delete", &request).unwrap();
+    assert!(!g.journal.contains(b.as_str().unwrap()));
+    assert!(g.journal.contains(c.as_str().unwrap()));
+}
+
+#[test]
 fn inspector_deletion_scopes_ids_and_all_to_the_source_wire_and_generation() {
     let mut g = graph();
     let mut request = g.edges["t1/out>t2/in"].clone();
@@ -343,6 +392,9 @@ fn inspector_deletion_scopes_ids_and_all_to_the_source_wire_and_generation() {
     g.dispatch(1, "graph.queue.delete", &request).unwrap();
     assert_eq!(g.queues["t3"].len(), 1);
     request.as_object_mut().unwrap().remove("event_ids");
+    request["all_count"] = json!(1);
+    assert!(g.dispatch(1, "graph.queue.delete", &request).is_err(), "count alone is unsafe");
+    request["all_token"] = g.journal_snapshot()["by_edge"]["t1/out>t2/in"]["delete_scope"]["pending_token"].clone();
     request["all_count"] = json!(2);
     assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
     request["all_count"] = json!(1);
@@ -352,8 +404,9 @@ fn inspector_deletion_scopes_ids_and_all_to_the_source_wire_and_generation() {
     assert_eq!(g.queues["t3"].len(), 1);
     assert_eq!(g.runs["run"], 2);
     request["pending"] = json!(false);
+    request["all_token"] = g.journal_snapshot()["by_edge"]["t1/out>t2/in"]["delete_scope"]["history_token"].clone();
     g.dispatch(1, "graph.queue.delete", &request).unwrap();
-    assert_eq!(g.journal.snapshot("t1/out>t2/in")["events"], json!([]));
+    assert_eq!(g.journal.snapshot("t1/out>t2/in", &g.edges)["events"], json!([]));
     g.dispatch(1, "graph.disconnect", &request).unwrap();
     g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","from_port":"out","to_port":"in"})).unwrap();
     assert!(g.dispatch(1, "graph.queue.delete", &request).is_err());
@@ -635,7 +688,7 @@ fn receiver_restart_records_cancellation_unless_adapter_explicitly_resumes() {
         .unwrap();
         let pending = g.queues.get("t2").map_or(0, Vec::len);
         assert_eq!(pending, usize::from(resume));
-        assert_eq!(g.journal.snapshot("")["pending"], pending);
+        assert_eq!(g.journal_snapshot()["pending"], pending);
     }
 }
 
@@ -727,7 +780,7 @@ fn journal_retention_never_discards_pending_work_or_exposes_payloads() {
         )
         .unwrap();
     }
-    let snapshot = g.journal.snapshot("");
+    let snapshot = g.journal_snapshot();
     assert_eq!(snapshot["pending"], 1);
     assert_eq!(snapshot["events"].as_array().unwrap().len(), 201);
     assert!(
@@ -746,7 +799,7 @@ fn journal_retention_never_discards_pending_work_or_exposes_payloads() {
         )
         .unwrap();
     }
-    let snapshot = g.journal.snapshot("t1/out>t2/in");
+    let snapshot = g.journal.snapshot("t1/out>t2/in", &g.edges);
     let row = snapshot["events"]
         .as_array()
         .unwrap()
@@ -755,7 +808,7 @@ fn journal_retention_never_discards_pending_work_or_exposes_payloads() {
         .unwrap();
     assert_eq!(row["transitions"].as_array().unwrap().len(), 20);
     assert_eq!(
-        g.journal.snapshot("t1/out>t3/in")["events"],
+        g.journal.snapshot("t1/out>t3/in", &g.edges)["events"],
         json!([])
     );
 }
@@ -775,7 +828,7 @@ fn native_prompt_start_is_receiver_scoped_and_wins_a_late_queue_ack() {
     )
     .unwrap();
     assert_eq!(
-        g.journal.snapshot("")["events"][0]["status"],
+        g.journal_snapshot()["events"][0]["status"],
         "queued in Graffitty"
     );
     g.dispatch(
@@ -791,10 +844,10 @@ fn native_prompt_start_is_receiver_scoped_and_wins_a_late_queue_ack() {
     )
     .unwrap();
     assert_eq!(
-        g.journal.snapshot("")["events"][0]["status"],
+        g.journal_snapshot()["events"][0]["status"],
         "received in conversation"
     );
-    assert_eq!(g.journal.snapshot("")["pending"], 0);
+    assert_eq!(g.journal_snapshot()["pending"], 0);
     assert!(!g.native_pending(sent["event_id"].as_str().unwrap()));
 }
 
@@ -813,7 +866,7 @@ fn confirmed_receipt_survives_late_failure_or_disconnect() {
             g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"failed: response lost"})).unwrap();
         }
         assert!(g.queues.get("t2").is_none_or(Vec::is_empty));
-        let journal = g.journal.snapshot("");
+        let journal = g.journal_snapshot();
         assert_eq!(journal["events"][0]["status"], "received in conversation");
         assert_eq!(journal["pending"], 0);
     }
@@ -832,14 +885,14 @@ fn queue_acceptance_remains_pending_until_the_receiver_starts() {
     .unwrap();
     assert!(g.native_pending(sent["event_id"].as_str().unwrap()));
     assert!(g.queues["t2"].is_empty());
-    assert_eq!(g.journal.snapshot("")["pending"], 1);
-    let row = g.journal.snapshot("")["events"][0].clone();
+    assert_eq!(g.journal_snapshot()["pending"], 1);
+    let row = g.journal_snapshot()["events"][0].clone();
     assert_eq!(row["edge_revision"],revision);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
     g.record_delivery(&row, "left Codex queue", false);
     assert_eq!(g.receipts.last().unwrap()["edge_revision"],revision);
     assert!(!g.native_pending(sent["event_id"].as_str().unwrap()));
-    assert_eq!(g.journal.snapshot("")["pending"], 0);
+    assert_eq!(g.journal_snapshot()["pending"], 0);
 }
 
 #[test]
@@ -925,7 +978,7 @@ fn a_rejected_completion_is_visible_in_delivery_history() {
         "failed: Graph run message limit reached"
     );
     assert_eq!(
-        g.journal.snapshot("")["events"].as_array().unwrap().len(),
+        g.journal_snapshot()["events"].as_array().unwrap().len(),
         2
     );
 }
@@ -956,17 +1009,126 @@ fn configured_node_budgets_and_history_are_used() {
 }
 
 #[test]
+fn codex_turns_ending_with_the_same_reply_each_notify_their_turn_completed_wire() {
+    let mut g = Graph::default();
+    for id in [1, 2] { g.add(id, format!("t{id}")); }
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"codex-session"})).unwrap();
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","session_id":"receiver-session"})).unwrap();
+    g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
+    let turn = |g: &mut Graph, id: &str| {
+        g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"UserPromptSubmit","session_id":"codex-session","turn_id":id,"prompt":"next"})).unwrap();
+        g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"codex-session","turn_id":id,"text":"Done."})).unwrap();
+    };
+    let journaled = |g: &Graph| g.journal_snapshot()["events"].as_array().unwrap().iter()
+        .filter(|row| row["edge"] == "t1/turn_completed>t2/in").count();
+    turn(&mut g, "turn-1");
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    // A repeated hook for the same turn is still one completion.
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"codex-session","turn_id":"turn-1","text":"Done."})).unwrap();
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    // The next turn ends with the same reply: its notification, journal row
+    // and so its wire pulse are not dropped as a duplicate.
+    turn(&mut g, "turn-2");
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (2, 2));
+    let ids: HashSet<_> = g.queues["t2"].iter().map(|e| e["event_id"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(ids.len(), 2);
+}
+
+#[test]
+fn codex_turns_without_a_turn_id_are_told_apart_only_by_a_prompt_hook() {
+    let mut g = Graph::default();
+    for id in [1, 2] { g.add(id, format!("t{id}")); }
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"codex-session"})).unwrap();
+    g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","session_id":"receiver-session"})).unwrap();
+    g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
+    // Hooks from a Codex that sends no turn ID; `null` is the same as missing.
+    let stop = |g: &mut Graph, turn: Value| {
+        g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"codex-session","turn_id":turn,"text":"Done."})).unwrap();
+    };
+    let prompt = |g: &mut Graph| {
+        g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"UserPromptSubmit","session_id":"codex-session","prompt":"next"})).unwrap();
+    };
+    let journaled = |g: &Graph| g.journal_snapshot()["events"].as_array().unwrap().iter()
+        .filter(|row| row["edge"] == "t1/turn_completed>t2/in").count();
+    prompt(&mut g);
+    stop(&mut g, Value::Null);
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    // A repeated hook with no prompt in between is the same turn.
+    stop(&mut g, Value::Null);
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"codex-session","text":"Done."})).unwrap();
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    // A new prompt is a new turn: the identical reply notifies again, twice over.
+    for turns in [2, 3] {
+        prompt(&mut g);
+        stop(&mut g, Value::Null);
+        stop(&mut g, Value::Null);
+        assert_eq!((g.queues["t2"].len(), journaled(&g)), (turns, turns));
+    }
+    // A turn ID still decides on its own: the same turn repeated after a
+    // prompt hook stays one completion.
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"UserPromptSubmit","session_id":"codex-session","turn_id":"turn-9","prompt":"next"})).unwrap();
+    stop(&mut g, json!("turn-9"));
+    prompt(&mut g);
+    stop(&mut g, json!("turn-9"));
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (4, 4));
+    // The prompt count moves with the pane, so a moved session keeps its turns apart.
+    assert_eq!(g.codex_prompts["t1"], 5);
+    let mut target = Graph::default();
+    g.transfer_nodes_to(&HashSet::from([1]), &mut target);
+    assert_eq!(target.codex_prompts["t1"], 5);
+    assert!(!g.codex_prompts.contains_key("t1"));
+    assert!(target.seen.contains_key("t1"));
+    target.remove(1);
+    assert!(!target.codex_prompts.contains_key("t1"));
+    assert!(!target.seen.contains_key("t1"));
+}
+
+#[test]
+fn claude_hook_turns_ending_with_the_same_reply_each_notify_once() {
+    // Fields are exactly what the Claude hook adapter forwards
+    // (apps/cli/src/integration.rs): no completion_id, turn_id or transport.
+    let mut g = Graph::default();
+    for id in [1, 2] { g.add(id, format!("t{id}")); }
+    let hook = |event: &str, extra: Value| {
+        let mut p = json!({"provider":"claude","event":event,"session_id":"claude-session","transcript_path":"/home/demo/claude.jsonl","integrated":true,"pid":41});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    g.dispatch(1, "agent.event", &hook("SessionStart", json!({}))).unwrap();
+    g.dispatch(2, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"receiver-session"})).unwrap();
+    g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
+    assert_ne!(g.nodes["t1"]["transport"], "inbox");
+    let turn = |g: &mut Graph, prompt: &str, reply: &str| {
+        g.dispatch(1, "agent.event", &hook("UserPromptSubmit", json!({"prompt":prompt}))).unwrap();
+        g.dispatch(1, "agent.event", &hook("Stop", json!({"text":reply}))).unwrap();
+    };
+    let journaled = |g: &Graph| g.journal_snapshot()["events"].as_array().unwrap().iter()
+        .filter(|row| row["edge"] == "t1/turn_completed>t2/in").count();
+    turn(&mut g, "first", "Done.");
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    // A repeated Stop in the same turn still produces one delivery.
+    g.dispatch(1, "agent.event", &hook("Stop", json!({"text":"Done."}))).unwrap();
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (1, 1));
+    turn(&mut g, "second", "Done.");
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (2, 2));
+    assert_eq!(g.nodes["t1"]["status"], "idle");
+    turn(&mut g, "third", "Changed.");
+    assert_eq!((g.queues["t2"].len(), journaled(&g)), (3, 3));
+}
+
+#[test]
 fn native_and_inbox_prompts_preserve_the_same_complete_visible_event() {
     let mut g = Graph::default();
     for id in [1, 2] { g.add(id, format!("t{id}")); }
     g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"SessionStart","session_id":"source-session","transcript_path":"/home/demo/session.jsonl"})).unwrap();
     g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","session_id":"receiver-session"})).unwrap();
     g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
-    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"source-session","text":"Ready","payload":{"review":true},"content":[{"type":"text","text":"Details"}],"renderings":{"slack":{"text":"Review"}}})).unwrap();
+    g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"Stop","session_id":"source-session","text":"Ready","model":"gpt-test","payload":{"review":true},"content":[{"type":"text","text":"Details"}],"renderings":{"slack":{"text":"Review"}}})).unwrap();
     let raw = g.queues["t2"][0].clone();
     let inbox = g.dispatch(2, "graph.inbox", &json!({})).unwrap();
     let prompt = message_prompt(&inbox["events"][0]);
     assert_eq!(g.delivery_prompt(&raw), prompt);
+    assert!(prompt.starts_with("[Graffitty message from t1 (Codex, gpt-test); event "));
     let envelope: Value = serde_json::from_str(prompt.split_once("\nPayload (JSON): ").unwrap().1).unwrap();
     assert_eq!(envelope, inbox["events"][0]);
     assert_eq!(envelope["sessions"][0]["path"], "/home/demo/session.jsonl");
@@ -1059,7 +1221,7 @@ fn pi_has_native_ports_and_switching_sessions_revokes_old_queue() {
 #[test]
 fn nodes_opt_in_to_checkpoint_recovery_with_private_command_and_state() {
     let mut graph = Graph::default(); graph.add(1, "Terminal".into());
-    let restore = json!({"command":["/usr/bin/python3","judge.py","--strict"],"cwd":"/work","env":{"GRAFFITTY_NODE_CONFIG":"/work/node.json"}});
+    let restore = json!({"command":["/usr/bin/python3","judge.py","--strict"],"cwd":std::env::temp_dir().join("work").to_string_lossy(),"env":{"GRAFFITTY_NODE_CONFIG":"/work/node.json"}});
     let start = |restore: Value| json!({"kind":"custom","event":"SessionStart","pid":7,"transport":"inbox","restore":restore});
     // State needs a declared relaunch to come back to.
     graph.dispatch(1,"agent.event",&json!({"kind":"custom","event":"SessionStart","pid":6,"transport":"inbox"})).unwrap();
@@ -1126,6 +1288,53 @@ fn osc_7501_drives_unintegrated_nodes_and_unrelated_reports_preserve_hook_status
     assert_eq!(g.nodes["t1"]["status"], "idle");
     g.observe_program_status(1, Some(&working));
     assert_eq!(g.nodes["t1"]["status"], "idle");
+}
+
+#[test]
+fn osc_7501_program_reclaims_pane_after_integrated_provider_goes_offline() {
+    let mut g = Graph::default();
+    g.add(1, "Terminal".into());
+    g.add(2, "Terminal".into());
+    g.add(3, "Terminal".into());
+
+    // 1. opencode exits, then Antigravity reports OSC 7501 in the same pane.
+    g.dispatch(1, "agent.event", &json!({"provider":"opencode","event":"SessionStart","pid":101})).unwrap();
+    g.dispatch(1, "agent.event", &json!({"provider":"opencode","event":"SessionEnd","pid":101})).unwrap();
+    assert_eq!(g.nodes["t1"]["status"], "offline");
+    g.observe_program_status(1, Some(&json!({"app":"antigravity","state":"idle"})));
+    assert_eq!(g.nodes["t1"]["provider"], "shell");
+    assert_eq!(g.nodes["t1"]["status"], "idle");
+    assert_eq!(g.nodes["t1"]["status_source"], "program");
+    assert!(g.nodes["t1"].get("pid").is_none());
+
+    // 2. Antigravity is working, launches a child codex command that exits via SessionEnd.
+    g.observe_program_status(2, Some(&json!({"app":"antigravity","state":"working"})));
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    g.dispatch(2, "agent.event", &json!({"provider":"codex","event":"UserPromptSubmit","pid":202,"integrated":true})).unwrap();
+    assert_eq!(g.nodes["t2"]["provider"], "codex");
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    g.dispatch(2, "agent.event", &json!({"provider":"codex","event":"SessionEnd","pid":202})).unwrap();
+    assert_eq!(g.nodes["t2"]["provider"], "shell");
+    assert_eq!(g.nodes["t2"]["status"], "busy");
+    assert_eq!(g.nodes["t2"]["status_source"], "program");
+    assert!(g.nodes["t2"].get("pid").is_none());
+
+    for (id, provider, alias) in [(4, "antigravity", "agy"), (5, "copilot", "github-copilot")] {
+        g.add(id, "Terminal".into());
+        let key = format!("t{id}");
+        g.observe_agent(id, &json!({"provider":provider,"status":"unknown","pid":404}));
+        g.observe_program_status(id, Some(&json!({"app":alias,"state":"working"})));
+        g.observe_agent(id, &json!({"provider":provider,"status":"offline","pid":404}));
+        assert_eq!(g.nodes[&key]["provider"], provider);
+        assert_eq!(g.nodes[&key]["status"], "offline", "the provider's alias cannot reclaim its own stale status");
+    }
+
+    // 3. A provider's own stale OSC 7501 record never resurrects it after SessionEnd.
+    g.dispatch(3, "agent.event", &json!({"provider":"claude","event":"UserPromptSubmit","pid":303,"integrated":true})).unwrap();
+    g.observe_program_status(3, Some(&json!({"app":"claude-code","state":"done"})));
+    g.dispatch(3, "agent.event", &json!({"provider":"claude","event":"SessionEnd","pid":303})).unwrap();
+    assert_eq!(g.nodes["t3"]["provider"], "claude");
+    assert_eq!(g.nodes["t3"]["status"], "offline");
 }
 
 #[test]
@@ -1212,10 +1421,10 @@ fn queued_message_shows_why_it_waits_until_discovery_clears() {
     let sent = send(&mut g, "run").unwrap();
     let event = g.queues["t2"][0].clone();
     assert_eq!(event["event_id"], sent["event_id"]);
-    let status = |g: &Graph| g.journal.snapshot("")["events"][0]["status"].clone();
+    let status = |g: &Graph| g.journal_snapshot()["events"][0]["status"].clone();
     g.queued_status(&event, "waiting: Claude session record rejected (procStart mismatch)");
     assert_eq!(status(&g), "waiting: Claude session record rejected (procStart mismatch)");
-    assert_eq!(g.journal.snapshot("")["events"][0]["pending"], true);
+    assert_eq!(g.journal_snapshot()["events"][0]["pending"], true);
     g.queued_status(&event, "queued in Graffitty");
     assert_eq!(status(&g), "queued in Graffitty");
     // A cancellation or a delivery in progress keeps its own status.
@@ -1251,7 +1460,7 @@ fn take_consumes_what_inbox_only_shows() {
     assert_eq!(ids(&g.dispatch(2, "graph.take", &json!({})).unwrap()), [second["event_id"].clone()]);
     assert_ne!(g.notification_revision(), before, "taking changes the queue");
     assert_eq!(ids(&g.dispatch(2, "graph.inbox", &json!({})).unwrap()), [first["event_id"].clone()]);
-    let history = g.journal.snapshot("");
+    let history = g.journal_snapshot();
     let row = |id: &Value| history["events"].as_array().unwrap().iter().find(|r| &r["event_id"] == id).unwrap().clone();
     assert_eq!((row(&second["event_id"])["status"].clone(), row(&second["event_id"])["pending"].clone()), (json!("read from inbox"), json!(false)));
     assert_eq!(row(&first["event_id"])["status"], "queued in Graffitty");
@@ -1271,11 +1480,11 @@ fn a_late_prompt_confirms_a_message_the_queue_poll_lost() {
     let sent = send(&mut g, "run").unwrap();
     let prompt = g.delivery_prompt(&g.queues["t2"][0]);
     g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"queued in Codex"})).unwrap();
-    let row = g.journal.snapshot("")["events"][0].clone();
+    let row = g.journal_snapshot()["events"][0].clone();
     // The queue poll saw it leave Codex's queue before the prompt hook arrived.
     g.record_delivery(&row, "left Codex queue", false);
     g.dispatch(2, "agent.event", &json!({"provider":"adapter","event":"UserPromptSubmit","prompt":prompt})).unwrap();
-    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
+    assert_eq!(g.journal_snapshot()["events"][0]["status"], "received in conversation");
 }
 
 #[test]
@@ -1285,11 +1494,376 @@ fn codex_discovery_confirms_a_message_that_left_the_queue() {
     let sent = send(&mut g, "run").unwrap();
     let id = sent["event_id"].as_str().unwrap().to_owned();
     g.dispatch(2, "graph.ack", &json!({"event_id":id,"status":"queued in Codex"})).unwrap();
-    let row = g.journal.snapshot("")["events"][0].clone();
+    let row = g.journal_snapshot()["events"][0].clone();
     g.record_delivery(&row, "left Codex queue", false);
     // A daemon-hosted Codex sends no prompt hook; its turn list names the message.
     let mut state = g.nodes["t2"].clone();
     state["received_event_ids"] = json!([id]);
     g.observe_agent(2, &state);
-    assert_eq!(g.journal.snapshot("")["events"][0]["status"], "received in conversation");
+    assert_eq!(g.journal_snapshot()["events"][0]["status"], "received in conversation");
+}
+
+#[test]
+fn reconnect_keeps_the_original_wires_until_the_whole_edit_is_valid_and_saved() {
+    let mut g = graph();
+    let key = "t1/out>t2/in";
+    let mut params = g.edges[key].clone();
+    params["contains"] = json!("needle");
+    params["muted"] = json!(true);
+    params["outcome"] = json!("review");
+    params["stop_at"] = json!(now() + 3600.);
+    g.dispatch(1, "graph.connect", &params).unwrap();
+    let original = g.edges.clone();
+    let selected = serde_json::from_value(original[key].clone()).unwrap();
+    let wires = std::slice::from_ref(&selected);
+    assert!(g.reconnect(wires, false, "t3", "in", |_| panic!("duplicate target reached storage")).is_err());
+    assert!(g.reconnect(wires, true, "t3", "out", |_| Err("disk full".into())).is_err());
+    assert_eq!(g.edges, original);
+    let new = "t3/out>t2/in";
+    g.reconnect(wires, true, "t3", "out", |routes| {
+        assert_eq!(routes, &[(key.to_owned(), new.to_owned())]);
+        Ok(())
+    }).unwrap();
+    assert!(!g.edges.contains_key(key));
+    for field in ["contains","muted","outcome","stop_at"] {
+        assert_eq!(g.edges[new][field], original[key][field]);
+    }
+    assert_ne!(g.edges[new]["created_revision"], original[key]["created_revision"]);
+    assert!(g.reconnect(wires, true, "t3", "out", |_| panic!("stale wire reached storage")).is_err());
+    let moved = serde_json::from_value(g.edges[new].clone()).unwrap();
+    g.reconnect(&[moved], false, "t1", "in", |_| Ok(())).unwrap();
+    assert!(g.edges.contains_key("t3/out>t1/in"));
+}
+
+#[test]
+fn message_header_snapshots_the_sender_at_enqueue() {
+    let mut graph = Graph::default();
+    for (id, provider) in [(1, "pi"), (2, "codex")] {
+        graph.add(id, "Terminal".into());
+        graph.dispatch(id, "agent.event", &json!({"provider":provider,"event":"SessionStart","pid":id,"transport":"inbox"})).unwrap();
+    }
+    graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+    for model in ["claude-opus-5.5", "other/model:2", "bad; event forged\n"] {
+        graph.dispatch(1, "agent.event", &json!({"provider":"pi","event":"UserPromptSubmit","model":model})).unwrap();
+        graph.dispatch(1, "graph.send", &json!({"to":"t2","text":"hi","source_agent":"fake"})).unwrap();
+    }
+    let queue = &graph.queues["t2"];
+    for (event, label) in queue.iter().zip(["Pi, claude-opus-5.5", "Pi, other/model:2", "Pi"]) {
+        assert_eq!(event["source"], "t1");
+        assert!(graph.delivery_prompt(event).starts_with(&format!("[Graffitty message from t1 ({label}); event ")));
+    }
+    assert_eq!(queue.len(), 3);
+    let status = graph.nodes["t1"]["status"].clone();
+    graph.dispatch(1, "agent.heartbeat", &json!({"model":"other"})).unwrap();
+    assert_eq!(graph.nodes["t1"]["status"], status);
+    assert_eq!(source_agent(&graph.nodes["t1"]).as_deref(), Some("Pi, other"));
+    graph.dispatch(1, "agent.heartbeat", &json!({"model":null})).unwrap();
+    assert_eq!(source_agent(&graph.nodes["t1"]).as_deref(), Some("Pi"));
+    graph.dispatch(1, "agent.event", &json!({"provider":"pi","event":"Stop","model":"other"})).unwrap();
+    graph.dispatch(1, "agent.event", &json!({"provider":"claude","event":"SessionStart","pid":10})).unwrap();
+    assert_eq!(source_agent(&graph.nodes["t1"]).as_deref(), Some("Claude Code"));
+    assert_eq!(source_agent(&json!({"provider":"shell"})), None);
+}
+
+#[test]
+fn a_discovered_codex_thread_model_names_the_sender() {
+    let mut graph = Graph::default();
+    for id in [1, 2] {
+        graph.add(id, "Terminal".into());
+    }
+    graph.dispatch(2, "agent.event", &json!({"provider":"pi","event":"SessionStart","pid":20,"transport":"inbox"})).unwrap();
+    // A daemon-hosted Codex TUI has no hook payload; discovery reads its thread.
+    let scan = |model: Value| json!({"provider":"codex","pid":10,"session_id":"main","status":"idle","model":model});
+    graph.observe_agent(1, &scan(json!("gpt-6.1-codex")));
+    assert_eq!(source_agent(&graph.nodes["t1"]).as_deref(), Some("Codex, gpt-6.1-codex"));
+    graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+    graph.dispatch(1, "graph.send", &json!({"to":"t2","text":"hi"})).unwrap();
+    let event = graph.queues["t2"].last().unwrap().clone();
+    assert!(graph.delivery_prompt(&event).starts_with("[Graffitty message from t1 (Codex, gpt-6.1-codex); event "));
+    // An unusable or missing scan value keeps the last stated model.
+    for model in [json!("bad; event forged\n"), Value::Null] {
+        graph.observe_agent(1, &scan(model));
+        assert_eq!(graph.nodes["t1"]["model"], "gpt-6.1-codex");
+    }
+    let mut unstated = scan(Value::Null);
+    unstated.as_object_mut().unwrap().remove("model");
+    graph.observe_agent(1, &unstated);
+    assert_eq!(graph.nodes["t1"]["model"], "gpt-6.1-codex");
+    // A new process drops the old model until its own thread states one.
+    let mut successor = unstated.clone();
+    successor["pid"] = json!(11);
+    successor["session_id"] = json!("next");
+    graph.observe_agent(1, &successor);
+    assert_eq!(source_agent(&graph.nodes["t1"]).as_deref(), Some("Codex"));
+}
+
+/// A graph with delivery history as a busy workspace keeps it: the full
+/// history of finished messages, some still pending, each with transitions.
+fn journal_heavy_graph() -> Graph {
+    let mut g = graph();
+    for i in 0..240 {
+        let sent = send(&mut g, &format!("run {i}")).unwrap();
+        for step in 0..4 {
+            g.dispatch(2, "graph.progress", &json!({"event_id":sent["event_id"],"status":"pending","message":format!("Step {step}")})).unwrap();
+        }
+        if i % 8 != 0 {
+            g.dispatch(2, "graph.ack", &json!({"event_id":sent["event_id"],"status":"delivered"})).unwrap();
+        }
+    }
+    g
+}
+
+/// The topology's comparison builds the graph without its journal; filling
+/// the journal in gives `snapshot()` exactly, key order included, so a sent
+/// topology's JSON is unchanged.
+#[test]
+fn a_snapshot_without_its_journal_completes_to_the_same_json() {
+    let g = journal_heavy_graph();
+    let mut light = g.snapshot_without_journal();
+    assert_eq!(light["journal"], Value::Null);
+    light["journal"] = g.journal_snapshot();
+    let full = g.snapshot();
+    assert_eq!(light.to_string(), full.to_string());
+    // As the snapshot was assembled before, by serializing each part.
+    let mut before = g.budgets();
+    before.as_object_mut().unwrap().extend(json!({"nodes":full["nodes"],"edges":g.edges.values().collect::<Vec<_>>(),
+        "receipts":g.receipts,"queues":full["queues"],"revision":g.revision,"journal":g.journal_snapshot()})
+        .as_object().unwrap().clone());
+    assert_eq!(before.to_string(), full.to_string());
+    assert!(full["journal"]["events"].as_array().unwrap().len() > 200);
+}
+
+/// A change to the journal alone leaves the rest of the snapshot as it was
+/// and changes only the stamp; one that changes nothing keeps the stamp.
+#[test]
+fn a_journal_only_change_shows_in_its_stamp() {
+    let mut g = graph();
+    let sent = send(&mut g, "a").unwrap();
+    let (light, stamp, journal) = (g.snapshot_without_journal(), g.journal_stamp(), g.journal_snapshot());
+    let event = json!({"event_id":sent["event_id"]});
+    g.queued_status(&event, "waiting: receiver busy");
+    assert_eq!(g.snapshot_without_journal(), light, "only the journal changed");
+    assert_ne!(g.journal_snapshot(), journal);
+    assert_ne!(g.journal_stamp(), stamp, "so the stamp tells it");
+    let stamp = g.journal_stamp();
+    g.queued_status(&event, "waiting: receiver busy");
+    assert_eq!(g.journal_stamp(), stamp, "the same status: nothing to rebuild");
+}
+
+/// Moving panes to another workspace's graph changes both journals' stamps;
+/// a new graph never shows an old stamp. Sender and receiver move together:
+/// a wire crossing the new boundary would cancel the message instead.
+#[test]
+fn moved_and_new_graphs_change_their_journal_stamps() {
+    let mut g = graph();
+    send(&mut g, "a").unwrap();
+    let mut moved = Graph::default();
+    let (from, to) = (g.journal_stamp(), moved.journal_stamp());
+    g.transfer_nodes_to(&HashSet::from([1, 2]), &mut moved);
+    assert_ne!(g.journal_stamp(), from);
+    assert_ne!(moved.journal_stamp(), to);
+    assert_eq!(moved.journal_snapshot()["pending"], 1, "the pending message moved with its receiver");
+    assert_eq!(g.journal_snapshot()["events"], json!([]), "and left the source journal");
+    assert_ne!(Graph::default().journal_stamp(), Graph::default().journal_stamp());
+}
+
+/// Server-side repeat comparison (`SentTopology::changed`) on an idle
+/// workspace with a full delivery history, before and after: the graph
+/// serialized with its journal on every pass, or without it plus the stamp.
+///
+///     cargo test --release -p graffitty-workspace-core repeat_comparison -- --ignored --nocapture
+#[test]
+#[ignore = "benchmark"]
+fn repeat_comparison_skips_the_journal() {
+    let g = journal_heavy_graph();
+    let passes = 500;
+    let time = |label: &str, pass: &dyn Fn() -> usize| {
+        let started = std::time::Instant::now();
+        let bytes: usize = (0..passes).map(|_| pass()).sum();
+        let per_pass = started.elapsed().as_secs_f64() * 1000. / passes as f64;
+        println!("{label}: {per_pass:.3} ms per pass, {} bytes", bytes / passes);
+        per_pass
+    };
+    let full = time("with the journal", &|| g.snapshot().to_string().len());
+    let light = time("by its stamp", &|| {
+        std::hint::black_box(g.journal_stamp());
+        g.snapshot_without_journal().to_string().len()
+    });
+    println!("{:.1}x less per idle pass", full / light);
+    assert!(light < full);
+}
+
+#[test]
+fn queue_message_enforces_contract_auth_delivered_retention_live_fallback_and_cleanup() {
+    let mut g = graph();
+    let edge = g.edges["t1/out>t2/in"].clone();
+    let created_revision = edge["created_revision"].as_u64().unwrap();
+    let request = |event_id: &str| {
+        json!({
+            "from": "t1",
+            "from_port": "out",
+            "to": "t2",
+            "to_port": "in",
+            "created_revision": created_revision,
+            "event_id": event_id,
+        })
+    };
+
+    // Enqueue a message with rich payload/content and sensitive metadata.
+    g.nodes.get_mut("t1").unwrap()["transcript_path"] = json!("/tmp/private/rollout.jsonl");
+    let sent = g
+        .dispatch(
+            1,
+            "graph.emit",
+            &json!({
+                "output": "out",
+                "text": "Hello <b>world</b>",
+                "payload": {
+                    "note": "visible",
+                    "api_key": "secret-key",
+                    "transcript_path": "/tmp/private/leak.jsonl",
+                    "sessions": [{"id": "s1", "path": "/tmp/private/s1.jsonl", "checkpoint": {"byte_offset": 12}}]
+                },
+                "content": [{"type": "text", "text": "block body"}]
+            }),
+        )
+        .unwrap();
+    let id_t2 = sent["events"][0]["event_id"].as_str().unwrap().to_owned();
+    let id_t3 = sent["events"][1]["event_id"].as_str().unwrap().to_owned();
+
+    // Normal snapshots and graph.queue never carry message bodies or payloads.
+    for snap in [g.snapshot(), g.dispatch(1, "graph.queue", &json!({})).unwrap()] {
+        let serialized = snap.to_string();
+        assert!(!serialized.contains("Hello <b>world</b>"));
+        assert!(!serialized.contains("block body"));
+        assert!(!serialized.contains("secret-key"));
+    }
+
+    // Reject extra fields (pending / selection), wrong source pane, wrong edge, wrong revision.
+    let mut with_pending = request(&id_t2);
+    with_pending["pending"] = json!(true);
+    assert!(g.dispatch(1, "graph.queue.message", &with_pending).is_err());
+    let mut with_selection = request(&id_t2);
+    with_selection["selection"] = json!("all");
+    assert!(g.dispatch(1, "graph.queue.message", &with_selection).is_err());
+    assert!(g.dispatch(2, "graph.queue.message", &request(&id_t2)).is_err());
+    assert!(g.dispatch(3, "graph.queue.message", &request(&id_t2)).is_err());
+    assert!(g.dispatch(1, "graph.queue.message", &request(&id_t3)).is_err());
+    let mut wrong_rev = request(&id_t2);
+    wrong_rev["created_revision"] = json!(created_revision + 1);
+    assert!(g.dispatch(1, "graph.queue.message", &wrong_rev).is_err());
+
+    // Source pane reads pending message on demand without bumping notification_revision or stamp.
+    let rev_before = g.notification_revision();
+    let stamp_before = g.journal_stamp();
+    let reply = g.dispatch(1, "graph.queue.message", &request(&id_t2)).unwrap();
+    assert_eq!(g.notification_revision(), rev_before);
+    assert_eq!(g.journal_stamp(), stamp_before);
+    assert_eq!(reply["event_id"], id_t2);
+    assert_eq!(reply["text"], "Hello <b>world</b>");
+    assert_eq!(reply["payload"], json!({"note": "visible", "sessions": [{"id": "s1"}]}));
+    assert_eq!(reply["content"], json!([{"type": "text", "text": "block body"}]));
+    assert_eq!(reply["truncated"], false);
+    assert_eq!(reply.as_object().unwrap().len(), 5);
+
+    // Already-delivered entries stay inspectable after graph.ack removes them from live queue.
+    g.dispatch(2, "graph.ack", &json!({"event_id": id_t2})).unwrap();
+    assert!(g.queues["t2"].is_empty());
+    let delivered = g.dispatch(1, "graph.queue.message", &request(&id_t2)).unwrap();
+    assert_eq!(delivered, reply);
+
+    // Deleting finished history cleans up its detail immediately.
+    let mut del = edge.clone();
+    del["pending"] = json!(false);
+    del["event_ids"] = json!([id_t2]);
+    g.dispatch(1, "graph.queue.delete", &del).unwrap();
+    assert!(g.dispatch(1, "graph.queue.message", &request(&id_t2)).is_err());
+
+    // Live queue fallback serves a pending event even after detail cache eviction.
+    g.journal.set_detail_limits(512, 1, 3600.0);
+    let fallback_sent = g
+        .dispatch(
+            1,
+            "graph.send",
+            &json!({"to": "t2", "text": "live fallback", "payload": {"token": "nope", "ok": true}}),
+        )
+        .unwrap();
+    let fallback_id = fallback_sent["event_id"].as_str().unwrap().to_owned();
+    assert_eq!(g.journal.detail_stats(), (0, 0), "overall byte cap prevented cache insert");
+    let live = g.dispatch(1, "graph.queue.message", &request(&fallback_id)).unwrap();
+    assert_eq!(live["text"], "live fallback");
+    assert_eq!(live["payload"], json!({"ok": true}));
+    assert_eq!(live["truncated"], false);
+
+    // Deleting pending message removes it from both live queue and details.
+    let mut del_pending = edge.clone();
+    del_pending["pending"] = json!(true);
+    del_pending["event_ids"] = json!([fallback_id]);
+    g.dispatch(1, "graph.queue.delete", &del_pending).unwrap();
+    assert!(g.dispatch(1, "graph.queue.message", &request(&fallback_id)).is_err());
+
+    // Reconnecting the wire advances created_revision and invalidates old wire lookups.
+    g.journal.set_detail_limits(4096, 65536, 3600.0);
+    let old_sent = g.dispatch(1, "graph.send", &json!({"to": "t2", "text": "before reconnect"})).unwrap();
+    let old_id = old_sent["event_id"].as_str().unwrap().to_owned();
+    g.dispatch(2, "graph.ack", &json!({"event_id": old_id})).unwrap();
+    g.dispatch(1, "graph.disconnect", &edge).unwrap();
+    let reconnected = g
+        .dispatch(
+            1,
+            "graph.connect",
+            &json!({"from": "t1", "to": "t2", "from_port": "out", "to_port": "in"}),
+        )
+        .unwrap();
+    let new_rev = reconnected["created_revision"].as_u64().unwrap();
+    assert!(g.dispatch(1, "graph.queue.message", &request(&old_id)).is_err());
+    let mut new_req = request(&old_id);
+    new_req["created_revision"] = json!(new_rev);
+    assert!(g.dispatch(1, "graph.queue.message", &new_req).is_err());
+}
+
+#[test]
+fn hookless_codex_discovery_keeps_provider_home_and_launch_context_out_of_snapshots() {
+    let mut graph = Graph::default();
+    graph.add(1, "Sender".into());
+    graph.add(2, "Receiver".into());
+    let session_id = "11111111-2222-4333-8444-555555555555";
+    graph.observe_agent(
+        2,
+        &json!({
+            "provider": "codex",
+            "pid": 4242,
+            "session_id": session_id,
+            "status": "idle",
+            "provider_home": "/private/codex-home",
+            "launch_context": {"proxy": "none"},
+            "transcript_path": "/private/codex-home/sessions/rollout.jsonl"
+        }),
+    );
+    assert_eq!(graph.nodes["t2"]["provider_home"], "/private/codex-home");
+    for snap in [
+        graph.snapshot(),
+        graph.snapshot_without_journal(),
+        graph.dispatch(1, "graph.list", &json!({})).unwrap(),
+    ] {
+        let node = snap["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["node"] == "t2")
+            .unwrap();
+        assert_eq!(node["provider"], "codex");
+        assert_eq!(node["session_id"], session_id);
+        assert_eq!(node["status"], "idle");
+        assert_eq!(node["pid"], 4242);
+        assert!(node.get("provider_home").is_none());
+        assert!(node.get("launch_context").is_none());
+        assert!(node.get("transcript_path").is_none());
+    }
+    let decoded = graffitty_protocol::graph::Snapshot::decode(graph.snapshot()).unwrap();
+    let node = decoded.nodes.iter().find(|n| n.node == "t2").unwrap();
+    assert_eq!(node.provider.as_deref(), Some("codex"));
+    assert_eq!(node.session_id.as_deref(), Some(session_id));
+    assert!(!node.extra.contains_key("provider_home"));
+    assert!(!node.extra.contains_key("launch_context"));
 }

@@ -5,8 +5,7 @@ var view: Control
 func inject_scroll(pixels: float) -> void:
 	var event := InputEventPanGesture.new()
 	event.position = view.get_global_transform_with_canvas() * view.view_point(view.terminal_origin(host.pane_focus) + Vector2(150, 150))
-	# Godot's macOS backend scales native scroll pixels by 0.03; others pass them through.
-	event.delta = Vector2(0, -pixels * (.03 if OS.get_name() == "macOS" else 1.0))
+	event.delta = Vector2(0, -pixels)
 	root.push_input(event, true)
 
 func scroll_pixels(pixels: float) -> void:

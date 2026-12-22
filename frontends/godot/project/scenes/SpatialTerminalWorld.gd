@@ -19,6 +19,75 @@ var _resting_place := -1
 var navigation_route_kind := "graph"
 var navigation_allows_wall_crossing := false
 
+# Keep cam as the terminal projection for input, graph and transition ink.
+# Only the background viewport uses the bounded eye.
+var _scenery_cam: Camera3D
+var _scenery_motion := CameraMotionScript.new()
+
+
+func _scenery_frame(surface: TerminalSurface3D, terminal: Dictionary) -> Dictionary:
+	var pose: Transform3D = terminal.transform
+	# Navigation zooms on the lifted ink surface. The focus point used
+	# for depth of field lies farther back on the masonry.
+	var centre := surface.to_global(Vector3(0, 0, surface.surface_lift))
+	var depth := (centre - surface.eye).dot(surface.forward)
+	pose.origin = CameraMotionScript._core().scenery_eye(
+		surface.eye, surface.forward, pose.origin, depth)
+	return {"transform": pose, "rect": terminal.rect}
+
+
+func _scenery_pass_camera() -> Camera3D:
+	var surface := _display_surface()
+	if not ink_active or surface == null or (_scenery_cam == null and camera_motion.moving):
+		if not cam.current: cam.current = true
+		return cam
+	if _scenery_cam == null:
+		_scenery_cam = Camera3D.new()
+		_scenery_cam.name = "SceneryCamera"
+		scenery_vp.add_child(_scenery_cam)
+	var view := _scenery_cam
+	if not view.current: view.current = true
+	if view.keep_aspect != cam.keep_aspect: view.keep_aspect = cam.keep_aspect
+	if view.near != cam.near: view.near = cam.near
+	if view.far != cam.far: view.far = cam.far
+	if view.attributes != cam.attributes: view.attributes = cam.attributes
+	if view.environment != cam.environment: view.environment = cam.environment
+	if view.compositor != cam.compositor: view.compositor = cam.compositor
+	if view.cull_mask != cam.cull_mask: view.cull_mask = cam.cull_mask
+	var terminal := {"transform": cam.global_transform, "rect": proj_rect}
+	if camera_motion.moving:
+		# Both passes keep the terminal's exact orientation and lens.
+		terminal.transform.origin = _scenery_motion.frame.transform.origin
+	elif not session_transition_capture.is_empty():
+		return view
+	else:
+		terminal = _scenery_frame(surface, terminal)
+	if CameraMotionScript.apply(view, terminal) & CameraMotionScript.WROTE_TRANSFORM:
+		view.force_update_transform()
+	return view
+
+
+func _start_scenery_flight(surface: TerminalSurface3D, destination: Dictionary, route: PackedVector3Array, resumed: bool) -> void:
+	if _scenery_cam == null: return
+	var target := _scenery_frame(surface, destination)
+	var seconds := camera_motion.duration
+	if resumed and _scenery_motion.moving and _scenery_motion.retarget_on_path(target, seconds):
+		return
+	if not _scenery_motion.moving or not fly_glide:
+		_scenery_motion.reset({"transform": _scenery_cam.global_transform, "rect": proj_rect})
+	_scenery_motion.retarget(target, seconds, route)
+
+
+func _retarget_scenery_flight(surface: TerminalSurface3D, destination: Dictionary) -> void:
+	if _scenery_cam != null:
+		_scenery_motion.retarget_remaining(_scenery_frame(surface, destination))
+
+
+func _advance_scenery_flight(dt: float) -> void:
+	if _scenery_motion.moving:
+		_scenery_motion.advance(dt)
+
+
 
 func create_chromium_presenter() -> Node:
 	var presenter := preload("res://scenes/ChromiumSurface3D.gd").new()

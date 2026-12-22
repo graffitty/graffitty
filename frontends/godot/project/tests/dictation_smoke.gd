@@ -12,30 +12,44 @@ class FixtureCapture extends "res://scenes/input/DictationCapture.gd":
 		_complete()
 	func _process(_dt: float) -> void: pass
 
-class FixtureClient extends "res://scenes/input/ClientDictation.gd":
-	var uploads := 0
-	func _upload(upload: Dictionary) -> void:
-		request = HTTPRequest.new()
-		add_child(request)
-		uploads += 1
-		assert(upload.headers.has("Authorization: Bearer fixture"))
-		_completed.call_deferred(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), '{"text":"final words"}'.to_utf8_buffer())
+class FixtureLive extends RefCounted:
+	var chunks := 0
+	var stops := 0
+	var canceled := false
+	func begin_live(provider: String, model: String, key: String) -> String:
+		assert(provider == "openai" and model == "gpt-live-transcribe" and key == "fixture")
+		return ""
+	func append_live(chunk: PackedByteArray) -> String:
+		assert(chunk == PackedByteArray([1, 2]))
+		chunks += 1
+		return ""
+	func finish_live() -> String:
+		stops += 1
+		return ""
+	func poll_live() -> Dictionary:
+		return {"text":"final words" if stops else "draft", "done":stops > 0}
+	func cancel_live() -> void:
+		canceled = true
 
 func direct_openai() -> void:
 	for abort in [false, true]:
-		var client := FixtureClient.new()
+		var client := preload("res://scenes/input/ClientDictation.gd").new()
+		var fixture := FixtureLive.new()
+		client.protocol = fixture
 		host.add_child(client)
 		var events := []
 		client.changed.connect(func(text: String): events.append(text))
 		client.finished.connect(func(): events.append("finished"))
-		client.start({"provider":"openai", "password":"fixture"})
+		client.start({"provider":"openai", "model":"gpt-live-transcribe", "password":"fixture"})
 		client.accept(PackedByteArray([1, 2]))
-		check(client.uploads == 0 and events.is_empty(), "Direct recording waits for Stop")
+		await process_frame
+		await process_frame
+		check(fixture.chunks == 1 and events == ["draft"], "Direct recording streams and previews before Stop")
 		client.stop()
 		client.stop()
 		if abort: client.cancel()
-		await process_frame
-		check(client.uploads == 1 and events == ([] if abort else ["final words", "finished"]), "OpenAI completion honors Stop and Cancel")
+		await create_timer(.12).timeout
+		check(fixture.stops == 1 and fixture.canceled and events == (["draft"] if abort else ["draft", "final words", "finished"]), "OpenAI completion honors Stop and Cancel")
 		client.free()
 
 func audio(dictation: Node, count := 4817) -> void:
@@ -46,7 +60,10 @@ func audio(dictation: Node, count := 4817) -> void:
 
 func settled(dictation: Node) -> void:
 	var deadline := Time.get_ticks_msec() + 15000
-	while dictation.processing and Time.get_ticks_msec() < deadline: await process_frame
+	# Chromium sends text, key down and key up as separate asynchronous calls.
+	while (dictation.processing or dictation.dispatched) and not dictation.failed and Time.get_ticks_msec() < deadline:
+		await process_frame
+	check(not dictation.processing and not dictation.dispatched, "Transcription and delivery finished: " + dictation.status.text)
 	await hold(.15)
 
 func finger(index: int, at: Vector2, pressed: bool) -> void:
@@ -91,6 +108,9 @@ func preview_scrolling(dictation: Node, floating: Node) -> void:
 	check(bar.visible and scroll._at_end(), "Long unbroken dictation follows the last wrapped line: %d chars, %s/%s, %s" % [dictation.preview.text.length(), dictation.preview.scroll_vertical, scroll._end(), scroll.size])
 	var mic: Vector2 = dictation.button.get_global_rect().get_center()
 	finger(0, mic, true)
+	check(not dictation.slide_hint.visible, "Pressing Stop does not flash the cancel hint")
+	await hold(Floating.HOLD_MS / 1000.0 + 0.1)
+	check(dictation.slide_hint.visible, "Holding Stop reveals the cancel hint after the hold delay")
 	check(floating._gesture.get("pointer", -1) == 0 and dictation.capture.recording, "First finger holds the microphone")
 	var at: Vector2 = scroll.get_global_rect().get_center()
 	finger(1, at, true)
@@ -115,10 +135,35 @@ func preview_scrolling(dictation: Node, floating: Node) -> void:
 	check(scroll._at_end(), "Later live words follow after the second finger returns to the end")
 	check(not host.dictation_preview or dictation.owns_keyboard(), "Preview keyboard ownership stays consistent after touch scrolling")
 
+func desktop_mic_hint() -> void:
+	var mic := Dictation.new()
+	mic.desktop = true
+	mic.host = host
+	mic.capture.free()
+	mic.capture = FixtureCapture.new()
+	host.add_child(mic)
+	var bounds := Rect2(350, root.get_visible_rect().size.y - 32, 28, 28)
+	mic._begin_press(bounds.get_center(), bounds)
+	check(mic.capture.recording and not mic.slide_hint.visible, "Status mic records immediately without a cancel hint")
+	mic._release()
+	await hold(0.2)
+	mic._begin_press(bounds.get_center(), bounds)
+	await hold(0.2)
+	check(not mic.slide_hint.visible, "The first tap's timer cannot reveal a hint on a second press")
+	await hold(0.25)
+	check(mic.slide_hint.is_visible_in_tree(), "A continuous status mic hold reveals the cancel hint")
+	mic._drag(Vector2.LEFT * 100)
+	check(not mic.slide_hint.visible and not mic.bar.visible, "Cancel hides the status mic hint and preview")
+	mic.free()
+
 func play() -> void:
+	var output := OS.get_environment("GRAFFITTY_DICTATION_TEST_OUTPUT")
+	if output.is_empty():
+		output = OS.get_cache_dir().path_join("graffitty-dictation-%d" % OS.get_process_id())
 	await direct_openai()
 	# The remaining scenarios use the private server and its mock provider.
-	for key in ["GRAFFITTY_GEMINI_API_KEY", "GRAFFITTY_OPENAI_API_KEY", "GRAFFITTY_OPENROUTER_API_KEY"]: OS.unset_environment(key)
+	for key in ["GRAFFITTY_GEMINI_API_KEY", "GRAFFITTY_OPENAI_API_KEY"]: OS.unset_environment(key)
+	await desktop_mic_hint()
 	var dictation := Dictation.new()
 	var floating := Floating.new()
 	host.add_child(floating)
@@ -149,7 +194,7 @@ func play() -> void:
 	await preview_scrolling(dictation, floating)
 	if DisplayServer.get_name() != "headless":
 		await hold(.2)
-		root.get_texture().get_image().save_png(OS.get_environment("GRAFFITTY_DICTATION_TEST_OUTPUT") + ".png")
+		root.get_texture().get_image().save_png(output + ".png")
 	var origin: Vector2 = dictation.button.position
 	floating._move(origin + Vector2(26, 26) - Vector2(100, 0))
 	deadline = Time.get_ticks_msec() + 1000
@@ -158,15 +203,16 @@ func play() -> void:
 	check(floating._gesture.is_empty(), "Canceled finger cannot release into Send")
 	# Tap then cross cancellation must also discard already-visible words.
 	dictation._press()
+	check(not dictation.slide_hint.visible, "A tap starts recording without showing the slide hint")
 	dictation._release()
 	audio(dictation)
 	await hold(.5)
+	check(not dictation.slide_hint.visible, "The hold timer cannot show the hint after release")
 	dictation.discard_button.pressed.emit()
 	await hold(.2)
 	check(not dictation.bar.visible and dictation.preview.text.is_empty(), "Cross cancels and late responses cannot reopen the preview")
 	# Real terminal paste: hold/release submits a word captured before setup,
 	# waits for final correction, inserts once, and never presses Enter.
-	var output := OS.get_environment("GRAFFITTY_DICTATION_TEST_OUTPUT")
 	await host.session_backend.connection.remote_call(source_id, "pane.send", {"enter":true, "text":"read -r line; printf '%s' \"$line\" > '" + output + "'"})
 	await hold(.3)
 	dictation._press()
@@ -202,12 +248,19 @@ func play() -> void:
 	check(host.chromiums.has(id), "Chromium is available for dictation")
 	if not host.chromiums.has(id): return
 	var chromium: Node = host.chromiums[id]
+	# The pane can appear before its first browser target is published.
+	deadline = Time.get_ticks_msec() + 15000
+	while (not chromium.chromium_ready or chromium.primary_target_id.is_empty()) and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if not check(chromium.chromium_ready and not chromium.primary_target_id.is_empty(), "Chromium has a destination tab before recording"): return
 	await chromium.request("cdp", {"method":"Runtime.evaluate", "params":{"expression":"document.body.innerHTML='<textarea></textarea>'; document.querySelector('textarea').focus()"}})
 	host.focus_pane(chromium_key)
 	dictation._press()
+	check(not dictation.slide_hint.visible, "A tap starts recording without showing the slide hint")
 	dictation._release()
 	audio(dictation)
 	await hold(.5)
+	check(not dictation.slide_hint.visible, "The hold timer cannot show the hint after release")
 	dictation._press()
 	check(dictation.capture.recording, "Stop tap keeps the microphone alive until release")
 	dictation._drag(Vector2.UP * 100)

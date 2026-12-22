@@ -125,7 +125,7 @@ pub fn listener_ports(pid: i64) -> HashSet<u16> {
             &inodes,
         );
     }
-    Command::new("lsof")
+    Command::new(crate::sessions::LSOF)
         .args([
             "-n",
             "-P",
@@ -189,6 +189,60 @@ fn turn_updates(rpc: &mut Rpc, thread_id: &str, baseline: Option<&Value>) -> Res
     Ok((latest, outcomes, received))
 }
 
+/// `observed_turn` key of a thread sampled before it wrote a rollout. Codex
+/// creates the rollout with the first turn, so such a thread had no turns.
+pub(crate) const BEFORE_ROLLOUT: &str = "before_rollout";
+
+/// The `observed_turn` for a thread that has no rollout yet.
+pub(crate) fn unwritten_turn() -> Value {
+    json!({"before_rollout": true})
+}
+
+/// Whether a previous sample proved its thread had no rollout.
+pub(crate) fn before_rollout(turn: &Value) -> bool {
+    turn[BEFORE_ROLLOUT] == true
+}
+
+/// Any unwritten marker, including one retired with `false`. The server keeps
+/// a reported `observed_turn` until it is replaced, so a marker is retired, not removed.
+pub(crate) fn rollout_marker(turn: &Value) -> bool {
+    turn.get(BEFORE_ROLLOUT).is_some()
+}
+
+/// Whether Codex itself says the thread has no turns: its pre-message error or
+/// an empty, final first page. A missing `path` alone proves nothing.
+fn proven_unwritten(rpc: &mut Rpc, thread_id: &str) -> bool {
+    let params = json!({"threadId":thread_id,"sortDirection":"desc","itemsView":"summary","limit":1});
+    match rpc.call("thread/turns/list", params) {
+        Ok(page) => page["data"].as_array().is_some_and(Vec::is_empty) && page["nextCursor"].is_null(),
+        Err(error) => error.downcast_ref::<RpcError>().is_some_and(|e| e.before_first_turn(thread_id)),
+    }
+}
+
+/// What one sample reads about a thread's turns.
+#[derive(Debug, PartialEq)]
+enum TurnRead {
+    /// No rollout, so no turns: report the marker.
+    Unwritten,
+    /// The rollout appeared after a sample proved there was none. Every turn
+    /// is new, but the server ignores outcomes in the sample whose transcript
+    /// path changed. Report the path with an empty baseline now; the next
+    /// sample lists the turns.
+    Materialized,
+    /// Turns since the baseline, or only a baseline for a new attachment.
+    List,
+}
+
+fn turn_read(thread: &Value, baseline: Option<&Value>) -> TurnRead {
+    if !thread["path"].is_string() {
+        TurnRead::Unwritten
+    } else if baseline.is_some_and(before_rollout) {
+        TurnRead::Materialized
+    } else {
+        TurnRead::List
+    }
+}
+
 /// All loaded root threads with their configured TUI listener origins. Metadata only.
 pub fn inventory(rpc: &mut Rpc, baselines: &HashMap<&str, &Value>) -> Result<Vec<Value>> {
     let mut cursor = Value::Null;
@@ -215,17 +269,22 @@ pub fn inventory(rpc: &mut Rpc, baselines: &HashMap<&str, &Value>) -> Result<Vec
                 if server["name"] == "codex_tui" {
                     if let Some(port) = server["httpOrigin"].as_str().and_then(origin_port) {
                         let mut record = json!({"thread":thread,"port":port});
-                        if thread["path"].is_string() {
-                            match turn_updates(rpc, id, baselines.get(id).copied()) {
+                        // A retired embedded marker is no turn baseline: attach.
+                        let baseline = baselines.get(id).copied().filter(|turn| !rollout_marker(turn) || before_rollout(turn));
+                        match turn_read(thread, baseline) {
+                            // Without that proof, report no turn: the previous
+                            // baseline stands, or the next sample attaches.
+                            TurnRead::Unwritten => if proven_unwritten(rpc, id) { record["turn"] = unwritten_turn(); },
+                            // An explicit null is a zero-turn baseline (see `turn_updates`).
+                            TurnRead::Materialized => record["turn"] = Value::Null,
+                            TurnRead::List => match turn_updates(rpc, id, baseline) {
                                 Ok((latest, outcomes, received)) => {
                                     record["turn"] = latest;
                                     record["turn_outcomes"] = json!(outcomes);
                                     record["received_event_ids"] = json!(received);
                                 }
                                 Err(error) => record["turn_error"] = json!(error.to_string()),
-                            }
-                        } else {
-                            record["turn"] = Value::Null;
+                            },
                         }
                         records.push(record);
                     }
@@ -277,6 +336,10 @@ pub fn select(records: &[Value], ports: &HashSet<u16>, home: &Path) -> Result<Va
     let mut state = json!({"session_id":thread["id"],"transcript_path":thread["path"],"provider_home":home,
         "status":status,"discovery_transport":"codex_tui_listener","listener_port":record["port"],
         "queue_error":null,"discovery_note":record["turn_error"]});
+    // `thread/read` names the thread's configured model. Report only what it states.
+    if let Some(model) = graffitty_workspace_core::graph::model_id(&thread["model"]) {
+        state["model"] = json!(model);
+    }
     if let Some(turn) = record.get("turn") {
         state["observed_turn"] = turn.clone();
         if let Some(outcomes) = record.get("turn_outcomes") { state["turn_outcomes"] = outcomes.clone(); }
@@ -334,6 +397,98 @@ mod tests {
         }
     }
     #[test]
+    fn a_rollout_appearing_after_an_unwritten_sample_defers_its_turns_by_one_sample() {
+        let unwritten = json!({"id":"main","path":null});
+        let written = json!({"id":"main","path":"/codex/sessions/rollout-main.jsonl"});
+        let marker = unwritten_turn();
+        assert!(before_rollout(&marker));
+        assert_eq!(marker[BEFORE_ROLLOUT], true);
+        // No rollout: the marker, whatever came before.
+        for baseline in [None, Some(&Value::Null), Some(&marker), Some(&json!({"id":"a","status":"completed"}))] {
+            assert_eq!(turn_read(&unwritten, baseline), TurnRead::Unwritten);
+        }
+        // The path appears after the marker: report it with an empty baseline first.
+        assert_eq!(turn_read(&written, Some(&marker)), TurnRead::Materialized);
+        // No marker, no shortcut: a first attachment or a known turn reads as before,
+        // so a resumed thread's history is never treated as new.
+        for baseline in [None, Some(&Value::Null), Some(&json!({"id":"a","status":"completed"})),
+            Some(&json!({"before_rollout":false})), Some(&json!({"rollout_offset":0}))] {
+            assert_eq!(turn_read(&written, baseline), TurnRead::List);
+        }
+        // The marker reaches the server as the thread's observed turn, with no outcomes.
+        let ports = HashSet::from([54726]);
+        let record = json!({"port":54726,"thread":{"id":"main","path":null,"status":{"type":"idle"}},"turn":unwritten_turn()});
+        let state = select(&[record], &ports, Path::new("/codex")).unwrap();
+        assert_eq!((state["observed_turn"].clone(), state.get("turn_outcomes")), (marker.clone(), None));
+        assert!(state["transcript_path"].is_null());
+    }
+
+    #[test]
+    fn a_thread_without_a_path_is_marked_only_when_codex_says_it_has_no_turns() {
+        let main = "11111111-1111-4111-8111-111111111111";
+        let (client, server) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(server).unwrap();
+            let unwritten = json!({"thread":{"id":main,"path":null,"status":{"type":"idle"}}});
+            let written = json!({"thread":{"id":main,"path":"/codex/sessions/rollout-main.jsonl","status":{"type":"idle"}}});
+            let pre_message = Err(json!({"code":-32600,"message":format!("thread {main} is not materialized yet; thread/turns/list is unavailable before first user message")}));
+            let mut exchanges: Vec<(&str, std::result::Result<Value, Value>)> = vec![("initialize", Ok(json!({})))];
+            let rounds: [(Value, Option<std::result::Result<Value, Value>>); 5] = [
+                (unwritten.clone(), Some(pre_message.clone())),
+                // No path, yet turns: an old thread, not a fresh one.
+                (unwritten.clone(), Some(Ok(json!({"data":[{"id":"old","status":"failed"}],"nextCursor":null})))),
+                (unwritten.clone(), Some(Err(json!({"code":-32603,"message":"internal"})))),
+                (unwritten, Some(Ok(json!({"data":[],"nextCursor":null})))),
+                // The path appears after the marker: no turn read in this sample.
+                (written, None),
+            ];
+            for (thread, turns) in rounds {
+                exchanges.push(("thread/loaded/list", Ok(json!({"data":[main],"nextCursor":null}))));
+                exchanges.push(("thread/read", Ok(thread)));
+                exchanges.push(("mcpServerStatus/list", Ok(json!({"data":[{"name":"codex_tui","httpOrigin":"http://127.0.0.1:54726"}]}))));
+                if let Some(turns) = turns { exchanges.push(("thread/turns/list", turns)); }
+            }
+            for (method, result) in exchanges {
+                let request: Value = loop {
+                    let request: Value = serde_json::from_str(&ws.read().unwrap().into_text().unwrap()).unwrap();
+                    if request["method"] != "initialized" { break request; }
+                };
+                assert_eq!(request["method"], method);
+                if method == "thread/turns/list" {
+                    assert_eq!(request["params"], json!({"threadId":main,"sortDirection":"desc","itemsView":"summary","limit":1}));
+                }
+                let reply = match result {
+                    Ok(result) => json!({"id":request["id"],"result":result}),
+                    Err(error) => json!({"id":request["id"],"error":error}),
+                };
+                ws.send(Message::Text(reply.to_string().into())).unwrap();
+            }
+        });
+        let mut rpc = Rpc::from_stream(client).unwrap();
+        let ports = HashSet::from([54726]);
+        let mut sample = |baseline: Option<&Value>| {
+            let baselines = baseline.map(|b| HashMap::from([(main, b)])).unwrap_or_default();
+            select(&inventory(&mut rpc, &baselines).unwrap(), &ports, Path::new("/codex")).unwrap()
+        };
+        assert_eq!(sample(None)["observed_turn"], unwritten_turn());
+        // Unproven: no observed turn at all, so nothing becomes a zero-turn baseline.
+        for _ in 0..2 {
+            let state = sample(None);
+            assert!(state.get("observed_turn").is_none(), "{state}");
+            assert!(state.get("turn_outcomes").is_none());
+        }
+        let marker = sample(None)["observed_turn"].clone();
+        assert_eq!(marker, unwritten_turn());
+        let materialized = sample(Some(&marker));
+        assert_eq!(materialized["observed_turn"], Value::Null);
+        assert_eq!(materialized["transcript_path"], "/codex/sessions/rollout-main.jsonl");
+        assert!(materialized.get("turn_outcomes").is_none());
+        peer.join().unwrap();
+        assert!(rollout_marker(&json!({"before_rollout":false})) && !before_rollout(&json!({"before_rollout":false})));
+        assert!(!rollout_marker(&Value::Null) && !rollout_marker(&json!({"rollout_offset":0})));
+    }
+
+    #[test]
     fn pre_message_error_identifies_only_the_requested_empty_thread() {
         let msg = "thread a is not materialized yet; thread/turns/list is unavailable before first user message";
         let empty = RpcError(json!({"code":-32600,"message":msg}));
@@ -374,6 +529,20 @@ mod tests {
         assert!(select(&[record.clone()], &HashSet::from([54727]), home).is_err());
         assert!(select(&[record.clone(), record], &ports, home).is_err());
     }
+    #[test]
+    fn the_thread_model_is_reported_only_as_codex_states_it() {
+        let ports = HashSet::from([54726]);
+        let read = |model: Value| {
+            let record = json!({"port":54726,"thread":{"id":"main","model":model,"status":{"type":"idle"}}});
+            select(&[record], &ports, Path::new("/codex")).unwrap()
+        };
+        assert_eq!(read(json!("gpt-6.1-codex"))["model"], "gpt-6.1-codex");
+        // Absent, empty, ARN or forged values never reach the graph.
+        for model in [Value::Null, json!(""), json!("arn:aws:bedrock:model"), json!("gpt; event\n"), json!(7)] {
+            assert!(read(model.clone()).get("model").is_none(), "{model}");
+        }
+    }
+
     #[test]
     fn input_wait_is_distinct_from_active_work_and_idle() {
         let home = Path::new("/codex");

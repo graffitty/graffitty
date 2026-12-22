@@ -18,6 +18,51 @@ from test_session_transfer import Peer
 
 
 class GraphTabBoundaryTests(unittest.TestCase):
+    def test_subtab_drop_rejects_stale_revision_and_accepts_current_or_legacy_request(self):
+        with tempfile.TemporaryDirectory(prefix="gft-subtab-drop-") as folder:
+            directory = Path(folder)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GRAFFITTY_")}
+            for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
+                env[f"XDG_{kind}_HOME"] = str(directory / kind.lower())
+            with PrivateServer(env, directory, "/bin/sh") as owner:
+                peer = Peer(json.loads(owner.descriptor.read_text())["local"], "drop", new=True)
+                try:
+                    first = peer.topology["panes"][0]
+                    second = peer.action("create", first["id"], kind="pane")["created"]
+                    companion = peer.action("create", second, kind="pane")["created"]
+                    for pane in (second, companion):
+                        self.assertNotIn("error", peer.action("rpc", pane, method="agent.event", params={
+                            "provider": "adapter", "event": "SessionStart"}))
+                        self.assertNotIn("error", peer.action("rpc", pane, method="agent.register", params={
+                            "name": "Test", "inputs": [{"id": "in"}], "outputs": [{"id": "out"}]}))
+                    link = peer.action("rpc", second, method="graph.connect", params={
+                        "from": f"t{second}", "to": f"t{companion}", "from_port": "out", "to_port": "in"})
+                    self.assertNotIn("error", link)
+                    state = peer.action("workspace_get")["workspace_state"]
+                    reply = peer.action("workspace_edit", expected_revision=state["revision"], edit={
+                        "op": "subtab_positions", "previous": [], "positions": [[0, 0, 800, 600], [800, 0, 800, 600]]})
+                    self.assertEqual(reply["type"], "ack", reply)
+                    revision = peer.action("workspace_get")["workspace_state"]["revision"]
+                    def drop(pane, **extra):
+                        key = f"t{pane}"
+                        return peer.action("regroup", pane=key, tab=first["tab"], subtab=2,
+                            placement={"point": [100, 100], "area": [0, 0, 800, 600],
+                                       "rectangles": {key: [50, 50, 100, 100]}, "restore_main": False}, **extra)
+                    self.assertEqual(drop(second, expected_revision=revision - 1)["type"], "error")
+                    after = peer.action("workspace_get")["workspace_state"]
+                    self.assertEqual(after["revision"], revision)
+                    accepted = drop(second, expected_revision=revision)
+                    self.assertEqual(accepted["type"], "ack", accepted)
+                    placed = {p["id"]: p["tab"] for p in peer.sync()["panes"]}
+                    self.assertEqual(placed[companion], accepted["tab"])
+                    self.assertEqual(placed[second], accepted["tab"])
+                    self.assertNotEqual(placed[first["id"]], accepted["tab"])
+                    legacy = drop(first["id"])
+                    self.assertEqual(legacy["tab"], accepted["tab"], legacy)
+                    self.assertEqual({p["tab"] for p in peer.sync()["panes"]}, {accepted["tab"]})
+                finally:
+                    peer.socket.close()
+
     def test_background_session_catalog_carries_connected_agents(self):
         with tempfile.TemporaryDirectory(prefix="gft-away-agents-") as folder:
             directory = Path(folder)

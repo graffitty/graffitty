@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "graffitty-graph-protocol"
-version = "0.0.1.4"
+version = "0.0.2"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },

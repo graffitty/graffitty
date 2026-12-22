@@ -46,6 +46,33 @@ func test_world_menu_replaces_same_target_and_keeps_names_literal() -> void:
 	expect(entries.size() == 3 and entries[0].label == "View::World::Flat", "A configured world replaces the automatic entry even under a different label")
 	for entry in entries.slice(0, 2): expect(entry.literal_label, "Built-in and configured world names are never translated")
 
+
+func test_configured_menu_items_preserve_builtin_menu_and_submenu_order() -> void:
+	var configured: Array[Dictionary] = [
+		{"label": "View::World::Flat 2D", "action": "SwitchWorld", "path": "flat-2d"},
+		{"label": "View::Weather::Snow", "action": "SetWorldSetting", "world": "harbor-town", "setting": "weather.kind", "value": "snow"},
+	]
+	var builtins: Array[Dictionary] = [
+		{"label": "Shell::New Terminal", "action": "NewTab"},
+		{"label": "View::Messages Panel", "action": "Messages"},
+		{"label": "View::World::Flat 2D", "action": "SwitchWorld", "path": "flat-2d"},
+		{"label": "View::World::Flat 3D", "action": "SwitchWorld", "path": "flat-3d"},
+		{"label": "Sessions::New Session", "action": "NewSession"},
+	]
+	var entries := preload("res://scenes/TerminalHost.gd").merge_menu_entries(configured, builtins)
+	var labels := entries.map(func(entry): return str(entry.label))
+	expect(
+		labels == [
+			"Shell::New Terminal",
+			"View::Messages Panel",
+			"View::World::Flat 2D",
+			"View::World::Flat 3D",
+			"Sessions::New Session",
+			"View::Weather::Snow",
+		],
+		"Configured [[menu.items]] replace built-ins in place and append new items without reordering top-level menus or submenus",
+	)
+
 class FlatFlight extends "res://scenes/FlatTerminalSpaceWorld.gd":
 	func _ready() -> void: pass
 	func _process(_dt: float) -> void: pass

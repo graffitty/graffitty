@@ -5,6 +5,8 @@ const Base := Fixture.Base
 class View extends Node:
 	var host: Node
 class Manager extends Control:
+	var floating: Control
+	var keybar: Control
 	var chooser := Control.new()
 	var dialog := Control.new()
 	var view := View.new()
@@ -141,7 +143,9 @@ func run() -> void:
 	title = Vector2(a.position) + Vector2(44 * root.content_scale_factor * .5, a.floating_title_height() * .5)
 	await touch_drag(title, Vector2(title.x, bounds.end.y + 200))
 	check(a.position.y + int(a.floating_title_height()) <= bounds.end.y and a.position.y + a.size.y > bounds.end.y, "Pushed down, the body may leave the screen but the title row stays inside")
-	await touch_drag(Vector2(a.position) + Vector2(20, a.floating_title_height() * .5), Vector2(bounds.get_center()))
+	# Keep the grabbed title offset when moving the window center back into bounds.
+	var grip := Vector2(20, a.floating_title_height() * .5)
+	await touch_drag(Vector2(a.position) + grip, Vector2(bounds.get_center()) - Vector2(a.size) * .5 + grip)
 	check(bounds.encloses(Rect2i(a.position, a.size)), "Dragging back brings the whole window on screen again")
 	space.commit(a._desktop, space.plan(a._desktop, Vector2(1, 500)))
 	b.float_native()

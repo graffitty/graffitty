@@ -39,6 +39,37 @@ fn send(peer: &mut Peer, value: Value) {
 }
 
 #[test]
+fn ime_commit_holds_the_same_panes_key_and_wakes_for_a_silent_terminal() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = Paths::in_directory(directory.path().into()).unwrap();
+    let socket = paths.directory.join("ime");
+    let listener = ipc::bind(&socket).unwrap();
+    let mut client = Client::new(ClientTransport::Local(Peer::new(
+        ipc::connect(&format!("ipc://{}", socket.display())).unwrap(),
+    )));
+    let mut server = Peer::new(ipc::accept(&listener).unwrap());
+    let wakeup = client.wakeup().unwrap();
+    let expect = |server: &mut Peer, pane: u64, data: &[u8]| {
+        let Packet::Binary(bytes) = read(server) else { panic!("Expected terminal input") };
+        let (header, payload) = graffitty_protocol::unpack(&bytes, graffitty_protocol::MAX_COMMAND_PACKET).unwrap();
+        assert_eq!(header["session"], pane);
+        assert_eq!(payload, data);
+    };
+    client.input_with_commit(SessionId(1), "글".as_bytes(), true).unwrap();
+    expect(&mut server, 1, "글".as_bytes());
+    client.poll().unwrap();
+    client.input(SessionId(1), b"\x1b[C").unwrap();
+    client.input(SessionId(2), b"x").unwrap();
+    expect(&mut server, 2, b"x");
+    assert!(matches!(server.read(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    client.poll().unwrap();
+    assert!(wakeup.is_ready());
+    thread::sleep(graffitty_client_core::input_delivery::COMMIT_WAIT);
+    client.poll().unwrap();
+    expect(&mut server, 1, b"\x1b[C");
+}
+
+#[test]
 fn idle_window_wakes_for_output_without_consuming_it_and_coalesces_bursts() {
     let directory = tempfile::tempdir().unwrap();
     let paths = Paths::in_directory(directory.path().into()).unwrap();
@@ -104,6 +135,30 @@ fn draining_one_window_keeps_sibling_windows_and_late_arrivals_awake() {
     first_wakes.recv_timeout(Duration::from_secs(3))
         .expect("Late unread input must survive revision acknowledgement");
     assert!(matches!(&client.poll().unwrap()[0], Event::Message(v) if v["type"] == "late_output"));
+}
+
+#[test]
+fn closing_a_workspace_drops_streams_without_an_extra_unsubscribe() {
+    let directory = tempfile::tempdir().unwrap();
+    Paths::in_directory(directory.path().into()).unwrap();
+    let socket = directory.path().join("closed");
+    let listener = ipc::bind(&socket).unwrap();
+    let mut client = Client::new(ClientTransport::Local(Peer::new(
+        ipc::connect(&format!("ipc://{}", socket.display())).unwrap(),
+    )));
+    let mut server = Peer::new(ipc::accept(&listener).unwrap());
+    client.subscribe(&[SessionId(7)]).unwrap();
+    assert_eq!(text(&mut server)["sessions"], json!([7]));
+    send(&mut server, json!({"type":"session_closed","workspace":"$1"}));
+    assert!(matches!(client.poll().unwrap().first(), Some(Event::Message(v)) if v["type"] == "session_closed"));
+    assert!(client.subscribed().is_empty());
+    client.subscribe(&[]).unwrap();
+    client.request_async(json!({"type":"session_switch","name":"$2"})).unwrap();
+    assert_eq!(text(&mut server)["type"], "session_switch");
+    client.subscribe(&[SessionId(8)]).unwrap();
+    client.subscribe(&[]).unwrap();
+    assert_eq!(text(&mut server)["sessions"], json!([8]));
+    assert_eq!(text(&mut server)["sessions"], json!([]));
 }
 
 #[test]
@@ -194,7 +249,7 @@ fn attachment_and_requests_preserve_interleaved_vt_replay() {
         assert_eq!(auth["type"], "auth_local");
         assert_eq!(auth["token"], "private-fixture");
         assert_eq!(auth["workspace"], "test");
-        send(&mut peer, json!({"type":"ready","version":graffitty_protocol::VERSION}));
+        send(&mut peer, json!({"type":"ready","version":graffitty_protocol::VERSION,"workspace":"$1"}));
         send(&mut peer, json!({"type":"topology","sessions":[{"id":41}]}));
         let request = text(&mut peer);
         // Snapshot replay must not emit application queries. A live delta may
@@ -386,4 +441,53 @@ fn terminal_packets_require_a_scene_transaction() {
             thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// A window that reconnects to a restarted server must subscribe its panes
+/// again: the new connection streams nothing, so a frontend comparing only
+/// its own memory showed frozen terminals while input still reached them.
+#[test]
+fn a_new_connection_starts_without_subscriptions() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = Paths::in_directory(directory.path().into()).unwrap();
+    let socket = paths.directory.join("resubscribe");
+    let listener = ipc::bind(&socket).unwrap();
+    let connect = || Client::new(ClientTransport::Local(Peer::new(
+        ipc::connect(&format!("ipc://{}", socket.display())).unwrap(),
+    )));
+    let shown = [SessionId(76), SessionId(100)];
+    let mut lost = connect();
+    let mut old_server = Peer::new(ipc::accept(&listener).unwrap());
+    lost.subscribe(&shown).unwrap();
+    assert_eq!(lost.subscribed(), shown);
+    assert_eq!(text(&mut old_server), json!({"type":"subscribe","sessions":[76,100]}));
+    drop((lost, old_server));
+
+    let mut reconnected = connect();
+    let mut new_server = Peer::new(ipc::accept(&listener).unwrap());
+    assert!(reconnected.subscribed().is_empty(), "A new server streams no pane until asked");
+    reconnected.subscribe(&shown).unwrap();
+    assert_eq!(text(&mut new_server), json!({"type":"subscribe","sessions":[76,100]}));
+}
+
+#[test]
+fn dense_workspace_subscribes_atomically_and_rejects_overflow() {
+    let directory = tempfile::tempdir().unwrap();
+    let paths = Paths::in_directory(directory.path().into()).unwrap();
+    let socket = paths.directory.join("dense");
+    let listener = ipc::bind(&socket).unwrap();
+    let mut client = Client::new(ClientTransport::Local(Peer::new(
+        ipc::connect(&format!("ipc://{}", socket.display())).unwrap(),
+    )));
+    let mut server = Peer::new(ipc::accept(&listener).unwrap());
+    let max = graffitty_protocol::MAX_SESSION_SUBSCRIPTIONS;
+    let panes: Vec<_> = (1..=max as u64 + 1).map(SessionId).collect();
+    for count in [100, max] {
+        client.subscribe(&panes[..count]).unwrap();
+        assert_eq!(text(&mut server), json!({"type":"subscribe","sessions":panes[..count]}));
+    }
+    assert!(client.subscribe(&panes).is_err());
+    assert_eq!(client.subscribed(), &panes[..max]);
+    client.subscribe(&[]).unwrap();
+    assert_eq!(text(&mut server), json!({"type":"subscribe","sessions":[]}));
 }

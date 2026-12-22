@@ -83,7 +83,7 @@ reset, and restoring individually saved sizes without changing the preference.
 Unicode clipboard contents, modifier release order, custom bindings, pane routing,
 and node forms. It is a visual/manual specification without a deterministic replay.
 `per-tab-camera-view` covers remembered zoom and pan per tab, flights landing
-at those views, interrupted switches, and a tab-local Main Area reset.
+at those views, interrupted switches, and a tab-local Main View reset.
 `pane-edge-resize` covers the expanded first tile, header icons, resizing from
 the right pane’s left border, diagonal tiled/floating corners, and Escape rollback.
 `stash-navigation` covers right-button dragging, pointer-anchored pinch,
@@ -103,7 +103,7 @@ private server automatically. It covers pane/tab controls, shell exit, explicit 
 closure, detached survivors, and a clean subsequent launch. Process exit must
 be observed before fixture cleanup; frontend adapters remain missing coverage.
 
-The original visual suites are specifications, not an installed Artemis runner.
+The original visual suites describe expected behavior.
 The reference runner is Electron/EMR-specific; `verify` names the required check,
 such as `visual_continuity` for animation or `tab_order` and `pane_move` for drag
 outcomes. Executable frontend adapters are declared in each shared TOML and run

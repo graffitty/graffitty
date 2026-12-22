@@ -5,9 +5,7 @@ const ZOOM_RATIO := 2.0
 const RETIRE_DURATION := 0.18
 
 static func phase(progress: float) -> float:
-	# Quintic smoothstep: zero velocity and acceleration at both ends.
-	var t := clampf(progress, 0.0, 1.0)
-	return t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+	return SceneTransitionFade.phase(progress)
 
 static func magnification(progress: float, direction: float, arriving: bool) -> float:
 	# Equal distances in log zoom make push/pull exact reciprocals. Linear

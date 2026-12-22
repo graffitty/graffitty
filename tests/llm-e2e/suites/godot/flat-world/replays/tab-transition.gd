@@ -63,11 +63,75 @@ func check_whole_panes(world: Node, flat_2d: bool, direction: float) -> void:
 				"3D panes use the reciprocal dolly zoom in the switch direction")
 
 
+func main_border_screen_points() -> Array[Vector2]:
+	var view: Control = host.workspace_view
+	var rect: Rect2 = view.content_rect()
+	var mapping: Transform2D = view.get_viewport().get_final_transform() * view.get_global_transform_with_canvas()
+	var corners: Array[Vector2] = [
+		rect.position,
+		Vector2(rect.end.x, rect.position.y),
+		rect.end,
+		Vector2(rect.position.x, rect.end.y),
+	]
+	var points: Array[Vector2] = []
+	for side in 4:
+		for t in [0.15, 0.3, 0.5, 0.7, 0.85]:
+			points.append(mapping * view.view_point(corners[side].lerp(corners[(side + 1) % 4], t)))
+	return points
+
+
+func peak_border_signal(image: Image, point: Vector2) -> Vector2:
+	var best_blue := 0.0
+	var best_chroma := 0.0
+	for y in range(roundi(point.y) - 4, roundi(point.y) + 5):
+		for x in range(roundi(point.x) - 4, roundi(point.x) + 5):
+			if x < 0 or y < 0 or x >= image.get_width() or y >= image.get_height(): continue
+			var c := image.get_pixel(x, y)
+			var chroma := c.b - c.r
+			if chroma > best_chroma:
+				best_chroma = chroma
+				best_blue = c.b
+	return Vector2(best_blue, best_chroma)
+
+
+func check_main_border_handoff(before: Image, first: Image, points: Array[Vector2], label: String) -> void:
+	var visible_before := 0
+	var kept_first := 0
+	for point in points:
+		var sig_before := peak_border_signal(before, point)
+		if sig_before.x < 0.75 or sig_before.y < 0.30:
+			continue
+		visible_before += 1
+		var sig_first := peak_border_signal(first, point)
+		if sig_first.x >= sig_before.x - 0.12 and sig_first.y >= sig_before.y - 0.10:
+			kept_first += 1
+	check(
+		visible_before >= 10 and kept_first >= ceili(float(visible_before) * 0.95),
+		"%s: zoomed-out Main View border stays visible at the first animated frame (%d/%d samples kept)" % [label, kept_first, visible_before],
+	)
+
+
 ## Clicks a tab and stops the world on the first prepared frame of the
 ## transition, so later steps advance it by exact amounts of time.
-func begin_frozen_switch(index: int) -> Node:
+func begin_frozen_switch(index: int, verify_main_border := false) -> Node:
 	await point_at(tab_grip(index))
+	var render_check := verify_main_border and DisplayServer.get_name() != "headless"
+	var border_points: Array[Vector2] = []
+	var before_image: Image = null
+	if render_check:
+		border_points = main_border_screen_points()
+		await RenderingServer.frame_post_draw
+		before_image = root.get_texture().get_image()
 	tap()
+	if render_check:
+		await RenderingServer.frame_post_draw
+		var first_image := root.get_texture().get_image()
+		var folder := OS.get_environment("GRAFFITTY_TRANSITION_ARTIFACTS")
+		if not folder.is_empty():
+			DirAccess.make_dir_recursive_absolute(folder)
+			before_image.save_png(folder.path_join("00-before.png"))
+			first_image.save_png(folder.path_join("00-first.png"))
+		check_main_border_handoff(before_image, first_image, border_points, "Tab switch handoff")
 	var world: Node = host.world
 	var deadline := Time.get_ticks_msec() + 10000
 	# Preparation never consumes the transition's time: its clock starts on the
@@ -115,7 +179,7 @@ func play() -> void:
 	var pids := {}
 	for id in host.sessions: pids[id] = host.sessions[id].term.get_shell_pid()
 	await say("Whole panes push away as the camera starts moving")
-	var world: Node = await begin_frozen_switch(1)
+	var world: Node = await begin_frozen_switch(1, true)
 	var flat_2d := world.get("camera_2d") != null
 	check(flat_2d == (renderer == "flat-2d"), "Transition exercises the requested renderer")
 	check(world.tab_fx_direction == 1.0, "Switching to a later tab pushes forward")

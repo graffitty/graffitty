@@ -5,7 +5,8 @@ place = "left"
 size = 300
 title = "Agents"
 sides = ["left", "right"]
-background_opacity = 0.8
+background_opacity = 0.7
+docked_background_opacity = 0.7
 background_blur = true
 open = true
 
@@ -26,7 +27,8 @@ place = "left"
 size = 300
 title = "Pane Status"
 sides = ["left", "right", "top", "bottom"]
-background_opacity = 0.8
+background_opacity = 0.7
+docked_background_opacity = 0.7
 background_blur = true
 open = false
 
@@ -42,7 +44,8 @@ place = "bottom"
 size = 220
 title = "Resource Monitor"
 sides = ["left", "right", "top", "bottom"]
-background_opacity = 0.78
+background_opacity = 0.7
+docked_background_opacity = 0.7
 background_blur = true
 open = false
 
@@ -53,7 +56,8 @@ place = "left"
 size = 300
 title = "Sessions"
 sides = ["left", "right"]
-background_opacity = 0.8
+background_opacity = 0.7
+docked_background_opacity = 0.7
 background_blur = true
 open = true
 
@@ -65,6 +69,7 @@ size = 28
 title = "Status Line"
 sides = ["top", "bottom"]
 background_opacity = 0.8
+docked_background_opacity = 0.45
 background_blur = true
 open = true
 

@@ -15,6 +15,19 @@ func test_curve_endpoints_and_degenerate_cases() -> void:
 	var short_link := Geometry.curve(Vector2.ZERO, Vector2(10, 0))
 	for point in short_link: expect(point.x >= 0 and point.x <= 10 and point.y == 0, "Short horizontal links do not overshoot")
 
+func test_port_banks_compact_with_hysteresis_from_the_shared_core() -> void:
+	var fit := 4 * 44.0 + 8.0
+	expect(Geometry.port_bank_compact(fit - 0.01, 5, 44.0, false), "A bank collapses where its rows stop fitting")
+	expect(not Geometry.port_bank_compact(fit, 5, 44.0, false), "A fitting bank stays spread")
+	expect(Geometry.port_bank_compact(fit + 0.05 * fit, 5, 44.0, true), "A compact bank needs a margin to expand")
+	expect(not Geometry.port_bank_compact(fit + 0.11 * fit, 5, 44.0, true), "Past the margin it expands")
+
+func test_resting_port_offsets_come_from_the_shared_core() -> void:
+	expect(is_equal_approx(Geometry.resting_port_offset(0, 5, 44.0, 500.0), -88.0), "Spread rows are hit pitch apart")
+	expect(is_equal_approx(Geometry.resting_port_offset(4, 5, 44.0, 120.0), 48.0), "Short banks share their height")
+	for i in 5:
+		expect(Geometry.port_offset(i, 5, 44.0, true) == 0.0, "A compact bank draws at its centre")
+
 func test_distance_sampling_has_constant_speed_through_bends() -> void:
 	for end in [Vector2(500, 300), Vector2(-300, 0)]:
 		var points := Geometry.curve(Vector2.ZERO, end)
@@ -123,3 +136,27 @@ func test_input_arrival_follows_source_angle_without_crossing() -> void:
 		expect(route.points[-1] == target, "Input port position is unchanged")
 		for point in Geometry.sample_controls(route.last):
 			expect(point.x <= target.x and point.y >= target.y, "Arrival stays outside the pane and below the input")
+
+func test_seven_returns_to_one_input_keep_separate_vertical_runs() -> void:
+	var planner: RefCounted = ClassDB.instantiate("ReturnLanePlanner")
+	var keys := PackedStringArray()
+	var sources := PackedVector2Array()
+	var targets := PackedVector2Array()
+	var bottoms := PackedFloat32Array()
+	for i in 7:
+		keys.append("wire-%d" % i)
+		sources.append(Vector2(1200 + 240 * i, 150))
+		targets.append(Vector2(200, 20))
+		bottoms.append(680)
+	var lanes: PackedInt32Array = planner.plan(keys, sources, targets, bottoms)
+	var columns := {}
+	for i in keys.size():
+		var offset := Vector3i(lanes[i * 3], lanes[i * 3 + 1], lanes[i * 3 + 2])
+		var route := Geometry.presented_route(sources[i], targets[i], sources[i], targets[i], bottoms[i], offset)
+		var points: PackedVector2Array = route.points
+		expect(points[-1].is_equal_approx(targets[i]), "Return reaches the shared input")
+		for j in range(1, points.size()):
+			var delta := points[j] - points[j - 1]
+			if absf(delta.x) < 0.01 and delta.y < -100.0:
+				columns[roundi(points[j].x)] = true
+	expect(columns.size() == 7, "All seven returns rise in separate columns")

@@ -35,6 +35,7 @@ pub struct Mod {
     pub open: Option<bool>,
     pub enabled: Option<bool>,
     pub background_opacity: Option<f64>,
+    pub docked_background_opacity: Option<f64>,
     pub background_blur: Option<bool>,
     pub background_blur_radius: Option<f64>,
     pub props: BTreeMap<String, toml::Value>,
@@ -62,6 +63,12 @@ pub fn validate(mods: &Registry) -> Result<(), String> {
         for (field, value, min, max) in [
             ("size", spec.size, 1.0, 10000.0),
             ("background_opacity", spec.background_opacity, 0.0, 1.0),
+            (
+                "docked_background_opacity",
+                spec.docked_background_opacity,
+                0.0,
+                1.0,
+            ),
             (
                 "background_blur_radius",
                 spec.background_blur_radius,
@@ -94,6 +101,11 @@ pub fn resolve(overrides: Registry) -> Result<Registry, String> {
     let builtin: Registry = toml::from_str(DEFAULTS).expect("bundled mod defaults");
     // Serialize only configured values, so omitted fields inherit defaults.
     for (id, spec) in overrides {
+        // Explicit opacity applies to both placements unless the dock has its own override.
+        let mut spec = spec;
+        if spec.docked_background_opacity.is_none() {
+            spec.docked_background_opacity = spec.background_opacity;
+        }
         let mut value = toml::Value::try_from(spec).map_err(|e| e.to_string())?;
         let fields = value.as_table_mut().unwrap();
         fields.retain(|_, value| !matches!(value, toml::Value::Table(t) if t.is_empty()));
@@ -137,9 +149,15 @@ pub fn resolve(overrides: Registry) -> Result<Registry, String> {
             if place != Side::None && !sides.contains(&place) {
                 return Err(format!("mods.{id}.place must be included in sides"));
             }
-            if bar && (!matches!(place, Side::Top | Side::Bottom)
-                || sides.iter().any(|side| !matches!(side, Side::Top | Side::Bottom))) {
-                return Err(format!("mods.{id}: bars require top/bottom placement and sides"));
+            if bar
+                && (!matches!(place, Side::Top | Side::Bottom)
+                    || sides
+                        .iter()
+                        .any(|side| !matches!(side, Side::Top | Side::Bottom)))
+            {
+                return Err(format!(
+                    "mods.{id}: bars require top/bottom placement and sides"
+                ));
             }
         } else if spec.place.is_some()
             || spec.sides.is_some()

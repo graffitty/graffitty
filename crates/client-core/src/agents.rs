@@ -587,6 +587,23 @@ mod tests {
         assert_eq!(rows[0].section, "Pinned"); assert_eq!(rows[0].at, 20);
         assert!(b.restore(r#"{"version":0,"pins":[],"changed":{}}"#).is_err());
     }
+    #[test]
+    fn remapped_local_pane_keeps_the_wire_pin_only_in_the_same_epoch() {
+        let mut agents = Agents::default();
+        let mut agent = input("idle", false, false).remove(0);
+        agents.observe(vec![agent.clone()], 1);
+        agents.pin(agent.id.clone(), true);
+        agent.key = "t8".into();
+        let (rows, _) = agents.observe(vec![agent.clone()], 2);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "t8");
+        assert!(rows[0].pinned);
+        agent.id = "server/restarted/1".into();
+        let (rows, _) = agents.observe(vec![agent], 3);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].pinned);
+        assert_eq!(rows[0].section, "Idle");
+    }
     #[test] fn any_reporting_program_is_an_agent_named_as_herdr_names_it() {
         let mut a = Agents::default();
         let mut items = Vec::new();

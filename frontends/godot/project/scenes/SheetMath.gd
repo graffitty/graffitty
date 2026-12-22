@@ -1,16 +1,7 @@
 extends RefCounted
 
 
-## Perspective projection of the saddle depth field with camera tilt handled
-## separately by Godot. Pixel coordinates are pane-centred, with Y upward.
-static func saddle_depth(point: Vector2, size: Vector2, degrees: float) -> float:
-	var extent := maxf(size.x, size.y)
-	return tan(deg_to_rad(degrees)) * 2.5 * point.x * point.y / maxf(extent * extent, 0.001)
-
-
-static func saddle_fit(size: Vector2, degrees: float) -> float:
-	var corner_depth := absf(saddle_depth(size * 0.5, size, degrees))
-	return 1.0 / maxf(1.0 - corner_depth, 0.05)
+const Camera := preload("res://scenes/CameraMotion.gd")
 
 
 static func saddle_project(
@@ -19,10 +10,7 @@ static func saddle_project(
 	texture_size: Vector2,
 	degrees: float,
 ) -> Vector2:
-	var size := pane.size * texture_size
-	var p := (uv - pane.get_center()) * texture_size * Vector2(1, -1)
-	var divisor := (1.0 + saddle_depth(p, size, degrees)) * saddle_fit(size, degrees)
-	return pane.get_center() + p * Vector2(1, -1) / maxf(divisor, 0.001) / texture_size
+	return Camera._core().saddle_uv(uv, pane, texture_size, degrees, false)
 
 
 static func saddle_unproject(
@@ -31,12 +19,7 @@ static func saddle_unproject(
 	texture_size: Vector2,
 	degrees: float,
 ) -> Vector2:
-	var size := pane.size * texture_size
-	var p := (uv - pane.get_center()) * texture_size * Vector2(1, -1) * saddle_fit(size, degrees)
-	# Solve t = 1 + depth(p)*t*t; the stable root approaches 1 at zero bend.
-	var discriminant := 1.0 - 4.0 * saddle_depth(p, size, degrees)
-	var t := 2.0 / (1.0 + sqrt(maxf(discriminant, 0.0)))
-	return pane.get_center() + p * t * Vector2(1, -1) / texture_size
+	return Camera._core().saddle_uv(uv, pane, texture_size, degrees, true)
 
 
 ## Paper-z / sheet-frame-splash in source-pixel coordinates.

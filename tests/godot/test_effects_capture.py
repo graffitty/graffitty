@@ -28,11 +28,11 @@ class CaptureTests(unittest.TestCase):
     def test_terminal_cli_sends_scoped_unicode_and_modifiers(self):
         for arguments, expected in [
             (
-                ["type", "--text", "한🙂", "--interval-ms", "20"],
+                ["internal", "terminal", "demo-type", "--text", "한🙂", "--interval-ms", "20"],
                 ("internal.terminal.demo_type", {"text": "한🙂", "interval_ms": 20}),
             ),
-            (["send-key", "Ctrl+u"], ("terminal.press", {"key": "Ctrl+u"})),
-            (["send-key", "Ctrl+h", "--no-effects"], ("terminal.press", {"key": "Ctrl+h", "effects": False})),
+            (["terminal", "press", "Ctrl+u"], ("terminal.press", {"key": "Ctrl+u"})),
+            (["terminal", "press", "Ctrl+h", "--no-effects"], ("terminal.press", {"key": "Ctrl+h", "effects": False})),
         ]:
             with (
                 self.subTest(arguments=arguments),
@@ -64,7 +64,7 @@ class CaptureTests(unittest.TestCase):
                     worker = threading.Thread(target=respond)
                     worker.start()
                     result = subprocess.run(
-                        [str(ROOT / "dist/bin/gft"), "terminal", *arguments],
+                        [str(ROOT / "dist/bin/gft"), *arguments],
                         env=dict(
                             {key: value for key, value in os.environ.items()
                              if not key.startswith(("CODEX_", "GRAFFITTY_"))},
@@ -111,7 +111,7 @@ class CaptureTests(unittest.TestCase):
             for category in ("Typing", "Cursor", "Camera", "Sheet", "Lighting", "Transitions"):
                 self.assertIn("<h2>" + category + "</h2>", page)
             self.assertIn("<h3>Lightning</h3>", page)
-            self.assertIn("[terminal.effects.cursor_trail]", page)
+            self.assertIn("[effects.terminal.cursor_trail]", page)
             self.assertIn("style = &quot;lightning&quot;", page)
             self.assertNotIn("[state.typing]", page)
             self.assertIn("data-copy-settings", page)
@@ -124,7 +124,7 @@ class CaptureTests(unittest.TestCase):
         label, code = recorder.gallery_settings(catalog["particles-amount"])
         self.assertEqual(label, "client.toml")
         import tomllib
-        self.assertEqual(tomllib.loads(code), {"terminal": {"effects": {
+        self.assertEqual(tomllib.loads(code), {"effects": {"terminal": {
             "typing_particles": {"preset": "sparks", "amount": 90, "scale": 1.4}
         }}})
         block = recorder.gallery_settings_html(catalog["particles-amount"])
@@ -132,7 +132,7 @@ class CaptureTests(unittest.TestCase):
         self.assertNotIn("[state.typing]", block)
         self.assertNotIn("[scene.typing]", block)
         _, trail = recorder.gallery_settings(catalog["cursor-trail"])
-        values = tomllib.loads(trail)["terminal"]["effects"]["cursor_trail"]
+        values = tomllib.loads(trail)["effects"]["terminal"]["cursor_trail"]
         self.assertEqual(values["delay_ms"], 1)
         self.assertEqual(values["decay"], [0.1, 0.4])
         self.assertEqual(values["start_threshold"], [0, 0])
@@ -208,7 +208,9 @@ class CaptureTests(unittest.TestCase):
             config = (project / "project.godot").read_text()
             self.assertIn("window/size/viewport_width=800", config)
             self.assertIn("window/size/viewport_height=500", config)
-            self.assertNotIn("Godot/app_userdata/godot-ghostty", config)
+            # No app user dir (Godot/app_userdata/... on any OS) leaks from the real project.
+            self.assertNotIn("app_userdata/", config.lower())
+            self.assertIn('config/custom_user_dir_name="graffitty-capture/', config)
             self.assertNotIn("config/custom_user_dir_name.linux=", config)
             self.assertTrue((project / "scenes").is_symlink())
             self.assertFalse((project / "project.godot").is_symlink())

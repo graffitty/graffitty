@@ -27,7 +27,11 @@ pub struct Session {
     /// Effective child environment, used only to format local directory titles.
     home_directory: Option<std::path::PathBuf>,
     pub shell: String,
+    pub checkpoint_shell: Option<graffitty_protocol::spawn::CheckpointShell>,
+    /// Whether the root process is an interactive shell (not a `-c`/script wrapper or direct app).
+    pub interactive_shell: bool,
     pub token: String,
+    owner_extra: serde_json::Map<String, serde_json::Value>,
     /// Presentation pin; OSC title continues to update underneath.
     pub pinned_title: String,
     /// Application-provided source message; translated by each client.
@@ -55,6 +59,11 @@ pub struct Session {
     observer: crate::terminal_protocol::Observer,
     pub notifications: VecDeque<(u64, serde_json::Value)>,
     pub notification_sequence: u64,
+    /// `notification_sequence` and `input_sequence` when this terminal last
+    /// moved to another session (`moved_session`). A client resumes no earlier,
+    /// so viewers there never get its history again. Zero until it moves.
+    notification_floor: u64,
+    input_floor: u64,
     pub(crate) clipboard: crate::clipboard::Broker,
     checkpoint: Option<Arc<Vec<u8>>>,
     pub limits: crate::spawn::TerminalLimits,
@@ -71,6 +80,8 @@ pub struct Session {
     vt: Terminal<'static, 'static>,
     query_theme: graffitty_terminal_core::theme::Queries,
     pty: Pty,
+    #[cfg(unix)]
+    shell_start: Option<(u64, u64)>,
     /// Left running on drop: a planned restart hands the program to the next server.
     pub detached: bool,
     #[cfg(windows)]
@@ -110,13 +121,24 @@ pub struct Session {
     render_hold: Rc<Cell<bool>>,
     /// The block clients are waiting out. See [`SyncHold`].
     sync: Option<SyncHold>,
+    output_burst: Option<OutputBurst>,
+    resized_at: Option<std::time::Instant>,
     /// Scene generation of the last snapshot taken when a block began.
     sync_snapshot_generation: u64,
+}
+
+/// Bound the publication delay for bulk output and post-resize redraws.
+/// Ordinary text and the resize itself still publish immediately.
+struct OutputBurst {
+    deadline: std::time::Instant,
+    quiet: std::time::Instant,
+    bytes: usize,
 }
 
 /// How long a synchronized-output block may hold back frames. Ghostty's
 /// limit, `sync_reset_ms = 1000` in `src/termio/Thread.zig`.
 pub const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const RESIZE_ACTIVITY: std::time::Duration = std::time::Duration::from_millis(100);
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
@@ -177,6 +199,198 @@ fn ends_in_ground(bytes: &[u8]) -> bool {
     }
 }
 
+/// Whether a program path or id names a shell (adapted from herdr-core
+/// `crates/herdr-core/src/foreground.rs`, Apache-2.0).
+pub(crate) fn is_shell_name(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = name.to_ascii_lowercase();
+    let base = lower.trim_start_matches('-');
+    let base = base.strip_suffix(".exe").unwrap_or(base);
+    matches!(
+        base,
+        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "pwsh" | "powershell" | "cmd"
+    )
+}
+
+/// Whether the pane's root command is an interactive shell (not a command or
+/// script wrapper that can share its foreground process group with a live agent).
+pub(crate) fn is_interactive_shell(shell: &str, args: &[String]) -> bool {
+    if !is_shell_name(shell) {
+        return false;
+    }
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell).to_ascii_lowercase();
+    let name = name.trim_start_matches('-').trim_end_matches(".exe");
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if name == "cmd" {
+            match arg.to_ascii_lowercase().as_str() {
+                // With no command string /K opens a prompt. Anything after /K
+                // belongs to the startup command, not to the option parser.
+                "/k" => return args.next().is_none(),
+                "/d" | "/q" | "/a" | "/u" | "/s" | "/e:on" | "/e:off" | "/f:on"
+                | "/f:off" | "/v:on" | "/v:off" => continue,
+                _ => return false,
+            }
+        }
+        if matches!(name, "pwsh" | "powershell") {
+            // Only save options known to lead to a prompt. PowerShell also accepts
+            // abbreviated command, encoded-command and file switches.
+            match arg.to_ascii_lowercase().as_str() {
+                "-nologo" | "-noprofile" | "-noexit" | "-sta" | "-mta" | "-login" | "-l" | "-interactive" | "-i" => {}
+                "-executionpolicy" | "-ep" | "-workingdirectory" | "-wd" | "-configurationname" => {
+                    if args.next().is_none() { return false; }
+                }
+                _ => return false,
+            }
+            continue;
+        }
+        let takes_value = match name {
+            "bash" => matches!(arg.as_str(), "--rcfile" | "--init-file" | "-O" | "+O" | "-o" | "+o"),
+            "zsh" | "sh" | "ksh" | "dash" => matches!(arg.as_str(), "-o" | "+o"),
+            "fish" => matches!(arg.as_str(), "-C" | "--init-command"),
+            "nu" => matches!(arg.as_str(), "--config" | "--env-config"),
+            _ => false,
+        };
+        if takes_value {
+            if args.next().is_none() { return false; }
+        } else if (!arg.starts_with('-') && !arg.starts_with('+'))
+            || matches!(arg.split('=').next(), Some("--command" | "--commands"))
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c')) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn command_file(name: &std::path::Path, windows: bool) -> std::path::PathBuf {
+    if windows && name.extension().is_none() {
+        name.with_extension("exe")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn absolutize_without_symlinks(
+    path: &std::path::Path,
+    cwd: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let joined = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        cwd?.join(path)
+    };
+    let mut cleaned = std::path::PathBuf::new();
+    for component in joined.components() {
+        if component != std::path::Component::CurDir {
+            cleaned.push(component.as_os_str());
+        }
+    }
+    if cleaned.as_os_str().is_empty() {
+        Some(std::path::PathBuf::from("."))
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn same_executable(candidate: &std::path::Path, prepared: &std::path::Path) -> bool {
+    if candidate == prepared {
+        return true;
+    }
+    match (std::fs::canonicalize(candidate), std::fs::canonicalize(prepared)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Resolves the stable, non-canonicalized executable path for checkpoint
+/// persistence (for example `/opt/homebrew/bin/zsh` instead of a versioned
+/// Homebrew Cellar path) while ensuring it still resolves to `prepared`.
+pub(crate) fn stable_shell_path(
+    effective: &crate::spawn::SpawnOptions,
+    default_shell: &str,
+    prepared: &std::path::Path,
+) -> String {
+    let requested = effective.shell.as_deref().unwrap_or(default_shell);
+    let env_path = effective
+        .env
+        .get("PATH")
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"));
+    let cwd = std::env::current_dir().ok();
+    resolve_stable_shell_path(
+        requested,
+        env_path.as_deref(),
+        cwd.as_deref(),
+        prepared,
+        cfg!(windows),
+    )
+}
+
+pub(crate) fn resolve_stable_shell_path(
+    requested: &str,
+    env_path: Option<&std::ffi::OsStr>,
+    cwd: Option<&std::path::Path>,
+    prepared: &std::path::Path,
+    windows: bool,
+) -> String {
+    let path = std::path::Path::new(requested);
+    let candidate = if path.components().count() > 1 || path.is_absolute() {
+        absolutize_without_symlinks(path, cwd).filter(|candidate| is_executable_file(candidate))
+    } else {
+        let search = env_path.unwrap_or_default();
+        let name = command_file(path, windows);
+        std::env::split_paths(search)
+            .filter_map(|dir| absolutize_without_symlinks(&dir.join(&name), cwd))
+            .find(|candidate| is_executable_file(candidate))
+    };
+    candidate
+        .filter(|stable| same_executable(stable, prepared))
+        .unwrap_or_else(|| prepared.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Computes the shell metadata saved in checkpoints for a newly created pane.
+pub(crate) fn checkpoint_shell(
+    effective: &crate::spawn::SpawnOptions,
+    stable_shell: &str,
+    prepared: &crate::spawn::Prepared,
+    interactive_shell: bool,
+) -> Option<graffitty_protocol::spawn::CheckpointShell> {
+    effective.checkpoint_shell.clone().or_else(|| {
+        let resolved = prepared.shell.to_string_lossy();
+        (is_shell_name(stable_shell) || is_shell_name(&resolved)).then(|| {
+            graffitty_protocol::spawn::CheckpointShell {
+                program: stable_shell.to_owned(),
+                // A terminal started with a one-shot command reopens at a prompt.
+                args: if interactive_shell {
+                    prepared.args.clone()
+                } else {
+                    vec![]
+                },
+                login: prepared.login,
+            }
+        })
+    })
+}
+
 /// Where the session's PTY lives: in this process, or in the terminal holder
 /// that keeps programs running across server restarts.
 enum Pty {
@@ -217,6 +431,7 @@ struct Parts {
     workspace: String,
     initial_directory: Option<std::path::PathBuf>,
     shell: String,
+    interactive_shell: bool,
     token: String,
     home_directory: Option<std::path::PathBuf>,
     font_size: u16,
@@ -233,13 +448,40 @@ struct Parts {
     #[cfg(target_os = "linux")]
     resource_boundary: Option<terminal_resource_monitor::linux::Boundary>,
     pty: Pty,
+    #[cfg(unix)]
+    shell_start: Option<(u64, u64)>,
     input: SyncSender<Vec<u8>>,
     output: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
 }
 
+/// Where a client's delivery of a terminal's events resumes: after its own
+/// cursor (`seen`), never before the terminal's last session move (`floor`).
+/// A terminal that never moved has floor 0, so its first event still goes out.
+fn resume_after(seen: Option<u64>, floor: u64) -> u64 {
+    seen.unwrap_or(0).max(floor)
+}
+
 impl Session {
+    /// This terminal now belongs to another session. Its viewers there skip
+    /// the notifications and input it already reported, as a switch would,
+    /// and get everything after.
+    pub fn moved_session(&mut self) {
+        self.notification_floor = self.notification_sequence;
+        self.input_floor = self.input_sequence;
+    }
+
+    /// The last notification sequence a client with cursor `seen` has had.
+    pub fn notification_cursor(&self, seen: Option<u64>) -> u64 {
+        resume_after(seen, self.notification_floor)
+    }
+
+    /// The last input sequence a client with cursor `seen` has had.
+    pub fn input_cursor(&self, seen: Option<u64>) -> u64 {
+        resume_after(seen, self.input_floor)
+    }
+
     pub fn upload_progress(&mut self, progress: graffitty_protocol::file_transfer::Progress) {
         self.notification_sequence += 1;
         self.notifications.push_back((self.notification_sequence, serde_json::json!({"upload":progress})));
@@ -296,7 +538,7 @@ impl Session {
         cwd: Option<&std::path::Path>,
         options: Option<&crate::spawn::Prepared>,
     ) -> Result<Self, Error> {
-        Self::new_with_font(id, tab, workspace, shell, endpoint, token, cli, cwd, options, None, &[], None)
+        Self::new_with_font(id, tab, workspace, shell, endpoint, token, cli, cwd, options, None, None, &[], None)
     }
     pub fn new_with_font(
         id: u64,
@@ -308,6 +550,7 @@ impl Session {
         cli: &str,
         cwd: Option<&std::path::Path>,
         options: Option<&crate::spawn::Prepared>,
+        recorded_shell: Option<&str>,
         font: Option<(u16, crate::fonts::Metrics, [f64; 4])>,
         managed_environment: &[(&str, String)],
         holders: Option<&mut Holders>,
@@ -556,12 +799,30 @@ impl Session {
                 (Pty::Local { master: pair.master, child }, output)
             }
         };
+        #[cfg(unix)]
+        let shell_start = match &pty {
+            Pty::Local { child, .. } => child.process_id().and_then(crate::session_jobs::process_start),
+            Pty::Held(held) => crate::session_jobs::process_start(held.pid),
+        };
+        let resolved_shell = options
+            .map(|v| v.shell.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shell.to_owned());
+        let shell_name = recorded_shell
+            .map(str::to_owned)
+            .unwrap_or_else(|| resolved_shell.clone());
+        let interactive_args = options.map(|v| v.args.as_slice()).unwrap_or(&[]);
+        let interactive_shell = if is_shell_name(&shell_name) {
+            is_interactive_shell(&shell_name, interactive_args)
+        } else {
+            is_interactive_shell(&resolved_shell, interactive_args)
+        };
         Self::assemble(Parts {
             id,
             tab,
             workspace: workspace.into(),
             initial_directory,
-            shell: options.map(|v| v.shell.to_string_lossy().into_owned()).unwrap_or_else(|| shell.to_owned()),
+            shell: shell_name,
+            interactive_shell,
             token: token.into(),
             home_directory,
             font_size,
@@ -578,6 +839,8 @@ impl Session {
             #[cfg(target_os = "linux")]
             resource_boundary,
             pty,
+            #[cfg(unix)]
+            shell_start,
             input,
             output,
             stop,
@@ -586,13 +849,16 @@ impl Session {
     }
     fn assemble(parts: Parts) -> Result<Self, Error> {
         let Parts {
-            id, tab, workspace, initial_directory, shell, token, home_directory, font_size, cell,
+            id, tab, workspace, initial_directory, shell, interactive_shell, token, home_directory, font_size, cell,
             columns, rows, rect, limits, shell_hooks,
             #[cfg(windows)]
             initial_console_title,
             #[cfg(any(windows, target_os = "linux"))]
             resource_boundary,
-            pty, input, output, stop, discard,
+            pty,
+            #[cfg(unix)]
+            shell_start,
+            input, output, stop, discard,
         } = parts;
         let Terminal_ { vt, query_theme, geometry, cell_geometry, bell, program_reports, claim_nonces, effect_messages, muted, render_hold } =
             Self::terminal(columns, rows, cell, limits, input.clone())?;
@@ -602,7 +868,10 @@ impl Session {
             workspace,
             initial_directory,
             shell,
+            interactive_shell,
             token,
+            owner_extra: Default::default(),
+            checkpoint_shell: None,
             pinned_title: String::new(),
             builtin_title: String::new(),
             home_directory,
@@ -630,6 +899,8 @@ impl Session {
             observer: Default::default(),
             notifications: VecDeque::new(),
             notification_sequence: 0,
+            notification_floor: 0,
+            input_floor: 0,
             clipboard: Default::default(),
             checkpoint: None,
             limits,
@@ -643,6 +914,8 @@ impl Session {
             vt,
             query_theme,
             pty,
+            #[cfg(unix)]
+            shell_start,
             detached: false,
             #[cfg(any(windows, target_os = "linux"))]
             _resource_boundary: resource_boundary,
@@ -666,6 +939,8 @@ impl Session {
             muted,
             render_hold,
             sync: None,
+            output_burst: None,
+            resized_at: None,
             sync_snapshot_generation: 0,
         })
     }
@@ -683,6 +958,10 @@ impl Session {
         let (input, queued) = mpsc::sync_channel::<Vec<u8>>(64);
         held.forward_input(queued);
         let ended = terminal.exit.is_some();
+        #[cfg(unix)]
+        let shell_start = (!ended)
+            .then(|| crate::session_jobs::process_start(held.pid))
+            .flatten();
         #[cfg(windows)]
         let resource_boundary = held_boundary(&held)?;
         let pixel = |n: u16, size: u32| (u32::from(n) * size).min(u16::MAX as u32) as u16;
@@ -696,6 +975,9 @@ impl Session {
             workspace: saved.workspace.clone(),
             initial_directory: saved.initial_directory.clone(),
             shell: saved.shell.clone(),
+            interactive_shell: saved
+                .interactive_shell
+                .unwrap_or_else(|| is_interactive_shell(&saved.shell, &[])),
             token: saved.token.clone(),
             home_directory: saved.home_directory.clone(),
             font_size: saved.font_size,
@@ -713,11 +995,14 @@ impl Session {
             #[cfg(target_os = "linux")]
             resource_boundary: None,
             pty: Pty::Held(held),
+            #[cfg(unix)]
+            shell_start,
             input,
             output,
             stop: Arc::new(AtomicBool::new(false)),
             discard: Arc::new(AtomicBool::new(false)),
         })?;
+        session.owner_extra.clone_from(&saved.extra);
         session.pinned_title.clone_from(&saved.pinned_title);
         session.builtin_title.clone_from(&saved.builtin_title);
         session.logical_extent = saved.logical_extent;
@@ -733,10 +1018,11 @@ impl Session {
         let exact = screen.is_some();
         if let Some(screen) = screen {
             session.muted.set(true);
-            session.feed(&screen);
+            session.restore_fresh_screen(&screen);
         }
         // A reconstructed screen can reset the VT. Only real holder output
         // after that screen may change the saved OSC 7501 records.
+        session.checkpoint_shell.clone_from(&saved.checkpoint_shell);
         session.program_status = saved.program_status.clone();
         session.muted.set(!exact);
         session.feed(&tail);
@@ -747,10 +1033,13 @@ impl Session {
     /// What the next server needs to adopt this session.
     pub fn saved(&self) -> crate::owner_state::SavedSession {
         crate::owner_state::SavedSession {
+            extra: self.owner_extra.clone(),
             id: self.id,
             tab: self.tab,
             workspace: self.workspace.clone(),
             shell: self.shell.clone(),
+            checkpoint_shell: self.checkpoint_shell.clone(),
+            interactive_shell: Some(self.interactive_shell),
             token: self.token.clone(),
             pinned_title: self.pinned_title.clone(),
             builtin_title: self.builtin_title.clone(),
@@ -775,11 +1064,23 @@ impl Session {
     pub fn is_held(&self) -> bool {
         matches!(self.pty, Pty::Held(_))
     }
+    /// A fresh embedded VT already has a clean screen. Replaying the
+    /// checkpoint's RIS here would replace libghostty's embedding defaults
+    /// with standalone defaults, including clearing prompts on resize.
+    fn restore_fresh_screen(&mut self, screen: &[u8]) {
+        self.feed(screen.strip_prefix(b"\x1bc").unwrap_or(screen));
+    }
+
     /// The screen exactly (palette, modes, scrollback, images), as VT for the
     /// next server, after applying whatever output already arrived.
     pub fn handover_screen(&mut self) -> Result<Vec<u8>, Error> {
         while let Ok(bytes) = self.output.try_recv() {
             self.feed(&bytes);
+        }
+        if let Pty::Held(held) = &self.pty {
+            for bytes in held.take_overflow() {
+                self.feed(&bytes);
+            }
         }
         let terminal = crate::checkpoint::capture(&self.vt)?;
         self.images.capture(&self.vt, terminal).map_err(Into::into)
@@ -877,7 +1178,19 @@ impl Session {
         Ok(())
     }
     pub fn scene_ready(&self) -> bool { self.projection.at_boundary() }
+    pub fn publication_deadline(&self) -> Option<std::time::Instant> {
+        self.output_burst.as_ref().map(|b| b.deadline.min(b.quiet))
+    }
+
     pub fn poll(&mut self) {
+        self.poll_at(std::time::Instant::now());
+    }
+
+    pub(crate) fn poll_at(&mut self, now: std::time::Instant) {
+        let mut received = 0;
+        let resizing = self.resized_at.is_some_and(|at| now.saturating_duration_since(at) < RESIZE_ACTIVITY);
+        let mut repaint = false;
+        let mut synchronized = self.sync.is_some();
         // Fairness: noisy terminals cannot starve other workspaces or input.
         let mut drained = false;
         for _ in 0..64 {
@@ -885,7 +1198,30 @@ impl Session {
                 drained = true;
                 break;
             };
-            self.feed(&bytes);
+            received += bytes.len();
+            // A small screen update can span multiple PTY reads. Treat all
+            // escape sequences alike, independent of shell or prompt layout.
+            repaint |= resizing && bytes.contains(&0x1b);
+            synchronized |= self.feed(&bytes);
+        }
+        // Only publication waits. The VT processes input and replies immediately.
+        if synchronized || self.exited || received >= 64 * 1024 {
+            self.output_burst = None;
+        } else if received == 0 {
+            if self.publication_deadline().is_some_and(|deadline| now >= deadline) {
+                self.output_burst = None;
+            }
+        } else if repaint || received >= 1024 || self.output_burst.is_some() {
+            let quiet = now + std::time::Duration::from_millis(1);
+            let burst = self.output_burst.get_or_insert_with(|| OutputBurst {
+                deadline: now + std::time::Duration::from_millis(3), quiet, bytes: 0,
+            });
+            burst.bytes += received;
+            if now >= burst.deadline || now > burst.quiet || burst.bytes >= 64 * 1024 {
+                self.output_burst = None;
+            } else {
+                burst.quiet = quiet;
+            }
         }
         let ended = match &mut self.pty {
             Pty::Local { child, .. } => child.try_wait().ok().flatten().is_some(),
@@ -899,7 +1235,11 @@ impl Session {
         };
         if !self.exited && ended {
             self.clipboard.reset();
+            if self.program_status.reset().status {
+                self.program_status_changed = true;
+            }
             self.exited = true;
+            self.output_burst = None;
             // A program that exits mid-block left its last output final.
             self.sync = None;
             self.revision += 1;
@@ -955,14 +1295,16 @@ impl Session {
         out.extend_from_slice(bytes);
         Some(out)
     }
-    /// Apply one chunk of program output.
-    fn feed(&mut self, bytes: &[u8]) {
+    /// Apply output and report whether explicit synchronized output took over.
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let mut synchronized = self.sync.is_some();
         let redraw = self.prompt_redraw.take().and_then(|above| self.prompt_redraw(above, bytes));
         let bytes = redraw.as_deref().unwrap_or(bytes);
         for piece in sync_pieces(bytes) {
             if self.sync.is_none() && piece.starts_with(SYNC_BEGIN) {
                 self.begin_sync();
             }
+            synchronized |= self.sync.is_some();
             let before = (self.revision, self.scene_generation);
             self.apply(piece);
             if !self.render_hold.get() {
@@ -974,6 +1316,7 @@ impl Session {
                     revision: before.0, generation: before.1, graphics: None, snapshot: None });
             }
         }
+        synchronized || self.sync.is_some()
     }
     /// Records the frame clients keep while the block that starts next runs.
     fn begin_sync(&mut self) {
@@ -994,6 +1337,9 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn scripted_output(&mut self) -> SyncSender<Vec<u8>> {
         let (sender, receiver) = mpsc::sync_channel(64);
+        // Keep draining the real PTY while this test injects output. Otherwise
+        // its reader exits on send failure and macOS can stall in child.wait().
+        self.discard.store(true, Ordering::Relaxed);
         self.output = receiver;
         sender
     }
@@ -1223,6 +1569,13 @@ impl Session {
         self.vt
             .resize(cols, rows, self.cell.0, self.cell.1)?;
         self.sync = None;
+        // A second drag step must not publish a partial repaint or restart
+        // its deadline. The first resize still releases a prior bulk burst.
+        let now = std::time::Instant::now();
+        if !self.resized_at.is_some_and(|at| now.saturating_duration_since(at) < RESIZE_ACTIVITY) {
+            self.output_burst = None;
+        }
+        self.resized_at = Some(now);
         self.columns = cols;
         self.rows = rows;
         self.geometry.set((cols, rows));
@@ -1334,6 +1687,27 @@ impl Session {
             Pty::Held(held) => Some(held.pid),
         }
     }
+    /// Reset OSC 7501 status when a Unix interactive shell has its prompt back
+    /// as the foreground process (e.g. a reporting program crashed or was killed
+    /// without emitting `state=clear`), matching herdr-core's `watch_foreground`.
+    pub fn reset_program_status_at_shell(&mut self, foreground_app: &serde_json::Value) -> bool {
+        if !cfg!(unix) || !self.interactive_shell {
+            return false;
+        }
+        let Some(pid) = self.pid() else { return false; };
+        let at_root = i32::try_from(pid).ok().is_some_and(|root| self.foreground() == Some(root));
+        if !at_root {
+            return false;
+        }
+        // Check the live process identity too: `exec <app>` keeps the shell's
+        // PID and PGID, so only reset while the live root process is a shell.
+        let live_shell = foreground_app["pid"].as_u64() == Some(u64::from(pid))
+            && foreground_app["id"].as_str().is_some_and(is_shell_name);
+        if !live_shell {
+            return false;
+        }
+        self.program_status.reset().status
+    }
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -1351,70 +1725,83 @@ impl Drop for Session {
             // pseudoconsole, and that ends every other attached program.
             #[cfg(windows)]
             Pty::Held(held) => {
-                held.signal(crate::holder_proto::KILL);
+                if !self.exited && held.exit().is_none() {
+                    held.signal(crate::holder_proto::KILL);
+                }
                 held.release();
                 return;
             }
             #[cfg(unix)]
             Pty::Held(held) => {
-                let jobs = crate::session_jobs::Jobs::capture(Some(held.pid));
-                jobs.signal(libc::SIGHUP);
-                // The holder hangs up the shell's group and the foreground job.
-                held.signal(libc::SIGHUP);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-                while held.exit().is_none() && std::time::Instant::now() < deadline {
-                    while self.output.try_recv().is_ok() {}
-                    thread::sleep(std::time::Duration::from_millis(5));
+                if !self.exited && held.exit().is_none() {
+                    let jobs = self
+                        .shell_start
+                        .filter(|start| crate::session_jobs::process_start(held.pid) == Some(*start))
+                        .map(|_| crate::session_jobs::Jobs::capture(Some(held.pid)));
+                    if let Some(jobs) = &jobs {
+                        jobs.signal(libc::SIGHUP);
+                    }
+                    // The holder hangs up the shell's group and the foreground job.
+                    held.signal(libc::SIGHUP);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                    while held.exit().is_none() && std::time::Instant::now() < deadline {
+                        while self.output.try_recv().is_ok() {}
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if held.exit().is_none() {
+                        held.signal(libc::SIGKILL);
+                    }
+                    if let Some(jobs) = &jobs {
+                        jobs.signal(libc::SIGKILL);
+                    }
                 }
-                if held.exit().is_none() {
-                    held.signal(libc::SIGKILL);
-                }
-                jobs.signal(libc::SIGKILL);
                 held.release();
                 return;
             }
         };
-        #[cfg(unix)]
-        let jobs=crate::session_jobs::Jobs::capture(child.process_id());
-        #[cfg(unix)]
-        jobs.signal(libc::SIGHUP);
-        #[cfg(unix)]
-        unsafe {
-            // Closing a pane closes its foreground job as well as its shell.
-            if let Some(pid) = master.process_group_leader() {
-                libc::kill(-pid, libc::SIGHUP);
-            }
-            if let Some(pid) = child.process_id() {
-                libc::kill(-(pid as i32), libc::SIGHUP);
-            }
-        }
-        let _ = child.kill();
-        // portable-pty's Unix kill is SIGHUP. A shell flushing a full PTY can
-        // remain blocked in its HUP handler, so never wait without escalation.
-        #[cfg(unix)]
-        {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-            while child.try_wait().ok().flatten().is_none()
-                && std::time::Instant::now() < deadline
-            {
-                while self.output.try_recv().is_ok() {}
-                thread::sleep(std::time::Duration::from_millis(5));
-            }
-            if child.try_wait().ok().flatten().is_none() {
-                unsafe {
-                    if let Some(group) = master.process_group_leader() {
-                        libc::kill(-group, libc::SIGKILL);
-                    }
-                    if let Some(pid) = child.process_id() {
-                        libc::kill(pid as i32, libc::SIGKILL);
-                    }
+        if !self.exited && matches!(child.try_wait(), Ok(None)) {
+            #[cfg(unix)]
+            let jobs = crate::session_jobs::Jobs::capture(child.process_id());
+            #[cfg(unix)]
+            jobs.signal(libc::SIGHUP);
+            #[cfg(unix)]
+            unsafe {
+                // Closing a pane closes its foreground job as well as its shell.
+                if let Some(pid) = master.process_group_leader() {
+                    libc::kill(-pid, libc::SIGHUP);
+                }
+                if let Some(pid) = child.process_id() {
+                    libc::kill(-(pid as i32), libc::SIGHUP);
                 }
             }
-            // A shell can exit before a background job that ignores HUP.
-            // Its recorded start identity prevents signalling a reused PID.
-            jobs.signal(libc::SIGKILL);
+            let _ = child.kill();
+            // portable-pty's Unix kill is SIGHUP. A shell flushing a full PTY can
+            // remain blocked in its HUP handler, so never wait without escalation.
+            #[cfg(unix)]
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                while matches!(child.try_wait(), Ok(None))
+                    && std::time::Instant::now() < deadline
+                {
+                    while self.output.try_recv().is_ok() {}
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if matches!(child.try_wait(), Ok(None)) {
+                    unsafe {
+                        if let Some(group) = master.process_group_leader() {
+                            libc::kill(-group, libc::SIGKILL);
+                        }
+                        if let Some(pid) = child.process_id() {
+                            libc::kill(pid as i32, libc::SIGKILL);
+                        }
+                    }
+                }
+                // A shell can exit before a background job that ignores HUP.
+                // Its recorded start identity prevents signalling a reused PID.
+                jobs.signal(libc::SIGKILL);
+            }
+            let _ = child.wait();
         }
-        let _ = child.wait();
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -1450,7 +1837,7 @@ mod windows_tests {
             "capability", "graffitty", None, Some(&options)).unwrap();
         let initial = session.cwd().unwrap();
         let report = format!("\x1b]7;file://localhost/{}\x07",
-            directory.to_string_lossy().replace('\\', "/").replace(' ', "t20"));
+            directory.to_string_lossy().replace('\\', "/").replace(' ', "%20"));
         session.vt.vt_write(report.as_bytes());
         assert_eq!(session.cwd().unwrap(), directory);
         std::fs::remove_dir(&directory).unwrap();
@@ -1496,6 +1883,24 @@ mod tests {
             "graffitty", None, None).unwrap();
         s.resize(36, 7).unwrap();
         s
+    }
+
+    #[test]
+    fn a_handover_preserves_the_embedded_resize_policy() {
+        let mut original = reflow_session();
+        original.scripted_output();
+        original.feed(b"earlier output\r\n");
+        let screen = original.handover_screen().unwrap();
+        let mut restored = reflow_session();
+        restored.restore_fresh_screen(&screen);
+        for session in [&mut original, &mut restored] {
+            session.feed(b"\x1b]133;A;cl=m\x07project\r\nclock > \x1b]133;B\x07");
+            for columns in [32, 40, 36] {
+                session.resize(columns, 7).unwrap();
+                let text = session.text(false).unwrap();
+                assert!(text.contains("earlier output") && text.contains("project\nclock >"), "{text:?}");
+            }
+        }
     }
 
     fn replay_prompt_resize(steps: &[(u16, u16, &[u8])]) {
@@ -1595,6 +2000,97 @@ mod tests {
         assert_eq!(session.pid(),pid);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn font_size_increase_and_restore_rewrap_canonical_grid_and_pty_size() {
+        let options = crate::spawn::SpawnOptions {
+            shell: Some("/bin/sh".into()),
+            login: Some(false),
+            ..Default::default()
+        }
+        .prepare("/bin/sh", None)
+        .unwrap();
+        let mut session = Session::new(
+            1,
+            1,
+            "grid-owner-test",
+            "/bin/sh",
+            "private",
+            "capability",
+            "graffitty",
+            None,
+            Some(&options),
+        )
+        .unwrap();
+
+        let probe_pty = |session: &mut Session, tag: &str, cols: u16, rows: u16| {
+            let cmd = format!("printf '{tag}_%s_END\\n' \"$(stty size)\"\n");
+            session.input(cmd.into_bytes()).unwrap();
+            let marker = format!("{tag}_{rows} {cols}_END");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !session.text(false).unwrap().contains(&marker)
+                && std::time::Instant::now() < deadline
+            {
+                session.poll();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(
+                session.text(false).unwrap().contains(&marker),
+                "PTY stty size did not match canonical {cols}x{rows} (missing {marker})"
+            );
+        };
+
+        let initial_font = session.font_size;
+        let initial_cell = session.cell;
+        let initial_metrics = crate::fonts::Metrics {
+            width: initial_cell.0,
+            height: initial_cell.1,
+            baseline: 0.,
+            underline: 0.,
+            thickness: 1.,
+        };
+        session.resize_pixels(800., 480.).unwrap();
+        let initial = (session.columns, session.rows);
+        assert_eq!(
+            initial,
+            (
+                (800. / initial_cell.0 as f64).floor().clamp(f64::from(MIN_COLUMNS), 500.) as u16,
+                (480. / initial_cell.1 as f64).floor().clamp(1., 300.) as u16,
+            )
+        );
+        probe_pty(&mut session, "GRID_INIT", initial.0, initial.1);
+
+        // Larger owner font shrinks both columns and rows and propagates to the PTY.
+        let larger_metrics = crate::fonts::Metrics {
+            width: initial_cell.0 + 4,
+            height: initial_cell.1 + 8,
+            baseline: 0.,
+            underline: 0.,
+            thickness: 1.,
+        };
+        session.configure_font(initial_font + 4, larger_metrics).unwrap();
+        let larger = (session.columns, session.rows);
+        assert!(
+            larger.0 < initial.0 && larger.1 < initial.1,
+            "larger font must shrink grid: {larger:?} vs {initial:?}"
+        );
+        probe_pty(&mut session, "GRID_LARGE", larger.0, larger.1);
+
+        // Restoring the original font size and metrics restores the exact canonical grid.
+        session.configure_font(initial_font, initial_metrics).unwrap();
+        assert_eq!((session.columns, session.rows), initial);
+        probe_pty(&mut session, "GRID_RESTORE", initial.0, initial.1);
+
+        // Claiming a new window shape (700x1100) re-wraps the canonical grid and PTY.
+        session.resize_pixels(700., 1100.).unwrap();
+        let fitted = (session.columns, session.rows);
+        assert!(
+            fitted != initial && fitted.0 < initial.0 && fitted.1 > initial.1,
+            "700x1100 fit should narrow cols and deepen rows: {fitted:?} vs {initial:?}"
+        );
+        probe_pty(&mut session, "GRID_FIT", fitted.0, fitted.1);
+    }
+
     #[test]
     fn title_follows_osc_then_reported_directory_under_pane_and_builtin_pins() {
         let options = crate::spawn::SpawnOptions { shell: Some("/bin/sh".into()),
@@ -1635,6 +2131,112 @@ mod tests {
         }
         assert!(std::mem::take(&mut session.program_status_changed));
         assert_eq!(session.program_status.status.as_ref().unwrap().app, "cargo");
+    }
+
+    #[test]
+    fn command_flags_keep_shell_roots_from_clearing_live_status() {
+        for shell in ["sh", "/bin/bash", "/bin/zsh", "fish", "nu", "dash", "ksh", "tcsh"] {
+            assert!(is_interactive_shell(shell, &[]), "{shell}");
+            for arg in ["-i", "-li", "--login", "--no-config"] {
+                assert!(is_interactive_shell(shell, &[arg.into()]), "{shell} {arg}");
+            }
+            for args in [
+                vec!["-c".into(), "echo".into()],
+                vec!["-cecho".into()],
+                vec!["-ic".into(), "echo".into()],
+                vec!["--command".into(), "echo".into()],
+                vec!["--command=echo".into()],
+                vec!["--commands".into(), "echo".into()],
+                vec!["--commands=echo".into()],
+                vec!["script.sh".into()],
+            ] {
+                assert!(!is_interactive_shell(shell, &args), "{shell} {args:?}");
+            }
+        }
+        for (shell, args, expected) in [
+            ("pwsh.exe", vec!["-ExecutionPolicy", "RemoteSigned", "-STA"], true),
+            ("powershell.exe", vec!["-NoProfile", "-EncodedCommand", "AA=="], false),
+            ("pwsh", vec!["-WorkingDirectory", "C:/Users", "-Fi", "task.ps1"], false),
+            ("bash", vec!["--rcfile", "/tmp/rc", "-i"], true),
+            ("bash", vec!["--rcfile", "/tmp/rc", "-c", "date"], false),
+            ("zsh", vec!["-o"], false),
+            ("zsh", vec!["-o", "interactivecomments"], true),
+            ("nu", vec!["--config", "my config.nu"], true),
+            ("fish", vec!["-C", "set -g flag 1"], true),
+            ("fish", vec!["--init-command", "set -g flag 1", "-c", "date"], false),
+            ("fish", vec!["-C"], false),
+            ("cmd.exe", vec!["/D", "/K"], true),
+            ("cmd.exe", vec!["/k", "echo hello"], false),
+            ("cmd.exe", vec!["/C", "date"], false),
+            ("pwsh", vec!["-Interactive", "-ConfigurationName", "AdminRoles"], true),
+            ("pwsh", vec!["-ConfigurationName"], false),
+            ("pwsh", vec!["-Interactive", "-ConfigurationName", "AdminRoles", "-c", "date"], false),
+        ] {
+            assert_eq!(is_interactive_shell(shell, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()), expected, "{shell} {args:?}");
+        }
+        assert!(!is_interactive_shell("/usr/local/bin/agy", &[]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc_7501_program_status_resets_when_interactive_shell_regains_foreground() {
+        let options = crate::spawn::SpawnOptions { shell: Some("/bin/sh".into()),
+            login: Some(false), ..Default::default() }.prepare("/bin/sh", None).unwrap();
+        let mut session = Session::new(1, 1, "status-reset-shell", "/bin/sh", "private", "capability",
+            "graffitty", None, Some(&options)).unwrap();
+        assert!(session.interactive_shell);
+        session.input(b"printf '\\033]7501;state=working:app=antigravity\\007'\n".to_vec()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while session.program_status.word() != Some("working") && std::time::Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.program_status.word(), Some("working"));
+        let pid = session.pid().unwrap();
+        // `exec agy` keeps the shell PID/PGID; a non-shell live process must not reset.
+        assert!(!session.reset_program_status_at_shell(&serde_json::json!({"id": "antigravity", "pid": pid})));
+        assert_eq!(session.program_status.word(), Some("working"));
+        // A child process in another PID must not reset.
+        assert!(!session.reset_program_status_at_shell(&serde_json::json!({"id": "sh", "pid": pid + 1})));
+        assert_eq!(session.program_status.word(), Some("working"));
+        // Returning to the interactive root shell clears stale OSC 7501 status and advances the turn.
+        assert!(session.reset_program_status_at_shell(&serde_json::json!({"id": "sh", "pid": pid})));
+        assert!(session.program_status.status.is_none());
+        assert_eq!(session.program_status.turn, 1);
+        assert!(!session.reset_program_status_at_shell(&serde_json::json!({"id": "sh", "pid": pid})));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc_7501_program_status_resets_on_pty_exit() {
+        let options = crate::spawn::SpawnOptions {
+            shell: Some("/bin/sh".into()),
+            args: vec!["-c".into(), "printf '\\033]7501;state=working:app=antigravity\\007'; sleep 0.2".into()],
+            login: Some(false),
+            ..Default::default()
+        }.prepare("/bin/sh", None).unwrap();
+        let mut session = Session::new(1, 1, "status-reset-exit", "/bin/sh", "private", "capability",
+            "graffitty", None, Some(&options)).unwrap();
+        assert!(!session.interactive_shell);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while session.program_status.word() != Some("working") && std::time::Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.program_status.word(), Some("working"));
+        let _ = std::mem::take(&mut session.program_status_changed);
+        let pid = session.pid().unwrap();
+        // A `-c` command wrapper never clears live status before the PTY exits.
+        assert!(!session.reset_program_status_at_shell(&serde_json::json!({"id": "sh", "pid": pid})));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !session.exited && std::time::Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(session.exited);
+        assert!(session.program_status.status.is_none());
+        assert_eq!(session.program_status.turn, 1);
+        assert!(session.program_status_changed);
     }
 
     #[cfg(unix)]
@@ -1933,5 +2535,396 @@ mod tests {
                 assert!(session.history().unwrap().contains("RESET_READY"));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_shell_keeps_symlink_path_while_launch_uses_canonical_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = std::env::temp_dir().join(format!("graffitty-shell-link-{}", uuid::Uuid::new_v4()));
+        let cellar_bin = root.join("Cellar/zsh/5.9/bin");
+        let stable_bin = root.join("bin");
+        let nvim_cellar = root.join("Cellar/neovim/0.10/bin");
+        std::fs::create_dir_all(&cellar_bin).unwrap();
+        std::fs::create_dir_all(&stable_bin).unwrap();
+        std::fs::create_dir_all(&nvim_cellar).unwrap();
+
+        let make_exec = |path: &std::path::Path| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let cellar_zsh = cellar_bin.join("zsh");
+        make_exec(&cellar_zsh);
+        let stable_zsh = stable_bin.join("zsh");
+        symlink(&cellar_zsh, &stable_zsh).unwrap();
+        let canonical_zsh = std::fs::canonicalize(&cellar_zsh).unwrap();
+
+        let cellar_nvim = nvim_cellar.join("nvim");
+        make_exec(&cellar_nvim);
+        let stable_nvim = stable_bin.join("nvim");
+        symlink(&cellar_nvim, &stable_nvim).unwrap();
+
+        // Explicit symlink path: prepare() canonicalizes for launch, while stable_shell_path
+        // and checkpoint_shell retain the upgrade-safe symlink.
+        let explicit = crate::spawn::SpawnOptions {
+            shell: Some(stable_zsh.to_string_lossy().into_owned()),
+            args: vec!["-f".into()],
+            login: Some(true),
+            ..Default::default()
+        };
+        let prepared = explicit.prepare("/bin/sh", None).unwrap();
+        assert_eq!(prepared.shell, canonical_zsh);
+        let stable = stable_shell_path(&explicit, "/bin/sh", &prepared.shell);
+        assert_eq!(std::path::Path::new(&stable), stable_zsh.as_path());
+        assert_ne!(std::path::Path::new(&stable), canonical_zsh.as_path());
+        assert_eq!(
+            checkpoint_shell(&explicit, &stable, &prepared, true),
+            Some(graffitty_protocol::spawn::CheckpointShell {
+                program: stable.clone(),
+                args: vec!["-f".into()],
+                login: true,
+            })
+        );
+        // One-shot command still strips args while keeping the stable shell path.
+        assert_eq!(
+            checkpoint_shell(&explicit, &stable, &prepared, false),
+            Some(graffitty_protocol::spawn::CheckpointShell {
+                program: stable.clone(),
+                args: vec![],
+                login: true,
+            })
+        );
+
+        // Bare command resolved via PATH keeps the symlink entry, not the Cellar target.
+        let via_path = crate::spawn::SpawnOptions {
+            shell: Some("zsh".into()),
+            login: Some(false),
+            env: [(
+                "PATH".into(),
+                std::env::join_paths([&stable_bin]).unwrap().to_string_lossy().into_owned(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let prepared_path = via_path.prepare("/bin/sh", None).unwrap();
+        assert_eq!(prepared_path.shell, canonical_zsh);
+        assert_eq!(
+            std::path::PathBuf::from(stable_shell_path(&via_path, "/bin/sh", &prepared_path.shell)),
+            stable_zsh
+        );
+
+        // Relative symlink path is absolutized against cwd without dereferencing symlinks.
+        assert_eq!(
+            std::path::PathBuf::from(resolve_stable_shell_path(
+                "./bin/zsh",
+                None,
+                Some(&root),
+                &canonical_zsh,
+                false,
+            )),
+            stable_zsh
+        );
+
+        // Non-shell symlink does not produce a checkpoint_shell.
+        let non_shell = crate::spawn::SpawnOptions {
+            shell: Some(stable_nvim.to_string_lossy().into_owned()),
+            login: Some(false),
+            ..Default::default()
+        };
+        let prepared_nvim = non_shell.prepare("/bin/sh", None).unwrap();
+        let stable_non_shell = stable_shell_path(&non_shell, "/bin/sh", &prepared_nvim.shell);
+        assert_eq!(std::path::Path::new(&stable_non_shell), stable_nvim.as_path());
+        assert_eq!(checkpoint_shell(&non_shell, &stable_non_shell, &prepared_nvim, false), None);
+
+        // Explicit checkpoint_shell (e.g. from a restore launcher script) is preserved verbatim.
+        let preserved = graffitty_protocol::spawn::CheckpointShell {
+            program: "/opt/homebrew/bin/zsh".into(),
+            args: vec!["-f".into()],
+            login: true,
+        };
+        let restore_opts = crate::spawn::SpawnOptions {
+            checkpoint_shell: Some(preserved.clone()),
+            ..non_shell
+        };
+        assert_eq!(
+            checkpoint_shell(&restore_opts, &stable_non_shell, &prepared_nvim, false),
+            Some(preserved)
+        );
+
+        // If the requested path does not resolve to the prepared executable, fall back safely.
+        assert_eq!(
+            std::path::PathBuf::from(resolve_stable_shell_path(
+                &stable_zsh.to_string_lossy(),
+                None,
+                None,
+                &prepared_nvim.shell,
+                false,
+            )),
+            prepared_nvim.shell
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_with_recorded_shell_preserves_stable_path_while_launching_canonical_binary() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("graffitty-session-link-{}", uuid::Uuid::new_v4()));
+        let stable_bin = root.join("bin");
+        std::fs::create_dir_all(&stable_bin).unwrap();
+        let stable_sh = stable_bin.join("sh");
+        symlink("/bin/sh", &stable_sh).unwrap();
+
+        let effective = crate::spawn::SpawnOptions {
+            shell: Some(stable_sh.to_string_lossy().into_owned()),
+            login: Some(false),
+            ..Default::default()
+        };
+        let prepared = effective.prepare("/bin/sh", None).unwrap();
+        assert_eq!(prepared.shell, std::fs::canonicalize("/bin/sh").unwrap());
+        let stable = stable_shell_path(&effective, "/bin/sh", &prepared.shell);
+        assert_eq!(std::path::Path::new(&stable), stable_sh.as_path());
+
+        let session = Session::new_with_font(
+            1,
+            1,
+            "stable-shell-test",
+            "/bin/sh",
+            "private",
+            "capability",
+            "graffitty",
+            None,
+            Some(&prepared),
+            Some(&stable),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(std::path::Path::new(&session.shell), stable_sh.as_path());
+        assert!(session.interactive_shell);
+        assert_eq!(
+            checkpoint_shell(&effective, &session.shell, &prepared, session.interactive_shell),
+            Some(graffitty_protocol::spawn::CheckpointShell {
+                program: stable,
+                args: vec![],
+                login: false,
+            })
+        );
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A moved terminal's viewers resume after its history; one that never
+    /// moved still delivers its first event; a later event always goes out.
+    #[test]
+    fn delivery_resumes_after_a_session_move_without_dropping_later_events() {
+        // Never moved: a client without a cursor gets sequence 1 onward.
+        assert_eq!(resume_after(None, 0), 0);
+        // Moved at sequence 5: a destination viewer without a cursor skips 1..=5.
+        assert_eq!(resume_after(None, 5), 5);
+        // A cursor kept from before the pane left and came back is stale.
+        assert_eq!(resume_after(Some(2), 5), 5);
+        // A client already past the move keeps its own place.
+        assert_eq!(resume_after(Some(7), 5), 7);
+        let history: Vec<u64> = (1..=8).collect();
+        let delivered: Vec<_> = history.iter().filter(|seq| **seq > resume_after(None, 5)).collect();
+        assert_eq!(delivered, [&6, &7, &8]);
+    }
+
+    #[test]
+    fn a_moved_terminal_sets_its_floor_at_its_current_sequences() {
+        let mut s = reflow_session();
+        s.notification_sequence = 4;
+        s.input_sequence = 9;
+        assert_eq!((s.notification_cursor(None), s.input_cursor(None)), (0, 0));
+        s.moved_session();
+        assert_eq!((s.notification_cursor(None), s.input_cursor(None)), (4, 9));
+        assert_eq!((s.notification_cursor(Some(1)), s.input_cursor(Some(3))), (4, 9));
+        // Events after the move are delivered: a cursor at the floor is below them.
+        s.notification_sequence = 5;
+        assert!(s.notification_sequence > s.notification_cursor(None));
+        assert_eq!(s.notification_cursor(Some(5)), 5);
+    }
+
+    #[test]
+    fn handover_screen_captures_backlogged_held_output_after_goodbye() {
+        use crate::holder_proto as proto;
+        use std::os::unix::net::UnixStream;
+
+        let (mut holder_side, server_side) = UnixStream::pair().unwrap();
+        let total_chunks = 300usize;
+        let fake_holder = thread::spawn(move || {
+            let (kind, _, _) = proto::read(&mut holder_side).unwrap().unwrap();
+            assert_eq!(kind, proto::HELLO);
+            let welcome = proto::Welcome {
+                version: proto::VERSION,
+                instance: "test-holder".into(),
+                pid: std::process::id(),
+                build: crate::holder_link::build_id(),
+                previous: "handover".into(),
+                terminals: vec![proto::HeldTerminal {
+                    id: 1,
+                    pid: std::process::id(),
+                    tty: String::new(),
+                    job: String::new(),
+                    cols: 80,
+                    rows: 24,
+                    exit: None,
+                }],
+            };
+            holder_side.write_all(&proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
+            holder_side.write_all(&proto::frame(proto::TAIL, 1, &[])).unwrap();
+            for i in 0..total_chunks {
+                holder_side
+                    .write_all(&proto::frame(proto::OUTPUT, 1, format!("line-{i}\r\n").as_bytes()))
+                    .unwrap();
+            }
+            while let Some((kind, _, payload)) = proto::read(&mut holder_side).unwrap() {
+                if kind == proto::GOODBYE {
+                    assert_eq!(proto::parse::<proto::Goodbye>(&payload).unwrap(), proto::Goodbye::Handover);
+                    holder_side.write_all(&proto::frame(proto::BYE, 0, &[])).unwrap();
+                    break;
+                }
+            }
+        });
+
+        let template = reflow_session();
+        let mut saved = template.saved();
+        saved.id = 1;
+        let metrics = crate::fonts::Metrics { width: 8, height: 16, baseline: 0., underline: 0., thickness: 1. };
+        let mut holders = Holders::new(std::path::Path::new("/tmp/session-handover.json"), Vec::new());
+        let adopted = holders.take_over_for_test(server_side, true).unwrap().pop().unwrap();
+        let mut session = Session::adopt(&saved, adopted, metrics, Some(Vec::new())).unwrap();
+        session.detached = true;
+
+        thread::sleep(std::time::Duration::from_millis(50));
+        holders.goodbye(proto::Goodbye::Handover);
+        fake_holder.join().unwrap();
+
+        let screen = session.handover_screen().unwrap();
+        let mut restored = reflow_session();
+        restored.resize(80, 24).unwrap();
+        restored.restore_fresh_screen(&screen);
+        let text = restored.text(true).unwrap();
+        assert!(text.contains("line-0"), "{text:?}");
+        assert!(text.contains(&format!("line-{}", total_chunks - 1)), "{text:?}");
+        drop(template);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn dropping_exited_or_reused_held_session_does_not_signal_unrelated_pid() {
+        use crate::holder_proto as proto;
+        use std::os::unix::net::UnixStream;
+
+        let options = crate::spawn::SpawnOptions {
+            shell: Some("/bin/sh".into()),
+            login: Some(false),
+            ..Default::default()
+        }
+        .prepare("/bin/sh", None)
+        .unwrap();
+        let survivor = Session::new(
+            2,
+            2,
+            "pid-reuse-test",
+            "/bin/sh",
+            "private",
+            "capability",
+            "graffitty",
+            None,
+            Some(&options),
+        )
+        .unwrap();
+        let survivor_pid = survivor.pid().unwrap();
+
+        // Case 1: exited held terminal whose PID now belongs to `survivor`.
+        let (mut holder_side, server_side) = UnixStream::pair().unwrap();
+        let fake_holder = thread::spawn(move || {
+            let (kind, _, _) = proto::read(&mut holder_side).unwrap().unwrap();
+            assert_eq!(kind, proto::HELLO);
+            let welcome = proto::Welcome {
+                version: proto::VERSION,
+                instance: "test-exited".into(),
+                pid: std::process::id(),
+                build: crate::holder_link::build_id(),
+                previous: "handover".into(),
+                terminals: vec![proto::HeldTerminal {
+                    id: 10,
+                    pid: survivor_pid,
+                    tty: String::new(),
+                    job: String::new(),
+                    cols: 80,
+                    rows: 24,
+                    exit: Some(proto::Exit { code: Some(0), signal: None }),
+                }],
+            };
+            holder_side.write_all(&proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
+            holder_side.write_all(&proto::frame(proto::TAIL, 10, &[])).unwrap();
+            let mut saw_release = false;
+            while let Some((kind, id, _)) = proto::read(&mut holder_side).unwrap() {
+                assert_ne!(kind, proto::SIGNAL, "exited held session must not send SIGNAL");
+                if kind == proto::RELEASE && id == 10 {
+                    saw_release = true;
+                    break;
+                }
+            }
+            assert!(saw_release);
+        });
+        let mut saved = survivor.saved();
+        saved.id = 10;
+        let metrics = crate::fonts::Metrics { width: 8, height: 16, baseline: 0., underline: 0., thickness: 1. };
+        let mut holders = Holders::new(std::path::Path::new("/tmp/session-exited.json"), Vec::new());
+        let adopted = holders.take_over_for_test(server_side, true).unwrap().pop().unwrap();
+        let session = Session::adopt(&saved, adopted, metrics.clone(), Some(Vec::new())).unwrap();
+        drop(session);
+        fake_holder.join().unwrap();
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(unsafe { libc::kill(survivor_pid as i32, 0) }, 0, "Exited held session killed reused PID");
+
+        // Case 2: held terminal before EXITED arrives, with mismatched recorded start time.
+        let (mut holder_side, server_side) = UnixStream::pair().unwrap();
+        let fake_holder = thread::spawn(move || {
+            let (kind, _, _) = proto::read(&mut holder_side).unwrap().unwrap();
+            assert_eq!(kind, proto::HELLO);
+            let welcome = proto::Welcome {
+                version: proto::VERSION,
+                instance: "test-reused".into(),
+                pid: std::process::id(),
+                build: crate::holder_link::build_id(),
+                previous: "handover".into(),
+                terminals: vec![proto::HeldTerminal {
+                    id: 11,
+                    pid: survivor_pid,
+                    tty: String::new(),
+                    job: String::new(),
+                    cols: 80,
+                    rows: 24,
+                    exit: None,
+                }],
+            };
+            holder_side.write_all(&proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
+            holder_side.write_all(&proto::frame(proto::TAIL, 11, &[])).unwrap();
+            while let Some((kind, id, _)) = proto::read(&mut holder_side).unwrap() {
+                if kind == proto::RELEASE && id == 11 {
+                    break;
+                }
+            }
+        });
+        saved.id = 11;
+        let mut holders = Holders::new(std::path::Path::new("/tmp/session-reused.json"), Vec::new());
+        let adopted = holders.take_over_for_test(server_side, true).unwrap().pop().unwrap();
+        let mut session = Session::adopt(&saved, adopted, metrics, Some(Vec::new())).unwrap();
+        assert!(session.shell_start.is_some());
+        session.shell_start = session.shell_start.map(|(sec, usec)| (sec ^ 1, usec));
+        drop(session);
+        fake_holder.join().unwrap();
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(unsafe { libc::kill(survivor_pid as i32, 0) }, 0, "Stale shell_start killed reused PID");
+        drop(survivor);
     }
 }

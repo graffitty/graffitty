@@ -57,6 +57,37 @@ extern "C" fn graffitty_trackpad_event(
     Input::singleton().parse_input_event(&event);
 }
 
+/// Direct Sidecar contacts use the same window and pixel coordinates as pinch.
+#[unsafe(no_mangle)]
+extern "C" fn graffitty_screen_touch(
+    window: *mut std::ffi::c_void, width: f64, height: f64,
+    index: i32, phase: i32, x: f64, y: f64, dx: f64, dy: f64,
+) {
+    use godot::classes::{InputEventScreenDrag, InputEventScreenTouch};
+    if width <= 0. || height <= 0. { return; }
+    let Some((id, point)) = godot_window(window, width, height) else { return; };
+    match phase {
+        1 => {
+            let mut drag = InputEventScreenDrag::new_gd();
+            drag.set_window_id(i64::from(id));
+            drag.set_index(index);
+            drag.set_position(point(x, y));
+            drag.set_relative(point(dx, dy));
+            Input::singleton().parse_input_event(&drag);
+        }
+        0 | 2 | 3 => {
+            let mut touch = InputEventScreenTouch::new_gd();
+            touch.set_window_id(i64::from(id));
+            touch.set_index(index);
+            touch.set_position(point(x, y));
+            touch.set_pressed(phase == 0);
+            touch.set_canceled(phase == 3);
+            Input::singleton().parse_input_event(&touch);
+        }
+        _ => {}
+    }
+}
+
 /// NSEventPhase, as named in Chromium scroll input.
 fn phase_name(phase: u64) -> Option<&'static str> {
     match phase {

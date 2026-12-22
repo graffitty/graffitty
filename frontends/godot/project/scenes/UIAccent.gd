@@ -53,7 +53,15 @@ static func apply(theme: Theme) -> void:
 		var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><g fill="none" stroke="#9aa9b9" stroke-width="2" opacity="%s">%%s</g></svg>' % ("0.45" if disabled else "1")
 		var square := DPITexture.create_from_string(svg % '<rect x="2" y="2" width="12" height="12" rx="2"/>')
 		var circle := DPITexture.create_from_string(svg % '<circle cx="8" cy="8" r="6"/>')
-		for kind in ["CheckBox", "Tree", "PopupMenu"]:
+		for kind in ["CheckBox", "Tree"]:
 			theme.set_icon("unchecked" + suffix, kind, square)
-		for kind in ["CheckBox", "PopupMenu"]:
-			theme.set_icon("radio_unchecked" + suffix, kind, circle)
+		theme.set_icon("radio_unchecked" + suffix, "CheckBox", circle)
+		# Match the 12-point menu face inside a 16-point cell on every display.
+		var mark := '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><g opacity="%s">%%s</g></svg>' % ("0.45" if disabled else "1")
+		var box := '<rect x="2" y="2" width="12" height="12" rx="2" fill="#%s"/>' % ACCENT.to_html(false)
+		var tick := '<path transform="translate(3 3) scale(.416667)" d="M20 6 9 17l-5-5" fill="none" stroke="#242830" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'
+		var radio := '<g fill="#%s"><circle cx="8" cy="8" r="5" fill="none" stroke="#%s" stroke-width="2"/><circle cx="8" cy="8" r="2"/></g>' % [ACCENT.to_html(false), ACCENT.to_html(false)]
+		theme.set_icon("checked" + suffix, "PopupMenu", DPITexture.create_from_string(mark % (box + tick)))
+		theme.set_icon("radio_checked" + suffix, "PopupMenu", DPITexture.create_from_string(mark % radio))
+		theme.set_icon("unchecked" + suffix, "PopupMenu", DPITexture.create_from_string(svg % '<rect x="3" y="3" width="10" height="10" rx="1"/>'))
+		theme.set_icon("radio_unchecked" + suffix, "PopupMenu", DPITexture.create_from_string(svg % '<circle cx="8" cy="8" r="5"/>'))

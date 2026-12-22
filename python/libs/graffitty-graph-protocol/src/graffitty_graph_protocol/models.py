@@ -129,6 +129,7 @@ class Event(Incoming):
     run_id: str = Field(min_length=1)
     type: str
     source: str
+    source_agent: str | None = None
     target: str
     source_port: str
     target_port: str

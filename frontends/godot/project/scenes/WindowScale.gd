@@ -59,9 +59,15 @@ func _mapped() -> void:
 
 
 static func native_owner(target: Window) -> Window:
-	var owner := target.get_parent().get_window()
-	while owner.is_embedded():
-		owner = owner.get_parent().get_window()
+	var parent := target.get_parent()
+	if parent == null: return target
+	var owner: Window = parent as Window if parent is Window else parent.get_window()
+	if owner == null: return target
+	while owner.is_embedded() and owner.get_parent() != null:
+		var next_parent := owner.get_parent()
+		var next_owner: Window = next_parent as Window if next_parent is Window else next_parent.get_window()
+		if next_owner == null: break
+		owner = next_owner
 	return owner
 
 

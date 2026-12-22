@@ -1,6 +1,7 @@
 extends VBoxContainer
 const DesktopText := preload("res://scenes/DesktopText.gd")
 signal close_session_requested
+signal menu_requested
 ## Reusable default chrome; ChromiumSession owns all page state and commands.
 var session: Node
 ## Find in page: 0 opens the find bar, 1 goes to the next match, -1 the previous.
@@ -14,8 +15,14 @@ var info := Label.new()
 var back: Button
 var forward: Button
 var reload: Button
-var info_button: Button
 var native_button: Button
+var menu_button: Button
+## More options for hosts that do not build their own toolbar menu.
+var options_menu: PopupMenu
+## The More options item that shows or hides the session information line.
+const SESSION_INFO_ID := 100
+## Touch builds have no native Chrome window to open the tabs in.
+var touch_controls := preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 var _signature := ""
 var _icons: Dictionary = { }
 var _loading := false
@@ -47,7 +54,7 @@ func icon(kind: String) -> Texture2D:
 		"forward": '<path d="m7 3 5 5-5 5M12 8H3"/>',
 		"reload": '<path d="M13 6a5 5 0 1 0 0 4M13 2v4H9"/>',
 		"external": '<path d="M9 2h5v5M14 2 7 9M6 3H3v10h10v-3"/>',
-		"info": '<circle cx="8" cy="8" r="6"/><path d="M8 7v5M8 4v1"/>',
+		"more": '<circle cx="8" cy="3.5" r="1.2" fill="#d9e1ef" stroke="none"/><circle cx="8" cy="8" r="1.2" fill="#d9e1ef" stroke="none"/><circle cx="8" cy="12.5" r="1.2" fill="#d9e1ef" stroke="none"/>',
 		"globe": '<circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.5" ry="6"/><path d="M2 8h12"/>',
 	}
 	var image := Image.new()
@@ -165,6 +172,7 @@ func _ready() -> void:
 	address.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	address.custom_minimum_size = Vector2(100, 32)
 	address.placeholder_text = "Enter URL"
+	address.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_URL
 	address.text_submitted.connect(_navigate)
 	navigation.add_child(address)
 	native_button = _button(
@@ -176,13 +184,11 @@ func _ready() -> void:
 				session.open_native(),
 	)
 	native_button.visible = false
-	info_button = _button(
+	menu_button = _button(
 		navigation,
-		"info",
-		"Session information · sandbox disabled",
-		func():
-			info.visible = not info.visible
-			visual_revision += 1,
+		"more",
+		"More options",
+		_open_options,
 	)
 	info.add_theme_font_size_override("font_size", DesktopText.size(11))
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -269,8 +275,9 @@ func _new_tab() -> void:
 		_notice = ""
 		session.command("tab-new")
 		session.command("chrome-state")
-		address.grab_focus()
-		address.clear()
+		if visible:
+			address.grab_focus()
+			address.clear()
 
 
 func _close_tab(id: int) -> void:
@@ -319,6 +326,8 @@ func handle_shortcut(event: InputEventKey) -> bool:
 		return false
 	match event.keycode:
 		KEY_L:
+			if not visible:
+				return false
 			address.grab_focus()
 			address.select_all()
 		KEY_T:
@@ -351,7 +360,7 @@ func _navigate(text: String) -> void:
 		return
 	_notice = ""
 	_hide_suggestions()
-	address.release_focus()
+	if address.has_focus(): address.release_focus()
 	# Chrome's own omnibox resolves the text: a URL, or a search with the
 	# profile's default engine. The server rejects non-http(s) results.
 	var target := session
@@ -361,7 +370,7 @@ func _navigate(text: String) -> void:
 	if result.has("error"):
 		var error: Variant = result.error
 		_notice = str(error.get("message", "Chromium could not open the address")) if error is Dictionary else str(error)
-		info.show()
+		_show_session_info()
 	session.command("chrome-state")
 
 
@@ -463,12 +472,14 @@ func refresh(next: Node) -> void:
 		_queued_url = ""
 		_notice = ""
 	session = next
-	_native_wanted = is_instance_valid(session) and session.can_open_native()
+	_native_wanted = not touch_controls and is_instance_valid(session) and session.can_open_native()
 	var show_native: bool = _native_wanted and not _fitted_out.has(native_button)
 	if native_button.visible != show_native:
 		native_button.visible = show_native
 		visual_revision += 1
 		_fit_navigation()
+	if menu_button != null:
+		menu_button.accessibility_name = tr("More options")
 	if not is_instance_valid(session):
 		return
 	if _new_tab_from >= 0 and not session.selected_page_id in _new_tab_ids:
@@ -481,7 +492,7 @@ func refresh(next: Node) -> void:
 		_new_tab_from = -1
 		_queued_url = ""
 		_notice = "New tab did not become ready. Please try again."
-		info.show()
+		_show_session_info()
 	var signature := _signature
 	if not "chrome_revision" in session or _revision != session.chrome_revision:
 		if "chrome_revision" in session:
@@ -515,20 +526,75 @@ func refresh(next: Node) -> void:
 	]
 	if session.chromium_ready and not session.sandbox_enabled:
 		info.text += " · " + tr("sandbox disabled")
-	info_button.tooltip_text = info.text
 	if not _notice.is_empty():
 		info.text = _notice
 	if not session.failure_reason.is_empty():
 		info.text = session.failure_reason
-		info_button.tooltip_text = info.text
-		if not info.visible:
-			info.show()
-			visual_revision += 1
+		_show_session_info()
+
+
+## Errors open the session information line without a menu click.
+func _show_session_info() -> void:
+	if not info.visible:
+		info.show()
+		visual_revision += 1
+
+
+func toggle_session_info() -> void:
+	info.visible = not info.visible
+	visual_revision += 1
+
+
+## Adds this toolbar's own More options items to a host's menu.
+func add_options(menu: PopupMenu) -> void:
+	menu.add_check_item(tr("Session information"), SESSION_INFO_ID)
+	menu.set_item_checked(menu.get_item_index(SESSION_INFO_ID), info.visible)
+
+
+## Handles an item from add_options; false for the host's own items.
+func options_action(id: int) -> bool:
+	if id != SESSION_INFO_ID:
+		return false
+	toggle_session_info()
+	return true
+
+
+## Presentation hosts build the menu around add_options; others get it here.
+func _open_options() -> void:
+	if _presentation_supported:
+		menu_requested.emit()
+		return
+	preload("res://scenes/input/PointerPopup.gd").open(_own_options())
+
+
+func _own_options() -> PopupMenu:
+	if options_menu == null:
+		var layer := CanvasLayer.new()
+		layer.layer = preload("res://scenes/WorkspaceLayers.gd").Order.MENU
+		add_child(layer)
+		options_menu = PopupMenu.new()
+		options_menu.name = "ChromiumOptionsMenu"
+		options_menu.prefer_native_menu = false
+		options_menu.id_pressed.connect(options_action)
+		# Retained hosts (the 3D surface) redraw the toolbar on revisions.
+		options_menu.visibility_changed.connect(func(): visual_revision += 1)
+		layer.add_child(options_menu)
+		preload("res://scenes/PopupChrome.gd").apply(options_menu)
+	options_menu.clear()
+	add_options(options_menu)
+	return options_menu
+
 
 ## Whether this session offers opening its tabs in a native browser window.
 var _native_wanted := false
+## Whether the host pane builds the three-dot menu, with presentation mode.
+var _presentation_supported := false
 ## Navigation buttons that left because the pane is narrower than the toolbar.
 var _fitted_out := {}
+
+
+func set_presentation_supported(enabled: bool) -> void:
+	_presentation_supported = enabled
 
 
 ## A pane narrower than the whole toolbar keeps the address field inside it.
@@ -539,9 +605,10 @@ func _fit_navigation() -> void:
 	var parent := get_parent_control()
 	if parent == null or back == null: return
 	var available := parent.size.x - 16.0
-	var leaving: Array[Button] = [native_button, info_button, forward, back, reload]
+	var leaving: Array[Button] = [native_button, forward, back, reload, menu_button]
 	var wanted := func(button: Button) -> bool:
-		return _native_wanted if button == native_button else true
+		if button == native_button: return _native_wanted
+		return true
 	var fitted := {}
 	for step in leaving.size() + 1:
 		var needed := address.custom_minimum_size.x

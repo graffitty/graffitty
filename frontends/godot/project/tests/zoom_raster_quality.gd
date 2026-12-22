@@ -1,6 +1,24 @@
 extends "res://tests/session_effects_smoke.gd"
 ## Run with tests/godot/test_session_effects.py --case raster.
 
+## Each grid the server sent, tagged with the phase it arrived in.
+var grid_log: Array[String] = []
+var phase := "attach"
+
+## The grid the terminal control's size holds at its cell size.
+func fit_grid(term: Control) -> Vector2i:
+	var cell: Vector2 = term.get_cell_size()
+	if cell.x <= 0.0 or cell.y <= 0.0: return Vector2i.ZERO
+	var pad: Vector2 = (term.grid_pixel_size(1, 1) - cell) * 0.5
+	return Vector2i(((term.size - pad * 2.0) / cell).floor())
+
+## Grid, font and layout facts for a failure message.
+func metrics(host: Node, pair: Dictionary) -> String:
+	var term: Control = pair.term
+	var settled: bool = host.session_backend.layout_settled(host) if host.session_backend != null else true
+	return "grid %s font %d cell %s control %s fits %s settled %s window %s" % [term.get_grid_size(),
+		term.get_live_font_size(), term.get_cell_size(), term.size, fit_grid(term), settled, root.size]
+
 func run() -> void:
 	if OS.get_environment("GRAFFITTY_EFFECT_FIXTURE") != "1":
 		printerr("Requires an isolated session-effects fixture")
@@ -19,13 +37,33 @@ func run() -> void:
 	var view: Control = host.workspace_view
 	world.set_process(false)
 	var pair: Dictionary = host.sessions[host.active_session_id]
+	pair.term.grid_resized.connect(func(cols, rows): grid_log.append("%s:%dx%d" % [phase, cols, rows]))
 	var shell_command := "printf '\\033[2J\\033[12;1HZoom quality: ABC xyz 0123456789\\033[13;20H'; read -r done"
 	if OS.get_name() == "Windows":
 		shell_command = "[Console]::Write(\"`e[2J`e[12;1HZoom quality: ABC xyz 0123456789`e[13;20H\"); [Console]::ReadLine()"
 	client.connection.send_input(host.active_session_id, (shell_command + "\r").to_utf8_buffer())
 	check(await until(func(): return pair.term.get_cursor_cell() == Vector2i(19, 12)), "Shell fixture is ready")
+	var backing: float = view.get_viewport().get_final_transform().get_scale().x
+	var base_density := ceilf(maxf(backing, 1.0) * 2.0) / 2.0
+	# The baseline is the first layout the server confirmed for this window:
+	# every edit applied, the window no longer resizing and the pane's raster
+	# matching its layout. Grids before that are the first layout arriving.
+	phase = "layout"
+	var shown := { 'window': Vector2i.ZERO }
+	var usable := func() -> bool:
+		var pane: Control = view.panes.get(host.pane_focus)
+		var window := root.size
+		var steady: bool = window == shown.window
+		shown.window = window
+		return (steady and pane != null and pair.term.get_grid_size() != Vector2i.ZERO
+			and (host.session_backend == null or host.session_backend.layout_settled(host))
+			and pair.vp.size == Vector2i(pane._layout_region.size * base_density))
+	check(await until(usable), "The server's layout for this window arrives before capture: " + metrics(host, pair))
 	var grid: Vector2i = pair.term.get_grid_size()
 	var font: int = pair.term.get_live_font_size()
+	var baseline := metrics(host, pair)
+	var settled_at := grid_log.size()
+	print("Baseline %s after grids %s" % [baseline, grid_log])
 	world.fx_last_key = -1e8
 	world.fx_cfg.set_option("scene.camera", "zoom_mode", "typing")
 	world.fx_cfg.set_option("scene.camera", "dof_blur_amount", 0.0)
@@ -38,9 +76,8 @@ func run() -> void:
 			if event is InputEventMouseButton:
 				received.point = event.position,
 	)
-	var backing: float = view.get_viewport().get_final_transform().get_scale().x
-	var base_density := ceilf(maxf(backing, 1.0) * 2.0) / 2.0
 	for zoom in [1.0, 2.0, 4.0, 6.0, 1.0]:
+		phase = "%.0fx" % zoom
 		world.fx_cfg.set_option("state.idle", "camera.zoom", zoom)
 		for i in 180:
 			world._fx_step(1.0 / 60)
@@ -64,7 +101,8 @@ func run() -> void:
 			)
 		check(
 			pair.term.get_grid_size() == grid and pair.term.get_live_font_size() == font,
-			'%.0fx zoom preserves terminal grid and font metrics' % zoom,
+			'%.0fx zoom preserves terminal grid and font metrics: expected grid %s font %d, now %s; grids since baseline %s'
+			% [zoom, grid, font, metrics(host, pair), grid_log.slice(settled_at)],
 		)
 		check(
 			view.canvas.size.x * view.canvas.size.y <= 20_000_000,

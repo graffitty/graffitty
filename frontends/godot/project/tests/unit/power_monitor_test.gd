@@ -24,9 +24,12 @@ func test_power_events_ignore_duplicates_and_unknown_sources() -> void:
 
 
 func test_power_worlds_load_from_client_toml() -> void:
-	var args := PackedStringArray([client_toml("power", "[power]\nenabled = true\nbattery_world = \"flat-2d\"\nexternal_world = \"worlds/example\"\nfollow_changes = false\n")])
+	var argument := client_toml("power", "[power]\nenabled = true\nbattery_world = \"flat-2d\"\nexternal_world = \"local worlds/example\"\nfollow_changes = false\n")
+	var args := PackedStringArray([argument])
 	var config = preload("res://config/UserConfig.gd").power_config(args)
 	expect(config.enabled, "Power policy is enabled")
-	expect(config.battery_world == "flat-2d", "Battery world is preserved")
-	expect(config.external_world == "worlds/example", "External world is preserved")
+	expect(config.battery_world == "flat-2d", "A world id stays as written")
+	# A world folder (a value with a separator) resolves beside its file.
+	var folder := argument.trim_prefix("--config=").get_base_dir().path_join("local worlds/example")
+	expect(config.external_world == folder, "External world folder resolves beside client.toml: %s" % config.external_world)
 	expect(not config.follow_changes, "Startup-only policy remains selectable")

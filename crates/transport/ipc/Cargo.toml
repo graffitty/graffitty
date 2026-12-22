@@ -5,6 +5,7 @@ edition = "2024"
 license = "Apache-2.0"
 
 [dependencies]
+fs2 = "0.4.3"
 interprocess = "2.4.4"
 
 [target.'cfg(unix)'.dependencies]

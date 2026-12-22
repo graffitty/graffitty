@@ -10,6 +10,15 @@ pub const RECT_LIMIT: f32 = 1_000_000.;
 /// Share of a divider's span each side keeps when the tiles' minima cannot fit.
 pub const CRAMPED_TILE_FLOOR: f32 = 0.25;
 
+/// Return the header's left edge in pane units and its width in mod units.
+/// Mod flex layout rounds to whole pixels. Put the remainder on the title
+/// side so the actions track the right edge throughout an expansion.
+pub fn pane_header_row(pane_width: f32, mod_scale: f32, left_inset: f32) -> [f32; 2] {
+    let span = (pane_width - 16.).max(0.);
+    let width = (span / mod_scale).round();
+    [left_inset + (span - width * mod_scale), width]
+}
+
 /// Keep a dragged window inside the actual placement range without resizing it.
 pub fn clamp_window_position(mut rect: Rect) -> Rect {
     for coordinate in &mut rect[..2] {
@@ -413,11 +422,47 @@ impl Window {
             rect,
         }
     }
-    /// Shown in the Main view: neither stashed nor floating as a graph node.
+    /// Shown in the Main View: neither stashed nor floating as a graph node.
     pub fn in_main(&self) -> bool {
         self.shown && !self.stashed && !self.graph_floating
     }
 }
+/// Client-local physics offsets. An unrelated workspace update can repeat
+/// the server's original placement long after the pane has settled.
+#[derive(Default)]
+pub struct SettledPositions(BTreeMap<String, (Window, Rect)>);
+
+impl SettledPositions {
+    pub fn move_to(&mut self, window: &mut Window, rect: Rect) {
+        let (source, displayed) = self.0.entry(window.key.clone())
+            .or_insert_with(|| (window.clone(), window.rect));
+        if window.rect != *displayed {
+            *source = window.clone();
+        }
+        *displayed = rect;
+        window.rect = rect;
+    }
+
+    /// Reuse an offset only while the server still supplies the same placement.
+    /// A real move, resize, transfer or change of tiling takes precedence.
+    pub fn reconcile(&mut self, tab: &mut TabLayout) {
+        if !tab.physics {
+            self.0.clear();
+            return;
+        }
+        let mut previous = std::mem::take(&mut self.0);
+        for window in &mut tab.windows {
+            if let Some((source, displayed)) = previous.remove(&window.key)
+                && *window == source
+                && !(tab.enabled && window.in_main())
+            {
+                window.rect = displayed;
+                self.0.insert(window.key.clone(), (source, displayed));
+            }
+        }
+    }
+}
+
 /// Shared graph geometry, expressed in workspace coordinates (never screen pixels).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -455,6 +500,8 @@ pub struct TabLayout {
     pub enabled: bool,
     pub physics: bool,
     pub physics_anchor: Option<String>,
+    /// A Main tile occupying the inner area without changing the split tree.
+    pub expanded: Option<String>,
     pub axis: Axis,
     pub gap: Option<f32>,
     pub focused: String,
@@ -468,6 +515,7 @@ impl Default for TabLayout {
             enabled: false,
             physics: true,
             physics_anchor: None,
+            expanded: None,
             axis: Axis::Horizontal,
             gap: None,
             focused: String::new(),
@@ -508,6 +556,7 @@ impl TabLayout {
     }
     pub fn remove(&mut self, key: &str) -> Option<Window> {
         let index = self.windows.iter().position(|w| w.key == key)?;
+        if self.expanded.as_deref() == Some(key) { self.expanded = None; }
         let window = self.windows.remove(index);
         let eligible = self.windows.iter().map(|w| w.key.clone()).collect();
         self.tiles = self.tiles.take().and_then(|n| n.prune(&eligible));
@@ -537,6 +586,8 @@ impl TabLayout {
             .ok_or_else(|| anyhow::anyhow!("Unknown split source"))?;
         ensure!(incoming.shown, "Split source is hidden");
         self.arrange(area); // Materialize any implicit existing tree before adding the new member.
+        // A split, file tree or browser beside a pane must stay visible, even unfocused.
+        self.expanded = None;
         incoming.key = key.into();
         let dimension = axis.dimension();
         let offset = (incoming.rect[dimension + 2] - 40.).max(40.);
@@ -587,6 +638,7 @@ impl TabLayout {
     }
     fn insert_beside(&mut self, mut window: Window, source: &str, side: Side, area: Rect) -> Result<()> {
         self.arrange(area);
+        self.expanded = None;
         let anchor = self.window(source).unwrap().rect;
         let gap = self.gap.unwrap_or(8.).max(0.);
         let dimension = side.axis().dimension();
@@ -677,6 +729,35 @@ impl TabLayout {
         }
         tiles
     }
+    pub fn can_expand(&self, key: &str) -> bool {
+        self.enabled && self.window(key).is_some_and(Window::in_main)
+            && self.windows.iter().filter(|w| w.in_main()).nth(1).is_some()
+    }
+
+    pub fn expanded_tile(&self) -> Option<&str> {
+        self.expanded.as_deref().filter(|key| self.can_expand(key))
+    }
+
+    pub fn toggle_expanded(&mut self, key: &str) -> bool {
+        if !self.can_expand(key) { return false; }
+        self.expanded = (self.expanded.as_deref() != Some(key)).then(|| key.to_owned());
+        self.focused = key.to_owned();
+        true
+    }
+
+    /// Directional selection must see the split underneath the enlarged pane.
+    pub fn navigation_rects(&self, area: Rect) -> BTreeMap<String, Rect> {
+        let mut layout = self.clone();
+        layout.expanded = None;
+        layout.arrange(area)
+    }
+
+    pub fn reconcile_expansion(&mut self) {
+        if self.expanded.as_deref().is_some_and(|key| key != self.focused || !self.can_expand(key)) {
+            self.expanded = None;
+        }
+    }
+
     pub fn arrange(&mut self, area: Rect) -> BTreeMap<String, Rect> {
         let mut rects: BTreeMap<_, _> = self
             .windows
@@ -690,6 +771,9 @@ impl TabLayout {
         self.tiles = self.normalized_tiles();
         if let Some(node) = &self.tiles {
             node.rectangles(self.inner_area(area), self.gap.unwrap_or(8.), &mut rects);
+        }
+        if let Some(key) = self.expanded_tile() {
+            rects.insert(key.to_owned(), self.inner_area(area));
         }
         rects
     }
@@ -731,6 +815,7 @@ impl TabLayout {
                 "Unsupported layout {mode}"
             );
         }
+        self.expanded = None;
         let rects = self.arrange(area);
         let axis = self
             .tiles
@@ -828,7 +913,7 @@ impl TabLayout {
     }
     pub fn direction(&mut self, verb: &str, direction: &str, area: Rect) -> Result<()> {
         ensure!(self.enabled, "Use tiling layout tiles first");
-        let rects = self.arrange(area);
+        let rects = self.navigation_rects(area);
         let source = self.focused.clone();
         let keys = self.tiles.as_ref().map(Node::keys).unwrap_or_default();
         let rects = rects
@@ -836,6 +921,7 @@ impl TabLayout {
             .filter(|(key, _)| keys.contains(key))
             .collect();
         let target = neighbor(&rects, &source, direction)?;
+        self.expanded = None;
         if verb == "focus" {
             self.focused = target;
             return Ok(());
@@ -880,6 +966,7 @@ impl TabLayout {
         Ok(())
     }
     pub fn dividers(&self, area: Rect) -> Vec<Divider> {
+        if self.expanded_tile().is_some() { return vec![]; }
         let mut out = vec![];
         if self.enabled {
             if let Some(node) = &self.tiles {
@@ -1141,6 +1228,14 @@ impl Workspace {
         }
         Ok(())
     }
+    pub(crate) fn ensure_tab(&mut self, id: u64) -> &mut TabLayout {
+        self.tabs.entry(id).or_insert_with(|| TabLayout {
+            enabled: self.default_enabled,
+            axis: self.default_axis,
+            gap: Some(self.default_gap.unwrap_or(8.)),
+            ..Default::default()
+        })
+    }
     pub fn reconcile(&mut self, live: &[(u64, Window)], tabs: &[u64]) {
         self.tabs.retain(|id, _| tabs.contains(id));
         for (id, tab) in &mut self.tabs {
@@ -1159,15 +1254,7 @@ impl Workspace {
             }
         }
         for (id, window) in live {
-            let enabled = self.default_enabled;
-            let axis = self.default_axis;
-            let gap = Some(self.default_gap.unwrap_or(8.));
-            let tab = self.tabs.entry(*id).or_insert_with(|| TabLayout {
-                enabled,
-                axis,
-                gap,
-                ..Default::default()
-            });
+            let tab = self.ensure_tab(*id);
             let enabled = tab.enabled;
             if let Some(existing) = tab.window_mut(&window.key) {
                 existing.shown = window.shown;
@@ -1182,7 +1269,40 @@ impl Workspace {
                 tab.focused = window.key.clone();
             }
         }
+        for layout in self.tabs.values_mut() {
+            layout.reconcile_expansion();
+        }
     }
+}
+
+/// Frosted glass over terminal ink. The sparse, rotated 5×5 samples keep
+/// the texture of the strokes visible as the foreground pane moves.
+pub struct FrostedGlass {
+    pub opacity: f32,
+    pub radius: f32,
+}
+
+pub fn frosted_glass(amount: f32, scale: f32, expanded: bool) -> FrostedGlass {
+    let amount = amount.clamp(0., 1.);
+    FrostedGlass {
+        opacity: 1. - (if expanded { 0.5 } else { 0.62 }) * amount,
+        radius: 6. * scale.clamp(0.65, 2.) * amount.sqrt(),
+    }
+}
+
+/// Keep the backdrop tied to the moving edge, including a mid-flight reversal.
+/// Cubic coverage also keeps the square-root blur radius behind the edge.
+pub fn expansion_fade(progress: f32, initial_depth: f32, expanding: bool) -> f32 {
+    let start = initial_depth.clamp(0., 1.);
+    if progress <= 0. {
+        return start;
+    }
+    let end = f32::from(expanding);
+    if progress >= 1. {
+        return end;
+    }
+    let open = start.cbrt();
+    (open + (end - open) * progress).powi(3)
 }
 
 pub fn contains(rect: Rect, point: [f32; 2]) -> bool {
@@ -1237,6 +1357,43 @@ pub fn neighbor(rects: &BTreeMap<String, Rect>, key: &str, direction: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_refresh_does_not_restart_a_settled_column() {
+        let mut positions = SettledPositions::default();
+        let original = Window::new("t2", [1920., 810., 1120., 760.]);
+        let mut tab = TabLayout { windows: vec![original.clone()], ..Default::default() };
+        for y in [811., 815., 820., 824.] {
+            let rect = [1920., y, 1120., 760.];
+            positions.move_to(&mut tab.windows[0], rect);
+            for _ in 0..3 {
+                tab.windows[0] = original.clone();
+                positions.reconcile(&mut tab);
+                assert_eq!(tab.windows[0].rect, rect);
+            }
+        }
+        tab.windows[0].rect[1] = 950.;
+        positions.reconcile(&mut tab);
+        assert_eq!(tab.windows[0].rect[1], 950.);
+        tab.windows[0] = original.clone();
+        positions.reconcile(&mut tab);
+        assert_eq!(tab.windows[0], original);
+    }
+
+
+    #[test]
+    fn right_header_edge_stays_fixed_during_expansion() {
+        for scale in [0.8, 1., 1.25, 2.5] {
+            for inset in [8., 10.] {
+                for step in 0..=100 {
+                    let x = 828. - 820. * crate::motion::expansion_progress(step as f32 * 0.0032);
+                    let [left, width] = pane_header_row(1592. - x, scale, inset);
+                    assert_eq!(width.fract(), 0.);
+                    assert!((x + left + width * scale - (1592. - 16. + inset)).abs() < 0.001);
+                }
+            }
+        }
+    }
 
     fn floating_tab() -> TabLayout {
         let mut tab = TabLayout::default();
@@ -1318,6 +1475,62 @@ mod tests {
         assert!(tab.window("t3").unwrap().stashed && tab.window("t3").unwrap().rect[0] > edge + 440., "the graph continues beside it");
         assert_eq!(tab.arrange(AREA).len(), 3);
         assert_eq!(tab.tiles.as_ref().map(Node::keys), Some(vec!["t1".to_string()]));
+    }
+
+    #[test]
+    fn resizing_across_main_boundary_preserves_geometry_membership_and_tiles() {
+        let area = [0., 0., 1000., 600.];
+        let all_edges: [[i8; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+        for tiling in [false, true] {
+            for (stashed, graph_floating) in [(false, false), (true, false), (false, true)] {
+                if tiling && !stashed && !graph_floating {
+                    continue;
+                }
+                for origin in [[-20., 100.], [620., 100.], [100., -20.], [100., 320.]] {
+                    let mut tab = TabLayout {
+                        enabled: tiling,
+                        gap: Some(8.),
+                        windows: vec![
+                            Window::new("t1", [origin[0], origin[1], 400., 300.]),
+                            Window::new("t2", [530., 100., 400., 300.]),
+                        ],
+                        ..Default::default()
+                    };
+                    tab.windows[0].stashed = stashed;
+                    tab.windows[0].graph_floating = graph_floating;
+                    let before = tab.arrange(area);
+                    let orig = tab.window("t1").unwrap().clone();
+                    let tiles = tab.tiles.clone();
+                    let neighbor = before["t2"];
+                    for edges in all_edges {
+                        let mut wanted = orig.rect;
+                        for axis in 0..2 {
+                            let delta = f32::from(edges[axis]) * 24.;
+                            if edges[axis] < 0 {
+                                wanted[axis] += delta;
+                                wanted[axis + 2] -= delta;
+                            } else if edges[axis] > 0 {
+                                wanted[axis + 2] += delta;
+                            }
+                        }
+                        tab.set_rect("t1", Some([wanted[0], wanted[1]]), Some([wanted[2], wanted[3]]), area)
+                            .unwrap();
+                        let after = tab.arrange(area);
+                        assert_eq!(after["t1"], wanted);
+                        assert_eq!(after["t2"], neighbor);
+                        assert_eq!(tab.tiles, tiles);
+                        assert_eq!(tab.window("t1").unwrap(), &Window { rect: wanted, ..orig.clone() });
+
+                        // Cancellation restores exact geometry and membership.
+                        tab.set_rect("t1", Some([orig.rect[0], orig.rect[1]]), Some([orig.rect[2], orig.rect[3]]), area)
+                            .unwrap();
+                        let restored = tab.arrange(area);
+                        assert_eq!(restored["t1"], orig.rect);
+                        assert_eq!(tab.window("t1").unwrap(), &orig);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1500,6 +1713,99 @@ mod tests {
     fn close(a: f32, b: f32) {
         assert!((a - b).abs() < 0.02, "{a} != {b}");
     }
+    #[test]
+    fn selecting_another_pane_restores_the_grid_including_chromium() {
+        let mut t = tab(2);
+        t.windows[1].key = "c2".into();
+        let split = t.arrange(AREA);
+        assert!(t.toggle_expanded("c2"));
+        assert_eq!(t.navigation_rects(AREA), split);
+        t.direction("focus", "left", AREA).unwrap();
+        assert_eq!(t.focused, "t1");
+        assert_eq!(t.arrange(AREA), split);
+        assert!(t.toggle_expanded("t1"));
+        t.focused = "c2".into();
+        t.reconcile_expansion();
+        assert_eq!(t.expanded, None);
+    }
+
+    #[test]
+    fn covered_panes_follow_the_edge_even_when_expansion_reverses() {
+        for frame in 0..=32 {
+            let edge = crate::motion::expansion_progress(frame as f32 / 100.);
+            let depth = expansion_fade(edge, 0., true);
+            let restored = expansion_fade(1. - edge, 1., false);
+            assert!((depth - restored).abs() < 1e-6);
+            assert!(frosted_glass(depth, 1., true).radius <= 6. * edge + 1e-6);
+            assert_eq!(expansion_fade(0., depth, false), depth);
+            assert!((expansion_fade(0.5, depth, false) - depth / 8.).abs() < 1e-6);
+        }
+        assert_eq!(expansion_fade(0.5, 0., true), 0.125);
+        assert_eq!(expansion_fade(1., 0.4, true), 1.);
+        assert_eq!(expansion_fade(1., 0.4, false), 0.);
+    }
+
+    /// Splits and file trees/browsers opened beside an expanded pane cancel
+    /// the expansion even when the source keeps focus.
+    #[test]
+    fn adding_a_neighbor_cancels_expansion_even_without_focus() {
+        let mut t = tab(2);
+        assert!(t.toggle_expanded("t1"));
+        t.add_neighbor("t1", "t3", Axis::Horizontal, true, AREA).unwrap();
+        t.focused = "t1".into();
+        assert_eq!(t.expanded_tile(), None);
+        assert!(t.toggle_expanded("t1"));
+        t.add_beside("t1", "c4", Side::Right, AREA).unwrap();
+        assert_eq!(t.expanded_tile(), None);
+    }
+
+    /// A covered pane's Expand (behind another expanded tile) moves the
+    /// expansion to it in one step (WorkspaceView.toggle_expansion).
+    #[test]
+    fn expanding_a_covered_tile_moves_the_expansion_to_it() {
+        let mut t = tab(3);
+        assert!(t.toggle_expanded("t1"));
+        assert!(t.toggle_expanded("t2"), "the covered tile expands over the expanded one");
+        assert_eq!((t.expanded_tile(), t.focused.as_str()), (Some("t2"), "t2"));
+        assert!(t.toggle_expanded("t2"), "its own Expand then restores it");
+        assert_eq!(t.expanded_tile(), None);
+    }
+
+    #[test]
+    fn pane_glass_fades_continuously_and_clears_at_rest() {
+        let mut last = frosted_glass(0., 1., true);
+        assert_eq!((last.opacity, last.radius), (1., 0.));
+        for i in 1..=100 {
+            let next = frosted_glass(i as f32 / 100., 1., true);
+            assert!(next.opacity < last.opacity && next.radius > last.radius);
+            last = next;
+        }
+        assert_eq!((last.opacity, last.radius), (0.5, 6.));
+        assert_eq!(frosted_glass(1., 1., false).opacity, 0.38);
+        assert_eq!(frosted_glass(1., 20., true).radius, 12.);
+    }
+
+    #[test]
+    fn expansion_preserves_splits_and_resizes_only_the_selected_grid() {
+        let mut t = tab(3);
+        let before = t.arrange(AREA);
+        let tiles = t.tiles.clone();
+        assert!(t.toggle_expanded("t2"));
+        let full = t.arrange(AREA);
+        assert_eq!(full["t2"], t.inner_area(AREA));
+        assert_eq!(full["t1"], before["t1"]);
+        assert!(t.dividers(AREA).is_empty());
+        assert_eq!(t.tiles, tiles);
+        assert!(t.toggle_expanded("t2"));
+        assert_eq!(t.arrange(AREA), before);
+        assert!(!tab(1).toggle_expanded("t1"));
+        t.windows[1].graph_floating = true;
+        assert!(!t.toggle_expanded("t2"));
+        assert!(t.toggle_expanded("t1"));
+        t.remove("t3");
+        assert_eq!(t.expanded_tile(), None);
+    }
+
     #[test]
     fn same_axis_additions_flatten_and_stash_stays_free() {
         let mut t = tab(3);
@@ -1936,6 +2242,27 @@ mod tests {
         }
     }
     #[test]
+    fn remote_split_rejects_a_stale_leaf_and_stashing_expands_the_remaining_tile() {
+        let mut layout = tab(2);
+        let mut left = leaf(1);
+        left.weight = Some(2.);
+        layout.tiles = Some(Node::branch(Axis::Horizontal, vec![left.clone(), leaf(2)]));
+        layout.validate().unwrap();
+        let split = layout.arrange(AREA);
+        assert!(split["t1"][2] > 1.7 * split["t2"][2]);
+        let mut stale = layout.clone();
+        stale.tiles = Some(Node::branch(Axis::Horizontal, vec![left, leaf(999999)]));
+        assert!(stale.validate().is_err());
+
+        layout.place("t2", [1000., 0., 300., 300.], AREA, "", "right", [1100., 100.]).unwrap();
+        let expanded = layout.arrange(AREA);
+        assert!(!layout.tiles.as_ref().unwrap().keys().contains(&key(2)));
+        assert!(expanded["t1"][2] > split["t1"][2]);
+        assert_eq!(layout.focused, "t1");
+        layout.validate().unwrap();
+    }
+
+    #[test]
     fn stash_hide_remove_prune_and_rejoin() {
         let mut t = tab(3);
         t.arrange(AREA);
@@ -1987,6 +2314,21 @@ mod tests {
                 .any(|n| n.axis() == Some(Axis::Vertical) && n.keys() == vec![key(2), key(3)])
         );
     }
+    #[test]
+    fn invalid_direction_preserves_the_split_tree_focus_and_stash() {
+        let mut t = tab(3);
+        t.gap = Some(24.);
+        t.arrange(AREA);
+        let mut stashed = Window::new(key(4), [0., -250., 300., 200.]);
+        stashed.stashed = true;
+        t.windows.push(stashed);
+        let before = t.clone();
+        for verb in ["focus", "move"] {
+            assert!(t.direction(verb, "diagonal", AREA).is_err());
+            assert_eq!(t, before);
+        }
+    }
+
     #[test]
     fn directional_focus_excludes_stash_and_diagonal_and_never_wraps() {
         let mut t = tab(2);
@@ -2066,6 +2408,173 @@ mod tests {
             for (id, win) in live {
                 assert!(w.tabs[&id].window(&win.key).is_some());
             }
+        }
+    }
+
+    #[test]
+    fn floating_partial_top_border_crossing_stays_unstashed_until_center_exits_main() {
+        let area = [0., 0., 1280., 720.];
+        let layout = TabLayout {
+            enabled: false,
+            physics: true,
+            focused: key(1),
+            windows: vec![Window::new(key(1), [180., 100., 460., 300.])],
+            ..Default::default()
+        };
+        let moved = clamp_window_position([180., -60., 460., 300.]);
+        assert!(moved[1] < area[1], "floating header crosses above the main-area top border");
+        // Center [410., 90.] remains inside Main View: partial crossing must not stash.
+        let center_in = [moved[0] + moved[2] * 0.5, moved[1] + moved[3] * 0.5];
+        let plan = layout
+            .preview_pane_drop(
+                1,
+                &key(1),
+                vec![layout.window(&key(1)).unwrap().clone()],
+                area,
+                center_in,
+                &BTreeMap::from([(key(1), moved)]),
+                false,
+            )
+            .unwrap();
+        let w = plan.layout.window(&key(1)).unwrap();
+        assert_eq!(w.rect, moved);
+        assert!(!w.stashed, "partial crossing must not stash while pane center stays in Main");
+        assert_eq!(plan.layout.clone().arrange(area)[&key(1)], moved);
+
+        // Once the pane center crosses above Main View, it becomes stashed.
+        let moved_out = clamp_window_position([180., -200., 460., 300.]);
+        let center_out = [moved_out[0] + moved_out[2] * 0.5, moved_out[1] + moved_out[3] * 0.5];
+        let stashed_plan = layout
+            .preview_pane_drop(
+                1,
+                &key(1),
+                vec![layout.window(&key(1)).unwrap().clone()],
+                area,
+                center_out,
+                &BTreeMap::from([(key(1), moved_out)]),
+                false,
+            )
+            .unwrap();
+        let sw = stashed_plan.layout.window(&key(1)).unwrap();
+        assert_eq!(sw.rect, moved_out);
+        assert!(sw.stashed, "pane stashes once its center leaves Main");
+    }
+
+    #[test]
+    fn connected_group_preview_preserves_offset_and_single_graph_floating_pane_restores_main() {
+        let area = [0., 0., 1280., 720.];
+        // Destination tab with tiling and physics enabled.
+        let dest = TabLayout {
+            enabled: true,
+            physics: true,
+            focused: key(3),
+            tiles: Some(Node::leaf(key(3))),
+            windows: vec![Window::new(key(3), area)],
+            ..Default::default()
+        };
+        let orig_anchor = [80., 120., 400., 300.];
+        let orig_peer = [650., 260., 420., 320.];
+        let delta = [orig_peer[0] - orig_anchor[0], orig_peer[1] - orig_anchor[1]];
+        let placements = BTreeMap::from([
+            (key(1), [280., 220., 400., 300.]),
+            (key(2), [280. + delta[0], 220. + delta[1], 420., 320.]),
+        ]);
+        let plan = dest
+            .preview_pane_drop(
+                2,
+                &key(1),
+                vec![Window::new(key(1), orig_anchor), Window::new(key(2), orig_peer)],
+                area,
+                [400., 280.],
+                &placements,
+                false,
+            )
+            .unwrap();
+        let preview_anchor = plan.rectangles[&key(1)];
+        let preview_peer = plan.rectangles[&key(2)];
+        assert!(
+            ((preview_peer[0] - preview_anchor[0]) - delta[0]).abs() < 1e-3
+                && ((preview_peer[1] - preview_anchor[1]) - delta[1]).abs() < 1e-3,
+            "destination preview must preserve pre-drag relative offset: {preview_anchor:?} vs {preview_peer:?}"
+        );
+        assert!(plan.layout.window(&key(2)).unwrap().graph_floating);
+        assert!(!plan.layout.window(&key(1)).unwrap().graph_floating);
+
+        // Two graph_floating panes outside Main: dragging only one into Main previews tiling,
+        // joins Main alone, and leaves its connected peer graph_floating in the overview.
+        let mut p1 = Window::new(key(1), [area[2] + 80., area[3] + 80., 400., 300.]);
+        p1.graph_floating = true;
+        let mut p2 = Window::new(key(2), [area[2] + 560., area[3] + 80., 400., 300.]);
+        p2.graph_floating = true;
+        let floating = TabLayout {
+            enabled: false,
+            physics: false,
+            focused: key(1),
+            windows: vec![p1.clone(), p2],
+            ..Default::default()
+        };
+        let return_plan = floating
+            .preview_pane_drop(
+                3,
+                &key(1),
+                vec![p1],
+                area,
+                [area[0] + area[2] * 0.5, area[1] + area[3] * 0.5],
+                &BTreeMap::from([(key(1), [440., 210., 400., 300.])]),
+                true,
+            )
+            .unwrap();
+        assert!(return_plan.layout.enabled, "dragging a floating pane inside Main previews tiling");
+        assert_eq!(
+            return_plan.layout.tiles.as_ref().map(Node::keys),
+            Some(vec![key(1)]),
+            "only the manually returned pane joins Main"
+        );
+        assert!(!return_plan.layout.window(&key(1)).unwrap().graph_floating);
+        assert!(
+            return_plan.layout.window(&key(2)).unwrap().graph_floating,
+            "its wired peer stays graph_floating in the overview"
+        );
+    }
+
+    #[test]
+    fn clamp_window_position_stops_outward_at_all_four_limits_and_allows_immediate_inward_move() {
+        let distant = [-50_000., 70_000., 480., 300.];
+        assert_eq!(
+            clamp_window_position(distant),
+            distant,
+            "valid placements far beyond default Overview remain unclamped"
+        );
+        for dir in [[-1., 0.], [1., 0.], [0., -1.], [0., 1.]] {
+            let outside = [dir[0] * 2_000_000., dir[1] * 2_000_000., 480., 300.];
+            let limit = clamp_window_position(outside);
+            assert_eq!(
+                limit,
+                [dir[0] * RECT_LIMIT, dir[1] * RECT_LIMIT, 480., 300.],
+                "only validated RECT_LIMIT bounds a drag while preserving pane size"
+            );
+            let farther = clamp_window_position([
+                limit[0] + dir[0] * 100.,
+                limit[1] + dir[1] * 100.,
+                limit[2],
+                limit[3],
+            ]);
+            assert_eq!(
+                [farther[0] - limit[0], farther[1] - limit[1]],
+                [0., 0.],
+                "outward movement past the limit produces zero delta"
+            );
+            let inward = [
+                limit[0] - dir[0] * 100.,
+                limit[1] - dir[1] * 100.,
+                limit[2],
+                limit[3],
+            ];
+            assert_eq!(
+                clamp_window_position(inward),
+                inward,
+                "a pane at the boundary can immediately move back inward"
+            );
         }
     }
 }

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$root = Join-Path $env:LOCALAPPDATA 'graffitty'
-$state = Join-Path $root 'state'
+$base = if ($env:XDG_STATE_HOME -and ($env:XDG_STATE_HOME -match '^(?:[A-Za-z]:[\\/]|[\\/]{2})')) { $env:XDG_STATE_HOME } else { $env:LOCALAPPDATA }
+$state = Join-Path $base 'graffitty'
 [IO.Directory]::CreateDirectory($state) | Out-Null
 $descriptor = Join-Path $state 'server.json'
 function Get-ServerStatus {

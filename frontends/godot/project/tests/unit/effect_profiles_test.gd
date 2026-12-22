@@ -108,11 +108,11 @@ func test_the_last_choice_is_the_next_default_unless_client_toml_sets_it() -> vo
 	var unset := PackedStringArray([client_toml("remembered-unset", "[terminal]\nfont_size = 14\n")])
 	expect(Profiles.new(unset).selected == "world", "Nothing remembered keeps the default")
 	Loader.remember(unset, {"effects": {"profile": "off", "disabled": ["camera.tilt"]}})
-	Loader.remember(unset, {"terminal": {"effects": {"cursor_trail": {"delay_ms": 0}}}})
+	Loader.remember(unset, {"effects": {"terminal": {"cursor_trail": {"delay_ms": 0}}}})
 	expect(Profiles.new(unset).selected == "off", "The last profile is the next launch's default")
 	expect(Loader._section(unset, "effects").get("disabled") == ["camera.tilt"], "Effect switches are remembered")
 	expect(Loader.terminal_config(unset).effects.cursor_trail.delay_ms == 0 and Loader.terminal_config(unset).font_size == 14, "A remembered cursor trail joins client.toml's other keys")
-	var explicit := PackedStringArray([client_toml("remembered-explicit", "[effects]\nprofile = \"mild\"\n[terminal.effects.cursor_trail]\ndelay_ms = 7\n")])
+	var explicit := PackedStringArray([client_toml("remembered-explicit", "[effects]\nprofile = \"mild\"\n[effects.terminal.cursor_trail]\ndelay_ms = 7\n")])
 	expect(Profiles.new(explicit).selected == "mild", "client.toml's profile wins over the last choice")
 	expect(Loader.terminal_config(explicit).effects.cursor_trail.delay_ms == 7, "client.toml's cursor trail wins over the last choice")
 	expect(Loader._section(explicit, "effects").get("disabled") == ["camera.tilt"], "Keys client.toml leaves unset still follow the last choice")
@@ -123,7 +123,7 @@ func test_the_last_choice_is_the_next_default_unless_client_toml_sets_it() -> vo
 	after.cursor_trail.blaze.color = Color("#112233")
 	var edited: Dictionary = Loader.changed(Loader.terminal_effects_table(before), Loader.terminal_effects_table(after))
 	expect(edited == {"typing_particles": {"amount": 9}, "cursor_trail": {"blaze": {"color": "#112233ff"}}}, "Only edited terminal effects are remembered: %s" % edited)
-	Loader.remember(unset, {"terminal": {"effects": edited}})
+	Loader.remember(unset, {"effects": {"terminal": edited}})
 	var restored = Loader.terminal_config(unset).effects
 	expect(restored.typing_particles.amount == 9 and restored.cursor_trail.blaze.color.is_equal_approx(Color("#112233")) and restored.cursor_trail.delay_ms == 0, "Edited terminal effects come back with earlier choices")
 	var WorldConfig := preload("res://graffitty/world_config.gd")
@@ -139,3 +139,12 @@ func test_the_last_choice_is_the_next_default_unless_client_toml_sets_it() -> vo
 	expect(loaded.session_switch.effect == "fly_away_and_in" and loaded.tab_switch.effect == "none", "client.toml's world table wins key by key")
 	world.free()
 	OS.set_environment("XDG_STATE_HOME", previous)
+
+
+func test_scene_preset_skips_terminal_effect_sections() -> void:
+	var path := client_toml("mixed-effects", "[effects.terminal.cursor_trail]\ndelay_ms = 3\n[scene.camera]\nzoom_mode = \"typing\"\n").trim_prefix("--config=")
+	var effects := Effects.new()
+	expect(effects.load_config(path), "Mixed preset loads")
+	expect(effects.warnings.is_empty(), "Terminal keys belong to TerminalConfig")
+	expect(effects.scene.camera.zoom_mode == "typing", "Scene options still apply")
+	DirAccess.remove_absolute(path)

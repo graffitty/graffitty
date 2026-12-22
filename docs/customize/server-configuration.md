@@ -121,6 +121,12 @@ gft checkpoint save
 gft server restart
 ```
 
+A planned restart keeps Chromium panes in their saved positions, including
+panes outside Main View. Each pane reloads up to 32 web pages, starting with
+the selected page. Save unfinished forms first. Temporary profiles start fresh
+and local file URLs do not reopen. If Chromium fails to launch, use **Restart**
+in the same pane.
+
 The new server keeps the old server's environment, not the environment of the
 shell (or agent) that ran the command, so terminals opened afterwards look the
 same as before the restart.

@@ -6,7 +6,10 @@ Configure these on the computer running your sessions.
 
 Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Remote Access Settings…** on the host. Choose **Enable remote access**, enter the **Listen IP address** and **Listen port**, then select **Save**.
 
-You can also configure startup in `~/.config/graffitty/server.toml`.
+Save applies the change immediately and records it in `[server.remote]` in the host’s
+`remembered.toml`. Passwords stay separate. At startup, any keys you set in
+`~/.config/graffitty/server.toml` override the saved address and port. Sharing stays off if either file disables it.
+To turn it back on, enable it in the dialog and remove any explicit `enabled = false` from `server.toml`.
 
 ```toml
 [remote]

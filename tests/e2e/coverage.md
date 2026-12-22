@@ -3,6 +3,604 @@
 These specifications are broader than implemented automation. Keep pass/fail/blocker
 records per scenario; do not mark the entire requirements set done from a build.
 
+## Frontend comparison, 2026-12-22
+
+The 223 shared scenarios still use Godot adapters. Each map records the
+closest GPUI check and the evidence still needed. Run
+`python3 tests/gpui/test_parity.py` to check for missing or duplicate cases.
+
+| Map | Shared cases |
+| --- | ---: |
+| [Desktop](../gpui/parity-desktop.md) | 59 |
+| [Mobile](../gpui/parity-mobile.md) | 102 |
+| [Services](../gpui/parity-services.md) | 37 |
+| [Rendering](../gpui/parity-rendering.md) | 25 |
+
+**macOS arm64, 0.0.16**
+
+- GPUI release unit tests passed 2,221 cases with nine ignored. Three of the nine passed separately, covering checkpoint import, the windowless checkpoint machine and Godot command rows.
+- After removing Monitor Extension, 54 Godot checks passed across nine filters covering camera, layout, attention and resource monitoring. One assertion initially expected English tooltip text on a French interface. The translated assertion passed on rerun. Multi-Monitor remains in the menu.
+- The signed package passed all 11 session-window phases with both original shells alive. The nested Chromium host timed out during shutdown before the owner-close fix. It now exits within 15 seconds while the control socket stays connected.
+- The initial GPUI tab-layout run passed 15 of 19. In floating test windows, `detach-tab` and `chromium-encoded` passed on rerun. The other two stalled on a workspace tab click, a Sessions header click or the inactive Chromium close button.
+- After the replay changes, **all 19 Mac cases passed in one run** with the wgpu release binary and floating test windows. All seven focused checks also passed on fresh servers. These included three full Chromium runs, two Flat 2D inactive-tab closes, one Flat 3D inactive-tab close and one simulated touch-strip close. See [measured tab widths and commands](../gpui/parity.md#chromium-replay-targets-2026-12-22).
+- The follow-up release test run passed 2,224 tests, including the new Keychain cache checks. Nine tests were ignored. The cache tests use substitute credentials. They do not establish how often macOS prompts across launches.
+
+Physical monitor disconnects, native Windows and Linux input, phone keyboards
+and physical touch workflows still need platform-specific evidence.
+
+## DI-07 — Chromium split readability (2026-12-22)
+
+Partial check on an unfolded Galaxy Z Fold7 (Android 17, macOS host,
+release test builds 63 and 64 based on 3b080cd7). With the keyboard hidden,
+the same 282.5-point split changed from 1280×2465 CSS pixels to 282×542.
+The documentation reflowed to a single column. A separate floating pane
+kept its 1280 CSS pixel width. Build 64 used automatic reflow before
+[DI-07](displays.md#di-07-chromium-text-in-a-main-view-split) gained the
+explicit Fit to Pane option.
+
+Build 67 on the same device, using injected Android touches (partial,
+not a manual E2E pass). A simulated camera pinch on Auto raised the decoder
+crop from 746×1440 to 1120×2160 while the CSS viewport stayed 1280×2465.
+The reverse pinch restored the original split. The higher tier remained
+within the downshift margin. A manual 2160p request and reset to Auto
+also changed decoder height without reflow. Android reported the keyboard
+hidden after dismissal via both the toolbar and the page. Off-screen
+bandwidth, real finger gestures and cross-device behavior remain unverified.
+
+## Input and transition regression checks (2026-12-22)
+
+- On macOS the Flat 3D GPU readback test passed with a synthetic wall.
+  It sampled both edges during adaptive typing zoom. The live terminal,
+  outline and wire checks in [controls](controls.md#flat-3d-typing-and-session-arrival)
+  remain open.
+- The session transition unit tests passed for delayed grid repaints,
+  two matching geometry samples, empty destinations, cuts and timeout.
+  Compare the landing frame with the first live frame on each platform.
+- The shared pane physics tests passed for 360×150 and 360×240 horizontal
+  neighbors, aligned columns and coincident panes. The short pane drifted
+  1.14 pixels vertically before the fix. The live window check remains open.
+
+- Android native instrumentation passed on SM-G780F and SM-F966N.
+  The disposable activity exercised the production Java InputConnection,
+  including empty commits and replacing streamed Hangul with Latin text.
+  It did not exercise keyboard taps, the Rust adapter or a remote terminal.
+- On macOS, 16 hardware-key tests and six extracted iOS scratch and focus
+  tests passed. These checks exercise pure Rust logic without UIKit.
+- The GPUI and world renderer suites passed 1,602 and 86 tests respectively,
+  with 12 ignored in total. The keyboard-open Main View fit and first-frame
+  color continuity still need frame capture on a physical device.
+
+## Korean composition and desktop launch (2026-12-21)
+
+- Android 13 on a physical SM-G780F, using Samsung Keyboard's Korean
+  10-key layout and ADB taps in the production Java terminal editor
+  mounted in a test activity, emitted 입력 twice without duplicate ㄹ.
+  This did not exercise the Android Rust adapter or a remote session.
+- On the iOS 26.3 simulator, XCTest key presses at the US positions
+  `aks` produced 만 in Settings search and ㅁㅏㄴ at the terminal host
+  before the fix. Korean 10-key taps for 많 produced 만많. The host was
+  an isolated server with a raw terminal capturing received bytes.
+  After the fix, simulated hardware keys produced 만, 입력 and 한글.
+  Apple Korean 10-key taps produced 입력, 많 and 계속 진행하시오.
+  Physical iPad input is unverified.
+- On the same Android phone, Samsung 10-key through the release native
+  client in a separate test package sent 진, DEL, 진 during 진행.
+  The composing text went from 진ㅅ to 짆 before 진히. After retaining
+  the preceding syllable, the server received 계속 진행하시오 입력 많
+  exactly, without DEL. ADB drove the Samsung keyboard. This was a
+  separate test package, not the Fold 6 or a Play Store install.
+- The tester Apple Silicon ZIP opened a visible workspace in isolation.
+  The Dock reopen decision passed a Rust unit test. Neither this launch
+  nor the unit test covers upgrading an active 0.0.15 installation.
+
+## Android launch artwork (2026-12-21)
+
+With the single native bitmap in an attached window, an SM-G780F on Android
+13 showed the centered logo in the first recorded wall frame in all ten
+cold starts (five portrait, five landscape). Compared the first transition
+against the wall with and without the logo. The isolated APK used the new
+release library, Java and resources. No Play install, resize, interrupted
+launch or Android 15+ result is implied.
+
+### Earlier two-layer cover
+
+On an SM-G780F running Android 13, the first recorded wall frame also showed
+the centered logo in four cold starts (one portrait, three landscape). The
+server list appeared after the cover in all four recordings. The isolated
+test APK used the working tree's Java and resources over the build 46 native
+library. This checks the [cold-start artwork](controls.md#android-launch-artwork)
+only. Resume, interrupted launch, Android 15+ insets and the next Play bundle
+remain unverified.
+
+## macOS port checks (2026-12-21)
+
+Both Metal and wgpu passed these macOS checks with an isolated server.
+
+- The editor IME, session environment and split environment replays passed
+  at default and 1.5× UI scale. The scroll speed replay measured 10, 40 and
+  0 lines at multipliers 1, 4 and 0.
+- The simulated touch tab reorder passed 12 consecutive runs per renderer.
+  Physical touch still needs device coverage.
+- The two-window replay interrupted a session transition with a tab switch.
+  The other window kept its tab and its own departing layers. Switching
+  sessions during Push/Pull captured no departing layer on either renderer.
+- Last Session passed three consecutive runs per renderer, including shell
+  input after the return and theme delivery after a rejected switch.
+- Palette history preserved Hangul commits and cleared on reopening. The
+  expanded pane kept focus and dimensions across a session round trip.
+  Advanced Fonts kept the pending request until its reply.
+- In Flat 2D and Flat 3D, `fly_away_order.py` found no changed wire pixels
+  when toggling blur (1,317 sampled per Metal run and 1,429 per wgpu run).
+
+On both renderers, `--test-touch-expand` tapped Expand and Restore with
+simulated touch, then sent two rapid expansion commands before the first
+reply. Both tiles were visible after the replies. In `--test-expansion-session`,
+three commands during a pending focus edit expanded the intended tile.
+The expansion survived a session round trip.
+
+Both renderers also passed `tests/gpui/partial_attachment.py`. With one
+missing file, the remote PTY received the valid file's uploaded path, then
+the queued paste and typed input in order. The uploaded bytes matched.
+
+`tests/gpui/tab_layout.py` runs each macOS case against a fresh server.
+Both renderers passed split and fit, pane drop, cancelled session hover,
+session join and per-tab physics. The split replay applied a synthetic
+pinch and pan after the camera settled. Native clicks on the painted split
+button and pane title exercised the 30% overview fallback and returned to
+Main through intermediate camera positions. The join replay dragged onto the rendered Sessions row
+through GPUI events and waited for the preview before dropping on the
+canvas. This does not exercise physical AppKit button state. The wgpu
+join and physics cases passed three consecutive runs.
+
+With `GRAFFITTY_CHROMIUM_HOST` set, both renderers passed
+`tab_layout.py --case browser-strip-close --case browser-tab-close`.
+The touch-controls replay clicked the selected page’s painted × and confirmed
+that the page disappeared. Simulated touch then moved a surviving page
+below the strip, held the width through the first timer and swapped the
+first two pages on release. The next idle timer released the width. Both renderers
+also passed a second-finger cancellation check with a fresh Chromium
+selection update. The desktop replay closed an inactive page, preserved
+the selection and cancelled the last-page close. Physical touch dragging
+remains unverified.
+
+The following macOS replays used an isolated server.
+
+- `tests/gpui/remote_display.py --reuse-only` used a fixture password in
+  place of a Keychain read. Sessions signed in, received a shell echo and
+  returned to the original local session in the same desktop window.
+  Connect all reached two live shells in two windows including the original.
+  Both cases passed three consecutive runs on macOS. SSH and verification
+  codes were outside this replay.
+- `tests/gpui/remote_display.py --empty-only` started with zero sessions.
+  With the fixture shell missing, one rejected request left the dialog
+  active. Two Enter presses sent a single retry. Escape opened Servers and
+  the late refusal left the dialog closed and the server empty. With the shell
+  restored, the next login created one session and echoed a unique marker.
+  Both renderers also passed simulated mouse clicks on Retry and Cancel.
+  Both blocked New Tab behind the dialog. Selecting the connected server
+  again sent exactly one new request. Mobile sign-in still needs separate
+  coverage.
+- The full remote display replay passed arrangement, detach and monitor
+  checks with a virtual display. Metal also passed on retry after a
+  timeout waiting for a peer during arrangement. The linked Chromium
+  variant passed detach and arrangement restore on both renderers.
+  The monitor replay dispatched an Agents mod request for a pane in another
+  window. Its peer selected the pane and committed focus. The initiating
+  window retained its own tab and pane. OS activation was not asserted.
+  Two later Metal runs failed display placement, once during monitor setup
+  and once after restoring the arrangement. Both restored shells were ready
+  but the reported display was the primary. The live-screen retest passed
+  once on Metal and failed on repeat. A window trace showed the peers
+  opening on the virtual display and moving to the primary during tiling.
+  The saved arrangement already recorded the primary. The Displays picker
+  and its arrangement replay have since been removed. Multi-Monitor placement
+  remains a separate check.
+  Metal also passed the refusal replay with Servers and New Tab unavailable
+  behind the dialog.
+- In Input Settings, Add exposed the eighth mouse binding. Reopening
+  preserved the saved modifiers. Cancelling a removal kept the binding,
+  and one Ctrl+Shift+Back press and release opened search once.
+
+| Flag | Observed result |
+| --- | --- |
+| `--test-tab-search-input` | The candidate bounds matched the caret. Hangul composition, commit, undo and redo passed. |
+| `--test-scrollbar-capture` | The scrollbar capture replay passed. |
+| `--test-stash-drop` | A physics layout with nine stashed panes passed the drop replay. |
+| `--test-terminal-links` | The hyperlink menu closed when its pane closed and the tab stayed open. |
+
+- UI-08 desktop replay passed on macOS wgpu with a private server.
+  Both docked and floating Sessions panels completed all 12 phases.
+  Closing the floating window returned focus to the workspace and both
+  original shell processes survived. The compact rail retained its width.
+- The macOS wgpu Resource Monitor replay committed a 228-point column width
+  after release outside the panel. Settings input passed keyboard traversal,
+  draft retention and close-prompt routing. The dialog IME and two-window
+  list replays also exited successfully on the isolated server.
+- UI-21 also passed the server-only preview and save test, the checkpoint
+  menu replay, and the failed-save return to a live terminal. Mixed-DPI
+  display placement has unit coverage only.
+
+- `tests/gpui/tab_layout.py --case chromium` passed on macOS Metal and wgpu with a
+  private server and the Chromium host. The adjacent shell echoed input.
+  Focus returned to Chromium for navigation, Back, Forward and tab close.
+  Cancel kept the pane open and confirmation closed it. Last Session
+  returned to the original shell. Agents returned on the right after
+  hiding and showing the docks. The server confirmed workspace tab reorder.
+  This case skips GPU stream and codec negotiation checks.
+- `tests/gpui/tab_layout.py --case graph` passed on macOS Metal and wgpu with a
+  private server. Read → Send → Read kept the waypoint. Removing it through
+  the in-app menu kept the wire. Queue Inspector applied a 37-message limit,
+  a five-minute deadline, an absolute deadline and a cleared deadline.
+  Escape closed the inspector. Reverse drag, mute, unmute and disconnect
+  passed. The replay does not exercise the native macOS menu.
+- `tests/gpui/graph_wire_colors.py` captured the Read wire at RGB
+  (142, 202, 255) in both Godot and macOS wgpu before and after selecting a
+  third pane. The second capture also showed the new Send wire.
+- `tests/gpui/agent_shortcuts.py` visited the same seven panes with default
+  and custom shortcuts in both frontends. On macOS Metal, the remote
+  monitor replay routed FocusAgent to the peer display after an interrupted
+  monitor expansion. The peer took keyboard focus. The initiating window kept
+  its tab and pane. OS-level activation was not asserted.
+- [Six Flat 2D comparisons](../gpui/parity.md#default-fit-captures) checked
+  content size and capture bounds. Visible pixel differences remain.
+- `world_flight_probe.py` on macOS wgpu followed all 16 moving samples in
+  Bistro at simulated 60 Hz. The last flight frame and live text had zero
+  measured position drift. This measures alignment only.
+- UI-21 partial coverage from `a_real_server_restores_its_own_capture`
+  includes a private first window and a second attach to that same server.
+  Each returned the receipt's session ID with two restored sessions per
+  import and no extra sessions. This test does not draw a window.
+- The Metal scatter readback kept focused ink sharp and blurred near ink.
+  Device checks on Android and iOS remain open.
+
+## macOS window and input checks (2026-12-20)
+
+The release build ran with a disposable home and server. Each run used
+`--smoke-test` and one of these flags.
+
+| Flag | Observed result |
+| --- | --- |
+| `--test-mod-overlay` | Opening the dialog cleared marked Hangul and blocked new preedit. A popup kept its child window through desktop blur. Closing the source retired the overlay. |
+| `--test-tab-search-input` | Candidate bounds, marked Hangul, commit, undo and redo passed with injected input. |
+| `--test-about-focus` | About opened from Servers, then restored workspace focus after reopening. |
+| `--test-terminal-links` | All 17 steps passed with `GRAFFITTY_TEST_ISOLATED_LINKS=1`. Closing the pane dismissed its menu and kept the tab open. |
+
+These runs did not exercise a physical IME, the system clipboard, a real
+browser launch or touch input. The pinch state tests used synthetic contacts.
+Trackpad cancellation and pointer release across native windows still need
+physical input checks.
+
+## Launch and terminal rendering checks (2026-12-20)
+
+- The slow-first-present test kept both Android artwork layers opaque
+  through repeated draws before presentation. Android and iOS release test
+  targets type-checked. The Android Java sources compiled to DEX with API 36.
+  Cold start, background during launch and inset alignment still need device recordings.
+- On macOS wgpu, `tests/gpui/exit_dim_pixels.py` checked a simulated pane
+  exit at frame 8. Retained and direct text rendering agreed in Flat 2D
+  and Flat 3D. Median RGB in the dimmed sample was (179, 179, 179) and
+  (115, 115, 115) respectively. The live split stayed at (204, 232, 255).
+  The fixture sets the exit flag. It does not reproduce a real shell closing.
+- The four iOS cover state tests ran on macOS without UIKit. They covered
+  delayed presentation, cancellation, repeated removal and a late resume.
+- On macOS wgpu with a simulated 4 GiB budget, two local worlds passed
+  both `world_tab_probe.py` and `world_flight_probe.py` with
+  `--streamed-materials`. Each tab run loaded its mesh once. Each session
+  flight loaded it again at frame 4 and landed with zero drift. The held
+  background provides no evidence about wall attachment during camera motion.
+- Android microphone recovery tests with a fake audio stream reproduced
+  error `-899` on release during reconnect backoff. After the fix, Stop
+  preserved all 240 queued samples. Cancel during reopen emitted zero
+  samples and closed the replacement stream. Physical route changes and
+  live transcription remain unverified.
+
+## macOS desktop identity cutover (0.0.16)
+
+On 2026-12-20, `tests/platform/macos/macos_install_script_e2e.py` passed
+with `--previous-app` using an isolated copy of the signed prior GPUI app
+and a locally served signed release archive. The installer kept one terminal
+process, its screen and input, reopened its session, and skipped a matching
+archive. The test also refused an automatic downgrade to the 0.0.15 listing.
+This covers one local session. Public downloads, permission prompts and
+multi-session handover remain unverified.
+
+## Android native field coverage (IN-01, 2026-12-21)
+
+`tests/android/test_android_ime.py` passed on a physical Galaxy S20 FE
+running Android 13 (API 33). The disposable Activity mounted the production
+form editor. Its keyboard method refused new focus under a modal and
+accepted it under a toast. Through InputConnection, a Hangul syllable started under
+a toast committed once after uncovering. Return under a toast submitted
+once. A modal blocked late edits and Return, and uncovering restored the
+field text. The existing privacy and terminal IME checks passed too.
+
+This exercises the Java editor directly. Real keyboard interaction,
+Rust-to-Java focus timing and full app overlay placement remain open.
+
+## Secret field keyboard privacy (IN-01)
+
+Android API 36 emulator passed `tests/android/test_android_ime.py`, including
+`TerminalImeTest.checkFieldPrivacy`. The test uses the production form editor
+in a test Activity. It checks the keyboard options after masking, revealing
+and masking again, and checks ordinary text and address fields separately.
+On 2026-12-21 the iPhone 17 Pro simulator passed the UIKit probe for address,
+password, API key, SSH answer and ordinary text fields. The probe links the
+production Rust focus functions. Each field sent one edit and one submission
+under a toast and neither under a modal. The probe drives UIKit callbacks
+directly and does not exercise keyboard presentation or Hangul composition. Verify keyboard behavior separately on physical devices with
+[IN-01](input.md).
+
+Run on an Apple silicon Mac with one booted iOS 17+ simulator.
+
+```sh
+probe=$(mktemp -d)/form-privacy
+rustc --edition 2024 --target aarch64-apple-ios-sim --crate-type lib --emit obj -O \
+  fork/gpui-mobile/src/ios/form_focus.rs -o "$probe.o"
+xcrun --sdk iphonesimulator clang -fobjc-arc \
+  -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  -target arm64-apple-ios17.0-simulator -framework UIKit -framework Foundation \
+  tests/ios/form_privacy_probe.m "$probe.o" -o "$probe"
+xcrun simctl spawn booted "$probe"
+```
+
+## Panel menu checkmarks (UI-08 / UI-09)
+
+[UI-08](controls.md#ui-08--persistent-sessions-window) checks that **View** and
+**Sessions** toggle the same Sessions panel and show the same checkmark.
+[UI-09](controls.md#ui-09--shared-list-docking-and-workspacemanager-isolation)
+checks the other **View** panel entries. Record menu captures before opening,
+while open and after closing. Physical-device acceptance is pending.
+
+## Pane-header expand focus and frame-0 synchronization (UI-13 / UI-05)
+
+2026-12-20, macOS release wgpu, before the grid correction. The
+[Expand pixel probe](../gpui/expand_pixels.py) reproduced a one-frame gap
+in the normal shell. In Flat 2D and Flat 3D, the active colour fell from
+36.05% to 23.65% of the screen before the edge moved. Two local worlds
+also showed the gap. The covered pane's median colour was unchanged.
+The Flat 2D alternate-screen control kept 36.05% coverage.
+
+After the change, all eight 42-frame runs passed (both screen modes
+in each of the four worlds). On Flat 2D both 78-frame return paths
+passed, including interruption during expansion. With a 45 ms gap
+between cursor movement and repaint, three of four stress runs passed.
+In one interrupted run the sheet showed blank rows on frame 7 and
+recovered on frame 8. The probe drives animation at simulated 60 Hz
+while the shell responds in real time. The 50 ms animation-time limit
+does not guarantee that the repaint has reached the renderer. This
+case remains open.
+
+Build the [capture binaries](../../videos/gpui/README.md), then run each
+case in a new folder. Add `--alternate-screen` for the control.
+Use `--reverse collapse` or `--reverse interrupt` on Flat 2D to check
+the return. Add `--repaint-delay-ms 45` to stress the handoff.
+
+```sh
+uv run --no-project --with websocket-client --with numpy --with pillow \
+  python tests/gpui/expand_pixels.py --plugin flat-2d \
+  --evidence "$(mktemp -d)/expand"
+```
+
+2026-12-18: GPUI `pane_header_action` no longer moves `Desktop::pane` before
+the server's expanded `workspace_state` arrives (`expand_pane` targets the
+tapped pane directly, `click_pane` clears stale `deferred_expansion`, and
+`flush_deferred_expansion` dispatches `expand_pane` without requiring prior
+focus). `expansion::advance_expansion` samples one frame timestamp so frame 0
+holds `blur = 0.0` (`frosted_glass` opacity `1.0`, radius `0.0`) until
+expansion progresses. Added unit regression
+`expansion::tests::frame_zero_keeps_background_and_rect_unshifted_until_expansion_advances`
+and focus-preservation check in `smoke.rs` (`--test-expansion-session`).
+No build, test execution, launch, upload, or physical-device run was performed
+in this step; compile/test verification and physical foldable acceptance remain
+pending.
+
+## Shared pane-drag edge pan (GE-04)
+
+2026-12-18: the band, dwell and ramp moved into shared Rust
+(`graffitty_scene_core::edge_pan`); Godot calls it through `SceneEdgePan`.
+The acceptance steps are in [gestures.md](gestures.md#ge-04--free-workspace-navigation).
+
+The shared Rust gesture tests, GPUI hold tests and all four Godot
+`dictation_gesture_test.gd` cases passed. The headless
+`tests/android/dictation_e2e.py` replay passed with a private server and
+fixture audio provider. Both mobile release targets passed Rust checks.
+Physical microphone and touch acceptance remain pending.
+
+## Graph queue indicator under zoom, typing and path drawing (Godot)
+
+2026-12-19, release worktree, uncommitted. The report was that the queue
+indicator flickers, its position recomputed every frame, while zooming or
+typing. Not reproduced, so there is no scene change. The new smoke
+`tests/graph_queue_indicator_trace_smoke.gd`
+(`test_session_effects.py --case queue-trace --no-pane-strip --shell cmd.exe`)
+ran against a private release server in a rendered window: exit 0,
+22 checks passed. The graph state is synthetic on the client (8-port manifests,
+one connection on row 3, one queued event); the server only lets custom
+nodes advertise ports. Projection, routing, camera and marker drawing are
+the real ones.
+
+Flat 2D and Flat 3D: idle, wheel, direct zoom, ±1.2% zoom jitter at the
+port bank's fit threshold, and typing in Main View. Results:
+- 0 hidden frames, and 0 frames with the indicator off its displayed wire.
+- Relative to its socket, the indicator moves at most 1.2 px, only at the
+  three real compact/spread crossings of the wheel sweep, otherwise
+  ≤ 0.04 px.
+- At the threshold, jitter flips the bank 0 times with 0 rebuilds (core
+  `port_bank_compact` margin).
+- Path drawing (frozen `still_copy`, sheet length as the wire shader
+  measures it): a sent indicator's marker fraction equals its sheet
+  position (margin ±0.000), and a received one waits for the whole wire
+  (margin 0.008-0.030).
+
+Cost: direct zoom rebuilds the graph geometry on 119 of 120 frames, and
+typing on 40 of 120 (the snapshot's displayed sockets and pane rectangles
+change). Per overlay sync, a rebuild costs 228-231/286-294 µs (Flat 2D/3D)
+against 172-177/232-237 µs reused (two runs), on 2 panes, 16 ports and 1 connection. The indicator
+doesn't move; not changed.
+
+Stress (`--stress`): 6 panes with 4 ports a side and 9 overlapping edges
+(shared targets, crossings, runs back), with queued markers on 5 of them (2
+received). Private release server, rendered window, exit 0, 10 checks
+passed. Flat 2D and Flat 3D, idle, zoom out to 0.085 and back in, then
+±1.2% jitter where 2 banks spread (zoom 0.438). Results:
+- Markers: 0 frames hidden or off the wire. Relative to their socket they
+  move at most 6.5 px, only at the 2 compact changes of the sweep; in
+  jitter, 0.1 px.
+- Route identity: geometry rebuilds on 45 of 160 sweep frames (route point
+  count changes in 2, at the compact changes). In jitter it rebuilds on
+  every frame and the routes alternate between two shapes in step with the
+  zoom (158 of 160 frames). Every point moves 0.50 px on screen, ends and
+  lane alike: the routes follow the displayed port spacing, not a lane
+  choice.
+- Pixels: in jitter, frames two apart (same camera) differ by RMS
+  0.27-0.51 of 255 (marker pulse, cursor), against about 24 between
+  adjacent frames (the zoom step). No flicker at a fixed camera.
+- Sync, replayed per frame with that frame's work: p95 0.93/1.24 ms
+  (Flat 2D/3D) in the sweep; 1.05/1.21 ms in jitter (all rebuilds); a
+  reused sync p95 0.69-0.90 ms. The harness's frames take 55-83 ms
+  (capture and replay included), so frame times aren't representative.
+Not reproduced, so no change. The per-frame rebuild while zoom moves the
+displayed sockets is a cost (about 0.3 ms per sync here), not a visible
+jump.
+
+Pending: a real agent graph (custom nodes, live traffic), the user's exact
+graph, Sessions panel use, macOS and devices.
+
+## Floating panes pause during a dock slide (UI-14, GPUI)
+
+Passed on macOS with the release wgpu renderer on 2026-12-22.
+Run `tests/gpui/graph_dock_toggle_bench.py --settling` with the release
+bench binary and a fresh evidence directory. On the 12-pane, 300-edge
+graph, overlapping panes moved before Cmd+B. The six sliding frames and
+the landing frame recorded zero physics steps and no displacement.
+Motion resumed on frame 7 without further input. The tiled run also
+passed hide and show in Main View and Overview. Manual pan takeover and
+drag release during a layout wait remain separate checks.
+
+With `--active-marker`, four settling runs and one tiled run passed on
+macOS release wgpu. All 618 measured frames retained the received marker.
+Each run solved one plan on the frame that seeded the marker and reused
+it through warmup. The stable frames did not rebuild the plan.
+
+## Main View side panel toggle slides once over the reflow (UI-14, Godot)
+
+2026-12-19, release worktree, uncommitted. Cmd+B in Main View holds the
+frame on screen until `layout_applied`, but gave up after 100 ms. On a
+private Windows server, `layout_applied` came 62-227 ms after the toggle
+(debug and release `gft`). Times are rounded up to the harness's 60-70 ms
+frames. When the hold gave up first, the slide showed the old grid squeezed
+into the moving rect, then the reflow rewrapped the text: the workspace
+changed twice. This happened in 1-3 of 8 Main View toggles per run. The camera
+and Main area never moved twice: no camera reset, adaptive zoom or tilt
+easing back, or second fit. `HOLD_SECONDS` is now 300 ms
+(`DockVisibilityTransition.gd`; Fit reflow inherits it). It is only a
+ceiling: the hold still ends on the frame `layout_applied` is read.
+
+- `tests/unit/dock_slide_hold_test.gd` (`hold_step`): 3/3 passed. With the
+  100 ms budget, the measured replies over 100 ms fail.
+- `tests/dock_toggle_camera_trace_smoke.gd` via `tests/godot/test_session_effects.py
+  --case dock-trace --no-pane-strip --shell cmd.exe`, private release server,
+  rendered window: Flat 2D and Flat 3D, Main View, Main View while typing,
+  slow server and zoomed out off centre. The smoke passed (exit 0, 31 checks).
+  While typing, the Main area eases with the typing camera (Flat 3D, about
+  3 px while holding), so that mode prints its camera trace rather than
+  checking stillness.
+  - With a responsive server, no hold timed out, and each slide started
+    0-68 ms (within a frame) after `layout_applied`.
+  - With a slow server (client reads stalled 600 ms), the slide starts at
+    the budget (327-398 ms) and the late reflow still rewraps the text
+    afterwards (PNG frames 9 and 17 of the Flat 2D hide). That is the remaining double change, and only for a server
+    slower than 300 ms.
+- Regressions (headless): `dock_slide_backdrop_smoke`, `fit_reflow_smoke`,
+  `list_docking_smoke`, `dock_fold_rail_smoke`. The first two now wait for
+  the timeout by time, not by 200 frames.
+
+Pending:
+- GPUI's `dock_slide.rs` `HOLD_LIMIT` is 300 ms in the isolated GPUI tree
+  only, verified by a scratch adapter test; the GPUI crate doesn't compile there.
+- No macOS or device run; the user's report is from macOS.
+
+## Navigated side panel toggle holds camera and offered area (UI-14, Godot)
+
+2026-12-19, release worktree, uncommitted. Ported the GPUI branch's
+`CameraDockHold.gd`. A toggle while in Overview takes a hold before the
+reservation changes (`ListDockSpace._apply_panels_hidden`). While it holds:
+- the navigation camera keeps the pre-toggle docks
+  (`WorkspaceView.camera_region`, read by `TerminalWorld`) until a key, pan,
+  zoom, tab change or Main View;
+- the offered Main area keeps them too (`window_fit_rect` via
+  `_layout_region`, so `RemoteSessionBackend.sync_window_area` makes no
+  reclaim and the server doesn't reflow), as do the 3D sheet page and lens
+  (`sheet_page_region`, `world_main_frame`), until Main View or another tab;
+- `_animate_fit` releases the area before its refit check and claim.
+
+Headless with the Windows extension, Godot 4.8:
+- `camera_dock_hold_test` passed 6/6. With `window_fit_rect` reverted to
+  the live region, the offered-area case fails.
+- `list_docking_smoke` passed, with a new check that each toggle holds
+  before its insets change.
+- Regression runs: `switch_animation` 16/16, `workspace_edge_pan` 6/6,
+  `pane_inspection` 24/24, `navigation_raster` 7/7.
+
+Not ported from the branch: the Zoom To Main dock-follow and the main
+detent, which release lacks. Pending: a recording of the UI-14 Overview step
+in Flat 2D and Flat 3D on a desktop build.
+
+## Side panel toggle keeps the navigation camera (UI-14, Godot)
+
+2026-12-19, release worktree, uncommitted, unbuilt. In Main View every dock
+reservation change (Cmd+B / Ctrl+Shift+B) ran `_refresh_after_resize`, which
+also reset `world.navigation_camera`. That reset adaptive zoom, tilt and
+projection to rest, after which the adaptive camera eased back in: a second
+zoom and perspective movement after each slide. A dock change leaves the
+canvas size alone, and `set_dock_insets` says to preserve that projection. Dock
+refits now pass `reset_camera = false`. Viewport resizes and Android
+keyboard insets still reset. The same split is in the GPUI branch's Godot
+(`_refresh_after_resize(false)` for dock refits). Evidence is source only:
+WorkspaceView and the adaptive projection need the Graffitty extension, so no
+pure test can run here. Pending: the UI-14 Main View step on a build with
+the extension, in Flat 2D and Flat 3D.
+
+## Pane titles in session transitions (UI-19, Godot)
+
+2026-12-19, release worktree, source trace only: no code changed, no run. In
+every builder, the captured header and title strip uses the terminal
+background's alpha and timing:
+- Flat 2D: `progress`, or `depth_alpha` in depth mode;
+- 3D: the `panel` backing flight, or `DepthMotion.phase`.
+In 3D the header strip's recede distance (6% of its own short side) is
+smaller than its pane backing's, so mid-fade the title drifts less than its
+pane. Its opacity is the same. No fade or handoff fault is proven, so no
+change was made. Blocked: the Godot extension can't be built on this Windows
+toolchain (MSYS2 make, pkgconf and nasm are missing), and WorkspacePane doesn't
+compile without it. Pending: a frame capture of UI-19 on a build with the
+extension.
+
+## Native notification helper failures (Godot)
+
+2026-12-19, release worktree, uncommitted. `gft --desktop-notification` answers
+one JSON line per notification and exits non-zero (its error on stderr) when
+the platform service fails, for example a Windows toast notifier that cannot
+be created. Each later notification then starts a new helper that fails the
+same way, so Godot warned "Native notification helper exited without a valid
+response" once per notification. `SystemNotifications.gd` drains helper
+stderr on its own thread (keeping at most 4096 bytes, never logged), names
+each exit by status and a safe category, and now warns once per distinct
+reason; a repeated reason is silent, a new one warns again. A helper that
+cannot start warns once until one starts. Every waiting notification still
+completes with the error, and its sender still gets its close report.
+
+Passed headlessly with Windows Godot 4.8 (`tests/run.gd -- notification_focus`,
+synthetic helper scripts only): all 8 `notification_focus_test` cases,
+including `test_a_helper_failing_the_same_way_warns_once_and_a_new_reason_warns_again`,
+`test_a_helper_that_cannot_start_warns_once_until_one_starts` and
+`test_failing_helper_drains_stderr_and_reports_one_bounded_reason`. The
+runner exits 1 because 14 unrelated test files need the missing Graffitty
+GDExtension DLL. Not run: the real helper on any platform. Manual check
+pending: on a desktop whose notification service fails, send several
+notifications and verify one warning per distinct reason, each with an exit
+status and category and no notification text.
+
 ## Prefix split punctuation (IN-10)
 
 2026-11-15: shared Rust resolution uses the typed `|`, `_`, `\`, and `-`
@@ -188,18 +786,17 @@ desktop coordinates. Filesystem/process mod APIs remain unavailable.
 
 ## Confirmation action layout and local server close (UI-05)
 
-Window close (×) never ends a session: local windows offer Kill Server, Detach
-and Cancel; remote windows offer Detach and Cancel. On 2026-11-17 the native
+Window close (×) never ends a session: local windows show Cancel, Kill Server, and Detach from left to right. Remote windows show Cancel and Detach. On 2026-11-17 the native
 `tab_window_e2e.py --scenario close --gpu` route passed (Cancel/Enter, Detach of
 an idle window keeping its session and shell, root promotion, reattach, and a
 final-window Detach that quits the app while the owner keeps running), as did
 `--scenario close-server --gpu` (final-window Kill Server quits the app and the
 owner exits). The French close-dialog capture was inspected. `remote_window_close_smoke.gd`
 passes for offline, Cancel, Detach, disconnect-while-confirming and federated
-windows. `responsive_dialogs_smoke.gd` passes for the two-action remote dialog in all
-eleven languages; its `--local-close` variant currently aborts headless with a Godot
-message-queue overflow, also on the previous test revision, so the three-action
-layout is covered only by the native capture above.
+windows. On 2026-12-14 the local window-close replay verified that Detach starts
+focused and that one Tab followed by Enter cancels the prompt and keeps the shell
+alive. The three-action `responsive_dialogs_smoke.gd -- --local-close` replay passed
+in all eleven languages, including its keyboard-inset and rotation checks.
 
 The `test_live_sessions.py` local-server-close case passes against disposable real
 servers: authenticated loopback WebSocket shutdown is rejected, local attached
@@ -334,6 +931,12 @@ mismatch remains unresolved; no production fix or installation is claimed.
 
 ## Hangul syllable streaming (IN-02)
 
+2026-12-21, macOS host. Three isolated Rust tests of the iOS scratch
+buffer passed. The two new tests failed before the change. The replay
+keeps ㄹ and its vowel strokes together until the keyboard replaces them.
+The actual 10-key keyboard callbacks and terminal output on iPad are
+unverified.
+
 `tests/android/test_android_ime.py` passed on an Android tablet with new cases: a
 whole-word Korean composition sends each finished syllable and previews only
 the open one, Backspace into a sent syllable erases and reopens it, committing
@@ -342,6 +945,23 @@ committed. This replays InputConnection calls; no real keyboard was typed on,
 no terminal bytes were recorded, and the app was not rebuilt or installed.
 
 ## iOS keyboard insets and composition (UI-04, IN-11)
+
+On 2026-12-21 all 13 hardware key routing tests passed on macOS, including
+Caps Lock, LANG1 and Ctrl+Space with and without a focused text view.
+The iOS release target passed cargo check. Physical 한/A and Globe switching
+still need an iPad run.
+
+On 2026-12-20 all 12 hardware key tests passed on macOS. The recovery
+test checks that an active editor, native field or modal blocks a retry.
+The iOS arm64 release build succeeded. The 500 ms timer, physical keyboard
+and Hangul composition still need an IN-11 device run.
+
+The 11 Rust tests in `fork/gpui-mobile/src/hardware_keys.rs` passed on
+macOS on 2026-12-19. They cover printable hardware input when the Metal view
+has focus, shortcut consumption, and routing composition to UIKit. On an iPad
+simulator, XCTest sent individual key presses to the release app. The server
+name showed `abc123` and the terminal showed `abc123xyz` exactly once. IN-11
+still needs a physical keyboard, including Hangul composition.
 
 Godot unit tests in `tests/unit/android_keyboard_lifecycle_test.gd` check that
 the iOS poll reports each keyboard height change once and that a shortcut-bar
@@ -583,6 +1203,13 @@ No installation or physical-device acceptance was performed for this change.
 
 ## Android last-connection restoration (UI-12)
 
+2026-12-20 on macOS, 41 transport and 225 client-core tests passed.
+`silent_remote_wakes_an_idle_session_and_times_out` keeps a TCP connection
+open without a reply. `queued_pong_after_resume_prevents_a_false_disconnect`
+drains a queued reply before evaluating the deadline. Both use loopback
+WebSockets with forced deadlines. The Android offline badge, elapsed timeout
+and Tailscale recovery still need a device run.
+
 Passed headlessly: 17 `remote_manager` unit tests, 5 `remote_view_state` unit
 tests, and `server_browser_smoke.gd`. Coverage includes persisted selection and
 clear, normal authentication/session restoration, missing credentials, removed
@@ -631,20 +1258,25 @@ fixtures exercise narrow/wide rails on both sides; Resource Monitor exercises
 These are headless geometry/lifecycle checks, not physical-device dragging or
 native OS title-drag acceptance. Device visual confirmation remains pending.
 
-## Fold-size profiles (UI-10) and connection icon (UI-11)
+## Fold-size profiles (UI-10)
 
 The current four-profile change passes `tests/run.gd -- floating_profiles`: two unit
 cases covering independent cover/inner × portrait/landscape keys, saved anchors,
 default-layout seeding, controller recreation, ten four-profile cycles, keyboard
 independence, and drag cancellation on rotation/folding. This supersedes the prior
-rotation-shared profile checks. Both Graffitty and Artemis signed release APK builds
-pass; Artemis's targeted profile and keyboard-inset tests pass. These use injected
-display sizes, not physical folding; physical four-layout acceptance remains pending.
+rotation-shared profile checks. The signed Graffitty release APK build passed.
+The unit tests use injected display sizes. Physical four-layout acceptance remains pending.
 
-The companion Artemis change passes 68 UI tests and its signed release build.
-Its tests also cover the slow-connection icon visibility/animation lifecycle.
-Neither unit result establishes actual radio-quality transitions or physical folding.
-No network impairment was introduced into the user's working session.
+### Shared profile key and ⋯ menu geometry (UI-02, UI-10)
+
+On 2026-12-18 the shared Rust profile and menu geometry tests passed.
+The headless Godot suite passed both `floating_profiles_test` cases and
+both `mobile_menu_layout_test` cases. The headless `mobile_menu_smoke.gd`
+check also passed with the key strip visible.
+
+Run `cargo test -p graffitty-scene-core --lib -- floating_profile mobile_menu`
+to check the shared rules. Physical four-layout and narrow-phone menu
+acceptance remain pending.
 
 ## Saved-server order (UI-08)
 
@@ -747,6 +1379,75 @@ on hardware, not human-confirmed smoothness, real IME/rotation/folding acceptanc
 or a physical Android Back gesture. Production installation is not part of this
 validation. Private artifacts remain outside the repository.
 
+### GPUI pressed rows (UI-05)
+
+**Replay passed (macOS, state only), 2026-12-19.** A macOS release build
+(`macos-wgpu`) on a private server ran
+`graffitty-gpui --smoke-test --touch-controls --test-touch-menu-press` and
+exited 0 with "Touch menu press replay passed". It checks pressed state only:
+no pixel or physical-device evidence.
+
+The GPUI presenter (`context_menu.rs`) shows a
+pressed row while a finger is held. A lift still on that row activates it
+directly from the raw touch (`press_listener`), not through GPUI's tap
+recognizer: that recognizer sends both the down and the up at the release
+point, and a long-held lift did not open the row (the Mac replay stalled in
+stage 5). A lift inside the menu that did not scroll cancels the recognizer's
+touch, so no synthesized click or right-click follows. The unit tests in
+`context_menu::tests::touch` cover the held row, a resize that leaves it under
+the finger, a release 2 pt past a row edge,
+drag off and back, a scroll past the slop, cancel, a second finger, disabled
+rows, the topmost menu claiming a press, and a fresh tap after a cancel.
+`graffitty-gpui --smoke-test --touch-controls --test-touch-menu-press`
+(`smoke/menu_press_touch.rs`) sends raw touches to the real touch `⋯` menu
+through `Window::dispatch_event`, so the GPUI tap recognizer also sees them
+and must not add a second activation. It scrolls the target rows into view
+when they paint off screen. macOS
+keeps its menu bar and draws no `⋯` menu; this replay alone floats the same
+menu there (`Controls::smoke_menu`). It needs a
+menu level with two adjacent submenus, so a wrong activation only opens a
+submenu. It checks:
+- a release 2 pt past a row edge activates nothing;
+- a row held past the long-press delay stays pressed and then opens once;
+- drag out and back, cancel and a second finger clear the press and activate
+  nothing;
+- a fresh tap then opens the row once;
+- a swipe that stays on the row but passes the tap slop clears the press, and
+  its lift (after a rest, so no glide brakes later presses) opens nothing;
+- on a level with a separator, a press on each separator, heading or disabled
+  row between two enabled rows highlights no row and its tap opens nothing; a
+  control press on an enabled row there does highlight it.
+
+A disabled row is only pressed when the chosen level has one at run time;
+separators are required.
+
+It checks the pressed state, not the painted pixels.
+
+## GPUI pane drop across a concurrent change
+
+**Replay and unit tests passed (macOS), 2026-12-19; no device pass.** A macOS
+release build (`macos-wgpu`) on a private server ran
+`graffitty-gpui --smoke-test --test-stash-drop`; all 5 cases passed: plain
+drop, focus bump, physics anchor, a conflicting server move wins, and a long
+native mouse-up with zero clicks. The unit tests below also passed.
+
+A GPUI header move or resize that committed after the
+workspace revision changed (a focus change mid-drag) used to roll the pane
+back. It now rebases the drop with `workspace-core` `layout_ops::rebase` and
+rolls back only when another change touched what the drop changes; focus
+publication waits for the drop. A drop the owner refuses as stale (its newer
+revision had not reached the client) waits for that layout and resends,
+rebased, at most twice; an unrelated newer layout no longer clears the pending
+drop, and a reply that never comes rolls back after 10 s. On macOS a delivered
+mouse-up held past the double-click interval (AppKit `clickCount` 0) now
+reports at least one click (`events::delivered_release_clicks`), so only a
+release AppKit never delivered cancels a pane or tab drag. Unit tests:
+`state::tests::an_off_main_drop_survives_a_focus_change_made_during_the_drag`
+(workspace-core, through the owner) and
+the four `pane_drag::drop_commit_tests` (GPUI, including refusal, conflict
+and the retry bound), both on the reported shape: physics on,
+one Main tile, nine shown stashed panes, the stashed anchor dropped off Main.
+
 ## Existing Graffitty E2E entry points
 
 Use the existing shared Android-runtime harness, not a second runner in this directory.
@@ -799,6 +1500,16 @@ The attempted `tests/android/dictation_e2e.py` run was blocked before microphone
 the session server reported `the terminal holder did not start within 5 s`.
 This is not an E2E pass. Physical-device acceptance for the live Opus transport
 is not yet recorded.
+
+## Live-only dictation (UI-06, UI-06C)
+
+On 2026-12-18, the macOS working tree based on `be852646` passed all 19
+headless Godot dictation tests with a locally staged debug extension. The
+`tests/android/dictation_e2e.py` replay also passed against a private debug
+server. Synthetic microphone audio reached a local Gemini WebSocket fixture.
+A device-side OpenAI protocol fixture checked interim text before Stop,
+single completion and cancellation. Physical microphones, device key storage
+and connections to external providers remain unverified by this run.
 
 ## Live transcript scrolling (UI-06S, GE-12)
 
@@ -980,39 +1691,6 @@ The Back-first dismissal regression passed the 14 `remote_manager` unit tests,
 including nested popups, expanded floating chrome, subsequent Back navigation,
 and direct transitions to the manager. Physical Android Back-button/gesture
 verification has not yet been run for this change. See UI-05.
-
-## Artemis automated checks
-
-DI-05a tab-switch PiP regression: targeted `OfficeTabsPipTest`,
-`OfficeTabsResumeTest`, and `PanZoomPictureInPictureTest` passed (5 tests).
-These verify pre-launch suppression, launch-failure recovery, switch intent flags,
-live-slot selection, and crop/restore math. Home-after-return and actual Android
-PiP lifecycle behavior remain unverified on physical devices; no device E2E pass
-or install is claimed.
-
-In sibling `../artemis`, with its documented Android SDK and Java environment:
-
-```sh
-./gradlew :app:testNonRoot_gameDebugUnitTest \
-  --tests '*StreamingInputConnectionTest' \
-  --tests '*OfficeTextInputTest' \
-  --tests '*OfficeModifiersTest' \
-  --tests '*OfficeControlsTest' \
-  --tests '*TouchNavigationHandlerTest' \
-  --tests '*PanZoomPictureInPictureTest'
-./gradlew :app:assembleNonRoot_gameDebug
-```
-
-Consult that checkout's `OFFICE.md` for build setup and any additional test suites.
-These checks cover portions of IME text/key routing, modifier ownership, floating
-geometry, gesture ownership, and PiP crop/restore math. They do not replace device
-screenshots, host event observations, Android lifecycle transitions, or network tests.
-
-## Windows host / Mac client live run
-
-See [windows-desktop-validation.md](windows-desktop-validation.md) for the actual
-stream/reconnect results and the Accessibility-blocked interaction checks. This
-run does not establish Windows-to-Android coverage or a cache-hit speedup.
 
 ## Three-finger remote switching (GE-07)
 
@@ -1456,6 +2134,21 @@ configuration, in addition to its existing framebuffer/settled/inverse-projectio
 checks. This is desktop simulation, not a new physical Android pass. No OS mouse
 warping or production installation/session changes were used.
 
+### Live sidebar resize after server restart
+
+2026-12-21 · Android release client 46 on a physical Galaxy S20 FE,
+ADB-injected sidebar drags, isolated Mac server. The same zsh process
+survived each restart. With Starship and OSC 133, a 16 ms publication
+experiment still lost the last prompt in 566 of 889 recorded frames.
+After skipping the redundant terminal reset during screen restoration
+and removing the experimental delay, it stayed visible in all 896 frames.
+
+Switching back to the unmodified server reproduced the missing prompt
+in 165 of 274 frames. Reapplying the restore fix kept it visible in all
+275 frames at the same drag coordinates. The pane resized live throughout.
+This covers restored shells. It does not guarantee atomic display for
+programs that explicitly erase and redraw in separate writes.
+
 ### Invisible sidebar resize edge
 
 Removed the vertical resize-edge drawing entirely, preserving its desktop/mobile
@@ -1555,12 +2248,8 @@ pending on hardware.
 | Address-bar history | IN-06: suggestions during composition, tap and arrow selection, keyboard Enter, Back closes the list |
 | Floating layout | Ten keyboard cycles on two geometries, coordinates before/after, drag reachability |
 | Modifier bar | Real click/drag/scroll chord delivery, one-shot/lock/cancel, native shortcuts |
-| Gestures | Scroll/pinch distinction, survivor pan/rejoin, free offsets, no letterbox clipping |
-| Local cursor | Immediate movement under measured delay/stall, remote convergence, no double cursor |
-| Displays | Actual host list/count, captured output and confirmed badge, switching timings |
-| PiP | Before/inside/after images for current-region crop, no bars, coherent fullscreen restore |
+| Gestures | Scroll and pinch distinction, one-finger pan and rejoin, free navigation around docks |
 | Quality | Fixed text fixture, codec/resolution/bitrate/zoom metadata, static-versus-motion comparison |
-| Permissions | Correct installed identity, both grants, working capture and input after restart |
 
 ## Result format
 
@@ -1572,10 +2261,7 @@ For each scenario record:
 - Evidence references outside the committed tree; redact private information.
 - Scope limitations, unresolved regressions, and any state/network changes restored.
 
-Pending feature goals such as adaptive static-detail improvement must remain labeled
-unimplemented/unverified until a repeatable acceptance run supports them. Likewise,
-new cursor drawing is not proof of latency tolerance, PiP geometry unit tests are not
-an Android PiP lifecycle pass, and host repeat suppression is not a universal lag fix.
+Keep unverified behavior marked as pending until a repeatable acceptance run passes.
 
 ## Event-driven panel and keyboard updates (UI-04, UI-09)
 
@@ -1672,6 +2358,27 @@ landing delay and feel. No app was installed and no server restarted.
 
 ## Workspace manager start controls (UI-09)
 
+2026-12-19, iPad Pro 11-inch simulator, iOS 26.3.1, portrait, release build.
+The original five round trips had 13 black frames in 778. Waiting one display
+tick left two in 793. Keeping the cover through a full refresh left zero in
+783 frames, then zero in 2,488 more frames (20 round trips total).
+Six swap tests and three probe tests passed. Split View and physical iPad
+acceptance remain open.
+
+For the default dark server list and a brighter workspace, record five
+round trips starting in the workspace. Hold each page for one second.
+Run `python3 tests/gpui/ios_swap_probe.py recording.mp4 --trips 5` with
+FFmpeg and ffprobe installed. The probe checks every encoded frame for black
+and requires both pages in sequence. It flags one or two frames at least
+12 luma units brighter or darker than both neighbors, including mid-slide.
+Inspect the video separately for stale content at similar brightness,
+clipping and layout jumps.
+
+On 2026-12-20 the updated probe accepted both saved simulator videos
+(3,271 frames) and rejected both older videos containing black frames.
+Inserting bright and dark bursts into the luma samples at 252 intermediate
+positions detected all 1,008 synthetic cases. No device run was involved.
+
 2026-11-25: iOS and Android share the Rust server-list/workspace push/pop
 motion fitted to a stock UIKit probe on an iOS 26.3 simulator. Rust tests passed
 for native presentation samples, both directions and frame-rate independence.
@@ -1738,6 +2445,24 @@ status 9 and PackageManager removed Graffitty, losing its local data in both
 profiles. A full `--no-incremental` install succeeded and work-profile availability
 was restored; previous local settings could not be recovered. Use the full
 transfer for future installations.
+
+## First focus and input method geometry (UI-09 / IN-06)
+
+Run the macOS release build with the `terminal-bench` feature and
+`--bench-terminal --verify-fields`. The hidden window draws a prefilled
+login field before any width is known, checks the baseline after focus leaves,
+masks the value, and resizes a long value twice. It uses dummy text and
+opens no server connection. The six draws passed on macOS wgpu in release
+mode on 2026-12-20. The check records glyph positions before compositing.
+The same run checked 15 caret locations in single-direction Hebrew and
+Arabic lines, including click lookup at each location. Mixed text still
+uses the existing layout engine's lookup.
+
+`a_prefilled_field_uses_the_current_width_on_focus_and_resize` covers
+scrolling and RTL alignment. The browser test
+`the_ime_anchor_preserves_fractional_advances_across_rounded_line_heights`
+checks the caret rectangle used for candidate placement. Both passed on Mac
+with wgpu and Metal. OS candidate placement and device input remain manual.
 
 ## Server connection and client view separation (UI-09)
 
@@ -2097,7 +2822,7 @@ still need device checks.
 Not run on a device (2026-11-19). Supporting checks that passed:
 `cargo test -p graffitty-terminal-core text_words` (Ghostty word runs,
 configured boundaries, Unicode columns, trimmed lines, word-wise extension) and
-`tests/selectable_text_smoke.gd` (double click takes `~/project/godot-ghostty`,
+`tests/selectable_text_smoke.gd` (double click takes `~/project/graffitty-dev`,
 dragging extends and shrinks a word at a time, a triple click takes a trimmed
 line and extends by lines). Clipboard copy and the Android native toolbar are
 unverified.
@@ -2224,3 +2949,785 @@ both settings when single cycles were replayed separately.
 ### Korean composition and Right Arrow
 
 `android-runtime/android-swiftkey-completion` records the final zsh buffer after a physical device sends Korean text and SwiftKey’s Right Arrow. The raw ZLE buffer distinguishes accepted text from the suggestion drawn on screen.
+
+## Godot mobile graph session-switch clipping and transition jank
+
+**Physical Android E2E acceptance: pending** (no APK build, install, or device run was performed).
+
+On 2026-12-18, transition capture, viewport projection, and mobile transition budgets were updated in `WorkspaceView.gd`, `Flat2DWorld.gd`, `TerminalWorld.gd`, `TabTransition2D.gd`, `RetainedViewport.gd`, `FlightOverlay3D.gd`, and `CellShatter.gd` to stop clipping off-canvas graph panes/released viewports and cut mobile session-switch frame drops without touching `GraphWireLayer.gd` / wire-trim code.
+
+Headless macOS Godot unit checks passed (57 passed, 0 failed):
+
+- `tests/run.gd -- mobile_graph_transition`: 7 passed, 0 failed (off-screen graph pane culling and 2x dolly expansion, Overview capture density scaling, released 2x2 terminal `SubViewport` extent recovery, mobile `FlightOverlay3D` pixel-budget cap, `WorkspaceView` Overview `raster_region` preservation and canvas pause/resume during transitions, `Flat2DWorld` departure camera hold and pre-handoff camera settle, and visible-pane dust particle budgeting).
+- Adjacent transition suites: `connection_transition` (8/8), `switch_animation` (17/17), `session_capture_release` (4/4), `terminal_presentation` (6/6), `dust_pieces` (4/4), `navigation_raster` (7/7), and `session_resume_focus` (4/4).
+- All 8 touched scripts passed `godot --headless --path frontends/godot/project --check-only`.
+
+Next for full Android acceptance: build and install a release Godot APK on a physical Android phone/foldable and verify session switches with the agent graph enabled (Overview and Main View, Flat 2D and Flat 3D) show zero clipped panes and smooth frame cadence.
+
+### UI-06 desktop status microphone
+
+The status-line layout passed `cargo test -p graffitty-mods --test status_line`
+at 240 and 1400 logical pixels.
+
+On 2026-12-19, Godot 4.7.2 headless on macOS passed
+`tests/status_line_smoke.gd` in desktop and simulated `--android` modes.
+The desktop test verified microphone placement, drag-left cancellation outside
+the button, Stop, and rejection of microphone requests from JavaScript mods.
+A disabled-server fixture with synthetic capture opened the client API settings
+from both a mouse click and the shortcut action with the status line closed.
+The touch layout kept the microphone off the status line.
+
+Godot unit filters passed for `dictation` (21), `user_config` (14), and
+`dock_band_layout` (4), including the 28 px status bar and 32 px standard
+row minimum. Physical microphones, hardware shortcuts, and device gestures
+remain unverified.
+
+## Foreground 3D scenery and transition ink (UI-20)
+
+2026-12-19: new rendered pixel test `frontends/godot/project/tests/transition_occlusion_pixels.gd`
+(Windows, Godot 4.8 console, D3D12 Forward+, GTX 1660 SUPER, run with a window; it reports SKIP under
+`--headless`). It builds TerminalWorld's ink routing in miniature with the production
+`terminal_ink_composite.gdshader`, `INK_MASK` and the `TransitionInk` slots. With ink active, the live
+terminal wall, a flying fragment (foreground slot) and a retained graph capture all draw over a nearer
+scenery box, and ink gaps still show the box. A control with ink off shows the box hiding the wall.
+PASS twice. Not covered: a real authored-world switch keeping `ink_active` on every frame. The staged
+full-app smoke is in the t11 notes; it needs the gft server, two sessions and the Bistro pack.
+UI-20 on devices is pending.
+
+2026-12-19 (later): terminal, graph and pane ink now stay over foreground scenery during plain camera
+flights too (`TerminalWorld._ink_should_be_active` is on whenever the displayed wall exists). Full-app
+Bistro smoke with a new plain-flight phase (tab effect off, tab switch): before the change, 26/26
+flight frames had ink off while the terminal showed (the reported pop); after it, PASS for both
+`fly_away_and_in` and `fly_away`, with every phase sampled, 0 ink-off, 0 hidden, 0 script errors.
+GPUI keeps them on top by construction (scenery is a separate underlying layer); no GPUI pixel test
+(DVC-blocked). UI-20 on devices is pending.
+
+## Mod panel clicks: press and release inside the same element
+
+2026-12-19: `graffitty-mods` clicked only when the press and the release hit the same *deepest* element,
+so pressing a button's icon and releasing in the button's margin (a finger rolling off, a pointer
+nudged within the button) silently did nothing. A click now fires for every element containing both
+the press and the release, children included, as in GPUI; crossing to a sibling still does not click.
+Regression `render::a_click_counts_press_and_release_anywhere_inside_the_element` (fails on the old
+rule). graffitty-mods suite passes. Device checks of mod panels (pane header, strips, menus) on touch
+are pending.
+
+## Mobile ⋯ View menu Panels heading (UI-05, Godot)
+
+2026-12-19: release Godot now groups the View menu's panel toggles (`TerminalHost.WORKSPACE_MENU_SPECS`:
+a separator headed `Panels` above Agents, a plain one after Notifications). Touch menus label it:
+`TerminalHost.separator_label` gives the heading only with touch controls; the popup builder passes it
+to `PopupMenu.add_separator(label)`, and `TouchMenu` draws a labelled separator as a non-interactive
+`── Panels ──` row (`TouchMenu.heading_row`). Desktop floating and native menus keep plain separators.
+This matches GPUI's `mobile_menu_items`. The "Panels" string already exists in all 11 locales. Unit tests:
+`tests/unit/touch_menu_panels_test.gd` 3/3 (grouping, touch-only label, rendered rows);
+`localization_coverage` and `command_line` suites pass. Device checks on Android and iPad are pending.
+
+## Checkpoints on the selected machine (UI-21)
+
+2026-12-22, macOS. Two GPUI tests passed against isolated servers.
+`this_computer_without_a_window_previews_and_saves_on_a_real_server`
+checked that an empty preview and a refused save created no sessions.
+`a_real_server_restores_its_own_capture` restored five sessions over a
+loopback connection while the originals stayed open. The restored pane
+kept its shell and working directory with a new ID. A request without
+the local capability returned `forbidden`. These tests used no device UI.
+
+2026-12-20, macOS release. With a minimal PATH lacking `/usr/sbin`, the
+synthetic Codex pane in `tests/server/test_agent_checkpoint_restore.py`
+reappeared in the graph but the next save reported zero resumable agents
+on three runs. Using the system path for `lsof` preserved the conversation
+and provider home on three consecutive runs. The unresolved pane stayed
+a shell. A second test resumed a Claude stand-in, rediscovered it in the
+graph, then saved its session ID and configuration folder again. Neither
+test exercised provider logins.
+
+The private-server restore test also imported the same checkpoint a second
+time through the SSH profile's loopback endpoint and token. It created
+distinct tabs. No external SSH host or Telegram service was involved.
+
+2026-12-20, macOS release tests on 37074454 with local changes. Two isolated
+server tests passed. `a_real_server_restores_its_own_capture` restored five
+sessions over loopback and exercised the New Window transfer. The source kept
+its panes and the new workspace held one distinct pane.
+`this_computer_without_a_window_previews_and_saves_on_a_real_server` passed
+with the private server fixture. The app socket, Telegram dialog and physical
+devices still need interactive checks.
+
+2026-12-20, macOS. Two private servers passed all 12 checks in
+`tests/server/checkpoint_server_e2e.py`. The GPUI palette source test passed
+for a remote connection joining and leaving. Neither test interacts with
+a physical phone or a live user session.
+
+2026-12-19: Save, both resume lists and restore now go to the server the selected window uses, over
+its connection (`checkpoint_save`, `checkpoint_info`, `checkpoint_restore`); the client no longer runs
+its local CLI for them. Unit tests pass: server `checkpoint_commands` 14/14 (strict `shown`, bounded
+jobs, fixed argv, history-only listing, unlisted restore path refused), workspace-core checkpoint
+11/11, Godot `checkpoint_server_test` 4/4 (selected-server save, list switching with the focused
+window, restore on the listing server, local hand-off file, server identity, world-name rules) 5/5
+and `checkpoints_test` 9/9. Server integration `tests/server/checkpoint_server_e2e.py` (two isolated
+private servers, real `gft` CLI, Windows): a loopback network client of B saves into B's history only
+(A unchanged), B lists it and restores it with `--remote` (no agent/node relaunch, no launcher folder);
+a private-pipe client of A restores trusted (shells kept, launcher folder kept). 12/12. Not run: the
+UI-21 app flow with a real remote window, the Godot remote import (`Checkpoints.restore_remote`) end to
+end, and the existing private smokes `checkpoint_menu_restore_smoke.gd` /
+`checkpoint_restore_acceptance.gd` against the new RPCs. UI-21 on devices is pending.
+
+## Expand on a pane covered by an expanded tile (iPad report)
+
+2026-12-19: a pane behind an expanded tile (two windows on one session can leave its header exposed)
+showed Expand but its glass blocked the tap. Now its visible Expand moves the expansion to it; its body,
+title, empty header and Close stay blocked, and the expanded tile keeps its input where it overlaps.
+Godot: `PaneHeader.set_covered` (only an Expand-sized hit Control is live), called from
+`WorkspacePane.set_expansion_blur`; headless smoke `tests/pane_header_covered_input_smoke.gd` replays
+MobilePointer's touch-to-mouse sequence through the viewport's GUI hit test: 13/13 (a raw
+`InputEventScreenTouch` reaches no Control click on its own; the app's touch path is that replay).
+Unit: `pane_header_test` 11/11, `resize_to_fit_main` 6/6, `pane_resize_hit` 7/7. Core:
+`expanding_a_covered_tile_moves_the_expansion_to_it` (release and isolated workspace-core). Isolated GPUI:
+`covered_expand_target` hit target above the glass (main.rs covered branch, t12 hand-off), pure test in
+pane_header.rs (not compiled: DVC); scratch gpui dispatch `covered_expand_target.rs` 4/4 (Expand acts,
+both pieces around a covering strip act, Close/body blocked, the tile keeps the overlap, control without
+the target is inert). No iPad device pass; whether the reported two-window case is this one still needs
+a device trace.
+
+## Touch Expand and Restore on a tiled pane
+
+2026-12-21, macOS host. All 23 tests in the GPUI direct touch, pane header
+and expansion test modules passed, including overlapping scroll and button
+regions and an exposed Expand button on a covered tile. The iOS device
+target passed Cargo check. Physical iPad taps with drift, two-window
+overlap and a remote server still need verification.
+
+**Mac replay passed on 2026-12-19** for Flat 2D and Flat 3D at rest.
+The run used macOS 27.2.1, Apple M1 Max, the GPUI wgpu development
+build from the working tree at `fa1e4980`, and a private local server.
+
+Run `graffitty-gpui --smoke-test --touch-controls --test-touch-expand`
+against a scratch server on macOS or Linux. Add `--plugin=flat-2d` or
+`--plugin=flat-3d` to choose the world.
+
+The replay splits a pane, enables tiling and taps the rendered Expand
+button on the unfocused pane. The raw press and release pass through
+`Window::dispatch_event`, the touch recognizer and the pane header.
+After that pane expands, the replay finds the button again and taps it
+to restore both tiles. A third pane or a stalled edit fails the run.
+
+Separately, the iPad simulator release build passed XCTest taps on the
+unfocused tile's Expand button and the expanded tile's Restore button on
+2026-12-19. Both left and right tiles were checked.
+
+The Mac replay does not exercise UIKit or a tilted wall. Repeat UI-13 on
+a physical iPad to check those paths.
+
+## Authored-world tab camera and personal-world snow (UI-20)
+
+2026-12-20, macOS release GPUI, wgpu, private server and hidden window.
+Run `tests/gpui/world_tab_probe.py` with each installed world folder. Repeat
+with `--reverse`, `--zoom 1` and `--clock real` in separate evidence folders.
+The simulated runs showed 25 intermediate frames per switch at 60 Hz. Both
+real-clock captures showed seven intermediate frames including readback cost.
+The camera stayed at the outgoing view through phase zero in all eight runs.
+Both terminal markers were visible at their respective in-flight checkpoints
+in the simulated runs.
+
+A personal-world session flight with snow, 0.8 still and 0.5 motion render scales, passed
+the wall and handoff checks (0 px landing drift). At 24 matched in-flight
+poses, median pixels more than 12 grayscale levels brighter than a snow-free
+capture fell from 15,139 to 5,108. Snow animation used wall time, so this
+compares coverage across samples, not individual particles. The authored
+snow atlas GPU test passed. No physical-device result is implied.
+
+### Mobile landscape memory policy (UI-20)
+
+2026-12-20, macOS release GPUI, wgpu, hidden window and private servers.
+With `--mobile-materials`, both `world_flight_probe.py` and
+`world_tab_probe.py` passed for Bistro and a personal world. Each trial opened its mesh
+once and kept the materials through all 143 session frames or 41 tab frames.
+Both tab trials had zero initial camera drift and both session trials had zero
+landing drift. The tests simulated 8 GiB of RAM and kept the Mac renderer.
+
+With `GRAFFITTY_TEST_WORLD_MEMORY_MIB=6144` set on the bench process, Bistro
+exceeded the 384 MiB material limit and reopened once in streaming mode.
+All 41 tab frames reported streaming mode and two total opens. The tested
+tab switch stayed within one space. A streamed switch to a different space
+still needs a reload. Keyboard resizing and physical devices remain untested.
+
+### A delayed destination during Push/Pull (UI-17)
+
+GPUI waits up to two seconds for the first frames. If one is still missing,
+the zoom starts with the available content. Receiving that frame later must
+not restart the zoom. On macOS, `a_late_terminal_releases_the_hold_without_cutting_the_camera`
+passed on Metal and wgpu. In `a_timed_out_tab_and_a_ready_tab_draw_the_same_camera_path`,
+wgpu matched 43 camera samples in each direction. These are clock and
+projection tests with simulated inputs.
+
+`tests/gpui/world_tab_probe.py --verify-only --evidence <folder>` accepted
+13 saved captures across Bistro and a personal world and rejected all 11 simulated
+copies with a missing phase mid-zoom. The captures predate the timeout change.
+
+The visibility check passed on all 496 frames of those 13 saved captures.
+During the hold and early zoom it requires the outgoing terminal. During
+late zoom and after landing it requires the incoming one. Either can cover
+the middle. A separate fault injection replaced each frame's marker counts
+in turn with the opposite endpoints' background counts, sampled every
+fourth pixel on each axis. All 496 substitutions failed as expected.
+These are replays of earlier captures, with no fresh device run.
+
+On 2026-12-20 the Mac wgpu test for a 420 ms zoom failed on the fourth
+42 ms step with double easing. The single-easing run passed in both
+directions. Sampling the Rust camera at 100 frame offsets per rate
+(24, 30, 60 and 120 Hz) reduced the largest forward 60 Hz step from
+2.077% to 1.329% of resting zoom. Repeating 30 forward switches 84 ms
+apart changed the last zoom from 1.4833× to 1.0946×. The core test
+checks continuity and peak bounds for both directions at eight intervals.
+These samples cover the camera factor in isolation.
+
+### Graph visibility during Push/Pull
+
+2026-12-20, hidden macOS wgpu release runs before the bundle correction.
+The 25, 100 and 300 wire trials covered 18 switches, plus eight repeats at
+25 wires. All 26 kept both tabs live with no missing graph frames.
+In the 25-wire Pull captures, wire contrast under an arriving pane relative
+to settled contrast fell from 1.933 to 0.467, 0.527 and 0.467. The expected
+values were 0.482, 0.499 and 0.478. During Push the other tab draws on top,
+so these samples cannot isolate the same effect.
+
+The subsequent ribbon correction passed the wgpu pixel check
+`ribbon_fade_covers_only_the_pixels_inside_a_pane` and the CPU geometry
+check `fallback_ribbon_marks_keep_their_own_pane_coverage`. These checks
+exercise the renderer and geometry separately. The release captures above
+predate that correction.
+
+On 2026-12-20, the queue marker coverage test matched 1,734 square
+footprints against a pixel reference across pane gaps, seams and overlaps.
+The Mac wgpu and Metal tests checked opacity at 41 positions across a
+shared edge and clipped a failed delivery's detached trail halfway around
+a bend. Headless Godot passed 11 live tab, 13 graph wire and 21 overlay
+tests. A separate nine-step draw replay updated the captured trail on all
+visible steps and skipped two hidden steps. This checks draw scheduling
+and geometry. It does not measure the final screen pixels.
+
+### Streamed world frame retention (UI-20)
+
+2026-12-20, macOS wgpu. All 39 world preview tests passed.
+`budget_fallback_and_resize_hold_the_last_painted_frame` checks retention
+of the rendered texture, replacement by an interrupted blend, and rejection
+on a format change. Physical keyboard resizing remains untested.
+
+### Session selection during delayed input (IN-04)
+
+Godot 4.8 on macOS passed 130 headless tests matching `remote` and three
+matching `terminal_theme` on 2026-12-20. A recording peer in
+`remote_connection_status_test.gd` received no outgoing keys, IME bytes,
+paste or clipboard replies before selection. The newest switch reply
+controlled when input resumed. Another fixture drained 41 acknowledgements
+across receive budgets and checked that a replacement connection survived
+a delayed close. These are simulated connections.
+
+On 2026-12-20 the client-core library passed 225 tests and private replay
+passed 11 on macOS. A local IPC peer checked input during selection,
+including a key queued behind an IME commit until the switch reply. A successful
+switch drops the queued key. Rejection lets the original pane receive it
+once. The five reported errors have no confirmed source client. This run
+did not exercise a real reconnect or a physical keyboard.
+
+### Desktop microphone near the top edge (UI-06)
+
+On 2026-12-20 Godot 4.8 headless passed 24 dictation and 3 slide-track
+tests on macOS. The top-edge case places Enter below the microphone while
+keeping the upward gesture. Six shared gesture tests passed. The GPUI Mac
+unit runs passed 1116 tests on wgpu and 1017 on Metal, with 5 and 6 ignored
+respectively. These checks use synthetic input. The Godot hold test calls
+the timer callback directly. Physical microphone and device checks remain open.
+
+### Interrupted world tab zoom and snow coverage (UI-20)
+
+2026-12-20, Mac wgpu. The reversal unit test reused one allocation for
+two opposite switches. With the address as the switch key, the first
+waiting frame jumped from 1.1095694× to 1×. With independent switch IDs
+the waiting frame holds the displayed zoom and the reverse motion pulls
+back. This exercises address reuse deterministically. It does not establish
+how often the allocator reused addresses in the installed app.
+
+The headless GPU test measured visible snow against a uniform background
+over four samples. At full resolution the old shader covered 0.31% of the
+image and failed the test. The current shader covered 0.10% at full and
+0.12% at half resolution. The release test with authored snow also passed.
+With each world's default camera, resident and streamed landscape captures
+matched pixel for pixel at 1920 × 1080 on Mac for both Bistro and a personal world.
+
+On 2026-12-20 a Mac wgpu release replay used 143 recorded personal-world camera
+poses and the authored snow atlas over a blank background. Drawing snow
+after resizing the scene gave identical 1920 × 1200 pixels for all 143
+poses at scene scales 0.5, 0.8 and 1.0. At 0.5 scale the earlier floating
+point bilinear resize simulation reduced RMS contrast by 14.5% on average.
+This isolates the weather pass. The full scene, mobile and physical display
+were outside this comparison.
+
+### Queue marker planning
+
+On 2026-12-20 both Mac release marker benchmarks passed with zero measured
+position error at 10, 100 and 300 wires. Two comparisons each alternated
+the earlier and changed release binaries eight times. At 300 wires, pruning
+distant obstacles cut median initial placement from 7.34 to 4.46 ms.
+Indexing large queues then cut median cached zoom placement from 67.4 to
+38.7 µs per step. At 100 wires the same comparison measured 11.15 and
+11.6 µs. The CPU reroute test checked dash phase across a pane edge.
+These checks omit full-frame presentation costs.
+
+### Saved dock and movie traces on macOS
+
+Repeat the input check on both flat worlds with a release build that
+includes `terminal-bench`. On 2026-12-20 the macOS wgpu run passed with
+two new private server runs per world.
+
+```sh
+GRAFFITTY_TEST_CAPTURE_BIN="$PWD/target/release/graffitty-gpui" \
+GRAFFITTY_TEST_SERVER="$PWD/target/release/gft" \
+uv run --no-project --with websocket-client --with numpy --with pillow \
+  python tests/gpui/test_scripted_capture.py ScriptedPixels
+```
+
+2026-12-20, macOS release wgpu. The [scripted capture example](../../videos/gpui/README.md#reproduce-a-terminal-input-sequence)
+and an empty-action control each captured 18 frames at 2562 × 1602 on
+the default launch and again with `--plugin flat-3d`. In both pairs,
+frames 0–3 matched pixel for pixel. The input sent at frame 3 first
+changed pixels at frame 4. Both controls ended on the same pixels as
+they started. The private shell echoes asynchronously. The observed
+one-frame delay is not a timing guarantee or a physical-device FPS result.
+
+2026-12-20, Godot 4.8 headless. Filters `dock`, `fit_reflow` and
+`slide_grid_hold` passed 60, 5 and 8 tests. Rechecking saved GPUI Flat 2D
+and Flat 3D frame sequences passed both dock-toggle and fit-hitch probes,
+with zero dock hold timeouts. These were existing captures.
+
+The simulated weather clock test passed from frame 0 through 126 with two
+draws per step and 200 ms between readbacks. The offline exporter passed
+nine timeline tests. Four existing Bistro and personal-world tab recordings passed
+the probe before encoding and decoded to 41 frames each at 60 fps. Those
+recordings predate the weather clock and rapid reversal changes.
+
+The UI-09 probe also flags a one- or two-frame return to the other page
+between settled frames. Five unit cases passed. Replaying the four saved
+simulator recordings on 2026-12-20 still detected the 13 and 2 black frames
+in the earlier builds. Neither corrected recording triggered the black-frame
+or brief-page checks. Similar-brightness layout changes require visual review.
+
+## UTF-16 form and composition ranges (IN-01, IN-02)
+
+On 2026-12-20, the Mac GPUI wgpu and Metal suites passed
+`form_text_reports_the_returned_utf16_range`,
+`form_selection_preserves_the_leading_caret` and
+`composition_never_splits_a_surrogate_pair`. The terminal-core range test
+checked matching byte and UTF-16 slices across emoji and Hangul. These tests
+call the input adapters and core directly. Mobile keyboards, including
+selection handles and the candidate window, still need a device check.
+
+## Bistro flight path
+
+2026-12-22, macOS CPU simulation with the local Bistro 0.0.3 camera file.
+`local_bistro_camera_json_consecutive_flights_stay_within_turn_rate_and_detour_bounds`
+passed all eight legs at 60 and 120 Hz. Leg 7 to 8 peaked at 173.5 and
+173.6 degrees per second respectively, down from 446.7 at 60 Hz. The path
+measured 143.50 m against 102.79 m direct. A second run covered all eight
+legs in both directions at both rates with both flight effects (64 cases).
+Between views 7 and 8 the 1.5 s Fly Away flight peaked at 213.5 degrees
+per second in both directions at both rates. Fly Away and In retained
+the 2.1 s results above. This measures motion math only.
+
+2026-12-22, macOS. `local_bistro_release_round_trip` installed and removed
+the local Bistro 0.0.3 ZIP in a temporary directory. Progress totals, file
+hashes, manifest, presets and cleanup passed. The three reference files
+were extracted separately from the same ZIP. This checks extraction and
+installation offline, without comparing to an independent source tree.
+
+## Fly Away overlap and clipboard precedence
+
+2026-12-22, macOS wgpu release with local changes. In the interrupted
+flight in `tests/gpui/fly_away_order.py`, unmatched ink at the handoff
+from assembled letters to live terminals measured 0% for both prompts in
+Flat 2D and 0.20% and 0% in Flat 3D. Blur changed zero wire pixels.
+Four runs per world also switched to a streaming PTY from 42 × 11 to
+119 × 29. The frozen and live grid labels agreed in all eight runs while
+the counter advanced. A second series of four runs per world also compared
+pixels 0.1 ms before and after landing with the camera and flight clocks
+synchronized. Both magenta grid labels had 0% unmatched ink within one
+pixel in all eight runs. The moving counter was excluded from the pixel
+comparison. Four more runs per world and one additional Flat 3D run with
+`--native-lens` passed the same check, with a moving green marker to
+detect a stale live image. Both labels stayed in the outer quarters and
+their median colors changed by at most three levels per channel. Mobile
+handoffs remain unverified.
+
+With a status tick 30 ms after resize and the grid redraw another 320 ms
+later, the previous capture showed 42 × 11 at landing and 119 × 29 live
+in all three trials. Refreshing the text just before the first visible
+arrival gave 119 × 29 on both sides of the handoff in nine release runs
+(four per world plus Flat 3D with `--native-lens`). Both labels had 0%
+unmatched ink within one pixel. The counter advanced in all nine runs.
+This covers redraws during departure. Output after the first visible
+arrival stays frozen until handoff.
+
+2026-12-20, macOS release. Sharing the camera scale and rotation within
+each piece preserved the exact letter vertices and dust corners in the
+Rust tests. Five repeats of `dust_corner_cost` measured median per-piece
+times of 149.9 ns before and 142.9 ns after. This measures corner math
+only. Device frame times still need a separate measurement.
+
+2026-12-20, macOS release tests on 37074454 with local changes. All seven
+native Metal render tests passed. `nearer_flight_wins_in_either_draw_order`
+read back the second layer's center pixel in both draw orders. The wgpu
+test `overlapping_flights_share_depth_only_within_one_viewport_and_frame`
+checked attachment reuse and isolation. Mobile pixel order and frame times
+remain unmeasured.
+
+Android and iOS release cargo checks passed. IN-09 still needs a physical
+iOS paste of an item containing both text and an image.
+
+## Mac app updates and session continuity
+
+2026-12-20, macOS arm64, release build with local changes. The isolated
+`macos_install_script_e2e.py` passed both a fresh install followed by an
+update and an update from a copy of the installed app. Both runs kept the
+attached and detached programs alive, preserved their screen contents,
+accepted further input and reopened the same session.
+
+Four isolated `test_terminal_holder.py` cases passed. They checked session
+leadership and launch marker removal, crash recovery, planned restart and
+handoff to a newer build. The live user server was outside these tests.
+
+## Tab switching, worlds and terminal navigation
+
+2026-12-20, macOS arm64 release, isolated wgpu runs. The tab push benchmark
+used 12 panes and 25, 100 and 300 edges. Each build ran three rounds and
+then five more in both directions. All 96 switches produced a moving frame.
+In the five-round comparison, median CPU time per frame for 300 edges went
+from 4.99 to 4.92 ms and p95 went from 6.93 to 6.56 ms. This small difference
+does not establish an Android frame rate improvement.
+
+Two personal ZIP archives passed offline installation, Lua loading and one
+tick each. The renderer readback test kept the same pixels after discarding
+an incomplete detail upload and freed its staged bytes. Sustained mobile
+memory pressure and recovery still need a device run.
+
+The three terminal-core prompt jump tests passed with and without marks,
+including the live bottom, scrollback top and alternate-screen guards.
+The stale Chromium resize check passed against an isolated server with a
+placeholder browser host. It exercised the RPC and workspace boundaries.
+It did not exercise the native browser or a mouse-driven close.
+
+The macOS wgpu landing probe followed the terminal and scenery cameras
+from 25% zoom through two authored routes. The final flight frame differed
+from the settled pane background at 0.149% and 0.070% of sampled pixels.
+Both runs retained the cyan text through handoff. Two 35-frame typing runs
+showed zero measured background change on the first key. These offscreen
+runs used simulated timing and do not measure Android presentation speed.
+
+## Fractional path seams and display wake
+
+2026-12-20, macOS arm64 release. In a 64 × 64 wgpu readback, splitting a
+white band at .3 or .7 of a pixel gave red 191 instead of 255 on both axes.
+After centroid interpolation, all six joins including .5 matched the
+continuous reference within three levels. All 142 renderer tests passed.
+Seven display-link tests passed, including retry after a missing screen.
+A physical lock and wake cycle remains unverified.
+
+## Restore, docks and provider backpressure
+
+2026-12-20, isolated macOS release runs. All four private-server restore
+scenarios in `test_checkpoint_restore_runtime.py` and both workspace
+presentation cases passed. The verified-link retry test used a fake
+sign-in. No Telegram messages were requested.
+
+All six wgpu probes passed, covering divider hit testing during slides,
+title drags during Cmd+B, resting hit targets, delayed Fit frames, Cmd+B
+motion and the 300-edge dock benchmark. The Fly Away order readback passed
+in flat 2D and flat 3D. Neither run measured a phone display.
+
+A loopback Gemini fixture accepted all 242 queued audio batches and one
+finish after a delayed setup. The separate server test delivered finish
+once after a full Opus queue drained. No provider availability comparison
+or physical microphone result can be inferred from those fixtures.
+
+## Terminal zoom, session isolation and dictation expiry
+
+2026-12-20, macOS release. The Android motion mask calculation used at
+most six strikes across 121 zoom steps per display density. The Swash
+test compared bounds and mask bytes for four glyphs and four strikes at
+three logical sizes each. All 143 wgpu tests passed. The layout cache
+retained the resting entry across 1,100 distinct moving sizes. Android
+presentation timing and screenshots remain unverified.
+
+The two Gemini loopback cases for a pending disconnect and an actual close
+each passed 25 consecutive runs. They used no provider credentials.
+On 2026-12-20 the release test
+`device_session_distinguishes_disconnect_from_expiry_without_losing_preview`
+passed 20 consecutive runs. Each run exercised both Gemini model settings
+against a local WebSocket provider with and without a preceding expiry
+warning. The session retained interim text and reported the correct cause.
+These fixtures cannot measure disconnect rates on the live service.
+
+The private server test in `test_new_window_session.py` verified a separate
+session with the original session intact. No native window was opened.
+
+## World visibility and memory pressure
+
+### Android trim delivery and session switching
+
+2026-12-22, local 0.0.16 build 63, release arm64 library in a disposable
+test package, macOS arm64 test server, Bistro with a 512 px mobile texture
+setting. The check below passed on a Galaxy S20 FE (API 33, Mali) and
+Galaxy Z Fold7 (API 37, Adreno). Run it with the test activity open.
+
+```sh
+python3 tests/gpui/android_memory_trim.py --serial SERIAL --package TEST_PACKAGE
+```
+
+The check sends a simulated RUNNING_CRITICAL callback and verifies that the
+same process dispatches it on the render loop. It does not induce real memory
+pressure. The S20 FE also logged six UI_HIDDEN callbacks and dispatches across
+six Home/return cycles. Session switching (12 taps) kept the same process.
+The highest sampled session-switch VmRSS was 962 MiB, up from 833 MiB on
+build 60. Sampling does not capture the peak of each frame.
+
+On the Fold7, the isolated activity on a 1080 × 1920 virtual display survived
+32 session-switch taps. Graphics PSS grew from 614 MiB to 954 MiB during the
+first 16 and reached 959 MiB during the second 16. The two-session fixture
+does not establish stability under sustained multi-agent output on the
+physical display. That workload still needs a long run.
+
+2026-12-20, macOS arm64 wgpu release, 512 × 512 offscreen. The
+`culling_matches_the_full_landscape_at_every_view` readback matched
+every RGBA byte at nine Bistro views and ten personal-world views.
+At 512 triangles per cluster, Bistro submitted 15,119,402 of 37,011,501
+triangles across nine views. Draw calls increased from 1,755 to 2,471.
+The personal world submitted 4,826,996 of 6,396,330 triangles.
+Both incremental capture tests and the local snow-atlas motion test passed.
+
+Set `WORLD_TEST_TIMING=1` for the optional timings. The test alternates
+full and culled draws after warmup, resets the retained frame, and waits
+for the GPU after each batch of four. Mean times were 1.66 and 1.08 ms
+for Bistro, 0.77 and 0.70 ms for the personal world. These times exclude
+terminal rendering, display presentation and mobile memory pressure.
+
+## Session transfer and menu lifetime
+
+2026-12-20, macOS arm64, Godot 4.8 regression reference. After a transfer
+closed a connection, rebuilding the restore menu accessed a freed node.
+The corrected `checkpoint_server_test` passed all eight cases. The full
+suite passed 1,244 tests. All six `test_session_transfer.py` cases passed
+on three consecutive runs. Native CLI checkpoint validation rejected
+18 invalid operations while preserving valid recovery. The concurrent
+checkpoint writer and reader check also passed.
+
+## Sidebar touch feedback
+
+The release tests covered the close button's horizontal position against
+the splitter, press cancellation, and active styles in mods on macOS.
+Android and iOS test targets compiled. Physical touch checks remain open.
+
+## Dropping a tab after a Sessions preview
+
+2026-12-20, macOS arm64 release. All nine cases in
+[test_session_transfer.py](../server/test_session_transfer.py) passed
+three times with a private server. A client already at the destination
+could pull a tab from a named source. A wrong source left membership
+unchanged. Moving the last tab removed its empty source and left the
+destination usable. The transferred processes kept running.
+
+Before the notification fix, both destination viewers received old OSC
+notifications again. After the fix they received only the new ones, once
+each. The server suite also covered the input echo sequence on transfer.
+
+GPUI unit tests covered the origin during a hover preview, the tab caption
+in the other window, docking on the previewed strip, detaching from the
+original session and cancellation on disconnect or session closure.
+Android and iOS test targets compiled. The desktop drag and the absence
+of a source-window flash still need an on-screen check.
+
+## Repeated session switches
+
+2026-12-20, macOS arm64 wgpu release with `terminal-bench`.
+[workspace_repeat_probe.py](../gpui/workspace_repeat_probe.py) passed
+9 rounds and then 30 rounds in each of Flat 2D and Flat 3D. Every third
+round switched away and straight back. Across 78 rounds, the private
+server logged zero workspace rejections. Both histories stayed free of
+stale input and paste markers. The expected command output appeared in
+the destination pane each time. This covers a window switching its own
+session.
+
+[workspace_transfer_race_probe.py](../gpui/workspace_transfer_race_probe.py)
+used a second client to move the focused pane before the first saw the new
+layout. On the same macOS release configuration, three rounds produced
+54 server rejections and seven visible errors before the fix. The repeat
+produced 54 rejections and zero visible errors. With `--rounds 9 --expect clean`
+in each flat world, all 324 late requests were rejected, no stale text
+reached the destination and no errors appeared. All ten tests in
+[test_session_transfer.py](../server/test_session_transfer.py) passed,
+including the unrelated viewer and renewed subscription checks.
+
+## Mobile interruption checks
+
+2026-12-20, release builds. The host test
+`refocusing_before_another_blur_invalidates_the_first_stop_timer` verified
+that a second Android focus loss cannot inherit the first stop timer.
+Fourteen host tests in `ios_window_swap.rs` passed, including deactivation
+during a pending window swap and activation after the old timer fired.
+Both mobile test targets compiled. Physical microphone input and iPad
+presentation during Control Center still need device runs.
+
+## Graph pulse pixels
+
+On 2026-12-20, the macOS arm64 wgpu release passed
+[graph_tab_push_bench.py](../gpui/graph_tab_push_bench.py) with
+`--graph-pulse`. A synthetic pulse on a real graph wire moved from
+Y 282 to 414 to 546 pixels at 0.3, 0.6 and 0.9 seconds. All 34 changed
+pixels in each capture were inside the expected marker bounds. The
+pulse-free reference, measured positions and images stayed local.
+This run did not exercise a provider hook, queue delivery or a receipt.
+
+A second run injected one journal entry into each of three fresh graph
+snapshots. The client rendered a moving pulse for `sent to receiver`,
+`delivered to Codex` and `received in conversation`. At 0.3, 0.6 and 0.9
+seconds all 34 changed pixels stayed inside the expected marker bounds
+in each of the nine captures. This covers client event handling and drawing.
+The event source and animation clock were simulated.
+
+The macOS headless Godot reference also passed all 47 checks in
+`tests/graph_link_animation_smoke.gd` with the release graph fixture on
+2026-12-20. An early receipt kept the handoff moving through a zoom,
+and the check appeared at the receiving port after the handoff arrived.
+
+## Isolated desktop link menu
+
+On 2026-12-20 the macOS wgpu release with `terminal-bench` passed
+`--smoke-test --test-terminal-links` with `GRAFFITTY_TEST_ISOLATED_LINKS=1`.
+The fixture exercised web and file links, mouse reporting outside the Korean
+label, a custom binding, a drag and closing the source pane. The 40-digit
+mouse report wrapped across two rows in a 39-column split. The app intercepted
+clipboard, external browser and Chromium actions. System integrations and
+mobile long presses still need separate checks.
+
+### 2026-12-22 · Desktop integration and Android test build
+
+- On macOS, the Graffitty frontend and world renderer test targets passed
+  1,562 and 84 tests respectively. Eight frontend and four renderer tests
+  were ignored. Client configuration, bindings and core passed 343 tests.
+  The mobile packaging suite passed 40 tests.
+- Android release build 55 installed over the standalone test app on a
+  foldable. The installed APK matched the built file by SHA-256. The activity
+  started and its process remained present. The Play package was unchanged.
+- This is launch evidence only. The first-frame keyboard fit, real keyboard
+  composition, microphone recovery and live world rendering still require
+  physical-device checks. The Quick Select accept fix was tested in core
+  after the Android core compilation started.
+
+### 2026-12-22 · Flat 3D typing and session arrival
+
+On macOS 27.2.1, the working tree based on `5f9de042` passed the following
+automated checks for [Flat 3D typing and session arrival](controls.md#flat-3d-typing-and-session-arrival).
+
+- `zoomed_out_typing_keeps_the_whole_viewport_in_the_canvas` checked all four
+  corners during 90 typing frames and 90 return frames at three pan offsets,
+  three zoom levels and two animation speeds. The largest permitted
+  excursion was 0.01 logical pixels.
+- `zoomed_out_typing_keeps_both_sides_of_the_wall_opaque` read back 42
+  wgpu frames with 1.5° requested curvature and the projected canvas zoom
+  and offset. These include 30 adaptive samples and 12 typing-mode samples
+  at high zoom and after the lean stops.
+  The opaque test texture measured 1144 × 720 (1×) and
+  1144 × 1586 (1.25× and 2×). Five horizontal lines per frame included the
+  first and last rows. Both tilt directions kept alpha at 255 inside the
+  border and at least 230 on the antialiased outer pixel.
+- `saddle_texture_covers_panned_typing_without_moving_the_displayed_camera`
+  checked the four corners over 180 frames at each of two target scales
+  after a 25% zoom and a pan of (200, −400) logical pixels.
+  `far_pan_keeps_screen_rays_on_the_visible_side_of_the_saddle` checked
+  1,089 points for each curvature direction at 3× manual zoom. When the
+  requested bend exceeded the texture bounds, the rendered bend decreased.
+- The scene and frontend tests checked delayed claims, layout acknowledgments,
+  grid changes and repaint readiness before capturing incoming text.
+- Two macOS release wgpu runs of `fly_away_order.py` captured the old
+  42 × 11 heading after a 166 ms grace. Flat 2D first subscribed at the
+  final size. Flat 3D observed one resize. Both showed 119 × 29 before
+  incoming text became visible. A second visible draw kept the first
+  counter value while live output advanced by five and six ticks
+  respectively. At handoff, unmatched ink within one pixel stayed below
+  0.2% on the left label and was zero on the right.
+- A repeat on Flat 2D, Flat 3D and Flat 3D with `--native-lens` kept
+  both captured headings at 119 × 29 after the 42 × 11 start. The live
+  counter advanced by five, four and four ticks respectively. The right
+  label had zero unmatched ink in all three runs. The left label had
+  0%, 0.1971% and 0% unmatched ink respectively.
+- On macOS, the release build passed `tests/gpui/tab_layout.py` for
+  `new-pane-physics`, `transfer-refusal`, `pane-drop`,
+  `cancel-session-hover` and `join-session-hover` on separate private
+  servers. The physics case covers floating and stashed neighbours from
+  Godot's `new_terminal_physics_smoke.gd`. Before the Overview fix, the
+  floating neighbour appeared at x=400 instead of x=468. The refusal
+  case uses a locally invalid request and checks focus and subscription.
+  It does not simulate an asynchronous server refusal.
+- On macOS, `session_interrupt_drag.py` passed in Flat 2D and Flat 3D
+  with a release build and an isolated server. Each mode checked 50
+  images across both switch directions and both flight styles.
+  After interrupted switches settled, the terminal marker followed the
+  drag by 72 × 36 pixels. The probe drives geometry directly and does
+  not cover physical pointer input or dragging during flight.
+- All 24 Flat 2D phases of `dock_toggle_probe.py` passed on macOS
+  release wgpu with zero hold timeouts. For Godot's
+  `sidebar_toggle_mid_gesture_smoke.gd`, the rest and mid-slide phases
+  each recorded six consecutive trackpad zoom steps. All 13 and 22 frames
+  respectively passed the pixel checks. The marker starts on row 3 so
+  the fixed-size title stays clear of it at the final 0.487× zoom.
+- On macOS release wgpu, `dock_toggle_probe.py --world flat-3d
+  --typing-ownership` retained the entire cyan sample and blue ink in
+  every sampled gap column in all 35 first-control frames. The right pane
+  was a spawned child 45 units higher, with no graph edges.
+- Seven return wires to one input had distinct vertical runs in scene-core
+  and the headless Godot geometry test with an isolated Rust binding.
+  The GPUI routing test found no overlapping runs or crossings with eight
+  inputs to the router across zoom jitter. These are geometry checks only.
+- Three macOS release wgpu runs of `dock_toggle_probe.py --world flat-3d
+  --typing-linked` passed with two free panes and one Turn completed wire.
+  All 105 first-control images retained the entire cyan sample on the right
+  and wire ink in every sampled gap column. Removing the cyan patch or
+  replacing the wire with its dark outline failed the synthetic checks.
+- On macOS release wgpu, `--world flat-3d --typing-tiled` passed three
+  times with two wired Main View tiles. The fixed-step test now advances
+  pane magnification and the camera together. Repeat error rounded to at
+  most 0.002 px for both hide and show, within the 1 px limit. The earlier
+  mixed clocks gave 4.84 px and 1.20 px. This run checks timing only.
+- Godot passed all five `chromium_links` checks. Shared Rust passed the
+  40-step zoom and return plus overlap, ownership and layout changes.
+  Live browser link pixels still need a separate check.
+- The graph handoff check passed on macOS release wgpu in Flat 2D,
+  Flat 3D with the tilted fixture and Flat 3D with the app lens. Each
+  retained 100% of the sampled graph colors in seven live draws. Wire
+  and socket masks passed separately. Rechecking the earlier captures
+  caught the border covering the wire in all 21 draws.
+- Bistro passed `world_typing_probe.py` on macOS release wgpu at 0.5
+  render scale with weather off. Across 180 frames per run, the largest
+  step was 0.00488 normally and 0.00602 with `--still-camera`. Both
+  returned to the original median luminance. The still run also held
+  sheet curvature off and reached a peak deviation of 0.00957. Each run
+  included 40 pre-key frames and at least 60 idle draws after release.
+- The protocol rejects zero encoded and source dimensions. All 22
+  protocol tests and three Godot `chromium_video_frame` tests passed
+  on macOS. This does not exercise a hardware decoder.
+
+Interactive typing and session switches with connected panes still need
+a manual check across terminal sizes.
+
+### 2026-12-22 · Sessions and graph messages
+
+On macOS 27.2.1, the working tree based on `5f9de042` passed these checks.
+
+- Ten isolated server cases in `tests/server/test_session_transfer.py`
+  passed with the release CLI. A stale pane group was rejected before
+  transfer. Rejoining a split tab after refusal preserved the shell PIDs.
+  The two graphical session-panel scenarios were excluded.
+- The desktop unit tests in `graph/history.rs` covered reopening cached
+  bodies, retrying failed reads and evicting removed journal entries.
+  All three Godot `graph_queue_message` reference cases passed headlessly.
+- The Godot headless reference passed 10 navigator and 8 touch menu cases.
+  Window-to-window dragging and physical touch input still need device checks.

@@ -31,8 +31,10 @@ With no selection, Shift+drag selects, even in programs that use the mouse.
 | Copy the last completed command's output | **Ctrl+Shift+O** |
 | Move between shell prompts | **Shift+Up / Down** |
 
-Command-output copying and prompt navigation require shell integration. It is
-installed automatically for supported local shells.
+At a shell prompt, press **Shift+Up** repeatedly to reach the start of
+scrollback. **Shift+Down** goes through later prompts and back to live output.
+Shell integration supplies the prompt marks and command boundaries. Supported
+local shells get it automatically.
 
 Search, copy mode, and Quick Select hold the displayed output still. Your program
 keeps running. Leaving the mode shows the new output; press **r** in copy mode

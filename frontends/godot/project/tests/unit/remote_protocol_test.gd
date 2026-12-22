@@ -9,7 +9,7 @@ func test_graph_snapshot_maps_node_and_wire_identities() -> void:
 	connection.local_ids = {1: 101, 2: 102}
 	var edge := {"from": "t1", "to": "t2", "from_port": "send", "to_port": "in"}
 	var manifest := {"inputs": [], "outputs": [{"id": "send", "name": "Send", "color": "#89ddbd"}]}
-	var counts := {"total": 2, "pending": 1, "by_revision": {"1": {"total": 1, "pending": 0}, "2": {"total": 1, "pending": 1}}}
+	var counts := {"total": 2, "pending": 1, "delete_scope": {"created_revision": 2, "pending_token": "queued", "history_token": "finished"}, "by_revision": {"1": {"total": 1, "pending": 0}, "2": {"total": 1, "pending": 1}}}
 	var mapped: Dictionary = connection._map_topology({
 		"panes": [], "tabs": [],
 		"graph": {"nodes": [{"node": "t1", "manifest": manifest}], "edges": [edge],

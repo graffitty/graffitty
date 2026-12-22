@@ -1,5 +1,8 @@
 # Session model API
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Read host-owned models; worlds never parse terminal output. Models and PTYs
 survive world changes. Free only the world's presentation nodes.
 

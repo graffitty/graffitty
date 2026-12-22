@@ -22,7 +22,7 @@ IPA = ROOT / "dist/graffitty-ios-arm64-unsigned.ipa"
 UNSIGNED_TEAM = "0000000000"
 MIN_IOS = "16.0"
 TARGET = "aarch64-apple-ios"
-BUNDLE_ID = "com.graffitty.client"
+BUNDLE_ID = "com.graffitty.client.godot"
 IOS_LIBRARY = PROJECT / "addons/graffitty/bin/libgraffitty.ios.arm64.dylib"
 # The headless import runs the editor on this Mac, so it loads the host extension.
 HOST_LIBRARY = PROJECT / "addons/graffitty/bin/libgraffitty.macos.dylib"
@@ -194,7 +194,7 @@ LAUNCH_STORYBOARD = """<?xml version="1.0" encoding="UTF-8"?>
                             <imageView userInteractionEnabled="NO" contentMode="scaleToFill" image="LaunchWall" translatesAutoresizingMaskIntoConstraints="NO" id="gW1-wa-LL0">
                                 <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
                             </imageView>
-                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="SplashImage" translatesAutoresizingMaskIntoConstraints="NO" id="tjZ-vn-Lsv">
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="@SPLASH_IMAGE@" translatesAutoresizingMaskIntoConstraints="NO" id="tjZ-vn-Lsv">
                                 <rect key="frame" x="63" y="304" width="@LOGO@" height="@LOGO@"/>
                                 <constraints>
                                     <constraint firstAttribute="width" constant="@LOGO@" id="lW0-0a-007"/>
@@ -219,10 +219,15 @@ LAUNCH_STORYBOARD = """<?xml version="1.0" encoding="UTF-8"?>
     </scenes>
     <resources>
         <image name="LaunchWall" width="432" height="432"/>
-        <image name="SplashImage" width="216" height="216"/>
+        <image name="@SPLASH_IMAGE@" width="216" height="216"/>
     </resources>
 </document>
 """.replace("@LOGO@", str(LAUNCH_LOGO_POINTS))
+
+
+def launch_storyboard(logo_name: str) -> str:
+    """Bind both storyboard references to the logo in this build's asset catalog."""
+    return LAUNCH_STORYBOARD.replace("@SPLASH_IMAGE@", logo_name)
 
 
 def launch_screen(exported):
@@ -238,12 +243,13 @@ def launch_screen(exported):
     write(wall / "Contents.json", json.dumps({
         "images": [{"idiom": "universal", "filename": "wall.png"}],
         "info": {"author": "xcode", "version": 1}}, indent=2) + "\n")
-    if not (app / "Images.xcassets/SplashImage.imageset").is_dir():
+    splash_sets = sorted((app / "Images.xcassets").glob("SplashImage_*.imageset"))
+    if len(splash_sets) != 1 or not splash_sets[0].is_dir():
         raise RuntimeError("Godot did not export the launch logo")
     storyboard = app / "Launch Screen.storyboard"
     if not storyboard.is_file():
         raise RuntimeError("Godot did not export a launch storyboard")
-    write(storyboard, LAUNCH_STORYBOARD)
+    write(storyboard, launch_storyboard(splash_sets[0].stem))
 
 
 def prune_unused_permissions(info):
@@ -390,6 +396,8 @@ def main():
     launch_screen(exported)
     info_path = exported / "Graffitty/Graffitty-Info.plist"
     info = prune_unused_permissions(plistlib.loads(info_path.read_bytes()))
+    info.update(CFBundleName="Graffitty Godot", CFBundleDisplayName="Graffitty Godot")
+    info.update(UIStatusBarHidden=False, UIStatusBarStyle="UIStatusBarStyleLightContent", UIUserInterfaceStyle="Dark")
     info_path.write_bytes(plistlib.dumps(info))
     verify_export(exported, project)
     if args.export_only:

@@ -136,27 +136,10 @@ func update_cursor(
 
 
 func advance_corners(dt: float, cell_pixels: Vector2) -> void:
-	var dots: Array[float] = []
-	var center := (target[0] + target[2]) * 0.5
-	for i in 4:
-		var delta := (target[i] - corners[i]) * cell_pixels
-		var radial := (target[i] - center) * cell_pixels
-		dots.append(
-			delta.normalized().dot(radial.normalized()) if delta.length() > 0.000001 else 0.0
-		)
-	var lo: float = dots.min()
-	var hi: float = dots.max()
-	active = false
-	for i in 4:
-		var seconds := (
-			decay.y
-			if is_equal_approx(lo, hi)
-			else lerpf(decay.y, decay.x, (dots[i] - lo) / (hi - lo))
-		)
-		corners[i] = corners[i].lerp(target[i], 1.0 - pow(2.0, -10.0 * dt / seconds))
-		var distance := ((corners[i] - target[i]) * cell_pixels).abs()
-		active = active or distance.x >= 0.5 or distance.y >= 0.5
-
+	# Kitty's corner spring, shared with GPUI (scene-core effects::advance_corners).
+	var step: Dictionary = ClassDB.class_call_static(&"SceneCursorTrail", &"advance_corners", corners, target, dt, decay, cell_pixels)
+	corners = step.corners
+	active = step.active
 
 func clear() -> void:
 	corners.clear()

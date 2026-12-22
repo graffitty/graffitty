@@ -169,8 +169,11 @@ func _apply_video_frame(frame: VideoFrame.Header, bytes: PackedByteArray, arrive
 			return false
 		_video_retry_at = 0
 		if not key:
-			video_resets += 1
-			connection.reset_chromium_video(session_id)
+			var now := Time.get_ticks_msec()
+			if now >= _next_gap_reset:
+				_next_gap_reset = now + 1000
+				video_resets += 1
+				connection.reset_chromium_video(session_id)
 			return false
 		# A dropped packet needs a fresh keyframe, not a new MediaCodec instance.
 		# Reuse the decoder for the same encoder epoch; codec/size changes still
@@ -185,12 +188,14 @@ func _apply_video_frame(frame: VideoFrame.Header, bytes: PackedByteArray, arrive
 				return false
 			_video_start_failures = 0
 		video_waiting_key = false
+		_next_gap_reset = 0
 		video_error = ""
 		_set_portable_status(codec)
 	video_sequence = sequence
 	if not video_decoder.submit(bytes, frame.flow):
 		video_waiting_key = true
 		_drop_video_decoder()
+		_next_gap_reset = Time.get_ticks_msec() + 1000
 		video_resets += 1
 		connection.reset_chromium_video(session_id)
 		return false
@@ -203,6 +208,7 @@ const VIDEO_START_ATTEMPTS := 3
 const VIDEO_START_RETRY_MSEC := 250
 var _video_start_failures := 0
 var _video_retry_at := 0
+var _next_gap_reset := 0
 
 
 func _new_video_decoder() -> RefCounted:
@@ -216,6 +222,7 @@ func _new_video_decoder() -> RefCounted:
 ## This is not a codec failure: the codec stays negotiated and the last
 ## presented texture stays visible.
 func release_video_decoder() -> void:
+	_next_gap_reset = 0
 	_video_retry_at = 0
 	_video_start_failures = 0
 	if video_decoder == null: return
@@ -323,6 +330,7 @@ func _update_frame() -> void:
 	if _video_retry_at > 0 and Time.get_ticks_msec() >= _video_retry_at:
 		_video_retry_at = 0
 		if video_waiting_key and not stream_paused and not gpu_active:
+			_next_gap_reset = Time.get_ticks_msec() + 1000
 			connection.reset_chromium_video(session_id)
 	var previous_texture := texture
 	var previous_format := frame_format

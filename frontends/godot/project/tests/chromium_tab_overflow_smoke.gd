@@ -28,6 +28,22 @@ func check(ok: bool, label: String) -> void:
 func settle() -> void:
 	await create_timer(.5).timeout
 
+func tap(control: Control) -> void:
+	var at := control.get_global_transform_with_canvas() * (control.size * .5)
+	for pressed in [true, false]:
+		var mouse := InputEventMouseButton.new()
+		mouse.device = -1
+		mouse.position = at
+		mouse.global_position = at
+		mouse.button_index = MOUSE_BUTTON_LEFT
+		mouse.pressed = pressed
+		root.push_input(mouse, true)
+		var event := InputEventScreenTouch.new()
+		event.position = at
+		event.pressed = pressed
+		root.push_input(event, true)
+	await process_frame
+
 func run() -> void:
 	root.size = Vector2i(800, 500)
 	var session := Session.new()
@@ -62,8 +78,12 @@ func run() -> void:
 	chrome.navigation.previous_tabs.pressed.emit()
 	await process_frame
 	check(chrome.tabs.scroll_horizontal == 0, "Previous arrow returns to the beginning")
-	chrome.navigation.all_tabs.pressed.emit()
-	await process_frame
+	await tap(chrome.navigation.all_tabs)
+	check(chrome.navigation.menu.visible, "First chevron tap opens the chooser")
+	await tap(chrome.navigation.all_tabs)
+	check(not chrome.navigation.menu.visible, "Second chevron tap dismisses the chooser")
+	await tap(chrome.navigation.all_tabs)
+	check(chrome.navigation.menu.visible, "Third chevron tap reopens the chooser")
 	check(chrome.navigation.menu.list.item_count == 40, "Chooser lists every browser page with appropriate actions")
 	chrome.navigation.menu.search.text = "Page 40"
 	await process_frame

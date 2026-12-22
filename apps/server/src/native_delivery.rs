@@ -1,4 +1,6 @@
 //! Native queue worker results retain the original event, receiver and provider target.
+mod recovery;
+pub(crate) use recovery::{Saved, restore, save};
 use crate::{graph::Graph, pane_address};
 use graffitty_protocol::{CodexCancelOutcome, CodexQueueStatus};
 use serde_json::{Value, json};
@@ -18,10 +20,21 @@ type Pending = HashMap<String, Submission>;
 const CAPACITY: usize = 1024;
 pub(super) fn has_capacity(pending: &Pending) -> bool { pending.len() < CAPACITY }
 
+/// Reserve room for each worker that may put a message in an embedded TUI.
+/// The worker learns the final route only after verifying the owning process.
+pub(super) fn queue_room<'a>(pending: &Pending, active: impl Iterator<Item = &'a Value>) -> bool {
+    pending.len() + active.filter(|r| r["allow_queue"] == true).count() < CAPACITY
+}
+
 pub(super) fn prompt_started(submission: &Submission, id: u64, params: &Value) -> bool {
     let record = &submission.record;
     let target = &record["target"];
-    record["id"] == id && params["prompt"] == record["text"]
+    let Some(prompt) = params["prompt"].as_str() else { return false; };
+    let matches = record["prompt_hash"].as_str().map_or_else(
+        || record["text"] == prompt,
+        |hash| blake3::hash(prompt.as_bytes()).to_hex().as_str() == hash,
+    );
+    record["id"] == id && matches
         && params["session_id"].is_string() && params["session_id"] == target["session_id"]
         && ["pid", "started"].iter().all(|field| params[*field].is_null() || params[*field] == target[*field])
 }
@@ -57,6 +70,17 @@ fn cancellations_at(pending: &mut Pending, graphs: &HashMap<String, Graph>, now:
     revoked
 }
 
+/// A rejected add has no native submission to cancel. Leave the original
+/// event in Graffitty, where it can still be revoked before the next attempt.
+pub(super) fn defer_submit(graphs: &mut HashMap<String, Graph>, record: &Value, result: &Value) -> Option<Duration> {
+    if result["threadNotStarted"] == true { return Some(Duration::from_secs(2)); }
+    if result["queueFull"] != true { return None; }
+    let graph = graphs.get_mut(record["workspace"].as_str()?)?;
+    if !allowed(graph, record) { return None; }
+    graph.queued_status(&record["event"], "waiting: Codex queue full");
+    Some(Duration::from_secs(10))
+}
+
 pub(super) fn finish_submit(pending: &mut Pending, graphs: &mut HashMap<String, Graph>,
     mut record: Value, result: &Value) {
     let id = record["id"].as_u64().unwrap_or(0);
@@ -67,9 +91,34 @@ pub(super) fn finish_submit(pending: &mut Pending, graphs: &mut HashMap<String, 
     let revoked = authorized.is_none();
     let submission = result["queuedSubmission"]["id"].as_str();
     let uncertain = result["acceptanceUnconfirmed"] == true;
+    // Direct delivery (turn/steer or turn/start) never enters Codex's queue,
+    // so there is nothing to poll or recall. A turn ID confirms acceptance.
+    // Without one (or with an unconfirmed reply) it may have been accepted:
+    // it is acknowledged as unconfirmed and never sent again.
+    let direct_only = record["allow_queue"] == false && record["target"]["provider"] == "codex";
+    if (result["direct"] == true || (direct_only && uncertain)) && result.get("error").is_none() {
+        let accepted = !uncertain && result["turnId"].as_str().is_some_and(|turn| !turn.is_empty());
+        // Acknowledge once. Revoked while the send ran: it still leaves
+        // Graffitty's queue, as Codex may already have it.
+        let status = match (accepted, revoked) {
+            (true, false) => "delivered to Codex",
+            (true, true) => "already delivered to Codex; cannot recall",
+            (false, _) => "delivery unconfirmed",
+        };
+        if let Some(graph) = graphs.get_mut(record["workspace"].as_str().unwrap_or(""))
+            && graph.dispatch(id, "graph.ack", &json!({"event_id":event_id,"status":status})).is_err()
+        {
+            graph.update_delivery(&record["event"], status, false);
+        }
+        return;
+    }
     if submission.is_some() || uncertain {
         // Even a late acceptance of a revoked event needs its original target for cancellation.
         record["submission_id"] = json!(submission);
+        // Owner snapshots run repeatedly while the same message waits.
+        if let Some(text) = record["text"].as_str() {
+            record["prompt_hash"] = json!(blake3::hash(text.as_bytes()).to_hex().as_str());
+        }
         pending.insert(event_id.as_str().unwrap_or("").to_owned(), Submission {
             record, cancelling: false, process_ended: false, retry_at: revoked.then(Instant::now), retry_delay: Duration::from_secs(1),
         });
@@ -150,6 +199,158 @@ pub(super) fn finish_cancel(pending: &mut Pending, graphs: &mut HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two Codex agents, t1 -> t2 with Send, and `texts` queued for t2.
+    fn direct_fixture(texts: &[&str]) -> (HashMap<String, Graph>, Value, Value) {
+        let mut graph = Graph::default();
+        for id in [1, 2] {
+            graph.add(id, "Agent".into());
+            graph.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart","pid":id,"session_id":format!("s{id}")})).unwrap();
+        }
+        let wire = graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        for text in texts { graph.dispatch(1, "graph.send", &json!({"to":"t2","text":text})).unwrap(); }
+        let event = graph.queues["t2"][0].clone();
+        let record = json!({"workspace":"one","id":2,"target":graph.nodes["t2"],"event":event,
+            "inbox_generation":graph.inbox_generation("t2"),"text":graph.delivery_prompt(&event)});
+        (HashMap::from([("one".into(), graph)]), record, wire)
+    }
+
+    fn journal_status(graphs: &HashMap<String, Graph>, event_id: &Value) -> Value {
+        let journal = graphs["one"].snapshot()["journal"].clone();
+        journal["events"].as_array().unwrap().iter().find(|row| row["event_id"] == *event_id).unwrap()["status"].clone()
+    }
+
+    #[test]
+    fn embedded_workers_reserve_capacity_and_direct_only_timeouts_never_enter_the_queue() {
+        let mut pending = Pending::new();
+        let active = json!({"allow_queue":true});
+        let direct = json!({"allow_queue":false});
+        assert!(queue_room(&pending, std::iter::repeat_n(&active, CAPACITY - 1).chain([&direct])));
+        assert!(!queue_room(&pending, std::iter::repeat_n(&active, CAPACITY)));
+        let (mut graphs, mut record, _) = direct_fixture(&["lost reply"]);
+        record["allow_queue"] = json!(false);
+        let id = record["event"]["event_id"].clone();
+        assert!(save(&pending, &graphs, std::iter::once(&record)).is_empty());
+        finish_submit(&mut pending, &mut graphs, record, &json!({"acceptanceUnconfirmed":true}));
+        assert!(pending.is_empty());
+        assert_eq!(journal_status(&graphs, &id), "delivery unconfirmed");
+    }
+
+    #[test]
+    fn a_confirmed_direct_turn_is_acknowledged_once_and_never_tracked() {
+        let (mut graphs, record, _) = direct_fixture(&["first", "next"]);
+        let event_id = record["event"]["event_id"].clone();
+        // Even with the reconciliation table full, a direct send adds nothing to it.
+        let mut pending: Pending = (0..CAPACITY).map(|index| (format!("old-{index}"), Submission {
+            record: json!({}), cancelling: false, process_ended: false, retry_at: None, retry_delay: Duration::from_secs(1),
+        })).collect();
+        let reply = json!({"direct":true,"turnId":"turn-7"});
+        assert_eq!(defer_submit(&mut graphs, &record, &reply), None);
+        finish_submit(&mut pending, &mut graphs, record.clone(), &reply);
+        assert_eq!(pending.len(), CAPACITY);
+        assert!(!pending.contains_key(event_id.as_str().unwrap()));
+        assert!(!graphs["one"].native_pending(event_id.as_str().unwrap()));
+        assert_eq!(graphs["one"].queues["t2"].len(), 1, "it left Graffitty's queue");
+        assert_eq!(graphs["one"].queues["t2"][0]["text"], "next");
+        assert_eq!(journal_status(&graphs, &event_id), "delivered to Codex");
+        let receipts = |graphs: &HashMap<String, Graph>| graphs["one"].receipts.iter().filter(|r| r["event_id"] == event_id).count();
+        assert_eq!(receipts(&graphs), 1);
+        // A repeated result for the same send acknowledges nothing again.
+        finish_submit(&mut pending, &mut graphs, record, &reply);
+        assert_eq!(receipts(&graphs), 1);
+        assert_eq!(graphs["one"].queues["t2"].len(), 1);
+    }
+
+    #[test]
+    fn an_unconfirmed_direct_send_is_never_resubmitted() {
+        for reply in [
+            json!({"direct":true,"acceptanceUnconfirmed":true}),
+            json!({"direct":true}),
+            json!({"direct":true,"turnId":""}),
+        ] {
+            let (mut graphs, record, _) = direct_fixture(&["only"]);
+            let event_id = record["event"]["event_id"].clone();
+            let mut pending = HashMap::new();
+            assert_eq!(defer_submit(&mut graphs, &record, &reply), None, "{reply}");
+            finish_submit(&mut pending, &mut graphs, record, &reply);
+            assert!(pending.is_empty(), "{reply}: no queue to poll or recall");
+            assert!(graphs["one"].queues["t2"].is_empty(), "{reply}: not sent again");
+            assert_eq!(journal_status(&graphs, &event_id), "delivery unconfirmed", "{reply}");
+            assert!(cancellations(&mut pending, &graphs).is_empty());
+        }
+        // An explicit rejection fails once, as before.
+        let (mut graphs, record, _) = direct_fixture(&["only"]);
+        let event_id = record["event"]["event_id"].clone();
+        let mut pending = HashMap::new();
+        finish_submit(&mut pending, &mut graphs, record, &json!({"direct":true,"error":{"message":"turn rejected"}}));
+        assert!(pending.is_empty() && graphs["one"].queues["t2"].is_empty());
+        assert_eq!(journal_status(&graphs, &event_id), "failed: turn rejected");
+    }
+
+    #[test]
+    fn a_direct_turn_accepted_after_revocation_leaves_the_queue_and_needs_no_cancel() {
+        let (mut graphs, record, wire) = direct_fixture(&["late"]);
+        let event_id = record["event"]["event_id"].clone();
+        let mut muted = wire;
+        muted["muted"] = json!(true);
+        graphs.get_mut("one").unwrap().dispatch(1, "graph.connect", &muted).unwrap();
+        assert!(!allowed(&graphs["one"], &record));
+        let mut pending = HashMap::new();
+        finish_submit(&mut pending, &mut graphs, record, &json!({"direct":true,"turnId":"turn-9"}));
+        assert!(pending.is_empty() && cancellations(&mut pending, &graphs).is_empty());
+        assert!(graphs["one"].queues.get("t2").is_none_or(|queue| queue.is_empty()), "unmuting cannot send it twice");
+        assert_eq!(journal_status(&graphs, &event_id), "already delivered to Codex; cannot recall");
+    }
+
+    #[test]
+    fn full_codex_queue_keeps_the_original_head_until_accepted() {
+        let mut graph = Graph::default();
+        for id in [1, 2] {
+            graph.add(id, "Agent".into());
+            graph.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart","pid":id})).unwrap();
+        }
+        graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        for text in ["first", "next"] { graph.dispatch(1, "graph.send", &json!({"to":"t2","text":text})).unwrap(); }
+        let event = graph.queues["t2"][0].clone();
+        let record = json!({"workspace":"one","id":2,"event":event,"inbox_generation":graph.inbox_generation("t2")});
+        let mut graphs = HashMap::from([("one".into(), graph)]);
+        for _ in 0..2 {
+            assert_eq!(defer_submit(&mut graphs, &record, &json!({"queueFull":true})), Some(Duration::from_secs(10)));
+            assert_eq!(graphs["one"].queues["t2"][0], event);
+            let journal = graphs.get_mut("one").unwrap().dispatch(2, "graph.queue", &json!({})).unwrap();
+            let row = journal["events"].as_array().unwrap().iter().find(|r| r["event_id"] == event["event_id"]).unwrap();
+            assert_eq!(row["status"], "waiting: Codex queue full");
+            assert_eq!(row["pending"], true);
+        }
+        assert_eq!(defer_submit(&mut graphs, &record, &json!({"acceptanceUnconfirmed":true})), None);
+        let mut pending = HashMap::new();
+        finish_submit(&mut pending, &mut graphs, record, &json!({"queuedSubmission":{"id":"accepted"}}));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(graphs["one"].queues["t2"].len(), 1);
+        assert_eq!(graphs["one"].queues["t2"][0]["text"], "next");
+    }
+
+    #[test]
+    fn reservations_bound_native_admission_but_inbox_owner_sends_still_queue() {
+        let mut pending = Pending::new();
+        for index in 0..CAPACITY - 1 {
+            pending.insert(index.to_string(), Submission {
+                record: json!({}), cancelling: false, process_ended: false,
+                retry_at: None, retry_delay: Duration::from_secs(1),
+            });
+        }
+        assert!(has_capacity(&pending));
+        assert!(!queue_room(&pending, std::iter::once(&json!({"allow_queue":true}))), "the active worker reserves the final slot");
+        let mut graph = Graph::default();
+        for id in 1..=2 {
+            graph.add(id, "Embedded agent".into());
+            graph.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart","transport":"inbox","pid":id})).unwrap();
+        }
+        graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        graph.dispatch(1, "graph.send", &json!({"to":"t2","text":"owner prompt"})).unwrap();
+        assert_eq!(graph.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().len(), 1);
+        assert_eq!(pending.len(), CAPACITY - 1);
+    }
 
     #[test]
     fn inspector_deletes_only_the_selected_submission_even_when_acceptance_arrives_late() {

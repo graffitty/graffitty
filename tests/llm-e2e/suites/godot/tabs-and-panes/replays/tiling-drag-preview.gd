@@ -122,7 +122,7 @@ func play() -> void:
 	matches_preview(expected)
 	check(Layout.find(tree, incoming).get("stashed", false), "Release commits the previewed stash")
 	await say("Drag a whole tab: preview both incoming windows together")
-	await view_menu("Fit to Main Area")
+	await view_menu("Fit to Main View")
 	await open_tabs(2)
 	await camera_at_rest()
 	var first: String = host.pane_focus

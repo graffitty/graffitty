@@ -5,9 +5,14 @@ archive, validate it, then publish the download command.
 
 ## Build a release
 
-Prepare the Windows runtime bundle, then pack it:
+Build the Chromium host and file tree runtime first. In a PowerShell session with Zig and the Windows build tools on PATH, stage the release app and pack it. Reserve `prepare_bundle.py --godot <engine>` for regression runs.
 
 ```powershell
+$env:GRAFFITTY_BUILD_VERSION = '0.0.16'
+. ./tools/prepare-windows-video.ps1
+cargo build --locked --release -p graffitty-gpui --bin graffitty-gpui
+./tools/build-cli.ps1
+python packaging/windows/prepare_bundle.py
 python packaging/windows/build_archive.py
 ```
 
@@ -33,25 +38,30 @@ and never reboots.
 
 ## What the script does
 
-1. Downloads `SHA256SUMS` and the archive, and checks the archive against it.
-2. Unpacks beside the destination and checks that the app and CLI are present.
-3. If Graffitty is installed, runs its `gft internal update prepare`, which
-   [parks a running Graffitty](packaging.md#upgrades-keep-terminals-running) so
-   terminals keep running.
-4. Checks that no installed file it would replace is in use. If one is, or if
-   parking failed, it stops with nothing changed.
-5. Copies the files into `%LOCALAPPDATA%\Programs\Graffitty`, the only
-   installation, replaced in place, then deletes what an earlier version put
-   there and this one no longer ships (dropped plugins and libraries, an
-   external pack, files moved aside by an earlier upgrade). It touches nothing
-   outside that directory: settings, sessions, passwords and worlds stay as
-   they are. `unins*` from an installer-made copy is kept.
+1. Downloads the release listing and archive, and verifies the archive SHA-256
+   against the listing.
+2. Unpacks the release into
+   `%USERPROFILE%\.graffitty\packages\standalone\releases\<version>-<unique>`
+   and checks that the app and CLI are present.
+3. If an older fixed real directory exists at `%LOCALAPPDATA%\Programs\Graffitty`,
+   migrates it into `%USERPROFILE%\.graffitty\packages\standalone\releases` as
+   the previous version when safe, never deleting user files. If it is locked,
+   stops safely with guidance.
+4. Points both `%USERPROFILE%\.graffitty\packages\standalone\current` and the
+   stable path `%LOCALAPPDATA%\Programs\Graffitty` as directory junctions to
+   the active release. The Windows GUI location, Start menu shortcut, and
+   `PATH` tools path stay unchanged at `%LOCALAPPDATA%\Programs\Graffitty`.
+5. Keeps the current, previous, and any in-use release versions. Settings,
+   sessions, passwords, and worlds stay untouched.
 6. Grants Chromium's app containers read access to `chromium-windows`.
 7. Creates the Start menu shortcut, registers **Open in Graffitty** in File
-   Explorer with the bundle's `install-context-menu.ps1`, and adds the `tools`
-   directory to the user `PATH` without replacing existing entries.
-8. Runs `gft internal update finish` if it parked a running Graffitty, also
-   after a failure.
+   Explorer with the bundle's `install-context-menu.ps1`, and adds
+   `%LOCALAPPDATA%\Programs\Graffitty\tools` to the user `PATH` without
+   replacing existing entries.
+8. By default (`GRAFFITTY_HANDOFF=0`), leaves any running server and open
+   windows untouched and prints advice to run `gft server restart --relaunch`.
+   When `GRAFFITTY_HANDOFF=1` (set by `gft self update`), runs
+   `gft internal update finish` after installing, even on checksum match.
 
 Keep `packaging/install.ps1` ASCII only. Windows PowerShell 5.1 reads a script
 file without a byte order mark in the system code page, and a byte order mark
@@ -60,8 +70,9 @@ therefore stored encoded.
 
 There is no uninstaller. To remove Graffitty: close it, run the bundle's
 `install-context-menu.ps1 -Uninstall` to remove the File Explorer entry, then
-delete `%LOCALAPPDATA%\Programs\Graffitty` and the Start menu shortcut. The
-`tools` entry stays in the user `PATH` until removed by hand.
+delete the `%LOCALAPPDATA%\Programs\Graffitty` junction,
+`%USERPROFILE%\.graffitty\packages\standalone`, and the Start menu shortcut.
+The `tools` entry stays in the user `PATH` until removed by hand.
 
 ## Publish the download command
 
@@ -84,10 +95,8 @@ python -m unittest discover -s tests/platform/windows -p "test_windows_*.py" -v
 
 The PowerShell checks need Windows. They mock downloads, `gft`, `icacls`, the
 shortcut, the File Explorer entry and persistent PATH writes, and install only
-under a temporary folder. They cover checksum rejection, an incomplete archive,
-a fresh install, upgrading a running and an idle Graffitty, an older `gft`, a
-failed hand-over, a file in use, cleanup, version selection and PATH
-preservation. They do not establish a physical Windows install or upgrade pass.
+under a temporary folder. They do not establish a physical Windows install or
+upgrade pass.
 Validate a real archive and the one-line download separately on Windows before
 publishing a release.
 

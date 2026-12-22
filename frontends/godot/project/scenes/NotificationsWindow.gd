@@ -16,7 +16,8 @@ func default_dock_side() -> String:
 func _ready() -> void:
 	title = tr("Notifications")
 	persistence_key = "notifications"
-	background_opacity = 0.8
+	background_opacity = 0.7
+	docked_background_opacity = 0.7
 	var application := get_node_or_null("/root/TerminalApplication")
 	if application != null:
 		for host in application.hosts:

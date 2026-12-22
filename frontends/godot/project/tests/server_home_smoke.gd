@@ -16,8 +16,12 @@ class Home extends "res://scenes/remote/RemoteManager.gd":
 		super._update_landing_status()
 		# Fixture connections have no network transport, but the preview should
 		# show a count consistent with the states it is exercising.
+		if entries.is_empty(): return
 		landing_status.text = tr("%d of %d servers connected") % [states.values().filter(func(s): return s.state == "connected").size(), entries.size()]
-		if is_instance_valid(touch_start): touch_start.available = states.values().any(func(s): return s.state == "connected")
+	func _start_target(_allow_empty: bool) -> String:
+		for key in states:
+			if states[key].state == "connected": return key
+		return ""
 	func _start_connected_workspace() -> void:
 		starts += 1
 	func _activate(key: String) -> void:
@@ -76,6 +80,23 @@ func run() -> void:
 	var fixture_nodes := Node.get_orphan_node_ids()
 	var home := Home.new()
 	root.add_child(home)
+	root.size = Vector2i(375, 812)
+	root.content_scale_size = root.size
+	home._update_landing_status()
+	await settle()
+	var portrait := Rect2(Vector2.ZERO, Vector2(root.size))
+	check(home.chooser.status_row.vertical and home.landing_status.get_global_rect().end.y <= home.connect_all.get_global_rect().position.y, "Long empty-state instructions have their own row on a phone")
+	check(home.chooser.get_global_rect() == portrait, "Empty server page fills the portrait viewport")
+	check(portrait.encloses(home.connect_all.get_global_rect()) and portrait.encloses(home.chooser.add_server.get_global_rect()), "Empty server actions fit the portrait viewport")
+	preload("res://scenes/input/IosSafeArea.gd").apply(home, Rect2i(0, 59, 375, 719))
+	await settle()
+	check(home.chooser.get_global_rect() == Rect2(0, 59, 375, 719), "Portrait page clears the status bar and home indicator")
+	root.size = Vector2i(812, 375)
+	root.content_scale_size = root.size
+	preload("res://scenes/input/IosSafeArea.gd").apply(home, Rect2i(59, 0, 694, 354))
+	await settle()
+	check(home.chooser.get_global_rect() == Rect2(59, 0, 694, 354), "Landscape page clears both side insets")
+	preload("res://scenes/input/IosSafeArea.gd").apply(home, Rect2i(Vector2i.ZERO, root.size))
 	var keys: Array[String] = []
 	for i in 8:
 		var platform: String = ["macos", "windows", "linux", ""][i % 4]

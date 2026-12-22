@@ -8,8 +8,8 @@ use godot::prelude::*;
 use graffitty_scene_core::glam::Vec2;
 use graffitty_scene_core::fling::ScrollMotion;
 
-use crate::elastic_gesture::{PAN_TO_PIXELS, PanPhases, clock};
-use crate::scroll::{ElasticConfig, ElasticGesture, ScrollGesture, Scroller};
+use crate::elastic_gesture::{PanPhases, clock};
+use crate::scroll::{ElasticGesture, ScrollGesture, Scroller};
 
 #[derive(GodotClass)]
 #[class(base = RefCounted)]
@@ -35,7 +35,7 @@ impl IRefCounted for ElasticScroller {
     fn init(base: Base<RefCounted>) -> Self {
         Self {
             base,
-            band: ElasticGesture::new(ElasticConfig::terminal()),
+            band: ElasticGesture::default(),
             phases: PanPhases::default(),
             momentum: ScrollMotion::default(),
             touching: false,
@@ -80,8 +80,7 @@ impl ElasticScroller {
             self.flinging = false;
         }
         let gesture = self.phases.read(&event, &self.band);
-        let delta = along * PAN_TO_PIXELS;
-        self.band.scroll(offset, max, page, delta, gesture, now)
+        self.band.scroll(offset, max, page, along, gesture, now)
     }
 
     /// Scroll by a wheel or other unphased step; never stretches.

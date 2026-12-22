@@ -7,6 +7,16 @@ use std::collections::BTreeMap;
 fn valid(r: Rect) -> bool {
     r.iter().all(|n| n.is_finite()) && r[2] > 0. && r[3] > 0.
 }
+/// Show Main View's boundary only when its projected edges differ visibly.
+/// A logical pixel absorbs viewport rounding and residual navigation offsets.
+pub fn main_boundary_visible(current: Rect, main: Rect) -> bool {
+    if !valid(current) || !valid(main) { return false; }
+    [0, 1].into_iter().any(|axis| {
+        (current[axis] - main[axis]).abs() > 1.
+            || ((current[axis] + current[axis + 2]) - (main[axis] + main[axis + 2])).abs() > 1.
+    })
+}
+
 fn center(r: Rect, axis: usize) -> f64 {
     r[axis] as f64 + r[axis + 2] as f64 * 0.5
 }
@@ -174,6 +184,16 @@ pub fn reveal_delta(viewport: Rect, pane: Rect, cursor: Option<Rect>, margin: f3
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fitted_boundary_ignores_subpixel_drift_and_keeps_visible_excursions() {
+        let main = [40., 80., 1200., 700.];
+        assert!(!super::main_boundary_visible(main, main));
+        assert!(!super::main_boundary_visible([40.6, 79.5, 1200.2, 700.1], main));
+        assert!(super::main_boundary_visible([42., 80., 1200., 700.], main));
+        assert!(super::main_boundary_visible([40., 80., 1202., 700.], main));
+        assert!(super::main_boundary_visible([35., 77., 1210., 706.], main));
+    }
+
     use super::*;
     fn panes(items: &[(&str, Rect)]) -> BTreeMap<String, Rect> {
         items.iter().map(|(k, r)| (k.to_string(), *r)).collect()
@@ -189,6 +209,22 @@ mod tests {
         r.remove("diagonal");
         assert_eq!(neighbor(&r, "a", "right").as_deref(), Some("far"));
         assert_eq!(neighbor(&r, "a", "left"), None);
+    }
+    #[test]
+    fn spatial_navigation_reveals_an_outside_diagonal_once_without_wrapping() {
+        let viewport = [0., 0., 1280., 800.];
+        let outside = [1880., 1200., 400., 300.];
+        let rects = panes(&[("tree", [0., 0., 300., 800.]), ("source", outside)]);
+        let step = |from| neighbor_with_algorithm(&rects, from, "right", Algorithm::Spatial);
+        let target = step("tree").unwrap();
+        assert_eq!(target, "source");
+        assert_eq!(step(&target), None);
+        let delta = reveal_delta(viewport, rects[&target], None, 10.);
+        assert!(delta[0].hypot(delta[1]) > 100.);
+        let moved = [delta[0], delta[1], viewport[2], viewport[3]];
+        let visible = overlap(moved, outside, 0) * overlap(moved, outside, 1);
+        assert!(visible >= 0.5 * 400. * 300.);
+        assert_eq!(reveal_delta(moved, outside, None, 10.), [0., 0.]);
     }
     #[test]
     fn direction_is_local_and_need_not_reverse() {

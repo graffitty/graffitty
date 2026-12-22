@@ -26,6 +26,9 @@ var queues: Dictionary = {}
 var receipts: Array = []
 var queue_log := preload("res://scenes/GraphQueueLog.gd").new()
 var event_edges: Dictionary[String, String] = {}
+## Receipts in the transfer being emitted whose message already flew its wire
+## (`Transfer.arrived`): the overlay shows only their checkmark.
+var arrived_receipts: Dictionary[String, bool] = {}
 var _core: RefCounted = ClassDB.instantiate("GraphClientCore")
 
 func _init() -> void:
@@ -42,6 +45,15 @@ func edge_id(source: String, target: String, from_port := "", to_port := "") -> 
 
 func event_edge(event: Dictionary) -> String:
 	return edge_id(event.source, event.target, str(event.get("source_port", "")), str(event.get("target_port", "")))
+
+func pulse_duration(initial_length: float) -> float:
+	return _core.pulse_duration(initial_length)
+
+func pulse_frame(pulse: Dictionary, length: float) -> Vector4:
+	return _core.pulse_frame(pulse.age, pulse.duration, length, pulse.get("confirmed", false))
+
+func waiting_marker(event: Dictionary, revision: int, paused: bool, journal: bool) -> Dictionary:
+	return _core.waiting_marker(event, revision, paused, journal)
 
 func fail(message: String) -> Dictionary:
 	return {"error": {"code": "graph_error", "message": message}}
@@ -75,7 +87,8 @@ func reset_run_count(run_id: String, edge: String) -> Dictionary:
 func _budget_command(edge: String, method: String, params: Dictionary) -> Dictionary:
 	var connection := _owner_for_edge(edge)
 	if not is_instance_valid(connection): return fail("Graph server is not connected")
-	var id := int(Ports.node_id(edge.get_slice(">", 0)).substr(1))
+	var id := PaneAddress.id(Ports.node_id(edge.get_slice(">", 0)))
+	if id < 0: return fail("Graph server is not connected")
 	var result: Dictionary = await connection.remote_call(id, method, params)
 	if not is_instance_valid(connection) or not remote_snapshots.has(connection): return fail("Graph server disconnected")
 	if not result.has("error"):
@@ -160,7 +173,10 @@ func import_remote(connection: Node, snapshot: Dictionary) -> void:
 	for edge in update.changes.journal_edges: queue_log.changed.emit(edge)
 	for event in update.changes.transfers:
 		if event.failed: message_rejected.emit(event.source, event.target, event.event_id, event.status)
-		else: message_transferred.emit(event.source, event.target, event.event_id)
+		else:
+			if event.get("arrived", false): arrived_receipts[event.event_id] = true
+			message_transferred.emit(event.source, event.target, event.event_id)
+			arrived_receipts.erase(event.event_id)
 	for run in update.changes.runs: run_usage_changed.emit(run)
 	if update.changes.limits: default_run_limit_changed.emit()
 	if update.changes.agent_inputs: agent_inputs_changed.emit()

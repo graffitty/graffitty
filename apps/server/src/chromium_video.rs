@@ -125,6 +125,27 @@ pub fn changed_viewports(
 pub struct Stream {pub codec:Codec, pub quality:Quality, pub pacing:u64}
 impl From<Codec> for Stream {fn from(codec:Codec)->Self {Self {codec,quality:Quality::default(),pacing:0}}}
 
+/// The client released its decoder when the native channel took over.
+/// Restart this pane at a keyframe or resend its current static preview.
+/// Keep the frame counter so delayed acknowledgements cannot release new frames.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(super) fn resume_after_gpu(
+    id: u64,
+    was_active: bool,
+    revisions: &mut HashMap<u64, u64>,
+    cursors: &mut HashMap<u64, (Stream, u64, u64)>,
+    flows: &mut HashMap<u64, super::chromium_flow::Flow>,
+) {
+    if !was_active {
+        return;
+    }
+    revisions.remove(&id);
+    cursors.remove(&id);
+    if let Some(flow) = flows.get_mut(&id) {
+        flow.restart();
+    }
+}
+
 #[derive(Clone)]
 pub enum Source {
     Image(Arc<Vec<u8>>),
@@ -884,6 +905,56 @@ mod tests {
         );
         pipeline
     }
+    #[test]
+    fn gpu_fallback_restarts_only_the_affected_pane_at_a_keyframe() {
+        use crate::chromium_flow::Flow;
+        let pipeline = fixture(1..=10, &[1, 8]);
+        let stream = Stream::from(Codec::Hevc);
+        let mut cursors = HashMap::from([(1, (stream, 7, 8)), (2, (stream, 7, 9))]);
+        let mut revisions = HashMap::from([(1, 41), (2, 42)]);
+        let mut flows = HashMap::from([(1, Flow::default()), (2, Flow::default())]);
+        for flow in flows.values_mut() {
+            flow.lost();
+            flow.send(flow.window_bytes());
+            assert!(!flow.ready());
+        }
+        let share = flows[&1].bitrate_share();
+        resume_after_gpu(1, true, &mut revisions, &mut cursors, &mut flows);
+        assert!(!revisions.contains_key(&1), "allow the same PNG revision again");
+        assert_eq!(revisions[&2], 42);
+        assert_eq!(cursors[&2], (stream, 7, 9));
+        assert!(!flows[&2].ready());
+
+        let (_, epoch, sequence) = cursors.get(&1).copied().unwrap_or((stream, 0, 0));
+        let first = pipeline.next(stream, epoch, sequence).unwrap();
+        assert!(first.key);
+        assert_eq!(first.sequence, 8);
+        let flow = flows.get_mut(&1).unwrap();
+        assert!(flow.ready());
+        assert_eq!(flow.bitrate_share(), share);
+        let next = flow.send(flow.window_bytes());
+        assert_eq!(next, 2);
+        flow.acknowledge(1);
+        assert!(!flow.ready(), "a pre-GPU acknowledgement must not free the new window");
+        flow.acknowledge(next);
+        assert!(flow.ready());
+    }
+
+    #[test]
+    fn gpu_fallback_ignores_an_unconfirmed_probe() {
+        use crate::chromium_flow::Flow;
+        let stream = Stream::from(Codec::Hevc);
+        let mut cursors = HashMap::from([(1, (stream, 7, 8))]);
+        let mut revisions = HashMap::from([(1, 41)]);
+        let mut flow = Flow::default();
+        flow.send(flow.window_bytes());
+        let mut flows = HashMap::from([(1, flow)]);
+        resume_after_gpu(1, false, &mut revisions, &mut cursors, &mut flows);
+        assert_eq!(revisions[&1], 41);
+        assert_eq!(cursors[&1], (stream, 7, 8));
+        assert!(!flows[&1].ready(), "an unsuccessful probe cannot bypass backpressure");
+    }
+
     #[test]
     fn joins_and_epoch_changes_start_at_latest_keyframe() {
         let p = fixture(1..=10, &[1, 8]);

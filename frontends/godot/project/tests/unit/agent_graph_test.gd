@@ -141,3 +141,21 @@ func test_agent_inputs_track_nodes_and_edge_previews_across_budget_updates() -> 
 	expect(inputs.size() == 5, "Removing an owner updates the Agents model immediately")
 	graph.free()
 	owner.free()
+
+
+func test_budget_commands_preserve_chromium_source_pane_ids() -> void:
+	const PaneAddress := preload("res://scenes/PaneAddress.gd")
+	var graph: Node = Graph.new()
+	var owner := Owner.new()
+	var state := snapshot(17)
+	state.nodes.append({"node": "c1", "provider": "codex"})
+	graph.import_remote(owner, state)
+	owner.response = {"result": {"limits": {"pending_per_node": 7, "run_messages": 9}, "runs": {}}}
+	graph.set_default_run_limit(9, "c1/send>t2/in")
+	expect(owner.calls.size() == 1 and owner.calls[0].id == PaneAddress.id("c1"), "Chromium source edges use the full Chromium pane ID for default limit RPCs")
+	graph.set_run_limit("run-1", 4, "c1/send>t2/in")
+	expect(owner.calls.size() == 2 and owner.calls[1].id == PaneAddress.id("c1"), "Per-run limit edits preserve the Chromium pane ID")
+	graph.reset_run_count("run-1", "c1/send>t2/in")
+	expect(owner.calls.size() == 3 and owner.calls[2].id == PaneAddress.id("c1"), "Run count resets preserve the Chromium pane ID")
+	graph.free()
+	owner.free()

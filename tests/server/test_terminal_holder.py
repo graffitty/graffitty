@@ -16,8 +16,11 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -214,8 +217,8 @@ class TerminalHolderTests(unittest.TestCase):
         driver.write_text(DRIVER.replace("while IFS=", r"printf '\033]7501;state=done:app=codex\033\\'" + "\nwhile IFS="))
         self.start_server()
         pid = self.new_pane("review")
-        sys.path.insert(0, str(ROOT / "tests/support"))
-        from private_session_e2e import PrivateClient
+        with patch.object(sys, "path", [str(ROOT / "tests/support"), *sys.path]):
+            from private_session_e2e import PrivateClient
 
         def reviewer():
             peer = PrivateClient(json.loads(self.descriptor.read_text())["local"], "review")
@@ -295,6 +298,100 @@ class TerminalHolderTests(unittest.TestCase):
             finally:
                 peer.socket.close()
 
+    def test_restart_reconciles_codex_queue_without_resending(self):
+        from test_native_cancel_retry import write_json, write_worker_launcher
+        from test_session_transfer import Peer
+        from uuid import uuid4
+
+        # Both owners launch workers through the private install's current link.
+        self.cli = self.root / "version" / "gft"
+        self.cli.parent.mkdir()
+        shutil.copy2(CLI, self.cli)
+        shim = self.root / "launcher" / "gft"
+        shim.parent.mkdir()
+        write_worker_launcher(shim, self.root, self.cli)
+        (self.root / "current").symlink_to(shim.parent, target_is_directory=True)
+        session = str(uuid4())
+        write_json(self.root / "active", session)
+
+        def operations(name):
+            return [row for line in (self.root / "operations").read_text().splitlines()
+                    if (row := json.loads(line))["request"]["op"] == name]
+
+        def connect():
+            peer = Peer(json.loads(self.descriptor.read_text())["local"], "one")
+            self.addCleanup(peer.socket.close)
+            return peer
+
+        def rpc(pane, method, **params):
+            reply = peer.action("rpc", pane, method=method, params=params)
+            self.assertEqual(reply["type"], "ack", reply)
+            return reply["result"]
+
+        def delivery(pending):
+            graph = peer.sync()["graph"]
+            rows = [row for row in graph["journal"]["events"] if row["event_id"] == event]
+            if not rows or rows[0]["pending"] != pending:
+                return None
+            row, = rows
+            self.assertEqual(row["status"], "queued in Codex" if pending else "left Codex queue")
+            node = next(n for n in graph["nodes"] if n["node"] == receiver)
+            self.assertEqual(node["queued"], int(pending))
+            self.assertEqual(rpc(target, "graph.inbox")["events"], [])
+            return row
+
+        self.start_server()
+        self.new_pane("one")
+        peer = connect()
+        source = peer.topology["panes"][0]["id"]
+        target = peer.action("create", source, kind="pane")["created"]
+        sender, receiver = f"t{source}", f"t{target}"
+        write_json(self.root / "scan", {
+            sender: {"provider": "codex", "pid": 201, "started": "source",
+                     "session_id": str(uuid4()), "status": "idle"},
+            receiver: {"provider": "codex", "pid": 202, "started": "target",
+                       "session_id": session, "status": "idle", "provider_home": str(self.root),
+                       "discovery_transport": "codex_tui_listener", "listener_port": 12345},
+        })
+        self.wait(lambda: any(n["node"] == receiver and n.get("session_id") == session
+                              for n in peer.sync()["graph"]["nodes"]), "Codex conversation")
+        rpc(source, "graph.connect", **{"from": sender, "to": receiver, "send": True})
+        event = rpc(source, "graph.send", to=receiver, text="only send once")["event_id"]
+        self.wait(lambda: operations("codex_queue_status"), "native queue acceptance")
+        queued, = operations("codex_queue")
+        self.assertEqual(queued["request"]["event_id"], event)
+        submission = queued["result"]["queuedSubmission"]["id"]
+        original = self.wait(lambda: delivery(True), "pending native delivery")
+
+        for _ in range(2):
+            peer.socket.close()
+            previous = self.server_pid()
+            self.assertIn("2 terminal(s) kept", self.gft("server", "restart"))
+            self.assertNotEqual(self.server_pid(), previous)
+            peer = connect()
+            polls = len(operations("codex_queue_status"))
+            self.wait(lambda: len(operations("codex_queue_status")) > polls, "new owner polling Codex")
+            restored = self.wait(lambda: delivery(True), "restored native delivery")
+            for key in ("source", "target", "source_port", "target_port", "edge", "run_id"):
+                self.assertEqual(restored[key], original[key], key)
+            self.assertAlmostEqual(restored["queued_at"], original["queued_at"], places=5)
+            self.assertEqual(json.loads((self.root / session).read_text()), [submission])
+
+        # Only the provider removes this submission. The server should observe its absence.
+        write_json(self.root / session, [])
+        self.wait(lambda: delivery(False), "Codex consuming the queued submission")
+        self.assertEqual(operations("codex_queue"), [queued])
+        self.assertEqual(operations("codex_cancel"), [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS detached process launch")
+    def test_holder_detaches_without_passing_the_launch_marker_to_shells(self):
+        pane, holder = self.started()
+        self.assertEqual(os.getsid(holder), holder)
+        self.assertNotIn("GRAFFITTY_INTERNAL_SETSID=", (self.root / f"{pane}.env").read_text())
+        second = self.new_pane("two")
+        self.assertEqual(parent(second), holder)
+        self.assertNotIn("GRAFFITTY_INTERNAL_SETSID=", (self.root / f"{second}.env").read_text())
+
     def test_planned_restart_keeps_programs_and_screens(self):
         pane, holder = self.started()
         first = self.server_pid()
@@ -305,6 +402,80 @@ class TerminalHolderTests(unittest.TestCase):
         self.assert_kept(pane, holder, 1)
         # Restart twice: a server that adopted terminals must be able to hand them over again.
         self.gft("server", "restart")
+        self.assert_kept(pane, holder, 2)
+
+    def test_restart_relaunch_notifies_only_when_requested_and_keeps_terminals(self):
+        pane, holder = self.started()
+
+        def read_exact(sock, size):
+            data = bytearray()
+            while len(data) < size:
+                chunk = sock.recv(size - len(data))
+                if not chunk:
+                    raise EOFError("local frontend connection closed")
+                data.extend(chunk)
+            return bytes(data)
+
+        def read_message(sock):
+            while True:
+                kind, size = struct.unpack("<BI", read_exact(sock, 5))
+                payload = read_exact(sock, size)
+                if kind == 1:
+                    return json.loads(payload)
+
+        def restart_with_client(extra_args):
+            local = json.loads(self.descriptor.read_text())["local"]
+            sock = socket.socket(socket.AF_UNIX)
+            sock.settimeout(15)
+            sock.connect(local["url"].removeprefix("ipc://"))
+            auth = json.dumps({
+                "type": "auth_local",
+                "version": 1,
+                "token": local["token"],
+                "workspace": "one",
+                "features": [],
+            }).encode()
+            sock.sendall(b"\x01" + struct.pack("<I", len(auth)) + auth)
+            while read_message(sock).get("type") != "topology":
+                pass
+
+            received = []
+            errors = []
+
+            def listen():
+                try:
+                    while True:
+                        message = read_message(sock)
+                        if message.get("type") == "update":
+                            received.append(message)
+                            break
+                except (EOFError, OSError):
+                    pass
+                except Exception as exc:  # pragma: no cover - surfaced by assertion below
+                    errors.append(exc)
+                finally:
+                    sock.close()
+
+            thread = threading.Thread(target=listen, daemon=True)
+            thread.start()
+            try:
+                previous = self.server_pid()
+                output = self.gft("server", "restart", *extra_args)
+            finally:
+                thread.join(timeout=15)
+                sock.close()
+            self.assertFalse(thread.is_alive(), "frontend listener did not finish")
+            self.assertEqual(errors, [])
+            self.assertIn("1 terminal(s) kept", output)
+            self.assertNotEqual(self.server_pid(), previous, "a new server owns the session")
+            return received
+
+        self.assertEqual(restart_with_client([]), [], "plain restart must not tell local windows to relaunch")
+        self.assert_kept(pane, holder, 1)
+
+        notices = restart_with_client(["--relaunch"])
+        self.assertEqual(notices, [{"type": "update", "relaunch": True}])
+        self.assertIn("got:before", self.screen(pane), "the saved screen keeps output from before --relaunch")
         self.assert_kept(pane, holder, 2)
 
     def test_pane_started_by_claude_has_independent_session(self):
@@ -434,6 +605,71 @@ class TerminalHolderTests(unittest.TestCase):
         self.wait(lambda: not alive(holder), "the drained old holder to exit")
         self.assertTrue(alive(newer))
 
+    @unittest.skipUnless(os.environ.get("GRAFFITTY_TEST_PEER_CLI"), "requires a peer branch binary")
+    def test_live_branch_handover_preserves_the_prepared_shell_and_held_terminal(self):
+        sys.path.insert(0, str(ROOT / "tests/support"))
+        from private_session_e2e import PrivateClient
+
+        self.cli = self.root / "installation/tools/gft"
+        self.cli.parent.mkdir(parents=True)
+        shutil.copy(os.environ["GRAFFITTY_TEST_PEER_CLI"], self.cli)
+        pane, holder = self.started()
+        client = PrivateClient(json.loads(self.descriptor.read_text())["local"], "one")
+        shell = {"program": "/bin/zsh", "args": ["-f"], "login": True}
+        try:
+            anchor = client.topology["panes"][0]["id"]
+            reply = client.action("create", anchor, kind="pane", spawn={
+                "shell": self.env["SHELL"], "checkpoint_shell": shell, "shell_integration": False,
+            })
+            self.assertIn("created", reply, reply)
+            created = reply["created"]
+        finally:
+            client.socket.close()
+        second = self.wait(lambda: next((pid for pid in self.driver_pids() if pid != pane), None), "second terminal")
+        second_holder = parent(second)
+
+        def verify_shell():
+            saved = json.loads(self.gft("checkpoint", "save"))
+            window, = json.loads(Path(saved["path"]).read_text())["windows"]
+            panes = {p["id"]: p for p in window["panes"]}
+            self.assertEqual(panes[created]["shell"], shell)
+
+        verify_shell()
+        previous = self.server_pid()
+        staged = self.cli.with_suffix(".new")
+        shutil.copy(CLI, staged)
+        os.replace(staged, self.cli)
+        self.assertIn("2 terminal(s) kept", self.gft("server", "restart"))
+        self.assertNotEqual(self.server_pid(), previous)
+        self.assert_kept(pane, holder, 1)
+        self.assert_kept(second, second_holder, 2)
+        verify_shell()
+
+    @unittest.skipUnless(os.environ.get("GRAFFITTY_TEST_015_CLI"), "requires a 0.0.15 binary")
+    def test_upgrade_from_015_saves_a_checkpoint_before_restarting(self):
+        self.cli = self.root / "installation/tools/gft"
+        self.cli.parent.mkdir(parents=True)
+        shutil.copy(os.environ["GRAFFITTY_TEST_015_CLI"], self.cli)
+        pane, holder = self.started()
+        previous = self.server_pid()
+        self.assertNotIn("restore_shell", json.loads(self.descriptor.read_text())["local"])
+        staged = self.cli.with_suffix(".new")
+        shutil.copy(CLI, staged)
+        os.replace(staged, self.cli)
+        before = {e["path"] for e in json.loads(self.gft("checkpoint", "list", "--tag", "auto"))}
+        self.assertIn("1 terminal(s) kept", self.gft("internal", "update", "finish"))
+        self.assertNotEqual(previous, self.server_pid())
+        self.assert_kept(pane, holder, 1)
+        entry = json.loads(self.gft("checkpoint", "list", "--tag", "auto"))[0]
+        self.assertNotIn(entry["path"], before)
+        self.assertEqual(entry["panes"], 1)
+        window, = json.loads(Path(entry["path"]).read_text())["windows"]
+        saved, = window["panes"]
+        self.assertEqual(saved["shell"]["program"], self.env["SHELL"])
+        prepared = json.loads(self.gft("checkpoint", "restore", "--tag", "auto", "--prepare-only"))
+        restored, = json.loads(Path(prepared["prepared"]).read_text())["windows"][0]["panes"]
+        self.assertEqual(restored["shell"], saved["shell"])
+
     @unittest.skipUnless(os.environ.get("GRAFFITTY_TEST_003_CLI"), "requires a 0.0.3 release binary")
     def test_003_holder_adopts_typed_address(self):
         self.cli = self.root / "installation/tools/gft"
@@ -490,7 +726,7 @@ class TerminalHolderTests(unittest.TestCase):
         def install(version):
             if not (releases / version).exists():
                 write_release(releases, version, CLI)
-            env = dict(self.env, GRAFFITTY_RELEASES=str(releases), GRAFFITTY_VERSION=version, GRAFFITTY_NO_DESKTOP="1",
+            env = dict(self.env, GRAFFITTY_HANDOFF="1", GRAFFITTY_RELEASES=str(releases), GRAFFITTY_VERSION=version, GRAFFITTY_NO_DESKTOP="1",
                        GRAFFITTY_BIN_DIR=str(self.root / "bin"))
             result = subprocess.run(["sh"], input=install_script(), text=True, capture_output=True, env=env,
                                     timeout=120)
@@ -517,6 +753,28 @@ class TerminalHolderTests(unittest.TestCase):
         self.assertIn("2 terminal(s) kept", install("v0.3.0"))
         self.assert_kept(pane, holder, 3)
         self.assert_kept(newer, newer_holder, 3)
+
+    def test_adopted_owner_keeps_unrecognized_checkpoint_metadata(self):
+        pane, holder = self.started()
+        self.gft("internal", "update", "prepare")
+        owner = self.descriptor.with_name("server.owner.json")
+        state = json.loads(owner.read_text())
+        state["future_owner_data"] = {"revision": 2}
+        state["sessions"][0]["future_session_data"] = ["keep", 7]
+        original_id = state["sessions"][0]["id"]
+        owner.write_text(json.dumps(state))
+        self.gft("internal", "update", "finish")
+        self.new_pane("second")
+        self.gft("server", "restart")
+        self.assert_kept(pane, holder, 1)
+        state = json.loads(owner.read_text())
+        self.assertEqual(state["future_owner_data"], {"revision": 2})
+        self.assertEqual(len(state["sessions"]), 2)
+        for session in state["sessions"]:
+            if session["id"] == original_id:
+                self.assertEqual(session["future_session_data"], ["keep", 7])
+            else:
+                self.assertNotIn("future_session_data", session)
 
     def test_parked_server_leaves_terminals_held_until_the_installation_finishes(self):
         pane, holder = self.started()
@@ -585,6 +843,109 @@ class TerminalHolderTests(unittest.TestCase):
         self.server.send_signal(signal.SIGTERM)
         self.server.wait(timeout=20)
         self.wait(lambda: not alive(pane) and not alive(holder), "the program and holder to exit")
+
+    def test_graph_read_inbox_hooks_and_session_end_lifecycle(self):
+        with patch.object(sys, "path", [str(ROOT / "tests/server"), str(ROOT / "tests/support"), *sys.path]):
+            from test_session_transfer import Peer
+
+        self.start_server()
+        self.new_pane("one")
+        peer = Peer(json.loads(self.descriptor.read_text())["local"], "one")
+        self.addCleanup(peer.socket.close)
+
+        def rpc(pane, method, **params):
+            reply = peer.action("rpc", pane, method=method, params=params)
+            self.assertEqual(reply["type"], "ack", reply)
+            return reply["result"]
+
+        first = peer.topology["panes"][0]["id"]
+        second = peer.action("create", first, kind="pane")["created"]
+        self.assertNotEqual(first, second)
+        first_key, second_key = f"t{first}", f"t{second}"
+
+        rpc(first, "agent.event", provider="claude", event="SessionStart", integrated=True)
+        rpc(second, "agent.event", provider="adapter", event="SessionStart", integrated=True)
+        rpc(second, "agent.register", name="Receiver", inputs=[{"id": "in"}], outputs=[{"id": "reply"}])
+        rpc(first, "graph.connect", **{"from": first_key, "to": second_key, "turn_completed": True})
+        self.assertEqual(len(peer.sync()["graph"]["edges"]), 1)
+
+        # Return connection uses its own port and edge, then disconnects cleanly.
+        rpc(second, "graph.connect", **{"from": second_key, "to": first_key, "send": True})
+        edges = peer.sync()["graph"]["edges"]
+        self.assertEqual(len(edges), 2)
+        self.assertEqual(
+            {(e["from"], e["from_port"], e["to"], e["to_port"]) for e in edges},
+            {
+                (first_key, "turn_completed", second_key, "in"),
+                (second_key, "reply", first_key, "in"),
+            },
+        )
+        rpc(second, "graph.disconnect", **{"from": second_key, "to": first_key})
+        self.assertEqual(len(peer.sync()["graph"]["edges"]), 1)
+
+        rpc(first, "agent.event", provider="claude", event="UserPromptSubmit",
+            session_id="smoke-session", integrated=True)
+        rpc(second, "agent.event", provider="telegram", event="SessionStart")
+
+        transcript = self.root / "graffitty-session-read.jsonl"
+        transcript.write_text('{"message":{"role":"assistant","content":[{"text":"PRIVATE_HISTORY"}]}}\n')
+        rpc(first, "agent.event", provider="claude", event="Ready", transcript_path=str(transcript))
+
+        # Default graph.read returns metadata only and never leaks transcript content.
+        reference = rpc(second, "graph.read", node=first_key)
+        self.assertEqual(reference["sessions"][0]["path"], str(transcript))
+        self.assertGreater(reference["size"], 0)
+        self.assertNotIn("text", reference)
+        self.assertNotIn("PRIVATE_HISTORY", json.dumps(reference))
+
+        # Explicit offset opts into transcript content.
+        chunk = rpc(second, "graph.read", node=first_key, offset=0)
+        self.assertIn("PRIVATE_HISTORY", chunk["text"])
+
+        # Stop routes one completion event and suppresses an identical duplicate Stop.
+        rpc(first, "agent.event", provider="claude", event="Stop", text="APPROVED: test complete")
+        events = rpc(second, "graph.inbox")["events"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["text"], "APPROVED: test complete")
+        rpc(first, "agent.event", provider="claude", event="Stop", text="APPROVED: test complete")
+        events = rpc(second, "graph.inbox")["events"]
+        self.assertEqual(len(events), 1)
+
+        # Disconnect revokes pending inbox notifications, denies graph.read with
+        # connection_changed, and refreshes the next hook once.
+        rpc(first, "graph.disconnect", **{"from": first_key, "to": second_key})
+        self.assertEqual(rpc(second, "graph.inbox")["events"], [])
+        denied = peer.action("rpc", second, method="graph.read", params={"node": first_key})
+        self.assertEqual(denied["type"], "error", denied)
+        self.assertEqual(denied["error"]["code"], "connection_changed")
+        self.assertEqual(denied["error"]["adjacent"]["incoming"], [])
+
+        refresh = rpc(second, "agent.event", provider="telegram", event="PreToolUse")
+        self.assertTrue(refresh["graph_changed"])
+        self.assertEqual(refresh["adjacent"]["incoming"], [])
+        unchanged = rpc(second, "agent.event", provider="telegram", event="PostToolUse")
+        self.assertFalse(unchanged["graph_changed"])
+
+        # Reconnect refreshes the next hook and restores graph.read without restarting.
+        rpc(first, "graph.connect", **{"from": first_key, "to": second_key, "turn_completed": True})
+        reconnected = rpc(second, "agent.event", provider="telegram", event="PreToolUse")
+        self.assertTrue(reconnected["graph_changed"])
+        self.assertEqual(len(reconnected["adjacent"]["incoming"]), 1)
+        restored = rpc(second, "graph.read", node=first_key)
+        self.assertEqual(restored["sessions"][0]["path"], str(transcript))
+
+        # A fresh Stop queues after reconnect, and disconnecting cancels the pending inbox notification.
+        rpc(first, "agent.event", provider="claude", event="Stop", text="APPROVED: second turn")
+        pending = rpc(second, "graph.inbox")["events"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["text"], "APPROVED: second turn")
+        rpc(first, "graph.disconnect", **{"from": first_key, "to": second_key})
+        self.assertEqual(rpc(second, "graph.inbox")["events"], [])
+
+        # SessionEnd propagates to the authoritative graph snapshot as offline.
+        rpc(first, "agent.event", provider="claude", event="SessionEnd")
+        node = next(n for n in peer.sync()["graph"]["nodes"] if n["node"] == first_key)
+        self.assertEqual(node["status"], "offline")
 
 
 if __name__ == "__main__":

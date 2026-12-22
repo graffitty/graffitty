@@ -2,6 +2,7 @@ mod scene;
 mod remote_client;
 mod font_cache;
 mod workspace_layout;
+mod floating_buttons;
 mod agent_socket;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod app_instance;
@@ -15,6 +16,7 @@ use graffitty_terminal_core::binding_core;
 mod bindings;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod chromium_gpu;
+mod chromium_presentation;
 mod chromium_video;
 mod client_config;
 mod clipboard;
@@ -38,6 +40,7 @@ use graffitty_terminal_core::inline_images;
 mod input;
 use graffitty_terminal_core::key_encoding;
 mod mod_view;
+mod title_cache;
 mod profile;
 mod movie_writer;
 use graffitty_terminal_core::navigation;
@@ -46,7 +49,7 @@ mod plugin;
 use graffitty_terminal_core::progress;
 use graffitty_terminal_core::protocol;
 mod pty;
-mod input_delivery;
+
 use graffitty_terminal_core::quick_select;
 mod resource_monitor;
 mod remote_auth;
@@ -177,7 +180,7 @@ mod x11_scale;
 #[cfg(target_os = "ios")]
 mod ios_renderer;
 #[cfg(target_os = "ios")]
-mod ios_password_keyboard;
+mod ios_text_editor;
 #[cfg(target_os = "ios")]
 mod ios_busy_spinner;
 #[cfg(target_os = "ios")]

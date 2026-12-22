@@ -24,6 +24,8 @@ pub enum Event {
 pub struct Events {
     pub epoch: u64,
     queue: Rc<RefCell<VecDeque<Event>>>,
+    /// OSC 22 pointer shapes, one stack per screen (Godot's Integration.pointers).
+    pointers: protocol::Pointers,
 }
 impl Events {
     pub fn attach(vt: &mut Terminal<'static, 'static>) -> Result<Self> {
@@ -65,6 +67,7 @@ impl Events {
         Ok(Self {
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             queue,
+            pointers: Default::default(),
         })
     }
     pub fn feed(
@@ -75,8 +78,18 @@ impl Events {
     ) {
         // ImageMirror already observes the same ordered stream for inline
         // images. Sharing it avoids buffering/decoding each protocol packet twice.
-        images.feed_with_events(vt, bytes, |event| {
+        let pointers = &mut self.pointers;
+        images.feed_with_events(vt, bytes, |vt, event| {
             let next = match event {
+                // The owner answers OSC 22 queries; the mirror only tracks the shape.
+                protocol::Event::Pointer(shape) => {
+                    pointers.apply(alternate(vt), shape);
+                    None
+                }
+                protocol::Event::Reset => {
+                    *pointers = Default::default();
+                    None
+                }
                 protocol::Event::ClipboardRead(selector, bel) => Some(Event::Read(*selector, *bel)),
                 protocol::Event::Clipboard5522(packet) => Some(Event::Rich(packet.clone())),
                 _ => None,
@@ -98,6 +111,11 @@ impl Events {
         });
     }
 
+    /// The application's OSC 22 pointer for the active screen; "" is the default.
+    pub fn pointer(&self, vt: &Terminal<'_, '_>) -> &str {
+        self.pointers.current(alternate(vt))
+    }
+
     pub fn drain(&mut self) -> Vec<Event> {
         self.queue.borrow_mut().drain(..).collect()
     }
@@ -113,13 +131,58 @@ pub struct Preferences {
     /// Program and literal arguments; {url} is substituted without a shell.
     pub hyperlink_handler: Vec<String>,
 }
+macro_rules! build_default_hyperlink_pattern {
+    (
+        scheme = $scheme:literal,
+        core = $core:literal,
+        inner = $inner:literal,
+        trailing = $trailing:literal,
+    ) => {
+        concat!(
+            "(?:", $scheme, ")",
+            // First segment after scheme://: allow `/~` (e.g. `file:///~`), a core URL
+            // character, or a non-empty bracketed host such as IPv6 `[::1]`.
+            r"(?:/~|", $core, r"|\[", $inner, r"+\])",
+            // Continuation segments: trailing punctuation only when followed by another
+            // URL segment, internal single apostrophes before a core character, `/~`
+            // path tails, core characters, or bounded balanced groups (parens depth <= 2).
+            "(?:",
+                $trailing, "*(?:",
+                    "/~|",
+                    $core, "|",
+                    r"\(", $inner, r"*(?:\(", $inner, r"*\)", $inner, r"*)*\)|",
+                    r"\[", $inner, r"*\]|",
+                    r"\{", $inner, r"*\}",
+                ")|",
+                "'", $core,
+            ")*",
+        )
+    };
+}
+
+/// Built-in plain URL pattern shared by GPUI and Godot (exposed via
+/// `Terminal.default_hyperlink_pattern()`).
+///
+/// Uses pure regular-expression constructs (no lookarounds or backreferences) so
+/// `fancy_regex` delegates to linear-time `regex::Regex` and Godot's PCRE2
+/// `RegEx` compiles it without capture groups. Excludes surrounding delimiters
+/// and trailing sentence/Markdown punctuation while preserving internal
+/// apostrophes, `~` paths (including `/~` endings), bracketed IPv6 hosts, and
+/// bounded balanced `(...)` (depth <= 2), `[...]`, and `{...}` groups.
+pub const DEFAULT_HYPERLINK_PATTERN: &str = build_default_hyperlink_pattern!(
+    scheme = r#"https?://|ftp://|file://"#,
+    core = r#"[^\s\x00-\x1f\x7f<>"'`|()\[\]{}.,;:!?*~]"#,
+    inner = r#"[^\s\x00-\x1f\x7f<>"`|()\[\]{}]"#,
+    trailing = r#"[.,;:!?*~]"#,
+);
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             clipboard_read: "ask".into(),
             clipboard_write: true,
             open_hyperlinks: true,
-            hyperlink_patterns: vec![r#"(?:https?://|ftp://|file://)[^\s<>\"]+"#.into()],
+            hyperlink_patterns: vec![DEFAULT_HYPERLINK_PATTERN.into()],
             hyperlink_handler: vec![],
         }
     }
@@ -159,6 +222,10 @@ impl Preferences {
         Ok(())
     }
 }
+fn alternate(vt: &Terminal<'_, '_>) -> bool {
+    vt.active_screen().ok() == Some(graffitty_terminal_core::vt::screen::Screen::Alternate)
+}
+
 pub fn reply(selector: u8, bel: bool, text: &str) -> Result<Vec<u8>> {
     ensure!(text.len() <= MAX_TEXT, "Clipboard content exceeds 1 MiB");
     Ok(format!(
@@ -172,9 +239,7 @@ pub fn reply(selector: u8, bel: bool, text: &str) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 static LINKS: std::sync::LazyLock<Vec<Arc<fancy_regex::Regex>>> = std::sync::LazyLock::new(|| {
-    vec![Arc::new(
-        fancy_regex::Regex::new(r#"(?:https?://|ftp://|file://)[^\s<>\"]+"#).unwrap(),
-    )]
+    compile_links(&Preferences::default().hyperlink_patterns).unwrap()
 });
 pub fn compile_links(patterns: &[String]) -> Result<Vec<Arc<fancy_regex::Regex>>> {
     patterns
@@ -209,6 +274,20 @@ mod tests {
         assert!(reply(b'c', false, &"x".repeat(MAX_TEXT + 1)).is_err());
     }
     #[test]
+    fn osc22_pointer_follows_the_active_screen() {
+        let mut vt = graffitty_terminal_core::new_vt(30, 3, 10).unwrap();
+        let mut images = ImageMirror::new(&mut vt).unwrap();
+        let mut events = Events::attach(&mut vt).unwrap();
+        events.feed(&mut images, &mut vt, b"\x1b]22;crosshair\x07");
+        assert_eq!(events.pointer(&vt), "crosshair");
+        events.feed(&mut images, &mut vt, b"\x1b[?1049h\x1b]22;wait\x1b\\");
+        assert_eq!(events.pointer(&vt), "wait");
+        events.feed(&mut images, &mut vt, b"\x1b[?1049l");
+        assert_eq!(events.pointer(&vt), "crosshair");
+        events.feed(&mut images, &mut vt, b"\x1bc");
+        assert_eq!(events.pointer(&vt), "");
+    }
+    #[test]
     fn explicit_osc8_and_plain_urls_use_shared_terminal_lookup() {
         let mut vt = graffitty_terminal_core::new_vt(80, 3, 10).unwrap();
         vt.vt_write(b"\x1b]8;;https://example.test/hidden\x1b\\link\x1b]8;;\x1b\\\r\nhttps://example.test/plain");
@@ -222,5 +301,230 @@ mod tests {
         );
         assert!(!protocol::openable_link("javascript:alert(1)"));
         assert!(!protocol::openable_link("https://example.test/\nother"));
+    }
+
+    fn default_matches(text: &str) -> Vec<&str> {
+        LINKS[0]
+            .find_iter(text)
+            .map(|m| m.unwrap().as_str())
+            .collect()
+    }
+
+    #[test]
+    fn default_hyperlink_pattern_trims_surrounding_punctuation_in_vt_and_text() {
+        // Soft-wrapped 248-char URL inside a Markdown link must exclude the closing ')'.
+        let long_url = format!("https://example.invalid/{}", "a".repeat(224));
+        assert_eq!(long_url.len(), 248);
+        let markdown = format!("[example]({long_url})");
+        let mut vt = graffitty_terminal_core::new_vt(80, 6, 10).unwrap();
+        vt.vt_write(markdown.as_bytes());
+        let matched = protocol::hyperlink_match(&vt, 10, 0, &LINKS).unwrap();
+        assert_eq!(matched.uri, long_url);
+        assert_eq!(matched.cells.len(), 248);
+        // Last URL cell is at index 10 + 247 = 257 -> (17, 3); closing ')' is at (18, 3).
+        assert_eq!(
+            protocol::custom_hyperlink(&vt, 17, 3, &LINKS).as_deref(),
+            Some(long_url.as_str())
+        );
+        assert_eq!(protocol::custom_hyperlink(&vt, 18, 3, &LINKS), None);
+
+        // Sentence period, single-quoted sentence, and backticks leave punctuation unhovered.
+        let mut vt = graffitty_terminal_core::new_vt(80, 4, 10).unwrap();
+        vt.vt_write(
+            b"See https://short.invalid/test.\r\n'See https://short.invalid/test.'\r\n`https://short.invalid/test`",
+        );
+        let sentence = protocol::hyperlink_match(&vt, 4, 0, &LINKS).unwrap();
+        assert_eq!(sentence.uri, "https://short.invalid/test");
+        assert_eq!(sentence.cells.len(), sentence.uri.len());
+        assert_eq!(protocol::custom_hyperlink(&vt, 30, 0, &LINKS), None);
+        assert_eq!(
+            protocol::custom_hyperlink(&vt, 5, 1, &LINKS).as_deref(),
+            Some("https://short.invalid/test")
+        );
+        assert_eq!(protocol::custom_hyperlink(&vt, 31, 1, &LINKS), None);
+        assert_eq!(protocol::custom_hyperlink(&vt, 32, 1, &LINKS), None);
+        assert_eq!(
+            protocol::custom_hyperlink(&vt, 1, 2, &LINKS).as_deref(),
+            Some("https://short.invalid/test")
+        );
+        assert_eq!(protocol::custom_hyperlink(&vt, 0, 2, &LINKS), None);
+        assert_eq!(protocol::custom_hyperlink(&vt, 27, 2, &LINKS), None);
+
+        for (input, expected) in [
+            ("(`https://example.invalid/test.`)", vec!["https://example.invalid/test"]),
+            ("[label](https://example.invalid/test \"title\")", vec!["https://example.invalid/test"]),
+            ("[label](<https://example.invalid/test>)", vec!["https://example.invalid/test"]),
+            ("![alt](https://example.invalid/img.png)", vec!["https://example.invalid/img.png"]),
+            ("[[https://example.invalid/test]]", vec!["https://example.invalid/test"]),
+            ("\\href{https://example.invalid/test}{label}", vec!["https://example.invalid/test"]),
+            ("\"https://example.invalid/test.\"", vec!["https://example.invalid/test"]),
+            (
+                "**https://example.invalid/test** ~~https://example.invalid/old~~",
+                vec!["https://example.invalid/test", "https://example.invalid/old"],
+            ),
+            ("curl https://example.invalid/api|jq", vec!["https://example.invalid/api"]),
+            (
+                "|https://a.invalid|https://b.invalid|",
+                vec!["https://a.invalid", "https://b.invalid"],
+            ),
+            (
+                "[https://a.invalid](https://b.invalid)",
+                vec!["https://a.invalid", "https://b.invalid"],
+            ),
+            (
+                "['https://a.invalid','https://b.invalid']",
+                vec!["https://a.invalid", "https://b.invalid"],
+            ),
+            (
+                "'https://a.invalid''https://b.invalid'",
+                vec!["https://a.invalid", "https://b.invalid"],
+            ),
+            (
+                "https://example.invalid/a, https://example.invalid/b; https://example.invalid/c: https://example.invalid/d! https://example.invalid/e? https://example.invalid/f...",
+                vec![
+                    "https://example.invalid/a",
+                    "https://example.invalid/b",
+                    "https://example.invalid/c",
+                    "https://example.invalid/d",
+                    "https://example.invalid/e",
+                    "https://example.invalid/f",
+                ],
+            ),
+        ] {
+            assert_eq!(default_matches(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn default_hyperlink_pattern_preserves_balanced_groups_apostrophes_tildes_and_ipv6() {
+        for (input, expected) in [
+            (
+                "[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language))",
+                vec!["https://en.wikipedia.org/wiki/Rust_(programming_language)"],
+            ),
+            (
+                "(see https://en.wikipedia.org/wiki/Rust_(programming_language).)",
+                vec!["https://en.wikipedia.org/wiki/Rust_(programming_language)"],
+            ),
+            (
+                "[doc](https://example.invalid/foo_(a_(b)))",
+                vec!["https://example.invalid/foo_(a_(b))"],
+            ),
+            (
+                "https://example.invalid/fn(a(1),b(2))",
+                vec!["https://example.invalid/fn(a(1),b(2))"],
+            ),
+            (
+                "https://docs.rs/foo/fn.bar.html#method.baz()",
+                vec!["https://docs.rs/foo/fn.bar.html#method.baz()"],
+            ),
+            (
+                "https://en.wikipedia.org/wiki/O'Reilly",
+                vec!["https://en.wikipedia.org/wiki/O'Reilly"],
+            ),
+            (
+                "'https://en.wikipedia.org/wiki/Conway's_Game_of_Life.'",
+                vec!["https://en.wikipedia.org/wiki/Conway's_Game_of_Life"],
+            ),
+            (
+                "https://en.wikipedia.org/wiki/Foo_(O'Reilly)",
+                vec!["https://en.wikipedia.org/wiki/Foo_(O'Reilly)"],
+            ),
+            (
+                "['https://a.invalid/O'Reilly','https://b.invalid/it's']",
+                vec!["https://a.invalid/O'Reilly", "https://b.invalid/it's"],
+            ),
+            (
+                "https://example.invalid/~user/v1.2/file.tar.gz",
+                vec!["https://example.invalid/~user/v1.2/file.tar.gz"],
+            ),
+            (
+                "https://example.invalid/a~b/HEAD~2",
+                vec!["https://example.invalid/a~b/HEAD~2"],
+            ),
+            ("https://example.invalid/~", vec!["https://example.invalid/~"]),
+            (
+                "[home](https://example.invalid/users/~)",
+                vec!["https://example.invalid/users/~"],
+            ),
+            ("file:///~", vec!["file:///~"]),
+            ("http://[::1]", vec!["http://[::1]"]),
+            ("http://[::1]:8080/path", vec!["http://[::1]:8080/path"]),
+            (
+                "[http://[2001:db8::1]/~]",
+                vec!["http://[2001:db8::1]/~"],
+            ),
+            (
+                "http://localhost:8080/a/b?k=1&v=(2+3)&arr[0]=x&tok=abc_123-def==#sec:1.2",
+                vec!["http://localhost:8080/a/b?k=1&v=(2+3)&arr[0]=x&tok=abc_123-def==#sec:1.2"],
+            ),
+            (
+                "https://example.invalid/users/{id}/posts",
+                vec!["https://example.invalid/users/{id}/posts"],
+            ),
+            (
+                "(file:///tmp/my_(file).txt).",
+                vec!["file:///tmp/my_(file).txt"],
+            ),
+            (
+                "ftp://ftp.example.invalid:21/pub/archive.tar.gz,",
+                vec!["ftp://ftp.example.invalid:21/pub/archive.tar.gz"],
+            ),
+        ] {
+            assert_eq!(default_matches(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn default_hyperlink_pattern_keeps_custom_patterns_and_osc8_unchanged() {
+        let mut vt = graffitty_terminal_core::new_vt(80, 3, 10).unwrap();
+        vt.vt_write(
+            b"\x1b]8;;https://example.invalid/exact.)\x1b\\label\x1b]8;;\x1b\\\r\n[example](https://example.invalid/raw.)",
+        );
+        assert_eq!(
+            protocol::custom_hyperlink(&vt, 1, 0, &LINKS).as_deref(),
+            Some("https://example.invalid/exact.)")
+        );
+        let custom = compile_links(&[r"https://\S+".into()]).unwrap();
+        assert_eq!(
+            protocol::custom_hyperlink(&vt, 10, 1, &custom).as_deref(),
+            Some("https://example.invalid/raw.)")
+        );
+    }
+
+    #[test]
+    fn default_hyperlink_pattern_validates_and_stays_bounded_on_adversarial_input() {
+        Preferences::default().validate().unwrap();
+        assert_eq!(LINKS[0].captures_len(), 1);
+        for non_url in [
+            "",
+            "https://",
+            "https://.",
+            "https://...",
+            "https://)",
+            "https://(foo)",
+            "https://[]",
+            "https://~",
+        ] {
+            assert!(!LINKS[0].is_match(non_url).unwrap(), "should not match: {non_url:?}");
+        }
+        let adversarial = [
+            format!("https://example.invalid/a{} ", ".".repeat(8192)),
+            format!("https://{} ", ".".repeat(8192)),
+            format!("https://example.invalid/a{} ", "'".repeat(8192)),
+            format!("https://example.invalid/({}", "a".repeat(8192)),
+            format!("https://example.invalid/({}({}", "a".repeat(4096), "a".repeat(4096)),
+            format!("https://example.invalid/{}({}", "(a)".repeat(2048), "a".repeat(2048)),
+            format!("https://example.invalid/[{}", "a".repeat(8192)),
+            format!("https://example.invalid/{{{}", "a".repeat(8192)),
+        ];
+        for input in &adversarial {
+            let found = LINKS[0].find(input).unwrap().map(|m| m.as_str());
+            if input.starts_with("https://.") {
+                assert_eq!(found, None);
+            } else {
+                assert_eq!(found.map(|s| s.starts_with("https://example.invalid/")), Some(true));
+            }
+        }
     }
 }

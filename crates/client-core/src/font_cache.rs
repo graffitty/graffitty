@@ -23,6 +23,10 @@ impl FontHash {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// The SHA-256 of font bytes already in memory (bundled fonts).
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Stamp {
@@ -264,11 +268,59 @@ impl FontCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_adopts_the_longest_idle_partial_and_preserves_local_fonts() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("fonts");
+        let local = root.path().join("installed.ttf");
+        fs::write(&local, b"installed face").unwrap();
+        let data: Vec<u8> = (0..96_000).map(|i| (i % 251) as u8).collect();
+        let length = data.len() as u64;
+        let hash = FontHash::of(&data);
+        let mut first = FontCache::new(directory.clone());
+        let installed = first.hash(&local).unwrap();
+        assert_eq!(first.begin(&hash, length, false).unwrap(), 0);
+        first.append(&hash, length, 0, &data[..32_768]).unwrap();
+        assert_eq!(first.begin(&hash, length, false).unwrap(), 32_768);
+        let old = directory.join(format!("{}.font.0.part", hash.as_str()));
+        fs::rename(first.partial(&hash), &old).unwrap();
+        let longer = directory.join(format!("{}.font.00.part", hash.as_str()));
+        fs::write(&longer, &data[..40_000]).unwrap();
+        for path in [&old, &longer] {
+            File::options().write(true).open(path).unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(300)).unwrap();
+        }
+        drop(first);
+        let mut resumed = FontCache::new(directory.clone());
+        let offset = resumed.begin(&hash, length, false).unwrap();
+        assert_eq!(offset, 40_000);
+        assert!(!old.exists() && !longer.exists());
+        assert_eq!(resumed.append(&hash, length, offset, &data[offset as usize..]).unwrap(), length);
+        let path = resumed.finish(&hash, length).unwrap();
+        assert_eq!(FontCache::digest(&path).unwrap(), hash);
+        let mut reopened = FontCache::new(directory);
+        assert_eq!(reopened.hash(&path).unwrap(), hash);
+        fs::write(&path, b"corrupt cache").unwrap();
+        assert_ne!(reopened.hash(&path).unwrap(), hash);
+        assert_eq!(reopened.begin(&hash, length, false).unwrap(), 0);
+        reopened.append(&hash, length, 0, &data).unwrap();
+        assert_eq!(reopened.finish(&hash, length).unwrap(), path);
+        assert_eq!(FontCache::digest(&path).unwrap(), hash);
+        let stats = reopened.stats().unwrap();
+        assert_eq!((stats.files, stats.bytes), (1, length));
+        let cleared = reopened.clear().unwrap();
+        assert_eq!((cleared.files, cleared.bytes), (1, length));
+        assert!(!path.exists());
+        assert_eq!(reopened.stats().unwrap().files, 0);
+        assert_eq!(FontCache::digest(&local).unwrap(), installed);
+    }
+
     #[test]
     fn chunks_resume_verify_and_reject_out_of_order_or_corrupt_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let mut cache = FontCache::new(dir.path().into());
-        let hash = FontHash(Sha256::digest(b"font bytes").iter().map(|byte| format!("{byte:02x}")).collect());
+        let hash = FontHash::of(b"font bytes");
         assert_eq!(cache.begin(&hash, 10, false).unwrap(), 0);
         assert_eq!(cache.append(&hash, 10, 0, b"font ").unwrap(), 5);
         assert!(cache.append(&hash, 10, 0, b"oops").is_err());

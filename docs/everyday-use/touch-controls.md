@@ -2,10 +2,20 @@
 
 Use the key strip above the soft keyboard and the floating keyboard, text-size and microphone buttons.
 
+The **⋯** menu starts at the top left, below the tabs. Hold and drag it to
+move it. Graffitty remembers your position.
+
+## Terminal links
+
+Hold a web link and lift your finger. Choose **Open in Browser** to use your
+device’s browser, **Show in Graffitty Chromium** to open a browser pane on the
+connected computer, or **Copy Link Address** to copy the URL.
+
 ## Keys and gestures
 
 - **Ctrl / Alt / Shift:** tap to cycle off → next key → locked.
-- **Arrows:** hold to repeat.
+- At the right end of the strip, **Del** deletes after the cursor and **⌫** deletes before it. Both deletion keys and the arrows wait 100 ms for a swipe and start repeating 250 ms after contact. A quicker tap acts on release. Once repeating starts, the strip stays still until you lift. Slide off the key to stop repeating. Start a swipe in the divider gap to scroll without deleting.
+- **Arrows** repeat while held. Each key lights up purple when pressed.
 - **Slide the strip sideways:** reach more keys or bring them closer to your thumb. Past either end it stretches and springs back.
 - **Drag on a terminal:** scroll with one finger. To select with one finger instead, choose **View → Terminal Touch Scrolling → Three Fingers**; three fingers then scroll.
 - **Shift, then drag on a terminal:** select text, including in mouse-aware apps.
@@ -22,7 +32,8 @@ In `client.toml`:
 ```toml
 [touch]
 keys = ["copy", "paste", "escape", "tab", "ctrl", "alt", "shift",
-        "left", "down", "up", "right", "home", "end", "page_up", "page_down"]
+        "left", "down", "up", "right", "home", "end", "page_up", "page_down",
+        "delete", "backspace"]
 buttons = ["keyboard", "text_size", "microphone"]
 scroll_fingers = 1  # or 3; otherwise the last Terminal Touch Scrolling choice
 ```

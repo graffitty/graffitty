@@ -2,6 +2,7 @@ extends AcceptDialog
 ## Delivery history for one wire, with selected-run and new-run budgets.
 const Targets := preload("res://scenes/PaneTargets.gd")
 const Ports := preload("res://scenes/GraphPorts.gd")
+const PaneAddress := preload("res://scenes/PaneAddress.gd")
 const SURFACE := Color("#20242d")
 const SECONDARY := Color("#aeb7c6")
 const DEFAULT_SIZE := Vector2i(1100, 720)
@@ -45,6 +46,17 @@ var last_snapshot: Dictionary = {}
 var rows: Array = []
 var _row_ids: Array = []
 var selected := ""
+var message_panel := PanelContainer.new()
+var message_status := Label.new()
+var message_heading := Label.new()
+var message_text := TextEdit.new()
+var payload_heading := Label.new()
+var payload_text := TextEdit.new()
+var _message_cache := {}
+var _message_in_flight := {}
+var _message_generation := 0
+var _message_token := 0
+var _message_revision := -1
 
 func _surface(color: Color, padding: int, outline := false) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
@@ -161,6 +173,29 @@ func _ready() -> void:
 	empty.hide()
 	column.add_child(empty)
 	empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	message_panel.add_theme_stylebox_override("panel", _surface(Color("#181b22"), 10, true))
+	message_panel.hide()
+	var message_box := VBoxContainer.new()
+	message_box.add_theme_constant_override("separation", 6)
+	message_panel.add_child(message_box)
+	message_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	message_status.size.x = DEFAULT_SIZE.x - 64
+	message_status.add_theme_color_override("font_color", SECONDARY)
+	message_status.hide()
+	message_box.add_child(message_status)
+	message_heading.add_theme_color_override("font_color", SECONDARY)
+	message_heading.hide()
+	message_box.add_child(message_heading)
+	_configure_readonly_text(message_text)
+	message_text.hide()
+	message_box.add_child(message_text)
+	payload_heading.add_theme_color_override("font_color", SECONDARY)
+	payload_heading.hide()
+	message_box.add_child(payload_heading)
+	_configure_readonly_text(payload_text)
+	payload_text.hide()
+	message_box.add_child(payload_text)
+	column.add_child(message_panel)
 	layout.add_child(error_message)
 	error_message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	error_message.hide()
@@ -202,6 +237,7 @@ func inspect(target_graph: Node, key: String) -> void:
 	selected_run = ""
 	checked.clear()
 	expanded.clear()
+	_reset_messages()
 	error_message.hide()
 	confirm_delete.hide()
 	confirm_pause.hide()
@@ -235,6 +271,7 @@ func _disconnect_graph() -> void:
 		if graph.run_usage_changed.is_connected(_run_usage_changed): graph.run_usage_changed.disconnect(_run_usage_changed)
 		if graph.default_run_limit_changed.is_connected(_default_run_limit_changed): graph.default_run_limit_changed.disconnect(_default_run_limit_changed)
 		if graph.tree_exiting.is_connected(_graph_exiting): graph.tree_exiting.disconnect(_graph_exiting)
+	_reset_messages()
 
 func _exit_tree() -> void:
 	_disconnect_graph()
@@ -384,6 +421,12 @@ func refresh(force := false) -> void:
 		return
 	if graph.edges.has(edge_key):
 		_edge_created_revision = int(graph.edges[edge_key].get("created_revision", 0x7fffffffffffffff))
+	if _edge_created_revision != _message_revision:
+		expanded.clear()
+		checked.clear()
+		_row_ids.clear()
+		_reset_messages()
+		_message_revision = _edge_created_revision
 	var snapshot: Dictionary = graph.queue_log.snapshot(edge_key, _edge_created_revision)
 	_update_summary(snapshot)
 	_update_run_budget()
@@ -434,6 +477,12 @@ func refresh(force := false) -> void:
 			item.set_metadata(1, row)
 			_render_details(item)
 		if row.event_id == selected: chosen = item
+	for id in expanded.keys():
+		if not ids.has(id):
+			expanded.erase(id)
+			_message_in_flight.erase(id)
+	for id in checked.keys():
+		if not ids.has(id): checked.erase(id)
 	if chosen == null: chosen = root.get_first_child()
 	if chosen != null:
 		chosen.select(0)
@@ -442,10 +491,7 @@ func refresh(force := false) -> void:
 		selected = ""
 		selected_run = ""
 		_update_run_budget(true)
-	for id in expanded.keys():
-		if not ids.has(id): expanded.erase(id)
-	for id in checked.keys():
-		if not ids.has(id): checked.erase(id)
+	_render_message_panel()
 	_update_delete()
 
 func _update_summary(snapshot: Dictionary) -> void:
@@ -459,11 +505,18 @@ func _update_summary(snapshot: Dictionary) -> void:
 func _expand_item(item: TreeItem) -> void:
 	if item.get_parent() != events.get_root() or not item.get_metadata(1) is Dictionary: return
 	var id := str(item.get_metadata(0))
-	if item.collapsed: expanded.erase(id)
+	if item.collapsed:
+		expanded.erase(id)
+		_message_in_flight.erase(id)
+		var cached: Variant = _message_cache.get(id, null)
+		if cached is Dictionary and not bool((cached as Dictionary).get("ok", false)):
+			_message_cache.erase(id)
 	else:
 		expanded[id] = true
+		selected = id
 		item.select(0)
 	_render_details(item)
+	_sync_message_panel()
 
 func _render_details(item: TreeItem) -> void:
 	for child in item.get_children(): child.free()
@@ -492,21 +545,32 @@ func _select() -> void:
 		if row.event_id == selected:
 			selected_run = str(row.run_id)
 			_update_run_budget()
+			_sync_message_panel()
 			return
+	_render_message_panel()
 
 func _change_tab(pending: bool) -> void:
 	showing_pending = pending
 	checked.clear()
+	expanded.clear()
+	_message_generation += 1
+	_message_in_flight.clear()
 	refresh(true)
 
 func _tab_count() -> int:
 	if last_snapshot.is_empty(): return 0
 	return last_snapshot.pending if showing_pending else last_snapshot.events.size() + last_snapshot.omitted - last_snapshot.pending
 
+func _delete_token() -> String:
+	var counts: Dictionary = last_snapshot.get("by_edge", {}).get(edge_key, {})
+	var scope: Dictionary = counts.get("delete_scope", {})
+	if int(scope.get("created_revision", -1)) != _current_edge_revision(): return ""
+	return str(scope.get("pending_token" if showing_pending else "history_token", ""))
+
 func _update_delete() -> void:
 	bulk.text = tr("Delete all") if checked.is_empty() else tr("Delete selected (%d)") % checked.size()
 	var count := _tab_count()
-	bulk.disabled = count == 0 or not is_instance_valid(graph) or not graph.edges.has(edge_key)
+	bulk.disabled = count == 0 or not is_instance_valid(graph) or not graph.edges.has(edge_key) or (checked.is_empty() and _delete_token().is_empty())
 
 func _check_item() -> void:
 	var item := events.get_edited()
@@ -521,14 +585,216 @@ func _row_delete(item: TreeItem, _column: int, _id: int, mouse: int) -> void:
 	_prepare_delete([str(item.get_metadata(0))])
 	_submit_delete()
 
+func _edge_params() -> Dictionary:
+	if not is_instance_valid(graph) or not graph.edges.has(edge_key): return {}
+	var edge: Dictionary = graph.edges[edge_key]
+	return {
+		"from": edge.get("from", ""),
+		"to": edge.get("to", ""),
+		"from_port": edge.get("from_port", ""),
+		"to_port": edge.get("to_port", ""),
+		"created_revision": _current_edge_revision(),
+	}
+
+func _current_edge_revision() -> int:
+	if _edge_created_revision >= 0: return _edge_created_revision
+	if is_instance_valid(graph) and graph.edges.has(edge_key):
+		return int(graph.edges[edge_key].get("created_revision", -1))
+	return -1
+
+func _message_params(event_id: String) -> Dictionary:
+	if event_id.is_empty(): return {}
+	var params := _edge_params()
+	if params.is_empty() or int(params.created_revision) < 0: return {}
+	params["event_id"] = event_id
+	return params
+
+func _configure_readonly_text(field: TextEdit) -> void:
+	field.editable = false
+	field.selecting_enabled = true
+	field.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	field.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	field.scroll_smooth = true
+	field.scroll_fit_content_height = false
+	field.highlight_current_line = false
+	field.caret_blink = false
+	field.deselect_on_focus_loss_enabled = false
+	field.drag_and_drop_selection_enabled = false
+	field.middle_mouse_paste_enabled = false
+	field.virtual_keyboard_enabled = false
+	field.emoji_menu_enabled = false
+	field.focus_mode = Control.FOCUS_CLICK
+	field.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	field.custom_minimum_size.y = 96
+	for state in ["normal", "read_only", "focus"]:
+		field.add_theme_stylebox_override(state, _surface(Color("#151820"), 8, true))
+
+static func _has_json_value(value: Variant) -> bool:
+	if value == null: return false
+	if value is String: return not (value as String).is_empty()
+	if value is Dictionary: return not (value as Dictionary).is_empty()
+	if value is Array: return not (value as Array).is_empty()
+	return true
+
+static func _format_json(value: Variant) -> String:
+	return JSON.stringify(value, "  ", true)
+
+static func parse_message_result(result: Dictionary, expected_event_id := "") -> Dictionary:
+	if result.has("error"):
+		return {"ok": false}
+	var body: Variant = result.get("result", null)
+	if not (body is Dictionary):
+		return {"ok": false}
+	var data: Dictionary = body
+	var returned_id := str(data.get("event_id", ""))
+	if not expected_event_id.is_empty() and not returned_id.is_empty() and returned_id != expected_event_id:
+		return {"ok": false, "mismatch": true}
+	var raw_text: Variant = data.get("text", "")
+	var text := str(raw_text) if raw_text != null else ""
+	var payload: Variant = data.get("payload", null)
+	var content: Variant = data.get("content", null)
+	# Same rules as graph_inspector::message_details: never repeat the text as its payload.
+	var has_payload: bool = _has_json_value(payload) and not (payload is String and not text.is_empty() and payload == text)
+	var has_content: bool = _has_json_value(content) and not (has_payload and typeof(content) == typeof(payload) and content == payload)
+	var payload_json := ""
+	if text.is_empty() and not has_payload and content is String and has_content:
+		text = str(content)
+		has_content = false
+	if has_payload and has_content:
+		payload_json = _format_json({"payload": payload, "content": content})
+	elif has_payload:
+		payload_json = _format_json(payload)
+	elif has_content:
+		payload_json = _format_json(content)
+	var truncated := bool(data.get("truncated", false))
+	if text.is_empty() and payload_json.is_empty() and not truncated:
+		return {"ok": false}
+	return {
+		"ok": true,
+		"event_id": returned_id if not returned_id.is_empty() else expected_event_id,
+		"text": text,
+		"payload_json": payload_json,
+		"truncated": truncated,
+	}
+
+func _reset_messages() -> void:
+	_message_generation += 1
+	_message_cache.clear()
+	_message_in_flight.clear()
+	_message_revision = -1
+	_render_message_panel()
+
+func _active_expanded_id() -> String:
+	if not selected.is_empty() and expanded.has(selected):
+		return selected
+	return ""
+
+func _sync_message_panel() -> void:
+	var active_id := _active_expanded_id()
+	if active_id.is_empty():
+		message_panel.hide()
+		return
+	if _message_cache.has(active_id) or _message_in_flight.has(active_id):
+		_render_message_panel()
+		return
+	_fetch_message(active_id)
+
+func _fetch_message(event_id: String) -> void:
+	var params := _message_params(event_id)
+	var source_id := PaneAddress.id(str(params.get("from", ""))) if not params.is_empty() else -1
+	if params.is_empty() or source_id < 0:
+		_message_cache[event_id] = {"ok": false}
+		_render_message_panel()
+		return
+	_message_token += 1
+	var token := _message_token
+	var generation := _message_generation
+	var request_edge := edge_key
+	var request_revision := int(params.created_revision)
+	_message_in_flight[event_id] = token
+	_render_message_panel()
+	var raw: Variant = await graph.dispatch(source_id, "graph.queue.message", params)
+	if is_queued_for_deletion() or not is_instance_valid(graph): return
+	if generation != _message_generation or edge_key != request_edge or _current_edge_revision() != request_revision:
+		return
+	if int(_message_in_flight.get(event_id, -1)) != token:
+		return
+	_message_in_flight.erase(event_id)
+	var result: Dictionary = raw if raw is Dictionary else {}
+	var parsed := parse_message_result(result, event_id)
+	if bool(parsed.get("mismatch", false)):
+		_message_cache[event_id] = {"ok": false}
+		_render_message_panel()
+		return
+	_message_cache[event_id] = parsed
+	_render_message_panel()
+
+func _render_message_panel() -> void:
+	var active_id := _active_expanded_id()
+	if active_id.is_empty():
+		message_panel.hide()
+		return
+	message_panel.show()
+	message_heading.text = tr("Message")
+	payload_heading.text = tr("Payload")
+	if _message_in_flight.has(active_id):
+		message_status.text = tr("Loading…")
+		message_status.show()
+		message_heading.hide()
+		message_text.hide()
+		payload_heading.hide()
+		payload_text.hide()
+		return
+	var entry: Variant = _message_cache.get(active_id, null)
+	if not (entry is Dictionary) or not bool((entry as Dictionary).get("ok", false)):
+		message_status.text = tr("Message unavailable")
+		message_status.show()
+		message_heading.hide()
+		message_text.hide()
+		payload_heading.hide()
+		payload_text.hide()
+		return
+	var body: Dictionary = entry
+	var text_str := str(body.get("text", ""))
+	var payload_str := str(body.get("payload_json", ""))
+	var has_text := not text_str.is_empty()
+	var has_payload := not payload_str.is_empty()
+	var truncated := bool(body.get("truncated", false))
+	var field_height := 88 if (has_text and has_payload) else 128
+	message_heading.visible = has_text
+	message_text.visible = has_text
+	if has_text:
+		message_text.custom_minimum_size.y = field_height
+		if message_text.text != text_str:
+			message_text.text = text_str
+			message_text.scroll_vertical = 0
+	payload_heading.visible = has_payload
+	payload_text.visible = has_payload
+	if has_payload:
+		payload_text.custom_minimum_size.y = field_height
+		if payload_text.text != payload_str:
+			payload_text.text = payload_str
+			payload_text.scroll_vertical = 0
+	if truncated:
+		message_status.text = tr("Message truncated")
+		message_status.show()
+	else:
+		message_status.hide()
+
 func _prepare_delete(ids: Array) -> void:
 	delete_params.clear()
-	if not is_instance_valid(graph) or not graph.edges.has(edge_key): return
-	var edge: Dictionary = graph.edges[edge_key]
-	delete_params = {"from": edge.from, "to": edge.to, "from_port": edge.from_port,
-		"to_port": edge.to_port, "created_revision": _edge_created_revision, "pending": showing_pending}
-	if ids.is_empty(): delete_params.all_count = _tab_count()
-	else: delete_params.event_ids = ids
+	var params := _edge_params()
+	if params.is_empty(): return
+	params["pending"] = showing_pending
+	if ids.is_empty():
+		var token := _delete_token()
+		if token.is_empty(): return
+		params["all_count"] = _tab_count()
+		params["all_token"] = token
+	else: params["event_ids"] = ids
+	delete_params = params
 
 func _ask_delete() -> void:
 	_prepare_delete(checked.keys())
@@ -543,8 +809,10 @@ func _submit_delete() -> void:
 	if delete_params.is_empty(): return
 	var params := delete_params
 	delete_params = {}
-	var result: Dictionary = await graph.dispatch(preload("res://scenes/PaneAddress.gd").id(str(params.from)), "graph.queue.delete", params)
+	var result: Dictionary = await graph.dispatch(PaneAddress.id(str(params.from)), "graph.queue.delete", params)
 	if result.has("error"):
+		# The hidden label has no layout width before its first error.
+		error_message.size.x = summary.size.x
 		error_message.text = tr(str(result.error.message))
 		error_message.show()
 	else: error_message.hide()

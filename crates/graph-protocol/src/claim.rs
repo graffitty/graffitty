@@ -9,7 +9,9 @@
 //! 4723 (see `docs/developers/automation-and-extensions/pane-claim.md`).
 use crate::{Client, Result, Rpc};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, sync::OnceLock, time::Duration};
+use std::{fs, path::PathBuf, sync::OnceLock};
+#[cfg(unix)]
+use std::time::Duration;
 
 /// The local server's endpoint and server-wide capability, from the private
 /// descriptor the session server publishes for this user.
@@ -19,10 +21,20 @@ pub fn local_server() -> Result<(String, String)> {
 
 /// Read the local capability from the specified private descriptor.
 pub fn local_server_at(path: &std::path::Path) -> Result<(String, String)> {
+    let local = local_descriptor_at(path)?;
+    Ok((
+        local["url"].as_str().filter(|s| !s.is_empty()).ok_or("Missing local server URL")?.into(),
+        local["token"].as_str().filter(|s| !s.is_empty()).ok_or("Missing local server token")?.into(),
+    ))
+}
+
+/// Read local launch metadata after checking descriptor ownership and protocol.
+pub fn local_descriptor_at(path: &std::path::Path) -> Result<Value> {
     let meta = path
         .symlink_metadata()
         .map_err(|e| format!("No session server at {}: {e}", path.display()))?;
-    if !meta.is_file() || meta.len() > 65536 {
+    // The escaped shell arguments may occupy up to six JSON bytes per input byte.
+    if !meta.is_file() || meta.len() > graffitty_protocol::MAX_SERVER_DESCRIPTOR_BYTES {
         return Err("Invalid local server descriptor".into());
     }
     #[cfg(unix)]
@@ -33,17 +45,14 @@ pub fn local_server_at(path: &std::path::Path) -> Result<(String, String)> {
             return Err("Local server descriptor must be private and owned by this user".into());
         }
     }
-    let data: Value = serde_json::from_slice(
+    let mut data: Value = serde_json::from_slice(
         &fs::read(&path).map_err(|e| format!("No session server at {}: {e}", path.display()))?,
     )?;
-    let local = &data["local"];
+    let local = data["local"].take();
     if local["protocol"] != graffitty_protocol::VERSION {
         return Err("Unsupported local server protocol".into());
     }
-    Ok((
-        local["url"].as_str().filter(|s| !s.is_empty()).ok_or("Missing local server URL")?.into(),
-        local["token"].as_str().filter(|s| !s.is_empty()).ok_or("Missing local server token")?.into(),
-    ))
+    Ok(local)
 }
 
 /// Where the session server publishes its private local descriptor.
@@ -80,6 +89,7 @@ fn claim_through_tmux(_: &str, _: Option<String>, _: Option<String>) -> Result<(
 
 /// Start a claim with the inherited pane capability. When the pane that started
 /// this tmux server has closed, fall back to the local server capability.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn begin(endpoint: &str, inherited: Option<String>) -> Result<(String, Value)> {
     if let Some(token) = inherited {
         let reply = Client::new(endpoint, token.clone()).exchange("pane.claim.begin", json!({}))

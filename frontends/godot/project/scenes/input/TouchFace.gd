@@ -45,13 +45,17 @@ static func face(button: Button) -> Control:
 	return button.get_node_or_null("Face")
 
 
-## Merge `changes` into the face's props and repaint if anything changed.
+## Merge `changes` into the face's props (erasing null entries) and repaint if anything changed.
 static func update(button: Button, changes: Dictionary) -> void:
 	var view := face(button)
 	if view == null: return
 	var props: Dictionary = view.get_meta(&"face_props", {})
 	var next := props.duplicate()
-	next.merge(changes, true)
+	for key in changes:
+		if changes[key] == null:
+			next.erase(key)
+		else:
+			next[key] = changes[key]
 	if next == props: return
 	view.set_meta(&"face_props", next)
 	preload("res://scenes/mods/EmbeddedMod.gd").set_props(view, next)

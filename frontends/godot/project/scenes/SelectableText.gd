@@ -7,15 +7,18 @@ extends Control
 ##   `selection_word_boundaries`.
 ## - Trackpad pans and finger drags scroll by the distance travelled. A flick
 ##   glides, and both stretch past either end and spring back like a terminal.
-## - Hold a finger on a word to select it, drag to extend, and lift to copy
-##   from the context menu. Cmd/Ctrl+C also copies the selection.
+## - Hold a finger on a word (or double-tap it) to select it, drag to extend,
+##   and lift to show teardrop handles and the floating Copy / Select All pill
+##   (TouchTextSelection). Cmd/Ctrl+C also copies the selection.
 ## - On Android the system's own selection handles and Copy toolbar take over
 ##   (AndroidSelectableText), with its native stretch overscroll.
 ##
 ## Rust owns word boundaries (`TextWords`) and motion (`ElasticScroller`).
 
 const ElasticScrollContainer := preload("res://scenes/ElasticScrollContainer.gd")
+const TouchTextSelection := preload("res://scenes/input/TouchTextSelection.gd")
 const TOUCH_SLOP := 12.0
+const DOUBLE_TAP_DISTANCE := 28.0
 ## A third click this soon after a double click, this close, takes the line.
 const TRIPLE_CLICK_MSEC := 400
 const TRIPLE_CLICK_DISTANCE := 6.0
@@ -76,6 +79,8 @@ var _drag_at := Vector2.ZERO
 var _touch := -1
 var _touch_origin := Vector2.ZERO
 var _touch_dragging := false
+var _last_tap_msec := -TRIPLE_CLICK_MSEC
+var _last_tap_at := Vector2.ZERO
 var _hold := Timer.new()
 var menu: PopupMenu
 
@@ -368,9 +373,11 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_SCROLL_BEGIN and fit_content:
 		_hold.stop()
 		_touch = -1
+		var overlay := TouchTextSelection.current(self)
+		if overlay != null: overlay.target_touched(view)
 
 
-## A stationary hold selects; moving first scrolls.
+## A stationary hold or double-tap selects; moving first scrolls.
 func _touch_input(event: InputEvent) -> bool:
 	if native_text != null: return false
 	if event is InputEventScreenTouch:
@@ -378,8 +385,16 @@ func _touch_input(event: InputEvent) -> bool:
 			_touch = event.index
 			_touch_origin = event.position
 			_touch_dragging = false
+			var overlay := TouchTextSelection.current(self)
+			if overlay != null: overlay.target_touched(view)
 			if not fit_content: elastic.touch_begin()
-			_hold.start()
+			var now := Time.get_ticks_msec()
+			if not text.is_empty() and now - _last_tap_msec <= TRIPLE_CLICK_MSEC and event.position.distance_to(_last_tap_at) <= DOUBLE_TAP_DISTANCE:
+				_last_tap_msec = -TRIPLE_CLICK_MSEC
+				elastic.stop()
+				_begin(Mode.WORD, event.position)
+			else:
+				_hold.start()
 			set_process(true)
 		elif event.pressed:
 			_hold.stop()
@@ -387,13 +402,22 @@ func _touch_input(event: InputEvent) -> bool:
 		elif event.index == _touch:
 			_hold.stop()
 			var selecting := _mode == Mode.WORD
+			var dragging := _touch_dragging
 			_mode = Mode.NONE
 			_touch = -1
 			_touch_dragging = false
 			var limits := _limits()
 			if not fit_content: elastic.touch_end(_offset(), limits.x, limits.y, not selecting and not event.canceled)
 			if selecting and not event.canceled and view.has_selection():
-				_show_menu(view.get_global_transform_with_canvas() * event.position)
+				var overlay := TouchTextSelection.ensure(self)
+				if overlay != null: overlay.present(view, TouchTextSelection._to_root(view, event.position), self)
+			elif not selecting and not dragging and not event.canceled:
+				_last_tap_msec = Time.get_ticks_msec()
+				_last_tap_at = event.position
+				if view.has_selection(): view.deselect()
+			elif dragging:
+				var overlay := TouchTextSelection.current(self)
+				if overlay != null: overlay.target_released(view)
 			set_process(true)
 		view.accept_event()
 		return true
@@ -418,7 +442,7 @@ func _touch_input(event: InputEvent) -> bool:
 		view.accept_event()
 		return true
 	# The emulated mouse of a finger would otherwise drag a selection.
-	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION and not fit_content:
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
 		view.accept_event()
 		return true
 	return false

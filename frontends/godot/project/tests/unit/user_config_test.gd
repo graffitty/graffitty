@@ -24,12 +24,17 @@ func _args(name: String, source: String) -> PackedStringArray:
 	return PackedStringArray([client_toml(name, source)])
 
 
+func test_desktop_mic_visibility_is_independent_of_shortcut() -> void:
+	var args := _args("hide-mic", "[dictation]\ndesktop_mic = false\n[bindings]\nToggleDictation = 'Alt+J'\n")
+	expect(not Loader.desktop_mic(args), "The desktop microphone may be hidden")
+	expect(Loader.bindings(args).direct_action(KEY_J | KEY_MASK_ALT) == "ToggleDictation", "The shortcut remains bound without a button")
+
 func test_terminal_window_and_client_sections_apply() -> void:
 	var args := _args("sections", """
 language = "ko"
 
 [world]
-path = "~/bistro.pck"
+path = "~/worlds/bistro"
 
 [window]
 decorations = "system"
@@ -60,12 +65,12 @@ symbol_maps = [{ first = 0xE000, last = 0xF8FF, family = "Symbols Nerd Font" }]
 color = "#101010"
 alpha = 0.5
 
-[terminal.effects.cursor_trail]
+[effects.terminal.cursor_trail]
 style = "smear"
 decay = [0.2, 0.6]
 blaze = { color = "#ff0000" }
 
-[terminal.effects.typing_particles]
+[effects.terminal.typing_particles]
 preset = "flames"
 """)
 	var terminal = Loader.terminal_config(args)
@@ -86,16 +91,64 @@ preset = "flames"
 	expect(not tiling.enabled and tiling.gap == 4.0, "Tiling applies")
 	var power = Loader.power_config(args)
 	expect(power.enabled and power.battery_world == "flat-2d" and power.external_world == "flat-3d", "Power applies with defaults")
-	expect(Loader.world_path(args) == Loader.expand_home("~/bistro.pck"), "World paths expand the home directory")
+	expect(Loader.world_path(args) == Loader.expand_home("~/worlds/bistro"), "World paths expand the home directory")
 	expect(Loader.language(args) == "ko" and Loader.language(PackedStringArray()) == "auto", "Language applies")
 
 
 func test_stdpath_placeholders_expand_in_paths() -> void:
-	var args := _args("stdpaths", "[world]\npath = '%(data)/worlds/bistro/bistro.pck'\n[power]\nexternal_world = 'bistro'\n")
-	expect(Loader.world_path(args) == Loader.stdpath("data").path_join("worlds/bistro/bistro.pck"), "%(data) is the app data directory")
+	var args := _args("stdpaths", "[world]\npath = '%(data)/worlds/bistro'\n[power]\nexternal_world = 'bistro'\n")
+	expect(Loader.world_path(args) == Loader.stdpath("data").path_join("worlds/bistro"), "%(data) is the app data directory")
 	expect(Loader.power_config(args).external_world == "bistro", "A world id is kept as an id")
-	var invalid := Loader.resolved(_args("stdpath-unknown", "[world]\npath = '%(temp)/w.pck'\n"))
+	var invalid := Loader.resolved(_args("stdpath-unknown", "[world]\npath = '%(temp)/w'\n"))
 	expect(str(invalid.get("error", "")).contains("unknown placeholder %(temp)"), "Unknown placeholders are configuration errors")
+
+
+func test_world_runtime_dirs_arrive_expanded_in_order() -> void:
+	var args := _args("runtime-dirs", "[world]\nruntime_dirs = ['~/art', '%(data)/more worlds', 'local worlds']\n")
+	var expected := PackedStringArray([
+		Loader.expand_home("~/art"),
+		Loader.stdpath("data").path_join("more worlds"),
+		# Relative to the client.toml that names it.
+		cache_directory().path_join("local worlds"),
+	])
+	expect(Loader.world_runtime_dirs(args) == expected, "Runtime roots keep their order and arrive expanded: %s" % [Loader.world_runtime_dirs(args)])
+	expect(Loader.world_runtime_dirs(_args("no-runtime-dirs", "[world]\npath = 'flat-2d'\n")).is_empty(), "No runtime roots by default")
+	var invalid := Loader.resolved(_args("runtime-dirs-pck", "[world]\nruntime_dirs = ['~/worlds/w.pck']\n"))
+	expect(str(invalid.get("error", "")).contains("world.runtime_dirs[0]"), "A pack is not a runtime root")
+
+
+func test_layered_world_paths_resolve_beside_their_own_file() -> void:
+	var first := cache_directory().path_join("graffitty-layer-%d-first" % OS.get_process_id())
+	var second := cache_directory().path_join("graffitty-layer-%d-second" % OS.get_process_id())
+	for folder in [first, first.path_join("worlds/garden"), second]: DirAccess.make_dir_recursive_absolute(folder)
+	FileAccess.open(first.path_join("client.toml"), FileAccess.WRITE).store_string(
+		"[world]\npath = 'worlds/garden'\nruntime_dirs = ['old']\n[power]\nexternal_world = 'bistro'\n")
+	FileAccess.open(second.path_join("extra.toml"), FileAccess.WRITE).store_string(
+		"[world]\nruntime_dirs = ['local worlds']\n")
+	var both := PackedStringArray(["--config=" + first.path_join("client.toml"), "--config=" + second.path_join("extra.toml")])
+	expect(Loader.world_path(both) == first.path_join("worlds/garden"), "A relative world folder resolves beside its file: %s" % Loader.world_path(both))
+	expect(Loader.world_runtime_dirs(both) == PackedStringArray([second.path_join("local worlds")]),
+		"A later runtime_dirs list replaces the earlier one: %s" % [Loader.world_runtime_dirs(both)])
+	expect(Loader.power_config(both).external_world == "bistro", "A world id stays an id")
+	var only_first := PackedStringArray([both[0]])
+	expect(Loader.world_runtime_dirs(only_first) == PackedStringArray([first.path_join("old")]), "Each file's roots resolve beside it")
+	for folder in [first, second]: remove_tree(folder)
+
+
+func test_bare_config_file_name_resolves_paths_in_the_working_directory() -> void:
+	# Godot runs with the project folder as the working directory.
+	var name := "graffitty-bare-%d.toml" % OS.get_process_id()
+	var file := ProjectSettings.globalize_path("res://").path_join(name)
+	FileAccess.open(file, FileAccess.WRITE).store_string("[world]\npath = 'local worlds/garden'\nruntime_dirs = ['local worlds']\n")
+	var args := PackedStringArray(["--config=" + name])
+	var roots := Loader.world_runtime_dirs(args)
+	var root: String = roots[0] if roots.size() == 1 else ""
+	expect(root.is_absolute_path() and root.get_file() == "local worlds" and FileAccess.file_exists(root.get_base_dir().path_join(name)),
+		"A bare --config name resolves beside the file in the working directory: %s" % [roots])
+	var world := Loader.world_path(args)
+	expect(world.is_absolute_path() and world.ends_with("/local worlds/garden") and world.get_base_dir().get_base_dir() == root.get_base_dir(),
+		"A relative world folder also resolves there: %s" % world)
+	DirAccess.remove_absolute(file)
 
 
 func test_overlays_apply_in_order() -> void:
@@ -149,12 +202,12 @@ profile = "work"
 [[menu.items]]
 label = "View::World::Bistro"
 action = "SwitchWorld"
-path = "~/bistro.pck"
+path = "~/worlds/bistro"
 """ % [platform, other])
 	var entries := Loader.menu_entries(args)
 	var labels := entries.map(func(entry): return entry.label)
 	expect(labels == ["Custom::Here", "Custom::Work Browser", "View::World::Bistro"], "Entries for other platforms are omitted")
-	expect(entries[1].profile == "work" and entries[2].path == Loader.expand_home("~/bistro.pck"), "Menu parameters survive")
+	expect(entries[1].profile == "work" and entries[2].path == Loader.expand_home("~/worlds/bistro"), "Menu parameters survive")
 	expect(not entries[0].has("shortcut"), "Menus reference actions; shortcuts come from bindings")
 
 

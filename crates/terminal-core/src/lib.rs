@@ -31,10 +31,15 @@ pub mod program_status;
 pub mod progress;
 pub mod protocol;
 pub mod quick_select;
+pub mod repaint;
 pub mod screen;
+pub mod text_runs;
 pub mod selection;
+pub mod selection_extend;
+pub mod sprite;
 pub mod terminal_text;
 pub mod text_words;
+pub mod utf16;
 pub mod theme;
 pub mod visible_area;
 

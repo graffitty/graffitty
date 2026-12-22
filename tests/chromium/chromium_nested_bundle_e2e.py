@@ -248,8 +248,9 @@ def main():
                                 "expression": "1 + 1", "returnByValue": True,
                             }, session)["result"]["value"] == 2
                             print("PASS speech start/stop, stale selection, dismissal, and surviving renderer")
-                        call("Browser.close")
-                    assert process.wait(timeout=15) == 0
+                        # Keep the owner connected so EOF cannot mask a lost close request.
+                        assert call("Browser.close") == {}
+                        assert process.wait(timeout=15) == 0
                     print("PASS nested app framework lookup, renderer startup, CDP, and clean shutdown")
                 except Exception:
                     log.seek(0)

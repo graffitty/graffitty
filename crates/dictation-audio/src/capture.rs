@@ -3,6 +3,12 @@ use crate::{FRAME, RATE, Result};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub const DRAIN_NS: u64 = 250_000_000;
+const NO_AUDIO: &str =
+    "No audio arrived from the microphone. Check its permission and input device.";
+/// A muted or blocked input can deliver a steady stream of exact zeros.
+/// Report it at stop so a quiet start never interrupts a live recording.
+/// Shorter taps may be device warm-up, so they still end quietly.
+const SILENT_SAMPLES: u64 = RATE as u64;
 
 #[derive(Default)]
 pub struct Control {
@@ -19,7 +25,11 @@ impl Control {
         self.canceled.store(true, Ordering::Release);
     }
     pub fn is_stopping(&self) -> bool {
-        self.stop_at.load(Ordering::Acquire) != 0
+        self.stop_time().is_some()
+    }
+    pub(crate) fn stop_time(&self) -> Option<u64> {
+        let at = self.stop_at.load(Ordering::Acquire);
+        (at != 0).then_some(at)
     }
     pub fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire)
@@ -68,6 +78,7 @@ pub fn run(
     let mut target = None;
     let mut timestamped = false;
     let mut draining_at = None;
+    let mut heard = false;
     loop {
         if control.canceled.load(Ordering::Acquire) {
             return Ok(None);
@@ -92,6 +103,7 @@ pub fn run(
             used = used.min(target.unwrap().saturating_sub(delivered) as usize);
         }
         if used == FRAME {
+            heard |= frame.iter().any(|&sample| sample != 0);
             emit(&frame)?;
             delivered += used as u64;
             used = 0;
@@ -103,10 +115,7 @@ pub fn run(
             break;
         }
         if delivered == 0 && used == 0 && source.now().saturating_sub(started_at) > 5_000_000_000 {
-            return Err(
-                "No audio arrived from the microphone. Check its permission and input device."
-                    .into(),
-            );
+            return Err(NO_AUDIO.into());
         }
         if delivered >= crate::MAX_RECORDING_SAMPLES as u64 {
             break;
@@ -132,8 +141,12 @@ pub fn run(
         return Ok(None);
     }
     if used != 0 {
+        heard |= frame[..used].iter().any(|&sample| sample != 0);
         emit(&frame[..used])?;
         delivered += used as u64;
+    }
+    if !heard && delivered >= SILENT_SAMPLES {
+        return Err(NO_AUDIO.into());
     }
     let drain = Drain {
         target: target.unwrap_or(delivered),
@@ -178,6 +191,7 @@ mod tests {
         offset: usize,
         stamp: Option<Timestamp>,
         control: Arc<Control>,
+        fail_at: Option<usize>,
         stop_in_read: bool,
     }
     impl Source for Fake {
@@ -199,6 +213,11 @@ mod tests {
             } else {
                 self.samples.len()
             };
+            if self.fail_at == Some(self.offset) {
+                out.fill(111);
+                return Err("capture interrupted".into());
+            }
+            let available = available.min(self.fail_at.unwrap_or(usize::MAX));
             let count = out.len().min(available.saturating_sub(self.offset));
             out[..count].copy_from_slice(&self.samples[self.offset..self.offset + count]);
             self.offset += count;
@@ -216,6 +235,7 @@ mod tests {
                 nanos: 1_025_000_000,
             }),
             control: Arc::new(Control::default()),
+            fail_at: None,
             stop_in_read: false,
         }
     }
@@ -292,6 +312,45 @@ mod tests {
         .unwrap();
         assert_eq!(output, input.samples[..4817]);
         assert_eq!(report.waited_ns, 0);
+    }
+
+    /// Stops after `seconds` of `samples`, all available at once.
+    fn record(samples: Vec<i16>, seconds: f64) -> Result<Option<Drain>> {
+        let mut input = fake();
+        input.ready_at = 0;
+        input.samples = samples;
+        input.stamp = Some(Timestamp { frame: 0, nanos: input.clock });
+        input.control.stop(input.clock + (seconds * 1e9) as u64);
+        let control = input.control.clone();
+        run(&mut input, 0, &control, |_| Ok(()))
+    }
+
+    #[test]
+    fn a_full_second_of_digital_silence_is_reported_at_stop() {
+        let silence = vec![0; RATE * 2];
+        assert_eq!(record(silence.clone(), 1.0).unwrap_err(), NO_AUDIO);
+        // Ignore volume. Even one nonzero sample rules out digital silence.
+        let mut quiet = silence.clone();
+        quiet[RATE - 1] = -1;
+        assert_eq!(record(quiet, 1.0).unwrap().unwrap().delivered, RATE as u64);
+        // A short tap may be device warm-up: it still ends quietly.
+        assert_eq!(record(silence, 0.5).unwrap().unwrap().delivered, RATE as u64 / 2);
+    }
+
+    #[test]
+    fn capture_error_drops_the_seventeen_sample_tail_and_failing_read() {
+        let mut input = fake();
+        input.ready_at = 0;
+        input.fail_at = Some(4817);
+        let control = input.control.clone();
+        let mut output = Vec::new();
+        let error = run(&mut input, 0, &control, |samples| {
+            output.extend_from_slice(samples);
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(error, "capture interrupted");
+        assert_eq!(input.offset, 4817);
+        assert_eq!(output, input.samples[..4800]);
     }
 
     #[test]

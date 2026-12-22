@@ -33,6 +33,13 @@ impl Default for ImageMirror {
 }
 
 impl ImageMirror {
+    pub(crate) fn reset_stream(&mut self) {
+        self.observer = Default::default();
+        self.inline = Default::default();
+        self.scene = None;
+        self.requested.clear();
+    }
+
     pub fn missing_assets(&mut self, vt: &Terminal<'_, '_>) -> Vec<graffitty_protocol::terminal_scene::AssetKey> {
         let Some(scene) = &self.scene else { return Vec::new() };
         let visible = graffitty_terminal_core::image_render::scene_placements(vt, scene, (self.cell.0 as f32, self.cell.1 as f32)).unwrap_or_default();
@@ -100,14 +107,14 @@ impl ImageMirror {
     }
 
     pub fn feed(&mut self, vt: &mut Terminal<'_, '_>, bytes: &[u8]) {
-        self.feed_with_events(vt, bytes, |_| {});
+        self.feed_with_events(vt, bytes, |_, _| {});
     }
 
     pub fn feed_with_events(
         &mut self,
         vt: &mut Terminal<'_, '_>,
         bytes: &[u8],
-        mut effect: impl FnMut(&Event),
+        mut effect: impl FnMut(&Terminal<'_, '_>, &Event),
     ) {
         let mut offset = 0;
         let inline = &mut self.inline;
@@ -116,7 +123,7 @@ impl ImageMirror {
         self.observer.feed_each(bytes, |end, event| {
             vt.vt_write(&bytes[offset..end]);
             offset = end;
-            effect(&event);
+            effect(vt, &event);
             match event {
                 Event::Erase { command, count } => inline_images::erase(vt, command, count),
                 Event::Sixel(data) => {
@@ -165,5 +172,44 @@ mod tests {
                     .is_empty()
             );
         }
+    }
+
+    #[test]
+    fn receive_asset_enforces_storage_budget_by_evicting_unreferenced_assets() {
+        use graffitty_protocol::terminal_scene::{AssetKey, Graphics, Image};
+        use graffitty_terminal_core::TerminalLimits;
+        use std::sync::Arc;
+
+        let mut vt = graffitty_terminal_core::new_vt(20, 10, 10).unwrap();
+        let limits = TerminalLimits { kitty_image_storage_mb: 1, ..Default::default() };
+        let mut mirror = ImageMirror::new_with_limits(&mut vt, (10, 20), limits).unwrap();
+
+        let live_key = AssetKey("live-asset".into());
+        let stale_key = AssetKey("stale-asset".into());
+        mirror.scene = Some(Graphics {
+            images: vec![Image { id: 1, asset: live_key.clone(), width: 500, height: 300 }],
+            placements: vec![],
+        });
+
+        let make = |key: &AssetKey, len: usize| crate::scene::Pixels {
+            key: key.clone(),
+            width: 500,
+            height: 300,
+            rgba: Arc::from(vec![1_u8; len]),
+        };
+
+        mirror.receive_asset(make(&stale_key, 600_000));
+        assert_eq!(mirror.assets.len(), 1);
+        // Receiving the active asset pushes total to 1.2 MB > 1.0 MB, evicting only the stale asset.
+        mirror.receive_asset(make(&live_key, 600_000));
+        assert_eq!(mirror.assets.len(), 1);
+        assert!(mirror.assets.contains_key(&live_key));
+        assert!(!mirror.assets.contains_key(&stale_key));
+
+        // A zero-budget mirror with no active scene retains no late-arriving asset bytes.
+        let zero_limits = TerminalLimits { kitty_image_storage_mb: 0, ..Default::default() };
+        let mut zero_mirror = ImageMirror::new_with_limits(&mut vt, (10, 20), zero_limits).unwrap();
+        zero_mirror.receive_asset(make(&stale_key, 1024));
+        assert!(zero_mirror.assets.is_empty());
     }
 }

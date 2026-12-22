@@ -45,8 +45,16 @@ class IosBuildTests(unittest.TestCase):
         wall = ios.preset_option(android, "launcher_icons/adaptive_background_432x432")
         self.assertEqual(wall.removeprefix("res://"), ios.LAUNCH_WALL)
         self.assertIn('image="LaunchWall"', ios.LAUNCH_STORYBOARD)
-        self.assertIn('image="SplashImage"', ios.LAUNCH_STORYBOARD)
-        self.assertNotIn("@LOGO@", ios.LAUNCH_STORYBOARD)
+        with tempfile.TemporaryDirectory() as output:
+            exported = Path(output)
+            app = exported / "Graffitty"
+            (app / "Images.xcassets/SplashImage_123.imageset").mkdir(parents=True)
+            storyboard = app / "Launch Screen.storyboard"
+            storyboard.touch()
+            ios.launch_screen(exported)
+            generated = storyboard.read_text()
+            self.assertIn('image="SplashImage_123"', generated)
+            self.assertNotIn("@LOGO@", generated)
 
     def test_purpose_strings_are_catalog_messages_and_preset_fallbacks(self):
         catalog = json.loads((ios.PROJECT / "config/localization.json").read_text(encoding="utf-8"))
@@ -108,7 +116,7 @@ class IosBuildTests(unittest.TestCase):
         self.assertIn("Payload/Graffitty.app/Info.plist", names)
         self.assertFalse([name for name in names if not name.startswith("Payload/") or "/._" in name])
 
-    def test_mach_o_deployment_target_must_be_exact_ios_18(self):
+    def test_mach_o_deployment_target_must_be_exact_ios_16(self):
         ios.check_build_version(BUILD_VERSION.format(platform="IOS", minos="16.0"), "ok")
         ios.check_build_version(BUILD_VERSION.format(platform="IOS", minos="16.0.0"), "ok")
         for platform, minos in (("IOS", "15.0"), ("IOS", "16.0.1"), ("IOS", "16.04"), ("IOS", "18.0"),

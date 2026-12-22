@@ -83,5 +83,17 @@ func run() -> void:
 	check(is_equal_approx(list.panel_scale, space.MIN_SCALE), "Magnification stops at the lower limit")
 	for step in 60: list.zoom_step(1)
 	check(is_equal_approx(list.panel_scale, space.MAX_SCALE), "Magnification stops at the upper limit")
+	var neighbor: Window = PanelWindow.open(host, "agents")
+	await settle()
+	var stack: Array = space.column("left")
+	check(stack.size() == 2 and stack.has(neighbor._desktop) and stack.has(dock), "Two list panels share the left sidebar")
+	if stack.size() == 2:
+		var upper: Control = stack[0]
+		var lower: Control = stack[1]
+		for step in 20: upper.dialog.zoom_step(1)
+		upper.dialog.set_folded(true)
+		await settle()
+		check(is_equal_approx(upper.dialog.panel_scale, 3.0) and upper._header.visible, "Folded panel shows its 300% title")
+		check(is_equal_approx(upper.get_rect().end.y + space.gap(), lower.position.y), "Zoomed folded panel leaves the dock gap before its neighbor: %s / %s" % [upper.get_rect(), lower.get_rect()])
 	DirAccess.remove_absolute(space.state_path)
 	finish("PANEL_ZOOM")

@@ -167,6 +167,29 @@ mod tests {
     }
 
     #[test]
+    fn palette_changes_notify_only_their_terminal_and_are_visible_to_the_next_query() {
+        let (mut first, first_replies) = terminal();
+        let (mut second, second_replies) = terminal();
+        let mut a = Queries::new(&mut first).unwrap();
+        let mut b = Queries::new(&mut second).unwrap();
+        let mut theme = displayed(&first);
+        theme.cursor = [255; 3];
+        assert_eq!(theme.palette.len(), 256);
+        a.update(&mut first, theme.clone()).unwrap();
+        b.update(&mut second, theme.clone()).unwrap();
+        first.vt_write(b"\x1b[?2031h");
+        second.vt_write(b"\x1b[?2031h");
+        theme.palette[200] = [1, 2, 3];
+        assert_eq!(a.update(&mut first, theme.clone()).unwrap(), Some(b"\x1b[?997;1n".as_slice()));
+        assert_eq!(a.update(&mut first, theme).unwrap(), None);
+        let request = b"\x1b]12;?\x07\x1b]4;200;?\x07";
+        assert_eq!(query(&mut first, &first_replies, request),
+            osc("12", "ffff/ffff/ffff") + &osc("4;200", "0101/0202/0303"));
+        assert_eq!(query(&mut second, &second_replies, request),
+            osc("12", "ffff/ffff/ffff") + &osc("4;200", "1212/3434/5656"));
+    }
+
+    #[test]
     fn application_overrides_survive_theme_changes_and_resets_use_new_defaults() {
         let (mut vt, replies) = terminal();
         let mut owner = Queries::new(&mut vt).unwrap();

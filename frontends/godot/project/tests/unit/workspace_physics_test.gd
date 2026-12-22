@@ -60,8 +60,8 @@ func test_overloaded_main_area_preserves_reachable_headers() -> void:
 	var result := settle(rects, movable)
 	for rect in result.values():
 		expect(rect.position.is_finite(), "Crowded layouts stay finite")
-		expect(rect.position.y >= AREA.position.y and rect.position.y <= AREA.end.y - 34, "Headers remain vertically reachable")
-		expect(rect.end.x >= 80 and rect.position.x <= AREA.end.x - 80, "Headers remain horizontally reachable")
+		expect(rect.position.y >= AREA.position.y and rect.position.y <= AREA.end.y - 30, "Headers remain vertically reachable")
+		expect(rect.end.x - 180 >= 80 and rect.position.x <= AREA.end.x - 80, "Headers remain horizontally reachable")
 
 
 func test_isolated_stash_stays_where_placed() -> void:
@@ -153,3 +153,9 @@ func test_open_space_leaves_room_for_connection_wires() -> void:
 		var gap: float = result.new.position.x - source.end.x if direction == Vector2.RIGHT else result.new.position.y - source.end.y
 		expect(result.source == source, "Source remains a rigid obstacle")
 		expect(gap >= 68.0, "Open space leaves about 72px for a connection")
+
+func test_free_pane_constraints_follow_the_view() -> void:
+	var outside := Rect2(-900, 850, 600, 220)
+	expect(ScenePanePhysics.constrain_floating(outside, AREA, true, 120) == outside, "Overview allows the entire canvas")
+	var main := ScenePanePhysics.constrain_floating(outside, AREA, false, 120)
+	expect(main == Rect2(-400, 770, 600, 220), "Main keeps 80 pixels of handle and the full header height")

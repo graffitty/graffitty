@@ -15,7 +15,6 @@ func test_desktop_native_capture_does_not_require_godot_input() -> void:
 
 func test_live_audio_arrives_before_stop_and_keeps_quiet_partial_word() -> void:
 	var recorder := Capture.new()
-	recorder.live = true
 	recorder.rate = 48000
 	var chunks: Array = []
 	recorder.pcm.connect(func(pcm): chunks.append(pcm))
@@ -33,7 +32,6 @@ func test_live_audio_arrives_before_stop_and_keeps_quiet_partial_word() -> void:
 
 func test_stop_drain_failure_is_reported_before_completion() -> void:
 	var recorder := Capture.new()
-	recorder.live = true
 	var events: Array = []
 	recorder.failed.connect(func(_message): events.append("failed"))
 	recorder.finished.connect(func(): events.append("finished"))
@@ -41,13 +39,11 @@ func test_stop_drain_failure_is_reported_before_completion() -> void:
 	expect(events == ["failed", "finished"], "An incomplete final word must never be auto-sent before its error is known")
 	recorder.free()
 
-func _failure_fixture(live: bool) -> Dictionary:
+func _failure_fixture() -> Dictionary:
 	var recorder := Capture.new()
-	recorder.live = live
 	recorder.rate = 48000
 	var out := {"recorder": recorder, "audio": [], "events": []}
 	recorder.pcm.connect(func(pcm): out.audio.append(pcm))
-	recorder.segment.connect(func(opus): out.audio.append(opus))
 	recorder.failed.connect(func(_message): out.events.append("failed"))
 	recorder.finished.connect(func(): out.events.append("finished"))
 	recorder.recording = true
@@ -60,7 +56,7 @@ func _loud(count: int) -> PackedVector2Array:
 	return frames
 
 func test_failed_live_capture_drops_queued_and_same_poll_audio() -> void:
-	var f := _failure_fixture(true)
+	var f := _failure_fixture()
 	var recorder: Node = f.recorder
 	recorder.consume(_loud(4817)) # 100 ms streams; 17 samples stay queued
 	var streamed: int = f.audio.size()
@@ -71,37 +67,16 @@ func test_failed_live_capture_drops_queued_and_same_poll_audio() -> void:
 	expect(recorder.samples.is_empty() and not recorder.draining and not recorder.recording, "Buffers and state are cleared")
 	recorder.free()
 
-func test_failed_segmented_capture_never_submits_speech() -> void:
-	var f := _failure_fixture(false)
-	var recorder: Node = f.recorder
-	recorder.consume(_loud(24000)) # Speech below the segment-size and silence thresholds
-	expect(recorder.spoken and f.audio.is_empty(), "Speech is buffered, not yet sent")
-	recorder._handle_poll({"frames": PackedVector2Array(), "done": true, "error": "Missing microphone tail"})
-	expect(f.audio.is_empty(), "Failed segmented capture sends nothing")
-	expect(f.events == ["failed", "finished"] and recorder.samples.is_empty() and not recorder.spoken, "Ordered failure and cleared buffers")
-	# A failing poll whose frames alone would trigger a size flush must not send either.
-	f = _failure_fixture(false)
-	recorder = f.recorder
-	recorder._handle_poll({"frames": _loud(400000), "done": true, "error": "Microphone was interrupted"})
-	expect(f.audio.is_empty(), "Frames delivered with the error are discarded before consume")
-	recorder.free()
-
 func test_normal_stop_poll_still_delivers_the_tail_then_finishes() -> void:
-	var f := _failure_fixture(true)
+	var f := _failure_fixture()
 	var recorder: Node = f.recorder
 	recorder._handle_poll({"frames": _loud(4817), "done": true})
 	expect(f.audio.size() == 2 and f.audio[1].size() == 34, "Stop drains full chunk and the 17-sample tail")
 	expect(f.events == ["finished"], "No failure on a clean stop")
 	recorder.free()
-	f = _failure_fixture(false)
-	recorder = f.recorder
-	recorder._handle_poll({"frames": _loud(24000), "done": true})
-	expect(f.audio.size() == 1 and f.events == ["finished"], "Segmented stop still flushes the spoken tail")
-	recorder.free()
 
 func test_cancel_never_flushes_buffered_audio() -> void:
 	var recorder := Capture.new()
-	recorder.live = true
 	var chunks: Array = []
 	recorder.pcm.connect(func(pcm): chunks.append(pcm))
 	recorder.consume(PackedVector2Array([Vector2(.1, .1)]))
@@ -121,6 +96,8 @@ func test_setup_queue_preserves_short_recording_and_has_a_limit() -> void:
 	expect(client.queued.size() == 1, "Repeated Stop cannot flush the codec twice")
 	client.accept(PackedByteArray([3, 0]))
 	expect(client.queued_bytes == 4, "No post-stop audio enters the source stream")
+	var decoded: Dictionary = client.codec.decode_live(client.queued[0])
+	expect(decoded.get("audio", PackedByteArray()).size() == 4, "The live codec returns exactly two PCM samples including the tail")
 	client.cancel()
 	expect(client.queued.is_empty(), "Cancel drops setup audio")
 	client.free()
@@ -161,7 +138,45 @@ func test_live_opus_compresses_before_setup_and_cancel_resets_state() -> void:
 
 class GestureController extends "res://scenes/input/Dictation.gd":
 	var sends := 0
+	var starts := 0
+	func _start_recording() -> void:
+		starts += 1
+		bar.show()
 	func _finish_and_send() -> void: sends += 1
+
+func test_hands_free_shortcut_latches_and_ignores_busy_capture() -> void:
+	var controller := GestureController.new()
+	controller.desktop = true
+	controller.bar.hide()
+	controller.toggle_hands_free()
+	expect(controller.starts == 1 and controller.sends == 0 and controller.press_started == -1, "A shortcut starts without a held pointer")
+	controller.toggle_hands_free()
+	expect(controller.sends == 1 and not controller.send_enter, "The next shortcut stops and sends without Enter")
+	controller.capture.draining = true
+	controller.toggle_hands_free()
+	expect(controller.sends == 1, "The shortcut cannot send twice while draining")
+	expect("ToggleDictation" not in preload("res://scenes/HostActions.gd").REPEATABLE, "Holding the binding cannot retrigger dictation")
+	controller.free()
+
+func test_keyboard_stop_queues_only_a_second_press_without_preview_focus() -> void:
+	var controller := GestureController.new()
+	controller.bar.show()
+	controller.capture.recording = true
+	var key := InputEventKey.new()
+	key.keycode = KEY_ENTER
+	key.pressed = true
+	expect(controller._recording_key(key) and controller.sends == 1 and not controller.send_enter, "Enter inserts without submitting")
+	key.echo = true
+	expect(controller._recording_key(key) and controller.deferred_enter == null, "Auto-repeat never submits")
+	key.echo = false
+	key.pressed = false
+	expect(controller._recording_key(key), "The first release stays out of the terminal")
+	key.pressed = true
+	expect(controller._recording_key(key) and controller.deferred_enter != null and controller.sends == 1, "Second Enter waits for delivery")
+	key.keycode = KEY_ESCAPE
+	expect(controller._recording_key(key) and controller.deferred_enter == null and not controller.bar.visible, "Escape drops pending input")
+	expect(not controller._recording_key(key), "Idle Escape belongs to the workspace")
+	controller.free()
 
 func test_hold_release_and_latched_stop_only_send_once_on_release() -> void:
 	var controller := GestureController.new()
@@ -176,6 +191,87 @@ func test_hold_release_and_latched_stop_only_send_once_on_release() -> void:
 	controller.press_stopping = true
 	controller._release()
 	expect(controller.sends == 2, "A second tap stops at release, matching Polyglot timing")
+	controller.free()
+
+func test_status_mic_tracks_enter_outside_the_status_line() -> void:
+	var controller := GestureController.new()
+	controller.desktop = true
+	controller.bar.show()
+	var rect := Rect2(350, 520, 24, 24)
+	controller._begin_press(rect.get_center(), rect)
+	controller._drag(Vector2(0, -90))
+	expect(controller.track.is_armed() and controller.button.position == Vector2(350, 480), "The held mic reaches the short track's Enter above the status line")
+	controller._drag(Vector2(0, -20))
+	expect(not controller.swipe_enter, "Returning below the threshold disarms Enter")
+	controller._drag(Vector2(0, -80))
+	controller._release()
+	expect(controller.sends == 1 and controller.send_enter and not controller.track.visible and not controller.button.visible, "Release sends with Enter once and clears drag feedback")
+	controller.free()
+
+func test_quick_status_mic_click_jitter_never_shows_the_held_mic() -> void:
+	var controller := GestureController.new()
+	controller.desktop = true
+	controller.bar.show()
+	var rect := Rect2(350, 520, 24, 24)
+	controller._begin_press(rect.get_center(), rect)
+	for jitter in [Vector2(-3, -2), Vector2(0, -10), Vector2(-10, 1), Vector2(30, 0)]:
+		controller._drag(jitter)
+		expect(not controller.button.visible and controller.button.position == rect.position, "%s is a tap's jitter" % jitter)
+	controller._drag(Vector2(0, -11))
+	expect(controller.button.visible and controller.button.position == Vector2(350, 509), "A slide shows the held mic")
+	controller._drag(Vector2(0, -5))
+	expect(controller.button.visible and controller.button.position == Vector2(350, 515), "It follows back without jumping")
+	controller._drag(Vector2.ZERO)
+	controller._drag(Vector2(0, -4))
+	expect(not controller.button.visible, "Back in place, jitter is ignored again")
+	controller._release()
+	expect(not controller.button.visible and not controller.track.visible, "Release clears it")
+	controller.free()
+
+func test_top_status_mic_keeps_enter_visible_below_the_button() -> void:
+	var controller := GestureController.new()
+	controller.desktop = true
+	controller.bar.show()
+	var rect := Rect2(350, 4, 24, 24)
+	controller._begin_press(rect.get_center(), rect)
+	controller._drag(Vector2(0, -20))
+	expect(controller.track.visible and controller.track.position == Vector2(350, 28), "Enter appears below the top bar")
+	expect(controller.track.size == rect.size and not controller.swipe_enter, "The badge fits one button and stays unarmed")
+	controller._drag(Vector2(0, -40))
+	expect(controller.track.is_armed() and controller.button.position.y == 0, "An upward swipe arms Enter and keeps the mic visible")
+	controller._release()
+	expect(controller.send_enter and not controller.track.visible, "Release sends with Enter and hides the badge")
+	controller.free()
+
+func test_slide_hint_waits_for_a_continuous_hold_even_on_stop() -> void:
+	var controller := GestureController.new()
+	controller.desktop = true
+	var rect := Rect2(350, 520, 24, 24)
+	controller.bar.hide()
+	controller._begin_press(rect.get_center(), rect)
+	controller.capture.recording = true
+	expect(controller.starts == 1 and not controller.slide_hint.visible, "Capture starts at once; the hint waits for the hold")
+	var first := controller.press_serial
+	controller._release()
+	controller._show_held_slide_hint(first)
+	expect(not controller.slide_hint.visible, "A quick tap's late check never flashes the hint")
+	controller._begin_press(rect.get_center(), rect)
+	expect(controller.press_stopping and not controller.slide_hint.visible, "A Stop press hides the hint until the hold too")
+	controller._show_held_slide_hint(first)
+	expect(not controller.slide_hint.visible, "An earlier press's check ignores the repress")
+	controller._show_held_slide_hint(controller.press_serial)
+	expect(controller.slide_hint.visible, "A continuous hold shows the hint, Stop included")
+	controller._reset_gesture()
+	expect(not controller.slide_hint.visible, "Releasing hides it")
+	controller._begin_press(rect.get_center(), rect)
+	var swiped := controller.press_serial
+	controller._drag(Vector2(0, -90))
+	controller._release()
+	controller._show_held_slide_hint(swiped)
+	expect(controller.send_enter and not controller.slide_hint.visible, "A quick swipe up still sends with Enter and shows no hint")
+	controller.discard()
+	controller._show_held_slide_hint(controller.press_serial)
+	expect(not controller.slide_hint.visible, "A canceled press shows no hint")
 	controller.free()
 
 func test_slide_cancel_returns_mic_and_drops_draft() -> void:

@@ -88,6 +88,17 @@ func run() -> void:
 	card.update_identity({"url": "ws://example.invalid:7183", "name": "Fixture"})
 	await settle()
 	check(card.size.x <= desktop.chooser.available_content_width(), "Shared server card fits narrow layout")
+	card.more.pressed.emit()
+	check(card.actions.visible, "Server actions open on the first press")
+	card.more.button_down.emit()
+	card.actions.hide()
+	await process_frame
+	card.more.pressed.emit()
+	check(not card.actions.visible, "Releasing the dismissing press leaves server actions closed")
+	card.more.button_down.emit()
+	card.more.pressed.emit()
+	check(card.actions.visible, "A fresh press reopens server actions")
+	card.actions.hide()
 	var auth := preload("res://scenes/remote/ClientAuthentication.gd")
 	client.add_to_group("shared_presentations")
 	client.settings = {"url": "ws://127.0.0.1:39871", "credential_id": "ssh:dev@fixture",

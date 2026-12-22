@@ -34,7 +34,6 @@ nav = [
     { "Touch controls" = "everyday-use/touch-controls.md" },
     { "Dictation" = "everyday-use/dictation.md" },
     { "Command line" = "everyday-use/cli.md" },
-    { "Record a video" = "everyday-use/recording-videos.md" },
   ] },
   { "Customize" = [
     { "Make it yours" = "customize/customization.md" },
@@ -52,6 +51,7 @@ nav = [
   ] },
   { "Agents" = [
     { "Set up an agent" = "agents/agent-setup.md" },
+    { "Antigravity" = "agents/antigravity.md" },
     { "Agents and sounds" = "agents/agents.md" },
     { "Connect agents" = "agents/connect-agents.md" },
     { "Automation nodes" = "agents/automation.md" },
@@ -94,19 +94,23 @@ nav = [
       { "Scripted agents" = "developers/automation-and-extensions/agent-playback.md" },
     ] },
     { "Worlds and plugins" = [
-      { "Author a world" = "developers/worlds-and-plugins/authoring-a-world.md" },
-      { "Plugin design" = "developers/worlds-and-plugins/design-plugins.md" },
+      { "Author a world in Lua" = "developers/worlds-and-plugins/authoring-a-world.md" },
       { "Publish a world" = "developers/worlds-and-plugins/publishing-a-world.md" },
+    ] },
+    { "Godot regression reference" = [
+      { "Record a video" = "everyday-use/recording-videos.md" },
+      { "Effects recording" = "developers/internals/effects-recording.md" },
+      { "World packs" = "developers/worlds-and-plugins/godot-world-regression.md" },
+      { "Plugin design" = "developers/worlds-and-plugins/design-plugins.md" },
       { "World UI API" = "developers/worlds-and-plugins/world-ui-api.md" },
       { "Terminal effects API" = "developers/worlds-and-plugins/terminal-effects-api.md" },
       { "Texture import" = "developers/worlds-and-plugins/texture-import.md" },
     ] },
     { "Internals" = [
-      { "Terminal host" = "developers/internals/terminal-host.md" },
+      { "Godot terminal host" = "developers/internals/terminal-host.md" },
       { "Workspace implementation" = "developers/internals/workspace-reference.md" },
       { "Render cost" = "developers/internals/render-cost.md" },
-      { "Effects recording" = "developers/internals/effects-recording.md" },
-      { "Resource monitor API" = "developers/internals/resource-monitor-api.md" },
+        { "Resource monitor API" = "developers/internals/resource-monitor-api.md" },
       { "Resource monitor design" = "developers/internals/terminal-resource-monitor-design.md" },
       { "Chromium architecture" = "developers/internals/chromium-prototype.md" },
       { "Hidden browser capture" = "developers/internals/chromium-hidden-capture.md" },
@@ -139,3 +143,30 @@ primary = "deep purple"
 accent = "deep purple"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to light mode"
+
+# An explicit list replaces Zensical's defaults. Keep them alongside GitHub alerts.
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc = { permalink = true }
+pymdownx.arithmatex = { generic = true }
+pymdownx.betterem = {}
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.highlight = { anchor_linenums = true, line_spans = "__span", pygments_lang_class = true }
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.magiclink = {}
+pymdownx.mark = {}
+pymdownx.quotes = { callouts = true }
+pymdownx.smartsymbols = {}
+pymdownx.superfences = { custom_fences = [{ name = "mermaid", class = "mermaid" }] }
+pymdownx.tabbed = { alternate_style = true, combine_header_slug = true }
+pymdownx.tasklist = { custom_checkbox = true }
+pymdownx.tilde = {}

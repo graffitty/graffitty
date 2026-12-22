@@ -10,11 +10,17 @@ extends Control
 ## guards against an unresponsive server; each expiry is counted. Inside the
 ## moving main rect a stretched capture shows the workspace; outside, only
 ## the world backdrop shows, as in a resting dock gap.
-const STEP_SECONDS := 0.020
+const Layout := preload("res://scenes/WorkspaceLayout.gd")
 ## Longest hold for the server's `layout_applied` before the slide moves anyway.
-const HOLD_SECONDS := 0.100
+## Above the server's usual reply (62-227 ms measured on Windows, debug and
+## release): a slide that starts early shows the old grid, then the reflow.
+const HOLD_SECONDS := 0.300
 ## Holds that ended on HOLD_SECONDS rather than on `layout_applied`.
 static var hold_timeouts := 0
+## A sliding frame samples before the session transport: a topology update
+## later in the frame then lays out the newest docks, and its refresh stands
+## in for the view's queued dock refresh (one layout and graph sync per frame).
+const SLIDE_PROCESS_PRIORITY := -1
 var _panels := []
 var _main: ColorRect
 var _backdrop: TextureRect
@@ -24,10 +30,9 @@ var _insets := Vector4.ZERO
 var _visual := Vector4.ZERO
 ## The reservation the captured workspace is laid out for.
 var _layout := Vector4.ZERO
-var _tween: Tween
+var _path: RefCounted
+var _started_usec := 0
 var _captured := false
-## Whether the reservation shrinks (hiding, or folding a sidebar to its rail).
-var _hidden := false
 ## The reservation the slide ends at: none when hiding, the panels' layout
 ## when showing, folding or unfolding.
 var _target := Vector4.ZERO
@@ -51,6 +56,46 @@ signal finished
 ## The docks' edges on screen changed.
 signal moved(insets: Vector4)
 
+## This layer stops the pointer for the whole slide, so nothing under the
+## moving docks or the reflowing workspace takes a click. A zoom or pinch
+## over the workspace is still the user's: pass it to the view, which shows
+## the live workspace here (no capture). Everything else stays stopped.
+func _gui_input(event: InputEvent) -> void:
+	if not is_instance_valid(_view) or not _view.is_visible_in_tree(): return
+	if forward_navigation(event): accept_event()
+
+## Passes `event` (in this layer's coordinates) to the view if it zooms or
+## pinches the live workspace between the moving docks; returns whether it
+## did. The view drops Godot's second delivery of a trackpad gesture itself.
+func forward_navigation(event: InputEvent) -> bool:
+	if _main != null or not is_instance_valid(_view): return false
+	if not (event is InputEventGesture or event is InputEventMouseButton): return false
+	if not _main_rect(_visual).has_point(event.position): return false
+	# In the view pointer's coordinates, as its own gui_input delivers them.
+	var forwarded: InputEvent = event.duplicate()
+	var at: Vector2 = _view.get_global_transform_with_canvas().affine_inverse() * (get_global_transform_with_canvas() * event.position)
+	forwarded.position = _view.pointer.get_transform().affine_inverse() * at
+	if forwarded is InputEventMouse: forwarded.global_position = forwarded.position
+	if not navigation_gesture(forwarded, _view): return false
+	_view._forward_pointer(forwarded)
+	return true
+
+## Whether `view` reads `event` (in its pointer's coordinates) as zooming or
+## pinching the workspace rather than as input for what lies under the
+## pointer: a pinch and its two-finger pan, and Cmd+scroll or Cmd+wheel
+## (Ctrl off macOS) unless a terminal there takes the modified wheel. A plain
+## scroll, a click or a drag is not.
+static func navigation_gesture(event: InputEvent, view: Control) -> bool:
+	if event is InputEventMagnifyGesture: return true
+	if not (event is InputEventPanGesture or event is InputEventMouseButton): return false
+	var command: bool = event.meta_pressed or (OS.get_name() != "macOS" and event.ctrl_pressed)
+	if event is InputEventMouseButton:
+		return command and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] \
+				and not view._terminal_owns_modified_wheel(event)
+	if command: return true
+	var anchor: Vector2 = view._pinch_anchor
+	return anchor.is_finite() and Time.get_ticks_msec() - int(view._pinch_last_msec) < view.PINCH_IDLE_MSEC
+
 func capture(space: Control, initially_shown: bool) -> void:
 	var bounds: Rect2 = space.bounds()
 	position = bounds.position
@@ -63,7 +108,7 @@ func capture(space: Control, initially_shown: bool) -> void:
 	for host in space._window_hosts():
 		if host.layout_root.is_visible_in_tree() and is_instance_valid(host.workspace_view):
 			_view = host.workspace_view
-			if not _view.overview: _capture_main()
+			if not _view.overview and not _view.has_method("set_slide_insets"): _capture_main()
 			break
 	for panel in space.panels:
 		if panel.side.is_empty() or not panel.is_visible_in_tree(): continue
@@ -73,6 +118,15 @@ func capture(space: Control, initially_shown: bool) -> void:
 		add_child(motion)
 		RenderingServer.canvas_item_set_parent(panel.get_canvas_item(), motion.get_canvas_item())
 		_panels.append([panel, motion, panel.side])
+
+## The pixels `viewport` draws: its visible rect times its stretch. A
+## window's texture size is not that (ViewportTexture.get_size() scales the
+## render target by the stretch again, twice the pixels on a 2x stretch): a
+## capture that size, drawn back 2:1, softened every glyph and border edge.
+static func drawn_pixels(viewport: Viewport) -> Vector2i:
+	var drawn := viewport.get_visible_rect().size * viewport.get_stretch_transform().get_scale()
+	if not drawn.is_finite(): return Vector2i.ONE
+	return Vector2i(drawn.round()).max(Vector2i.ONE)
 
 ## `shader` draws the captured workspace into `_main`.
 func _capture_main(shader: Shader = preload("res://scenes/dock_workspace_scale.gdshader")) -> void:
@@ -85,7 +139,7 @@ func _capture_main(shader: Shader = preload("res://scenes/dock_workspace_scale.g
 	workspace.gui_disable_input = true
 	workspace.transparent_bg = window.transparent_bg
 	workspace.use_hdr_2d = window.use_hdr_2d
-	workspace.size = Vector2i(window.get_texture().get_size()).max(Vector2i.ONE)
+	workspace.size = drawn_pixels(window)
 	workspace.size_2d_override = Vector2i(window.get_visible_rect().size)
 	workspace.size_2d_override_stretch = true
 	workspace.world_2d = window.find_world_2d()
@@ -136,11 +190,14 @@ func _capture_backdrop() -> void:
 	add_child(_backdrop)
 
 func release_panels() -> void:
-	if _tween: _tween.kill()
+	_path = null
 	_generation += 1
 	_held_since = -1
 	set_process(false)
-	if _main and is_instance_valid(_view): _view.set_dock_camera_travel(Vector4.ZERO)
+	if is_instance_valid(_view) and _view.has_method("set_slide_insets"):
+		_view.set_slide_insets(null)
+	elif _main and is_instance_valid(_view):
+		_view.set_dock_camera_travel(Vector4.ZERO)
 	for item in _panels:
 		if not is_instance_valid(item[0]): continue
 		var panel: Control = item[0]
@@ -159,7 +216,7 @@ func capturing() -> bool:
 func play(hidden: bool) -> void:
 	_fold = false
 	_target = Vector4.ZERO if hidden else _insets
-	_play(hidden)
+	_play()
 
 ## A sidebar folds to its rail or unfolds (double-click on its gap): the
 ## panels already lay out for `insets`, which the slide ends at. As Cmd+B,
@@ -170,13 +227,10 @@ func play_to(insets: Vector4, side := "", edge := 0.0) -> void:
 	_fold_edge = edge
 	_insets = insets
 	_target = insets
-	var change := insets - _visual
-	_play(change.x + change.y + change.z + change.w < 0.0)
+	_play()
 
-func _play(hidden: bool) -> void:
-	if _tween: _tween.kill()
-	_tween = null
-	_hidden = hidden
+func _play() -> void:
+	_path = null
 	_generation += 1
 	_draw_insets(_visual)
 	if not _main:
@@ -202,20 +256,32 @@ func _hold() -> void:
 	_workspace.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_held_since = Time.get_ticks_msec()
 	_held_frame = Engine.get_process_frames()
+	# A hold reads layout_settled() after this frame's topology, as before.
+	process_priority = 0
 	set_process(true)
 
 func _process(_delta: float) -> void:
+	if _path != null:
+		# A hitch advances the slide by at most one late frame (motion::SlideClock).
+		_sample_slide(_path.tick(Time.get_ticks_usec() / 1000000.0))
+		return
 	if _held_since < 0:
 		set_process(false)
 		return
-	# The workspace refits and claims its area on the frame after the
-	# reservation changes; only then can readiness mean the new layout.
-	if Engine.get_process_frames() <= _held_frame + 1: return
-	if layout_settled():
-		_resume()
-	elif Time.get_ticks_msec() - _held_since >= HOLD_SECONDS * 1000.0:
-		_hold_expired()
-		_resume()
+	match hold_step(Engine.get_process_frames() - _held_frame, Time.get_ticks_msec() - _held_since, layout_settled):
+		"resume": _resume()
+		"expired":
+			_hold_expired()
+			_resume()
+
+## What a hold does on a frame: "wait", "resume" (the reflow is in) or
+## "expired" (no `layout_applied` within HOLD_SECONDS). The workspace refits
+## and claims its area on the frame after the reservation changes; only then
+## can readiness mean the new layout. `settled` is asked only after that.
+static func hold_step(frames: int, elapsed_ms: int, settled: Callable) -> String:
+	if frames <= 1: return "wait"
+	if settled.call(): return "resume"
+	return "expired" if elapsed_ms >= HOLD_SECONDS * 1000.0 else "wait"
 
 ## HOLD_SECONDS passed without `layout_applied`: count and log it.
 func _hold_expired() -> void:
@@ -245,28 +311,30 @@ func _set_source(insets: Vector4) -> void:
 	_main.material.set_shader_parameter("source_rect", Vector4(origin.x / viewport_size.x, origin.y / viewport_size.y, source.size.x / viewport_size.x, source.size.y / viewport_size.y))
 
 func _slide() -> void:
-	var target := _target
-	_tween = create_tween()
-	# Brood War glue menu timing. Interpolate between the 20 ms positions
-	# so high-refresh displays preserve the motion without repeating frames.
-	var start := _visual
-	var outward_step := 1.0
-	while start != target:
-		var next := target
-		for edge in 4:
-			var distance := absf(target[edge] - start[edge])
-			var step := outward_step if _hidden else (distance if distance <= 3.0 else floorf(distance / 4.0))
-			next[edge] = move_toward(start[edge], target[edge], maxf(step, 1.0))
-		_tween.tween_method(_draw_insets, start, next, STEP_SECONDS)
-		start = next
-		outward_step *= 2.0
-	_tween.tween_callback(func(): finished.emit())
+	_path = Layout._core().dock_slide(_visual, _target)
+	_started_usec = Time.get_ticks_usec()
+	_path.start_clock(_started_usec / 1000000.0)
+	process_priority = SLIDE_PROCESS_PRIORITY
+	set_process(true)
+
+
+func _sample_slide(seconds: float) -> void:
+	if _path.finished(seconds):
+		_path = null
+		set_process(false)
+		_draw_insets(_target)
+		finished.emit()
+	else:
+		_draw_insets(_path.sample(seconds))
+
 
 func _draw_insets(value: Vector4) -> void:
 	_visual = value
+	if is_instance_valid(_view) and _view.has_method("set_slide_insets"):
+		_view.set_slide_insets(value)
 	if _main and _main.visible:
 		if is_instance_valid(_view) and _view.is_visible_in_tree() and not _view.overview:
-			_view.set_dock_camera_travel(Vector4.ZERO if _fold else value * (_insets - value) / _insets.max(Vector4.ONE))
+			_view.set_dock_camera_travel(Vector4.ZERO)
 			var rect := _main_rect(value)
 			_main.position = rect.position
 			_main.size = rect.size

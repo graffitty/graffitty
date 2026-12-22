@@ -9,6 +9,8 @@ var item_count: int:
  get: return rows.size()
 var row_height := 60.0
 var icon: Texture2D
+# AppKit precise pan deltas changed from 0.03 steps per point to points in Godot 4.8.
+var _pan_selection_scale := 0.03 if OS.get_name() == "macOS" and int(Engine.get_version_info().hex) >= 0x040800 else 1.0
 var _scroll_remainder := 0.0
 var _scroll_anchor := 0.0
 ## The highlighted row's place and the content height the anchor was measured
@@ -321,7 +323,7 @@ func scroll_selection(event: InputEvent) -> bool:
   if not event.pressed: return true
   amount = event.factor * (-1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0)
  elif event is InputEventPanGesture:
-  amount = event.delta.y
+  amount = event.delta.y * _pan_selection_scale
  else:
   return false
  if rows.is_empty(): return true

@@ -4,21 +4,19 @@ Use a device-local Gemini or OpenAI key to transcribe audio directly with that p
 
 ## Set it up
 
-1. On the connection screen, open **Settings → Client-side dictation**.
-2. Choose **Gemini** or **OpenAI**, enter the provider’s API key, and select **Save**. To switch back to a provider whose key is already saved, leave the key field blank.
-3. Record up to ten minutes. Press **Stop** to send the audio and receive the final transcript.
+1. On a desktop, choose **Edit → Client-side Dictation…**. On the connection screen, open **Settings → Client-side dictation**.
+2. Choose **Gemini** or **OpenAI**, enter your API key and select **Save**.
+3. Speak into the microphone. Review the live preview and tap **Stop** to finish.
 
 On a phone or tablet, the same dialog opens when you tap the microphone and no key is usable: dictation is disabled or has no key on the server, or no key is saved on the device.
 
 Each provider has its own key in the device credential store. **Use server** removes the active provider’s local key and returns to server dictation.
 
-## Behavior
+## Live transcription
 
-| Setting | Result |
+| Provider | Live model |
 | --- | --- |
-| Gemini selected | Send audio directly to Google using `gemini-2.5-flash` |
-| OpenAI selected | Send audio directly to OpenAI using `gpt-transcribe` |
-| Stop | Upload buffered audio and return the final transcript to the original dictation target |
-| Cancel | Discard the audio and cancel any pending request |
+| Gemini | `gemini-transcribe-live-1` (default), `gemini-3.5-transcribe-live` |
+| OpenAI | `gpt-live-transcribe` |
 
-After Stop, long recordings are uploaded in order in parts of up to 150 seconds. If transcription fails, check the selected provider’s device key, quota, and model access. Graffitty does not retry with server credentials.
+Audio streams directly to the selected provider while you speak. Cancel closes the stream and discards the draft. If the connection fails, check the device key, quota and model access. Graffitty does not retry with server credentials.

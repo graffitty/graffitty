@@ -63,8 +63,6 @@ func test_arrow_keys_and_enter_navigate_to_the_selected_suggestion() -> void:
 	expect(chrome.suggestions.get_selected_items() == PackedInt32Array([1]), "Up from the bar wraps to the last match")
 	chrome._address_input(key(KEY_DOWN))
 	expect(chrome.suggestions.get_selected_items() == PackedInt32Array([0]), "Down wraps to the first match")
-	# Navigating releases the bar's focus, which needs a tree this fixture lacks.
-	expected_errors.append('Condition "!is_inside_tree()" is true.')
 	chrome._address_input(key(KEY_ENTER))
 	expect(session.requests[-1] == ["tab-navigate", {"chromium_id": 7, "text": "https://github.com/"}], "Enter opens the selection: %s" % str(session.requests[-1]))
 	expect(chrome.address.text == "https://github.com/", "The bar shows the chosen URL")

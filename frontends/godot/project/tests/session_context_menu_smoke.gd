@@ -116,7 +116,7 @@ func run() -> void:
 	var confirmation := find_confirmation(menu_owner)
 	if not check(confirmation != null, "Kill opens confirmation instead of acting immediately"):
 		quit(1); return
-	check(confirmation.get_cancel_button().has_focus(), "Confirmation starts on Cancel")
+	check(confirmation.get_ok_button().has_focus(), "Confirmation starts on Kill Session")
 	check(confirmation.tr("The server will stay running.") in confirmation.dialog_text, "A sibling session keeps the server running: " + confirmation.dialog_text)
 	var confirmation_id := confirmation.get_instance_id()
 	confirmation.canceled.emit()

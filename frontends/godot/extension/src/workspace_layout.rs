@@ -87,6 +87,7 @@ fn windows(d: &VarDictionary) -> Vec<VarDictionary> {
 fn layout(d: &VarDictionary, focused: GString) -> TabLayout {
     TabLayout {
         enabled: value(d, "tiling", false),
+        expanded: d.get("expanded").map(|v| v.to::<GString>().to_string()),
         axis: axis(value(
             d,
             "tiling_axis",
@@ -117,6 +118,205 @@ fn gd_rects(rects: BTreeMap<String, Rect>) -> VarDictionary {
 }
 #[derive(GodotClass)]
 #[class(base=RefCounted, no_init)]
+struct DockSlidePath {
+    base: Base<RefCounted>,
+    motion: graffitty_workspace_core::motion::DockSlide,
+    clock: graffitty_workspace_core::motion::SlideClock,
+}
+
+#[godot_api]
+impl DockSlidePath {
+    /// Starts the slide's clock at `wall` seconds (`Time.get_ticks_usec()`
+    /// / 1e6). See `motion::SlideClock`.
+    #[func]
+    fn start_clock(&mut self, wall: f64) {
+        self.clock = graffitty_workspace_core::motion::SlideClock::new(wall);
+    }
+
+    /// Advances the clock to the frame drawn at `wall`; returns the seconds
+    /// to sample. A hitch advances at most 40 ms.
+    #[func]
+    fn tick(&mut self, wall: f64) -> f32 {
+        self.clock.tick(wall)
+    }
+
+    /// The seconds the last frame sampled, without advancing.
+    #[func]
+    fn elapsed(&self) -> f32 {
+        self.clock.elapsed()
+    }
+
+    #[func]
+    fn sample(&self, seconds: f32) -> Vector4 {
+        let [x, y, z, w] = self.motion.sample(seconds);
+        Vector4::new(x, y, z, w)
+    }
+
+    #[func]
+    fn finished(&self, seconds: f32) -> bool {
+        self.motion.finished(seconds)
+    }
+}
+
+/// `motion::SlideClock` on its own, for an animation that keeps its own
+/// curve: Zoom To Main's tween (`WorkspaceView._pace_inspection`). A late
+/// frame advances it by at most one paced frame, like a dock slide.
+#[derive(GodotClass)]
+#[class(base=RefCounted)]
+struct SlideClock {
+    base: Base<RefCounted>,
+    clock: graffitty_workspace_core::motion::SlideClock,
+}
+
+#[godot_api]
+impl IRefCounted for SlideClock {
+    fn init(base: Base<RefCounted>) -> Self {
+        Self {
+            base,
+            clock: Default::default(),
+        }
+    }
+}
+
+#[godot_api]
+impl SlideClock {
+    /// Starts the clock at `wall` seconds (any monotonic origin).
+    #[func]
+    fn start(&mut self, wall: f64) {
+        self.clock = graffitty_workspace_core::motion::SlideClock::new(wall);
+    }
+
+    /// Advances to the frame at `wall`; returns the seconds to sample.
+    #[func]
+    fn tick(&mut self, wall: f64) -> f32 {
+        self.clock.tick(wall)
+    }
+
+    /// The seconds the last frame sampled, without advancing.
+    #[func]
+    fn elapsed(&self) -> f32 {
+        self.clock.elapsed()
+    }
+}
+
+/// `key -> Rect2` entries of `d` (others are skipped).
+fn rect_entries(d: &VarDictionary) -> BTreeMap<String, Rect> {
+    d.iter_shared()
+        .filter_map(|(key, r)| {
+            Some((
+                key.try_to::<GString>().ok()?.to_string(),
+                rect(r.try_to::<Rect2>().ok()?),
+            ))
+        })
+        .collect()
+}
+
+/// A Godot path as the core's points.
+fn path(points: &PackedVector2Array) -> Vec<[f32; 2]> {
+    points.as_slice().iter().map(|p| [p.x, p.y]).collect()
+}
+
+/// Main View's tiles as shown while the docks slide; see
+/// `graffitty_workspace_core::tile_slide`.
+#[derive(GodotClass)]
+#[class(base=RefCounted, no_init)]
+struct TileSlidePath {
+    base: Base<RefCounted>,
+    slide: graffitty_workspace_core::tile_slide::TileSlide,
+}
+
+#[godot_api]
+impl TileSlidePath {
+    /// Whether every rect shows as laid out.
+    #[func]
+    fn is_identity(&self) -> bool {
+        self.slide.is_identity()
+    }
+
+    /// A tiled window's rect on screen.
+    #[func]
+    fn tile(&self, r: Rect2) -> Rect2 {
+        gd_rect(self.slide.tile(rect(r)))
+    }
+
+    /// A floating window's rect on screen: its size, moved with the area.
+    #[func]
+    fn floating(&self, r: Rect2) -> Rect2 {
+        gd_rect(self.slide.floating(rect(r)))
+    }
+
+    /// A point among the tiles (a graph bend or port) on screen.
+    #[func]
+    fn point(&self, p: Vector2) -> Vector2 {
+        let [x, y] = self.slide.point([p.x, p.y]);
+        Vector2::new(x, y)
+    }
+
+    /// The laid-out point shown at `p` (a pointer or pinch point on screen):
+    /// the inverse of point().
+    #[func]
+    fn laid_point(&self, p: Vector2) -> Vector2 {
+        let [x, y] = self.slide.laid_point([p.x, p.y]);
+        Vector2::new(x, y)
+    }
+
+    /// A whole path's points (a graph wire's samples) on screen, in one call.
+    #[func]
+    fn points(&self, points: PackedVector2Array) -> PackedVector2Array {
+        let mut mapped: Vec<[f32; 2]> = points.as_slice().iter().map(|p| [p.x, p.y]).collect();
+        self.slide.points(&mut mapped);
+        let mapped: Vec<Vector2> = mapped.iter().map(|&[x, y]| Vector2::new(x, y)).collect();
+        PackedVector2Array::from(mapped.as_slice())
+    }
+
+    /// A graph wire laid out between two panes (`points`), as drawn while
+    /// the tiles slide: mapped with the tiles, its ends moved onto `start`
+    /// and `end` (its ports as shown), blended along the route.
+    /// `TileSlide::route`.
+    #[func]
+    fn route(&self, points: PackedVector2Array, start: Vector2, end: Vector2) -> PackedVector2Array {
+        let mut drawn: Vec<[f32; 2]> = points.as_slice().iter().map(|p| [p.x, p.y]).collect();
+        self.slide.route(&mut drawn, [[start.x, start.y], [end.x, end.y]]);
+        let drawn: Vec<Vector2> = drawn.iter().map(|&[x, y]| Vector2::new(x, y)).collect();
+        PackedVector2Array::from(drawn.as_slice())
+    }
+
+    /// A mark beside or on the laid-out route `points` (a received marker),
+    /// as `route` draws that route to `start` and `end`.
+    /// `TileSlide::route_mark`.
+    #[func]
+    fn route_mark(&self, points: PackedVector2Array, start: Vector2, end: Vector2, mark: Vector2) -> Vector2 {
+        let [x, y] = self.slide.route_mark(&path(&points), [[start.x, start.y], [end.x, end.y]], [mark.x, mark.y]);
+        Vector2::new(x, y)
+    }
+
+    /// The point `along` (laid-out length) the route `points`, on the line
+    /// `route` draws to `start` and `end` (a queue indicator).
+    /// `TileSlide::route_at`.
+    #[func]
+    fn route_at(&self, points: PackedVector2Array, start: Vector2, end: Vector2, along: f32) -> Vector2 {
+        let [x, y] = self.slide.route_at(&path(&points), [[start.x, start.y], [end.x, end.y]], along);
+        Vector2::new(x, y)
+    }
+
+    /// `tiled` and `floating` (`key -> Rect2`) on screen, in one dictionary.
+    #[func]
+    fn rects(&self, tiled: VarDictionary, floating: VarDictionary) -> VarDictionary {
+        let mut out: BTreeMap<String, Rect> = rect_entries(&tiled)
+            .into_iter()
+            .map(|(k, r)| (k, self.slide.tile(r)))
+            .collect();
+        out.extend(
+            rect_entries(&floating)
+                .into_iter()
+                .map(|(k, r)| (k, self.slide.floating(r))),
+        );
+        gd_rects(out)
+    }
+}
+
+#[derive(GodotClass)]
+#[class(base=RefCounted, no_init)]
 struct StatusStripPath {
     base: Base<RefCounted>,
     motion: status_strip::Motion,
@@ -142,6 +342,80 @@ impl IRefCounted for WorkspaceLayoutCore {
 }
 #[godot_api]
 impl WorkspaceLayoutCore {
+    #[func]
+    fn dock_slide(&self, start: Vector4, target: Vector4) -> Gd<DockSlidePath> {
+        let edges = |v: Vector4| [v.x, v.y, v.z, v.w];
+        Gd::from_init_fn(|base| DockSlidePath {
+            base,
+            motion: graffitty_workspace_core::motion::DockSlide::new(edges(start), edges(target)),
+            clock: Default::default(),
+        })
+    }
+
+    /// Main View laid out for `target` shown in `current` (its area on
+    /// screen while the docks slide). `tiled`: the tiled windows' layout
+    /// rects (`key -> Rect2`); floating windows are not tiles.
+    #[func]
+    fn tile_slide(&self, target: Rect2, current: Rect2, tiled: VarDictionary) -> Gd<TileSlidePath> {
+        let slide = graffitty_workspace_core::tile_slide::TileSlide::new(
+            rect(target),
+            rect(current),
+            rect_entries(&tiled).into_values(),
+        );
+        Gd::from_init_fn(|base| TileSlidePath { base, slide })
+    }
+
+    /// Every rect as laid out: Main View at rest, or a view that does not
+    /// follow the docks.
+    #[func]
+    fn tile_slide_none(&self) -> Gd<TileSlidePath> {
+        Gd::from_init_fn(|base| TileSlidePath {
+            base,
+            slide: Default::default(),
+        })
+    }
+
+    /// How far the docks' edges went from `start` toward `target`, 0 to 1.
+    #[func]
+    fn dock_slide_progress(&self, start: Vector4, target: Vector4, edges: Vector4) -> f32 {
+        let v4 = |v: Vector4| [v.x, v.y, v.z, v.w];
+        graffitty_workspace_core::motion::dock_slide_progress(v4(start), v4(target), v4(edges))
+    }
+
+    /// `frame` (centre in x, y; zoom in z) as a placement: slack in x, y and
+    /// zoom in z. See `motion::placement`.
+    #[func]
+    fn dock_slide_placement(&self, frame: Vector3, content: Vector2, viewport: Vector2, region: Vector2) -> Vector3 {
+        let framing = graffitty_workspace_core::motion::Framing { center: [frame.x, frame.y], zoom: frame.z };
+        let out = graffitty_workspace_core::motion::placement(framing, [content.x, content.y],
+            [viewport.x, viewport.y], [region.x, region.y]);
+        Vector3::new(out.slack[0], out.slack[1], out.zoom)
+    }
+
+    /// Main View while the docks slide (centre in x, y; zoom in z). See
+    /// `motion::dock_slide_framing`; `from` is a `dock_slide_placement`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn dock_slide_framing(&self, from: Vector3, to: Vector3, content: Vector2, viewport: Vector2,
+        rest: Vector2, visual: Vector2, progress: f32) -> Vector3 {
+        use graffitty_workspace_core::motion::{dock_slide_framing, Framing, Placement};
+        let out = dock_slide_framing(Placement { slack: [from.x, from.y], zoom: from.z },
+            Framing { center: [to.x, to.y], zoom: to.z }, [content.x, content.y],
+            [viewport.x, viewport.y], [rest.x, rest.y], [visual.x, visual.y], progress);
+        Vector3::new(out.center[0], out.center[1], out.zoom)
+    }
+
+    /// The sheet's content under a camera held at `held` while Main View
+    /// moves to `shown` (centre in x, y; zoom in z): offset in x, y, scale
+    /// in z. See `motion::held_camera_content`.
+    #[func]
+    fn held_camera_content(&self, held: Vector3, shown: Vector3) -> Vector3 {
+        use graffitty_workspace_core::motion::{held_camera_content, Framing};
+        let (offset, scale) = held_camera_content(Framing { center: [held.x, held.y], zoom: held.z },
+            Framing { center: [shown.x, shown.y], zoom: shown.z });
+        Vector3::new(offset[0], offset[1], scale)
+    }
+
     #[func]
     fn status_place(&self, desired: Array<Rect2>, bounds: Rect2, owners: Array<Rect2>,
         obstacles: Array<Rect2>, ports: Array<Rect2>, previous: Array<Rect2>) -> Array<Rect2> {
@@ -198,6 +472,10 @@ impl WorkspaceLayoutCore {
     #[func]
     fn clamp_window_position(&self, window: Rect2) -> Rect2 {
         gd_rect(graffitty_workspace_core::tiling::clamp_window_position(rect(window)))
+    }
+    #[func]
+    fn main_boundary_visible(&self, current: Rect2, main: Rect2) -> bool {
+        graffitty_workspace_core::navigation::main_boundary_visible(rect(current), rect(main))
     }
     #[func]
     fn navigation_reveal(
@@ -382,6 +660,33 @@ impl WorkspaceLayoutCore {
         gd_rect(layout(&tree, GString::new()).inner_area(rect(area)))
     }
     #[func]
+    fn toggle_expanded(&self, mut tree: VarDictionary, key: GString) -> bool {
+        let mut l = layout(&tree, GString::new());
+        if !l.toggle_expanded(&key.to_string()) { return false; }
+        if let Some(id) = l.expanded { tree.set("expanded", id.as_str()); }
+        else { tree.remove("expanded"); }
+        true
+    }
+    #[func]
+    fn pane_glass(&self, amount: f32, expanded: bool) -> Vector2 {
+        // Godot filters in local pane units before camera projection.
+        let glass = graffitty_workspace_core::tiling::frosted_glass(amount, 1., expanded);
+        Vector2::new(glass.opacity, glass.radius)
+    }
+    #[func]
+    fn pane_header_row(&self, width: f32, scale: f32) -> Vector2 {
+        let [left, width] = graffitty_workspace_core::tiling::pane_header_row(width, scale, 10.);
+        Vector2::new(left, width)
+    }
+    #[func]
+    fn expansion_fade(&self, progress: f32, initial_depth: f32, expanding: bool) -> f32 {
+        graffitty_workspace_core::tiling::expansion_fade(progress, initial_depth, expanding)
+    }
+    #[func]
+    fn expansion_progress(&self, seconds: f32) -> f32 {
+        graffitty_workspace_core::motion::expansion_progress(seconds)
+    }
+    #[func]
     fn arrange(
         &self,
         mut tree: VarDictionary,
@@ -411,6 +716,7 @@ impl WorkspaceLayoutCore {
         }
         let mut l = layout(&tree, focused);
         let mut rects = l.arrange(rect(area));
+        if l.expanded_tile().is_none() { tree.remove("expanded"); }
         if l.enabled {
             tree.set("tiles", &gd_node(l.tiles.as_ref()));
         }

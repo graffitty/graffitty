@@ -2,6 +2,12 @@
 resolver = "3"
 members = [
     "crates/scene-core",
+    "crates/world-core",
+    "crates/world-installer",
+    "crates/world-script",
+    "frontends/gpui/world-bevy",
+    "frontends/gpui/world-bevy/bms",
+    "crates/workspace-renderer",
     "crates/secrets",
     "crates/terminal-core",
     "crates/client-core",
@@ -16,6 +22,7 @@ members = [
     "crates/graph-protocol",
     "crates/workspace-core",
     "apps/cli",
+    "frontends/gpui",
     "apps/server",
     "crates/transport/chromium-video",
     "crates/transport/ipc",
@@ -24,7 +31,18 @@ members = [
     "crates/transport/datagram",
 ]
 # These forks and build-only SDK sources retain independent build settings.
-exclude = ["frontends/godot/extension", "fork/portable-pty", "build/native/accesskit/accesskit-c"]
+exclude = ["fork/block", "fork/gpui", "fork/gpui-apple", "fork/gpui-macos",
+    "fork/gpui-linux", "fork/gpui-windows", "fork/gpui-wgpu", "fork/gpui-mobile", "frontends/godot/extension", "fork/portable-pty", "build/native/accesskit/accesskit-c"]
 
 [workspace.package]
 version = "0.0.1"
+
+# Graffitty's GPUI forks (gpui-pre 0.3.12).
+[patch.crates-io]
+block = { path = "fork/block" }
+gpui-pre = { path = "fork/gpui" }
+gpui-pre-apple = { path = "fork/gpui-apple" }
+gpui-pre-macos = { path = "fork/gpui-macos" }
+gpui-pre-wgpu = { path = "fork/gpui-wgpu" }
+gpui-pre-linux = { path = "fork/gpui-linux" }
+gpui-pre-windows = { path = "fork/gpui-windows" }

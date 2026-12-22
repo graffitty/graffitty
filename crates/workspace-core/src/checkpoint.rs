@@ -3,6 +3,51 @@ use serde_json::Value;
 use std::collections::HashSet;
 use graffitty_protocol::pane_id::CHROMIUM_BASE;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+/// The most windows one `checkpoint_save` may describe in `shown`.
+pub const MAX_SHOWN_WINDOWS: usize = 64;
+/// The most UTF-8 bytes of a shown window's world name.
+pub const MAX_SHOWN_PLUGIN_BYTES: usize = 100;
+/// A world name a shown window may carry: at most 100 bytes and no control
+/// characters (`char::is_control`). Clients omit any other; the server
+/// refuses it.
+pub fn shown_plugin(plugin: &str) -> bool {
+    plugin.len() <= MAX_SHOWN_PLUGIN_BYTES && !plugin.chars().any(char::is_control)
+}
+/// Window metadata shared by CLI and server checkpoint captures.
+pub const PRESENTATION_FIELDS: [&str; 5] = ["position", "size", "scale_factor", "mode", "plugin"];
+
+pub fn valid_scale(value: &Value) -> bool {
+    value.as_f64().is_some_and(|n| {
+        let scale = n as f32;
+        scale.is_finite() && scale > 0.
+    })
+}
+
+/// Each captured session takes the presentation of the shown window that
+/// holds one of its tabs. Sessions without one keep the server's.
+pub fn apply_presentations(document: &mut Value, shown: &[Value]) {
+    let Some(windows) = document["windows"].as_array_mut() else { return };
+    for window in windows {
+        let tabs: Vec<u64> = window["tabs"].as_array().into_iter().flatten().filter_map(|t| t["id"].as_u64()).collect();
+        let Some(meta) = shown.iter().find(|meta| meta["tabs"].as_array().into_iter().flatten().filter_map(Value::as_u64).any(|id| tabs.contains(&id))) else {
+            continue;
+        };
+        for key in PRESENTATION_FIELDS {
+            if let Some(value) = meta.get(key) {
+                window[key] = value.clone();
+            }
+        }
+        if meta["active"].as_u64().is_some_and(|tab| tabs.contains(&tab)) {
+            window["active"] = meta["active"].clone();
+        }
+        for tab in window["tabs"].as_array_mut().into_iter().flatten() {
+            if let Some(navigation) = tab["id"].as_u64().and_then(|id| meta["navigation"].get(id.to_string())) {
+                tab["navigation"] = navigation.clone();
+            }
+        }
+    }
+}
+
 fn canonical_id(v: &Value) -> Option<String> {
     let s = v.as_str()?;
     let id = uuid::Uuid::parse_str(s).ok()?.hyphenated().to_string();
@@ -12,6 +57,16 @@ fn canonical_id(v: &Value) -> Option<String> {
 /// Integrations that speak the graph protocol declare their own relaunch.
 pub fn agent_id(value: &Value) -> Option<String> {
     canonical_id(value)
+}
+/// A checkpoint's size as listed to users: windows (one per session), tabs,
+/// panes (terminals and chromiums) and resumable agent conversations.
+pub fn summary_counts(v: &Value) -> (usize, usize, usize, usize) {
+    let windows = v["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let count = |key: &str| windows.iter().map(|w| w[key].as_array().map_or(0, Vec::len)).sum::<usize>();
+    let agents = windows.iter().flat_map(|w| w["panes"].as_array().into_iter().flatten())
+        .filter(|p| agent_id(&p["agent"]["session_id"]).is_some())
+        .count();
+    (windows.len(), count("tabs"), count("panes") + count("chromiums"), agents)
 }
 /// The variables that choose where a discovered agent keeps its account and
 /// conversations. A checkpoint records the ones the agent process had and
@@ -100,6 +155,7 @@ fn layout_types(value: &Value, depth: usize) -> bool {
                 numbers(v, 4) && v[2].as_f64().unwrap() > 0.0 && v[3].as_f64().unwrap() > 0.0
             }
             "pane" | "axis" | "split" => v.is_string(),
+            "expanded" => v.is_null() || v.is_string(),
             "shown" | "stashed" | "tiling" => v.is_boolean(),
             "windows" | "children" => v.is_array() && layout_types(v, depth + 1),
             "tiles" | "rect" => v.is_object() && layout_types(v, depth + 1),
@@ -127,10 +183,22 @@ pub fn validate(v: &Value) -> Result<()> {
         {
             return Err("invalid window geometry".into());
         }
+        if w.get("scale_factor").is_some_and(|v| !valid_scale(v)) {
+            return Err("invalid window scale".into());
+        }
         if w.get("mode")
             .is_some_and(|m| m.as_i64().is_none_or(|n| !(0..=4).contains(&n)))
         {
             return Err("invalid window mode".into());
+        }
+        // An auto-named session saves its current label for readers only;
+        // restore uses session_name, so a named session has no label.
+        let name = |field: &str| w.get(field).filter(|v| !v.is_null());
+        if ["session_name", "automatic_name"].iter().any(|field| name(field).is_some_and(|v| !v.is_string())) {
+            return Err("session names must be strings or null".into());
+        }
+        if name("automatic_name").is_some() && name("session_name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+            return Err("automatic_name is only saved for an auto-named session".into());
         }
         let panes = w["panes"]
             .as_array()
@@ -147,6 +215,10 @@ pub fn validate(v: &Value) -> Result<()> {
                 return Err("duplicate pane ID".into());
             }
             keys.insert(format!("t{id}"));
+            if let Some(shell) = p.get("shell") {
+                let shell: graffitty_protocol::spawn::CheckpointShell = serde_json::from_value(shell.clone())?;
+                shell.validate()?;
+            }
             if !p["cwd"].is_string() {
                 return Err("invalid cwd".into());
             }
@@ -310,8 +382,37 @@ pub fn validate(v: &Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHROMIUM_BASE, validate};
+    use super::{CHROMIUM_BASE, MAX_SHOWN_PLUGIN_BYTES, shown_plugin, summary_counts, validate};
+
+    #[test]
+    fn a_shown_world_name_has_at_most_100_bytes_and_no_control_characters() {
+        assert!(shown_plugin("") && shown_plugin("flat-3d") && shown_plugin("bistro"));
+        assert!(shown_plugin(&"x".repeat(MAX_SHOWN_PLUGIN_BYTES)));
+        assert!(!shown_plugin(&"x".repeat(MAX_SHOWN_PLUGIN_BYTES + 1)));
+        // Bytes, not characters: 34 three-byte characters are 102 bytes.
+        assert!(shown_plugin(&"世".repeat(33)) && !shown_plugin(&"世".repeat(34)));
+        for control in ["a\nb", "\u{0}", "\u{1f}", "\u{7f}", "\u{85}", "\u{9f}"] {
+            assert!(!shown_plugin(control), "accepted {control:?}");
+        }
+        assert!(shown_plugin("\u{a0}world"), "U+00A0 is not a control character");
+    }
+
+    #[test]
+    fn summary_counts_sessions_tabs_panes_and_resumable_agents() {
+        let mut v = serde_json::json!({"version":1,"windows":[
+            {"tabs":[{"id":1},{"id":2}],"panes":[{"id":1},{"id":2}],"chromiums":[{"id":9}]},
+            {"tabs":[{"id":3}],"panes":[{"id":3}]}]});
+        assert_eq!(summary_counts(&v), (2, 3, 4, 0));
+        v["windows"][0]["panes"][0]["agent"] = serde_json::json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][1]["panes"][0]["agent"] = serde_json::json!({"session_id":"not-a-uuid"});
+        assert_eq!(summary_counts(&v), (2, 3, 4, 1));
+        assert_eq!(summary_counts(&serde_json::json!({})), (0, 0, 0, 0));
+    }
     use serde_json::{Value, json};
+
+    fn absolute_path(name: &str) -> String {
+        std::env::temp_dir().join(name).to_string_lossy().into_owned()
+    }
 
     /// A terminal and its chromium side by side, and a window whose
     /// chromium has a tab of its own and no owner.
@@ -324,12 +425,19 @@ mod tests {
             {"active":4,"position":[40,40],"size":[900,700],
              "tabs":[{"id":4,"focused":"t4","tree":{"pane":"t4"}},{"id":5,"focused":"c3","tree":{"windows":[{"pane":"c3"}]}}],
              "panes":[{"id":4,"pid":-1,"cwd":"/tmp"}],
-             "chromiums":[{"id":(CHROMIUM_BASE + 3),"owner":null,"urls":["http://127.0.0.1:8000/"],"profile_template":"/tmp/template"}]}]})
+             "chromiums":[{"id":(CHROMIUM_BASE + 3),"owner":null,"urls":["http://127.0.0.1:8000/"],"profile_template":absolute_path("template")}]}]})
     }
     fn rejected(change: impl FnOnce(&mut Value)) -> String {
         let mut v = fixture();
         change(&mut v);
         validate(&v).expect_err("checkpoint should be rejected").to_string()
+    }
+
+    #[test]
+    fn window_scale_is_positive_when_supplied() {
+        for bad in [json!(0), json!(-1), json!("2"), json!(null)] {
+            assert_eq!(rejected(|v| v["windows"][0]["scale_factor"] = bad), "invalid window scale");
+        }
     }
 
     #[test]
@@ -345,6 +453,20 @@ mod tests {
         rejected(|v| v["windows"][0]["tabs"][0]["tree"]["windows"].as_array_mut().unwrap().truncate(1));
         rejected(|v| v["windows"][1]["chromiums"] = json!([]));
         rejected(|v| v["windows"][1]["chromiums"][0]["id"] = json!(4));
+    }
+
+    #[test]
+    fn only_auto_named_sessions_keep_a_reference_label() {
+        let mut v = fixture();
+        v["windows"][0]["session_name"] = Value::Null;
+        v["windows"][0]["automatic_name"] = json!("graffitty-16");
+        v["windows"][1]["session_name"] = json!("work");
+        v["windows"][1]["automatic_name"] = Value::Null;
+        validate(&v).unwrap();
+        assert_eq!(rejected(|v| { v["windows"][0]["session_name"] = json!("work"); v["windows"][0]["automatic_name"] = json!("graffitty-16"); }),
+            "automatic_name is only saved for an auto-named session");
+        assert_eq!(rejected(|v| v["windows"][0]["automatic_name"] = json!(3)), "session names must be strings or null");
+        assert_eq!(rejected(|v| v["windows"][0]["session_name"] = json!(["work"])), "session names must be strings or null");
     }
 
     #[test]
@@ -368,7 +490,7 @@ mod tests {
         rejected(|v| v["windows"][1]["chromiums"][0]["owner"] = json!(1));
         // A filetree is not an owner: closing it must not close the browser.
         let message = rejected(|v| {
-            v["windows"][0]["panes"].as_array_mut().unwrap().push(json!({"id":4,"pid":-1,"cwd":"/tmp","filetree":{"owner":1,"root":"/tmp"}}));
+            v["windows"][0]["panes"].as_array_mut().unwrap().push(json!({"id":4,"pid":-1,"cwd":"/tmp","filetree":{"owner":1,"root":absolute_path("filetree")}}));
             v["windows"][0]["tabs"][0]["tree"]["windows"].as_array_mut().unwrap().push(json!({"pane":"t4"}));
             v["windows"][0]["chromiums"][0]["owner"] = json!(4);
         });
@@ -377,7 +499,7 @@ mod tests {
 
     #[test]
     fn opted_in_nodes_carry_a_relaunch_and_state_but_not_alongside_an_agent() {
-        let node = json!({"command":["gft","node","payload-inspector"],"cwd":"/work","env":{"GRAFFITTY_NODE_CONFIG":"/work/n.json","GRAFFITTY_SECRETS_CONFIG":"/config/secrets.toml"},
+        let node = json!({"command":["gft","node","payload-inspector"],"cwd":absolute_path("work"),"env":{"GRAFFITTY_NODE_CONFIG":"/work/n.json","GRAFFITTY_SECRETS_CONFIG":"/config/secrets.toml"},
                           "state":{"seen":3},"pid":42});
         let mut v = fixture();
         v["windows"][0]["panes"][0]["node"] = node.clone();
@@ -420,5 +542,43 @@ mod tests {
             v["windows"][1]["active"] = json!(5);
         });
         assert_eq!(message, "invalid panes");
+    }
+
+    /// A shown window presents only the captured session holding one of its
+    /// tabs; an active tab it does not hold is ignored; other sessions keep
+    /// the server's presentation.
+    #[test]
+    fn presentations_change_only_the_session_holding_a_shown_tab() {
+        let mut document = json!({"windows":[
+            {"active":1,"position":[0,0],"size":[800,600],"tabs":[{"id":1},{"id":2}]},
+            {"active":3,"position":[5,5],"size":[640,480],"tabs":[{"id":3}]}]});
+        let shown = [json!({"tabs":[2],"active":2,"position":[100,50],"size":[1200,900],"scale_factor":2,"mode":2,"plugin":"flat-3d",
+            "navigation":{"2":{"zoom":1.5}}}), json!({"tabs":[99],"active":3,"position":[9,9]})];
+        super::apply_presentations(&mut document, &shown);
+        let first = &document["windows"][0];
+        assert_eq!((first["active"].clone(), first["position"].clone(), first["size"].clone()), (json!(2), json!([100,50]), json!([1200,900])));
+        assert_eq!(first["scale_factor"], 2);
+        assert_eq!((first["mode"].clone(), first["plugin"].clone()), (json!(2), json!("flat-3d")));
+        assert_eq!(first["tabs"][1]["navigation"], json!({"zoom":1.5}));
+        assert!(first["tabs"][0].get("navigation").is_none());
+        assert_eq!(document["windows"][1], json!({"active":3,"position":[5,5],"size":[640,480],"tabs":[{"id":3}]}), "an unshown session keeps the server's presentation");
+        let mut foreign = json!({"windows":[{"active":1,"tabs":[{"id":1}]}]});
+        super::apply_presentations(&mut foreign, &[json!({"tabs":[1],"active":7})]);
+        assert_eq!(foreign["windows"][0]["active"], json!(1), "an active tab the session does not hold is ignored");
+    }
+
+    #[test]
+    fn expanded_pane_field_is_string_or_null() {
+        let mut v = fixture();
+        v["windows"][0]["tabs"][0]["tree"]["expanded"] = json!("t1");
+        validate(&v).unwrap();
+        v["windows"][0]["tabs"][0]["tree"]["expanded"] = Value::Null;
+        validate(&v).unwrap();
+        for bad in [json!(true), json!(1), json!(["t1"])] {
+            assert_eq!(
+                rejected(|doc| doc["windows"][0]["tabs"][0]["tree"]["expanded"] = bad),
+                "invalid layout field types"
+            );
+        }
     }
 }

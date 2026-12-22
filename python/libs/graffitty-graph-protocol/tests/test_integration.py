@@ -50,11 +50,11 @@ async def check_manifest_and_session_parity(endpoint):
             edge = await source.call("graph.connect", {"from": "t5", "to": "t4", "from_port": port, "to_port": "in"})
             assert (edge["read"], edge["send"], edge["turn_completed"]) == (read, send, completed)
         await source.emit(Output(port="send", text="hello", payload={"ok": True}))
-        events = await receiver.take()
+        events = await receiver.inbox()
         assert len(events) == 1 and events[0].payload == {"ok": True}
         await receiver.ack(events[0].event_id)
         await source.event("Stop", {"text": "finished", "completion_id": "sdk-turn-1"})
-        events = await receiver.take()
+        events = await receiver.inbox()
         assert len(events) == 1 and events[0].type == "turn.completed" and events[0].source_port == "done"
         await receiver.ack(events[0].event_id)
 

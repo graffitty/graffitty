@@ -9,7 +9,7 @@ Edit `client.toml` to tune effects. Start with [Terminal appearance](configurati
 Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Cursor Trail**, or configure:
 
 ```toml
-[terminal.effects.cursor_trail]
+[effects.terminal.cursor_trail]
 delay_ms = 1 # 0 disables trails.
 style = "lightning" # smear, blaze, lightning
 ```
@@ -17,21 +17,21 @@ style = "lightning" # smear, blaze, lightning
 #### Tune individual styles
 
 ```toml
-[terminal.effects.cursor_trail]
+[effects.terminal.cursor_trail]
 delay_ms = 1 # 0 disables trails.
 style = "lightning" # smear, blaze, lightning
 start_threshold = [2, 2] # Cells.
 decay = [0.1, 0.4] # Smear corner decay, in seconds.
 
-[terminal.effects.cursor_trail.smear]
+[effects.terminal.cursor_trail.smear]
 color = "none" # Follow the cursor color.
 
-[terminal.effects.cursor_trail.blaze]
+[effects.terminal.cursor_trail.blaze]
 duration = 0.5
 color = "#ffb929"
 accent_color = "#ff0000"
 
-[terminal.effects.cursor_trail.lightning]
+[effects.terminal.cursor_trail.lightning]
 duration = 0.14
 color = "#ffb929"
 glow_color = "#bd0000"
@@ -45,15 +45,19 @@ Each style keeps its own settings when you switch styles.
 ### Typing particles and pane zoom
 
 ```toml
-[terminal.effects.typing_particles]
+[effects.terminal.typing_particles]
 preset = "sparks" # none, sparks, dots, fireworks, flames, glitter
 amount = 6 # Particles per keystroke.
 
-[terminal.effects.typing_pane_zoom]
+[effects.terminal.typing_pane_zoom]
 scale = 1.1 # 10% larger while typing; 1.0 disables.
 ```
 
-Pane zoom enlarges the typing pane without resizing the terminal grid.
+While you type, the focused pane grows and the other panes dim and blur.
+Their status strips stay readable. You can still click another pane to focus it.
+The terminal grid and graph connections stay in place.
+
+To get more rows and columns at the same font size, [expand the pane to Main View](../everyday-use/workspaces.md#expand-a-tile).
 
 ### Framing related panes together
 
@@ -73,7 +77,7 @@ adaptive_group = { main_view = true, filetree = 0.25, chromium = false, spawned 
 | `true` | Include it whenever it fits |
 | 0–1 | Limit how much of the frame may be empty gap |
 
-- Groups include the main area, filetree, browser, panes launched with `gft pane run`, and graph neighbors.
+- Groups include Main View, filetree, browser, panes launched with `gft pane run`, and graph neighbors.
 - Manual pan or zoom pauses adaptive movement; fresh typing resumes it.
 - The **Effects…** dialog also has group controls.
 
@@ -113,7 +117,7 @@ ripple = 0.2
 - Menu changes to profiles, effects, trails, particles, pane zoom and transitions persist between launches.
 - Values explicitly set in `client.toml` take precedence at startup.
 - Transitions are remembered per world.
-- To reset remembered choices, delete `~/.local/state/graffitty/remembered.toml` (or the equivalent under `XDG_STATE_HOME`).
+- To reset typing effects, close Graffitty and remove only the `[effects.terminal]` section and its subtables from [remembered.toml](configuration.md#what-graffitty-saves-automatically). The same file holds window and panel layouts.
 - `--no-config` skips remembered choices.
 
 See [cursor, selection, clipboard, scrolling, and copy-mode settings](terminal-settings.md).

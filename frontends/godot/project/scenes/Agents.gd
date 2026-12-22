@@ -405,7 +405,7 @@ func _new_focus_request() -> void:
 		if is_instance_valid(prior) and prior.has_meta("session_switch_focus"): prior.remove_meta("session_switch_focus")
 		_focus_hint_host = null
 
-func focus_key(host_id: int, key: String) -> void:
+func focus_key(host_id: int, key: String, fit := false) -> void:
 	_new_focus_request()
 	var host: Node = instance_from_id(host_id)
 	if not is_instance_valid(host): return
@@ -421,7 +421,7 @@ func focus_key(host_id: int, key: String) -> void:
 	host = receiver
 	var window: Window = host.get_window() if host.is_inside_tree() else null
 	if window != null: window.grab_focus()
-	_reveal(host, key)
+	_reveal(host, key, fit)
 
 static func _monitor_group(host: Node) -> Node:
 	if not is_instance_valid(host) or not host.is_inside_tree() or not host.get_window().has_meta(&"monitor_subtabs"): return null
@@ -482,17 +482,17 @@ func step(direction: int) -> void:
 	if target.has("host_id"): focus_key(target.host_id, target.key)
 	else: focus(str(target.get("away_id", target.get("id", ""))))
 
-func focus(id: String) -> void:
+func focus(id: String, fit := false) -> void:
 	_new_focus_request()
 	if _away.has(id) and not _owners.has(id):
-		_focus_away(_away[id])
+		_focus_away(_away[id], fit)
 		return
 	var route: Dictionary = _owners.get(id, {})
-	if is_instance_valid(route.get("host")): focus_key(route.host.get_instance_id(), route.key)
+	if is_instance_valid(route.get("host")): focus_key(route.host.get_instance_id(), route.key, fit)
 
 ## The shared host of several servers decides whether this crosses to another
 ## server's session (a flight) or stays a tab switch.
-func _reveal(host: Node, key: String) -> void:
+func _reveal(host: Node, key: String, fit := false) -> void:
 	var client: Node = DesktopView.owner_of(host)
 	if is_instance_valid(client) and client.get("federated") == true:
 		client.get_parent().reveal_pane(key)
@@ -501,11 +501,12 @@ func _reveal(host: Node, key: String) -> void:
 	# Share prefix navigation's framing: return tiled panes to Main, or pan
 	# clipped/offscreen panes into view without fitting one pane to the screen.
 	if is_instance_valid(host.workspace_view):
-		host.workspace_view.reveal_navigation_target(key)
+		if fit: host.workspace_view.toggle_fit_pane(key)
+		else: host.workspace_view.reveal_navigation_target(key)
 
 ## Switch the server's view to the agent's session, then focus its pane once
 ## the new topology presents it.
-func _focus_away(target: Dictionary) -> void:
+func _focus_away(target: Dictionary, fit := false) -> void:
 	var peer: Node = target.peer
 	var host: Node = target.host
 	if not is_instance_valid(peer) or not peer.connected: return
@@ -553,7 +554,7 @@ func _focus_away(target: Dictionary) -> void:
 				host.get_window().show()
 				host.get_window().grab_focus()
 			# A shared host may need to open the computer that owns this pane.
-			_reveal(host, key)
+			_reveal(host, key, fit)
 			return
 		await get_tree().process_frame
 

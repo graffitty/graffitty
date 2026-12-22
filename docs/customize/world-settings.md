@@ -14,7 +14,7 @@ Choose the table for your world:
 
 - A world's `terminal` subtable overrides global `[terminal]` appearance.
 - Worlds validate their own settings; `--check-config` does not check these tables.
-- Plugin authors: see [world-owned settings](../developers/worlds-and-plugins/authoring-a-world.md#world-owned-settings).
+- See [Author a world in Lua](../developers/worlds-and-plugins/authoring-a-world.md).
 
 ### Pane padding and rounded corners
 
@@ -96,3 +96,24 @@ effect = "fly_away" # Or "none", "fly_away_and_in".
 Letters blow left when you switch to a later session in the session list, and right when you switch to an earlier one.
 
 See [letter and dust settings](session-flight-settings.md).
+
+## Background and focus
+
+To keep the scenery sharp while the terminal refocuses, set
+`backdrop_dof = false` in `[worlds.bistro]`. On devices that release terrain
+textures after loading, the rendered background can stay fixed during typing.
+
+For a solid background in Flat 2D, add this table to `client.toml`.
+
+```toml
+[worlds.flat-2d.backdrop]
+mode = "color"
+color = "#07111a"
+opacity = 1.0
+```
+
+For an image, set `mode = "wallpaper"` and supply a `wallpaper` file path.
+Explicit launch options override the corresponding settings.
+
+On low-memory phones, Graffitty draws terrain in batches and skips depth-of-field
+blur on the landscape to keep GPU memory use down. Terminal blur still applies.

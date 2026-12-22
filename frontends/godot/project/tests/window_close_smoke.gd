@@ -111,7 +111,7 @@ func run() -> void:
 	# also the promoted root, so its × must be reconnected to this policy.
 	var prompt := await ask(anchor)
 	if prompt == null: quit(1); return
-	check(labels(prompt) == ["Kill Server", "Detach", "Cancel"], "Local close offers exactly Kill Server, Detach and Cancel: " + str(labels(prompt)))
+	check(labels(prompt) == ["Cancel", "Kill Server", "Detach"], "Local close offers Cancel, Kill Server and Detach: " + str(labels(prompt)))
 	check(prompt.ok_button_text == "Detach", "Detach is the dialog's confirm action")
 	for tick in 4: await process_frame
 	check(prompt.size.y <= maxf(180, prompt.get_contents_minimum_size().y) * prompt.content_scale_factor + 8, "Close dialog fits its text and actions without excess height (%s, minimum %s)" % [prompt.size, prompt.get_contents_minimum_size()])
@@ -119,9 +119,11 @@ func run() -> void:
 	for button in prompt.get_ok_button().get_parent().get_children():
 		check(content_rect.grow(1).encloses(button.get_global_rect()), "Close action is fully inside the native dialog")
 	check(prompt.get_label().get_global_rect().end.y <= prompt.get_ok_button().get_parent().global_position.y, "Native text stays above the action row")
-	check(prompt.get_cancel_button().has_focus(), "Cancel starts focused")
+	check(prompt.get_ok_button().has_focus(), "Detach starts focused")
+	await key(prompt, KEY_TAB)
+	check(prompt.get_cancel_button().has_focus(), "Tab selects Cancel")
 	await key(prompt, KEY_ENTER)
-	check(is_instance_valid(anchor) and anchor.close_dialog == null, "Enter cancels")
+	check(is_instance_valid(anchor) and anchor.close_dialog == null, "Enter activates the selected Cancel button")
 	prompt = await ask(anchor)
 	if prompt == null: quit(1); return
 	await activate(prompt.get_cancel_button())
@@ -150,7 +152,7 @@ func run() -> void:
 		if server_button == null: quit(1); return
 		await activate(server_button)
 	else:
-		await activate(prompt.get_ok_button())
+		await key(prompt, KEY_ENTER)
 	await create_timer(5.0).timeout
 	check(false, "Closing the final window quits the application")
 	quit(1)

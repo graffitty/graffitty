@@ -667,3 +667,124 @@ fn an_anchor_on_a_pane_the_owner_closed_is_reported() {
     assert!(result.applied.is_empty());
     assert!(result.conflicts.iter().any(|c| c.starts_with("physics_anchor")), "{:?}", result.conflicts);
 }
+
+#[test]
+fn balance_sizes_after_an_in_flight_gap_edit_reaches_the_owner() {
+    use crate::tiling::{Axis, Kind};
+
+    let mut owner = split(layout(), "t2");
+    owner.enabled = true;
+    owner.tiles = Some(Node::branch(
+        Axis::Horizontal,
+        vec![
+            Node { weight: Some(1.6), ..Node::leaf("t1") },
+            Node { weight: Some(0.4), ..Node::leaf("t2") },
+        ],
+    ));
+    let mut sent = vec![];
+    edit(&mut sent, &owner, |mut l| { l.gap = Some(16.); l });
+    let view = shown(&owner, &sent);
+    let mut queued = vec![];
+    edit(&mut queued, &view, |mut l| {
+        l.tiles.as_mut().unwrap().balance();
+        l
+    });
+    owner.gap = Some(16.);
+    let result = bounded_replay(&owner, &[], &queued);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert_eq!(result.layout.gap, Some(16.));
+    let Some(Node { kind: Kind::Split { children, .. }, .. }) = &result.layout.tiles else {
+        panic!("expected split tiles");
+    };
+    assert!(children.iter().all(|c| c.weight.unwrap_or(1.0) == 1.0), "{children:?}");
+}
+
+#[test]
+fn switching_split_axis_during_an_in_flight_move_survives_conflict_rebase() {
+    use crate::tiling::Axis;
+
+    let mut owner = split(layout(), "t2");
+    owner.enabled = true;
+    owner.tiles = Some(Node::branch(Axis::Horizontal, vec![Node::leaf("t1"), Node::leaf("t2")]));
+    let mut sent = vec![];
+    edit(&mut sent, &owner, |l| moved(l, "t1", 500.));
+    let view = shown(&owner, &sent);
+    let mut queued = vec![];
+    edit(&mut queued, &view, |mut l| {
+        l.tiles = Some(Node::branch(Axis::Vertical, vec![Node::leaf("t1"), Node::leaf("t2")]));
+        l
+    });
+    // An unrelated owner update causes a revision conflict before either op lands.
+    owner.gap = Some(12.);
+    let result = bounded_replay(&owner, &sent, &queued);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert_eq!(result.layout.tiles.as_ref().and_then(Node::axis), Some(Axis::Vertical));
+    assert_eq!(result.layout.window("t1").unwrap().rect[0], 500.);
+    assert_eq!(result.layout.gap, Some(12.));
+}
+
+#[test]
+fn final_graph_commit_preserves_other_clients_different_node_move() {
+    let mut seen = layout();
+    seen.graph_visual.reroutes.insert("a".into(), Reroute { position: [0., 0.] });
+    seen.graph_visual.reroutes.insert("b".into(), Reroute { position: [0., 0.] });
+    seen.graph_visual.routes.insert("t1/out>t1/in".into(), vec!["a".into(), "b".into()]);
+
+    let mut owner = seen.clone();
+    owner.graph_visual.reroutes.insert("b".into(), Reroute { position: [300., 400.] });
+
+    let mut ops = vec![];
+    edit(&mut ops, &seen, |mut l| {
+        l.graph_visual.reroutes.insert("a".into(), Reroute { position: [100., 200.] });
+        l
+    });
+    let result = bounded_replay(&owner, &[], &ops);
+    assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+    assert_eq!(result.layout.graph_visual.reroutes["a"].position, [100., 200.]);
+    assert_eq!(result.layout.graph_visual.reroutes["b"].position, [300., 400.]);
+}
+
+#[test]
+fn cancelled_geometry_reverses_in_flight_and_queued_resizes_and_tile_conflict_names_tiles() {
+    use crate::tiling::Axis;
+
+    let mut owner = layout();
+    owner.windows[0].rect = [8., 42., 1000., 700.];
+    let mut sent = vec![];
+    edit(&mut sent, &owner, |mut l| { l.windows[0].rect[2] = 640.; l });
+    let view1 = shown(&owner, &sent);
+    let mut queued = vec![];
+    edit(&mut queued, &view1, |mut l| { l.windows[0].rect[2] = 500.; l });
+    let view2 = shown(&owner, &[sent.clone(), queued.clone()].concat());
+    edit(&mut queued, &view2, |mut l| { l.windows[0].rect = [8., 42., 1000., 700.]; l });
+
+    let mut accepted = owner.clone();
+    accepted.windows[0].rect[2] = 640.;
+    for replay_ops in [queued.clone(), coalesce(&queued)] {
+        let result = bounded_replay(&accepted, &[], &replay_ops);
+        assert!(result.conflicts.is_empty(), "{:?}", result.conflicts);
+        assert!(result.changed, "cancelling back to the original rect must not collapse to a no-op");
+        assert_eq!(result.layout.window("t1").unwrap().rect, [8., 42., 1000., 700.]);
+    }
+
+    // A concurrent owner re-tile drops the local weight resize and names "tiles" in the conflict.
+    let mut tiled = split(layout(), "t2");
+    tiled.enabled = true;
+    tiled.tiles = Some(Node::branch(Axis::Horizontal, vec![Node::leaf("t1"), Node::leaf("t2")]));
+    let mut resize_ops = vec![];
+    edit(&mut resize_ops, &tiled, |mut l| {
+        l.tiles = Some(Node::branch(
+            Axis::Horizontal,
+            vec![
+                Node { weight: Some(1.5), ..Node::leaf("t1") },
+                Node { weight: Some(0.5), ..Node::leaf("t2") },
+            ],
+        ));
+        l
+    });
+    let mut retiled = tiled.clone();
+    retiled.tiles = Some(Node::branch(Axis::Vertical, vec![Node::leaf("t2"), Node::leaf("t1")]));
+    let result = bounded_replay(&retiled, &[], &resize_ops);
+    assert_eq!(result.layout.tiles, retiled.tiles);
+    assert!(result.conflicts.iter().any(|c| c.contains("tiles")), "{:?}", result.conflicts);
+}

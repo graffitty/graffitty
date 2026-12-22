@@ -5,7 +5,7 @@ description: Create and automate Chromium surfaces beside an agent's terminal in
 
 # Workspace chromium
 
-This is a CLI-first skill, like cmux's chromium skill. Use shell commands to
+This is a CLI-first skill. Use shell commands to
 control the app's native chromium API; no MCP server or registration is required.
 Do not launch a replacement Chrome with Playwright, Puppeteer, or agent-chromium:
 the chromium must remain owned by this workspace and visible in Godot. For

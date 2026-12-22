@@ -53,6 +53,33 @@ extern "C" fn caption_changed(receiver: i64, values: *const i32) {
     object.call_deferred("_caption_changed", &[state.to_variant()]);
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn graffitty_macos_finish_native_quit(accepted: bool) -> bool;
+    fn graffitty_macos_is_native_quit_active() -> bool;
+    fn graffitty_macos_watch_lifecycle(
+        receiver: i64,
+        quit_cb: extern "C" fn(i64) -> bool,
+        screen_cb: extern "C" fn(i64),
+    );
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn macos_quit_requested(receiver: i64) -> bool {
+    let Some(id) = godot::obj::InstanceId::try_from_i64(receiver) else { return false; };
+    let Ok(mut object) = Gd::<godot::classes::Object>::try_from_instance_id(id) else { return false; };
+    object.call_deferred("request_quit", &[]);
+    true
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn macos_screens_changed(receiver: i64) {
+    let Some(id) = godot::obj::InstanceId::try_from_i64(receiver) else { return; };
+    if let Ok(mut object) = Gd::<godot::classes::Object>::try_from_instance_id(id) {
+        object.call_deferred("_on_display_topology_changed", &[]);
+    }
+}
+
 /// Native window frame operations that the Godot Window API does not expose.
 #[derive(GodotClass)]
 #[class(base=RefCounted)]
@@ -69,6 +96,19 @@ impl IRefCounted for NativeWindowFrame {
 
 #[godot_api]
 impl NativeWindowFrame {
+    #[func]
+    fn set_menu_hints(json: GString) {
+        #[cfg(target_os = "macos")]
+        if let Ok(data) = std::ffi::CString::new(json.to_string()) {
+            unsafe extern "C" {
+                fn graffitty_menu_hints(json: *const std::ffi::c_char);
+            }
+            unsafe { graffitty_menu_hints(data.as_ptr()) };
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = json;
+    }
+
     #[func]
     fn x11_has_composited_alpha(window_id: i32) -> bool {
         #[cfg(target_os = "linux")]
@@ -124,6 +164,34 @@ impl NativeWindowFrame {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = window;
+    }
+
+    /// Hooks macOS AppKit Quit (`applicationShouldTerminate:`), deactivation
+    /// menu-tracking cancellation, and display-parameter changes.
+    #[func]
+    fn watch_macos_lifecycle(receiver: i64) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            graffitty_macos_watch_lifecycle(receiver, macos_quit_requested, macos_screens_changed);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = receiver;
+    }
+
+    #[func]
+    fn finish_native_quit(accepted: bool) -> bool {
+        #[cfg(target_os = "macos")]
+        { unsafe { graffitty_macos_finish_native_quit(accepted) } }
+        #[cfg(not(target_os = "macos"))]
+        { let _ = accepted; false }
+    }
+
+    #[func]
+    fn is_native_quit_active() -> bool {
+        #[cfg(target_os = "macos")]
+        { unsafe { graffitty_macos_is_native_quit_active() } }
+        #[cfg(not(target_os = "macos"))]
+        { false }
     }
 
     #[func]

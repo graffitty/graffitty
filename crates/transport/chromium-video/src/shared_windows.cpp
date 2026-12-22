@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <string>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include <cstring>
@@ -388,3 +389,125 @@ extern "C" void *gw_probe_device_new() {
     return SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))) ? device : nullptr;
 }
 extern "C" void gw_probe_device_free(void *p) { if (p) static_cast<ID3D12Device *>(p)->Release(); }
+
+namespace {
+struct D3d11Receiver {
+    Handle pipe;
+    bool connected = false;
+    std::shared_ptr<Device> device;
+    uint64_t luid = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    UINT staging_w = 0, staging_h = 0;
+    DXGI_FORMAT staging_fmt = DXGI_FORMAT_UNKNOWN;
+    std::vector<uint8_t> pixels;
+};
+
+uint64_t d3d11_device_luid(ID3D11Device1 *device) {
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) ||
+        FAILED(dxgi->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetDesc(&desc))) return 0;
+    uint64_t value = 0;
+    memcpy(&value, &desc.AdapterLuid, sizeof(value));
+    return value;
+}
+}
+
+extern "C" uint64_t gw_d3d11_hardware_luid() {
+    auto dev = make_device();
+    if (!dev || !dev->device) return 0;
+    return d3d11_device_luid(dev->device.Get());
+}
+
+extern "C" void *gw_d3d11_receiver_new(const char *endpoint, uint64_t *luid_out) {
+    auto dev = make_device();
+    if (!dev || !dev->device) return nullptr;
+    uint64_t luid = d3d11_device_luid(dev->device.Get());
+    if (!luid) return nullptr;
+    std::wstring name; while (*endpoint) name += wchar_t(*endpoint++);
+    auto receiver = std::make_unique<D3d11Receiver>();
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;OW)", SDDL_REVISION_1, &descriptor, nullptr)) return nullptr;
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), descriptor, FALSE};
+    receiver->pipe.value = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &security);
+    LocalFree(descriptor);
+    if (receiver->pipe.value == INVALID_HANDLE_VALUE) return nullptr;
+    receiver->device = std::move(dev);
+    receiver->luid = luid;
+    if (luid_out) *luid_out = luid;
+    return receiver.release();
+}
+
+extern "C" void gw_d3d11_receiver_free(void *p) { delete static_cast<D3d11Receiver *>(p); }
+
+extern "C" int gw_d3d11_receive_bgra(void *p, uint32_t expected_server,
+    const uint8_t **out_bgra, uint32_t *width, uint32_t *height, uint64_t *sequence) {
+    auto receiver = static_cast<D3d11Receiver *>(p);
+    if (!receiver || !receiver->device) return -1;
+    if (!receiver->connected) {
+        if (!ConnectNamedPipe(receiver->pipe.value, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
+            return GetLastError() == ERROR_PIPE_LISTENING ? 0 : -1;
+        }
+        ULONG pid = 0;
+        if (!GetNamedPipeClientProcessId(receiver->pipe.value, &pid) || pid != expected_server) return -1;
+        receiver->connected = true;
+    }
+    Packet packet;
+    int ready = read_packet(receiver->pipe.value, &packet, sizeof(packet));
+    if (ready <= 0) return ready;
+    if (packet.magic_value != magic || packet.probe > 1 || !packet.width || !packet.height ||
+        packet.width > 8192 || packet.height > 8192 || packet.name[95]) return -1;
+
+    std::lock_guard lock(receiver->device->mutex);
+    ComPtr<ID3D11Texture2D> shared;
+    if (FAILED(receiver->device->device->OpenSharedResourceByName(
+            packet.name, DXGI_SHARED_RESOURCE_READ, IID_PPV_ARGS(&shared)))) return -1;
+    D3D11_TEXTURE2D_DESC desc{};
+    shared->GetDesc(&desc);
+    if (desc.Width != packet.width || desc.Height != packet.height || desc.MipLevels != 1 || desc.ArraySize != 1) return -1;
+
+    Ack ack; ack.probe = packet.probe; ack.sequence = packet.sequence;
+    if (packet.probe) {
+        if (desc.Width != 1 || desc.Height != 1 || desc.Format != DXGI_FORMAT_R32G32B32A32_UINT) return -1;
+        D3D11_TEXTURE2D_DESC sdesc = desc;
+        sdesc.Usage = D3D11_USAGE_STAGING; sdesc.BindFlags = 0; sdesc.MiscFlags = 0; sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> probe_staging;
+        if (FAILED(receiver->device->device->CreateTexture2D(&sdesc, nullptr, &probe_staging))) return -1;
+        receiver->device->context->CopyResource(probe_staging.Get(), shared.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(receiver->device->context->Map(probe_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1;
+        memcpy(ack.proof, mapped.pData, 16);
+        receiver->device->context->Unmap(probe_staging.Get(), 0);
+    } else {
+        if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return -1;
+        if (!receiver->staging || receiver->staging_w != desc.Width || receiver->staging_h != desc.Height || receiver->staging_fmt != desc.Format) {
+            D3D11_TEXTURE2D_DESC sdesc = desc;
+            sdesc.Usage = D3D11_USAGE_STAGING; sdesc.BindFlags = 0; sdesc.MiscFlags = 0; sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            receiver->staging.Reset();
+            if (FAILED(receiver->device->device->CreateTexture2D(&sdesc, nullptr, &receiver->staging))) return -1;
+            receiver->staging_w = desc.Width; receiver->staging_h = desc.Height; receiver->staging_fmt = desc.Format;
+        }
+        receiver->device->context->CopyResource(receiver->staging.Get(), shared.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(receiver->device->context->Map(receiver->staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1;
+        const size_t row_bytes = size_t(desc.Width) * 4;
+        receiver->pixels.resize(row_bytes * desc.Height);
+        const bool swap_rb = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+        for (UINT y = 0; y < desc.Height; ++y) {
+            const auto *src = static_cast<const uint8_t *>(mapped.pData) + size_t(y) * mapped.RowPitch;
+            auto *dst = receiver->pixels.data() + size_t(y) * row_bytes;
+            memcpy(dst, src, row_bytes);
+            if (swap_rb) {
+                for (UINT x = 0; x < desc.Width; ++x) std::swap(dst[size_t(x) * 4], dst[size_t(x) * 4 + 2]);
+            }
+        }
+        receiver->device->context->Unmap(receiver->staging.Get(), 0);
+        *out_bgra = receiver->pixels.data();
+        *width = desc.Width; *height = desc.Height; *sequence = packet.sequence;
+    }
+    if (!write_packet(receiver->pipe.value, &ack, sizeof(ack))) return -1;
+    return packet.probe ? 2 : 1;
+}

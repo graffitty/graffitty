@@ -13,6 +13,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub struct PaneTransfer<'a> {
+    pub anchor: &'a str,
+    pub keys: std::collections::BTreeSet<String>,
+    pub destination_tab: u64,
+    pub placement: graffitty_workspace_core::state::DropPlacement,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Document {
     version: u32,
@@ -77,12 +84,17 @@ impl Store {
             .unwrap_or_default()
     }
     #[cfg(test)]
-    fn sync(&mut self, name: &str, live: &[(u64, Window)]) -> Result<(), Error> {
+    pub(crate) fn sync(&mut self, name: &str, live: &[(u64, Window)]) -> Result<(), Error> {
         self.reconcile(name, live, false)
     }
     pub fn pane_rect(&self, workspace: &str, tab: u64, key: &str) -> Option<[f64; 4]> {
         let tab = self.workspaces.get(workspace)?.snapshot().layout.tabs.get(&tab)?;
         Some(tab.window(key)?.rect.map(f64::from))
+    }
+    /// Whether an edit made at `revision` still applies to this workspace
+    /// (see [`Authority::accepts`]).
+    pub fn accepts(&self, workspace: &str, revision: u64) -> bool {
+        self.workspaces.get(workspace).map_or(revision == 0, |owner| owner.accepts(revision))
     }
     pub fn revision(&self, workspace: &str) -> u64 {
         self.workspaces.get(workspace).map_or(0, |v| v.snapshot().revision)
@@ -134,24 +146,57 @@ impl Store {
         self.workspaces.insert(name.into(), next);
         Ok(state)
     }
+    /// [`Self::edit`] for a frontend's edit, replayed over the owner's
+    /// latest wire prunes when it was made before them (see
+    /// [`Authority::apply_live`]). `live` tells whether a wire key exists.
+    pub fn edit_live(&mut self, name: &str, revision: u64, edit: Edit, live: impl Fn(&str) -> bool) -> Result<Snapshot, Error> {
+        let mut next = self.workspaces.get(name).cloned().ok_or("Unknown workspace")?;
+        let state = next.apply_live(revision, edit, live).map_err(|e| e.to_string())?.clone();
+        self.persist(name, &state)?;
+        self.workspaces.insert(name.into(), next);
+        Ok(state)
+    }
+    /// The graph removed these wires: prune their routes in this workspace
+    /// only. Returns whether its layout changed.
+    pub fn prune_wires(&mut self, name: &str, removed: &std::collections::BTreeSet<String>) -> Result<bool, Error> {
+        if removed.is_empty() { return Ok(false); }
+        let Some(mut next) = self.workspaces.get(name).cloned() else { return Ok(false) };
+        let changed = next.prune_wires(removed).map_err(|e| e.to_string())?;
+        if changed { self.persist(name, next.snapshot())?; }
+        self.workspaces.insert(name.into(), next);
+        Ok(changed)
+    }
     /// Commit both sides before live PTY membership changes. A failed write
     /// leaves both in-memory authorities and their undo histories untouched.
-    pub fn transfer_tab(&mut self, source: &str, target: &str, tab: u64) -> Result<(), Error> {
+    pub fn transfer_tab(&mut self, source: &str, target: &str, tab: u64, pane: Option<&PaneTransfer>) -> Result<(), Error> {
         let old_source = self.workspaces.get(source).cloned().ok_or("Unknown source session")?;
         let old_target = self.workspaces.get(target).cloned();
         let mut from = old_source.clone();
         let mut to = old_target.clone().unwrap_or_default();
-        let layout = from.snapshot().layout.tabs.get(&tab).cloned().ok_or("Unknown source tab")?;
-        let settings = from.snapshot().tabs[&tab].clone();
-        let remaining: Vec<_> = from.snapshot().layout.tabs.iter().filter(|(id, _)| **id != tab)
+        // Stage the group on cloned authorities, using tab IDs absent on the opposite side.
+        let staged = if let Some(pane) = pane {
+            if from.snapshot().tabs.contains_key(&pane.destination_tab) || !to.snapshot().tabs.contains_key(&pane.destination_tab) {
+                return Err("Drop destination changed".into());
+            }
+            from.regroup(&pane.keys, tab, pane.destination_tab, pane.keys.len() > 1, None, None)?;
+            pane.destination_tab
+        } else { tab };
+        let layout = from.snapshot().layout.tabs.get(&staged).cloned().ok_or("Unknown source tab")?;
+        let settings = from.snapshot().tabs[&staged].clone();
+        let remaining: Vec<_> = from.snapshot().layout.tabs.iter().filter(|(id, _)| **id != staged)
             .flat_map(|(id, layout)| layout.windows.iter().cloned().map(move |w| (*id, w))).collect();
         let arriving: Vec<_> = to.snapshot().layout.tabs.iter()
             .flat_map(|(id, layout)| layout.windows.iter().cloned().map(move |w| (*id, w)))
             .chain(layout.windows.iter().cloned().map(|w| (tab, w))).collect();
         from.reconcile(&remaining)?;
         to.reconcile(&arriving)?;
-        to.apply(to.snapshot().revision, Edit::Tab { tab, layout, settings: Some(settings) })?;
-        to.apply(to.snapshot().revision, Edit::Activate { tab })?;
+        to.receive_tab(tab, layout, settings)?;
+        if let Some(pane) = pane {
+            to.regroup(&pane.keys, tab, pane.destination_tab, pane.keys.len() > 1, None,
+                Some((&pane.placement, pane.anchor)))?;
+        } else {
+            to.apply(to.snapshot().revision, Edit::Activate { tab })?;
+        }
         if remaining.is_empty() { self.workspaces.remove(source); }
         else { self.workspaces.insert(source.into(), from); }
         self.workspaces.insert(target.into(), to);
@@ -231,7 +276,7 @@ pub fn reconcile(server: &mut Server, name: &str, background: bool) -> Result<()
     sync_terminal_geometry(server, name)
 }
 
-/// A Chromium opened from a terminal outside the Main view (floating, stashed,
+/// A Chromium opened from a terminal outside the Main View (floating, stashed,
 /// a graph node, or in a floating tab) goes beside it, to its right, in the
 /// terminal's own layer, instead of tiling into Main. A terminal in Main keeps
 /// its Chromium in Main.
@@ -362,6 +407,43 @@ pub fn create_pane(
 mod tests {
     use super::*;
     #[test]
+    fn wire_prune_stays_in_its_workspace_and_keeps_a_stale_frontend_edit() {
+        let dir = std::env::temp_dir().join(format!("graffitty-wire-prune-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let descriptor = dir.join("server.json");
+        let mut store = Store::new(&descriptor, "epoch", false).unwrap();
+        let rect = [0., 0., 100., 80.];
+        store.sync("one", &[(1, Window::new("t1", rect))]).unwrap();
+        store.sync("two", &[(2, Window::new("t2", rect))]).unwrap();
+        // Both workspaces happen to route a wire with the same key.
+        for (name, tab) in [("one", 1), ("two", 2)] {
+            let current = store.snapshot(name);
+            let mut layout = current.layout.tabs[&tab].clone();
+            layout.graph_visual.reroutes.insert("bend".into(), graffitty_workspace_core::tiling::Reroute { position: [5., 5.] });
+            layout.graph_visual.routes.insert("t1/out>t3/in".into(), vec!["bend".into()]);
+            store.edit(name, current.revision, Edit::Tab { tab, layout, settings: None }).unwrap();
+        }
+        let two = store.snapshot("two");
+        let seen = store.snapshot("one");
+        let removed = ["t1/out>t3/in".to_string()].into();
+        assert!(store.prune_wires("one", &removed).unwrap());
+        assert!(!store.prune_wires("missing", &removed).unwrap());
+        assert_eq!(store.snapshot("two"), two, "another workspace keeps its route");
+        let pruned = store.snapshot("one").layout.tabs[&1].graph_visual.clone();
+        assert!(pruned.routes.is_empty() && pruned.reroutes.is_empty());
+        // A frontend moved its pane before it saw the prune.
+        assert!(store.accepts("one", seen.revision));
+        let mut moved = seen.layout.tabs[&1].clone();
+        moved.windows[0].rect[0] = 40.;
+        store.edit_live("one", seen.revision, Edit::Tab { tab: 1, layout: moved, settings: None }, |_| false).unwrap();
+        let reopened = Store::new(&descriptor, "epoch", false).unwrap();
+        let tab = &reopened.snapshot("one").layout.tabs[&1];
+        assert_eq!(tab.windows[0].rect[0], 40.);
+        assert_eq!(tab.graph_visual, pruned);
+        assert_eq!(reopened.snapshot("two"), two);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn tab_transfer_preserves_layout_and_rolls_back_failed_persistence() {
         let dir = std::env::temp_dir().join(format!("graffitty-transfer-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
@@ -375,12 +457,12 @@ mod tests {
         let backup = dir.join("backup.json");
         fs::rename(&store.path, &backup).unwrap();
         fs::create_dir(&store.path).unwrap();
-        assert!(store.transfer_tab("0", "1", 2).is_err());
+        assert!(store.transfer_tab("0", "1", 2, None).is_err());
         assert_eq!(store.snapshot("0"), before_source);
         assert_eq!(store.snapshot("1"), before_target);
         fs::remove_dir(&store.path).unwrap();
         fs::rename(backup, &store.path).unwrap();
-        store.transfer_tab("0", "1", 2).unwrap();
+        store.transfer_tab("0", "1", 2, None).unwrap();
         assert_eq!(store.snapshot("0").order, vec![1]);
         assert_eq!(store.snapshot("1").layout.tabs[&2], before_source.layout.tabs[&2]);
         assert_eq!(store.snapshot("1").order, vec![3, 2]);
@@ -389,6 +471,74 @@ mod tests {
         assert_eq!(reopened.snapshot("1"), store.snapshot("1"));
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn pane_transfer_commits_the_preview_to_both_sessions_or_neither() {
+        let dir = std::env::temp_dir().join(format!("graffitty-pane-transfer-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let descriptor = dir.join("server.json");
+        let mut store = Store::new(&descriptor, "epoch", false).unwrap();
+        let rect = [100., 100., 300., 200.];
+        store.sync("A", &[(1, Window::new("t1", rect)), (1, Window::new("t2", rect))]).unwrap();
+        store.sync("B", &[(3, Window::new("t3", rect))]).unwrap();
+        let before = (store.snapshot("A"), store.snapshot("B"));
+        let area = before.1.tabs[&3].area;
+        let mut drop = PaneTransfer {
+            anchor: "t2", keys: ["t2".into()].into(), destination_tab: 3,
+            placement: graffitty_workspace_core::state::DropPlacement {
+                area, point: [area[0] + area[2] * 0.9, area[1] + area[3] * 0.5],
+                rectangles: BTreeMap::new(), restore_main: false,
+            },
+        };
+        assert!(store.transfer_tab("A", "B", 1, Some(&drop)).is_err());
+        assert_eq!((store.snapshot("A"), store.snapshot("B")), before);
+        drop.placement.rectangles.insert("t2".into(), rect);
+        store.transfer_tab("A", "B", 1, Some(&drop)).unwrap();
+        let reopened = Store::new(&descriptor, "epoch", false).unwrap();
+        let (a, b) = (reopened.snapshot("A"), reopened.snapshot("B"));
+        assert_eq!(a.order, [1]);
+        assert_eq!(a.layout.tabs[&1].windows.len(), 1);
+        assert!(a.layout.tabs[&1].window("t1").is_some());
+        assert_eq!(b.order, [3]);
+        assert_eq!(b.layout.tabs[&3].focused, "t2");
+        let layout = b.layout.tabs[&3].clone().arrange(area);
+        assert!(layout["t3"][0] < layout["t2"][0]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn undo_in_receiver_preserves_transferred_group_routes() {
+        let dir = std::env::temp_dir().join(format!("graffitty-workspace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::new(&dir.join("server.json"), "epoch", false).unwrap();
+        let rect = [100., 100., 300., 200.];
+        store.sync("A", &[(1, Window::new("t1", rect)), (1, Window::new("t2", rect))]).unwrap();
+        store.sync("B", &[(3, Window::new("t3", rect))]).unwrap();
+        let source = store.snapshot("A");
+        let mut layout = source.layout.tabs[&1].clone();
+        let edge = "t1/out>t2/in";
+        layout.graph_visual.reroutes.insert("bend".into(), graffitty_workspace_core::tiling::Reroute { position: [125., 115.] });
+        layout.graph_visual.routes.insert(edge.into(), vec!["bend".into()]);
+        store.edit("A", source.revision, Edit::Tab { tab: 1, layout, settings: None }).unwrap();
+        let target = store.snapshot("B");
+        let area = target.tabs[&3].area;
+        store.edit("B", target.revision, Edit::Defaults { enabled: !target.layout.default_enabled }).unwrap();
+        let drop = PaneTransfer {
+            anchor: "t1", keys: ["t1".into(), "t2".into()].into(), destination_tab: 3,
+            placement: graffitty_workspace_core::state::DropPlacement {
+                area, point: [area[0] + area[2] * 0.9, area[1] + area[3] * 0.5],
+                rectangles: BTreeMap::from([("t1".into(), rect)]), restore_main: false,
+            },
+        };
+        store.transfer_tab("A", "B", 1, Some(&drop)).unwrap();
+        for edit in [Edit::Undo, Edit::Redo] {
+            let state = store.edit("B", store.snapshot("B").revision, edit).unwrap();
+            let tab = &state.layout.tabs[&3];
+            assert!(tab.window("t1").is_some() && tab.window("t2").is_some());
+            assert_eq!(tab.graph_visual.routes[edge], ["bend"]);
+            assert!(tab.graph_visual.reroutes.contains_key("bend"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn persisted_layout_is_private_and_scoped_to_its_owner_epoch() {
         let dir =

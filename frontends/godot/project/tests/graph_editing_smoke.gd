@@ -18,6 +18,7 @@ class View extends Control:
 	var pane_rects := {}
 	var panes := {}
 	var overview := true
+	var overview_fade := 1.0
 	var text_focus := false
 	func has_text_focus() -> bool: return text_focus
 	var navigation_center := Vector2.ZERO
@@ -28,6 +29,7 @@ class View extends Control:
 	func _cancel_main_magnet() -> void: pass
 	# No panels or popups cover this view, and no pane resize border is hit.
 	func graph_pointer_allowed(_point: Vector2) -> bool: return true
+	func covered_tile(_key: String) -> bool: return false
 	func resize_window_at(_point: Vector2, _touch := false) -> String: return ""
 	func window_at(point: Vector2) -> String:
 		for key in pane_rects:
@@ -153,11 +155,8 @@ func run() -> void:
 	check(graph.edges["t0/out>t1/in"].muted, "Undo preserves conflicting external changes")
 	# Source-derived topology: shared output cuts and downstream mute propagation.
 	var topology := preload("res://scenes/GraphVisualTopology.gd")
-	var data := {"routes": {}, "groups": []}
-	data.groups = [{"id": "frame:old", "name": "Old"}]
-	data.parents = {"a": "frame:old"}
-	topology.normalize(data)
-	check(not data.has("groups") and not data.has("parents"), "Legacy frame metadata is retired")
+	var data := {"routes": {}}
+	topology.ensure(data)
 	var edges := {
 		"a>b": {"from": "a", "to": "b", "muted": false},
 		"a>c": {"from": "a", "to": "c", "muted": true},
@@ -167,7 +166,7 @@ func run() -> void:
 	var cuts: Array = []
 	for segment in segments:
 		if segment.from == "a": cuts.append({"segment": segment, "position": Vector2(100, 100 if segment.to == "b" else 200)})
-	var inserted := topology.insert_cuts(data, cuts)
+	var inserted := topology.insert_reroutes(data, edges, cuts)
 	check(inserted.size() == 1 and data.routes["a>b"] == data.routes["a>c"], "Intersected fan-out shares one reroute per output socket")
 	var reroute: String = inserted[0]
 	check(data.reroutes[reroute].position == Vector2(100, 150), "Shared reroute uses mean intersection location")

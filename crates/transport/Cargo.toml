@@ -12,6 +12,7 @@ chromium-video = ["dep:graffitty-chromium-video"]
 [dependencies]
 graffitty-session-transport = { path = "ipc" }
 graffitty-remote-auth = { path = "auth" }
+graffitty-video-datagram = { path = "datagram" }
 graffitty-protocol = { path = "../protocol" }
 graffitty-chromium-video = { path = "chromium-video", optional = true }
 anyhow = "1"

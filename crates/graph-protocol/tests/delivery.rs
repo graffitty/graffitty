@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc};
 fn event() -> Event {
     serde_json::from_value(
         json!({"type":"message","event_id":"event-1","run_id":"run-1",
-        "source":"t1","target":"t2","source_port":"out","target_port":"in","text":"hello",
+        "source":"t1","source_agent":"Pi, claude-opus-5.5","target":"t2","source_port":"out","target_port":"in","text":"hello",
         "sessions":[{"provider":"codex","id":"session-1"}],"future_field":{"keep":true}}),
     )
     .unwrap()
@@ -15,6 +15,7 @@ fn event() -> Event {
 
 #[test]
 fn forward_precedes_ack_and_session_ends_on_drop() {
+    assert_eq!(event().source_agent.as_deref(), Some("Pi, claude-opus-5.5"));
     let calls = Rc::new(RefCell::new(Vec::new()));
     let captured = calls.clone();
     let session = Session::start(

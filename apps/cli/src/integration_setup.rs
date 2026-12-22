@@ -1,4 +1,5 @@
 //! One-time, per-provider-home integration setup. Never replace unrelated settings.
+pub(crate) mod agy_hooks;
 use crate::platform::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -11,24 +12,42 @@ use std::{
     path::Path,
 };
 
+// A provider daemon may start with only system directories in PATH. Resolve
+// at hook time so the same account also works after moving the application.
+#[cfg(unix)]
+const HOOK_RUNNER: &str = r#"gft_bin="${GRAFFITTY_BIN:-}"; if [ ! -x "$gft_bin" ]; then if command -v gft >/dev/null 2>&1; then gft_bin=gft; elif [ -x "$HOME/.local/bin/gft" ]; then gft_bin="$HOME/.local/bin/gft"; else exit 0; fi; fi; "$gft_bin""#;
+#[cfg(not(unix))]
+const HOOK_RUNNER: &str = "gft";
+
 fn owned(hook: &Value, provider: &str) -> bool {
     hook["command"].as_str().is_some_and(|s| {
-        s.starts_with("gft internal agent-hook-integrate ")
-            && s.ends_with(&format!(" --provider {provider}"))
+        // Recognize the bare command during repair/removal without matching
+        // unrelated user scripts that merely mention Graffitty.
+        s.strip_prefix(HOOK_RUNNER).or_else(|| s.strip_prefix("gft"))
+            .is_some_and(|args| args.starts_with(" internal agent-hook-integrate ")
+                && args.ends_with(&format!(" --provider {provider}")))
     })
 }
+
 fn command(provider: &str, action: &str) -> String {
-    // Resolve the current installation through PATH in every provider shell.
-    format!("gft internal agent-hook-integrate {action} --provider {provider}")
+    format!("{HOOK_RUNNER} internal agent-hook-integrate {action} --provider {provider}")
 }
 
 pub fn install(args: Integrate) -> Result<()> {
     if args.status && (args.apply || args.remove) {
         return Err("--status cannot be combined with --apply or --remove".into());
     }
+    if args.home.as_deref().is_some_and(|path| !Path::new(path).is_absolute()) {
+        return Err("--home requires an absolute agent configuration directory".into());
+    }
+    if matches!(args.provider.as_str(), "agy" | "antigravity") {
+        let root = crate::agy::profile_home(args.home.as_deref())?;
+        return agy_hooks::configure(&root, args.apply, args.status, args.remove);
+    }
     if args.provider == "pi" { return crate::pi::install(args); }
     if args.provider == "opencode" { return crate::opencode::install(args); }
-    let logical_home = crate::agent_bridge::provider_home(&args.provider);
+    let logical_home = args.home.as_deref().map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::agent_bridge::provider_home(&args.provider));
     // Preview/status must not create the provider directory, a lock, or a backup.
     let home = resolved_path(&logical_home)?;
     let mut codex_sources = vec![home.join("config.toml")];
@@ -79,11 +98,7 @@ pub fn install(args: Integrate) -> Result<()> {
         return if ready {
             Ok(())
         } else {
-            Err(format!(
-                "Preview setup with `gft integrate agent {}`; use --apply to install or repair",
-                args.provider
-            )
-            .into())
+            Err("Remove --status to preview the changes or replace it with --apply to install or repair.".into())
         };
     }
     let updated = if args.provider == "claude" {
@@ -121,11 +136,7 @@ pub fn install(args: Integrate) -> Result<()> {
         println!("New config; no original file to back up.");
     }
     if !args.apply {
-        println!(
-            "No files changed. Apply with: gft integrate agent {}{} --apply",
-            args.provider,
-            if args.remove { " --remove" } else { "" }
-        );
+        println!("No files changed. Repeat the same command with --apply.");
         return Ok(());
     }
     write_config(&path, original.as_deref(), &updated)?;

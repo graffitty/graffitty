@@ -12,4 +12,4 @@ Hold the right mouse button and drag horizontally and vertically to center the s
 
 ## Worlds and reset
 
-Choose View → Fit to Main Area. It must reset pan and zoom, keeping BETA stashed. From Main, right-drag directly back to BETA without first using Overview. Repeat close inspection in Bistro (night). PIDs, tab membership, and stashed rectangles must survive. Overview remains a fit-all command, and Main area always provides a way home. Finally, double-click BETA’s compact Overview title: its pane must open at readable scale, restoring its full header controls without moving or unstashing it.
+Choose View → Fit to Main View. It must reset pan and zoom, keeping BETA stashed. From Main, right-drag directly back to BETA without first using Overview. Repeat close inspection in Bistro (night). PIDs, tab membership, and stashed rectangles must survive. Overview remains a fit-all command, and Main area always provides a way home. Finally, double-click BETA’s compact Overview title: its pane must open at readable scale, restoring its full header controls without moving or unstashing it.

@@ -84,7 +84,7 @@ func test_all_keeps_functional_pane_physics_and_typing_pin() -> void:
 	view._typing_tab = 3
 	view._pane_zoom.pulse("t1", 10)
 	Actions.settle().call(host)
-	expect(view._pane_zoom.remaining == 0.0, "All settles decorative pane zoom")
+	expect(view._pane_zoom.remaining() == 0.0, "All settles decorative pane zoom")
 	expect(view.physics_typing and view._typing_tab == 3, "All preserves the functional typing pin and physics activity")
 	var release: Callable = Actions.disable().call(host)
 	expect(view.physics_typing, "Persistent all also leaves pane physics alone")

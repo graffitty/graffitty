@@ -10,12 +10,21 @@ static func transport(host: Node) -> Node:
 	return connection.owners.get(host.active_session_id, connection.selected) if "owners" in connection else connection
 
 static func signature(host: Node) -> String:
+	var sessions_open := preload("res://scenes/session/SessionsDialog.gd").find(host) != null
 	var peer := transport(host)
-	if peer == null: return ""
-	return JSON.stringify([peer.get_instance_id(), peer.workspace, peer.connected, peer.available_sessions])
+	if peer == null: return JSON.stringify([sessions_open])
+	return JSON.stringify([sessions_open, peer.get_instance_id(), peer.workspace, peer.connected, peer.available_sessions])
+
+static func panel_entry(menu: String) -> Dictionary:
+	return {
+		"label": menu + "::Sessions Panel",
+		"action": "AllSessions",
+		"checked": func(h): return preload("res://scenes/session/SessionsDialog.gd").find(h) != null,
+		"command_line": menu == "Sessions",
+	}
 
 static func entries(host: Node) -> Array[Dictionary]:
-	var result: Array[Dictionary] = [{"label": "Sessions::All Sessions…", "action": "AllSessions"}]
+	var result: Array[Dictionary] = [panel_entry("Sessions")]
 	var client: Node = DesktopView.owner_of(host)
 	if host.server_chooser.is_valid():
 		result.append({"label": "Sessions::Servers…", "action": func(h): h.server_chooser.call()})
@@ -67,7 +76,7 @@ static func order(entries: Array[Dictionary]) -> Array[Dictionary]:
 			live.append(entry)
 		elif label in ["Sessions::Servers…", "Sessions::Return to This Computer"] or label.begins_with("Sessions::Remote Access"):
 			remote.append(entry)
-		elif label in ["Sessions::Save checkpoint", "Sessions::Save checkpoint and quit"] or label.begins_with("Sessions::Resume manual checkpoint::") or label.begins_with("Sessions::Resume auto checkpoint::"):
+		elif label in ["Sessions::Save checkpoint"] or label.begins_with("Sessions::Resume manual checkpoint::") or label.begins_with("Sessions::Resume auto checkpoint::"):
 			checkpoints.append(entry)
 		else:
 			other.append(entry)

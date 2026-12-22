@@ -22,11 +22,11 @@ func play() -> void:
 	var saved_zoom: float=view.navigation_zoom
 	check(view.overview,"Actual View menu enters Overview")
 	picture(host,"workspace-overview")
-	await menu("View::Fit to Main Area")
+	await menu("View::Fit to Main View")
 	await camera_at_rest()
 	check(view.navigation_zoom!=saved_zoom,"Actual Fit control changes projection")
 	picture(host,"workspace-fit")
-	await menu("View::Fit to Main Area")
+	await menu("View::Fit to Main View")
 	await camera_at_rest()
 	check(view.navigation_center.distance_to(saved_center)<.001 and absf(view.navigation_zoom-saved_zoom)<.00001,"Repeated Fit restores exact saved Overview")
 	check(host.sessions.keys()==ids and terminal.get_shell_pid()==pid,"Overview and Fit preserve original pane and shell")

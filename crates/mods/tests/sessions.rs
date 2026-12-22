@@ -1,8 +1,9 @@
 //! Sessions rows reorder within a server; a row drag never requests a merge.
 use graffitty_mods::engine::Button;
 use graffitty_mods::Request;
-use graffitty_mods::{Hit, Mods, MonospaceMeasure, Options, PointerEvent};
+use graffitty_mods::{Color, Draw, Frame, Hit, Mods, MonospaceMeasure, Options, PointerEvent};
 use serde_json::json;
+use std::collections::HashMap;
 
 fn frame(mods: &mut Mods, copy: u64) -> Vec<Hit> {
     mods.frame(copy, (360.0, 500.0), &mut MonospaceMeasure)
@@ -28,6 +29,7 @@ fn drag(mods: &mut Mods, copy: u64, from: (f32, f32), to: (f32, f32)) {
             x: from.0,
             y: from.1,
             button: Button::Left,
+            click_count: 1,
         },
     );
     mods.pointer(copy, PointerEvent::Move { x: to.0, y: to.1 });
@@ -76,6 +78,7 @@ fn right_click_opens_session_menu_without_renaming_or_switching() {
                 x,
                 y,
                 button: Button::Right,
+                click_count: 1,
             },
         );
         mods.pointer(
@@ -163,4 +166,333 @@ fn reorder_is_shared_by_panel_copies_and_never_merges_sessions() {
             "session-remote-$1"
         ]
     );
+}
+
+fn render_frame(mods: &mut Mods, copy: u64) -> Frame {
+    mods.frame(copy, (360.0, 500.0), &mut MonospaceMeasure)
+        .unwrap()
+}
+
+fn click(mods: &mut Mods, copy: u64, at: (f32, f32)) {
+    mods.pointer(
+        copy,
+        PointerEvent::Down {
+            x: at.0,
+            y: at.1,
+            button: Button::Left,
+            click_count: 1,
+        },
+    );
+    mods.pointer(
+        copy,
+        PointerEvent::Up {
+            x: at.0,
+            y: at.1,
+            button: Button::Left,
+        },
+    );
+}
+
+fn highlighted(frame: &Frame, key: &str, selected: Color) -> bool {
+    let rect = frame.hits.iter().find(|h| h.key == key).unwrap().rect;
+    frame.draws.iter().any(|draw| {
+        matches!(draw, Draw::Rect { rect: r, color, .. } if *r == rect && *color == selected)
+    })
+}
+
+fn setup_sessions_mod() -> (Mods, u64, Color) {
+    let mut mods = Mods::new(Options {
+        state_dir: None,
+        log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    })
+    .unwrap();
+    mods.set_theme(json!({
+        "foreground": "#ffffff",
+        "dim": "#888888",
+        "selected": "#333333",
+        "hover": "#444444",
+        "accent": "#aabbcc",
+        "connected": "#00ff00",
+        "raised": "#555555"
+    }));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontends/godot/project/mods/sessions");
+    let copy = mods.load(&folder, json!({})).unwrap();
+    let selected = Color::parse("#333333", &HashMap::new()).unwrap();
+    (mods, copy, selected)
+}
+
+#[test]
+fn sessions_panel_switch_feedback_highlights_pending_supersedes_and_shows_failure() {
+    let (mut mods, copy, selected) = setup_sessions_mod();
+    let peer = "wss://peer.example";
+    mods.publish(
+        "sessions",
+        json!([{
+            "id": peer,
+            "name": "Remote fixture",
+            "local": false,
+            "connected": true,
+            "saved": true,
+            "platform": "linux",
+            "progress": "",
+            "sessions": [
+                {"id": "$1", "name": "first", "viewing": false},
+                {"id": "$2", "name": "second", "viewing": true},
+                {"id": "$3", "name": "third", "viewing": false},
+                {"id": "$4", "name": "fourth", "viewing": false}
+            ]
+        }]),
+    );
+    let initial = render_frame(&mut mods, copy);
+    let shown = mods.texts(copy);
+    for expected in ["Remote fixture", "first", "fourth", "$2", "+ Add server"] {
+        assert!(
+            shown.iter().any(|text| text == expected),
+            "missing {expected:?} in {shown:?}"
+        );
+    }
+    assert!(initial.hits.iter().any(|h| h.key == "add-server"));
+    assert!(highlighted(&initial, "session-wss://peer.example-$2", selected));
+    assert!(!highlighted(&initial, "session-wss://peer.example-$3", selected));
+
+    // Clicking "+ Add server" opens the Servers manager.
+    click(&mut mods, copy, point(&initial.hits, "add-server"));
+    assert!(matches!(
+        mods.take_requests().as_slice(),
+        [Request::Run { name, .. }] if name == "OpenServers"
+    ));
+
+    // Clicking a session row requests SelectSession on that server.
+    click(&mut mods, copy, point(&initial.hits, "session-wss://peer.example-$3"));
+    assert!(matches!(
+        mods.take_requests().as_slice(),
+        [Request::Run { name, args, .. }]
+            if name == "SelectSession" && *args == json!({"server": peer, "session": "$3"})
+    ));
+
+    // A pending switch immediately highlights the target row with no "Opening" status text.
+    mods.publish("sessions_pending", json!({"server": peer, "session": "$3"}));
+    mods.publish("sessions_status", json!(""));
+    let pending = render_frame(&mut mods, copy);
+    assert!(highlighted(&pending, "session-wss://peer.example-$3", selected));
+    assert!(!highlighted(&pending, "session-wss://peer.example-$2", selected));
+    assert!(!mods.texts(copy).iter().any(|t| t.contains("Opening")));
+    assert!(!pending.hits.iter().any(|h| h.key == "status"));
+
+    // Superseding the switch moves the highlight to the latest target with no error status.
+    mods.publish("sessions_pending", json!({"server": peer, "session": "$2"}));
+    mods.publish("sessions_status", json!(""));
+    let superseded = render_frame(&mut mods, copy);
+    assert!(highlighted(&superseded, "session-wss://peer.example-$2", selected));
+    assert!(!highlighted(&superseded, "session-wss://peer.example-$3", selected));
+    assert!(!mods.texts(copy).iter().any(|t| t.contains("Could not switch")));
+
+    // Starting another pending switch highlights $3 before failure clears pending back to $2.
+    mods.publish("sessions_pending", json!({"server": peer, "session": "$3"}));
+    let retrying = render_frame(&mut mods, copy);
+    assert!(highlighted(&retrying, "session-wss://peer.example-$3", selected));
+    assert!(!highlighted(&retrying, "session-wss://peer.example-$2", selected));
+
+    // Failure clears pending, restores the displayed session highlight, and shows the error text.
+    mods.publish("sessions_pending", json!(null));
+    mods.publish("sessions_status", json!("Could not switch session"));
+    let failed = render_frame(&mut mods, copy);
+    assert!(highlighted(&failed, "session-wss://peer.example-$2", selected));
+    assert!(!highlighted(&failed, "session-wss://peer.example-$3", selected));
+    assert!(failed.hits.iter().any(|h| h.key == "status"));
+    assert!(mods.texts(copy).iter().any(|t| t == "Could not switch session"));
+}
+
+#[test]
+fn sessions_panel_header_actions_fold_disconnect_progress_and_compact_ids() {
+    let (mut mods, copy, _selected) = setup_sessions_mod();
+    let peer = "wss://peer.example";
+    let connected_peer = json!({
+        "id": peer,
+        "name": "Remote fixture",
+        "local": false,
+        "connected": true,
+        "saved": true,
+        "platform": "linux",
+        "progress": "",
+        "sessions": [
+            {"id": "$1", "name": "first", "viewing": true},
+            {"id": "$2", "name": "second", "viewing": false},
+            {"id": "$3", "name": "third", "viewing": false},
+            {"id": "$4", "name": "fourth", "viewing": false}
+        ]
+    });
+    mods.publish("sessions", json!([connected_peer.clone()]));
+    let hits = render_frame(&mut mods, copy).hits;
+
+    // Header '+' emits NewSession without folding the group.
+    click(&mut mods, copy, point(&hits, "new-wss://peer.example"));
+    assert!(matches!(
+        mods.take_requests().as_slice(),
+        [Request::Run { name, args, .. }]
+            if name == "NewSession" && *args == json!({"server": peer})
+    ));
+    let _ = render_frame(&mut mods, copy);
+    assert!(mods.texts(copy).iter().any(|t| t == "first"));
+
+    // Clicking the header folds its sessions, and clicking again unfolds them.
+    let header_rect = hits
+        .iter()
+        .find(|h| h.key == "server-wss://peer.example")
+        .unwrap()
+        .rect;
+    let header_click = (header_rect.x + 12.0, header_rect.y + header_rect.h / 2.0);
+    click(&mut mods, copy, header_click);
+    assert!(mods.take_requests().is_empty());
+    let _ = render_frame(&mut mods, copy);
+    let folded_texts = mods.texts(copy);
+    assert!(folded_texts.iter().any(|t| t == "Remote fixture"));
+    assert!(!folded_texts.iter().any(|t| t == "first"));
+
+    click(&mut mods, copy, header_click);
+    let _ = render_frame(&mut mods, copy);
+    assert!(mods.texts(copy).iter().any(|t| t == "first"));
+
+    // Adding a saved server immediately exposes it with a Connect action.
+    mods.publish(
+        "sessions",
+        json!([
+            connected_peer.clone(),
+            {
+                "id": "wss://saved.example",
+                "name": "Saved fixture",
+                "local": false,
+                "connected": false,
+                "saved": true,
+                "platform": "linux",
+                "progress": "",
+                "sessions": []
+            }
+        ]),
+    );
+    let hits = render_frame(&mut mods, copy).hits;
+    let shown = mods.texts(copy);
+    assert!(shown.iter().any(|t| t == "Saved fixture"));
+    assert!(shown.iter().any(|t| t == "Connect"));
+    click(&mut mods, copy, point(&hits, "connect-wss://saved.example"));
+    assert!(matches!(
+        mods.take_requests().as_slice(),
+        [Request::Run { name, args, .. }]
+            if name == "ConnectServer" && *args == json!({"server": "wss://saved.example"})
+    ));
+
+    // Disconnecting a server replaces stale sessions with Connect, while SSH startup progress
+    // replaces Connect with a non-clickable progress row.
+    mods.publish(
+        "sessions",
+        json!([
+            {
+                "id": peer,
+                "name": "Remote fixture",
+                "local": false,
+                "connected": false,
+                "saved": true,
+                "platform": "linux",
+                "progress": "",
+                "sessions": []
+            },
+            {
+                "id": "ssh://fixture",
+                "name": "Development server",
+                "local": false,
+                "connected": false,
+                "saved": true,
+                "platform": "linux",
+                "progress": "Checking SSH connection…",
+                "sessions": []
+            }
+        ]),
+    );
+    let hits = render_frame(&mut mods, copy).hits;
+    let shown = mods.texts(copy);
+    assert!(hits.iter().any(|h| h.key == "connect-wss://peer.example"));
+    assert!(shown.iter().any(|t| t == "Connect"));
+    assert!(!shown.iter().any(|t| t == "first"));
+    assert!(shown.iter().any(|t| t == "Checking SSH connection…"));
+    click(&mut mods, copy, point(&hits, "connect-ssh://fixture"));
+    assert!(
+        mods.take_requests().is_empty(),
+        "SSH start-up progress row must not fire ConnectServer"
+    );
+
+    // Compact mode shows numeric session IDs without names or the Add server footer.
+    mods.publish("sessions", json!([connected_peer]));
+    mods.set_props(copy, json!({"compact": true}));
+    let compact = render_frame(&mut mods, copy);
+    let shown = mods.texts(copy);
+    assert!(shown.iter().any(|t| t == "1"));
+    assert!(shown.iter().any(|t| t == "4"));
+    assert!(!shown.iter().any(|t| t == "first"));
+    assert!(!compact.hits.iter().any(|h| h.key == "add-server"));
+}
+
+#[test]
+fn sessions_panel_draws_platform_icons_with_monitor_fallback() {
+    let (mut mods, copy, _selected) = setup_sessions_mod();
+    let expected = [
+        ("wss://mac.example", "macos", "os-macos.svg"),
+        ("wss://win.example", "windows", "os-windows.svg"),
+        ("wss://lin.example", "linux", "os-linux.svg"),
+        ("wss://empty.example", "", "monitor.svg"),
+        ("wss://unknown.example", "freebsd", "monitor.svg"),
+    ];
+    let groups: Vec<_> = expected
+        .iter()
+        .map(|(id, platform, _)| {
+            json!({
+                "id": id,
+                "name": id,
+                "local": false,
+                "connected": false,
+                "saved": true,
+                "platform": platform,
+                "progress": "",
+                "sessions": []
+            })
+        })
+        .collect();
+    mods.publish("sessions", json!(groups));
+
+    for compact in [false, true] {
+        mods.set_props(copy, json!({"compact": compact}));
+        let rendered = render_frame(&mut mods, copy);
+        for (id, platform, icon) in expected {
+            let key = format!("server-{id}");
+            let header = rendered
+                .hits
+                .iter()
+                .find(|h| h.key == key)
+                .unwrap_or_else(|| panic!("missing header hit {key} (compact={compact})"))
+                .rect;
+            let icons: Vec<&str> = rendered
+                .draws
+                .iter()
+                .filter_map(|draw| match draw {
+                    Draw::Svg { rect, path, .. }
+                        if rect.x >= header.x - 0.5
+                            && rect.y >= header.y - 0.5
+                            && rect.x + rect.w <= header.x + header.w + 0.5
+                            && rect.y + rect.h <= header.y + header.h + 0.5
+                            && path != "chevron-down.svg"
+                            && path != "chevron-right.svg" =>
+                    {
+                        Some(path.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                icons,
+                vec![icon],
+                "platform {platform:?} (compact={compact}) should draw {icon}"
+            );
+        }
+    }
 }

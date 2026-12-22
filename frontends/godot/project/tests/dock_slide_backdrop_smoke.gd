@@ -142,8 +142,8 @@ func fold_case(host: Host, dock_layer: CanvasLayer, space: Space, rendering: boo
 	for i in 10:
 		if slide._captured: break
 		await process_frame
-	check(captures[0] == 1 and slide._tween == null and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED, "Fold: after its first frame the workspace image holds and the edge waits")
-	check(slide._hidden and slide._target == FOLDED and slide._visual == RESERVED, "Fold: the slide shrinks from the wide sidebar to its rail")
+	check(captures[0] == 1 and slide._path == null and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED, "Fold: after its first frame the workspace image holds and the edge waits")
+	check(slide._target == FOLDED and slide._visual == RESERVED, "Fold: the slide shrinks from the wide sidebar to its rail")
 	world.foreground.color = Color(0, 1, 0)
 	if rendering:
 		var held := await frame()
@@ -151,14 +151,14 @@ func fold_case(host: Host, dock_layer: CanvasLayer, space: Space, rendering: boo
 		check(pixel_error(at(held, center), Color(1, 0, 1)) < 0.03, "Fold: a held frame keeps the workspace as displayed, never a half-reflowed one")
 	slide._held_since = Time.get_ticks_msec()
 	for i in 3: await process_frame
-	check(slide._held_since >= 0 and slide._tween == null, "Fold: the hold lasts until layout_applied")
+	check(slide._held_since >= 0 and slide._path == null, "Fold: the hold lasts until layout_applied")
 	host.session_backend.ready = true
 	for i in 200:
 		if slide._held_since < 0: break
 		await process_frame
-	check(slide._held_since < 0 and slide._tween != null and slide._layout == FOLDED, "Fold: on layout_applied the edge moves over the live reflowed workspace")
+	check(slide._held_since < 0 and slide._path != null and slide._layout == FOLDED, "Fold: on layout_applied the edge moves over the live reflowed workspace")
 	check(host.workspace_view.camera_travel == Vector4.ZERO, "Fold: the world camera keeps its eye")
-	slide._tween.kill()
+	slide.set_process(false)
 	slide._draw_insets(FOLD_MIDWAY)
 	var main_rect: Rect2 = slide._main.get_global_rect()
 	check(main_rect.is_equal_approx(Rect2(slide.global_position + Vector2(FOLD_MIDWAY.x, FOLD_MIDWAY.z), slide.size - Vector2(FOLD_MIDWAY.x + FOLD_MIDWAY.y, FOLD_MIDWAY.z + FOLD_MIDWAY.w))), "Fold: the workspace fills the area the moving edge leaves")
@@ -171,12 +171,12 @@ func fold_case(host: Host, dock_layer: CanvasLayer, space: Space, rendering: boo
 	# slide back to the wide sidebar from where the edge is.
 	space._reserved = RESERVED
 	slide.play_to(RESERVED)
-	check(slide._tween == null and slide._held_since >= 0 and captures[0] == 1 and not slide._hidden and slide._visual == FOLD_MIDWAY, "Fold: a reversal mid-way holds the frame and turns back from the current edge")
+	check(slide._path == null and slide._held_since >= 0 and captures[0] == 1 and slide._target == RESERVED and slide._visual == FOLD_MIDWAY, "Fold: a reversal mid-way holds the frame and turns back from the current edge")
 	host.session_backend.ready = true
 	for i in 200:
 		if slide._held_since < 0: break
 		await process_frame
-	check(slide._tween != null and slide._layout == RESERVED, "Fold: the reversal unfolds over the reflowed workspace")
+	check(slide._path != null and slide._layout == RESERVED, "Fold: the reversal unfolds over the reflowed workspace")
 	slide.release_panels()
 	slide.free()
 
@@ -221,7 +221,7 @@ func run() -> void:
 		for i in 10:
 			if slide._captured: break
 			await process_frame
-		check(captures[0] == 1 and slide._tween == null and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED, "After its first frame the slide holds that image and the docks wait" + description)
+		check(captures[0] == 1 and slide._path == null and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED, "After its first frame the slide holds that image and the docks wait" + description)
 		# The server reflows the workspace for the new reservation.
 		world.foreground.color = Color(0, 1, 0)
 		if rendering:
@@ -231,28 +231,27 @@ func run() -> void:
 		# Restart the hold clock: a rendered frame above may take a while.
 		slide._held_since = Time.get_ticks_msec()
 		for i in 3: await process_frame
-		check(slide._held_since >= 0 and slide._tween == null, "The hold lasts until layout_applied" + description)
+		check(slide._held_since >= 0 and slide._path == null, "The hold lasts until layout_applied" + description)
 		var timeouts: int = Transition.hold_timeouts
 		slide._held_since = Time.get_ticks_msec()
 		if opacity == 1.0:
 			host.session_backend.ready = true
 		var waited := Time.get_ticks_msec()
-		for i in 200:
-			if slide._held_since < 0: break
+		while slide._held_since >= 0 and Time.get_ticks_msec() - waited < 2000:
 			await process_frame
 		waited = Time.get_ticks_msec() - waited
 		if opacity == 1.0:
 			check(slide._held_since < 0 and waited < 90 and Transition.hold_timeouts == timeouts, "The slide resumes on layout_applied (%d ms)%s" % [waited, description])
 		else:
 			check(slide._held_since < 0 and waited >= 50 and Transition.hold_timeouts == timeouts + 1, "Without layout_applied the hold ends after HOLD_SECONDS and is counted (%d ms)%s" % [waited, description])
-		check(slide._tween != null and slide._tween.is_running() and slide._workspace.render_target_update_mode == SubViewport.UPDATE_ALWAYS and slide._layout == Vector4.ZERO, "Resumed, the docks move over the live final workspace" + description)
+		check(slide._path != null and slide.is_processing() and slide._workspace.render_target_update_mode == SubViewport.UPDATE_ALWAYS and slide._layout == Vector4.ZERO, "Resumed, the docks move over the live final workspace" + description)
 		if rendering:
 			var moving := await frame()
 			var scale := Vector2(moving.get_size()) / root.get_visible_rect().size
 			var center: Vector2 = slide._main.get_global_rect().get_center()
 			check(pixel_error(moving.get_pixelv(Vector2i(center * scale)), Color(0, 1, 0)) < 0.03, "The first moving frame already shows the reflowed workspace" + description)
 		world.foreground.color = Color(1, 0, 1)
-		slide._tween.kill()
+		slide.set_process(false)
 		slide._draw_insets(MIDWAY)
 		var main_rect: Rect2 = slide._main.get_global_rect()
 		var bounds := space.bounds()
@@ -280,7 +279,7 @@ func run() -> void:
 		# Cmd+B again mid-slide: hold the frame on screen for the new edit,
 		# without a second capture.
 		slide.play(false)
-		check(slide._tween == null and slide._held_since >= 0 and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED and captures[0] == 1 and slide._layout == Vector4.ZERO, "A reversal holds the frame on screen without recapturing" + description)
+		check(slide._path == null and slide._held_since >= 0 and slide._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED and captures[0] == 1 and slide._layout == Vector4.ZERO, "A reversal holds the frame on screen without recapturing" + description)
 		slide.release_panels()
 		slide.free()
 	await fold_case(host, dock_layer, space, rendering)

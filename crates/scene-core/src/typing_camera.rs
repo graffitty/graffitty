@@ -114,6 +114,14 @@ impl TypingCamera {
         (f64::from(self.rng) / 4294967295.0 * 2.0 - 1.0) as f32
     }
 
+    /// Cursor, pane and viewport share the same coordinates. Zoom is relative
+    /// to that view, including any manual navigation already applied.
+    pub fn framing_tilt(&self, cursor: Vec2, viewport: Vec2, zoom: f32, limit: f32) -> Vec2 {
+        let framed = self.follow_target(cursor, viewport, zoom, self.cursor_anchor_set, Vec2::ZERO);
+        let lean = ((cursor - framed) * 2.0 * zoom / viewport).clamp(Vec2::splat(-1.0), Vec2::ONE);
+        -lean * limit
+    }
+
     pub fn follow_target(
         &self,
         cursor: Vec2,
@@ -281,16 +289,8 @@ impl TypingCamera {
         if self.visible_rect.is_some() {
             self.render_pan = self.render_pan.clamp(low, high);
         }
-        let framed = self.follow_target(
-            cursor,
-            viewport,
-            self.target_zoom,
-            self.cursor_anchor_set,
-            Vec2::ZERO,
-        );
-        let lean = ((cursor - framed) * 2.0 * self.target_zoom / viewport)
-            .clamp(Vec2::splat(-1.0), Vec2::ONE);
-        self.tilt = decay_vec(self.tilt, -lean * tilt_limit, dt, transition_decay);
+        let tilt = self.framing_tilt(cursor, viewport, self.target_zoom, tilt_limit);
+        self.tilt = decay_vec(self.tilt, tilt, dt, transition_decay);
         if !typing && self.tilt.length_squared() < 1e-10 {
             // Residual exponential tilt changes the exact camera transform
             // indefinitely, keeping the scenery cache dirty after motion is
@@ -363,6 +363,32 @@ fn pane_follow(
     }
 }
 
+/// How much of a camera step of `step` seconds, taken `since` seconds after
+/// the last key, is typing and how much idles past `idle_after`:
+/// `(typing, idle)`, summing to `step`. A step that crosses `idle_after`
+/// has both, so the camera eases toward the typing frame until the crossing
+/// and toward rest after it, the same at any frame rate. Counting the whole
+/// crossing step as idle moved a 20 ms frame's camera like 39 ms of rest.
+pub fn typing_portions(since: f64, step: f64, idle_after: f64) -> (f64, f64) {
+    let step = if step.is_finite() { step.max(0.0) } else { 0.0 };
+    let typing = if since < idle_after { (idle_after - since).min(step) } else { 0.0 };
+    (typing, step - typing)
+}
+
+/// The camera steps a frame takes, `(seconds, typing)`: its
+/// [`typing_portions`], typing first, without empty ones. A frame with no
+/// time (a redraw on the same clock tick) still takes one step, typing
+/// while `since` is before `idle_after`: it keeps the camera as it is, a
+/// typing frame hold included, instead of ending typing for a moment.
+pub fn typing_steps(since: f64, step: f64, idle_after: f64) -> impl Iterator<Item = (f64, bool)> {
+    let (typing, idle) = typing_portions(since, step, idle_after);
+    let still = typing == 0.0 && idle == 0.0;
+    let typing_now = since < idle_after;
+    [(typing, true), (idle, false)]
+        .into_iter()
+        .filter(move |&(seconds, typing)| seconds > 0.0 || (still && typing == typing_now))
+}
+
 pub fn cell_bounds(
     cursor: Vec2,
     viewport: Vec2,
@@ -376,7 +402,16 @@ pub fn decay_step(current: f32, target: f32, dt: f32, decay: f32) -> f32 {
     if dt <= 0.0 || decay <= 0.0 {
         current
     } else {
-        current + (target - current) * (1.0 - (-10.0 * dt / decay).exp2())
+        let next = current + (target - current) * (1.0 - (-10.0 * dt / decay).exp2());
+        // Use the controller's rest tolerance. A slow f32 ease can round back
+        // to the same value outside that band. Advance one float in that case.
+        if (target - next).abs() <= 1e-6 * target.abs().max(1.0) {
+            target
+        } else if next == current {
+            if target > current { current.next_up() } else { current.next_down() }
+        } else {
+            next
+        }
     }
 }
 fn decay_vec(current: Vec2, target: Vec2, dt: f32, decay: f32) -> Vec2 {
@@ -426,6 +461,37 @@ pub fn adaptive_fit(full: Vec2, visible: [f32; 4], content: [f32; 4], cell: Vec2
     let zoom = (viewport.extent * 0.9 / padded).min_element().min(max_zoom).max(1.0);
     let center = Vec2::new(content[0], content[1]) + size * 0.5;
     (center - viewport.offset(zoom), zoom)
+}
+
+/// Whether the typing camera keeps the inputs of its last typing frame
+/// (cursor, pane bounds, visible area, content, fit) instead of the live ones.
+///
+/// Showing or hiding the docks while typing changes the visible area at once,
+/// then slides the focused pane and reflows its grid. Each moves what the
+/// typing camera frames, so it would re-aim mid-ease. It keeps the frame from
+/// before the toggle instead, until the next key, the end of typing, or another
+/// pane or sheet (`same_context` false). Toggling back keeps the first hold.
+///
+/// - `typing`: the typing camera frames this pulse.
+/// - `same_context`: a kept frame exists and has this frame's key, pane and
+///   sheet.
+/// - `held`: the previous frame kept it.
+/// - `sliding`: a dock slide is moving the panes.
+/// - `docks_changed`: the dock insets differ from the kept frame's.
+/// - `cursor_hidden`: the live cursor is outside the live visible area. Once
+///   no slide moves it, the camera must frame it: no hold.
+pub fn hold_typing_frame(
+    typing: bool,
+    same_context: bool,
+    held: bool,
+    sliding: bool,
+    docks_changed: bool,
+    cursor_hidden: bool,
+) -> bool {
+    if !typing || !same_context || (cursor_hidden && !sliding) {
+        return false;
+    }
+    held || sliding || docks_changed
 }
 
 /// The share of a frame around both rectangles that would be empty gap
@@ -547,6 +613,124 @@ pub fn contain_projected(mut frame: Frame, points: &[Vec3], visible: [f32; 4], n
     let origin = origin.clamp(lower.min(upper), lower.max(upper));
     frame.rect = [origin.x, origin.y, expanded.x, expanded.y];
     frame
+}
+
+const ADAPTIVE_CONTAINMENT_WIDTH_TOLERANCE: f32 = 1.00001;
+const ADAPTIVE_CONTAINMENT_ITERATIONS: usize = 8;
+
+/// Result of [`contain_adaptive_frame`]: the contained [`Frame`] and the share
+/// of automatic tilt (`0.0..=1.0`) kept without sacrificing magnification.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveContainment {
+    pub frame: Frame,
+    pub tilt_weight: f32,
+}
+
+/// Preserve magnification by reducing automatic tilt before letting
+/// [`contain_projected`] widen the frustum (Godot's
+/// `TerminalWorld._contain_adaptive_camera_frame`).
+///
+/// `build_frame(weight)` builds the candidate frame at `weight` in `0.0..=1.0`.
+/// Returns the contained [`Frame`] together with the accepted `tilt_weight`:
+/// - `1.0` when the full-tilt frame fits without widening `rect[2]`.
+/// - `0.0` when even the zero-tilt frame widens `rect[2]` (returning the
+///   contained zero-tilt frame directly).
+/// - Otherwise the largest weight found across 8 binary-search iterations whose
+///   [`contain_projected`] result does not widen `rect[2]`.
+pub fn contain_adaptive_frame(
+    points: &[Vec3],
+    visible: [f32; 4],
+    near: f32,
+    mut build_frame: impl FnMut(f32) -> Frame,
+) -> AdaptiveContainment {
+    let fits = |trial: Frame, adjusted: Frame| {
+        adjusted.rect[2] <= trial.rect[2] * ADAPTIVE_CONTAINMENT_WIDTH_TOLERANCE
+    };
+    let candidate = build_frame(1.0);
+    let fitted = contain_projected(candidate, points, visible, near);
+    if fits(candidate, fitted) {
+        return AdaptiveContainment {
+            frame: fitted,
+            tilt_weight: 1.0,
+        };
+    }
+    let flat = build_frame(0.0);
+    let mut safe = contain_projected(flat, points, visible, near);
+    if !fits(flat, safe) {
+        return AdaptiveContainment {
+            frame: safe,
+            tilt_weight: 0.0,
+        };
+    }
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..ADAPTIVE_CONTAINMENT_ITERATIONS {
+        let weight = (low + high) * 0.5;
+        let trial = build_frame(weight);
+        let adjusted = contain_projected(trial, points, visible, near);
+        if fits(trial, adjusted) {
+            low = weight;
+            safe = adjusted;
+        } else {
+            high = weight;
+        }
+    }
+    AdaptiveContainment {
+        frame: safe,
+        tilt_weight: low,
+    }
+}
+
+/// Contain `points` inside `visible` (normalized, top-left origin) for a
+/// [`frame_sheet`] camera, reducing `tilt` first to preserve magnification.
+#[allow(clippy::too_many_arguments)]
+pub fn contain_adaptive_sheet(
+    base: Frame,
+    zoom: f32,
+    pan: Vec2,
+    tilt: Vec2,
+    center: Vec3,
+    axis_u: Vec3,
+    axis_v: Vec3,
+    points: &[Vec3],
+    visible: [f32; 4],
+    near: f32,
+) -> AdaptiveContainment {
+    contain_adaptive_frame(points, visible, near, |weight| {
+        frame_sheet(base, zoom, pan, tilt * weight, center, axis_u, axis_v)
+    })
+}
+
+/// Contain `points` inside `visible` (normalized, top-left origin) for a
+/// [`compose`] camera, reducing `tilt` first to preserve magnification.
+#[allow(clippy::too_many_arguments)]
+pub fn contain_adaptive_compose(
+    base: Frame,
+    zoom: f32,
+    pan: Vec2,
+    tilt: Vec2,
+    center: Vec3,
+    axis_u: Vec3,
+    axis_v: Vec3,
+    cursor: Vec3,
+    constrain_cursor: bool,
+    points: &[Vec3],
+    visible: [f32; 4],
+    near: f32,
+) -> AdaptiveContainment {
+    contain_adaptive_frame(points, visible, near, |weight| {
+        compose(
+            base,
+            zoom,
+            pan,
+            tilt * weight,
+            center,
+            axis_u,
+            axis_v,
+            cursor,
+            near,
+            constrain_cursor,
+        )
+    })
 }
 
 /// Orthographic adapter using the same projected-envelope solver as 3D.
@@ -760,6 +944,73 @@ pub fn lean(frame: Frame, mut tilt: Vec2, depth: f32) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_eases_finish_exactly_at_their_target() {
+        // Godot camera_apply_test.gd also requires the last frame to reach rest.
+        for hz in [60., 120.] {
+            let dt = 1. / hz;
+            for (mut value, target, decay) in [
+                (1., 3., 10.),
+                (3., 1., 1.5),
+                (0.0124, 0., 0.25),
+                (812.5, -40.25, 0.4),
+                (-0.000012, 0., 0.25),
+            ] {
+                for _ in 0..(hz as usize * 120) {
+                    if value == target { break; }
+                    let next = decay_step(value, target, dt, decay);
+                    assert!((target - next).abs() <= (target - value).abs());
+                    value = next;
+                }
+                assert_eq!(value, target, "camera stalled at {hz} Hz");
+            }
+        }
+        let dt = 1. / 60.;
+        assert_eq!(decay_step(1., 3., dt, 1.5), 1. + 2. * (1. - (-10. * dt / 1.5).exp2()));
+        assert_eq!(decay_step(1., 3., 0., 1.5), 1.);
+        assert_eq!(decay_step(1., 3., dt, 0.), 1.);
+    }
+
+    #[test]
+    fn a_dock_change_while_typing_holds_the_typing_frame() {
+        // A toggle changes the docks at once; its slide follows.
+        assert!(hold_typing_frame(true, true, false, false, true, false));
+        assert!(hold_typing_frame(true, true, false, true, false, false));
+        // Held: kept through the slide, its landing and a toggle back.
+        assert!(hold_typing_frame(true, true, true, true, false, false));
+        assert!(hold_typing_frame(true, true, true, false, false, false));
+        assert!(hold_typing_frame(true, true, true, false, true, false));
+    }
+
+    #[test]
+    fn typing_without_a_dock_change_follows_the_live_frame() {
+        assert!(!hold_typing_frame(true, true, false, false, false, false));
+        assert!(!hold_typing_frame(true, true, false, false, false, true));
+    }
+
+    #[test]
+    fn the_typing_frame_hold_ends_with_typing_or_its_context() {
+        for held in [false, true] {
+            for sliding in [false, true] {
+                // The end of typing.
+                assert!(!hold_typing_frame(false, true, held, sliding, true, false));
+                // The next key, another pane or sheet, or no kept frame.
+                assert!(!hold_typing_frame(true, false, held, sliding, true, false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_cursor_ends_the_hold_once_no_slide_moves_it() {
+        // Mid-slide the pane rides the docks: the hold stays.
+        assert!(hold_typing_frame(true, true, false, true, true, true));
+        assert!(hold_typing_frame(true, true, true, true, false, true));
+        // After the slide (or an instant toggle), the camera frames the cursor.
+        assert!(!hold_typing_frame(true, true, true, false, false, true));
+        assert!(!hold_typing_frame(true, true, false, false, true, true));
+        assert!(!hold_typing_frame(true, true, true, false, true, true));
+    }
 
     #[test]
     fn combined_pane_scale_tilt_curvature_and_docks_fit_projected_samples() {
@@ -1156,6 +1407,55 @@ mod tests {
     }
 
     #[test]
+    fn mild_typing_zoom_keeps_early_lines_pinned_and_tracks_a_late_cursor() {
+        let mut camera = TypingCamera::default();
+        let viewport = Vec2::new(1600., 1000.);
+        let cell = Vec2::new(10., 20.);
+        camera.configure(Vec2::splat(0.7), 0.);
+        camera.follow_rect = Some([0., 0., viewport.x, viewport.y]);
+        camera.reset(viewport);
+        let mut zoomed_partway = false;
+        for _ in 0..180 {
+            camera.advance(1. / 60., Vec2::new(400., 250.), viewport, cell, 1.15, 0., 0., 0., true, 0.8, true);
+            zoomed_partway |= camera.zoom > 1. && camera.zoom < 1.15;
+            let corner = viewport * 0.5 - camera.render_pan * camera.zoom;
+            assert!(corner.abs().max_element() < 0.05, "{corner:?}");
+        }
+        assert!(zoomed_partway);
+        assert!((camera.zoom - 1.15).abs() < 1e-6);
+        let late = camera.follow_target(Vec2::new(1450., 950.), viewport, camera.zoom, false, cell);
+        assert!(late.cmpgt(viewport / (2. * camera.zoom)).all());
+    }
+
+    #[test]
+    fn same_line_keys_keep_the_anchor_and_an_idle_resize_stays_centered() {
+        let mut camera = TypingCamera::default();
+        let viewport = Vec2::new(1600., 969.);
+        camera.reset(viewport);
+        let cell = Vec2::new(9., 18.);
+        let mut cursor = Vec2::new(150., 155.);
+        camera.advance(1. / 60., cursor, viewport, cell, 2., 0.2, 0., 0., true, 0.8, true);
+        let anchor = camera.cursor_anchor_y;
+        for _ in 0..60 {
+            cursor.x += cell.x;
+            camera.typed(0., 0.);
+            camera.advance(1. / 60., cursor, viewport, cell, 2., 0.2, 0., 0., true, 0.8, true);
+            assert!(camera.cursor_anchor_set);
+            assert_eq!(camera.cursor_anchor_y, anchor);
+            assert!(camera.tilt.abs().max_element() <= 0.200001);
+        }
+        for _ in 0..600 {
+            camera.advance(1. / 60., cursor, viewport, cell, 1., 0., 0., 0., false, 2.5, true);
+        }
+        assert!(camera.tilt.length() < 0.001 && (camera.zoom - 1.).abs() < 0.001);
+        camera.reset(viewport);
+        let resized = Vec2::new(560., 1074.);
+        camera.advance(1. / 60., Vec2::new(150., 155.), resized, cell, 1., 0., 0., 1., false, 2.5, false);
+        assert!(camera.pan.distance(resized * 0.5) < 0.001);
+        assert!(camera.render_pan.distance(resized * 0.5) < 0.001);
+    }
+
+    #[test]
     fn resize_preserves_normalized_framing_and_typing_anchor() {
         let mut camera = TypingCamera::default();
         camera.reset(Vec2::new(1000.0, 600.0));
@@ -1208,6 +1508,46 @@ mod tests {
         assert_eq!(camera.shake_amplitude, 4.0);
     }
     #[test]
+    fn first_typed_frame_zooms_and_focus_change_unwinds_without_a_jump() {
+        let viewport = Vec2::new(1000.0, 600.0);
+        let cursor = Vec2::new(500.0, 300.0);
+        let step = |camera: &mut TypingCamera, zoom: f32, typing: bool| {
+            camera.advance(
+                1.0 / 60.0,
+                cursor,
+                viewport,
+                Vec2::new(10.0, 20.0),
+                zoom,
+                0.0,
+                0.0,
+                0.0,
+                typing,
+                0.5,
+                true,
+            );
+        };
+        let mut camera = TypingCamera::default();
+        camera.reset(viewport);
+        // The first typed character (or IME preedit) starts the zoom at once.
+        step(&mut camera, 2.0, true);
+        assert!(camera.zoom > 1.0);
+        for _ in 0..120 {
+            step(&mut camera, 2.0, true);
+        }
+        assert!(camera.zoom > 1.99);
+        // Focus moves away: the camera eases back instead of snapping to rest.
+        let mut previous = camera.zoom;
+        step(&mut camera, 1.0, false);
+        assert!(camera.zoom < previous && camera.zoom > 1.5);
+        for _ in 0..240 {
+            previous = camera.zoom;
+            step(&mut camera, 1.0, false);
+            assert!(camera.zoom <= previous && camera.zoom >= 1.0);
+        }
+        assert!((camera.zoom - 1.0).abs() < 1e-4);
+        assert!(!camera.framing_returning);
+    }
+    #[test]
     fn decoration_damps_but_never_reverses_and_small_pane_remains_visible() {
         assert_eq!(decorated_pan(80.0, -5.0, 100.0, 200.0), 80.0);
         assert_eq!(decorated_pan(80.0, 30.0, 100.0, 200.0), 110.0);
@@ -1246,5 +1586,294 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn assert_points_contained(frame: Frame, points: &[Vec3], visible: [f32; 4], near: f32) {
+        let (forward, right, up) = axes(frame);
+        let min_depth = near.max(0.001) * 2.0;
+        for p in points {
+            let relative = *p - frame.transform.translation;
+            let z = relative.dot(forward);
+            assert!(z >= min_depth - 1e-4, "depth {z} below safe {min_depth}");
+            let x = (relative.dot(right) / z - frame.rect[0]) / frame.rect[2];
+            let y = 1.0 - (relative.dot(up) / z - frame.rect[1]) / frame.rect[3];
+            assert!(
+                x >= visible[0] - 1e-4 && x <= visible[0] + visible[2] + 1e-4,
+                "x={x} outside [{}, {}]",
+                visible[0],
+                visible[0] + visible[2]
+            );
+            assert!(
+                y >= visible[1] - 1e-4 && y <= visible[1] + visible[3] + 1e-4,
+                "y={y} outside [{}, {}]",
+                visible[1],
+                visible[1] + visible[3]
+            );
+        }
+    }
+
+    #[test]
+    fn adaptive_containment_handles_flat_fit_and_flat_overflow() {
+        let size = Vec2::new(1600.0, 958.0);
+        let sheet = crate::sheet_projection::Sheet::flat(size);
+        let base = crate::sheet_projection::flat_base_frame(size, Vec2::ZERO);
+        let visible = [0.1, 0.1, 0.8, 0.8];
+
+        // Content inside visible at zero tilt keeps weight 1.0 and exact base width.
+        let inside: Vec<Vec3> = [Vec2::new(320.0, 200.0), Vec2::new(1280.0, 760.0)]
+            .into_iter()
+            .map(|p| crate::sheet_projection::wall_point(size, p))
+            .collect();
+        let fit = contain_adaptive_sheet(
+            base,
+            1.0,
+            Vec2::ZERO,
+            Vec2::ZERO,
+            Vec3::ZERO,
+            sheet.u,
+            sheet.v,
+            &inside,
+            visible,
+            0.05,
+        );
+        assert_eq!(fit.tilt_weight, 1.0);
+        assert!((fit.frame.rect[2] - base.rect[2]).abs() < 1e-6);
+        assert_points_contained(fit.frame, &inside, visible, 0.05);
+
+        // Content exceeding visible even at zero tilt returns weight 0.0 and widens to fit.
+        let overflow: Vec<Vec3> = [Vec2::ZERO, size]
+            .into_iter()
+            .map(|p| crate::sheet_projection::wall_point(size, p))
+            .collect();
+        let tilt = Vec2::new(-12.0f32.to_radians(), 6.0f32.to_radians());
+        let widened = contain_adaptive_sheet(
+            base,
+            1.0,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            sheet.u,
+            sheet.v,
+            &overflow,
+            visible,
+            0.05,
+        );
+        assert_eq!(widened.tilt_weight, 0.0);
+        assert!(widened.frame.rect[2] > base.rect[2] * 1.00001);
+        assert_points_contained(widened.frame, &overflow, visible, 0.05);
+        let expected_flat = contain_projected(base, &overflow, visible, 0.05);
+        assert_eq!(widened.frame, expected_flat);
+    }
+
+    #[test]
+    fn adaptive_containment_reduces_tilt_before_widening_and_matches_godot_search() {
+        let size = Vec2::new(1600.0, 958.0);
+        let sheet = crate::sheet_projection::Sheet::flat(size);
+        let dock_shift = Vec2::new(0.06, -0.03);
+        let base = crate::sheet_projection::flat_base_frame(size, dock_shift);
+        let tilt = Vec2::new(-18.0f32.to_radians(), 10.0f32.to_radians());
+        let visible = [0.0, 0.1, 1.0, 0.9];
+        let grid: Vec<Vec3> = (0..=8)
+            .flat_map(|y| {
+                (0..=8).map(move |x| {
+                    let px = size * Vec2::new(x as f32 / 8.0, 0.1 + 0.9 * y as f32 / 8.0);
+                    crate::sheet_projection::wall_point(size, px)
+                })
+            })
+            .collect();
+
+        // Full tilt fits a centered interior box without reducing tilt.
+        let middle: Vec<Vec3> = [Vec2::new(600.0, 400.0), Vec2::new(1000.0, 560.0)]
+            .into_iter()
+            .map(|p| crate::sheet_projection::wall_point(size, p))
+            .collect();
+        let full = contain_adaptive_sheet(
+            base,
+            1.0,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            sheet.u,
+            sheet.v,
+            &middle,
+            [0.0, 0.0, 1.0, 1.0],
+            0.05,
+        );
+        assert_eq!(full.tilt_weight, 1.0);
+        assert_points_contained(full.frame, &middle, [0.0, 0.0, 1.0, 1.0], 0.05);
+
+        // Edge-hugging grid forces tilt attenuation while preserving magnification.
+        let partial = contain_adaptive_sheet(
+            base,
+            1.0,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            sheet.u,
+            sheet.v,
+            &grid,
+            visible,
+            0.05,
+        );
+        assert!(
+            partial.tilt_weight > 0.0 && partial.tilt_weight < 1.0,
+            "weight={}",
+            partial.tilt_weight
+        );
+        assert_points_contained(partial.frame, &grid, visible, 0.05);
+
+        // The next binary-search step above `tilt_weight` must widen the frustum.
+        let step = 1.0 / (1u32 << ADAPTIVE_CONTAINMENT_ITERATIONS) as f32;
+        let slightly_more = frame_sheet(
+            base,
+            1.0,
+            Vec2::ZERO,
+            tilt * (partial.tilt_weight + step).min(1.0),
+            Vec3::ZERO,
+            sheet.u,
+            sheet.v,
+        );
+        let more_contained = contain_projected(slightly_more, &grid, visible, 0.05);
+        assert!(more_contained.rect[2] > slightly_more.rect[2] * 1.00001);
+    }
+
+    #[test]
+    fn adaptive_containment_respects_near_plane_and_compose_path() {
+        let base = pose(
+            Vec3::new(0.0, 0.0, 4.0),
+            -Vec3::Z,
+            Vec3::Y,
+            [-0.5, -0.4, 1.0, 0.8],
+        );
+        let near = 0.25;
+        let visible = [0.1, 0.1, 0.8, 0.8];
+        // Points very close to and behind the camera eye force a near-plane pullback.
+        let close_points = [
+            Vec3::new(-0.2, -0.1, 3.9),
+            Vec3::new(0.2, 0.1, 4.2),
+            Vec3::new(0.0, 0.0, 0.0),
+        ];
+        let sheet_res = contain_adaptive_sheet(
+            base,
+            1.5,
+            Vec2::new(0.05, -0.05),
+            Vec2::new(0.2, -0.15),
+            Vec3::ZERO,
+            Vec3::X * 2.0,
+            -Vec3::Y * 1.6,
+            &close_points,
+            visible,
+            near,
+        );
+        assert_points_contained(sheet_res.frame, &close_points, visible, near);
+
+        // Zero/negative near clamps to 0.001 without NaN or panic.
+        let clamped_near = contain_adaptive_sheet(
+            base,
+            1.5,
+            Vec2::ZERO,
+            Vec2::new(0.1, 0.0),
+            Vec3::ZERO,
+            Vec3::X * 2.0,
+            -Vec3::Y * 1.6,
+            &close_points,
+            visible,
+            0.0,
+        );
+        assert!(clamped_near.frame.transform.translation.is_finite());
+        assert_points_contained(clamped_near.frame, &close_points, visible, 0.0);
+
+        // Non-floating `compose` path uses the same containment decision.
+        let compose_points = [
+            Vec3::new(-0.9, -0.7, 0.0),
+            Vec3::new(0.9, 0.7, 0.0),
+            Vec3::new(0.0, 0.0, 0.2),
+        ];
+        let compose_res = contain_adaptive_compose(
+            base,
+            1.6,
+            Vec2::new(0.1, -0.1),
+            Vec2::new(0.3, -0.25),
+            Vec3::ZERO,
+            Vec3::X * 2.0,
+            -Vec3::Y * 1.6,
+            Vec3::new(0.3, 0.1, 0.0),
+            false,
+            &compose_points,
+            visible,
+            0.05,
+        );
+        assert_points_contained(compose_res.frame, &compose_points, visible, 0.05);
+    }
+
+    #[test]
+    fn adaptive_containment_handles_edge_cases() {
+        let base = pose(
+            Vec3::new(0.0, 0.0, 10.0),
+            -Vec3::Z,
+            Vec3::Y,
+            [-0.25, -0.2, 0.5, 0.4],
+        );
+        let tilt = Vec2::new(0.15, -0.1);
+        let visible = [0.2, 0.1, 0.6, 0.8];
+
+        // Empty points and non-finite points preserve the candidate frame unchanged.
+        let expected_candidate = frame_sheet(
+            base,
+            1.2,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            Vec3::X * 5.0,
+            -Vec3::Y * 4.0,
+        );
+        for pts in [&[][..], &[Vec3::NAN][..], &[Vec3::INFINITY][..]] {
+            let res = contain_adaptive_sheet(
+                base,
+                1.2,
+                Vec2::ZERO,
+                tilt,
+                Vec3::ZERO,
+                Vec3::X * 5.0,
+                -Vec3::Y * 4.0,
+                pts,
+                visible,
+                0.05,
+            );
+            assert_eq!(res.tilt_weight, 1.0);
+            assert_eq!(res.frame, expected_candidate);
+        }
+
+        // Single off-center point shifts frustum origin without widening or losing tilt.
+        let single = [Vec3::new(2.2, 1.6, 0.0)];
+        let single_candidate = frame_sheet(
+            base,
+            1.5,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            Vec3::X * 5.0,
+            -Vec3::Y * 4.0,
+        );
+        let shifted = contain_adaptive_sheet(
+            base,
+            1.5,
+            Vec2::ZERO,
+            tilt,
+            Vec3::ZERO,
+            Vec3::X * 5.0,
+            -Vec3::Y * 4.0,
+            &single,
+            visible,
+            0.05,
+        );
+        assert_eq!(shifted.tilt_weight, 1.0);
+        assert!((shifted.frame.rect[2] - single_candidate.rect[2]).abs() < 1e-4);
+        assert!(
+            (shifted.frame.rect[0] - single_candidate.rect[0]).abs() > 1e-4
+                || (shifted.frame.rect[1] - single_candidate.rect[1]).abs() > 1e-4,
+            "off-center point should shift frustum origin"
+        );
+        assert_points_contained(shifted.frame, &single, visible, 0.05);
     }
 }

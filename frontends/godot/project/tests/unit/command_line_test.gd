@@ -81,7 +81,7 @@ func setup() -> Array:
 		{"label": "View::Tiling", "action": "ToggleTiling", "checked_now": true},
 		{"label": "View::Cursor Trail::Smear", "action": noop},
 		{"label": "Shell::Close Pane", "action": "ClosePane", "enabled_now": false},
-		{"label": "Sessions::Save checkpoint and quit", "action": "SaveCheckpointAndQuit"},
+		{"label": "Sessions::Save checkpoint", "action": "SaveCheckpoint"},
 	]
 	var model := Model.new()
 	model.host = host
@@ -168,7 +168,7 @@ func test_commands_use_action_names() -> void:
 	var host: Host = fixture[1]
 	var model: Model = fixture[2]
 	model.set_text("")
-	expect(labels(model) == ["NewPaneRight", "NewTab", "Find", "ToggleTiling", "CursorTrailSmear", "SaveCheckpointAndQuit"], "Enabled commands in menu order, without separators or unmenued actions")
+	expect(labels(model) == ["NewPaneRight", "NewTab", "Find", "ToggleTiling", "CursorTrailSmear", "SaveCheckpoint"], "Enabled commands in menu order, without separators or unmenued actions")
 	expect(model.rows.all(func(row): return row.tier == Model.Tier.UNFILTERED), "An empty line lists everything unranked")
 	expect(row_for(model, "ToggleTiling").candidate.checked, "Toggles carry their checked state")
 	expect(model.accepted().is_empty(), "Enter on an empty line runs nothing")
@@ -187,20 +187,20 @@ func test_commands_use_action_names() -> void:
 	host.free()
 	fixture[0].free()
 
-func test_enter_runs_only_spelled_out_matches() -> void:
+func test_enter_runs_top_match_including_fuzzy() -> void:
 	var fixture := setup()
 	var host: Host = fixture[1]
 	var model: Model = fixture[2]
 	model.set_text("newpaner")
 	expect(model.accepted().candidate.label == "NewPaneRight", "Enter runs the best prefix match")
 	model.set_text("nwpnrgt")
-	expect(model.rows[0].tier == Model.Tier.FUZZY and model.accepted().is_empty(), "A fuzzy-only match needs an explicit choice")
-	expect(model.status() == "Only fuzzy matches: Tab to choose", "The line says why")
+	expect(model.rows[0].tier == Model.Tier.FUZZY and model.accepted().candidate.label == "NewPaneRight", "Enter runs the top fuzzy match directly")
+	expect(model.status().is_empty(), "Fuzzy match needs no blocking status")
 	model.cycle(1)
 	expect(model.text == labels(model)[0] and model.query == "nwpnrgt", "Tab previews the row without re-ranking")
 	expect(not model.accepted().is_empty(), "A chosen fuzzy row runs")
-	model.set_text("andquit")
-	expect(model.accepted().candidate.label == "SaveCheckpointAndQuit", "Substring matches run")
+	model.set_text("checkp")
+	expect(model.accepted().candidate.label == "SaveCheckpoint", "Substring matches run")
 	host.free()
 	fixture[0].free()
 
@@ -208,11 +208,11 @@ func test_notification_command_opens_the_notifications_menu_action() -> void:
 	var fixture := setup()
 	var host: Host = fixture[1]
 	var model: Model = fixture[2]
-	host.menu_entries.append({"label": "View::Notifications", "action": "Notifications"})
+	host.menu_entries.append({"label": "View::Notifications Panel", "action": "Notifications"})
 	model.set_text("Notifications")
 	expect(model.accepted().candidate.label == "Notifications" and model.rows[0].tier == Model.Tier.EXACT, "The action name matches exactly")
 	model.execute(model.accepted())
-	expect(host.calls == [["command", "View::Notifications"]], "The command opens history, independently of Messages")
+	expect(host.calls == [["command", "View::Notifications Panel"]], "The command opens history, independently of Messages")
 	host.free()
 	fixture[0].free()
 

@@ -125,7 +125,7 @@ func play() -> void:
 
 	await say("Near the top edge, stats move around panes without covering stdout")
 	var top: float = view._pane_screen_rect(view.panes[first]).position.y
-	view.pan_workspace(Vector2(0, top - 45) * (0.03 if OS.get_name() == "macOS" else 1.0), view.size * 0.5)
+	view.pan_workspace(Vector2(0, top - 45), view.size * 0.5)
 	await hold(.4)
 	for key in keys:
 		var caption: Control = view.status_strips[key]

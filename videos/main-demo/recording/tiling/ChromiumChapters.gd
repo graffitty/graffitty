@@ -450,7 +450,7 @@ func play() -> void:
 	await finish_narration("chromium-ownership", ownership_start)
 	await r.snapshot("15-chromium-connections")
 	await r.say("Fit to Main View while the agents continue")
-	await r.view_menu("Fit to Main Area")
+	await r.view_menu("Fit to Main View")
 	await r.camera_at_rest()
 	await r.hold(1.5)
 	r.check(not view.overview, "Final framing fits Main View")
@@ -532,18 +532,18 @@ func play() -> void:
 		r.shortcut_events.append({"combo": "ctrl+a,colon", "label": "Open command line",
 			"prefix_frame": prefix_frame, "frame": r.typing_events[-1].key_frames[-1]})
 	if not await r.until(func(): return host.command_line_open(), "Prefix colon opens the command line"): return
-	# "fitmain" also ranks ResizeToFitMain; this query names only the toggle.
-	await r.type("fittomain")
+	# Use the full action name to distinguish it from ResizePaneToFitMainView.
+	await r.type("fittomainview")
 	await r.keys("tab")
-	r.check(host.command_line.model.accepted().get("candidate", {}).get("label", "") == "FitToMainArea",
-		"Fuzzy command search selects Fit to Main Area")
+	r.check(host.command_line.model.accepted().get("candidate", {}).get("label", "") == "FitToMainView",
+		"Fuzzy command search selects Fit to Main View")
 	await r.say("Command line: fuzzy command selected")
 	await r.snapshot("18-command-search")
 	await r.hold(2.0)
 	await r.keys("enter")
 	await r.camera_at_rest()
 	r.check(not host.command_line_open() and view.overview != overview_before_command,
-		"Enter runs the selected Fit to Main Area toggle")
+		"Enter runs the selected Fit to Main View toggle")
 	await r.keys("ctrl+a")
 	await r.type("2")
 	if not await r.until(func(): return host.command_line_open(), "A tab number opens command mode"): return

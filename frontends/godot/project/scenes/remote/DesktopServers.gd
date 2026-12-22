@@ -5,11 +5,13 @@ const Authentication := preload("res://scenes/remote/ClientAuthentication.gd")
 const Page := preload("res://scenes/remote/ConnectionPage.gd")
 const MacDialogTitle := preload("res://scenes/MacDialogTitle.gd")
 const Card := preload("res://scenes/remote/ServerCard.gd")
+var credential_store := Authentication.Store.new()
 var application: Node
 var client: Node
 var entries: Array = []
 var selected := {}
 var editing := {}
+var editing_profile := ""
 var chooser := preload("res://scenes/remote/ServerBrowserPage.gd").new()
 var form := Page.new()
 var editor := preload("res://scenes/remote/ServerEditor.gd").new()
@@ -129,14 +131,26 @@ func _refresh_list() -> void:
 		child.queue_free()
 	cards.clear()
 	var loaded := Authentication.read_connections()
-	entries = loaded.get("connections", [])
+	var by_url := {}
+	var saved_urls := PackedStringArray()
+	for entry in loaded.get("connections", []):
+		var url := str(entry.url)
+		saved_urls.append(url)
+		if not by_url.has(url): by_url[url] = entry
+	var extra_urls := PackedStringArray()
 	# Unsaved active connections remain visible without persisting credentials.
 	if is_instance_valid(client) and not client.settings.get("shared_local", false):
 		var active_url := Authentication.profile_url(client.settings)
-		if not entries.any(func(entry): return entry.url == active_url):
-			var row: Dictionary = client.settings.duplicate(true)
-			row.url = active_url
-			entries.append(row)
+		if not active_url.is_empty():
+			extra_urls.append(active_url)
+			if not by_url.has(active_url):
+				var row: Dictionary = client.settings.duplicate(true)
+				row.url = active_url
+				by_url[active_url] = row
+	var merged: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "merge_saved_order", saved_urls, extra_urls)
+	entries = []
+	for url in merged:
+		if by_url.has(url): entries.append(by_url[url])
 	for entry in entries:
 		var settings: Dictionary = entry.duplicate(true)
 		settings.erase("token")
@@ -160,7 +174,10 @@ func _refresh_list() -> void:
 		card.activated.connect(func(): _queue_connection(settings))
 		card.edited.connect(func(): _edit(settings))
 		card.disconnected.connect(func(): selected = settings; _disconnect())
-		card.remove_requested.connect(func(): selected = settings; confirmation.popup_centered())
+		card.remove_requested.connect(func():
+			selected = settings
+			confirmation.popup_centered()
+			confirmation.get_cancel_button().grab_focus())
 		var open_new := Button.new()
 		open_new.text = "Open in new window"
 		open_new.custom_minimum_size.y = 48
@@ -222,19 +239,20 @@ func _refresh_status() -> void:
 		card.disconnect_button.disabled = not current
 		card.remove.disabled = not saved.any(func(entry): return entry.url == row.settings.url)
 
-func _edit(entry: Dictionary) -> void:
+func _edit(entry: Dictionary, prefill := true) -> void:
 	if not visible: popup_centered_clamped(Vector2i(Vector2(840, 620) * content_scale_factor), 0.9)
-	_load_editor(entry)
+	_load_editor(entry, prefill)
 	open_when_ready = false
 	chooser.hide()
 	form.title = "Add server" if editing.is_empty() else "Edit server"
 	form.show()
 	editor.endpoint.grab_focus()
 
-func _load_editor(entry: Dictionary) -> void:
+func _load_editor(entry: Dictionary, prefill := true) -> void:
 	editing = entry.duplicate(true)
+	editing_profile = Authentication.saved_profile_url(entry)
 	editor.load_settings(editing)
-	if not editing.is_empty():
+	if prefill and not editing.is_empty():
 		var url: String = editing.url
 		var retry: String = _attempted_passwords[url] if _attempted_passwords.has(url) else _password(editing)
 		editor.prefill_password(retry)
@@ -242,6 +260,7 @@ func _load_editor(entry: Dictionary) -> void:
 func _cancel_edit() -> void:
 	editor.token.clear()
 	editing = {}
+	editing_profile = ""
 	form.hide()
 	chooser.show()
 
@@ -260,7 +279,7 @@ func _password(settings: Dictionary) -> String:
 	if is_instance_valid(client) and client.settings.get("url") == settings.url and not client.connection.token.is_empty():
 		return str(client.connection.token)
 	if settings.get("remember", false):
-		var result := Authentication.password(settings.url, str(settings.get("credential_id", "")))
+		var result := Authentication.password(settings.url, str(settings.get("credential_id", "")), credential_store)
 		if result.has("error"): status.text = str(result.error)
 		return str(result.get("password", ""))
 	return ""
@@ -278,17 +297,24 @@ func _save(in_new_window: bool) -> void:
 		return
 	if editing.get("url") == settings.url:
 		settings = editing.merged(settings, true)
-	var error := Authentication.save_connection(settings, str(editing.get("url", "")))
+	if not editing.is_empty() and editing.url != settings.url and editing_profile != settings.url and entries.any(func(entry): return entry.url == settings.url):
+		editor.form_status.text = tr("That connection already exists.")
+		return
+	var insert_only: bool = editing_profile.is_empty() and not editing.is_empty()
+	var error := Authentication.save_connection(settings, editing_profile, insert_only)
 	if not error.is_empty():
 		editor.form_status.text = error
 		return
 	if not editing.is_empty() and editing.url != settings.url:
-		error = Authentication.clear_password(editing.url, str(editing.get("credential_id", "")))
+		# The move is committed even if credential cleanup needs a retry.
+		editing_profile = settings.url
+		error = Authentication.clear_password(editing.url, str(editing.get("credential_id", "")), credential_store)
 		if not error.is_empty():
 			editor.form_status.text = error
 			return
 	if not editing.is_empty() and editing.url != settings.url: _attempted_passwords.erase(editing.url)
 	selected = settings.duplicate(true)
+	keep_manager_open = false
 	_cancel_edit()
 	_refresh_list()
 	if ssh:
@@ -316,11 +342,21 @@ func _drain_connections() -> void:
 		selected = _pending_connections.pop_front()
 		keep_manager_open = true
 		await _open(false)
+	keep_manager_open = false
 	_connecting_queue = false
 
 func _connect_all() -> void:
+	var by_url := {}
+	var ordered := PackedStringArray()
+	var connected := PackedStringArray()
 	for entry in entries:
-		if _connected_client(entry) == null: _pending_connections.append(entry.duplicate(true))
+		var url := str(entry.url)
+		ordered.append(url)
+		if not by_url.has(url): by_url[url] = entry
+		if _connected_client(entry) != null: connected.append(url)
+	var queue: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "connect_order", ordered, connected)
+	for url in queue:
+		if by_url.has(url): _pending_connections.append(by_url[url].duplicate(true))
 	_drain_connections()
 	if chooser.visible: hide()
 
@@ -342,9 +378,12 @@ func _open(in_new_window: bool) -> void:
 		return
 	var password := _password(selected)
 	if password.is_empty():
-		_edit(selected)
+		if not visible: present(client)
+		_edit(selected, false)
+		grab_focus()
+		editor.token.grab_focus()
 		return
-	_connect(selected, password, in_new_window)
+	_connect(selected, password, in_new_window, false)
 
 static func _ssh_arguments(profile: Dictionary) -> PackedStringArray:
 	var args := PackedStringArray(["remote", "connect", "--stdio"])
@@ -500,21 +539,17 @@ func connect_server(source: Node, url: String) -> void:
 			for candidate in get_tree().get_nodes_in_group("shared_presentations"):
 				# An attempt already under way keeps running.
 				if not candidate.is_queued_for_deletion() and not candidate.federated and Authentication.profile_url(candidate.settings) == url and candidate.connection.enabled: return
-			if not url.begins_with("ssh://") and _password(selected).is_empty():
-				present(source)
-				_edit(selected)
-				grab_focus()
-				editor.token.grab_focus()
-				return
 		_open(false)
 		return
 	present(source)
 
-func _connect(settings: Dictionary, password: String, in_new_window: bool) -> void:
+func _connect(settings: Dictionary, password: String, in_new_window: bool, update_credentials := true) -> void:
 	_attempted_passwords[settings.url] = password
 	var connection_settings := settings.duplicate(true)
 	connection_settings.token = password
 	var next: Node = application.open_remote_server(client, connection_settings, in_new_window)
+	# Opening an existing profile reuses its password. Only Save edits the vault.
+	if is_instance_valid(next) and not update_credentials: next.credential_update_pending = false
 	if not in_new_window:
 		bind_client(next)
 		open_when_ready = not keep_manager_open

@@ -189,11 +189,23 @@ var leader: Variant = null
 var sequence_timeout_ms: int = 1000
 var key_sequences: Array[KeySequence] = []
 var key_tables: Dictionary[String, KeyTable] = { }
-var hyperlink_patterns: PackedStringArray = [r"(?:https?://|ftp://|file://)[^\s<>\"]+"]
+var hyperlink_patterns: PackedStringArray = default_hyperlink_patterns()
 var hyperlink_handler: Callable
 var audible_bell: bool = false
 var visual_bell_duration_ms: int = 0
 var visual_bell_color: Color = Color(1, 1, 1, 0.25)
+
+
+static func default_hyperlink_pattern() -> String:
+	if not ClassDB.class_exists("Terminal"):
+		return ""
+	var pattern: String = ClassDB.class_call_static("Terminal", "default_hyperlink_pattern")
+	return pattern
+
+
+static func default_hyperlink_patterns() -> PackedStringArray:
+	var pattern := default_hyperlink_pattern()
+	return PackedStringArray([pattern]) if not pattern.is_empty() else PackedStringArray()
 
 
 static func default_mouse_bindings() -> Array[MouseBinding]:
@@ -656,7 +668,7 @@ func to_config() -> ConfigFile:
 		for property in EFFECT_FIELDS[group]:
 			var value = effects.get(group).get(property)
 			result.set_value(
-				"terminal.effects." + group,
+				"effects.terminal." + group,
 				property,
 				"#" + value.to_html() if value is Color else value,
 			)
@@ -664,7 +676,7 @@ func to_config() -> ConfigFile:
 		var options: Dictionary = effects.cursor_trail.get(style_name)
 		for key in options:
 			var value = options[key]
-			result.set_value("terminal.effects.cursor_trail." + style_name, key, "#" + value.to_html() if value is Color else value)
+			result.set_value("effects.terminal.cursor_trail." + style_name, key, "#" + value.to_html() if value is Color else value)
 	for property in ADVANCED_FIELDS:
 		result.set_value("terminal", property, _copy_value(get(property)))
 	return result
@@ -697,14 +709,14 @@ func overlay(config: ConfigFile) -> void:
 			background.set(property, _color(value) if property == "color" else value)
 	for group in EFFECT_FIELDS:
 		for property in EFFECT_FIELDS[group]:
-			if config.has_section_key("terminal.effects." + group, property):
-				var value = config.get_value("terminal.effects." + group, property)
+			if config.has_section_key("effects.terminal." + group, property):
+				var value = config.get_value("effects.terminal." + group, property)
 				effects.get(group).set(property, _color(value) if property == "color" else value)
 	for style_name in ["smear", "blaze", "lightning"]:
 		var options: Dictionary = effects.cursor_trail.get(style_name)
 		for key in options:
-			if config.has_section_key("terminal.effects.cursor_trail." + style_name, key):
-				var value = config.get_value("terminal.effects.cursor_trail." + style_name, key)
+			if config.has_section_key("effects.terminal.cursor_trail." + style_name, key):
+				var value = config.get_value("effects.terminal.cursor_trail." + style_name, key)
 				options[key] = _color(value) if options[key] is Color else value
 	if config.has_section_key("terminal", "ansi"):
 		var values = config.get_value("terminal", "ansi")

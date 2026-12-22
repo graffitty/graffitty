@@ -50,6 +50,10 @@ var adaptive_target := Vector3.ZERO
 var framing_pan := Vector2.ZERO
 var framing_tilt := Vector2.ZERO
 var _projection_dt := 0.0
+## The part of `_projection_dt` that typed before typing ended: the step
+## that crossed idle_after types until the crossing (TerminalWorld._fx_step),
+## so its typing part eases toward the last typing fit, not toward rest.
+var _projection_lead_dt := 0.0
 var adaptive_zoom_in_seconds := 10.0
 var adaptive_zoom_out_seconds := 1.5
 # Rust eases the complete projection correction (pan, zoom and tilt), not just
@@ -68,8 +72,10 @@ func configure(settings: Dictionary) -> void:
 
 
 func project(reference: Dictionary, fitted: Dictionary, focus := Vector3.ZERO) -> Dictionary:
-	var result: Dictionary = _projection.project(reference, fitted, focus, _projection_dt, adaptive_zoom_in_seconds, adaptive_zoom_out_seconds)
+	var lead := minf(_projection_lead_dt, _projection_dt)
+	var result: Dictionary = _projection.project(reference, fitted, focus, lead, _projection_dt - lead, adaptive_zoom_in_seconds, adaptive_zoom_out_seconds)
 	_projection_dt = 0.0
+	_projection_lead_dt = 0.0
 	return result
 
 
@@ -98,10 +104,18 @@ static func cell_bounds(
 	return preload("res://scenes/CameraMotion.gd")._core().cursor_pan_bounds(cursor, viewport, cell, camera_zoom, visible)
 
 
+## Finish below the precision the typing ease and the adaptive projection
+## settle at. The drawn camera follows every exact change, so an asymptotic
+## residual would keep the scenery redrawing at rest.
+const SETTLE_EPSILON := 0.000001
+
 static func decay_step(current: float, target: float, dt: float, decay: float) -> float:
 	if dt <= 0.0 or decay <= 0.0:
 		return current
-	return current + (target - current) * (1.0 - pow(2.0, -10.0 * dt / decay))
+	var next := current + (target - current) * (1.0 - pow(2.0, -10.0 * dt / decay))
+	if absf(target - next) <= SETTLE_EPSILON * maxf(absf(target), 1.0):
+		return target
+	return next
 
 
 static func clamp_pan(value: float, extent: float, camera_zoom: float, overscroll := 0.0) -> float:
@@ -130,24 +144,33 @@ static func decorated_pan(value: float, offset: float, lo: float, hi: float) -> 
 func reset_projection() -> void:
 	_projection.reset()
 	_projection_dt = 0.0
+	_projection_lead_dt = 0.0
 
 
 func take_over_navigation() -> bool:
 	_projection_dt = 0.0
+	_projection_lead_dt = 0.0
 	return _projection.take_over_navigation()
 
 
 func resume_projection() -> void:
 	_projection.resume()
 	_projection_dt = 0.0
+	_projection_lead_dt = 0.0
 
 
-func reset(viewport: Vector2) -> void:
+## `keep_projection`: the first advance initializes a controller whose
+## projection has never advanced, so it holds no correction, only a navigation
+## takeover made before that frame. Dropping it let the adaptive filter run one
+## frame after a gesture left Main View, moving the point under the fingers.
+func reset(viewport: Vector2, keep_projection := false) -> void:
 	_viewport_size = viewport
 	zoom = 1.0
 	target_zoom = 1.0
-	_projection.reset()
-	_projection_dt = 0.0
+	if not keep_projection:
+		_projection.reset()
+		_projection_dt = 0.0
+		_projection_lead_dt = 0.0
 	pan = viewport * 0.5
 	render_pan = pan
 	framing_pan = pan
@@ -200,7 +223,7 @@ func advance(
 ) -> void:
 	dt = minf(maxf(dt, 0.0), 0.25)
 	if not initialized:
-		reset(viewport)
+		reset(viewport, true)
 	if viewport.x <= 0.0 or viewport.y <= 0.0:
 		return
 	if _viewport_size != viewport:
@@ -222,6 +245,7 @@ func advance(
 		framing_returning = false
 	elif not typing and was_typing:
 		framing_returning = cursor_anchor_set
+		_projection_lead_dt = _projection_dt
 	was_typing = typing
 	if cursor_anchor_pending:
 		cursor_anchor_y = (cursor.y - pan.y) * zoom / viewport.y

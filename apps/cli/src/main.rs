@@ -7,6 +7,7 @@ mod remote;
 mod put;
 mod navigator;
 mod platform;
+mod agy;
 mod agent_bridge;
 mod codex_transport;
 mod codex_discovery;
@@ -118,6 +119,17 @@ fn call_context(method: &str, params: Value, timeout: Duration, explicit: Option
             }
         } else { explicit }
     } else { explicit };
+    // Claude's shared background host can retain the first terminal's token.
+    // Lifecycle hooks carry session evidence checked by the server. Ordinary
+    // commands from that host have no such proof.
+    if explicit.is_none() && method != "agent.event" && method != "session.capture"
+        && std::env::var_os("CLAUDECODE").is_some()
+    {
+        let commands = sessions::ancestor_commands(std::process::id() as i64, &sessions::processes());
+        if sessions::background_session(&commands).is_some() {
+            return error("missing_context", "Run this command in the foreground Claude pane. A shared background host cannot identify its terminal.");
+        }
+    }
     // Inside tmux the inherited pane variables may name another pane; claim
     // the pane that displays this process instead (OSC 4723).
     let explicit = if explicit.is_none() && method != "session.capture" {
@@ -226,25 +238,6 @@ fn mcp() -> io::Result<()> {
     Ok(())
 }
 
-fn log_path() -> io::Result<PathBuf> {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|home| PathBuf::from(home).join(".local/state"))
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Cannot locate home for logs"))?;
-    let directory = base.join("graffitty");
-    std::fs::create_dir_all(&directory)?;
-    let path = directory.join("graffitty.log");
-    if path.is_file() {
-        std::fs::copy(&path, directory.join("graffitty.log.1"))?;
-    }
-    Ok(path)
-}
-
 fn startup_pack(pack: PathBuf) -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -332,13 +325,25 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
     } else {
         parent.parent().unwrap().to_path_buf()
     };
+    #[cfg(target_os = "macos")]
+    if parent.ends_with("Contents/Resources/graffitty/tools") {
+        let macos = root.parent().unwrap().parent().unwrap().join("MacOS");
+        let entry = macos.join("Graffitty");
+        if entry.is_file() && !macos.join("GraffittyRuntime").exists() {
+            return Process::new(entry)
+                .env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
+                .args(args).exec();
+        }
+    }
     // Packaged shortcuts and CLI launches use the same supervised entry point.
     #[cfg(any(windows, target_os = "linux"))]
     {
         let entry = root.join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
         if entry.is_file() {
-            return Process::new(entry)
-                .env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
+            let mut command = Process::new(entry);
+            #[cfg(target_os = "linux")]
+            graffitty_platform::process_env::sanitize_gui_loader(&mut command);
+            return command.env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
                 .arg("--").args(args).exec();
         }
     }
@@ -390,10 +395,6 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
                 PathBuf::from("godot")
             }
         });
-    let log = match log_path() {
-        Ok(path) => path,
-        Err(error) => return error,
-    };
     let packaged_runtime = bundled || root.join("../../MacOS/GraffittyRuntime").is_file();
     let pack = match if packaged_runtime { Ok(pack) } else { startup_pack(pack) } {
         Ok(path) => path,
@@ -424,7 +425,8 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
     if !packaged_runtime {
         command.arg("--path").arg(&root);
     }
-    command.arg("--log-file").arg(log);
+    // DiagnosticService appends and rotates the shared log. Godot truncates
+    // --log-file before a secondary launch can hand off to the running app.
     if !packaged_runtime {
         command.arg("--main-pack").arg(pack);
     }
@@ -450,8 +452,24 @@ fn storage_exit(error: &(dyn std::error::Error + 'static)) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("GRAFFITTY_INTERNAL_SETSID").is_some() {
+        // First action at startup, before starting threads or inheriting the
+        // launch marker into a terminal, its shell, or any nested gft client.
+        unsafe { std::env::remove_var("GRAFFITTY_INTERNAL_SETSID") };
+        if unsafe { libc::setsid() } < 0 {
+            eprintln!("gft: could not detach from parent: {}", std::io::Error::last_os_error());
+            return ExitCode::FAILURE;
+        }
+    }
     if let Some(result) = remote::askpass::answer() { return integration::exit(result); }
     let argv: Vec<_> = std::env::args_os().collect();
+    // Preserve native arguments (including --help and non-UTF-8 paths) after the launcher name.
+    if let [_, group, action, provider, args @ ..] = argv.as_slice()
+        && group == "agent" && action == "run" && provider == "agy" && !args.is_empty()
+    {
+        return agy::run(args);
+    }
     #[cfg(any(windows, target_os = "linux"))]
     if argv.get(1).is_some_and(|arg| arg == "internal") && argv.get(2).is_some_and(|arg| arg == "gpu-start") {
         let result = std::env::current_exe().and_then(|exe| {
@@ -522,12 +540,18 @@ fn main() -> ExitCode {
         WorkspaceCommand::AttachSession(args) => integration::exit(live_sessions::attach(&args.target)),
         WorkspaceCommand::KillSession(args) => integration::exit(live_sessions::target("session.kill", &args.target)),
         WorkspaceCommand::StopServer(args) => integration::exit(live_sessions::stop_server(args.kill_sessions)),
-        WorkspaceCommand::RestartServer => integration::exit(live_sessions::restart_server(false)),
+        WorkspaceCommand::RestartServer(args) => integration::exit(live_sessions::restart_server(args.relaunch)),
         WorkspaceCommand::HasSession(args) => integration::exit(live_sessions::target("session.has", &args.target)),
         WorkspaceCommand::RenameSession(args) => integration::exit(live_sessions::rename(&args.target, &args.new_name)),
         WorkspaceCommand::Remote(args) => match remote::run(args.command) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {eprintln!("gft remote: {error}"); ExitCode::FAILURE}
+        },
+        WorkspaceCommand::Agent(args) => match args.command {
+            options::AgentCommand::Run(run) => {
+                let args = run.home.map(|home| ["--home".into(), home.into()]);
+                agy::run(args.as_slice().as_flattened())
+            }
         },
         WorkspaceCommand::Integrate(args) => match args.command {
             options::IntegrationCommand::Agent(args) => integration::exit(integration_setup::install(args)),
@@ -540,6 +564,7 @@ fn main() -> ExitCode {
             },
         },
         WorkspaceCommand::Internal(args) => match args.command {
+            options::InternalCommand::AgyHook => { let _ = agy::hook::run(); ExitCode::SUCCESS },
             options::InternalCommand::Terminal(_) => unreachable!("terminal demo command normalized by into_workspace"),
             options::InternalCommand::AgentHookIntegrate(args) => integration::exit(integration::event(args)),
             options::InternalCommand::AgentWorker(args) => match agent_bridge::worker(&args.request) {
@@ -547,6 +572,7 @@ fn main() -> ExitCode {
                 Err(e) => { println!("{}", error("agent_error", e)); ExitCode::FAILURE }
             },
             options::InternalCommand::Update(args) => integration::exit(match args.command {
+                options::UpdateCommand::Worlds => installer::update_worlds(),
                 options::UpdateCommand::Prepare => update::prepare(),
                 options::UpdateCommand::Finish => update::finish(),
             }),
@@ -604,7 +630,9 @@ fn main() -> ExitCode {
             },
         },
         WorkspaceCommand::SelfManage(args) => match args.command {
-            options::SelfCommand::Update(args) => installer_exit("gft self update", installer::self_update(args.version.as_deref())),
+            options::SelfCommand::Update(args) => {
+                installer_exit("gft self update", installer::self_update(args.version.as_deref(), !args.install_only))
+            }
         },
         WorkspaceCommand::World(args) => match args.command {
             options::WorldCommand::Install(args) => {

@@ -31,7 +31,7 @@ func test_recent_connections_survive_restart_newest_first_and_explicit_forget() 
 	for other in ["a", "b", "c", "d"]: views.remember_connection(other)
 	views.remember_connection(key)
 	var reloaded: Array[String] = Views.new(views.path).recent_connections
-	expect(Array(reloaded) == [key, "d", "c", "b"], "The last %d servers survive process recreation, newest first" % Views.RECENT_LIMIT)
+	expect(Array(reloaded) == [key, "d", "c", "b"], "The last four servers survive process recreation, newest first")
 	views.remember_connection("c")
 	expect(Array(Views.new(views.path).recent_connections) == ["c", key, "d", "b"], "Watching a server again moves it to the front")
 	views.forget_connection(key)

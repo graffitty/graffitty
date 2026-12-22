@@ -36,7 +36,7 @@ zoomed-out session and back: outgoing letters must keep the departing screen's
 scale while flying, without first shrinking or enlarging to the incoming view.
 Incoming pieces use their own session's framing. Repeat during an unfinished
 flight; retiring pieces must remain independent of the new camera. Authored
-worlds such as Bistro and Edinburgh Castle keep their camera-driven travel.
+worlds, Bistro and personal worlds alike, keep their camera-driven travel.
 Camera travel must end at the restored session view. After both sessions have
 been running for two seconds, CPU and RAM must appear with the destination
 panes, including a session never viewed before. Inactive terminal sessions keep

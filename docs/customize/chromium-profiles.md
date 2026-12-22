@@ -72,11 +72,21 @@ one applies rather than combining it with `-t`.
 
 ## Remote stream quality
 
-Adjust each saved server connection:
+Pinch to zoom the workspace camera for a closer look. On **Auto**, Graffitty
+requests more detail as the page grows on screen. The pane and page layout
+stay in place. Off-screen pages pause after a short delay.
+
+Open **⋮** in the browser toolbar to adjust one pane.
+
+- **Zoom** changes the size of page content. Tap the percentage to reset to 100%.
+- **Resolution** changes the requested stream height. Tap the value to return to Auto.
+- **Fit to Pane** lets the page reflow to the pane’s width. Leave it off for desktop layout.
+
+The source image and saved server settings limit the detail available.
 
 | Setting | Effect |
 | --- | --- |
-| Auto resolution | Follows displayed size, up to 1440p |
+| Auto resolution | Follows camera zoom, up to 2160p for narrow pages and 1440p for wider pages |
 | Explicit resolution, including 2160p | Upper bound; does not change page layout |
 | Bitrate | Shared by visible browser panes; audio/transport need extra bandwidth |
 | Auto bitrate | Up to 20 Mbps, reduced for smaller panes |

@@ -107,24 +107,24 @@ func test_settle_preserves_animation_then_new_typing_reactivates_immediately() -
 	effects.typing = 0.7
 	view._pane_zoom.pulse("t1", 10)
 	view._pane_zoom.advance(0.1, "t1", 0.3, 0.8)
-	var previous: float = view._pane_zoom.weights["t1"]
+	var previous: float = view._pane_zoom.weight("t1")
 	Settings.Actions.settle({"include": ["typing"]}).call(host)
 	expect(world.fx_last_key < 0 and effects.last_key < 0, "Only activity triggers expire")
 	expect(world.fx_typing == 0.8 and effects.typing == 0.7, "World animation weights do not jump")
-	expect(view._pane_zoom.weights["t1"] == previous, "Pane zoom does not jump")
+	expect(view._pane_zoom.weight("t1") == previous, "Pane zoom does not jump")
 	view._pane_zoom.advance(0.01, "t1", 0.3, 0.8)
-	var resting: float = view._pane_zoom.weights["t1"]
+	var resting: float = view._pane_zoom.weight("t1")
 	expect(resting < previous and resting > 0, "The normal leave animation starts")
 	view._pane_zoom.pulse("t1", 10)
 	view._pane_zoom.advance(0.01, "t1", 0.3, 0.8)
-	expect(view._pane_zoom.weights["t1"] > resting, "Typing immediately reverses the return animation")
+	expect(view._pane_zoom.weight("t1") > resting, "Typing immediately reverses the return animation")
 	# Individual targets leave the other trigger alone.
 	world.fx_last_key = 12
 	Settings.Actions.settle({"include": ["pane_zoom"]}).call(host)
 	expect(world.fx_last_key == 12, "Workspace-only action leaves world activity unchanged")
 	view._pane_zoom.pulse("t1", 10)
 	Settings.Actions.settle({"include": ["camera", "sheet", "lighting"]}).call(host)
-	expect(view._pane_zoom.remaining == 10, "World-only action leaves pane zoom activity unchanged")
+	expect(view._pane_zoom.remaining() == 10, "World-only action leaves pane zoom activity unchanged")
 	effects.free()
 	view.free()
 	world.free()

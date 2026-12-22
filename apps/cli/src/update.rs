@@ -1,21 +1,8 @@
-//! `gft internal update prepare` and `gft internal update finish`: the two steps an installer
-//! runs so that terminals keep running during an upgrade.
-//!
-//! macOS and Linux can replace the files of a running program, so an installer
-//! only runs `finish`:
-//!
-//! 1. The server restarts as the new build.
-//! 2. Its holders give the terminals to the new server.
-//!
-//! Windows locks the files of a running program, so an installer runs
-//! `prepare` before it copies anything:
-//!
-//! 1. The server exits. Its holders keep the terminals.
-//! 2. Graffitty's windows close.
-//! 3. Files that a holder still runs from are renamed out of the way.
-//!
-//! Then `finish` starts the new server and reopens the windows.
-use crate::live_sessions::{call, context, descriptor, restart_server, spawn_server, wait_for_server};
+//! Self-update runs `finish` after the installer switches to the new release.
+//! Holders keep terminals alive while the server restarts and windows reopen.
+//! A parked Windows update from an earlier installer also needs `finish`.
+//! Versioned Windows installs can switch releases without parking the server.
+use crate::live_sessions::{call, context, descriptor, server_running, restart_server, spawn_server, wait_for_server};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -44,18 +31,6 @@ fn save_checkpoint() {
     if !saved.is_ok_and(|status| status.success()) {
         eprintln!("gft internal update: could not save a checkpoint; continuing, terminals keep running");
     }
-}
-
-/// Whether a session server holds the descriptor's lock. It holds the lock until
-/// it exits, whereas a server that crashed or was ended with the computer
-/// leaves its descriptor behind.
-fn server_running() -> Result<bool> {
-    let lock = descriptor()?.with_extension("lock");
-    Ok(fs::OpenOptions::new().read(true).write(true).open(&lock).is_ok_and(|file| {
-        let free = fs2::FileExt::try_lock_exclusive(&file).is_ok();
-        let _ = fs2::FileExt::unlock(&file);
-        !free
-    }))
 }
 
 /// Whether a live session server answers at the descriptor.
@@ -90,7 +65,11 @@ pub fn prepare() -> Result<()> {
     let frontends: Vec<u32> = serde_json::from_value(parked["frontends"].clone()).unwrap_or_default();
     // Record each window's executable now, while the window still runs.
     // `finish` reopens the windows from this list.
-    let mut executables: Vec<String> = frontends.iter().filter_map(|pid| process::executable(*pid)).collect();
+    let mut executables: Vec<String> = frontends
+        .iter()
+        .filter_map(|pid| process::executable(*pid))
+        .map(|exe| parked_launcher(&exe).to_string_lossy().into_owned())
+        .collect();
     executables.sort();
     executables.dedup();
     parked["executables"] = json!(executables);
@@ -116,9 +95,21 @@ pub fn prepare() -> Result<()> {
     Ok(())
 }
 
+fn verify_running_build(status: &Value, installed: &str) -> Result<()> {
+    if status["build"].as_str() != Some(installed) {
+        return Err("The server restarted on a different build. Check the server launch path before retrying.".into());
+    }
+    Ok(())
+}
+
 pub fn finish() -> Result<()> {
     let record = record_path()?;
-    let Ok(bytes) = fs::read(&record) else {
+    let bytes = match fs::read(&record) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let Some(bytes) = bytes else {
         if !server_present() {
             println!("No session server is running");
             return Ok(());
@@ -129,7 +120,9 @@ pub fn finish() -> Result<()> {
         }
         save_checkpoint();
         // The server is still running the old build. Restart it and reopen the windows.
-        return restart_server(true);
+        restart_server(true)?;
+        // A holder or another window can win the race to start the next server.
+        return verify_running_build(&call("server.status", json!({}))?, &graffitty_server::build_id());
     };
     let parked: Value = serde_json::from_slice(&bytes)?;
     if context().is_err() || call("session.list", json!({})).is_err() {
@@ -142,13 +135,9 @@ pub fn finish() -> Result<()> {
         wait_for_server(Instant::now() + Duration::from_secs(30))?;
     }
     fs::remove_file(&record)?;
-    for executable in parked["executables"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let path = Path::new(executable);
-        let launcher = if cfg!(windows) && path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("GraffittyRuntime.exe")) {
-            path.with_file_name("Graffitty.exe")
-        } else { path.to_owned() };
+    for launcher in parked_launchers(&parked["executables"]) {
         if let Err(error) = process::open(&launcher) {
-            eprintln!("gft internal update: cannot reopen {executable}: {error}");
+            eprintln!("gft internal update: cannot reopen {}: {error}", launcher.display());
         }
     }
     if let Ok(root) = installation() {
@@ -177,6 +166,72 @@ fn files(root: &Path, found: &mut Vec<PathBuf>) {
 
 fn is_aside(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name.to_string_lossy().contains(ASIDE))
+}
+
+/// Normalizes a frontend executable recorded before an upgrade so relaunching
+/// opens the active stable installation path rather than an old release copy.
+fn parked_launcher(executable: &str) -> PathBuf {
+    parked_launcher_with(executable, cfg!(windows), graffitty_platform::install::stable_path)
+}
+
+fn parked_launcher_with(
+    executable: &str,
+    windows: bool,
+    resolve: impl FnOnce(&Path) -> PathBuf,
+) -> PathBuf {
+    let path = Path::new(executable);
+    let cleaned = if windows
+        && let Some(name) = path.file_name().and_then(|n| n.to_str())
+    {
+        let stripped = ["Graffitty.exe", "GraffittyRuntime.exe"].into_iter().find_map(|base| {
+            let prefix = format!("{base}{ASIDE}");
+            name.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+                .then_some(base)
+        });
+        match stripped {
+            Some(base) => path.with_file_name(base),
+            None => path.to_owned(),
+        }
+    } else {
+        path.to_owned()
+    };
+    let launcher = if windows
+        && cleaned
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("GraffittyRuntime.exe"))
+    {
+        cleaned.with_file_name("Graffitty.exe")
+    } else {
+        cleaned
+    };
+    resolve(&launcher)
+}
+
+fn parked_launchers(executables: &Value) -> Vec<PathBuf> {
+    parked_launchers_with(executables, cfg!(windows), graffitty_platform::install::stable_path)
+}
+
+fn parked_launchers_with(
+    executables: &Value,
+    windows: bool,
+    resolve: impl Fn(&Path) -> PathBuf,
+) -> Vec<PathBuf> {
+    let mut launchers = Vec::new();
+    for executable in executables.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let launcher = parked_launcher_with(executable, windows, &resolve);
+        let duplicate = launchers.iter().any(|existing: &PathBuf| {
+            if windows {
+                existing.as_os_str().eq_ignore_ascii_case(launcher.as_os_str())
+            } else {
+                existing == &launcher
+            }
+        });
+        if !duplicate {
+            launchers.push(launcher);
+        }
+    }
+    launchers
 }
 
 /// Deletes files that an earlier upgrade renamed and that no process uses any more.
@@ -314,5 +369,105 @@ mod process {
             }
             started => started.map(drop),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn create_dir_link(link: &Path, target: &Path) {
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn create_dir_link(link: &Path, target: &Path) {
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed for {}", link.display());
+    }
+
+    #[test]
+    fn a_responsive_server_must_also_be_the_installed_build() {
+        assert!(verify_running_build(&json!({"build": "new"}), "new").is_ok());
+        assert!(verify_running_build(&json!({"build": "old"}), "new").is_err());
+        assert!(verify_running_build(&json!({}), "new").is_err());
+    }
+
+    #[test]
+    fn parked_launchers_resolve_runtime_aside_and_versioned_paths_and_deduplicate() {
+        let root = tempfile::tempdir().unwrap();
+        let local_app_data = root.path().join("LocalAppData");
+        let standalone = root.path().join(".graffitty/packages/standalone");
+        let releases = standalone.join("releases");
+        let prev = releases.join("0.0.16-aaa");
+        let legacy = releases.join("legacy-deadbeef");
+        let active = releases.join("0.0.17-bbb");
+        for dir in [&prev, &legacy, &active] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("Graffitty.exe"), "app").unwrap();
+        }
+        fs::write(prev.join("GraffittyRuntime.exe"), "runtime").unwrap();
+        fs::write(legacy.join("GraffittyRuntime.exe"), "runtime").unwrap();
+
+        let current = standalone.join("current");
+        let programs = local_app_data.join("Programs/Graffitty");
+        create_dir_link(&current, &active);
+        create_dir_link(&programs, &active);
+
+        let stable_app = programs.join("Graffitty.exe");
+        let unmanaged_custom = root.path().join("dev/custom/Graffitty.exe");
+        let unmanaged_godot = local_app_data.join("Programs/Graffitty Godot/Graffitty.exe");
+        for path in [&unmanaged_custom, &unmanaged_godot] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "other").unwrap();
+        }
+
+        let recorded = json!([
+            prev.join("Graffitty.exe").to_string_lossy(),
+            prev.join("GraffittyRuntime.exe").to_string_lossy(),
+            legacy.join("GraffittyRuntime.exe").to_string_lossy(),
+            current.join("Graffitty.exe").to_string_lossy(),
+            programs.join("Graffitty.exe.old-42-abcd").to_string_lossy(),
+            programs.join("GraffittyRuntime.exe.old-42-abcd").to_string_lossy(),
+            programs.join("Graffitty.exe").to_string_lossy(),
+            unmanaged_custom.to_string_lossy(),
+            unmanaged_godot.to_string_lossy(),
+        ]);
+        let resolve = |path: &Path| {
+            graffitty_platform::install::stable_path_with(path, Some(&local_app_data), true)
+        };
+        let launchers = parked_launchers_with(&recorded, true, resolve);
+        assert_eq!(launchers, vec![stable_app, unmanaged_custom.clone(), unmanaged_godot.clone()]);
+
+        // Without Programs\Graffitty pointing into releases (e.g. foreign junction),
+        // fall back to standalone\current rather than hijacking the foreign target.
+        let foreign_local = root.path().join("ForeignLocalAppData");
+        let foreign_target = root.path().join("foreign-target");
+        fs::create_dir_all(&foreign_target).unwrap();
+        fs::write(foreign_target.join("Graffitty.exe"), "foreign").unwrap();
+        create_dir_link(&foreign_local.join("Programs/Graffitty"), &foreign_target);
+
+        let fallback_recorded = json!([
+            legacy.join("GraffittyRuntime.exe").to_string_lossy(),
+            prev.join("Graffitty.exe").to_string_lossy(),
+            unmanaged_custom.to_string_lossy(),
+        ]);
+        let fallback_resolve = |path: &Path| {
+            graffitty_platform::install::stable_path_with(path, Some(&foreign_local), true)
+        };
+        let fallback_launchers = parked_launchers_with(&fallback_recorded, true, fallback_resolve);
+        assert_eq!(fallback_launchers, vec![current.join("Graffitty.exe"), unmanaged_custom]);
     }
 }

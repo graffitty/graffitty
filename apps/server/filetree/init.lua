@@ -45,7 +45,7 @@ local function register_plugins()
   for name, kind in vim.fs.dir(directory) do
     assert(kind == "directory" and lock.plugins[name], "Unexpected bundled Neovim package: " .. name)
   end
-  for _, name in ipairs({ "tokyonight.nvim", "nvim-web-devicons", "fyler.nvim", "nvim-scrollbar" }) do
+  for _, name in ipairs({ "tokyonight.nvim", "nvim-web-devicons", "fyler.nvim", "nvim-scrollbar", "vim-wordmotion" }) do
     local entry = assert(lock.plugins[name], "Missing bundled Neovim lock entry: " .. name)
     local package = vim.uv.fs_lstat(vim.fs.joinpath(directory, name))
     assert(package and package.type == "directory", "Missing bundled Neovim package: " .. name)
@@ -69,6 +69,9 @@ do
   vim.env.XDG_CONFIG_HOME = config_home
   if not ok then error(err) end
 end
+-- Set prefix before sourcing vim-wordmotion (matches treemux `<space>w`/`b`/`e`).
+vim.g.wordmotion_prefix = "<space>"
+vim.cmd.packadd("vim-wordmotion")
 require("tokyonight").setup({ transparent = true })
 vim.cmd.colorscheme("tokyonight-night")
 require("nvim-web-devicons").setup({ default = true })

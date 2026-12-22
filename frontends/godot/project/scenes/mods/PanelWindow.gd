@@ -2,6 +2,9 @@ extends "res://scenes/TranslucentPanelWindow.gd"
 ## A dockable window whose content is one JavaScript panel. The window owns
 ## docking, chrome and persistence; the panel owns everything drawn inside.
 var mod_name := ""
+var _mic: Node
+var _mic_held := false
+var _show_mic := false
 var view: Control
 var sides: Array[String] = ["left", "right"]
 var load_error := ""
@@ -43,6 +46,7 @@ func bind_source(terminal_host: Node) -> void:
 	var id := terminal_host.get_instance_id() if is_instance_valid(terminal_host) else 0
 	if _published_source == id: return
 	source = terminal_host
+	if _show_mic: _bind_mic()
 	_publish_props()
 
 
@@ -175,6 +179,8 @@ func _ready() -> void:
 	var opacity = manifest.get("background_opacity", 1.0)
 	if opacity is float or opacity is int: background_opacity = clampf(float(opacity), 0.0, 1.0)
 	else: push_error("Mod %s: background_opacity must be a number from 0 to 1" % mod_name)
+	var docked = manifest.get("docked_background_opacity")
+	if docked is float or docked is int: docked_background_opacity = clampf(float(docked), 0.0, 1.0)
 	# `size` is the extent along the docked axis; a mod placed nowhere keeps the
 	# default floating window.
 	if manifest.has("size") and place != "none":
@@ -187,6 +193,8 @@ func _ready() -> void:
 	_publish_props()
 	var service: Node = _service()
 	if service != null and is_instance_valid(source): service.publish_window(source)
+	if is_instance_valid(source) and source.has_method("_update_menu"):
+		source._update_menu.call_deferred()
 
 
 func _service() -> Node:
@@ -210,6 +218,11 @@ func _props() -> Dictionary:
 		"docked": is_instance_valid(_desktop) and not _desktop.side.is_empty(), "side": _desktop.side if is_instance_valid(_desktop) else "",
 		# The mod's own width in logical pixels, for layouts that change with room.
 		"width": roundi(view.size.x / panel_scale) if view != null else 0}
+	if mod_name == "status-line":
+		props.desktop_mic = is_instance_valid(_mic)
+		props.mic_active = props.desktop_mic and _mic.bar.visible
+		props.mic_disabled = not is_instance_valid(source) or (props.desktop_mic and _mic.button.disabled)
+		props.mic_shortcut = source.shortcut_text("ToggleDictation") if props.desktop_mic and is_instance_valid(source) and source.has_method("shortcut_text") else ""
 	props.merge(get_meta(&"extra_props", {}))
 	return preload("res://scenes/mods/ModService.gd").mod_props(mod_name, props)
 
@@ -245,7 +258,59 @@ func _compact_changed() -> void:
 
 func attach_to_dock() -> void:
 	super()
+	if mod_name == "status-line" and not _show_mic and not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+		var spec := preload("res://scenes/mods/ModService.gd").manifest(mod_name)
+		_show_mic = spec.entry == "res://mods/status-line/main.js" and load_error.is_empty() and preload("res://config/UserConfig.gd").desktop_mic(OS.get_cmdline_user_args())
+		if _show_mic:
+			_bind_mic()
+			view.gui_input.connect(_mic_input)
+			view.visibility_changed.connect(_mic_visibility_changed)
 	_publish_props()
+
+
+func _bind_mic() -> void:
+	if is_instance_valid(_mic):
+		_mic.mic_changed.disconnect(_publish_props)
+		if _mic_held: _mic.discard()
+	_mic_held = false
+	_mic = preload("res://scenes/input/Dictation.gd").for_desktop(source) if is_instance_valid(source) else null
+	if _mic != null: _mic.mic_changed.connect(_publish_props)
+
+
+func _mic_visibility_changed() -> void:
+	if _mic_held and not view.is_visible_in_tree():
+		_mic_held = false
+		if is_instance_valid(_mic): _mic.discard()
+
+
+## Godot keeps delivering mouse events to the pressed view outside its bounds.
+## Accept the press here so the compact band cannot start a docking drag.
+func _mic_input(event: InputEvent) -> void:
+	if not is_instance_valid(_mic) or not event is InputEventMouse or event.device == InputEvent.DEVICE_ID_EMULATION: return
+	var transform := view.get_global_transform_with_canvas()
+	var point: Vector2 = transform * event.position
+	if event is InputEventMouseMotion and _mic_held:
+		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_mic_held = false
+			if _mic.press_started >= 0: _mic.stop()
+			return
+		view.accept_event()
+		_mic._drag(point - _mic.press_position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			var rect: Rect2 = view.hit_rect("status-mic")
+			if not rect.has_point(event.position): return
+			view.accept_event()
+			if not is_instance_valid(source) or _mic.button.disabled: return
+			_mic_held = true
+			_mic._begin_press(point, transform * rect)
+		elif _mic_held:
+			view.accept_event()
+			_mic_held = false
+			if event.canceled: _mic.discard()
+			else:
+				_mic._drag(point - _mic.press_position)
+				_mic._release()
 
 
 func float_native(screen_position := Vector2.INF) -> void:

@@ -98,6 +98,22 @@ func run() -> void:
 	await create_timer(1.0).timeout
 	if sheet: check(sheet_consistent(world), "The sheet refits to the letterboxed area")
 	await shot("1-letterbox")
+	# Keep observing beyond the server's three-second activity hold.
+	var key: String = host.pane_focus
+	var pane: Control = view.panes.get(key)
+	check(is_instance_valid(pane), "A focused pane is present for the idle check")
+	if is_instance_valid(pane):
+		var start: Rect2 = view.control_screen_rect(pane)
+		var deadline := Time.get_ticks_msec() + 3500
+		var drift := 0.0
+		while Time.get_ticks_msec() < deadline:
+			await process_frame
+			if not is_instance_valid(pane) or view.panes.get(key) != pane:
+				check(false, "The idle pane stays attached")
+				break
+			var rect: Rect2 = view.control_screen_rect(pane)
+			drift = maxf(drift, maxf(rect.position.distance_to(start.position), rect.end.distance_to(start.end)))
+		check(start.has_area() and drift < 0.5, "An idle pane stays put across the activity timeout (%.3f px)" % drift)
 	other.disconnect_remote()
 	other.queue_free()
 	print("LETTERBOX_DONE")

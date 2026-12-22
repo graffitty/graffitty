@@ -22,6 +22,9 @@ const ICONS = {
 // Logos drawn in their own colors; the rest are one-color glyphs.
 const COLORED = new Set(["pi", "chromium", "antigravity"]);
 
+// Touch taps may lack a native click count. Remember the row without delaying focus.
+const CLICK_WINDOW_MS = 350;
+
 function duration(seconds) {
   const m = Math.floor(Math.max(seconds, 0) / 60);
   if (m < 1) return "<1m";
@@ -46,8 +49,55 @@ export default class Agents extends View {
     this.folded = new Set();
     this.foldedRows = new Set();
     this.hovered = null;
+    // The row whose single click last revealed its agent.
+    this.revealed = null;
     // Elapsed times are whole minutes; refresh them every 30 s, as herdr does.
     cx.timer.every(30000, (cx) => cx.notify());
+  }
+
+  pressAgent(id, e, cx) {
+    const count = e?.click_count ?? 1;
+    // Match on press so holding the second press cannot change its meaning.
+    // A native triple click continues the double click that just fitted
+    // this row; it must not reveal the agent a third time.
+    this.ignoreTarget = this.fitTimer != null && this.fitted === id && count >= 3 ? id : null;
+    this.doubleTarget = this.ignoreTarget == null && this.revealed === id &&
+      (this.tapTimer != null || count >= 2) ? id : null;
+    this.closeWindow("tapTimer", cx);
+    if (this.ignoreTarget == null) {
+      this.closeWindow("fitTimer", cx);
+      this.fitted = null;
+    }
+    this.revealed = null;
+  }
+
+  focusAgent(id, cx) {
+    if (this.ignoreTarget === id) {
+      this.ignoreTarget = null;
+      this.openWindow("fitTimer", cx);
+      return;
+    }
+    const fit = this.doubleTarget === id;
+    this.doubleTarget = null;
+    if (fit) this.fitted = id;
+    else this.revealed = id;
+    this.openWindow(fit ? "fitTimer" : "tapTimer", cx);
+    run("FocusAgent", { id, fit });
+  }
+
+  // One CLICK_WINDOW_MS window held in this[key]. Timers never focus.
+  openWindow(key, cx) {
+    this.closeWindow(key, cx);
+    const timer = cx.timer.every(CLICK_WINDOW_MS, () => {
+      cx.timer.cancel(timer);
+      if (this[key] === timer) this[key] = null;
+    });
+    this[key] = timer;
+  }
+
+  closeWindow(key, cx) {
+    if (this[key] != null) cx.timer.cancel(this[key]);
+    this[key] = null;
   }
 
   // compact: a ! for blocked where a header already says "Needs you".
@@ -69,7 +119,8 @@ export default class Agents extends View {
       .pl(20).pr(8).h(26).flex_none().items_center().gap(0).text_size(12).rounded(8)
       .when(selected, (el) => el.bg(t.selected))
       .when(!selected, (el) => el.hover((s) => s.bg(HOVER)))
-      .on_click(() => (sub.row_id || sub.away_id) ? run("FocusAgent", { id: sub.row_id || sub.away_id }) : run("FocusPane", { host: sub.host_id, key: sub.key }))
+      .on_mouse_down("left", (e, cx) => this.pressAgent(sub.row_id || sub.away_id, e, cx))
+      .on_click((_e, cx) => (sub.row_id || sub.away_id) ? this.focusAgent(sub.row_id || sub.away_id, cx) : run("FocusPane", { host: sub.host_id, key: sub.key }))
       .children(sub.lines.map((l) => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), (el) => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", (el) => el.border_b(1.5).rounded_bl(6))))
@@ -117,7 +168,8 @@ export default class Agents extends View {
         else if (this.hovered === a.id) this.hovered = null;
         cx.notify();
       })
-      .on_click(() => run("FocusAgent", { id: a.id }))
+      .on_mouse_down("left", (e, cx) => this.pressAgent(a.id, e, cx))
+      .on_click((_e, cx) => this.focusAgent(a.id, cx))
       .child(icon(a.provider, 16, a.status))
       .child(div().flex_1().min_w(0).truncate().tooltip_on_truncate().text_color(a.status === "idle" && !selected ? t.idle : t.foreground).child(a.title))
       .when(subs.length > 0, (el) => el.child(fold))
@@ -133,7 +185,8 @@ export default class Agents extends View {
       .when(selected, (el) => el.bg(t.selected))
       .when(!selected, (el) => el.hover((s) => s.bg(HOVER)))
       .tooltip(compactTitle(a, a.title))
-      .on_click(() => run("FocusAgent", { id: a.id }))
+      .on_mouse_down("left", (e, cx) => this.pressAgent(a.id, e, cx))
+      .on_click((_e, cx) => this.focusAgent(a.id, cx))
       .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_size(12).text_color(t.idle).child(String(number)))
       .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a.status, true)));
   }
@@ -146,7 +199,8 @@ export default class Agents extends View {
       .when(selected, (el) => el.bg(t.selected))
       .when(!selected, (el) => el.hover((s) => s.bg(HOVER)))
       .tooltip(compactTitle(sub.row_id ? sub : row, sub.title))
-      .on_click(() => (sub.row_id || sub.away_id) ? run("FocusAgent", { id: sub.row_id || sub.away_id }) : run("FocusPane", { host: sub.host_id, key: sub.key }))
+      .on_mouse_down("left", (e, cx) => this.pressAgent(sub.row_id || sub.away_id, e, cx))
+      .on_click((_e, cx) => (sub.row_id || sub.away_id) ? this.focusAgent(sub.row_id || sub.away_id, cx) : run("FocusPane", { host: sub.host_id, key: sub.key }))
       .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_size(12).text_color(t.idle).child(String(number)))
       .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, sub.status, true)));
   }
@@ -195,7 +249,9 @@ export default class Agents extends View {
         const next = context(a);
         if (next && next !== caption) {
           // Reserve the full caption height above the selected or hovered row background.
-          rows.push(div().id(`ctx-${a.id}`).flex_none().pl(26).pr(4).mt(3).text_size(10).text_color(t.idle + "bf").truncate().tooltip_on_truncate().cursor_pointer().on_click(() => run("FocusAgent", { id: a.id })).child(next));
+          rows.push(div().id(`ctx-${a.id}`).flex_none().pl(26).pr(4).mt(3).text_size(10).text_color(t.idle + "bf").truncate().tooltip_on_truncate().cursor_pointer()
+            .on_mouse_down("left", (e, cx) => this.pressAgent(a.id, e, cx))
+            .on_click((_e, cx) => this.focusAgent(a.id, cx)).child(next));
         }
         caption = next;
         rows.push(this.row(t, a, now, a.id === selected));

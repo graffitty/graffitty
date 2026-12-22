@@ -240,4 +240,30 @@ mod tests {
         assert_eq!(trees.iter().map(|t| t.root.as_str()).collect::<Vec<_>>(), ["t3", "t4"]);
         assert!(trees.iter().all(|t| t.rows.is_empty()));
     }
+
+    #[test]
+    fn graph_chain_order_overrides_consecutive_pane_ids_and_separates_non_agent_children() {
+        // Place child t3 between consecutive pane IDs t1 and t2 (t1 -> t3 -> t2),
+        // alongside a connected non-agent pane that must not be treated as an agent step target.
+        let nodes = [
+            node("t1", "agent", 0.),
+            node("t2", "agent", 100.),
+            node("t3", "agent", 200.),
+            node("c4", "chromium", 50.),
+        ];
+        let edges = [
+            edge("t1", "t3", "graph"),
+            edge("t3", "t2", "graph"),
+            edge("t1", "c4", "chromium"),
+        ];
+        let result = trees(&nodes, &edges);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].root, "t1");
+        let agent_order: Vec<&str> = std::iter::once(result[0].root.as_str())
+            .chain(result[0].rows.iter().filter(|r| r.kind == "agent").map(|r| r.key.as_str()))
+            .collect();
+        assert_eq!(agent_order, ["t1", "t3", "t2"]);
+        let non_agent: Vec<&str> = result[0].rows.iter().filter(|r| r.kind != "agent").map(|r| r.key.as_str()).collect();
+        assert_eq!(non_agent, ["c4"]);
+    }
 }

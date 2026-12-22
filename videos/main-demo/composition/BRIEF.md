@@ -10,6 +10,10 @@ length: 341.850 seconds at 60 fps
 
 # Graffitty main demo
 
+> [!NOTE]
+> **Internal demo only. Not for public release due to the model license.**
+> This applies to the main demo, its translations and clips made from its footage.
+
 Show real Graffitty sessions and terminal programs in a narrated 1080p60 film.
 Use the [current delivery](REVIEW.md), [presentation cues](presentation.json),
 and [narration script](demo-narration.json) as the timing and wording sources.

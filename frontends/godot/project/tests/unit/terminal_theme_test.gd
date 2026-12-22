@@ -50,7 +50,7 @@ func test_theme_publication_is_scoped_deduplicated_and_republished_on_attach() -
 	var peer := Peer.new()
 	connection.socket = peer
 	connection.connected = true
-	connection.workspace = "$1"
+	connection._receive({"type": "session_switched", "workspace": "$1"})
 	connection.subscribe([7])
 	peer.sent.clear()
 	connection.set_terminal_theme(8, document)
@@ -83,7 +83,7 @@ func test_input_publishes_changed_theme_first_and_federation_routes_to_owner() -
 	var peer := Peer.new()
 	connection.socket = peer
 	connection.connected = true
-	connection.workspace = "$1"
+	connection._receive({"type": "session_switched", "workspace": "$1"})
 	connection.subscribe([7])
 	var client := Client.new()
 	client.connection.free()

@@ -35,13 +35,12 @@ The container handles staging. To export manually:
 
 ```sh
 python3 packaging/linux/prepare_bundle.py \
-  --godot /path/to/built/godot --template /path/to/built/template \
-  --godot-source /path/to/godot/source \
+  --gpui target/aarch64-unknown-linux-gnu/release/graffitty-gpui \
   --server target/aarch64-unknown-linux-gnu/release/gft \
   --chromium-runtime /path/to/complete/runtime
 ```
 
-First stage the matching Godot extension, build the filetree runtime with `tools/build_filetree_runtime.py --neovim-prefix ...`, and build the Chromium host with `apps/server/chromium/build-linux.sh`.
+First build the release desktop binary and CLI for the same CPU, build the filetree runtime with `tools/build_filetree_runtime.py --neovim-prefix ...`, and build the Chromium host with `apps/server/chromium/build-linux.sh`.
 
 ## Chromium runtime
 
@@ -52,11 +51,16 @@ Every bundle includes CEF; the exporter requires `--chromium-runtime`. The folde
 
 See [release validation, publication, and install layout](linux-release-checks.md).
 
-## Godot engine
+## Godot regression builds
 
-Linux bundles use the engine pinned in `packaging/godot-engines.toml`
-(4.8-rc2), not the development pin in `mise.toml`. The build checks out that
-commit and builds the editor and export template with two patches:
+Use `--godot-regression` only for comparisons. Keep the resulting
+`dist/godot-linux-<arch>/` and `graffitty-godot-linux-<arch>.tar.gz`
+separate from the public release. Stage the matching Godot extension
+before a manual export.
+
+Regression bundles use the Godot release pinned in `mise.toml` (`4.8-stable`). The
+build checks out that tag and builds the editor and export template with two
+patches:
 
 - `frontends/godot/modules/graffitty_wayland_frame/wayland-decorations.patch`
 - `packaging/linux/godot-linux-ime.patch`: input methods keep working across
@@ -66,5 +70,5 @@ commit and builds the editor and export template with two patches:
 The Linux editor and export template include the `graffitty_wayland_frame`
 Godot module from `frontends/godot/modules`. It reads the tiled edges that
 Godot receives from xdg-shell or libdecor and sets the corresponding Wayland
-surface input region. A stock 4.7.2 editor can preview the corner shader but
+surface input region. A stock 4.8 editor can preview the corner shader but
 does not expose these two Wayland operations.

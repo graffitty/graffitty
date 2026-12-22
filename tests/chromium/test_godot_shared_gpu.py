@@ -47,7 +47,7 @@ def main():
     parser.add_argument('--headful', action='store_true')
     parser.add_argument('--unix-relay', action='store_true')
     parser.add_argument('--transport', choices=['native-gpu','video'], default='native-gpu')
-    parser.add_argument('--scenario', choices=['presentation','input','monitor-extension','monitor-subtabs','monitor-session-switch'], default='presentation',
+    parser.add_argument('--scenario', choices=['presentation','input','monitor-subtabs','monitor-session-switch'], default='presentation',
                         help='Input uses synthetic events in the actual frontend, never desktop-wide input or the OS clipboard')
     parser.add_argument('--window-lifecycle', action='store_true')
     parser.add_argument('--display-movement', action='store_true')
@@ -103,7 +103,6 @@ def main():
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     initial=sha(extension)
     script=('tests/monitor_subtabs.gd' if args.scenario in ('monitor-subtabs','monitor-session-switch') else
-            'tests/monitor_extension.gd' if args.scenario == 'monitor-extension' else
             'tests/chromium_desktop_input.gd' if args.scenario == 'input' else
             'tests/shared_chromium_gpu.gd' if args.transport == 'native-gpu' else 'tests/chromium_video_frontend.gd')
     report={'scenario':args.scenario,'input_injection':'Godot InputEvent' if args.scenario == 'input' else None,'status':'RUNNING','checks':[],'extension_sha256':initial,'server_sha256':sha(server),'desktop_input':False,'backend':args.backend,'ozone':args.ozone,'transport':args.transport}

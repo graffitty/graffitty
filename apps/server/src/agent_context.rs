@@ -8,6 +8,10 @@ pub fn start(server: &mut Server, request: &Value) -> Result<api::Reply, Error> 
         .as_str()
         .filter(|id| uuid::Uuid::parse_str(id).is_ok())
         .ok_or_else(|| api::error("invalid_thread", "Expected a Codex thread UUID"))?;
+    let home = params["provider_home"].as_str()
+        .map(std::path::Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| api::error("invalid_params", "Expected an absolute Codex home"))?;
     let roots: Vec<_> = server
         .sessions
         .values()
@@ -25,7 +29,7 @@ pub fn start(server: &mut Server, request: &Value) -> Result<api::Reply, Error> 
         &server.cli,
         key.clone(),
         json!({"op":"scan","roots":roots}),
-        json!({"thread":thread,"roots":roots}),
+        json!({"thread":thread,"provider_home":home,"roots":roots}),
     ) {
         return Err(api::error("busy", "Agent discovery busy; retry shortly"));
     }
@@ -88,6 +92,11 @@ fn resolve(
             continue;
         };
         if state["session_id"] == context["thread"] {
+            let home = state["provider_home"].as_str()
+                .and_then(|path| std::fs::canonicalize(path).ok());
+            if home.is_none() || home.as_deref() != context["provider_home"].as_str().map(std::path::Path::new) {
+                continue;
+            }
             matches.push(json!({"pane":key,"token":token}));
         } else if let Some(note) = state["discovery_note"].as_str() {
             // Preserve the reason a running Codex could not be identified.
@@ -114,7 +123,7 @@ fn resolve(
             context["thread"].as_str().unwrap_or("<thread-id>")
         );
     }
-    Err(api::error("unresolved_thread", &message))
+    Err(api::error(if matches.is_empty() { "unresolved_thread" } else { "ambiguous_thread" }, &message))
 }
 
 #[cfg(test)]
@@ -123,10 +132,11 @@ mod tests {
 
     #[test]
     fn fresh_exact_thread_match_requires_a_live_unchanged_pane() {
+        let home = std::env::current_dir().unwrap().canonicalize().unwrap();
         let context =
-            json!({"thread":"thread-a","roots":[{"node":"t1","pid":10},{"node":"t2","pid":20}]});
-        let found = json!({"t1":{"provider":"codex","session_id":"thread-b"},
-            "t2":{"provider":"codex","session_id":"thread-a"}});
+            json!({"thread":"thread-a","provider_home":home,"roots":[{"node":"t1","pid":10},{"node":"t2","pid":20}]});
+        let found = json!({"t1":{"provider":"codex","provider_home":home,"session_id":"thread-b"},
+            "t2":{"provider":"codex","provider_home":home,"session_id":"thread-a"}});
         let token =
             |id, root: &Value| (root["pid"] == json!(id * 10)).then(|| format!("token-{id}"));
         assert_eq!(
@@ -134,6 +144,11 @@ mod tests {
             json!({"pane":"t2","token":"token-2"})
         );
         assert!(resolve(&context, &found, |_, _| None).is_err());
+        let mut other = found.clone();
+        other["t2"]["provider_home"] = json!(home.parent().unwrap());
+        assert!(resolve(&context, &other, token).is_err());
+        other["t2"]["provider_home"] = Value::Null;
+        assert!(resolve(&context, &other, token).is_err());
         let mut switched = found.clone();
         switched["t2"]["session_id"] = json!("thread-c");
         assert!(resolve(&context, &switched, token).is_err());

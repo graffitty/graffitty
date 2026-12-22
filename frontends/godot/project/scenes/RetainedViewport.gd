@@ -49,7 +49,15 @@ static func capture_state(source: SubViewport, mask: int, parent: Node = null) -
 static func initial_size(viewport: SubViewport) -> Vector2i:
 	# Captures use full-sheet UVs, while live zoomed panes may rasterize a crop.
 	# Undo the crop's size reduction so visible glyphs retain their texel density.
-	var extent := Vector2(viewport.size) * viewport.canvas_transform.get_scale().abs()
+	# Inactive panes shrink to Godot's minimum SubViewport size (2x2) until needed;
+	# recover their saved/logical extent instead of capturing a 2x2 texture.
+	var source_size := Vector2(viewport.size)
+	if viewport.has_meta("terminal_saved_size") or viewport.size.x <= 2 or viewport.size.y <= 2:
+		if viewport.has_meta("terminal_saved_size"):
+			source_size = Vector2(viewport.get_meta("terminal_saved_size"))
+		else:
+			source_size = Vector2(Core.layout_size(viewport))
+	var extent := source_size * viewport.canvas_transform.get_scale().abs()
 	var budget := 4_000_000.0 if OS.has_feature("android") or OS.has_feature("ios") else 20_000_000.0
 	var scale := minf(1.0, 8192.0 / maxf(1.0, maxf(extent.x, extent.y)))
 	scale = minf(scale, sqrt(budget / maxf(extent.x * extent.y, 1.0)))

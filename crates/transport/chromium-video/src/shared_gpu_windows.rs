@@ -23,6 +23,22 @@ unsafe extern "C" {
         sequence: *mut u64,
     ) -> i32;
     fn gw_bind_lifetime(p: *mut c_void, destination: u64) -> bool;
+    fn gw_d3d11_hardware_luid() -> u64;
+    fn gw_d3d11_receiver_new(endpoint: *const i8, luid_out: *mut u64) -> *mut c_void;
+    fn gw_d3d11_receiver_free(p: *mut c_void);
+    fn gw_d3d11_receive_bgra(
+        p: *mut c_void,
+        pid: u32,
+        out_bgra: *mut *const u8,
+        width: *mut u32,
+        height: *mut u32,
+        sequence: *mut u64,
+    ) -> i32;
+}
+/// Returns the hardware D3D11 adapter LUID (or `None` on software/WARP adapters).
+pub fn d3d11_hardware_luid() -> Option<u64> {
+    let luid = unsafe { gw_d3d11_hardware_luid() };
+    (luid != 0).then_some(luid)
 }
 /// # Safety
 /// The pointer must refer to a live ID3D12Device.
@@ -145,6 +161,65 @@ impl Receiver {
 impl Drop for Receiver {
     fn drop(&mut self) {
         unsafe { gw_receiver_free(self.handle) };
+    }
+}
+
+/// D3D11 receiver for the GPUI frontend on Windows: imports NT-shared textures
+/// directly on a hardware D3D11 device, proves the nonce on the GPU, and yields
+/// tightly-packed BGRA frames.
+pub struct D3d11Receiver {
+    handle: *mut c_void,
+    luid: u64,
+}
+unsafe impl Send for D3d11Receiver {}
+
+pub enum D3d11Received {
+    Probe,
+    Frame {
+        bgra: Vec<u8>,
+        width: u32,
+        height: u32,
+        sequence: u64,
+    },
+}
+
+impl D3d11Receiver {
+    pub fn new(endpoint: &str) -> Result<Self, String> {
+        let name = CString::new(endpoint).map_err(|_| "Invalid GPU endpoint")?;
+        let mut luid = 0u64;
+        let handle = unsafe { gw_d3d11_receiver_new(name.as_ptr(), &mut luid) };
+        if handle.is_null() || luid == 0 {
+            Err("Cannot register D3D11 GPU receiver".into())
+        } else {
+            Ok(Self { handle, luid })
+        }
+    }
+
+    pub fn luid(&self) -> u64 {
+        self.luid
+    }
+
+    pub fn receive(&mut self, pid: u32) -> Result<Option<D3d11Received>, String> {
+        let (mut ptr, mut width, mut height, mut sequence) = (std::ptr::null(), 0u32, 0u32, 0u64);
+        match unsafe { gw_d3d11_receive_bgra(self.handle, pid, &mut ptr, &mut width, &mut height, &mut sequence) } {
+            0 => Ok(None),
+            2 => Ok(Some(D3d11Received::Probe)),
+            1 => {
+                let len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+                if ptr.is_null() || len == 0 {
+                    return Err("Empty D3D11 frame".into());
+                }
+                let bgra = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+                Ok(Some(D3d11Received::Frame { bgra, width, height, sequence }))
+            }
+            _ => Err("Native GPU peer verification or D3D11 import failed".into()),
+        }
+    }
+}
+
+impl Drop for D3d11Receiver {
+    fn drop(&mut self) {
+        unsafe { gw_d3d11_receiver_free(self.handle) };
     }
 }
 

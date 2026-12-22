@@ -2462,11 +2462,10 @@ func chromium_scroll_stability() -> void:
 				for step in 80:
 					var extent := Vector2(chromium.texture.get_size())
 					if mode == "touchpad":
-						# A trackpad sequence, in native units, ending with the fingers' lift.
-						var native := 0.03 if OS.get_name() == "macOS" else 1.0
+						# A trackpad sequence, in native pixels, ending with the fingers' lift.
 						var pan := InputEventPanGesture.new()
 						pan.position = extent * .5
-						pan.delta = Vector2(.00001 if step % 2 else -.00001, direction * 240.0) * native
+						pan.delta = Vector2(.00001 if step % 2 else -.00001, direction * 240.0)
 						pan.set_meta("scroll_phase", "began" if step == 0 else "changed")
 						chromium.remote_input(pan, extent)
 						if step == 79:
@@ -3244,7 +3243,7 @@ func gestures() -> void:
 
 func client_controls() -> void:
 	var labels: Array = host.menu_entries.map(func(entry): return entry.label)
-	for expected in ["Shell::New Tab", "Shell::New Chromium", "Shell::New Pane Right", "Shell::New Pane Below", "Shell::Close Pane", "Edit::Copy", "Edit::Paste", "Edit::Find…", "View::Overview", "View::Messages", "View::Fit to Pane"]:
+	for expected in ["Shell::New Tab", "Shell::New Chromium", "Shell::New Pane Right", "Shell::New Pane Below", "Shell::Close Pane", "Edit::Copy", "Edit::Paste", "Edit::Find…", "View::Overview", "View::Messages Panel", "View::Fit to Pane"]:
 		expect(expected in labels, "Shared menu includes " + expected)
 	for entry in host.menu_entries:
 		var shortcut: InputEventKey = entry.get("shortcut")

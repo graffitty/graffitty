@@ -1,7 +1,7 @@
 //! Fresh close confirmation checks. Unknown process state always asks first.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn shell(name: &str) -> bool {
-    matches!(name.trim_start_matches('-'), "sh" | "zsh" | "bash" | "fish" | "dash" | "ksh" | "nu")
+    matches!(name.trim_start_matches('-'), "sh" | "zsh" | "bash" | "fish" | "dash" | "ksh" | "nu" | "tcsh" | "pwsh" | "elvish")
 }
 
 pub fn has_running_program(pid: Option<u32>, exited: bool) -> bool {
@@ -141,5 +141,31 @@ mod tests {
         assert!(has_running_program(None,false));
         assert!(!has_running_program(None,true));
         assert!(has_running_program(Some(u32::MAX),false));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn supported_shell_names_reach_the_child_check() {
+        for name in ["tcsh", "-tcsh", "pwsh", "-pwsh", "elvish"] {
+            assert!(shell(name), "{name}");
+        }
+        for name in ["sleep", "vim", "tcsh-helper"] {
+            assert!(!shell(name), "{name}");
+        }
+    }
+
+    /// macOS ships tcsh; other hosts run this only where it is installed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn idle_tcsh_closes_without_confirmation_until_it_runs_a_child() {
+        use std::io::Write as _;
+        if !std::path::Path::new("/bin/tcsh").exists() { return; }
+        let mut tcsh = Process(Command::new("/bin/tcsh").arg("-f")
+            .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+            .process_group(0).spawn().unwrap());
+        let pid = tcsh.0.id();
+        wait(pid, false);
+        tcsh.0.stdin.as_mut().unwrap().write_all(b"sleep 30\n").unwrap();
+        wait(pid, true);
     }
 }

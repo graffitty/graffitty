@@ -36,7 +36,7 @@ static func dispatch(
 		if not mode in ["main", "overview"]:
 			return error("invalid_params", "Expected main or overview")
 		if mode == "main":
-			view.show_main()
+			view.show_main(false, false, true)
 		else:
 			view.show_overview()
 	elif method == "tiling.focus":

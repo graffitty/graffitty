@@ -5,8 +5,8 @@ remote host. Do not send desktop input to personal windows or rebuild any
 executable during the test.
 
 In Godot, × never ends a session, not even one idle pane: it always asks. Local
-windows offer exactly **Kill Server** (`서버 강제 종료`), **Detach** and
-**Cancel**, with Cancel focused; Enter cancels, as does Escape. Both preserve
+windows offer **Cancel**, **Kill Server** (`서버 강제 종료`) and
+**Detach** in that order, with Detach focused. Enter detaches and Escape cancels. Both preserve
 exact shell/job birth identities. Inspect the actual dialog capture for
 readable warning text and separate buttons. Detach closes only the window and
 keeps every session and shell alive; detaching the final window quits the app

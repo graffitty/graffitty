@@ -36,6 +36,33 @@ unsafe extern "C" {
     fn graffitty_gpu_release_frame(receiver: *mut c_void, sequence: u64);
 }
 
+// Godot 4.7 adopts the caller's +1, whereas 4.8 retains the imported Metal
+// texture. Keep our reference in the frame dictionary until import finishes.
+#[cfg(target_os = "macos")]
+#[derive(GodotClass)]
+#[class(base=RefCounted, no_init)]
+struct ChromiumMetalTexture {
+    base: Base<RefCounted>,
+    handle: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ChromiumMetalTexture {
+    fn drop(&mut self) {
+        unsafe extern "C" { fn CFRelease(object: *const c_void); }
+        unsafe { CFRelease(self.handle as *const c_void) };
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_metal_handle(frame: &mut VarDictionary, handle: usize) {
+    frame.set("handle", handle as i64);
+    if godot::init::GdextBuild::godot_runtime_version_triple() >= (4, 8, 0) {
+        let owner = Gd::from_init_fn(|base| ChromiumMetalTexture { base, handle });
+        frame.set("native_owner", &owner);
+    }
+}
+
 #[derive(GodotClass)]
 #[class(base=RefCounted)]
 struct ChromiumGpuReceiver {
@@ -153,9 +180,7 @@ impl ChromiumGpuReceiver {
             } else {
                 match unsafe { frame.surface.metal_texture(device) } {
                     Ok(texture) => {
-                        // Godot's Metal external wrapper takes this +1 texture.
-                        // The texture retains its IOSurface through queued draws.
-                        result.set("handle", texture as i64);
+                        set_metal_handle(&mut result, texture as usize);
                         result.set("width", frame.surface.width);
                         result.set("height", frame.surface.height);
                         result.set("bgra", true);
@@ -181,6 +206,9 @@ impl ChromiumGpuReceiver {
         };
         let mut result = VarDictionary::new();
         if handle != 0 {
+            #[cfg(target_os = "macos")]
+            set_metal_handle(&mut result, handle as usize);
+            #[cfg(not(target_os = "macos"))]
             result.set("handle", handle as i64);
             result.set("width", width);
             result.set("height", height);

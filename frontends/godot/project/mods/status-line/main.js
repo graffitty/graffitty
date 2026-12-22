@@ -53,6 +53,7 @@ export default class StatusLine extends View {
       + (current ? 19 + textWidth(current.name ?? "") + 6 + textWidth(current.id) : 0)
       + (videoWarning ? 16 + 19 + textWidth(videoLabel) : 0)
       + (list.length > 0 ? 12 + textWidth(agentsLabel) + (needs > 0 ? 6 + textWidth(`· ${needs} ${tr("needs you")}`) : 0) : 0)
+      + (p.desktop_mic ? 44 : 0)
       + (prefixLabel ? 20 + textWidth(leader.key) : 0)
       + SWITCHES.length * 28;
     const icons = (p.width ?? 0) > 0 && p.width < labelled;
@@ -73,8 +74,8 @@ export default class StatusLine extends View {
       .when(Boolean(current), (el) => el.child(h_flex().id("session").gap(6).items_center().min_w(0).flex_shrink(1).overflow_hidden()
         .tooltip(current.local ? tr("This Computer") : current.server)
         .child(svg(PLATFORM_ICON[current.platform] ?? "monitor.svg").size(14).flex_none())
-        .when(Boolean(current.name), (c) => c.child(div().min_w(0).truncate().text_color(t.foreground).child(current.name)))
-        .child(div().flex_none().child(current.id))))
+        .when(Boolean(current.name), (c) => c.child(div().id("session-name").min_w(0).truncate().text_color(t.foreground).child(current.name)))
+        .child(div().id("session-id").flex_none().child(current.id))))
       .when(videoWarning, (el) => el.child(h_flex().id("video-transport").gap(6).items_center().flex_none()
         .text_color(t.working).tooltip(videoTooltip(video))
         .child(svg("triangle-alert.svg").size(14).flex_none().text_color(t.working))
@@ -85,6 +86,18 @@ export default class StatusLine extends View {
         .when(needs > 0, (el) => el.child(div().whitespace_nowrap().text_color(t.blocked)
           .child(icons ? `· ${needs}` : `· ${needs} ${tr("needs you")}`)))))
       .child(div().flex_1().min_w(0));
+    // The host captures the pointer so a slide can leave the status line.
+    // Reserve the hit area here so the panel cannot start a drag on it.
+    if (p.desktop_mic) {
+      const icon = p.mic_active ? "stop.svg" : "microphone.svg";
+      // The effective ToggleDictation shortcut, formatted by the host; "" when unbound.
+      const label = p.mic_active ? tr("Stop and send") : p.mic_shortcut ? `${tr("Dictation")} ${p.mic_shortcut}` : tr("Dictation");
+      let mic = h_flex().id("status-mic").items_center().px(6).h(22).rounded(5).flex_none()
+        .tooltip(label).on_mouse_down("left", () => {})
+        .child(svg(icon).size(16).flex_none().text_color(p.mic_disabled ? t.muted : p.mic_active ? t.accent : t.dim));
+      if (!p.mic_disabled) mic = mic.cursor_pointer().hover((s) => s.bg(t.hover));
+      line = line.child(mic);
+    }
     // The workspace prefix: lit while armed (the next key is a prefix
     // command). Tapping arms or cancels it, which matters where the prefix
     // chord is hard to type.

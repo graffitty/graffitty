@@ -1,2 +1,5 @@
 /assets/*
 !/assets/icons/
+!/assets/parallel/
+/assets/parallel/*
+!/assets/parallel/luminance.bin

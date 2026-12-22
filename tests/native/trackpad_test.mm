@@ -5,6 +5,12 @@
 extern "C" void graffitty_install_trackpad();
 struct Packet { double px, py, cx, cy, factor, x, y; void *window; };
 static std::vector<Packet> packets;
+struct Contact { int index, phase; double x, y, dx, dy; };
+static std::vector<Contact> contacts;
+extern "C" void graffitty_screen_touch(void *, double, double, int index, int phase,
+    double x, double y, double dx, double dy) {
+    contacts.push_back({index, phase, x, y, dx, dy});
+}
 static int scrolls = 0;
 extern "C" void graffitty_trackpad_event(void *window, double, double, double x, double y,
     double px, double py, double cx, double cy, double factor) {
@@ -24,6 +30,7 @@ extern "C" bool graffitty_pan_event(void *, double, double, double, double,
 @property NSTouchType type;
 @end
 @implementation TestTouch
+- (id<NSObject, NSCopying>)identity { return @(self.hash); }
 - (NSPoint)locationInView:(NSView *)view { return self.point; }
 - (NSPoint)normalizedPosition { return self.point; }
 - (NSSize)deviceSize { return NSMakeSize(100, 100); }
@@ -45,11 +52,12 @@ extern "C" bool graffitty_pan_event(void *, double, double, double, double,
 @end
 // AppKit validates transitions only while dispatching a native input stream.
 // Supply that state storage when invoking recognizer callbacks in isolation.
-@interface GraffittyScreenPinch : NSGestureRecognizer
+@interface GraffittyScreenTouch : NSGestureRecognizer
+@property(copy) void (^receive)(NSWindow *, double, double, int, int, double, double, double, double);
 @end
-@interface TestScreenPinch : GraffittyScreenPinch
+@interface TestScreenTouch : GraffittyScreenTouch
 @end
-@implementation TestScreenPinch {
+@implementation TestScreenTouch {
     NSGestureRecognizerState _testState;
 }
 - (NSGestureRecognizerState)state { return _testState; }
@@ -72,8 +80,9 @@ int main() {
             assert(lateView.gestureRecognizers.count == 1);
             [lateView removeFromSuperview];
             assert(view.gestureRecognizers.count == 1);
-            assert([view.gestureRecognizers.firstObject isKindOfClass:GraffittyScreenPinch.class]);
-            NSGestureRecognizer *screen = [TestScreenPinch new];
+            assert([view.gestureRecognizers.firstObject isKindOfClass:GraffittyScreenTouch.class]);
+            TestScreenTouch *screen = [TestScreenTouch new];
+            screen.receive = ((GraffittyScreenTouch *)view.gestureRecognizers.firstObject).receive;
             [view addGestureRecognizer:screen];
             assert(screen.allowedTouchTypes == NSTouchTypeMaskDirect);
             assert(![screen.delegate gestureRecognizer:screen shouldAttemptToRecognizeWithEvent:[TestGesture new]]);
@@ -82,30 +91,31 @@ int main() {
             a.type = b.type = NSTouchTypeDirect;
             assert([screen.delegate gestureRecognizer:screen shouldReceiveTouch:a]);
             TestGesture *input = [TestGesture new];
+            a.point = NSMakePoint(50, 80);
             input.points = [NSSet setWithObject:a];
             [screen touchesBeganWithEvent:input];
-            assert(screen.state == NSGestureRecognizerStatePossible);
-            input.points = [NSSet setWithObjects:a, b, nil];
-            a.point = NSMakePoint(50, 80); b.point = NSMakePoint(150, 80);
+            assert(screen.state == NSGestureRecognizerStateBegan);
+            assert(contacts.size() == 1 && contacts.back().phase == 0);
+            assert(contacts.back().x == 50 && contacts.back().y == 320);
+            int first = contacts.back().index;
+            a.point = NSMakePoint(53, 90);
+            [screen touchesMovedWithEvent:input];
+            assert(contacts.back().index == first && contacts.back().phase == 1);
+            assert(contacts.back().dx == 3 && contacts.back().dy == -10);
+            b.point = NSMakePoint(150, 80);
+            input.points = [NSSet setWithObject:b];
             [screen touchesBeganWithEvent:input];
-            a.point = NSMakePoint(50, 90); b.point = NSMakePoint(170, 90);
+            int second = contacts.back().index;
+            assert(second != first && contacts.back().phase == 0);
+            b.point = NSMakePoint(170, 90);
             [screen touchesMovedWithEvent:input];
-            // Run the registered action even if AppKit defers delivery to a run loop.
-            [NSApp sendAction:screen.action to:screen.target from:screen];
-            assert(packets.size() == 1 && std::abs(packets.back().factor - 1.2) < 1e-6);
-            assert(packets.back().px == 100 && packets.back().cx == 110);
-            assert(packets.back().py == 320 && packets.back().cy == 310);
-            // Both fingers move together at constant separation.
-            a.point = NSMakePoint(53, 90); b.point = NSMakePoint(173, 90);
-            [screen touchesMovedWithEvent:input];
-            [NSApp sendAction:screen.action to:screen.target from:screen];
-            assert(packets.size() == 2 && packets.back().factor == 1);
-            assert(packets.back().px == 110 && packets.back().cx == 113);
-            assert(packets.back().x == 100 && packets.back().y == 320);
-            assert(packets.back().window == (__bridge void *)window);
+            assert(contacts.back().dx == 20 && contacts.back().dy == -10);
+            [screen touchesEndedWithEvent:input];
+            assert(contacts.back().index == second && contacts.back().phase == 2);
+            assert(screen.state == NSGestureRecognizerStateChanged);
             [screen touchesCancelledWithEvent:input];
-            [NSApp sendAction:screen.action to:screen.target from:screen];
-            assert(packets.size() == 2);
+            assert(contacts.size() == 6 && contacts.back().index == first && contacts.back().phase == 3);
+            assert(packets.empty());
             packets.clear();
         }
         a.type = b.type = NSTouchTypeIndirect;

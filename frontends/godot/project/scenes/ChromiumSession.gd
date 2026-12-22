@@ -351,11 +351,11 @@ func remote_input(event: InputEvent, extent: Vector2) -> void:
 		if event is InputEventPanGesture:
 			args.type = "mouseWheel"
 			# A dragging finger carries the page with it. Trackpads scroll by
-			# native pixels; Godot's macOS backend scales those by 0.03.
+			# native pixels.
 			var delta: Vector2 = (
 				-Vector2(event.get_meta("touch_travel")) / scale * _input_viewport_size() / size
 				if event.has_meta("touch_travel")
-				else event.delta / (0.03 if OS.get_name() == "macOS" else 1.0)
+				else event.delta
 			)
 			args.deltaX = delta.x
 			args.deltaY = delta.y

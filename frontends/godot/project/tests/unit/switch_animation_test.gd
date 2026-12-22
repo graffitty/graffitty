@@ -2,6 +2,26 @@ extends "res://tests/unit/test_case.gd"
 const World := preload("res://scenes/TerminalWorld.gd")
 const Effects := preload("res://scenes/Effects.gd")
 
+func test_skipped_tab_flight_reveals_destination_and_releases_departure_layers() -> void:
+	var world := World.new()
+	var wall := MeshInstance3D.new()
+	var terminal := Control.new()
+	var viewport := SubViewport.new()
+	for missing_terminal in [true, false]:
+		wall.visible = false
+		var graph := Node3D.new()
+		var layer := Node3D.new()
+		world._start_tab_transition(Vector3.ZERO, Vector3.RIGHT, Vector3.UP, wall, Vector3.BACK,
+			null if missing_terminal else terminal, viewport if missing_terminal else null,
+			[], {}, [graph], [layer])
+		expect(wall.visible, "Skipping a flight reveals the destination when either departure source is missing")
+		expect(graph.is_queued_for_deletion() and layer.is_queued_for_deletion(), "Both unused departure layers are released")
+		expect(world.tab_fx_wall == null and world.tab_fx_t < 0.0, "The skipped flight leaves no active transition")
+	terminal.free()
+	viewport.free()
+	wall.free()
+	world.free()
+
 func test_session_request_keeps_departing_adaptive_tilt_until_topology_arrives() -> void:
 	var world := World.new()
 	world.fx_cfg = Effects.new()
@@ -54,6 +74,31 @@ class ReadyTerminal extends Control:
 	var painted := true
 	func is_render_snapshot_ready() -> bool: return painted
 	func get_grid_size() -> Vector2i: return Vector2i(80, 24)
+
+class StandaloneFlight extends World:
+	var prepared_frames := 0
+	func _prepare_ink_frame() -> void: prepared_frames += 1
+
+func test_standalone_tab_arrival_waits_for_its_terminal_without_a_workspace_host() -> void:
+	var world := StandaloneFlight.new()
+	var wall := MeshInstance3D.new()
+	world._await_arrival(wall)
+	expect(world.prepared_frames == 1, "A standalone window schedules its arrival frame")
+	expect(not world._transition_sources_ready(), "Destination geometry waits for a terminal and viewport")
+	var viewport := SubViewport.new()
+	var terminal := ReadyTerminal.new()
+	viewport.add_child(terminal)
+	preload("res://scenes/TerminalViewportUpdates.gd").configure(viewport, terminal)
+	world.term = terminal
+	world.term_vp = viewport
+	terminal.painted = false
+	expect(not world._transition_sources_ready(), "A standalone window waits for its destination to paint")
+	terminal.painted = true
+	expect(world._transition_sources_ready(), "A stable local destination can start without a backend acknowledgement")
+	world._end_tab_transition()
+	world.free()
+	viewport.free()
+	wall.free()
 
 func test_ready_transition_has_no_fixed_quiet_time_delay() -> void:
 	var world := World.new()
@@ -259,4 +304,262 @@ func test_session_and_tab_effects_are_mutually_exclusive() -> void:
 	expect(not world.dust_effect() and not world.depth_effect(), "Disabling session animation does not enable tab animation")
 	world.session_transition_active = false
 	expect(world.depth_effect(), "The tab choice is independent of the session choice")
+	world.free()
+
+
+func test_tab_goto_keeps_departing_camera_during_destination_activation() -> void:
+	var world := PendingCameraWorld.new()
+	world.cam = Camera3D.new()
+	var departure := {"transform": Transform3D(Basis.from_euler(Vector3(.08, -.12, 0)), Vector3(.2, .1, 5)), "rect": Vector4(-.8, -.5, 1.6, 1.0)}
+	world._goto_transition_camera = departure
+	world.fx_camera.reset(Vector2(1200, 750))
+	world._apply_camera_fx()
+	expect(world.displayed == departure, "Destination layout activation during _goto cannot jump-cut the camera to full-pane view")
+	world._goto_transition_camera.clear()
+	world._apply_camera_fx()
+	expect(world.displayed.transform == Transform3D.IDENTITY, "Camera updates resume once _goto releases its departure hold")
+	world.cam.free()
+	world.free()
+
+
+class FakeParticles extends Node3D:
+	var emitter := MeshInstance3D.new()
+	var mesh := MeshInstance3D.new()
+	func _init() -> void:
+		add_child(emitter)
+		add_child(mesh)
+
+
+class FakeTrail extends Node3D:
+	var _node := MeshInstance3D.new()
+	func _init() -> void:
+		add_child(_node)
+
+
+func test_ink_pass_stays_active_during_live_handoff_wait() -> void:
+	var world := World.new()
+	var surface := TerminalSurface3D.new()
+	surface.surface_id = "wall_0"
+	world.surfaces.append(surface)
+	world.walls[surface.id] = surface
+	world.active = 0
+	world.flat_sheets = false
+	world.ink_vp = SubViewport.new()
+	world.fly_dur = 0.2
+	world.tab_fx_t = -1.0
+	world.tab_fx_wall = surface
+	expect(world._ink_should_be_active(), "Foreground ink stays active while waiting for the final live handoff frame")
+	world.tab_fx_wall = null
+	expect(world._ink_should_be_active(), "Foreground ink stays active during 3D camera flight after handoff completes")
+	world.fly_dur = 0.0
+	expect(world._ink_should_be_active(), "Foreground ink remains active when the 3D camera lands")
+	world.ink_vp.free()
+	world.ink_vp = null
+	expect(not world._ink_should_be_active(), "Ink pass disables only when no ink viewport exists")
+	surface.free()
+	world.free()
+
+
+func test_ink_pass_and_transition_masks_stay_isolated_throughout_3d_flight() -> void:
+	var transition_script := preload("res://scenes/TransitionInk.gd")
+	var expected_scenery_mask: int = 0xFFFFF & ~(World.INK_MASK | transition_script.MASK)
+	var world := World.new()
+	world.flat_sheets = false
+	var wall_0 := TerminalSurface3D.new()
+	wall_0.surface_id = "wall_0"
+	var wall_1 := TerminalSurface3D.new()
+	wall_1.surface_id = "wall_1"
+	world.surfaces = [wall_0, wall_1]
+	world.walls = {wall_0.id: wall_0, wall_1.id: wall_1}
+	world.active = 1
+	world.cam = Camera3D.new()
+	world.ink_vp = SubViewport.new()
+	world.ink_overlay = TextureRect.new()
+	var parts := FakeParticles.new()
+	var trail := FakeTrail.new()
+	world.fx_parts = parts
+	world.fx_trail = trail
+	var transition_node := Node.new()
+	world.transition_ink = transition_node
+
+	var departing := MeshInstance3D.new()
+	var arriving := MeshInstance3D.new()
+	var retiring := MeshInstance3D.new()
+	world.tab_fx_out = [departing]
+	world.tab_fx_in = [arriving]
+	world.tab_fx_stale = [{"layer": retiring}]
+
+	world.fly_dur = 0.8
+	world.tab_fx_t = 0.3
+	world.tab_fx_wall = wall_1
+	expect(world._ink_should_be_active(), "Ink pass stays requested during 3D transition flight")
+	world._set_ink_active(world._ink_should_be_active())
+
+	expect(world.ink_active and world.ink_overlay.visible, "Foreground ink overlay stays visible during 3D transition flight")
+	expect(world.cam.cull_mask == expected_scenery_mask, "Scenery camera excludes both ink and TransitionInk layers during 3D flight")
+	expect(wall_0.layers == World.INK_MASK and wall_1.layers == World.INK_MASK, "Workspace walls stay on INK_MASK during 3D flight")
+	expect(parts.emitter.layers == World.INK_MASK and parts.mesh.layers == World.INK_MASK and trail._node.layers == World.INK_MASK, "Typing particles and cursor trail stay on INK_MASK during 3D flight")
+	expect(departing.layers == World.INK_MASK and arriving.layers == World.INK_MASK and retiring.layers == World.INK_MASK, "Unassigned transition layers stay off layer 1 before TransitionInk assigns slots")
+
+	# Simulate TransitionInk slot assignment and verify repeated ink updates preserve those slots.
+	departing.layers = 1 << 12
+	arriving.layers = 1 << 13
+	retiring.layers = 1 << 14
+	world._set_ink_active(world._ink_should_be_active())
+	expect(departing.layers == (1 << 12) and arriving.layers == (1 << 13) and retiring.layers == (1 << 14), "Repeated ink updates preserve active TransitionInk slot masks")
+	expect((departing.layers & world.cam.cull_mask) == 0 and (arriving.layers & world.cam.cull_mask) == 0 and (retiring.layers & world.cam.cull_mask) == 0, "TransitionInk slot layers remain invisible to the 3D scenery camera")
+
+	# Without TransitionInk (non-Forward+ renderers), transition layers fall back to INK_MASK (still excluded from scenery).
+	world.transition_ink = null
+	world._set_ink_active(world._ink_should_be_active())
+	expect(departing.layers == World.INK_MASK and arriving.layers == World.INK_MASK and retiring.layers == World.INK_MASK, "Without TransitionInk, transition layers use INK_MASK")
+	expect((departing.layers & world.cam.cull_mask) == 0, "Fallback INK_MASK transition layers remain excluded from 3D scenery")
+	world.transition_ink = transition_node
+
+	# Simulate session flight continuing with no tab transition layers (e.g. effect=none or post-handoff fly_dur > 0).
+	world.tab_fx_out.clear()
+	world.tab_fx_in.clear()
+	world.tab_fx_stale.clear()
+	world.tab_fx_t = -1.0
+	world.tab_fx_wall = null
+	world._scenery_dirty = false
+	world.fly_dur = 0.4
+	expect(world._ink_should_be_active(), "Ink pass remains active during 3D flight even without tab_fx layers")
+	world._set_ink_active(world._ink_should_be_active())
+	expect(world.ink_active and world.ink_overlay.visible and not world._scenery_dirty, "Plain 3D flight keeps the ink overlay active without toggling passes")
+	expect(world.cam.cull_mask == expected_scenery_mask, "Scenery camera still excludes ink and TransitionInk layers during plain 3D flight")
+	expect(wall_0.layers == World.INK_MASK and wall_1.layers == World.INK_MASK, "Live terminal wall stays on INK_MASK instead of dropping into scenery depth")
+
+	# Landing must not toggle ink_active or cause a composition pop.
+	world._scenery_dirty = false
+	world.fly_dur = 0.0
+	expect(world._ink_should_be_active(), "Ink pass stays active at landing")
+	world._set_ink_active(world._ink_should_be_active())
+	expect(world.ink_active and not world._scenery_dirty, "Landing keeps the same ink composition with no pass-switch pop")
+
+	# Explicit fallback (e.g. ink disabled) restores layer 1 and full scenery camera mask.
+	world._set_ink_active(false)
+	expect(not world.ink_active and not world.ink_overlay.visible and world.cam.cull_mask == 0xFFFFF and wall_1.layers == 1, "Explicit ink disable restores scenery-pass fallback")
+
+	retiring.free()
+	arriving.free()
+	departing.free()
+	transition_node.free()
+	parts.free()
+	trail.free()
+	world.ink_overlay.free()
+	world.ink_vp.free()
+	world.cam.free()
+	wall_1.free()
+	wall_0.free()
+	world.free()
+
+
+class BorderView extends Control:
+	var canvas := SubViewport.new()
+	var boundary := Panel.new()
+	var agent_links: Node = null
+	var chromium_links: Node = null
+	var status_strips := {}
+	func _init() -> void:
+		size = Vector2(1280, 800)
+		var border := StyleBoxFlat.new()
+		border.bg_color = Color(0, 0, 0, 0)
+		border.border_color = Color("8ecaff")
+		border.set_border_width_all(4)
+		boundary.add_theme_stylebox_override("panel", border)
+		boundary.position = Vector2(0, 32)
+		boundary.size = Vector2(1280, 768)
+		boundary.modulate.a = 0.75
+		boundary.visible = true
+	func canvas_size() -> Vector2:
+		return size
+	func canvas_scale() -> float:
+		return 2.0
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			if is_instance_valid(boundary): boundary.free()
+			if is_instance_valid(canvas): canvas.free()
+
+
+class BorderHost extends Node:
+	var workspace_view := BorderView.new()
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and is_instance_valid(workspace_view):
+			workspace_view.free()
+
+
+class BorderLinks extends Node:
+	var wire_layer: Node2D = preload("res://scenes/GraphWireLayer.gd").new()
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and is_instance_valid(wire_layer):
+			wire_layer.free()
+
+
+func _border_kinds(world: Node, displayed: bool) -> Array:
+	var kinds := []
+	for border in world._workspace_border_captures(displayed):
+		kinds.append(border.kind)
+		border.drawing.free()
+	return kinds
+
+
+func test_tab_switches_hide_main_view_outline_and_keep_selection_glow() -> void:
+	var world := World.new()
+	var host := BorderHost.new()
+	world.host = host
+	for session in [false, true]:
+		world.session_transition_active = session
+		var label := "A session switch" if session else "A tab switch"
+		# Departing pieces copy the displayed view; arriving ones the new tab.
+		for displayed in [true, false]:
+			var kinds := _border_kinds(world, displayed)
+			expect(("main" in kinds) == session, "%s (%s): Main View's outline in its pieces: %s (%s)"
+					% [label, "departing" if displayed else "arriving", session, kinds])
+	var links := BorderLinks.new()
+	host.workspace_view.agent_links = links
+	var glow := StyleBoxFlat.new()
+	glow.shadow_size = 6
+	links.wire_layer.selection_commands = [["draw_style_box", [glow, Rect2(100, 120, 300, 200)]]]
+	world.session_transition_active = false
+	expect(_border_kinds(world, true) == ["selection"], "A tab switch keeps the selection glow")
+	host.workspace_view.agent_links = null
+	links.free()
+	host.free()
+	world.free()
+
+
+func test_main_boundary_uses_analytic_border_shader_without_viewport_capture() -> void:
+	var world := World.new()
+	var host := BorderHost.new()
+	world.host = host
+	# Session switches carry Main View's outline; tab switches leave it out.
+	world.session_transition_active = true
+	world.fx_cfg = Effects.new()
+	world.fx_cfg.set_option("scene.tab_switch", "effect", "push_pull")
+	world.terminal_effects = preload("res://scenes/TerminalEffects.gd").new()
+	var layers: Array = world._workspace_transition_layers(Vector3.ZERO, Vector3.RIGHT * 4.0, Vector3.DOWN * 2.5)
+	expect(layers.size() == 1, "Main View boundary emits one transition layer")
+	if layers.size() == 1:
+		var layer: Node3D = layers[0]
+		var mat: ShaderMaterial = layer._material()
+		expect(layer.get_meta("border_layer", "") == "main", "Layer is tagged as the main border")
+		expect(mat.get_shader_parameter("border_layer") == true, "Main View boundary renders analytically in the shader")
+		expect(mat.get_shader_parameter("border_rect_size").is_equal_approx(Vector2(1280, 768)), "Analytic border carries the logical Main View dimensions")
+		expect(is_equal_approx(float(mat.get_shader_parameter("border_width")), 4.0), "Analytic border preserves the 4px stroke width")
+		var color: Color = mat.get_shader_parameter("border_color")
+		expect(is_equal_approx(color.a, 0.75), "Analytic border preserves overview fade opacity")
+		expect(mat.render_priority >= 0, "Border render_priority stays safely above -128 even when shifted behind depth peers")
+		expect(mat.render_priority == World.TAB_FX_MAIN_BORDER_PRIORITY, "Main View border uses the dedicated lowest transition priority")
+		expect(
+			World.TAB_FX_MAIN_BORDER_PRIORITY < World.TAB_FX_SELECTION_BORDER_PRIORITY
+			and World.TAB_FX_SELECTION_BORDER_PRIORITY < World.TAB_FX_WIRE_PRIORITY
+			and World.TAB_FX_WIRE_PRIORITY < World.TAB_FX_WINDOW_PRIORITY,
+			"Main border, selection glow, wires, and panes have strictly increasing render priorities so depth-writing overlays never Z-cull the Main View border",
+		)
+		expect(World.TAB_FX_MAIN_BORDER_PRIORITY - 128 >= -128, "Back-workspace depth priority stays within Godot's legal [-128, 127] range")
+		expect(host.workspace_view.canvas.get_child_count() == 0, "Analytic Main View border allocates zero SubViewport captures")
+		layer.free()
+	world.terminal_effects.free()
+	host.free()
 	world.free()

@@ -157,9 +157,8 @@ func _start() -> void:
 	finish()
 
 
-## Windows and Linux show the menu as a floating pill at the top centre, above
-## the workspace, where it covers pane header controls near the middle of the
-## window. A person drags it aside. A replay parks it in the bottom-left corner
+## Windows and Linux show the floating menu at the top left, where it can
+## cover pane header controls. A replay parks it in the bottom-left corner
 ## so that its clicks reach the headers it aims at; one that checks the pill's
 ## own default place returns true here.
 func keeps_floating_menu() -> bool:
@@ -175,7 +174,7 @@ func _park_floating_menu() -> void:
 		mover.entries["menu"].anchor = Vector2(0, 1)
 		# Saved as a person's drag is: the layout is reloaded from the saved
 		# profile (a resized window, a new window's menu), which would
-		# otherwise put the pill back at the top centre.
+		# otherwise put the pill back at the top left.
 		mover._save("menu", Vector2(0, 1))
 		mover.layout()
 

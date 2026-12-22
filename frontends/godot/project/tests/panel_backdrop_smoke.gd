@@ -28,6 +28,7 @@ func run() -> void:
 	panel.add_theme_stylebox_override("panel", style)
 	var mat := ShaderMaterial.new()
 	mat.shader = SHADER
+	mat.set_shader_parameter("panel_size", panel.size)
 	mat.set_shader_parameter("surface_opacity", 0.2)
 	mat.set_shader_parameter("radius", 1.0)
 	panel.material = mat
@@ -55,6 +56,15 @@ func run() -> void:
 	await frame()
 	var untinted := vp.get_texture().get_image()
 	check(absf(untinted.get_pixel(64, 70).r - untinted.get_pixel(66, 70).r) < 0.1, "Embedded-parent mode blurs without adding a second tint")
+	# A left-to-right ramp makes the inward offset measurable on both edges.
+	for x in 64:
+		var level := float(x) / 63.0
+		(vp.get_child(x) as ColorRect).color = Color(level, level, level)
+	await frame()
+	await frame()
+	var bent := vp.get_texture().get_image()
+	check(bent.get_pixel(20, 70).r > 0.23 and bent.get_pixel(107, 70).r < 0.77, "Both edges sample inward by more than the old four-pixel cap")
+	check(absf(bent.get_pixel(64, 70).r - 0.5) < 0.03, "The glass leaves the center in place")
 	# Remove stripes to check that blur retains the transparent window backdrop.
 	for child in vp.get_children():
 		if child != panel: child.queue_free()

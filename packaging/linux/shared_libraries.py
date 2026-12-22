@@ -4,15 +4,16 @@ import re
 import shutil
 import subprocess
 
-# Keep libc/loader, the C++ runtime, graphics drivers and desktop integration
-# on the target OS. The system's GPU drivers (Mesa's LLVM) load into our
-# processes and need the system's libstdc++, which is never older than the
-# build's (abi.py caps what we require): a bundled older copy loaded first
-# makes every driver fail to load.
+# Keep libc/loader, the C++ runtime, graphics drivers, audio and desktop font/
+# display integration on the target OS. System GPU drivers (Mesa's LLVM) load
+# into our processes and need the system's libstdc++ (abi.py caps what we
+# require), ALSA loads host PipeWire/PulseAudio plugins from its distro path,
+# and system fontconfig reads host font caches and expects a matching freetype.
 SYSTEM = re.compile(
     r"^(?:ld-linux[^/]*|lib(?:c|m|dl|pthread|rt|resolv|util|anl|stdc\+\+|gcc_s)\.so(?:\..*)?"
     r"|lib(?:GL[^/]*|EGL|GLES[^/]*|vulkan|drm[^/]*|gbm|X[^/]*|xcb[^/]*|"
-    r"wayland[^/]*|xkbcommon[^/]*|nvidia[^/]*|cuda|udev|dbus-1)\.so(?:\..*)?)$"
+    r"wayland[^/]*|xkbcommon[^/]*|nvidia[^/]*|cuda|udev|dbus-1|"
+    r"asound|fontconfig|freetype)\.so(?:\..*)?)$"
 )
 # What Google Chrome itself takes from every Linux desktop. The Chromium runtime
 # uses the system's copies, as Chrome does: NSS loads its crypto modules at run
@@ -43,7 +44,22 @@ def dependencies(binary):
         match = re.match(r"\s*(\S+) => (/.+?) \(0x[0-9a-fA-F]+\)\s*$", line)
         if match:
             paths.append((match[1], Path(match[2])))
+            continue
+        # ldd prints the ELF interpreter as an absolute path without an arrow.
+        loader = re.match(r"\s*(/[^ ]*/ld-linux[^/ ]*) \(0x[0-9a-fA-F]+\)", line)
+        if loader:
+            path = Path(loader[1])
+            paths.append((path.name, path))
     return paths
+
+
+def direct_dependencies(binary):
+    """Follow each ELF's own edges. System libraries resolve their own children."""
+    resolved = dict(dependencies(binary))
+    for name in needed(binary):
+        if name not in resolved:
+            raise RuntimeError(f"Unresolved dependency in {binary}: {name}")
+        yield name, resolved[name]
 
 
 def is_elf(path):
@@ -87,7 +103,7 @@ def bundle(output, runtimes=()):
                 binaries.append(binary)
     while queue:
         binary = queue.pop()
-        for name, source in dependencies(binary):
+        for name, source in direct_dependencies(binary):
             if SYSTEM.match(name):
                 continue
             destination = library_dir / name
@@ -112,7 +128,7 @@ def bundle(output, runtimes=()):
         if binary in runtime_files:
             continue
         report.append(str(binary.relative_to(output)))
-        for name, resolved in dependencies(binary):
+        for name, resolved in direct_dependencies(binary):
             system = bool(SYSTEM.match(name))
             if not system and not resolved.resolve().is_relative_to(output.resolve()):
                 raise RuntimeError(f"Private dependency escapes bundle: {binary}: {name}: {resolved}")

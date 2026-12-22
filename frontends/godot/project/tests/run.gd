@@ -34,6 +34,8 @@ func _initialize() -> void:
 	var isolated := OS.get_cache_dir().path_join("graffitty-unit-%d-%d" % [OS.get_process_id(), int(Time.get_unix_time_from_system() * 1000000.0)])
 	for kind in ["CONFIG", "STATE", "DATA", "CACHE"]:
 		OS.set_environment("XDG_%s_HOME" % kind, isolated.path_join(kind.to_lower()))
+	# Let the root enter the tree before fixtures attach controls and windows.
+	await process_frame
 	var filter := ""
 	for arg in OS.get_cmdline_user_args():
 		if not arg.begins_with("--"):

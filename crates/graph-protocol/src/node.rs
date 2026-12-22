@@ -146,20 +146,31 @@ impl Node {
     }
     pub fn run_until(mut self, client: Client, stop: Arc<AtomicBool>) -> Result<()> {
         self.validate()?;
-        let session = match self.restorable {
-            true => Session::start_restorable(client.clone(), self.provider.as_deref(), true, &Restore::current_process()?)?,
-            false => Session::start_with_provider(client.clone(), self.provider.as_deref(), true)?,
-        };
+        let session = Arc::new(match self.restorable {
+            true => Session::start_restorable(
+                client,
+                self.provider.as_deref(),
+                true,
+                &Restore::current_process()?,
+            )?,
+            false => Session::start_with_provider(client, self.provider.as_deref(), true)?,
+        });
         session.register(&self.manifest)?;
-        // Heartbeats continue while a synchronous user handler is busy.
+        // Heartbeats, and a restarted server's re-registration, continue while
+        // a synchronous user handler is busy. Handlers get no Session, so
+        // nothing registers or reports state concurrently.
         let (end, done) = mpsc::channel::<()>();
         let (errors, error) = mpsc::channel();
+        let worker = session.clone();
         let heartbeat = std::thread::spawn(move || {
             while matches!(
                 done.recv_timeout(Duration::from_secs(5)),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
-                if let Err(e) = client.call("agent.heartbeat", json!({})) {
+                let beat = worker
+                    .call("agent.heartbeat", json!({}))
+                    .and_then(|reply| worker.recover(&reply));
+                if let Err(e) = beat {
                     let _ = errors.send(e.to_string());
                     break;
                 }
@@ -188,14 +199,16 @@ impl Node {
                             return Err(error.into());
                         }
                     };
-                    self.process(&session, &event)?;
+                    self.process(&*session, &event)?;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
             Ok(())
         })();
+        // Join first: the last Arc then drops here and sends SessionEnd.
         drop(end);
         let _ = heartbeat.join();
+        drop(session);
         result
     }
 }

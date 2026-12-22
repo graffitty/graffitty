@@ -26,19 +26,23 @@ fn private(path: &Path, bytes: &[u8]) -> Result<()> {
     file.persist(path)?;
     Ok(())
 }
+fn config_source(exe: &Path, home: &Path) -> String {
+    format!(
+        "// graffitty-pi\nexport const binary = {};\nexport const home = {};\n",
+        json!(graffitty_platform::install::stable_path(exe)),
+        json!(home)
+    )
+}
+
 pub fn install(args: Integrate) -> Result<()> {
-    let home = home();
+    let home = args.home.as_deref().map(PathBuf::from).unwrap_or_else(home);
     let home = if home.is_absolute() {
         home
     } else {
         std::env::current_dir()?.join(home)
     };
     let dir = home.join("extensions/graffitty");
-    let config = format!(
-        "// graffitty-pi\nexport const binary = {};\nexport const home = {};\n",
-        json!(std::env::current_exe()?),
-        json!(home)
-    );
+    let config = config_source(&std::env::current_exe()?, &home);
     let files = [
         ("index.ts", include_str!("../integrations/pi/index.ts")),
         ("config.js", config.as_str()),
@@ -53,7 +57,7 @@ pub fn install(args: Integrate) -> Result<()> {
             println!("Installed. Pi 1.3.0+; restart Pi or use /reload to load the extension.");
             return Ok(());
         }
-        return Err("Pi extension missing or outdated; run gft integrate agent pi --apply".into());
+        return Err("Pi extension missing or outdated; replace --status with --apply".into());
     }
     if dir.exists()
         && fs::read_to_string(dir.join("index.ts"))
@@ -72,10 +76,7 @@ pub fn install(args: Integrate) -> Result<()> {
         }
     );
     if !args.apply {
-        println!(
-            "No files changed. Apply with: gft integrate agent pi{} --apply",
-            if args.remove { " --remove" } else { "" }
-        );
+        println!("No files changed. Repeat the same command with --apply.");
         return Ok(());
     }
     for (name, text) in files {
@@ -94,4 +95,28 @@ pub fn install(args: Integrate) -> Result<()> {
         println!("Run Pi normally inside Graffitty. Restart Pi or use /reload.");
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_uses_stable_current_binary_across_versioned_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().join("installs");
+        let versioned_tools = installs.join("0.0.16/tools");
+        fs::create_dir_all(&versioned_tools).unwrap();
+        let versioned_gft = versioned_tools.join("gft");
+        fs::write(&versioned_gft, b"").unwrap();
+        std::os::unix::fs::symlink("0.0.16", installs.join("current")).unwrap();
+
+        let home = dir.path().join("pi");
+        let rendered = config_source(&versioned_gft, &home);
+        let expected = installs.join("current/tools/gft");
+        assert!(
+            rendered.contains(&format!("export const binary = {};", json!(expected))),
+            "{rendered}"
+        );
+    }
 }

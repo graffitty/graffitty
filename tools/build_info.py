@@ -49,6 +49,8 @@ def main():
         target.write_text(content, encoding="utf-8")
     if args.cargo:
         print("cargo:rustc-env=GRAFFITTY_VERSION=" + version["version"])
+        if version.get("full_revisionid"):
+            print("cargo:rustc-env=GRAFFITTY_GIT_REVISION=" + version["full_revisionid"])
         print("cargo:rerun-if-env-changed=" + EXPLICIT)
         print("cargo:rerun-if-changed=" + str(Path(__file__).resolve()))
         print("cargo:rerun-if-changed=" + str(target))

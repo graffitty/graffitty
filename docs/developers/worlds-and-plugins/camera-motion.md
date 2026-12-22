@@ -1,5 +1,8 @@
 # Shared camera motion
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Use `scenes/CameraMotion.gd` for camera flights instead of a separate controller.
 It returns a transform and frustum without owning a world or scene tree.
 

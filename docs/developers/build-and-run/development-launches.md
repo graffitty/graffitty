@@ -24,7 +24,7 @@ already presenting that server, or restores a checkpoint there, then exits.
 
 - The running app holds `<name>.lock` and publishes `<name>.json` (socket,
   token, pid; mode 0600) beside the server's `server.json`.
-- `<name>` is `app` for exported builds and `dev-app` for `mise run dev`, so a
+- `<name>` is `app` or `dev-app` for GPUI and `godot-app` or `godot-dev-app` for Godot, so a
   development launch never opens its window in the installed app.
 - Test scripts run with `--script` never take part.
 
@@ -40,8 +40,11 @@ gft server restart
 ```
 
 Existing terminals retain their process version. New terminals use the new build.
-This works on macOS, Linux and Windows. Installers do the same through
-[`gft internal update finish`](packaging.md#upgrades-keep-terminals-running).
+Add `--relaunch` (`gft server restart --relaunch`) to also reopen open windows on
+the new build. This works on macOS, Linux and Windows. The standalone scripts and
+`gft self update --install-only` leave running sessions alone by default.
+`gft self update` runs [the handoff](packaging.md#upgrades-keep-terminals-running)
+automatically after installation.
 
 ## Reload GDScript
 

@@ -40,7 +40,7 @@ impl Drop for RuntimeCleanup {
 }
 
 /// Where a chromium keeps its browser storage.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Profile {
     /// Generated inside the session directory.
     Temporary,
@@ -89,7 +89,8 @@ fn copy_template(template: &Path, target: &Path) -> Result<()> {
         return Err("Chromium profile template is in use; close it before cloning".into());
     }
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(template.join(PROFILE_LOCK))?;
+        .open(template.join(PROFILE_LOCK))
+        .map_err(|e| format!("Cannot open Chromium template lock in {}: {e}", template.display()))?;
     fs2::FileExt::try_lock_exclusive(&lock)
         .map_err(|_| "Chromium profile template is in use; close it before cloning")?;
     fn copy(source: &Path, target: &Path) -> std::io::Result<()> {
@@ -127,7 +128,8 @@ const UNLOCKED_SESSION_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 impl SessionDirectory {
     fn new(settings: &crate::settings::Chromium) -> Result<Self> {
         let root = settings.sessions_path()?;
-        fs::create_dir_all(&root)?;
+        fs::create_dir_all(&root)
+            .map_err(|e| format!("Cannot create Chromium sessions directory {}: {e}", root.display()))?;
         if settings.delete_session_on_close {
             sweep_orphaned_sessions(&root);
         }
@@ -140,9 +142,12 @@ impl SessionDirectory {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&path)?;
-        let lock = fs::OpenOptions::new().write(true).create_new(true).open(path.join(SESSION_LOCK))?;
-        fs2::FileExt::try_lock_exclusive(&lock)?;
+        builder.create(&path)
+            .map_err(|e| format!("Cannot create Chromium session in {}: {e}", root.display()))?;
+        let lock = fs::OpenOptions::new().write(true).create_new(true).open(path.join(SESSION_LOCK))
+            .map_err(|e| format!("Cannot create Chromium session lock in {}: {e}", path.display()))?;
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .map_err(|e| format!("Cannot lock Chromium session {}: {e}", path.display()))?;
         Ok(Self { path, delete_on_close: settings.delete_session_on_close, lock: Some(lock) })
     }
 }
@@ -373,6 +378,42 @@ mod render_scale_tests {
     }
 }
 
+/// Web page URLs permitted for client/API navigation (`http://`, `https://`,
+/// or `about:blank` with optional fragment/query).
+pub(crate) fn is_allowed_web_url(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://")
+        || url == "about:blank"
+        || url.starts_with("about:blank#")
+        || url.starts_with("about:blank?")
+}
+
+/// Validate URL policy on external `chromium.command` RPCs before queuing.
+/// Trusted browser control methods remain permitted; navigation and tab-creation
+/// URLs enforce the same web-URL policy as `chromium.create` and `tab-navigate`.
+pub(crate) fn validate_rpc_command(action: &str, args: &Value) -> Result<()> {
+    match action {
+        "tab-new" => {
+            if let Some(url) = args.get("url").filter(|v| !v.is_null())
+                && !url.as_str().is_some_and(is_allowed_web_url)
+            {
+                return Err(crate::api::error("invalid_url", "Use http(s) or about:blank"));
+            }
+        }
+        "cdp" => {
+            let method = args["method"].as_str().unwrap_or("");
+            if matches!(method, "Page.navigate" | "Graffitty.createTab" | "Target.createTarget")
+                && let Some(url) = args["params"].get("url").filter(|v| !v.is_null())
+                && !url.as_str().is_some_and(is_allowed_web_url)
+            {
+                return Err(crate::api::error("invalid_url", "Use http(s) or about:blank"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn command_error(error: &Box<dyn std::error::Error>) -> Value {
     if let Some(error) = error.downcast_ref::<crate::DispatchError>() {
         return error.0.clone();
@@ -390,6 +431,145 @@ fn evaluated_value(value: Value) -> Result<Value> {
     }
     Ok(value)
 }
+/// Browser processes end with the server. Reopen their panes before the
+/// workspace reconciles membership, leaving placement to the saved layout.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Handover {
+    pub id: u64,
+    pub owner: u64,
+    pub workspace: String,
+    pub tab: u64,
+    title: String,
+    urls: Vec<String>,
+    profile: Profile,
+    adapter_luid: Option<i64>,
+}
+
+impl Handover {
+    pub fn uses_persistent_profile(&self) -> bool {
+        matches!(self.profile, Profile::Persistent(_))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_handover(
+        id: u64,
+        owner: u64,
+        workspace: impl Into<String>,
+        tab: u64,
+        profile: Profile,
+    ) -> Self {
+        Self {
+            id,
+            owner,
+            workspace: workspace.into(),
+            tab,
+            title: format!("Browser {id}"),
+            urls: vec!["https://example.org".into()],
+            profile,
+            adapter_luid: None,
+        }
+    }
+
+    /// Keep even an unavailable browser in its original tile. Its Restart
+    /// action retries the same pages and profile after the problem is fixed.
+    fn stopped(self, error: String) -> Chromium {
+        let state = json!({"error":error,"crashed":true,"restartable":true,"lastUrls":self.urls,
+            "tabs":[],"chromiumId":-1,"sessionId":self.id,"mainWindow":true});
+        Chromium {
+            video: crate::chromium_video::Pipeline::new(),
+            id: self.id, owner: self.owner, session_id: self.id, main_window: true,
+            #[cfg(target_os = "macos")]
+            runtime: None,
+            workspace: self.workspace, tab: self.tab, state, pinned_title: self.title,
+            revision: 0, results: HashMap::new(), tx: mpsc::sync_channel(0).0,
+            rx: mpsc::channel().1, input: mpsc::sync_channel(0).0,
+            latest_frame: Arc::new(Mutex::new(None)), capture: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(true)), worker: None, render_demand: None,
+            restart_profile: Some(self.profile), adapter_luid: self.adapter_luid, last_urls: self.urls,
+        }
+    }
+
+    pub fn reopen(self, settings: &crate::settings::Chromium,
+        resources: Arc<terminal_resource_monitor::Service>) -> Chromium {
+        self.launch(settings, resources).unwrap_or_else(|error| self.stopped(error.to_string()))
+    }
+
+    fn launch(&self, settings: &crate::settings::Chromium,
+        resources: Arc<terminal_resource_monitor::Service>) -> Result<Chromium> {
+        let mut urls = self.urls.iter().filter(|url| graffitty_workspace_core::checkpoint::chromium_page(url)).take(32);
+        let first = urls.next().cloned().unwrap_or_else(|| "about:blank".into());
+        let mut chromium = Chromium::new(self.id, self.owner, self.workspace.clone(), self.tab,
+            first, self.profile.clone(), self.adapter_luid, settings, resources)?;
+        chromium.pinned_title.clone_from(&self.title);
+        for url in urls {
+            chromium.command(0, "tab-new".into(), json!({"url": url}))?;
+            chromium.last_urls.push(url.clone());
+        }
+        if chromium.last_urls.len() > 1 {
+            chromium.command(0, "tab-select".into(), json!({"chromium_id": 1}))?;
+        }
+        Ok(chromium)
+    }
+}
+
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+    use crate::{owner_state, workspace};
+    use graffitty_protocol::pane_id::{CHROMIUM_BASE, address};
+    use graffitty_workspace_core::{state::Edit, tiling::{Side, Window}};
+
+    fn browser(n: u64, owner: u64) -> Handover {
+        Handover { id: CHROMIUM_BASE + n, owner, workspace: "main".into(), tab: 7,
+            title: format!("Browser {n}"), urls: vec!["https://example.org".into()],
+            profile: Profile::Temporary, adapter_luid: None }
+    }
+
+    #[test]
+    fn handover_retains_browser_tiles_and_stash_even_when_launch_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let descriptor = dir.path().join("server.json");
+        let mut state = owner_state::OwnerState::new("epoch", dir.path(), 8, CHROMIUM_BASE + 3, &HashMap::new());
+        state.workspaces.insert("main".into());
+        state.chromiums = vec![browser(1, 1), browser(2, CHROMIUM_BASE + 2)];
+        let mut store = workspace::Store::new(&descriptor, &state.epoch, false).unwrap();
+        let window = |key: &str| (7, Window::new(key, [0., 0., 500., 400.]));
+        store.sync("main", &[window("t1"), window("c1"), window("c2")]).unwrap();
+        let current = store.snapshot("main");
+        let mut layout = current.layout.tabs[&7].clone();
+        layout.enabled = true;
+        let area = [0., 0., 2000., 1200.];
+        layout.move_beside("c1", "t1", Side::Below, area).unwrap();
+        layout.set_rect("c2", Some([2500., -300.]), Some([600., 520.]), area).unwrap();
+        layout.focused = "c2".into();
+        let saved = store.edit("main", current.revision, Edit::Tab { tab: 7, layout, settings: None }).unwrap();
+        owner_state::save(&descriptor, &state).unwrap();
+
+        let loaded = owner_state::load(&descriptor).unwrap();
+        let mut reopened = workspace::Store::new(&descriptor, &loaded.epoch, false).unwrap();
+        let mut live = vec![window("t1")];
+        for (saved, pane) in state.chromiums.iter().zip(loaded.chromiums) {
+            let pane = pane.stopped("host unavailable".into());
+            assert!(pane.state["restartable"] == true && pane.handover() == *saved);
+            live.push((pane.tab, Window::new(address(pane.id), [1050., 60., 1000., 750.])));
+        }
+        reopened.sync("main", &live).unwrap();
+        assert_eq!(reopened.snapshot("main"), saved);
+    }
+
+    #[test]
+    fn handover_keeps_selected_web_page_first_and_omits_browser_runtime_data() {
+        let mut pane = browser(1, 1).stopped("unavailable".into());
+        pane.state = json!({"runtimeDirectory":"private", "tabs":[
+            {"url":"https://example.org"}, {"url":"file:///private"},
+            {"url":"https://example.com","selected":true}
+        ]});
+        let handover = pane.handover();
+        assert_eq!(handover.urls, ["https://example.com", "https://example.org"]);
+        assert!(!serde_json::to_string(&handover).unwrap().contains("private"));
+    }
+}
+
 pub struct Chromium {
     pub video: crate::chromium_video::Pipeline,
     pub id: u64,
@@ -398,7 +578,7 @@ pub struct Chromium {
     pub session_id: u64,
     pub main_window: bool,
     #[cfg(target_os = "macos")]
-    runtime: Arc<runtime::Runtime>,
+    runtime: Option<Arc<runtime::Runtime>>,
     pub workspace: String,
     pub tab: u64,
     pub state: Value,
@@ -445,7 +625,8 @@ impl Chromium {
             Profile::Template(path) => (session_directory.path.join("cef-profile"), Some(path)),
         };
         let temporary = directory.starts_with(&session_directory.path);
-        fs::create_dir_all(&directory)?;
+        fs::create_dir_all(&directory)
+            .map_err(|e| format!("Cannot create Chromium profile {}: {e}", directory.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -464,12 +645,14 @@ impl Chromium {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(directory.join(PROFILE_LOCK))?;
+            .open(directory.join(PROFILE_LOCK))
+            .map_err(|e| format!("Cannot open Chromium profile lock in {}: {e}", directory.display()))?;
         fs2::FileExt::try_lock_exclusive(&profile_lock)
             .map_err(|_| "Chromium profile is already owned by another server")?;
         let _ = fs::remove_file(directory.join("DevToolsActivePort"));
-        let gpu_capture = crate::chromium_capture::Capture::new(&session_directory.path)?;
-        let mut command = Command::new(executable);
+        let gpu_capture = crate::chromium_capture::Capture::new(&session_directory.path)
+            .map_err(|e| format!("Cannot initialize Chromium capture: {e}"))?;
+        let mut command = Command::new(&executable);
         command
             .arg("--backend")
             .arg(settings.backend.name())
@@ -500,13 +683,15 @@ impl Chromium {
             }
         };
         #[cfg(windows)]
-        let child = ChromiumProcess::spawn_detached(command.get_program(), command.get_args())?;
+        let child = ChromiumProcess::spawn_detached(command.get_program(), command.get_args())
+            .map_err(|e| format!("Cannot launch Chromium host {}: {e}", executable.display()))?;
         #[cfg(not(windows))]
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()
+            .map_err(|e| format!("Cannot launch Chromium host {}: {e}", executable.display()))?;
         #[cfg(not(target_os = "macos"))]
         let mut child = child;
         #[cfg(not(target_os = "macos"))]
@@ -519,6 +704,7 @@ impl Chromium {
             let mut chromium = Self::window(id, owner, workspace, tab, id, runtime, gpu_capture, None, resources)?;
             chromium.restart_profile = Some(restart_profile);
             chromium.adapter_luid = adapter_luid;
+            chromium.last_urls = vec![url];
             return Ok(chromium);
         }
         #[cfg(not(target_os = "macos"))]
@@ -579,12 +765,14 @@ impl Chromium {
                     page_unresponsive: false,
                     capture: Some(gpu_capture),
                 };
-                #[cfg(windows)]
                 if !cdp.wait_for_first_page(&stopping)? {
                     return Ok(());
                 }
                 let mut last_state = Value::Null;
-                let mut last_state_check = Instant::now() - Duration::from_secs(1);
+                if !cdp.wait_for_initial_state(&stopping, &updates, &mut last_state)? {
+                    return Ok(());
+                }
+                let mut last_state_check = Instant::now();
                 while !stopping.load(Ordering::Relaxed) {
                     cdp.resources.expire_idle();
                     cdp.flush_input()?;
@@ -671,9 +859,10 @@ impl Chromium {
     }
     #[cfg(target_os = "macos")]
     pub fn sibling(&self, id: u64, window: i64, resources: Arc<terminal_resource_monitor::Service>) -> Result<Self> {
-        let capture = crate::chromium_capture::Capture::new(&self.runtime.directory)?;
+        let runtime = self.runtime.as_ref().ok_or("Chromium is stopped")?;
+        let capture = crate::chromium_capture::Capture::new(&runtime.directory)?;
         Self::window(id, self.id, self.workspace.clone(), self.tab, self.session_id,
-            self.runtime.clone(), capture, Some(window), resources)
+            runtime.clone(), capture, Some(window), resources)
     }
     #[cfg(target_os = "macos")]
     fn window(id:u64, owner:u64, workspace:String, tab:u64, session_id:u64,
@@ -703,8 +892,9 @@ impl Chromium {
         let capturing = capture.clone();
         let worker = thread::spawn(move || {
             let mut run = || -> Result<()> {
-                let Transport::Shared(peer) = &cdp.socket;
-                peer.wait_ready()?;
+                if let Transport::Shared(peer) = &cdp.socket {
+                    peer.wait_ready()?;
+                }
                 let ready_deadline = Instant::now() + Duration::from_secs(30);
                 loop {
                     let state = cdp.state()?;
@@ -748,7 +938,7 @@ impl Chromium {
                 let _=updates.try_send(Update::State(json!({"error":reason,"tabs":[],"chromiumId":-1,"sessionId":session_id,"windowId":cdp.window_id})));
             }
         });
-        Ok(Self{video:crate::chromium_video::Pipeline::new(),id,owner,session_id,main_window,runtime,workspace,tab,state,
+        Ok(Self{video:crate::chromium_video::Pipeline::new(),id,owner,session_id,main_window,runtime:Some(runtime),workspace,tab,state,
             pinned_title:String::new(),revision:0,results:HashMap::new(),tx,rx,input,latest_frame,capture,stop,worker:Some(worker),render_demand:None,restart_profile:None,adapter_luid:None,last_urls:Vec::new()})
     }
     pub fn command(&self, ticket: u64, action: String, args: Value) -> Result<()> {
@@ -835,6 +1025,17 @@ impl Chromium {
     /// Restored pages start fresh. A detached window uses a copy of the
     /// session profile because only one window can lock it.
     pub fn snapshot(&self) -> Value {
+        let saved = self.handover();
+        let mut entry = json!({"id": saved.id, "urls": saved.urls, "title": saved.title});
+        match saved.profile {
+            Profile::Persistent(path) => entry["profile"] = json!(path),
+            Profile::Template(path) => entry["profile_template"] = json!(path),
+            Profile::Temporary => entry["profile"] = json!(""),
+        }
+        entry
+    }
+
+    pub fn handover(&self) -> Handover {
         let tabs = self.state["tabs"].as_array().filter(|tabs| !tabs.is_empty());
         let mut urls: Vec<String> = match tabs {
             Some(tabs) => {
@@ -850,17 +1051,14 @@ impl Chromium {
         if urls.is_empty() {
             urls.push("about:blank".into());
         }
-        let mut entry = json!({"id": self.id, "urls": urls, "title": self.pinned_title});
-        match &self.restart_profile {
-            Some(Profile::Persistent(path)) => entry["profile"] = json!(path),
-            Some(Profile::Template(path)) => entry["profile_template"] = json!(path),
-            Some(Profile::Temporary) => entry["profile"] = json!(""),
-            None if self.state["temporaryProfile"] == false && self.state["profile"].as_str().is_some_and(|p| !p.is_empty()) => {
-                entry["profile_template"] = self.state["profile"].clone();
+        let profile = self.restart_profile.clone().unwrap_or_else(|| {
+            match self.state["profile"].as_str().filter(|p| !p.is_empty()) {
+                Some(path) if self.state["temporaryProfile"] == false => Profile::Template(path.into()),
+                _ => Profile::Temporary,
             }
-            None => entry["profile"] = json!(""),
-        }
-        entry
+        });
+        Handover { id: self.id, owner: self.owner, workspace: self.workspace.clone(), tab: self.tab,
+            title: self.pinned_title.clone(), urls, profile, adapter_luid: self.adapter_luid }
     }
     /// Relaunch a stopped main window in place from its profile and last pages.
     /// The replacement keeps this id, so frontends recover the same pane.
@@ -871,32 +1069,19 @@ impl Chromium {
             // browser already relaunched, which is not a failure to report.
             return Err(crate::api::error("chromium_running", "Chromium is running; only a stopped chromium can be restarted"));
         }
-        let profile = self.restart_profile.clone()
-            .ok_or("Restart the session's main Chromium window to reopen this window")?;
-        let restorable = |url: &&String| url.starts_with("http://") || url.starts_with("https://") || url.as_str() == "about:blank";
-        let mut urls = self.last_urls.iter().filter(restorable).take(32);
-        let first = urls.next().cloned().unwrap_or_else(|| "about:blank".into());
-        let chromium = Self::new(self.id, self.owner, self.workspace.clone(), self.tab, first, profile, self.adapter_luid, settings, resources)?;
-        // Queued until the replacement is ready. A new tab becomes the
-        // selected one, so select the restored first page again afterwards.
-        let mut reopened = false;
-        for url in urls {
-            chromium.command(0, "tab-new".into(), json!({"url": url}))?;
-            reopened = true;
+        if self.restart_profile.is_none() {
+            return Err("Restart the session's main Chromium window to reopen this window".into());
         }
-        if reopened {
-            chromium.command(0, "tab-select".into(), json!({"chromium_id": 1}))?;
-        }
-        Ok(chromium)
+        self.handover().launch(settings, resources)
     }
     #[cfg(target_os = "macos")]
     pub fn window_is_closing(&self, window: i64) -> bool {
-        self.runtime.closing.lock().unwrap().contains(&window)
+        self.runtime.as_ref().is_some_and(|runtime| runtime.closing.lock().unwrap().contains(&window))
     }
     pub fn stop(&self) {
         #[cfg(target_os = "macos")]
-        if let Some(window)=self.state["windowId"].as_i64() {
-            self.runtime.closing.lock().unwrap().insert(window);
+        if let (Some(runtime), Some(window)) = (&self.runtime, self.state["windowId"].as_i64()) {
+            runtime.closing.lock().unwrap().insert(window);
         }
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -971,6 +1156,11 @@ enum Transport {
     Shared(runtime::Peer),
     #[cfg(not(target_os = "macos"))]
     Native(crate::chromium_capture::Control),
+    #[cfg(test)]
+    Mock(
+        Box<dyn FnMut(Value) -> Option<Value> + Send>,
+        std::collections::VecDeque<Message>,
+    ),
 }
 impl Transport {
     fn send(&mut self, message: Message) -> std::result::Result<(), tungstenite::Error> {
@@ -979,6 +1169,16 @@ impl Transport {
             Self::Shared(s) => s.send(message),
             #[cfg(not(target_os = "macos"))]
             Self::Native(s) => s.send(message),
+            #[cfg(test)]
+            Self::Mock(handler, incoming) => {
+                if let Message::Text(text) = message {
+                    let request: Value = serde_json::from_str(&text).expect("valid CDP JSON");
+                    if let Some(reply) = handler(request) {
+                        incoming.push_back(Message::Text(reply.to_string().into()));
+                    }
+                }
+                Ok(())
+            }
         }
     }
     fn read(&mut self) -> std::result::Result<Message, tungstenite::Error> {
@@ -987,6 +1187,10 @@ impl Transport {
             Self::Shared(s) => s.read(),
             #[cfg(not(target_os = "macos"))]
             Self::Native(s) => s.read(),
+            #[cfg(test)]
+            Self::Mock(_, incoming) => incoming.pop_front().ok_or_else(|| {
+                tungstenite::Error::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }),
         }
     }
 }
@@ -1195,15 +1399,15 @@ impl Cdp {
         }
         Ok(None)
     }
-    /// The Windows host connects its control pipe before initializing CEF.
-    /// Its first page has to exist before it can forward browser-level CDP.
-    #[cfg(windows)]
+    /// Linux and Windows hosts connect their control channel before initializing
+    /// CEF. Wait until the first page exists before forwarding browser-level CDP.
+    #[cfg(any(not(target_os = "macos"), test))]
     fn wait_for_first_page(&mut self, stopping: &AtomicBool) -> Result<bool> {
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut request = self.send("Graffitty.diagnostics", json!({}), None)?;
         while !stopping.load(Ordering::Relaxed) {
             if Instant::now() >= deadline {
-                return Err("Windows Chromium did not publish its first page within 90 seconds".into());
+                return Err("Chromium did not publish its first page within 90 seconds".into());
             }
             let Some(reply) = self.receive()? else { continue };
             if reply["id"] != request { continue; }
@@ -1215,6 +1419,34 @@ impl Cdp {
             }
             thread::sleep(Duration::from_millis(25));
             request = self.send("Graffitty.diagnostics", json!({}), None)?;
+        }
+        Ok(false)
+    }
+
+    /// Discover and attach the first page before draining queued commands.
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn wait_for_initial_state(
+        &mut self,
+        stopping: &AtomicBool,
+        updates: &mpsc::SyncSender<Update>,
+        last_state: &mut Value,
+    ) -> Result<bool> {
+        let ready_deadline = Instant::now() + Duration::from_secs(30);
+        while !stopping.load(Ordering::Relaxed) {
+            let state = self.state()?;
+            if state != *last_state {
+                *last_state = state.clone();
+                if updates.send(Update::State(state)).is_err() {
+                    return Ok(false);
+                }
+            }
+            if !self.targets.is_empty() {
+                return Ok(true);
+            }
+            if Instant::now() >= ready_deadline {
+                return Err("Chromium window did not become ready".into());
+            }
+            thread::sleep(Duration::from_millis(25));
         }
         Ok(false)
     }
@@ -1355,32 +1587,52 @@ impl Cdp {
         #[cfg(any(windows, target_os = "linux"))]
         self.sync_screencast(false)?;
         if !self.session.is_empty() {
-            self.call(
+            let session = std::mem::take(&mut self.session);
+            // Clear before detaching so a later failure cannot leave a dead
+            // session id behind; ignore CDP errors when Chromium already closed it.
+            if let Err(error) = self.call(
                 "Target.detachFromTarget",
-                json!({"sessionId":self.session}),
+                json!({"sessionId": session}),
                 false,
-            )?;
+            ) && error.downcast_ref::<tungstenite::Error>().is_some()
+            {
+                self.context_dirty = true;
+                return Err(error);
+            }
         }
         // The CEF target mapping appears asynchronously after tab creation.
         let deadline = Instant::now() + Duration::from_secs(5);
-        while self
-            .call("Graffitty.select", json!({"targetId":target}), false)
-            .is_err()
-        {
+        while let Err(error) = self.call("Graffitty.select", json!({"targetId":target}), false) {
+            if error.downcast_ref::<tungstenite::Error>().is_some() {
+                self.context_dirty = true;
+                return Err(error);
+            }
             if Instant::now() > deadline {
+                self.context_dirty = true;
                 return Err("Capture tab mapping timed out".into());
             }
             thread::sleep(Duration::from_millis(20));
         }
         self.selected = index;
-        self.session = self.call(
-            "Target.attachToTarget",
-            json!({"targetId":target,"flatten":true}),
-            false,
-        )?["sessionId"]
-            .as_str()
-            .ok_or("Missing page session")?
-            .into();
+        let session = match self
+            .call(
+                "Target.attachToTarget",
+                json!({"targetId":target,"flatten":true}),
+                false,
+            )
+            .and_then(|reply| {
+                reply["sessionId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "Missing page session".into())
+            }) {
+            Ok(session) => session,
+            Err(error) => {
+                self.context_dirty = true;
+                return Err(error);
+            }
+        };
+        self.session = session;
         // Reports this page's renderer crashes and reloads.
         self.page_crashed = false;
         self.heartbeat = None;
@@ -1424,8 +1676,9 @@ impl Cdp {
             let tabs=window["tabs"].as_array().ok_or("Missing window tabs")?;
             pages.retain(|page|tabs.iter().any(|tab|tab["target"]==page["targetId"]));
             pages.sort_by_key(|page|tabs.iter().position(|tab|tab["target"]==page["targetId"]).unwrap_or(usize::MAX));
-            let endpoint=self.capture.as_ref().unwrap().endpoint.clone();
-            self.call("Graffitty.registerWindow", json!({"endpoint":endpoint}),false)?;
+            if let Some(endpoint) = self.capture.as_ref().map(|capture| capture.endpoint.clone()) {
+                self.call("Graffitty.registerWindow", json!({"endpoint":endpoint}),false)?;
+            }
             diagnostics
         };
         #[cfg(not(target_os = "macos"))]
@@ -1558,7 +1811,13 @@ impl Cdp {
             "chromium.snapshot" => self.dom("snapshot", args),
             "chromium.fill" => self.dom("fill", args),
             "chromium.scroll" => self.dom("scroll", args),
-            "chromium.navigate" => self.page("Page.navigate", json!({"url":args["url"]})),
+            "chromium.navigate" => {
+                let url = args["url"]
+                    .as_str()
+                    .filter(|url| is_allowed_web_url(url))
+                    .ok_or_else(|| crate::api::error("invalid_url", "Use http(s) or about:blank"))?;
+                self.page("Page.navigate", json!({"url": url}))
+            }
             "chromium.click" => {
                 let point = self.dom("locate", args)?;
                 for kind in ["mousePressed", "mouseReleased"] {
@@ -1740,6 +1999,9 @@ impl Cdp {
                 self.state()
             }
             "tab-navigate" => {
+                if args.get("chromium_id").is_some() && self.tab_index(args)? != self.selected {
+                    return Err("The selected Chromium page changed".into());
+                }
                 // Typed address-bar text: Chrome's omnibox picks the URL or a
                 // search with the profile's default engine, as a real window would.
                 let text = args["text"].as_str().map(str::trim).filter(|t| !t.is_empty())
@@ -1751,8 +2013,7 @@ impl Cdp {
                 })?;
                 let url = resolved["url"].as_str().ok_or("Chrome did not resolve the address")?;
                 // Clients may be remote: never let them open host files or browser internals.
-                let blank = url == "about:blank" || url.starts_with("about:blank#") || url.starts_with("about:blank?");
-                if !(url.starts_with("https://") || url.starts_with("http://") || blank) {
+                if !is_allowed_web_url(url) {
                     return Err("Use an http:// or https:// URL".into());
                 }
                 self.page("Page.navigate", json!({"url":url}))
@@ -1854,5 +2115,245 @@ mod error_tests {
         assert_eq!(evaluated_value(json!({"clicked":true})).unwrap(), json!({"clicked":true}));
         let unexpected = evaluated_value(json!({"error":"page failed"})).unwrap_err();
         assert_eq!(command_error(&unexpected)["code"], "chromium_error");
+    }
+
+    #[test]
+    fn browser_url_policy_stays_consistent_across_navigation_commands() {
+        for allowed in [
+            "https://example.com",
+            "http://127.0.0.1:8080/page",
+            "about:blank",
+            "about:blank#section",
+            "about:blank?q=1",
+        ] {
+            assert!(is_allowed_web_url(allowed), "should allow {allowed}");
+            assert!(validate_rpc_command("tab-new", &json!({"url": allowed})).is_ok());
+            for method in ["Page.navigate", "Graffitty.createTab", "Target.createTarget"] {
+                assert!(
+                    validate_rpc_command("cdp", &json!({"method": method, "params": {"url": allowed}}))
+                        .is_ok(),
+                    "should allow {method} -> {allowed}"
+                );
+            }
+        }
+        assert!(validate_rpc_command("tab-new", &json!({})).is_ok());
+        assert!(validate_rpc_command("tab-new", &json!({"url": null})).is_ok());
+
+        for blocked in [
+            "",
+            "file:///etc/passwd",
+            "chrome://settings",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+        ] {
+            assert!(!is_allowed_web_url(blocked), "should reject {blocked}");
+            let tab_err = validate_rpc_command("tab-new", &json!({"url": blocked})).unwrap_err();
+            assert_eq!(command_error(&tab_err)["code"], "invalid_url");
+            for method in ["Page.navigate", "Graffitty.createTab", "Target.createTarget"] {
+                let cdp_err = validate_rpc_command(
+                    "cdp",
+                    &json!({"method": method, "params": {"url": blocked}}),
+                )
+                .unwrap_err();
+                assert_eq!(command_error(&cdp_err)["code"], "invalid_url");
+            }
+        }
+        let non_str = validate_rpc_command("tab-new", &json!({"url": 123})).unwrap_err();
+        assert_eq!(command_error(&non_str)["code"], "invalid_url");
+
+        // Trusted CDP browser control methods remain unaffected.
+        for (method, params) in [
+            ("Runtime.evaluate", json!({"expression": "1+1", "returnByValue": true})),
+            ("Input.insertText", json!({"text": "hello"})),
+            ("Graffitty.zoom", json!({"direction": 1})),
+            ("Graffitty.diagnostics", json!({})),
+            ("Browser.getWindowForTarget", json!({"targetId": "t"})),
+        ] {
+            assert!(
+                validate_rpc_command("cdp", &json!({"method": method, "params": params})).is_ok(),
+                "trusted CDP method {method} must stay allowed"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cdp_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn mock_cdp(handler: impl FnMut(Value) -> Option<Value> + Send + 'static) -> Cdp {
+        let (_input_tx, inputs) = mpsc::sync_channel(16);
+        let resources = Arc::new(terminal_resource_monitor::Service::new().unwrap());
+        Cdp {
+            playwright: playwright::Broker::default(),
+            trace_cdp: false,
+            chromium_id: 1,
+            window_id: None,
+            session_id: 1,
+            chromium_pid: 1,
+            profile: String::new(),
+            temporary_profile: true,
+            runtime_directory: String::new(),
+            resources: crate::resources::ChromiumMonitor::new(resources, 1, 1),
+            socket: Transport::Mock(Box::new(handler), std::collections::VecDeque::new()),
+            capture: None,
+            sequence: 0,
+            targets: vec![],
+            selected: 0,
+            session: String::new(),
+            width: 1000,
+            height: 700,
+            render_demand: None,
+            render_scale: 1.0,
+            inputs,
+            latest_frame: Arc::new(Mutex::new(None)),
+            streaming: false,
+            #[cfg(any(windows, target_os = "linux"))]
+            screencast_size: None,
+            context_menu: Value::Null,
+            find_result: Value::Null,
+            finding: false,
+            context_dirty: false,
+            tab_ids: HashMap::new(),
+            next_tab_id: 1,
+            page_crashed: false,
+            heartbeat: None,
+            heartbeat_at: Instant::now(),
+            page_unresponsive: false,
+        }
+    }
+
+    #[test]
+    fn wait_for_first_page_and_initial_state_attach_before_commands() {
+        let diag_calls = Arc::new(Mutex::new(0usize));
+        let diag_calls_mock = Arc::clone(&diag_calls);
+        let mut cdp = mock_cdp(move |req| {
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let result = match method {
+                "Graffitty.diagnostics" => {
+                    let mut calls = diag_calls_mock.lock().unwrap();
+                    *calls += 1;
+                    if *calls == 1 {
+                        json!({"pageTargets": [], "windows": [], "pageDetails": {}})
+                    } else {
+                        json!({
+                            "pageTargets": ["target-1"],
+                            "windows": [{"id": 1, "tabs": [{"target": "target-1", "selected": true}]}],
+                            "pageDetails": {},
+                        })
+                    }
+                }
+                "Target.getTargets" => json!({
+                    "targetInfos": [{"targetId": "target-1", "type": "page", "title": "Home", "url": "https://example.com"}]
+                }),
+                "Target.attachToTarget" => json!({"sessionId": "session-1"}),
+                "Page.navigate" => {
+                    assert_eq!(req["sessionId"], "session-1");
+                    json!({"frameId": "frame-1"})
+                }
+                _ => json!({}),
+            };
+            Some(json!({"id": id, "result": result}))
+        });
+
+        let stopping = AtomicBool::new(false);
+        assert!(cdp.wait_for_first_page(&stopping).unwrap());
+        assert_eq!(*diag_calls.lock().unwrap(), 2);
+
+        let (updates, rx) = mpsc::sync_channel(8);
+        let mut last_state = Value::Null;
+        assert!(cdp.wait_for_initial_state(&stopping, &updates, &mut last_state).unwrap());
+        assert_eq!(cdp.targets, vec!["target-1".to_owned()]);
+        assert_eq!(cdp.session, "session-1");
+        assert_eq!(cdp.tab_ids.get("target-1"), Some(&1));
+        assert!(matches!(rx.try_recv(), Ok(Update::State(state)) if state["chromiumId"] == 1));
+        assert!(cdp.command("chromium.navigate", &json!({"url": "https://example.org"})).is_ok());
+    }
+
+    #[test]
+    fn attach_clears_detached_session_on_failure_and_recovers_in_state() {
+        let active_sessions = Arc::new(Mutex::new(BTreeSet::from(["session-1".to_owned()])));
+        let targets_live = Arc::new(Mutex::new(vec!["target-a".to_owned(), "target-b".to_owned()]));
+        let next_session = Arc::new(Mutex::new(1u64));
+        let detached_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let active_sessions_mock = Arc::clone(&active_sessions);
+        let targets_live_mock = Arc::clone(&targets_live);
+        let next_session_mock = Arc::clone(&next_session);
+        let detached_ids_mock = Arc::clone(&detached_ids);
+
+        let mut cdp = mock_cdp(move |req| {
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            match method {
+                "Target.detachFromTarget" => {
+                    let sid = req["params"]["sessionId"].as_str().unwrap_or("").to_owned();
+                    detached_ids_mock.lock().unwrap().push(sid.clone());
+                    if active_sessions_mock.lock().unwrap().remove(&sid) {
+                        Some(json!({"id": id, "result": {}}))
+                    } else {
+                        Some(json!({"id": id, "error": {"code": -32602, "message": "No session with given id"}}))
+                    }
+                }
+                "Target.attachToTarget" => {
+                    let target = req["params"]["targetId"].as_str().unwrap_or("");
+                    if target == "target-b" {
+                        return Some(json!({"id": id, "error": {"code": -32000, "message": "No target with given id found"}}));
+                    }
+                    let mut n = next_session_mock.lock().unwrap();
+                    *n += 1;
+                    let sid = format!("session-{}", *n);
+                    active_sessions_mock.lock().unwrap().insert(sid.clone());
+                    Some(json!({"id": id, "result": {"sessionId": sid}}))
+                }
+                "Target.getTargets" => {
+                    let infos: Vec<Value> = targets_live_mock
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|t| json!({"targetId": t, "type": "page", "title": t, "url": "https://example.com"}))
+                        .collect();
+                    Some(json!({"id": id, "result": {"targetInfos": infos}}))
+                }
+                "Graffitty.diagnostics" => {
+                    let live = targets_live_mock.lock().unwrap().clone();
+                    let tabs: Vec<Value> = live
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| json!({"target": t, "selected": i == 0}))
+                        .collect();
+                    Some(json!({"id": id, "result": {
+                        "pageTargets": live,
+                        "windows": [{"id": 1, "tabs": tabs}],
+                        "pageDetails": {},
+                    }}))
+                }
+                _ => Some(json!({"id": id, "result": {}})),
+            }
+        });
+        cdp.targets = vec!["target-a".into(), "target-b".into()];
+        cdp.tab_ids.insert("target-a".into(), 1);
+        cdp.tab_ids.insert("target-b".into(), 2);
+        cdp.selected = 0;
+        cdp.session = "session-1".into();
+
+        // Failing to attach target-b after detaching session-1 must clear the dead session.
+        assert!(cdp.command("tab-select", &json!({"chromium_id": 2})).is_err());
+        assert!(cdp.session.is_empty());
+        assert!(cdp.context_dirty);
+
+        // Next state() tick must recover on surviving target-a without re-detaching session-1.
+        targets_live.lock().unwrap().retain(|t| t != "target-b");
+        let state = cdp.state().unwrap();
+        assert_eq!(state["chromiumId"], 1);
+        assert_eq!(cdp.session, "session-2");
+        assert_eq!(detached_ids.lock().unwrap().as_slice(), &["session-1"]);
+
+        // An already-closed session returning a CDP detach error must not block re-attaching.
+        active_sessions.lock().unwrap().clear();
+        assert!(cdp.attach(0).is_ok());
+        assert_eq!(cdp.session, "session-3");
     }
 }

@@ -34,7 +34,7 @@ static func take() -> String:
 	var parts := PackedStringArray()
 	for index in entries.size():
 		var entry: Array = entries[index]
-		if index >= 12 and not str(entry[1]).begins_with("ModView.") and entry[1] != "GraphWireLayer._draw": continue
+		if index >= 12 and not str(entry[1]).begins_with("ModView.") and entry[1] not in ["GraphWireLayer._draw", "WorkspaceView.graph_sync"]: continue
 		parts.append("%s=%.3fms/%d" % [entry[1], entry[0] / 1000.0 / frames, entry[2]])
 	var line := "[frame-profile] frames=%d process_avg=%.1fms accounted=%.1fms %s" % [
 		_frames, _process_usec / 1000.0 / frames, accounted / 1000.0 / frames, " ".join(parts)]

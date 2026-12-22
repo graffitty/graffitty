@@ -22,8 +22,8 @@ func test_all_title_actions_show_resolved_shortcuts_and_reverse_splits() -> void
 	pane.key = "t42"
 	pane._update_title_menu_hints()
 	for id in range(10):
-		expect("binding:" in pane.title_menu.get_item_text(pane.title_menu.get_item_index(id)), "Every pane-menu action uses its configured shortcut")
-	expect("binding:ToggleFiletree" in pane.title_menu.get_item_text(pane.title_menu.get_item_index(6)), "Filetree uses its actual command binding")
+		expect("binding:" in pane.title_menu.get_item_metadata(pane.title_menu.get_item_index(id)).hint, "Every pane-menu action uses its configured shortcut")
+	expect("binding:ToggleFiletree" in pane.title_menu.get_item_metadata(pane.title_menu.get_item_index(6)).hint, "Filetree uses its actual command binding")
 	pane._update_title_menu_hints()
 	var order: Array = []
 	for index in pane.title_menu.item_count:
@@ -49,3 +49,19 @@ func test_all_title_actions_show_resolved_shortcuts_and_reverse_splits() -> void
 	pane.title_menu.free()
 	pane.free()
 	host.free()
+
+func test_prefix_uses_the_gray_shortcut_column() -> void:
+	var menu := PopupMenu.new()
+	menu.add_check_item("Agents Panel")
+	preload("res://scenes/PopupChrome.gd").set_hint(menu, 0, "Ctrl+A, /")
+	var presentation := preload("res://scenes/input/TouchMenu.gd").new()
+	presentation.model = menu
+	for touch in [true, false]:
+		presentation.touch = touch
+		presentation._build()
+		var row: Button = presentation.buttons[0]
+		var hint := row.get_node("ShortcutHint") as Label
+		expect(row.text == "Agents Panel" and row.has_node("CheckIndicator"), "Toggle keeps its checkbox and label")
+		expect(hint.text == "Ctrl+A, /" and hint.modulate.a == .5 and hint.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT, "Prefix is a separate gray hint")
+	presentation.free()
+	menu.free()

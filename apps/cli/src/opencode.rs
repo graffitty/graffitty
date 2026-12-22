@@ -28,19 +28,23 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn config_source(exe: &Path, home: &Path) -> String {
+    format!(
+        "// graffitty-opencode-v2\nexport const binary = {};\nexport const home = {};\n",
+        json!(graffitty_platform::install::stable_path(exe)),
+        json!(home)
+    )
+}
+
 pub fn install(args: Integrate) -> Result<()> {
-    let home = home();
+    let home = args.home.as_deref().map(PathBuf::from).unwrap_or_else(home);
     let home = if home.is_absolute() {
         home
     } else {
         std::env::current_dir()?.join(home)
     };
     let dir = home.join("plugins/graffitty");
-    let config = format!(
-        "// graffitty-opencode-v2\nexport const binary = {};\nexport const home = {};\n",
-        json!(std::env::current_exe()?),
-        json!(home)
-    );
+    let config = config_source(&std::env::current_exe()?, &home);
     let files = [
         (
             "package.json",
@@ -64,7 +68,7 @@ pub fn install(args: Integrate) -> Result<()> {
             return Ok(());
         }
         return Err(
-            "OpenCode plugin missing or outdated; run gft integrate agent opencode --apply".into(),
+            "OpenCode plugin missing or outdated; replace --status with --apply".into(),
         );
     }
     if dir.exists()
@@ -85,10 +89,7 @@ pub fn install(args: Integrate) -> Result<()> {
         files.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
     );
     if !args.apply {
-        println!(
-            "No files changed. Apply with: gft integrate agent opencode{} --apply",
-            if args.remove { " --remove" } else { "" }
-        );
+        println!("No files changed. Repeat the same command with --apply.");
         return Ok(());
     }
     for (name, text) in files {
@@ -109,4 +110,28 @@ pub fn install(args: Integrate) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_uses_stable_current_binary_across_versioned_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let installs = dir.path().join("installs");
+        let versioned_tools = installs.join("0.0.16/tools");
+        fs::create_dir_all(&versioned_tools).unwrap();
+        let versioned_gft = versioned_tools.join("gft");
+        fs::write(&versioned_gft, b"").unwrap();
+        std::os::unix::fs::symlink("0.0.16", installs.join("current")).unwrap();
+
+        let home = dir.path().join("opencode");
+        let rendered = config_source(&versioned_gft, &home);
+        let expected = installs.join("current/tools/gft");
+        assert!(
+            rendered.contains(&format!("export const binary = {};", json!(expected))),
+            "{rendered}"
+        );
+    }
 }

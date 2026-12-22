@@ -15,6 +15,19 @@ impl Channels {
     pub fn retain(&mut self, mut live: impl FnMut(u64) -> bool) {
         self.0.retain(|id, _| live(*id));
     }
+    /// Only a verified channel takes over delivery. Removing a probe or
+    /// repeating a rejection must leave the current video window intact.
+    fn stop(client: &mut Client, id: u64) {
+        let Some((channel, _)) = client.gpu.0.remove(&id) else { return };
+        crate::chromium_video::resume_after_gpu(
+            id,
+            channel.active(),
+            &mut client.revisions,
+            &mut client.video_cursors,
+            &mut client.chromium_flow,
+        );
+    }
+
     pub fn handle(server: &Server, client: &mut Client, value: &Value) -> Result<(), Error> {
         let result = (|| -> Result<Value, String> {
             let id = value["session"].as_u64().ok_or("Missing chromium session")?;
@@ -27,7 +40,7 @@ impl Channels {
             }
             match value["type"].as_str() {
                 Some("chromium_gpu_offer") => {
-                    client.gpu.0.remove(&id);
+                    Self::stop(client, id);
                     if value["mechanism"] != MECHANISM {
                         return Err("Unsupported GPU resource mechanism".into());
                     }
@@ -57,15 +70,13 @@ impl Channels {
                     match channel.confirm() {
                         Ok(active) => Ok(json!({"active":active,"mechanism":MECHANISM})),
                         Err(error) => {
-                            client.gpu.0.remove(&id);
+                            Self::stop(client, id);
                             Err(error)
                         }
                     }
                 }
                 Some("chromium_gpu_reject") => {
-                    client.gpu.0.remove(&id);
-                    client.revisions.remove(&id);
-                    client.video_cursors.remove(&id);
+                    Self::stop(client, id);
                     Ok(json!({"active":false}))
                 }
                 _ => Err("Unknown GPU command".into()),
@@ -81,8 +92,8 @@ impl Channels {
     }
     /// True means this client has a verified GPU channel (including when no new
     /// frame is available). A failed native send drops it and resumes video.
-    pub fn deliver(&mut self, id: u64, video: &crate::chromium_video::Pipeline) -> bool {
-        let Some((channel, previous)) = self.0.get_mut(&id).filter(|(c, _)| c.active()) else {
+    pub fn deliver(client: &mut Client, id: u64, video: &crate::chromium_video::Pipeline) -> bool {
+        let Some((channel, previous)) = client.gpu.0.get_mut(&id).filter(|(c, _)| c.active()) else {
             return false;
         };
         let Some((revision, surface)) = video.surface() else {
@@ -99,7 +110,7 @@ impl Channels {
                 true
             }
             Err(_) => {
-                self.0.remove(&id);
+                Self::stop(client, id);
                 false
             }
         }

@@ -4,6 +4,10 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 ## The Agents window renders the Agents mod from published rows: sections,
 ## captions, connected panes, fold, pin and focus. Isolated UI fixture.
 
+func wait_past_double_click() -> void:
+	await create_timer(0.45).timeout
+	pump()
+
 func run() -> void:
 	setup()
 	var now := int(Time.get_unix_time_from_system())
@@ -51,7 +55,24 @@ func run() -> void:
 	check(app.agents.pinned.get("test-0") == false and app.agents.focused.is_empty(), "Pin does not select")
 	dialog.view.click("ag-test-3")
 	pump()
-	check(app.agents.focused == "test-3", "Row focuses its agent")
+	check(app.agents.focus_count == 1, "First release focuses immediately")
+	await wait_past_double_click()
+	check(app.agents.focused == "test-3" and not app.agents.fitted, "Single click focuses without fitting")
+	var target: Rect2 = dialog.view.hit_rect("ag-test-3")
+	dialog.view.click("ag-test-3")
+	pump()
+	check(app.agents.focus_count == 2 and not app.agents.fitted, "Reveal before the second click")
+	for pressed in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = dialog.view.get_global_transform_with_canvas() * target.get_center()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		event.double_click = pressed
+		dialog.push_input(event, true)
+	pump()
+	check(app.agents.focused == "test-3" and app.agents.fitted and app.agents.focus_count == 3, "Double click fits the agent pane once")
+	await wait_past_double_click()
+	check(app.agents.focus_count == 3, "No delayed reveal after a double-click")
 	dialog.view.click("fold-test-3")
 	await settle()
 	dialog.view.render_now()
@@ -97,13 +118,13 @@ func run() -> void:
 	check(dialog.view.get_tooltip(dialog.view.hit_rect("ag-test-2").get_center()) == "build · api · Tests complete", "Compact tooltip identifies the remote computer, session and agent")
 	check(dialog.view.get_tooltip(dialog.view.hit_rect("ag-test-0").get_center()) == dialog.tr("This Computer") + " · work · Retitled", "Local agent tooltip identifies this computer")
 	dialog.view.click("ag-test-2")
-	pump()
+	await wait_past_double_click()
 	check(app.agents.focused == "test-2", "Compact rows focus the same agent")
 	app.agents.trees["test-3"].append({"key": "t17", "kind": "agent", "title": "Remote child", "provider": "pi", "icon": "pi", "status": "idle", "lines": ["└"], "row_id": "child", "away_id": "child"})
 	app.agents.changed.emit()
 	await settle()
 	dialog.view.click("ag-sub-test-3|t17")
-	pump()
+	await wait_past_double_click()
 	check(app.agents.focused == "child", "Compact background child routes to its session and pane")
 	dialog.set_compact(false)
 	await settle()
@@ -112,7 +133,7 @@ func run() -> void:
 	await settle()
 	app.agents.focused = ""
 	dialog.view.click("sub-test-3|t17")
-	pump()
+	await wait_past_double_click()
 	check(app.agents.focused == "child", "Expanded background child uses the same destination")
 	# Keep the same JS copy (and its fold state) across changes of presentation.
 	var replacement := Host.new()
@@ -140,7 +161,7 @@ func run() -> void:
 		check(dialog.source == current and dialog._props().window == current.get_instance_id() and dialog.view.copy_id() == copy,
 			"The retained panel follows the presenting host and its selection topic")
 		check(dialog.view.click("ag-" + selection), "Selected agent is actionable in this presentation")
-		pump()
+		await wait_past_double_click()
 		check(app.mods.last_action_host == current and app.agents.focused == selection, "Agent action resolves the current presentation")
 	host.queue_free()
 	await settle()

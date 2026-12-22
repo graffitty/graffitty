@@ -50,7 +50,7 @@ Changes made during the audit:
 | Feature family | Executed coverage / evidence |
 |---|---|
 | Terminal | Unicode/Hangul rendering, ANSI, input isolation, control keys, bracketed paste, selection/copy, mouse reporting, history/search, font sizes; desktop replays, shared Android scenarios and standalone PTY tests |
-| Panes | Create/split/close, nearest-pane focus, drag/resize, independent fonts, fit/restore, title double-click, stashes, main area, physics, tiling and per-tab defaults; desktop and Android scenarios |
+| Panes | Create/split/close, nearest-pane focus, drag/resize, independent fonts, fit/restore, title double-click, stashes, Main View, physics, tiling and per-tab defaults; desktop and Android scenarios |
 | Tabs/windows | Create, close, reorder, title/cwd, move/merge, detach, multiple native windows, prefix navigation; desktop replays and Android adaptations |
 | Camera/worlds | Flat/2D, Bistro, tab flight, pinch/zoom, cursor visibility, typing zoom, rendering effects; replay suite and additional GPU smokes |
 | Cursor effects | New shared `visual-preferences`: Smear/Blaze/Lightning/Off, exactly one checked menu item, continued terminal output; menu dispatcher rather than native menu hit testing |

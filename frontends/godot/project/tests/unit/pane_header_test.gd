@@ -12,7 +12,7 @@ class TitleHost extends Node:
 
 class TrackingPane extends "res://scenes/WorkspacePane.gd":
  var geometry_updates := 0
- func _resize_terminal_preview() -> void: geometry_updates += 1
+ func _resize_terminal_preview(_destination := Vector2i.ZERO) -> void: geometry_updates += 1
 
 func make_header() -> Control:
  var header := Header.instantiate()
@@ -42,12 +42,30 @@ func test_transition_copy_paints_the_live_header() -> void:
  expect(header.view.render_now().is_empty(), "Freeing the copy leaves the live header loaded")
  header.free()
 
+func test_compact_title_tracks_resize_and_restores_actions() -> void:
+ var header := make_header()
+ header.set_hovered(true)
+ header.set_compact(true, false)
+ header.layout_width(320)
+ var wide: Rect2 = header.part_rect("title")
+ header.layout_width(180)
+ var narrow: Rect2 = header.part_rect("title")
+ expect(is_equal_approx(wide.size.x - narrow.size.x, 140.0), "Compact title follows the view width")
+ expect(header.title.size == narrow.size, "Title and hit target stay aligned")
+ header.set_compact(true, true)
+ expect(header.has_part("close") and header.part_rect("title").size.x < narrow.size.x, "Focus restores close at the current width")
+ header.layout_width(400)
+ header.set_compact(false)
+ expect(header.has_part("split_right") and header.has_part("filetree"), "Full header restores actions after zoom")
+ header.free()
+
 func test_header_actions_and_compact_layout() -> void:
  var header := make_header()
  header.set_hovered(true)
  var actions: Array[StringName] = []
  header.action_requested.connect(func(action: StringName): actions.append(action))
- for action in header.ACTIONS: click(header, action)
+ for action in header.ACTIONS:
+  if action != &"expand": click(header, action)
  expect(actions == [&"filetree", &"chromium", &"split_right", &"split_down", &"close"], "Mod buttons emit the existing actions")
  expect(header.part_rect("filetree").position.x < header.part_rect("chromium").position.x, "Filetree precedes Chromium")
  expect(header.part_rect("close").position.x > header.part_rect("split_down").position.x, "Close remains rightmost")
@@ -201,4 +219,30 @@ func test_narrow_touch_header_keeps_only_close_inside_clip() -> void:
  expect(header.part_rect("close").end.x <= 170, "Close stays inside the pane")
  header.set_available_width(400)
  expect(header.has_part("filetree") and header.has_part("chromium"), "Growing restores shortcuts")
+ header.free()
+
+func test_expand_button_tracks_tiled_membership_and_activation() -> void:
+ var header := make_header()
+ header.set_hovered(true)
+ var width: float = header.part_rect("title").size.x
+ expect(not header.has_part("expand"), "Floating panes reserve no expand slot")
+ header.set_expansion(true, false, false)
+ expect(not header.has_part("expand") and header.part_rect("title").size.x < width, "The sole tile has a disabled icon")
+ header.set_expansion(true, true, false)
+ var actions: Array[StringName] = []
+ header.action_requested.connect(func(action: StringName): actions.append(action))
+ click(header, "expand")
+ header.configure(false)
+ header.set_expansion(true, true, true)
+ expect(header.has_part("expand"), "Chromium keeps the expand and restore button")
+ var restore_rect: Rect2 = header.part_rect("expand")
+ var close_rect: Rect2 = header.part_rect("close")
+ header.set_hovered(false)
+ expect(header.part_rect("expand") == restore_rect and header.part_rect("close") == close_rect, "Expanded Chromium keeps both controls in place")
+ click(header, "expand")
+ header.configure(true)
+ header.set_hovered(true)
+ expect(actions == [&"expand", &"expand"], "Expand and restore target this pane")
+ header.set_expansion(false, false, false)
+ expect(is_equal_approx(header.part_rect("title").size.x, width), "Floating recovers the full title width")
  header.free()

@@ -1,5 +1,8 @@
 # Camera motion reference
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Use [CameraMotion](camera-motion.md) for a complete frame: pose plus frustum.
 Apply it to scenery and ink together. The component owns no world or scene tree.
 

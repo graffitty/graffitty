@@ -167,7 +167,9 @@ def build(target, output, cache, force=False, neovim_prefix=None):
         for entry in lock["plugins"]:
             directory = stage / pack_data / "site/pack/core/opt" / entry["name"]
             plugin(entry, cache, directory)
-            shutil.copy2(directory / "LICENSE", licenses / f"{entry['name']}-LICENSE.txt")
+            license_file = directory / "LICENSE"
+            if license_file.is_file():
+                shutil.copy2(license_file, licenses / f"{entry['name']}-LICENSE.txt")
         (stage / pack_config).parent.mkdir(exist_ok=True)
         (stage / pack_config).write_bytes(pack_lock_bytes)
         shutil.copy2(CONFIG, stage / "init.lua")

@@ -172,6 +172,13 @@ pub fn inline_decode(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     image.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
     Some((bytes.into_inner(), w, h))
 }
+// Observe the synchronous parser on this thread without replacing the
+// process-wide decoder while other terminals are loading images.
+#[cfg(test)]
+thread_local! {
+    static PNG_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct PngDecoder;
 impl kg::DecodePng for PngDecoder {
     fn decode_png<'a>(
@@ -179,6 +186,8 @@ impl kg::DecodePng for PngDecoder {
         alloc: &'a libghostty_vt::alloc::Allocator<'_>,
         data: &[u8],
     ) -> Option<kg::DecodedImage<'a>> {
+        #[cfg(test)]
+        PNG_CALLS.set(PNG_CALLS.get() + 1);
         let image = decode(data)?;
         RECEIVED_PNGS.with_borrow_mut(|pending| {
             if let Some(pending) = pending {
@@ -628,7 +637,9 @@ fn snapshot_originals(
     for header in virtuals {
         command(&mut out, &header);
     }
-    let mut probe = crate::new_vt(vt.cols()?, vt.rows()?, 10000)?;
+    // This temporary probe tracks serialized rows, not retention; a finite
+    // budget can evict earlier pages before replay reaches a placement row.
+    let mut probe = crate::new_vt(vt.cols()?, vt.rows()?, usize::MAX)?;
     probe.vt_write(&text[..prefix]);
     insert_rows(&probe, &mut rows, &mut out)?;
     // Only probe until the last placement is installed. At a new retained
@@ -886,30 +897,15 @@ mod tests {
         assert!(String::from_utf8_lossy(&raw).contains("f=32"));
         assert!(!String::from_utf8_lossy(&raw).contains("f=100"));
         let mut mirror = terminal();
-        struct NoDecode(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-        impl kg::DecodePng for NoDecode {
-            fn decode_png<'a>(
-                &mut self,
-                _alloc: &'a libghostty_vt::alloc::Allocator<'_>,
-                _data: &[u8],
-            ) -> Option<kg::DecodedImage<'a>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                None
-            }
-        }
-        let decoded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        // Keep the global C trampoline installed; only this test thread's
-        // decoder is disabled, so concurrent remote-PNG tests remain valid.
-        unsafe { kg::set_png_decoder(Some(Box::new(NoDecode(decoded.clone())))) }.unwrap();
+        let calls = PNG_CALLS.get();
         mirror.vt_write(&raw);
-        assert_eq!(decoded.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(PNG_CALLS.get(), calls);
         assert_eq!(placement_state(&source), placement_state(&mirror));
         // The independent remote cache keeps the exact original encoded bytes.
         let remote = state
             .capture(&source, crate::checkpoint::capture(&source).unwrap())
             .unwrap();
         assert!(String::from_utf8_lossy(&remote).contains(&B64.encode(&png)));
-        configure(&mut mirror).unwrap();
     }
 
     fn image(vt: &mut Terminal<'_, '_>, id: u32, place: bool) {
@@ -1177,5 +1173,45 @@ mod tests {
         );
         assert_eq!(placement_state(&source).len(), 2);
         roundtrip(&source, &BTreeSet::new());
+    }
+    #[test]
+    fn snapshot_preserves_images_beyond_old_probe_budget() {
+        let budget = 16 * 1024 * 1024;
+        let mut source = crate::new_vt(80, 24, budget).unwrap();
+        configure(&mut source).unwrap();
+        let half: String = (0..1000).map(|i| format!("HISTORY_{i:04}\r\n")).collect();
+        source.vt_write(half.as_bytes());
+        image(&mut source, 45, true);
+        let tail: String = (1000..2000)
+            .map(|i| format!("HISTORY_{i:04}\r\n"))
+            .collect();
+        source.vt_write(tail.as_bytes());
+        image(&mut source, 46, true);
+        source.vt_write(b"after");
+        let mut old_probe = crate::new_vt(80, 24, 10000).unwrap();
+        old_probe.vt_write(half.as_bytes());
+        old_probe.vt_write(tail.as_bytes());
+        assert!(
+            old_probe.total_rows().unwrap() < source.total_rows().unwrap(),
+            "test history must exceed the old 10000-byte probe budget"
+        );
+
+        let bytes = snapshot(
+            &source,
+            crate::checkpoint::capture(&source).unwrap(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let mut client = crate::new_vt(80, 24, budget).unwrap();
+        configure(&mut client).unwrap();
+        client.vt_write(&bytes);
+        assert_eq!(placement_state(&source).len(), 2);
+        assert_eq!(placement_state(&source), placement_state(&client));
+        assert_eq!(
+            crate::terminal_text::capture(&source, 80, true).unwrap(),
+            crate::terminal_text::capture(&client, 80, true).unwrap()
+        );
+        assert_eq!(source.cursor_x().unwrap(), client.cursor_x().unwrap());
+        assert_eq!(source.cursor_y().unwrap(), client.cursor_y().unwrap());
     }
 }

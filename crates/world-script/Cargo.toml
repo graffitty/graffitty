@@ -1,0 +1,12 @@
+[package]
+name = "graffitty-world-script"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "LuaJIT scripting for local and imported Graffitty worlds"
+
+[dependencies]
+graffitty-world-core = { path = "../world-core" }
+mlua = { version = "0.12.3", features = ["luajit", "vendored", "serde", "error-send"] }
+serde_json = "1"

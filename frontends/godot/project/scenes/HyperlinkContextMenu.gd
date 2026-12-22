@@ -47,7 +47,8 @@ func _choose(id: int) -> void:
 	var uri := target
 	target = ""
 	hide()
-	if is_item_disabled(get_item_index(id)): return
+	var index := get_item_index(id)
+	if index < 0 or is_item_disabled(index): return
 	match id:
 		Action.BROWSER: open_in_browser_requested.emit(uri)
 		Action.CHROMIUM: show_in_chromium_requested.emit(uri)

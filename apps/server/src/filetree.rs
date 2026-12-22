@@ -1175,4 +1175,63 @@ mod tests {
             assert_eq!(layout.arrange(area), before);
         }
     }
+
+    #[test]
+    fn filetree_and_viewer_layout_in_tiled_and_floating_modes() {
+        let area = [0., 0., 1280., 760.];
+        let centered = [540., 250., 480., 300.];
+        for tiled in [true, false] {
+            let mut layout = TabLayout {
+                enabled: tiled,
+                windows: vec![Window::new("t1", centered)],
+                ..Default::default()
+            };
+            place(&mut layout, area, "t1", "t2", [280., 300.], false).unwrap();
+            let with_tree = layout.arrange(area);
+            assert!(
+                with_tree["t2"][0] < with_tree["t1"][0],
+                "tiled={tiled}: filetree must open left of its owner: {with_tree:?}"
+            );
+            assert_eq!(layout.focused, "t1");
+            assert_eq!(layout.physics_anchor.as_deref(), Some("t1"));
+            if tiled {
+                assert!(
+                    with_tree["t2"][0] + with_tree["t2"][2] <= with_tree["t1"][0] + 1.0,
+                    "tiled filetree must precede source without overlap: {with_tree:?}"
+                );
+            } else {
+                // Floating mode seeds a 40 px overlap so pane physics pushes the filetree left.
+                let overlap = with_tree["t2"][0] + with_tree["t2"][2] - with_tree["t1"][0];
+                assert!((overlap - 40.0).abs() < 1e-3, "expected 40 px overlap, got {overlap}");
+            }
+
+            place_viewer(&mut layout, area, "t1", "t3", false).unwrap();
+            let with_viewer = layout.arrange(area);
+            assert_eq!(layout.focused, "t3");
+            assert!(
+                with_viewer["t3"][1] < with_viewer["t1"][1],
+                "tiled={tiled}: viewer must open above source: {with_viewer:?}"
+            );
+            if tiled {
+                assert!(
+                    with_viewer["t3"][1] + with_viewer["t3"][3] <= with_viewer["t1"][1] + 1.0,
+                    "tiled viewer must sit above source without overlap: {with_viewer:?}"
+                );
+                assert!(
+                    with_viewer["t2"][0] + with_viewer["t2"][2] <= with_viewer["t1"][0] + 1.0,
+                    "opening viewer must keep filetree left without overlap: {with_viewer:?}"
+                );
+            }
+
+            layout.remove("t3");
+            let after_viewer = layout.arrange(area);
+            assert!(!after_viewer.contains_key("t3"));
+            assert!(after_viewer.contains_key("t2"));
+
+            layout.remove("t2");
+            let after_tree = layout.arrange(area);
+            assert!(!after_tree.contains_key("t2"));
+            assert!(after_tree.contains_key("t1"));
+        }
+    }
 }

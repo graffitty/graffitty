@@ -1,0 +1,8 @@
+[package]
+name = "graffitty-workspace-renderer"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[dependencies]
+unicode-segmentation = "1"

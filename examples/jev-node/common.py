@@ -1,6 +1,7 @@
 """Node-owned transcript parsing, Jev decisions, and the existing host protocol."""
 import argparse
 import asyncio
+import ipaddress
 import json
 import os
 import re
@@ -10,6 +11,7 @@ from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, ConfigDict, model_validator
@@ -252,7 +254,26 @@ class Host:
         if len(data) > 256 * 1024:
             raise ValueError("Host request exceeds 256 KiB")
         async with asyncio.timeout(5):
-            reader, writer = await asyncio.open_unix_connection(self.socket, limit=4 * 1024 * 1024)
+            if self.socket.startswith("tcp://"):
+                address = urlsplit(self.socket)
+                if not address.hostname or not ipaddress.ip_address(address.hostname).is_loopback:
+                    raise ValueError("Host TCP endpoint must be a loopback IP address")
+                if (
+                    address.port is None
+                    or address.path
+                    or address.query
+                    or address.fragment
+                    or address.username is not None
+                    or address.password is not None
+                ):
+                    raise ValueError("Invalid host TCP endpoint")
+                reader, writer = await asyncio.open_connection(
+                    address.hostname, address.port, limit=4 * 1024 * 1024
+                )
+            else:
+                reader, writer = await asyncio.open_unix_connection(
+                    self.socket.removeprefix("ipc://"), limit=4 * 1024 * 1024
+                )
             try:
                 writer.write(data)
                 await writer.drain()

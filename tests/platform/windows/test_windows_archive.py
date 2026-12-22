@@ -4,6 +4,7 @@ and records its checksum beside the other release assets."""
 import hashlib
 import importlib.util
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -62,6 +63,37 @@ class WindowsArchiveTest(unittest.TestCase):
         script = (ROOT / "packaging/install.ps1").read_text(encoding="ascii")
         self.assertIn(f"$asset = '{archive.ASSET}'", script)
         self.assertIn(f"Join-Path $Staging '{archive.FOLDER}'", script)
+
+    def test_install_script_standalone_layout_and_handoff_contract(self):
+        script = (ROOT / "packaging/install.ps1").read_text(encoding="ascii")
+        for token in (
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "Programs\\Graffitty",
+            ".graffitty",
+            "standalone",
+            "releases",
+            "current",
+            ".archive-sha256",
+            "GRAFFITTY_HANDOFF",
+            "gft server restart --relaunch",
+        ):
+            self.assertIn(token, script)
+        self.assertRegex(script, r"(?i)\bJunction\b")
+        self.assertRegex(
+            script,
+            r"['\"]internal['\"].*['\"]update['\"].*['\"]finish['\"]|internal update finish",
+        )
+
+    def test_install_ps1_tests_isolate_profile_and_never_run_live_installer(self):
+        test_script = (ROOT / "packaging/windows/test_install.ps1").read_text(
+            encoding="ascii"
+        )
+        self.assertIn("[Management.Automation.Language.Parser]::ParseFile", test_script)
+        self.assertIn("$env:USERPROFILE = Join-Path $root", test_script)
+        self.assertIn("$env:LOCALAPPDATA = Join-Path $root", test_script)
+        self.assertIn("$env:USERPROFILE = $originalProfile", test_script)
+        self.assertIn("$env:LOCALAPPDATA = $originalLocal", test_script)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 extends Control
 
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
-## Direct Android touch routed through the shared pane and graph hit testing.
+## Direct touch routed through the shared pane and graph hit testing.
 ## Every contact has one owner while it is down: the workspace recognizer or
 ## the surface it landed on.
 ##
@@ -30,6 +30,9 @@ var clock_msec: Callable = Time.get_ticks_msec
 var selection: CanvasLayer
 ## This gesture scrolled or pinched: lifting it does not bring the pill back.
 var _touch_moved_view := false
+## Active top-edge touch gesture watching for a presentation exit-pill pull-down.
+var _presentation_touch_pane := ""
+var _presentation_touch_consumed := -1
 
 
 func _ready() -> void:
@@ -64,6 +67,7 @@ func _notification(what: int) -> void:
 	]:
 		gestures.cancel()
 		_lifted.clear()
+		_cancel_presentation_touch()
 
 
 func _accept_start(position: Vector2) -> bool:
@@ -73,6 +77,9 @@ func _accept_start(position: Vector2) -> bool:
 	if not view.viewport_content_rect().has_point(local):
 		return false
 	for window: Node in get_tree().root.find_children("*", "Window", true, false):
+		# AppKit routes Sidecar contacts to one native window. Other desktop
+		# windows have their own coordinates and cannot cover this contact.
+		if OS.has_feature("macos") and not window.is_embedded(): continue
 		# Tooltips are mouse-passthrough windows, not modal touch barriers. Nor
 		# are unfocusable ones: FloatingButtons keeps one always shown over each
 		# button, and that button is already excluded as touch chrome below.
@@ -170,6 +177,45 @@ func _input(event: InputEvent) -> void:
 		return
 	if not touch:
 		return
+	if event is InputEventScreenTouch and event.canceled:
+		var was_consumed: bool = _presentation_touch_consumed == event.index
+		if not _presentation_touch_pane.is_empty():
+			_cancel_presentation_touch()
+		if was_consumed:
+			get_viewport().set_input_as_handled()
+			return
+	if event is InputEventScreenTouch and not event.pressed and not _presentation_touch_pane.is_empty():
+		var pane: Control = view.panes.get(_presentation_touch_pane) if is_instance_valid(view) else null
+		if is_instance_valid(pane) and pane.has_method("presentation_touch_up"):
+			pane.presentation_touch_up(event.index)
+		if _presentation_touch_consumed == event.index:
+			_presentation_touch_consumed = -1
+			_presentation_touch_pane = ""
+			last_touch = clock_msec.call()
+			get_viewport().set_input_as_handled()
+			return
+		if gestures.fingers.size() <= 1:
+			_presentation_touch_pane = ""
+	if event is InputEventScreenDrag:
+		if _presentation_touch_consumed == event.index:
+			var tracked: Control = view.panes.get(_presentation_touch_pane) if is_instance_valid(view) else null
+			if is_instance_valid(tracked):
+				var drag := _presentation_pane_coords(tracked, event.position)
+				tracked.presentation_touch_move(event.index, drag[0], clock_msec.call())
+			last_touch = clock_msec.call()
+			get_viewport().set_input_as_handled()
+			return
+		if not _presentation_touch_pane.is_empty() and is_instance_valid(view) and view.panes.has(_presentation_touch_pane):
+			var pane: Control = view.panes[_presentation_touch_pane]
+			if is_instance_valid(pane) and pane.get("presentation_mode") == true:
+				var coords := _presentation_pane_coords(pane, event.position)
+				if pane.presentation_touch_move(event.index, coords[0], clock_msec.call()):
+					_presentation_touch_consumed = event.index
+					gestures.cancel()
+					gestures.forget(event.index)
+					last_touch = clock_msec.call()
+					get_viewport().set_input_as_handled()
+					return
 	# A surface's own contact was canceled: nothing in the workspace ends with it.
 	if event is InputEventScreenTouch and event.canceled and not gestures.fingers.has(event.index):
 		gestures.forget(event.index)
@@ -177,6 +223,8 @@ func _input(event: InputEvent) -> void:
 	var zone := Navigation.Zone.WORKSPACE
 	if event is InputEventScreenTouch and event.pressed:
 		zone = _zone(event.position)
+		if not gestures.fingers.is_empty():
+			_cancel_presentation_touch()
 		# Any new touch on the workspace may scroll, tap or select anew.
 		if zone == Navigation.Zone.WORKSPACE and gestures.fingers.is_empty(): _touch_moved_view = false
 		if zone == Navigation.Zone.WORKSPACE and selection != null: selection.workspace_touched()
@@ -187,6 +235,7 @@ func _input(event: InputEvent) -> void:
 				gestures.stop_scroll()
 			scroll_target = target
 			gestures.set_drag_scroll(_drag_scrolls(event.position))
+			_begin_presentation_touch(event.index, event.position)
 	if gestures.handle(event, clock_msec.call(), zone):
 		last_touch = clock_msec.call()
 		get_viewport().set_input_as_handled()
@@ -259,8 +308,41 @@ func _drag_scrolls(position: Vector2) -> bool:
 	if view.host.is_terminal_pane(key) and is_instance_valid(keybar) and keybar.shift_drag_selects():
 		return false
 	var pane: Control = view.panes[key]
+	if pane.has_method("covers_presentation_pill") and pane.covers_presentation_pill(point):
+		return false
 	var content_point: Vector2 = pane.texture.get_global_transform().affine_inverse() * (view.canvas_root.get_global_transform() * point)
 	return Rect2(Vector2.ZERO, pane.texture.size).has_point(content_point)
+
+
+func _presentation_pane_coords(pane: Control, position: Vector2) -> Array:
+	var local: Vector2 = view.get_global_transform_with_canvas().affine_inverse() * position
+	var top_left: Vector2 = view.view_point(pane.position)
+	var bottom_right: Vector2 = view.view_point(pane.position + pane.size)
+	return [local - top_left, (bottom_right - top_left).abs()]
+
+
+func _begin_presentation_touch(touch_id: int, position: Vector2) -> void:
+	_cancel_presentation_touch()
+	if not is_instance_valid(view): return
+	var local: Vector2 = view.get_global_transform_with_canvas().affine_inverse() * position
+	var point: Vector2 = view.canvas_point_at(local)
+	var key: String = view.window_at(point)
+	if not view.panes.has(key): return
+	var pane: Control = view.panes[key]
+	if not is_instance_valid(pane) or pane.get("presentation_mode") != true: return
+	if pane.has_method("covers_presentation_pill") and pane.covers_presentation_pill(point): return
+	var coords := _presentation_pane_coords(pane, position)
+	if pane.presentation_touch_down(touch_id, coords[0], coords[1]):
+		_presentation_touch_pane = key
+
+
+func _cancel_presentation_touch() -> void:
+	if not _presentation_touch_pane.is_empty() and is_instance_valid(view) and view.panes.has(_presentation_touch_pane):
+		var pane: Control = view.panes[_presentation_touch_pane]
+		if is_instance_valid(pane) and pane.has_method("presentation_touch_cancel"):
+			pane.presentation_touch_cancel()
+	_presentation_touch_pane = ""
+	_presentation_touch_consumed = -1
 
 
 func _cancel_drag() -> void:
@@ -331,10 +413,10 @@ func _fling_scrolled(sequence: int) -> Variant:
 
 func _scroll(anchor: Vector2, delta: Vector2, stage: String) -> void:
 	_touch_moved_view = true
-	# Content follows the fingers. Match native pan units on the Mac simulator.
+	# Content follows the fingers in native pixels.
 	var event := InputEventPanGesture.new()
 	event.position = anchor
-	event.delta = -delta * (0.03 if OS.get_name() == "macOS" else 1.0)
+	event.delta = -delta
 	scroll_sequence += 1
 	event.set_meta("touch_scroll_sequence", scroll_sequence)
 	# Chromium moves its page exactly as far as the finger travelled.

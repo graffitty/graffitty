@@ -32,6 +32,7 @@ class AgentContextTests(unittest.TestCase):
             shutil.copy("/bin/cat", executable)
             sessions = root / "provider" / "sessions"
             sessions.mkdir(parents=True)
+            env["CODEX_HOME"] = str(sessions.parent)
             threads = [str(uuid.uuid4()), str(uuid.uuid4())]
             rollouts = []
             for thread in threads:
@@ -68,13 +69,13 @@ class AgentContextTests(unittest.TestCase):
                     first = client.topology["panes"][0]["id"]
                     second = client.action("create", first, kind="pane")["created"]
 
-                    def launch(pane, rollout):
+                    def launch(pane, rollout, terminal=client):
                         # A real foreground PID holds its own rollout open. No
                         # hooks, graph registration, provider daemon or model calls.
                         command = f"exec 3<{shlex.quote(str(rollout))}; exec {shlex.quote(str(executable))}"
                         for method, params in (("pane.send", {"text": command}),
                                                ("terminal.press", {"key": "Enter"})):
-                            reply = client.action("rpc", pane, method=method, params=params)
+                            reply = terminal.action("rpc", pane, method=method, params=params)
                             self.assertNotIn("error", reply, reply)
 
                     launch(first, rollouts[0])
@@ -88,7 +89,7 @@ class AgentContextTests(unittest.TestCase):
                         time.sleep(.1)
                     self.assertEqual(json.loads(result.stdout)["result"]["self"], f"t{second}")
 
-                    first_context = context_request(local["token"], {"thread_id": threads[0]})["result"]
+                    first_context = context_request(local["token"], {"thread_id": threads[0], "provider_home": env["CODEX_HOME"]})["result"]
                     stale = {"GRAFFITTY_SOCKET": local["url"], "GRAFFITTY_TOKEN": first_context["token"]}
                     result = cli("graph", "adjacent", extra={**stale, "CODEX_THREAD_ID": threads[1]})
                     self.assertEqual(result.returncode, 0, result.stdout)
@@ -103,6 +104,52 @@ class AgentContextTests(unittest.TestCase):
                         (local["token"], {"thread_id": threads[1]}, 2, "unsupported_version"),
                     ]:
                         self.assertEqual(context_request(token, params, version)["error"]["code"], code)
+
+                    # A resumed copy has the same UUID in two different account
+                    # homes. The daemon still points at the first server.
+                    other = root / "other"
+                    other.mkdir()
+                    second_env = env.copy()
+                    for kind in ("CONFIG", "STATE", "DATA", "CACHE"):
+                        second_env[f"XDG_{kind}_HOME"] = str(other / kind.lower())
+                    second_env["CODEX_HOME"] = str(other / "provider")
+                    copied = other / "provider" / "sessions" / rollouts[1].name
+                    copied.parent.mkdir(parents=True)
+                    shutil.copy(rollouts[1], copied)
+                    with PrivateServer(second_env, other, "/bin/sh") as peer:
+                        created = cli("session", "new", "-d", "-s", "resumed", "-c", str(other), extra=second_env)
+                        self.assertEqual(created.returncode, 0, created.stderr)
+                        remote = PrivateClient(json.loads(peer.descriptor.read_text())["local"], "resumed")
+                        try:
+                            resumed = remote.topology["panes"][0]["id"]
+                            launch(resumed, copied, remote)
+                            target = {**stale, "CODEX_THREAD_ID": threads[1],
+                                      "CODEX_HOME": second_env["CODEX_HOME"],
+                                      "GRAFFITTY_SERVER_DESCRIPTOR": str(owner.descriptor)}
+                            deadline = time.monotonic() + 10
+                            while True:
+                                result = cli("graph", "adjacent", extra=target)
+                                if result.returncode == 0:
+                                    break
+                                self.assertLess(time.monotonic(), deadline, result.stdout)
+                                time.sleep(.1)
+                            self.assertNotEqual(resumed, second)
+                            self.assertEqual(json.loads(result.stdout)["result"]["self"], f"t{resumed}")
+                            target["CODEX_HOME"] = env["CODEX_HOME"]
+                            result = cli("graph", "adjacent", extra=target)
+                            self.assertEqual(json.loads(result.stdout)["result"]["self"], f"t{second}")
+                            conflict = remote.action("create", resumed, kind="pane")["created"]
+                            launch(conflict, rollouts[1], remote)
+                            deadline = time.monotonic() + 10
+                            while True:
+                                result = cli("graph", "adjacent", extra=target)
+                                if result.returncode != 0:
+                                    break
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(.1)
+                            self.assertIn("across servers", result.stdout)
+                        finally:
+                            remote.socket.close()
 
                     duplicate = client.action("create", first, kind="pane")["created"]
                     launch(duplicate, rollouts[1])

@@ -1,5 +1,9 @@
 # Demo video sources
 
+> [!NOTE]
+> **Internal demo only. Not for public release due to the model license.**
+> This applies to the main demo, its translations and clips made from its footage.
+
 The [current main demo](artifacts/main-demo/main-demo.webm) is the
 canonical WebM. Its [brief](main-demo/composition/BRIEF.md) and
 [delivery checks](main-demo/composition/REVIEW.md) describe the current edit.
@@ -61,6 +65,7 @@ videos/
   graffitty-nvim/    # graffitty.nvim README video: recording/, composition/
   e2e-loop/          # Implement → E2E → fix loop, captions only: recording/, composition/
   effects/recording/  # Effect catalogue recording and gallery
+  gpui/              # Internal fixed-step session flight captures and local comparison
   shared/            # Render launcher, shared helpers, container and shell setup
   artifacts/         # Generated exports (ignored by Git and DVC)
 ```
@@ -69,6 +74,8 @@ The main composition assembles the Castle, parallel-agent and Android
 segments too; their assembly helpers remain beside that combined edit.
 Both composition projects link to media inside `main-demo/assets/`.
 Restore it with `dvc pull videos/main-demo/assets.dvc`.
+
+For fixed-step GPU comparisons, see the [session flight recording procedure](gpui/README.md).
 
 Run recording commands from the repository root as before:
 

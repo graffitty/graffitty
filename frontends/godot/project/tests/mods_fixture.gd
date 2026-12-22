@@ -49,8 +49,11 @@ class Host extends Node:
 	var profile_set := ""
 	var effect_switches: Dictionary = {}
 	var prefix_commands := PrefixStub.new()
+	var dictation_preview: Control
+	var desktop_dictation: Node
 	func _ready() -> void:
 		prefix_commands.host = self
+		add_child(world)
 		add_child(layout_root)
 		layout_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		layout_root.add_child(workspace_view)
@@ -61,6 +64,8 @@ class Host extends Node:
 	func resource_monitor_for(_id: int) -> Node: return sample
 	func focus_pane(key: String) -> void: focused_key = key
 	func active_terminal() -> Node: return null
+	## TerminalHost.shortcut_text: a bound action's label, "" when unbound.
+	func shortcut_text(action: String) -> String: return "⌘⇧J" if action == "ToggleDictation" else ""
 	func set_effects_profile(name: String) -> void:
 		profile_set = name
 		effect_profiles.selected = name
@@ -95,7 +100,12 @@ class AgentsModel extends Node:
 	var pinned := {}
 	var selections := {}
 	func selected_id(source: Node) -> String: return selections.get(source.get_instance_id(), "")
-	func focus(id: String) -> void: focused = id
+	var fitted := false
+	var focus_count := 0
+	func focus(id: String, fit := false) -> void:
+		focus_count += 1
+		focused = id
+		fitted = fit
 	func focus_key(host_id: int, key: String) -> void: instance_from_id(host_id).focus_pane(key)
 	func pin(id: String, value: bool) -> void: pinned[id] = value
 
@@ -120,6 +130,7 @@ class ObservedService extends Service:
 class App extends Node:
 	var scripted_pointer := true
 	var hosts: Array = []
+	var desktop_presentations: Array = []
 	var agents := AgentsModel.new()
 	var mods: Node
 	func session_hosts() -> Array: return hosts.duplicate()

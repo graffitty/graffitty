@@ -2,14 +2,31 @@
 
 ## Prepare config and tabs
 
-1. Launch from the repository root:
+1. Save this TOML overlay to a temporary file (for example `camera-zoom-tab-switch.toml`):
+
+   ```toml
+   # Exaggerated zoom and a slow return make a frozen camera or jump cut visible.
+   [effects.behavior]
+   enter_duration = 0.5
+   idle_after = 1.2
+   leave_duration = 4.0
+
+   [effects.camera]
+   zoom = 2.5
+   zoom_mode = "typing"
+
+   [effects.sheet]
+   typing_shape = "flat"
+   ```
+
+2. Launch from the repository root with that overlay:
 
    ```sh
    mise run dev -- --world=color --bg=#101822 --shell=/bin/sh --tabs=2 \
-     --config=tests/llm-e2e/suites/godot/flat-world/camera-zoom-tab-switch.conf
+     --config=PATH/camera-zoom-tab-switch.toml
    ```
 
-2. Confirm two terminal tabs are open and the camera is idle.
+3. Confirm two terminal tabs are open and the camera is idle.
 
 ## Type and switch while zoomed
 

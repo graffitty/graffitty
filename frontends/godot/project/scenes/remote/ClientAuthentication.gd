@@ -22,6 +22,13 @@ static func saved_connections() -> Array:
 	return read_connections().get("connections", [])
 
 
+## The desktop chooser also lists active connections that have never been saved.
+static func saved_profile_url(settings: Dictionary) -> String:
+	if settings.is_empty(): return ""
+	var url := profile_url(settings)
+	return url if saved_connections().any(func(entry): return entry.url == url) else ""
+
+
 ## The SSH process owns its temporary WebSocket. Only its destination identifies the profile.
 static func profile_url(settings: Dictionary) -> String:
 	var identity := str(settings.get("credential_id", ""))
@@ -55,8 +62,8 @@ static func reorder_servers(source: String, target: String, before: bool) -> Str
 	return error
 
 
-static func remember(settings: Dictionary, password: String) -> String:
-	var result := Store.new().credential("set", account(str(settings.url), str(settings.get("credential_id", ""))), password)
+static func remember(settings: Dictionary, password: String, store: Store = Store.new()) -> String:
+	var result := store.credential("set", account(str(settings.url), str(settings.get("credential_id", ""))), password)
 	if not result.get("ok", false):
 		return str(result.get("error", "System credential store operation failed"))
 	# SSH owns its temporary tunnel. Remember the host secret, not the dead port.
@@ -65,7 +72,7 @@ static func remember(settings: Dictionary, password: String) -> String:
 	return save_connection(settings.merged({"remember": true}, true))
 
 
-static func save_connection(settings: Dictionary, previous := "") -> String:
+static func save_connection(settings: Dictionary, previous := "", insert_only := false) -> String:
 	var url := profile_url(settings)
 	var ssh := url.begins_with("ssh://")
 	if settings.get("forgotten", false) or (settings.get("transient", false) and not ssh): return ""
@@ -74,7 +81,7 @@ static func save_connection(settings: Dictionary, previous := "") -> String:
 		if not error.is_empty(): return error
 	var entry := {"alias": settings.get("alias", ""), "chromium_stream": settings.get("chromium_stream", {}), "url": url if ssh else settings.url, "name": settings.get("name", ""), "hostname": settings.get("hostname", ""), "platform": settings.get("platform", ""), "username": settings.get("username", ""), "remember": bool(settings.get("remember", false))}
 	if ssh: entry.initial_session = str(settings.get("initial_session", ""))
-	var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").save_connection(connection_path(), entry, previous))
+	var result: Dictionary = JSON.parse_string(ClassDB.instantiate("RemoteAuth").save_connection(connection_path(), entry, previous, insert_only))
 	if result.has("connection"): settings.alias = result.connection.alias
 	if str(result.get("error", "")).is_empty(): _notify_connections()
 	return str(result.get("error", ""))
@@ -91,8 +98,8 @@ static func remove_connection(settings: Dictionary) -> String:
 	return forget(str(settings.url), str(settings.get("credential_id", "")))
 
 
-static func clear_password(url: String, credential_id := "") -> String:
-	var result := Store.new().credential("delete", account(url, credential_id))
+static func clear_password(url: String, credential_id := "", store: Store = Store.new()) -> String:
+	var result := store.credential("delete", account(url, credential_id))
 	return "" if result.get("ok", false) else str(result.get("error", "Cannot remove saved password"))
 
 
@@ -109,12 +116,19 @@ static func _notify_connections() -> void:
 	if tree != null: tree.call_group(&"mod_data_views", &"saved_connections_changed")
 
 
-static func password(url: String, credential_id := "") -> Dictionary:
-	return Store.new().credential("get", account(url, credential_id))
+static func password(url: String, credential_id := "", store: Store = Store.new()) -> Dictionary:
+	return store.credential("get", account(url, credential_id))
 
 
-static func bind(owner: Node, connection: Node, settings: Dictionary, remember_password: bool, on_save_error: Callable) -> void:
+## A submitted password needs a vault write; a remembered or session-cached
+## password has already been saved and must not rewrite the Keychain item.
+static func should_save_password(settings: Dictionary) -> bool:
+	return bool(settings.get("remember", false)) and not str(settings.get("token", "")).is_empty()
+
+
+static func bind(owner: Node, connection: Node, settings: Dictionary, save_password: bool, on_save_error: Callable) -> void:
 	var url := profile_url(settings)
+	var pending_vault_write := [save_password]
 	if url.begins_with("ssh://"):
 		connection.ssh_profile_url = url
 		for profile in saved_connections():
@@ -137,10 +151,12 @@ static func bind(owner: Node, connection: Node, settings: Dictionary, remember_p
 		var save_error := save_connection(settings)
 		if not save_error.is_empty(): on_save_error.call(save_error)
 		connection.server_alias = str(settings.get("alias", ""))
-		if remember_password:
+		if pending_vault_write[0]:
 			var error := remember(settings, connection.token)
 			if not error.is_empty():
 				on_save_error.call(error)
+			else:
+				pending_vault_write[0] = false
 	)
 	connection.code_required.connect(func():
 		var dialog := ConfirmationDialog.new()

@@ -29,6 +29,8 @@ class AppLogger extends Logger:
 	func _log_message(message: String, _error: bool) -> void:
 		mutex.lock()
 		if file != null:
+			# A second launcher may have appended a handoff message.
+			file.seek_end()
 			file.store_string(message)
 			file.flush()
 		mutex.unlock()
@@ -68,6 +70,7 @@ class AppLogger extends Logger:
 			if pending.size() > 200:
 				pending.pop_front()
 		if file != null:
+			file.seek_end()
 			file.store_string(
 				"%s: %s\n  %s:%d\n%s"
 				% ["WARNING" if entry.warning else "ERROR", message, source, line, trace]
@@ -139,6 +142,7 @@ static func user_message(message: String) -> void:
 	logger.pending.append({"message":message,"file":"","line":0,"warning":false,"trace":"","function":""})
 	if logger.pending.size() > 200: logger.pending.pop_front()
 	if logger.file != null:
+		logger.file.seek_end()
 		logger.file.store_line(message)
 		logger.file.flush()
 	logger.mutex.unlock()

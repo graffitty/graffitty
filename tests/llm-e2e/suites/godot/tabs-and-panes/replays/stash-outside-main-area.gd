@@ -76,7 +76,7 @@ func play() -> void:
 	var stash: Rect2 = view.pane_rects[beta]
 	await wait(1.2)
 	await say("Return to Main; toggling tiling leaves the stash in place")
-	await view_menu("Fit to Main Area")
+	await view_menu("Fit to Main View")
 	await toggle_tiling()
 	await toggle_tiling()
 	check(view.pane_rects[beta].is_equal_approx(stash), "The stash never snaps into the main area")

@@ -8,7 +8,7 @@ In one tab open two terminal panes, print unique markers and shell PIDs, and ena
 
 ## Return and retrieve
 
-Choose **View → Fit to Main Area** to return to normal framing. The stash must stay outside, not snap back. Resize the application and toggle tiling off and on: the stash's position and size must not change. Pinch out, type in the stashed pane, and drag it back into the main area beside the other pane. It must rejoin tiling while retaining its PID and output. Repeat to the left and above the main area, including negative sheet coordinates. Press Escape during a drag: membership and placement must be restored.
+Choose **View → Fit to Main View** to return to normal framing. The stash must stay outside, not snap back. Resize the application and toggle tiling off and on: the stash's position and size must not change. Pinch out, type in the stashed pane, and drag it back into the main area beside the other pane. It must rejoin tiling while retaining its PID and output. Repeat to the left and above the main area, including negative sheet coordinates. Press Escape during a drag: membership and placement must be restored.
 
 ## Switch worlds
 

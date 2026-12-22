@@ -99,7 +99,14 @@ func run() -> void:
 	check(not app.drag.get("zone", {}).is_empty(), "Group has a destination preview")
 	var plan: Dictionary = host.workspace_view.preview_plan
 	check(plan.get("rectangles", {}).has(peer), "Preview includes connected pane")
-	check(host.workspace_view.layout_preview.connections.size() == 1, "Preview includes connecting wire")
+	var live = app.live_pane_drag
+	var has_wire := false
+	if is_instance_valid(live) and live.wire_snapshot.is_visible_in_tree():
+		for stroke in live.wire_snapshot.get_children():
+			if stroke.is_visible_in_tree() and not stroke.commands.is_empty():
+				has_wire = true
+	check(has_wire, "Live destination preview includes the connecting wire after switching tabs")
+	check(host.workspace_view.layout_preview.connections.is_empty(), "Layout preview leaves wire drawing to the live panes")
 	if not plan.get("rectangles", {}).has(peer): quit(1); return
 	var expected: Dictionary = plan.rectangles.duplicate(true)
 	check(expected[peer].position - expected[key].position == original[peer].position - original[key].position, "Preview preserves pre-drag relative positions")

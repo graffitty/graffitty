@@ -77,6 +77,8 @@ pub fn quote_paths(paths: &[String], powershell: bool) -> Result<String> {
 
 /// macOS screenshot thumbnails disappear shortly after dragging. Stage those
 /// through the existing attachment store even for a local terminal.
+/// Requires a single native absolute path; remote sessions always upload
+/// dropped files directly without consulting this helper.
 pub fn temporary_screenshot(paths: &[String]) -> bool {
     paths.len() == 1 && Path::new(&paths[0]).is_absolute() && Path::new(&paths[0]).ancestors().skip(1).any(|directory| {
         directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("NSIRD_"))
@@ -96,7 +98,38 @@ mod path_tests {
             assert!(quote_paths(&[bad.into()], false).is_err());
         }
         assert!(quote_paths(&[], false).is_err());
-        assert!(temporary_screenshot(&["/tmp/TemporaryItems/NSIRD_capture/shot.png".into()]));
-        assert!(!temporary_screenshot(&["/tmp/shot.png".into()]));
+    }
+
+    #[test]
+    fn temporary_screenshot_requires_native_absolute_path() {
+        #[cfg(windows)]
+        {
+            let shot = r"C:\tmp\TemporaryItems\NSIRD_capture\shot.png".to_owned();
+            assert!(temporary_screenshot(std::slice::from_ref(&shot)));
+            assert!(temporary_screenshot(&[
+                r"\\server\share\TemporaryItems\NSIRD_capture\shot.png".into()
+            ]));
+            assert!(!temporary_screenshot(&[r"C:\tmp\shot.png".into()]));
+            assert!(!temporary_screenshot(&[shot.clone(), shot]));
+            // Drive-relative and root-relative paths are not absolute on Windows.
+            for non_absolute in [
+                "/tmp/TemporaryItems/NSIRD_capture/shot.png",
+                r"\tmp\TemporaryItems\NSIRD_capture\shot.png",
+                r"C:TemporaryItems\NSIRD_capture\shot.png",
+            ] {
+                assert!(!temporary_screenshot(&[non_absolute.into()]));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let shot = "/tmp/TemporaryItems/NSIRD_capture/shot.png".to_owned();
+            assert!(temporary_screenshot(std::slice::from_ref(&shot)));
+            assert!(!temporary_screenshot(&["/tmp/shot.png".into()]));
+            assert!(!temporary_screenshot(&[shot.clone(), shot]));
+        }
+        assert!(!temporary_screenshot(&[]));
+        assert!(!temporary_screenshot(&[
+            "TemporaryItems/NSIRD_capture/shot.png".into()
+        ]));
     }
 }

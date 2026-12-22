@@ -6,6 +6,9 @@ const PaneAddress := preload("res://scenes/PaneAddress.gd")
 const Authentication := preload("res://scenes/remote/ClientAuthentication.gd")
 var remember := CheckBox.new()
 var auth_bound := false
+## One explicit login can update the vault once. Socket retries reuse its token.
+var credential_update_pending := false
+var credential_store := Authentication.Store.new()
 const Connection := preload("res://scenes/remote/RemoteConnection.gd")
 const Layout := preload("res://scenes/WorkspaceLayout.gd")
 signal host_empty
@@ -52,6 +55,9 @@ var switching_topology_generation := -1
 ## The session this window is switching to after its own session closed.
 var fallback_target := ""
 var pending_close_origin: Dictionary = {}
+## The active tab as it was before this pass's topology install, for the shared
+## move that starts once _refresh_body() has laid the install out; null: none.
+var pending_shared_move: Variant = null
 ## Owner samples can precede pane creation while server fonts are downloading.
 var pending_resources: Dictionary = {}
 var connection_file := ""
@@ -202,11 +208,6 @@ func _ready() -> void:
 	connection.session_closed.connect(_remote_session_closed, CONNECT_DEFERRED)
 	if server_chooser.is_valid():
 		connection.authentication_failed.connect(func(_message): _show_connection_ui(), CONNECT_DEFERRED)
-		connection.authenticated.connect(func():
-			if settings.has("remember") and not settings.remember:
-				var error := Authentication.clear_password(str(settings.url), str(settings.get("credential_id", "")))
-				if not error.is_empty(): _show_save_error(error)
-		)
 	if host != null: _bind_host()
 	if not settings.is_empty():
 		connection.stream_quality = settings.get("chromium_stream", {}).duplicate()
@@ -244,8 +245,9 @@ func _connect() -> void:
 			loaded_url = str(settings.get("url", ""))
 			loaded_secret = str(settings.get("token", ""))
 	var address := str(settings.url) if _ssh_login() else endpoint.text
-	if secret.text.is_empty() and not address.is_empty() and not (_ssh_login() and auth_bound):
-		var saved := Authentication.password(address, str(settings.get("credential_id", "")))
+	var supplied_password := not secret.text.is_empty()
+	if secret.text.is_empty() and not address.is_empty() and settings.get("remember", true) and not (_ssh_login() and auth_bound):
+		var saved := Authentication.password(address, str(settings.get("credential_id", "")), credential_store)
 		if not saved.has("error"):
 			secret.text = saved.password
 	if address.is_empty() or secret.text.is_empty():
@@ -260,19 +262,26 @@ func _connect() -> void:
 		if not auth_bound:
 			settings.url = address
 			Authentication.bind(self, connection, settings, false, _show_save_error)
-			connection.authenticated.connect(func():
-				settings.alias = connection.server_alias
-				if settings.get("remember", false) or remember.button_pressed:
-					var error := Authentication.remember(settings.merged({"url": connection.url}, true), connection.token)
-					if not error.is_empty():
-						_show_save_error(error)
-			)
+			connection.authenticated.connect(_update_credentials)
 			auth_bound = true
+		credential_update_pending = supplied_password
 		connection.server_alias = str(settings.get("alias", ""))
 		connection.controller_identity = str(settings.get("credential_id", address))
 		if _ssh_login(): dialog.hide()
 		connection.connect_remote(address, secret.text)
 		secret.clear()
+
+
+func _update_credentials() -> void:
+	settings.alias = connection.server_alias
+	if not credential_update_pending or settings.get("forgotten", false): return
+	credential_update_pending = false
+	var error := ""
+	if settings.get("remember", false) or remember.button_pressed:
+		error = Authentication.remember(settings.merged({"url": connection.url}, true), connection.token, credential_store)
+	elif server_chooser.is_valid() and settings.has("remember"):
+		error = Authentication.clear_password(str(settings.url), str(settings.get("credential_id", "")), credential_store)
+	if not error.is_empty(): _show_save_error(error)
 
 
 func _show_save_error(message: String) -> void:
@@ -377,7 +386,7 @@ func _reset_empty_session() -> void:
 
 
 func _remote_sessions_changed(reopen := false) -> void:
-	if settings.get("shared_local", false) or transferring or closing_window or is_queued_for_deletion(): return
+	if federated or settings.get("shared_local", false) or transferring or closing_window or is_queued_for_deletion(): return
 	if reopen:
 		_empty_session_dismissed = false
 		if not creating_session:
@@ -427,11 +436,13 @@ func _create_remote_session() -> void:
 
 func _show_remote_unavailable() -> void:
 	if settings.get("shared_local", false) or connection.connected or is_queued_for_deletion(): return
+	# A lost established connection retries in place, even while its host is
+	# temporarily absent during presentation changes.
+	if is_instance_valid(host) or connection.lost_connection: return
 	if server_chooser.is_valid():
 		server_chooser.call()
 		return
 	if managed: return
-	if is_instance_valid(host): host.layout_root.hide()
 	_show_connection_ui()
 
 func _set_disconnect_notice_deferred(value: bool) -> void:
@@ -673,7 +684,8 @@ func _refresh(monitor_tab := -1) -> void:
 
 
 func _refresh_body(monitor_tab := -1) -> void:
-	if get_window().has_meta(&"monitor_subtabs") and get_window().get_meta(&"monitor_subtabs").transferring: return
+	var monitor_group := _monitor_group()
+	if monitor_group != null and (monitor_group.transferring or monitor_group.switching_session): return
 	if desktop_connecting:
 		var window := get_window()
 		if not window.has_meta("desktop_pending_client") or window.get_meta("desktop_pending_client") != self:
@@ -696,27 +708,6 @@ func _refresh_body(monitor_tab := -1) -> void:
 		return
 	applying = true
 	var state: Dictionary = _presentation_state(connection.topology)
-	var switch_tab := monitor_tab
-	if is_instance_valid(switching_peer):
-		var target: Dictionary = switching_peer.topology if federated else state
-		if not target.get("tabs", []).is_empty():
-			# Restored tab/pane/camera preferences are client-owned. Server focus
-			# supplies a first view only when this client has no saved view.
-			switch_tab = view_state.active_tab(switching_peer)
-			pending_focus = -1 if switch_tab >= 0 else resume_focus(target)
-			# A switch made to reach one pane (the Agents panel) lands there.
-			if is_instance_valid(host) and host.has_meta("session_switch_focus"):
-				var wire := int(host.get_meta("session_switch_focus"))
-				host.remove_meta("session_switch_focus")
-				var wanted := int(switching_peer.local_id(wire))
-				if pane_tab(target, wanted) >= 0:
-					pending_focus = wanted
-					pending_focus_reveal = true
-			if pending_focus >= 0:
-				var tab := pane_tab(target, pending_focus)
-				switch_tab = tab if tab >= 0 else pending_focus
-			pending_focus_from = -1
-		switching_peer = null
 	if state.tabs.is_empty():
 		# Keep the current desktop chrome until the next session delivers its
 		# topology. An empty update can precede both the close and switch events.
@@ -735,6 +726,8 @@ func _refresh_body(monitor_tab := -1) -> void:
 			return
 		if is_instance_valid(host) and host.has_meta("desktop_client"):
 			host.session_switch_in_progress = true
+			# An empty destination has no arrival to consume the retained ink.
+			if is_instance_valid(host.world): host.world.begin_session_transition(false)
 			_clear_desktop_mirrors()
 			host.session_switch_in_progress = false
 			host.layout_root.hide()
@@ -750,6 +743,31 @@ func _refresh_body(monitor_tab := -1) -> void:
 			_show_connection_ui()
 		applying = false
 		return
+	var switch_tab := monitor_tab
+	if switch_tab == -1 and monitor_group != null and not monitor_group.families.is_empty():
+		var slot_index: Variant = monitor_group.clients.find_key(self)
+		if slot_index != null:
+			switch_tab = monitor_group.view_id(monitor_group.active, monitor_group.slot_for(int(slot_index)))
+	if is_instance_valid(switching_peer):
+		var target: Dictionary = switching_peer.topology if federated else state
+		if switch_tab == -1 and not target.get("tabs", []).is_empty():
+			# Restored tab/pane/camera preferences are client-owned. Server focus
+			# supplies a first view only when this client has no saved view.
+			switch_tab = view_state.active_tab(switching_peer)
+			pending_focus = -1 if switch_tab >= 0 else resume_focus(target)
+			# A switch made to reach one pane (the Agents panel) lands there.
+			if is_instance_valid(host) and host.has_meta("session_switch_focus"):
+				var wire := int(host.get_meta("session_switch_focus"))
+				host.remove_meta("session_switch_focus")
+				var wanted := int(switching_peer.local_id(wire))
+				if pane_tab(target, wanted) >= 0:
+					pending_focus = wanted
+					pending_focus_reveal = true
+			if pending_focus >= 0:
+				var tab := pane_tab(target, pending_focus)
+				switch_tab = tab if tab >= 0 else pending_focus
+			pending_focus_from = -1
+		switching_peer = null
 	if server_epoch != connection.epoch:
 		server_epoch = connection.epoch
 		topology_signature = ""
@@ -773,6 +791,9 @@ func _refresh_body(monitor_tab := -1) -> void:
 		applying = false
 		return
 	var geometry_changed := host == null or next_workspace_signature != workspace_signature
+	# Only this pass's install may leave a shared move (a direct install, as a
+	# test does, never reaches the layout below).
+	pending_shared_move = null
 	if host == null:
 		host = load("res://scenes/TerminalHost.gd").new()
 		host.application = get_node("/root/TerminalApplication")
@@ -815,6 +836,8 @@ func _refresh_body(monitor_tab := -1) -> void:
 		var pair: Dictionary = host.session_for(id, host.world)
 		var filetree_changed: bool = pair.term.get_meta("filetree_open", false) != bool(pane.get("filetree_open", false))
 		pair.term.set_meta("filetree_open", bool(pane.get("filetree_open", false)))
+		# Editors also have filetree_owner. Only the tree has its own descriptor.
+		pair.term.set_meta("is_filetree", pane.get("filetree") is Dictionary)
 		pair.term.set_meta("filetree_owner", int(pane.filetree_owner) if pane.get("filetree_owner") != null else -1)
 		pair.term.set_meta("spawned_by", int(pane.spawned_by) if pane.get("spawned_by") != null else -1)
 		pair.model.title_is_fallback = bool(pane.get("title_is_fallback", false))
@@ -832,7 +855,7 @@ func _refresh_body(monitor_tab := -1) -> void:
 			pair.term.set_remote_shell_pid(int(pane.get("pid", -1)))
 		var font_size := int(pane.get("font_size", host.world.term_font_size))
 		pair.term.set_meta("pane_font_size", font_size)
-		geometry_changed = geometry_changed or pair.term.get_meta("server_content_insets", null) != pane.content_insets
+		geometry_changed = geometry_changed or pair.term.get_meta("server_content_insets", []) != pane.content_insets
 		pair.term.set_meta("server_content_insets", pane.content_insets)
 		var font_state := {"faces": connection.fonts_for(id).faces, "size": font_size, "metrics": pane.font_metrics, "ligatures": connection.fonts_for(id).config.ligatures}
 		var font_signature := JSON.stringify(font_state)
@@ -840,6 +863,8 @@ func _refresh_body(monitor_tab := -1) -> void:
 			geometry_changed = true
 			if not pair.term.apply_server_font(font_signature):
 				status.text = "Cannot load server font"
+				# An installed topology is still laid out, as before the font.
+				if pending_shared_move != null: _lay_out_topology()
 				applying = false
 				return
 			pair.term.set_meta("server_font_signature", font_signature)
@@ -852,6 +877,9 @@ func _refresh_body(monitor_tab := -1) -> void:
 		func(item):
 			return int(item.id),
 	)
+	# A closing page's pane view lets go of its texture in the layout first.
+	if pending_shared_move != null and host.chromiums.keys().any(func(id): return id not in chromium_ids):
+		host._refresh_workspace_layout()
 	for id in host.chromiums.keys():
 		if id not in chromium_ids:
 			host.chromiums[id].release_rendering()
@@ -888,6 +916,8 @@ func _refresh_body(monitor_tab := -1) -> void:
 	if pending_focus >= 0 and (host.sessions.has(pending_focus) or host.chromiums.has(pending_focus)):
 		# Selecting another tab after asking for a pane cancels the automatic jump.
 		if pending_focus_from < 0 or host.workspace_layout.active == pending_focus_from:
+			# Focusing raises the pane's view: an installed new pane needs one.
+			if pending_shared_move != null: host._refresh_workspace_layout()
 			# Reveal: a hidden pane focused in place leaves the camera fitting
 			# content that is not laid out.
 			host.reveal_pane(PaneAddress.key(pending_focus))
@@ -900,7 +930,7 @@ func _refresh_body(monitor_tab := -1) -> void:
 	# Title signals update pane headers directly. Re-arranging every pane and
 	# rebuilding graph sockets for each CLI spinner tick monopolizes Android's
 	# UI thread even when terminal painting is disabled.
-	if geometry_changed: host._refresh_workspace_layout()
+	if geometry_changed: _lay_out_topology()
 	host._finish_pane_close(pending_close_origin)
 	pending_close_origin = {}
 	host.refresh_app_context()
@@ -924,8 +954,14 @@ static func workspace_layout_signature(state: Dictionary) -> String:
 	# A federation carries each owner's canonical layout on its tab. Terminal
 	# titles, process metadata and grid updates are not geometry changes there
 	# either; including whole panes reinstalls every layout on streaming output.
+	#
+	# The tab's size owner is geometry: it decides the laid-out area and the
+	# page a 3D world measures its sheet against. Another client releasing the
+	# area changes only the owner; without a refresh the sheet kept that
+	# owner's page until the next layout pass (a Cmd+B) refit it at once.
 	return JSON.stringify({"workspace": workspace,
-		"tabs": state.tabs.map(func(tab): return [int(tab.id), tab.get("canonical_layout", {}), tab.get("canonical_area", [])]),
+		"tabs": state.tabs.map(func(tab): return [int(tab.id), tab.get("canonical_layout", {}), tab.get("canonical_area", []),
+			str(tab.get("size_owner", "none"))]),
 		"panes": state.panes.map(func(pane): return [int(pane.id), int(pane.tab)]),
 		"chromiums": state.get("chromiums", []).map(func(chromium): return [int(chromium.id), int(chromium.owner)])})
 
@@ -1118,7 +1154,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 			holding.fields.append("graph_visual")
 		if preserve and previous.has(int(tab.id)) and not host.application.checkpoints.importing:
 			var local_focus: String = str(previous[int(tab.id)].get("focused", ""))
-			if local_focus in Layout.keys(layout.tree, true): layout.focused = local_focus
+			if not layout.tree.has("expanded") and local_focus in Layout.keys(layout.tree, true): layout.focused = local_focus
 			# Geometry is committed on release. An unrelated topology update
 			# during a held gesture must not undo its preview.
 			if not keep_held_preview(previous[int(tab.id)].tree, layout.tree, holding):
@@ -1127,7 +1163,7 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 				host.workspace_view.drop_tile_resize(int(tab.id))
 				if host.session_backend.has_method("report_dropped"):
 					host.session_backend.report_dropped("tiles were changed elsewhere; the divider drag is dropped")
-		if preserve and not authoritative and Layout.keys(layout.tree).has(focused):
+		if preserve and not authoritative and not layout.tree.has("expanded") and Layout.keys(layout.tree).has(focused):
 			layout.focused = focused
 		if mirrors.has(int(tab.id)):
 			var mirror: Dictionary = mirrors[int(tab.id)]
@@ -1175,10 +1211,23 @@ func _install_layout(state: Dictionary, preserve: bool, switch_tab := -1) -> voi
 		# Identical pane keys on two computers still refer to different live mirrors.
 		if host.session_switch_in_progress or host.pane_focus != wanted or (switch_tab != -1 and switch_tab != active and switch_tab == host.workspace_layout.active):
 			host.select_workspace(host.workspace_layout.active, true)
+			host.workspace_view.animate_shared_move(previous.get(host.workspace_layout.active, {}))
 		else:
-			host._refresh_workspace_layout()
-		host.workspace_view.animate_shared_move(previous.get(host.workspace_layout.active, {}))
+			# _refresh_body() lays this out once, after the panes' fonts and
+			# chromiums; its geometry_changed is always set when it installs.
+			pending_shared_move = previous.get(host.workspace_layout.active, {})
 		pending_close_origin = close_origin
+
+
+## Lay out this pass's topology, then start the shared move an install left
+## (one graph sync for both: WorkspaceView.lay_out_then_shared_move).
+func _lay_out_topology() -> void:
+	if pending_shared_move == null:
+		host._refresh_workspace_layout()
+		return
+	var previous: Dictionary = pending_shared_move
+	pending_shared_move = null
+	host.workspace_view.lay_out_then_shared_move(host._refresh_workspace_layout, previous)
 
 
 func _subscribe() -> void:
@@ -1523,6 +1572,9 @@ func _window_connected() -> bool:
 
 
 func request_close_window() -> void:
+	var application: Node = get_node_or_null("/root/TerminalApplication")
+	if application != null and application.is_native_quit_dispatching():
+		return
 	var window := get_window()
 	if window.has_meta(&"monitor_subtabs"):
 		var group: Node = window.get_meta(&"monitor_subtabs")
@@ -1538,7 +1590,10 @@ func request_close_window() -> void:
 	if not _window_connected():
 		detach()
 		return
-	if host.close_dialog != null: return
+	if host.close_dialog != null:
+		if preload("res://scenes/DialogActionLayout.gd").recover_dialog(host.close_dialog):
+			return
+		host.close_dialog = null
 	# Another window stays open, so this close cannot end anything and there
 	# is no server to offer stopping: detach without asking.
 	if _other_windows_open():
@@ -1555,7 +1610,7 @@ func request_close_window() -> void:
 	var server_button: Button
 	if _can_close_local_server():
 		prompt.dialog_text = "Detach keeps every session running for later. Kill Server ends every session on this computer, including detached sessions."
-		server_button = prompt.add_button("Kill Server", false, "close_server")
+		server_button = preload("res://scenes/DialogActionLayout.gd").add_kill_server(prompt)
 	host.add_child(prompt)
 	preload("res://scenes/DialogActionStyle.gd").apply(prompt.get_ok_button(), Color("287346"))
 	if server_button != null:
@@ -1569,7 +1624,7 @@ func request_close_window() -> void:
 	prompt.visibility_changed.connect(_close_prompt_hidden.bind(prompt))
 	preload("res://scenes/DialogActionLayout.gd").popup_centered(prompt,
 		Vector2i(640 if server_button != null else 420, 180 if server_button != null else 140))
-	prompt.get_cancel_button().grab_focus()
+	prompt.get_ok_button().grab_focus()
 
 
 func _other_windows_open() -> bool:

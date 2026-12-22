@@ -35,7 +35,7 @@
 extern "C" void graffitty_install_folder_services() {
     NSBundle *bundle = [NSBundle mainBundle];
     // Development/editor processes must not register themselves as the installed app.
-    if (![bundle.bundleIdentifier isEqualToString:@"dev.graffitty.terminal"]) return;
+    if (![bundle.bundleIdentifier isEqualToString:@"com.graffitty.app.godot"]) return;
     static GraffittyFolderService *provider;
     if (provider) return;
     provider = [[GraffittyFolderService alloc] init];

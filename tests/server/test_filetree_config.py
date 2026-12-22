@@ -73,6 +73,29 @@ class FiletreeConfig(unittest.TestCase):
         for path in state["rtp"]:
             self.assertTrue(Path(path).resolve().is_relative_to(RUNTIME.resolve()), path)
 
+    def test_wordmotion_uses_space_prefix(self):
+        _, env, command = self.sandboxed()
+        env["PATH"] = str(self.root / "empty-path")
+        probe = (
+            "lua vim.api.nvim_buf_set_lines(0, 0, -1, false, {'CamelCase_word'});"
+            " vim.api.nvim_win_set_cursor(0, {1, 0});"
+            " vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<space>w', true, false, true), 'tx', false);"
+            " local col1 = vim.api.nvim_win_get_cursor(0)[2];"
+            " vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<space>w', true, false, true), 'tx', false);"
+            " local col2 = vim.api.nvim_win_get_cursor(0)[2];"
+            " io.stdout:write(vim.json.encode({loaded = vim.g.loaded_wordmotion == 1,"
+            " prefix = vim.g.wordmotion_prefix, col1 = col1, col2 = col2}))"
+        )
+        result = subprocess.run([*command, "+" + probe, "+qa!"], env=env, capture_output=True,
+                                text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        state = json.loads(result.stdout)
+        self.assertTrue(state["loaded"])
+        self.assertEqual(state["prefix"], "<space>")
+        self.assertEqual(state["col1"], 5)   # 'Case_word'
+        self.assertEqual(state["col2"], 10)  # 'word'
+
     def test_every_write_stays_in_the_pane_sandbox(self):
         sandbox, env, command = self.sandboxed()
         edited = self.root / "work/edited.txt"

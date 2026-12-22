@@ -83,11 +83,10 @@ func check_gestures() -> void:
 	# The existing pan path must continue to snap as well.
 	view.show_main()
 	await process_frame
-	var units := 0.03 if OS.get_name() == "macOS" else 1.0
-	view.pan_workspace(Vector2(100, 0) * units, center)
+	view.pan_workspace(Vector2(100, 0), center)
 	await process_frame
 	check(view.overview, "A deliberate pan leaves Main")
-	view.pan_workspace(Vector2(-90, 0) * units, center)
+	view.pan_workspace(Vector2(-90, 0), center)
 	check_main("Panning back near Main still snaps")
 
 	view.show_main()

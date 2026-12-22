@@ -2,6 +2,7 @@
 import asyncio
 import inspect
 import signal
+import sys
 import threading
 from collections.abc import Awaitable, Callable
 
@@ -26,6 +27,8 @@ class Node:
         self._handlers: dict[str, Handler] = {}
         self._stop = asyncio.Event()
         self._running = False
+        # Connection losses seen, and how many a later heartbeat has recovered.
+        self._losses = self._recovered = 0
         if poll_interval <= 0:
             raise ValueError("poll_interval must be positive")
         self.poll_interval = poll_interval
@@ -66,7 +69,9 @@ class Node:
                 if port.mode != "send":
                     raise ValueError(f"Handler outputs require Send mode: {output.port}")
             for output in outputs:
+                await self._wait_for_registration()
                 await self.session.forward(event.event_id, output)
+            await self._wait_for_registration()
             await self.session.ack(event.event_id)
         except Exception:
             # Do not acknowledge or automatically retry side effects. The host's
@@ -84,16 +89,44 @@ class Node:
         except TimeoutError:
             pass
 
+    def _recovering(self) -> bool:
+        return self._recovered != self._losses or self.session._replay_pending
+
+    async def _wait_for_registration(self):
+        # A heartbeat can detect a restart while a handler is running. Keep
+        # the result, but never repeat an attempted forward or the handler.
+        while self._recovering():
+            if self._stop.is_set() or not self._running:
+                raise ConnectionError("Registration lost before delivery")
+            await self._wait(self.poll_interval)
+
+    # A restarting server refuses, times out or cuts off a reply. All are OSError.
     async def _heartbeat(self):
         while not self._stop.is_set():
             await self._wait(5)
             if not self._stop.is_set():
-                await self.session.heartbeat()
+                # A loss during this heartbeat needs another one to recover.
+                losses = self._losses
+                try:
+                    if await self.session.heartbeat():
+                        self._recovered = losses
+                except OSError as error:
+                    self._losses += 1
+                    print(f"heartbeat failed, retrying: {error}", file=sys.stderr, flush=True)
 
     async def _consume(self):
         while not self._stop.is_set():
-            for raw in await self.session.inbox_raw():
-                if self._stop.is_set():
+            events = []
+            if not self._recovering():
+                try:
+                    events = await self.session.inbox_raw()
+                except OSError:
+                    # The heartbeat reports the outage and restores the registration.
+                    self._losses += 1
+            for raw in events:
+                # Unhandled events stay queued. Fetch them again after recovery:
+                # a restarted server rejects outputs until the ports are back.
+                if self._stop.is_set() or self._recovering():
                     break
                 try:
                     event = Event.model_validate(raw)
@@ -113,6 +146,7 @@ class Node:
             raise ValueError(f"Missing handlers: {', '.join(sorted(missing))}")
         self._running = True
         self._stop.clear()
+        self._losses = self._recovered = 0
         try:
             async with self.session:
                 await self.session.register(self.manifest)

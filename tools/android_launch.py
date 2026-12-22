@@ -7,6 +7,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
+STOCK_APPLICATION = "com.godot.game.app.GodotApplication"
 APPLICATION_CLASS = "com.graffitty.launch.GraffittyApplication"
 ET.register_namespace("android", ANDROID[1:-1])
 
@@ -48,8 +49,9 @@ def prepare_launch_template(source: Path, work: Path) -> Path:
     manifest_path = decoded / "AndroidManifest.xml"
     manifest = ET.parse(manifest_path)
     application = manifest.getroot().find("application")
-    if application is None or application.get(ANDROID + "name"):
-        raise RuntimeError("Expected a stock Godot template with no custom Application")
+    if application is None or application.get(ANDROID + "name") != STOCK_APPLICATION:
+        found_name = application.get(ANDROID + "name") if application is not None else None
+        raise RuntimeError(f"Expected Godot's stock {STOCK_APPLICATION} Application, got {found_name!r}")
     application.set(ANDROID + "name", APPLICATION_CLASS)
     manifest.write(manifest_path, encoding="utf-8", xml_declaration=True)
     # The window can become visible before the renderer or its UI overlay.

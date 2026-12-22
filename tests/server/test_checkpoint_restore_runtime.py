@@ -1,4 +1,4 @@
-"""Launch the actual Rust restore path into a headless engine and live PTYs."""
+"""Launch the actual Rust restore path against a private session server and live PTYs."""
 
 import contextlib
 import functools
@@ -19,43 +19,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / d) for d in ("tests/support",)]
 from e2e_server import PrivateServer
-PROJECT = Path(os.environ.get("GRAFFITTY_TEST_PROJECT", ROOT / "frontends/godot/project"))
-GODOT = (
-    os.environ.get("GRAFFITTY_TEST_GODOT")
-    or shutil.which("godot")
-    or "/Applications/Godot.app/Contents/MacOS/Godot"
-)
-
-
-@unittest.skipUnless(Path(GODOT).is_file(), "Godot runtime not installed")
 class RestoreRuntime(unittest.TestCase):
     def runtime(self, root):
-        """The CLI's restore launches this headless engine as its frontend."""
         (root / "tools").mkdir()
-        binary = root / "tools/gft"
-        shutil.copy2(Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "dist/bin/gft")), binary)
-        log = root / "runtime.log"
-        launcher = root / "tools/frontend"
-        launcher.write_text(
-            "#!/bin/sh\ntest \"$1\" = -- || exit 2\nshift\necho $$ > "
-            + shlex.quote(str(root / "frontend.pid"))
-            + "\nexec "
-            + shlex.quote(GODOT)
-            + " --headless --path "
-            + shlex.quote(str(PROJECT))
-            + ' --script tests/checkpoint_restore_smoke.gd -- "$@" > '
-            + shlex.quote(str(log))
-            + " 2>&1\n"
-        )
-        launcher.chmod(0o700)
-        return binary, log
-
-    def stop_frontend(self, root):
-        """The restored app outlives the CLI that launched it."""
-        pid = root / "frontend.pid"
-        if pid.exists():
-            with contextlib.suppress(ProcessLookupError, ValueError):
-                os.kill(int(pid.read_text()), signal.SIGTERM)
+        binary = Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "target/debug/gft")).resolve()
+        return binary, root / "runtime.log"
 
     def environment(self, root, binary):
         env = {key: value for key, value in os.environ.items() if not key.startswith(("GRAFFITTY_",))}
@@ -84,16 +52,99 @@ class RestoreRuntime(unittest.TestCase):
             # The filetree cannot start, so the import stops there.
             env["GRAFFITTY_SERVER__FILETREE__COMMAND"] = json.dumps([str(root / "missing-nvim")])
             owners.enter_context(PrivateServer(env, root, "/bin/sh"))
-            owners.callback(self.stop_frontend, root)
             started = time.monotonic()
-            result = subprocess.run([str(binary), "checkpoint", "restore", "--frontend", str(root / "tools/frontend"), "--checkpoint", str(checkpoint)],
+            result = subprocess.run([str(binary), "checkpoint", "restore", "--checkpoint", str(checkpoint)],
                                     env=env, capture_output=True, text=True, timeout=65)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertLess(time.monotonic() - started, 30, "A failed import reports at once rather than timing out")
             self.assertIn("restore failed", result.stderr, log.read_text() if log.exists() else "")
-            receipt = json.loads(result.stderr.split("restore failed: ", 1)[1])
-            self.assertEqual(receipt["ok"], False)
-            self.assertTrue(receipt["error"])
+            self.assertTrue(result.stderr.split("restore failed: ", 1)[1].strip())
+
+    @unittest.skipUnless(Path("/bin/zsh").exists(), "uses zsh startup files")
+    def test_detached_restore_uses_shell_path_and_preserves_explicit_names(self):
+        with tempfile.TemporaryDirectory(prefix="gft-restore-") as tmp:
+            root = Path(tmp).resolve()
+            binary, _ = self.runtime(root)
+            env = self.environment(root, binary)
+            env.update(HOME=str(root), ZDOTDIR=str(root), PATH="/usr/bin:/bin")
+            (root / ".zshrc").write_text('export PATH="$HOME/tools:$PATH"\nexport CODEX_HOME=wrong\n')
+            agent = root / "tools/codex"
+            agent.write_text('#!/bin/sh\nprintf "%s\\n" "$@" "$CODEX_HOME" > "$HOME/agent.log"\n')
+            agent.chmod(0o700)
+            fixture = json.loads((ROOT / "tests/fixtures/checkpoint-layout.json").read_text())
+            first, second = fixture["windows"]
+            second["session_name"] = "research"
+            session = "22222222-2222-4222-8222-222222222222"
+            first["panes"][0].update(shell={"program": "/bin/zsh", "args": [], "login": True},
+                agent={"kind": "codex", "session_id": session, "executable": "codex", "env": {"CODEX_HOME": str(root / "account")}})
+            history = root / "state" / "manual".encode().hex()
+            history.mkdir(parents=True, mode=0o700)
+            checkpoint = history / "checkpoint-00000000000000000001-runtime.json"
+            checkpoint.write_text(json.dumps(fixture))
+            def cli(*args):
+                result = subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+            with PrivateServer(env, root, "/bin/sh"):
+                result = cli("checkpoint", "restore", "--checkpoint", str(checkpoint))
+                sessions = cli("session", "list", "--json")
+                self.assertEqual(len(result["sessions"]), 2)
+                self.assertEqual(len(sessions), 2)
+                self.assertFalse(any(s["attached"] for s in sessions))
+                names = {s["id"]: s["name"] for s in sessions}
+                self.assertIsNone(names[result["sessions"][0]])
+                self.assertEqual(names[result["sessions"][1]], "research")
+                deadline = time.monotonic() + 5
+                while not (root / "agent.log").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertEqual((root / "agent.log").read_text().splitlines(), ["resume", session, str(root / "account")])
+
+    @unittest.skipIf(os.name == "nt", "uses /bin/sh panes")
+    def test_saved_automatic_name_is_a_label_and_restore_recomputes_it(self):
+        with tempfile.TemporaryDirectory(prefix="gft-auto-name-") as tmp:
+            root = Path(tmp).resolve()
+            binary, _ = self.runtime(root)
+            env = self.environment(root, binary)
+            env.update(HOME=str(root), ZDOTDIR=str(root))
+            alpha, beta = root / "alpha", root / "beta"
+            alpha.mkdir()
+            beta.mkdir()
+            def cli(*args):
+                result = subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout
+            def listed(ready):
+                # session.list recomputes automatic names from pane cwds at most every 500 ms.
+                deadline = time.monotonic() + 10
+                while True:
+                    sessions = json.loads(cli("session", "list", "--json"))
+                    if ready(sessions): return sessions
+                    self.assertLess(time.monotonic(), deadline, sessions)
+                    time.sleep(0.1)
+            with PrivateServer(env, root / "saved", "/bin/sh"):
+                cli("session", "new", "-d", "-c", str(alpha))
+                cli("session", "new", "-d", "-s", "research", "-c", str(beta))
+                sessions = listed(lambda s: any(x["name"] is None and x["automatic_name"] for x in s))
+                computed = next(x["automatic_name"] for x in sessions if x["name"] is None)
+                self.assertEqual(computed, "alpha")
+                path = Path(json.loads(cli("checkpoint", "save"))["path"])
+                document = json.loads(path.read_text())
+                windows = document["windows"]
+                auto = next(w for w in windows if w["session_name"] is None)
+                manual = next(w for w in windows if w["session_name"] == "research")
+                self.assertEqual(auto["automatic_name"], computed)
+                self.assertIsNone(manual.get("automatic_name"))
+            # The saved label is display-only: an edited one must not name anything.
+            auto["automatic_name"] = "SENTINEL-NOT-A-NAME"
+            path.write_text(json.dumps(document))
+            with PrivateServer(env, root / "restored", "/bin/sh"):
+                result = json.loads(cli("checkpoint", "restore", "--checkpoint", str(path)))
+                self.assertEqual(len(result["sessions"]), 2)
+                sessions = listed(lambda s: any(x["name"] is None and x["automatic_name"] for x in s))
+                self.assertEqual(sorted((x["name"] or "") for x in sessions), ["", "research"])
+                restored = next(x for x in sessions if x["name"] is None)
+                self.assertEqual(restored["automatic_name"], "alpha")
+                self.assertNotIn("SENTINEL-NOT-A-NAME", json.dumps(sessions))
 
     def test_cli_restores_all_windows_tabs_and_panes_and_reports_ready(self):
         with tempfile.TemporaryDirectory(prefix="alm-restore-runtime-") as tmp, contextlib.ExitStack() as owners:
@@ -207,9 +258,8 @@ class RestoreRuntime(unittest.TestCase):
             env = self.environment(root, binary)
             env["GRAFFITTY_SERVER__FILETREE__COMMAND"] = json.dumps([str(nvim)])
             owners.enter_context(PrivateServer(env, root, "/bin/sh"))
-            owners.callback(self.stop_frontend, root)
             result = subprocess.run(
-                [str(binary), "checkpoint", "restore", "--frontend", str(root / "tools/frontend"), "--checkpoint", str(checkpoint)],
+                [str(binary), "checkpoint", "restore", "--checkpoint", str(checkpoint)],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -220,23 +270,13 @@ class RestoreRuntime(unittest.TestCase):
                 0,
                 result.stderr + (log.read_text() if log.exists() else ""),
             )
-            self.assertGreater(json.loads(result.stdout)["pid"], 0)
+            self.assertEqual(len(json.loads(result.stdout)["sessions"]), 3)
             # Nothing live had these IDs, so every pane, chromium and filetree kept its own.
             self.assertEqual(json.loads(result.stdout)["renumbered"], {}, result.stdout)
-            # Every saved session runs on the server; the smoke checks that
-            # only the first one has a window.
             listed = subprocess.run([str(binary), "session", "list", "--json"], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(listed.returncode, 0, listed.stderr)
             self.assertEqual(len(json.loads(listed.stdout)), 3, listed.stdout)
-            deadline = time.monotonic() + 10
-            while (
-                time.monotonic() < deadline
-                and "CHECKPOINT RESTORE SMOKE:" not in log.read_text()
-            ):
-                time.sleep(0.1)
-            output = log.read_text()
-            self.assertIn("CHECKPOINT RESTORE SMOKE: PASS", output)
-            self.assertNotIn("SCRIPT ERROR", output)
+            self.assertFalse(any(s["attached"] for s in json.loads(listed.stdout)))
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and len(node_log.read_text().splitlines() if node_log.exists() else []) < 4:
                 time.sleep(0.1)

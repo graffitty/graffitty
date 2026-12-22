@@ -29,7 +29,7 @@ def main():
     apk = ROOT / "build/android/credential-test.apk"
     try:
         project.write_text(previous_project.replace('run/main_scene.android="res://scenes/remote_manager.tscn"', 'run/main_scene.android="res://tests/credential_store_smoke.tscn"'))
-        preset.write_text(previous_preset.replace("com.graffitty.client", PACKAGE).replace("tests/*,", ""))
+        preset.write_text(previous_preset.replace("com.graffitty.client.godot", PACKAGE).replace("tests/*,", ""))
         subprocess.run(["godot", "--headless", "--path", str(STAGE), "--export-debug", "Android", str(apk)], check=True)
     finally:
         project.write_text(previous_project)

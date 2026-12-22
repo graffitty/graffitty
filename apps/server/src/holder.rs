@@ -40,6 +40,8 @@ struct Term {
     rows: u16,
     tail: VecDeque<u8>,
     exit: Option<Exit>,
+    /// True once `wait` has reaped `pid`, before `EXIT_DRAIN` publishes `exit`.
+    reaped: bool,
     reader_done: bool,
     /// Since when its output could drain; None while its reader waits for a
     /// server that fell behind. An exit waits for its output from then on.
@@ -272,7 +274,7 @@ impl Holder {
                     let sig: proto::Signal = proto::parse(&payload)?;
                     let st = self.lock();
                     // Never signal after reaping: the pid may belong to someone else now.
-                    if let Some(t) = st.terms.get(&id).filter(|t| t.exit.is_none()) {
+                    if let Some(t) = st.terms.get(&id).filter(|t| !t.reaped && t.exit.is_none()) {
                         t.pty.signal(t.pid, sig.signal);
                     }
                 }
@@ -284,6 +286,8 @@ impl Holder {
                 proto::RELEASE => {
                     if let Some(t) = self.lock().terms.remove(&id)
                         && !t.reader_done
+                        && !t.reaped
+                        && t.exit.is_none()
                     {
                         // Leftover background jobs still hold the PTY: hang them up.
                         t.pty.hang_up(t.pid);
@@ -312,7 +316,7 @@ impl Holder {
                     if mode == Goodbye::Shutdown {
                         // Whatever the server's stop missed (started since, or hiding)
                         // is hung up here, before the goodbye.
-                        for t in st.terms.values().filter(|t| t.exit.is_none()) {
+                        for t in st.terms.values().filter(|t| !t.reaped && t.exit.is_none()) {
                             t.pty.hang_up(t.pid);
                         }
                         self.to_core(&mut st, &proto::frame(proto::BYE, 0, &[]));
@@ -368,6 +372,7 @@ impl Holder {
                         rows: spec.rows,
                         tail: VecDeque::new(),
                         exit: None,
+                        reaped: false,
                         reader_done: false,
                         drains_since: Some(Instant::now()),
                     },
@@ -427,6 +432,9 @@ impl Holder {
         let exit = Exit { code, signal };
         let exited = Instant::now();
         let mut st = self.lock();
+        if let Some(t) = st.terms.get_mut(&id) {
+            t.reaped = true;
+        }
         while let Some(t) = st.terms.get(&id).filter(|t| !t.reader_done) {
             // Its output goes first: time a slow server holds the reader back doesn't count.
             let Some(since) = t.drains_since else {
@@ -466,8 +474,18 @@ impl Holder {
             if st.restart.is_empty() {
                 continue;
             }
-            st.restarts.push(now);
+            // A disconnected holder can outlive its link to a live server.
+            // Probe outside the terminal mutex. Only back off real launches.
             st.core_left = now;
+            drop(st);
+            if owner_still_running(&self.socket) {
+                continue;
+            }
+            let mut st = self.lock();
+            if st.core.is_some() || st.core_left != now || st.restart.is_empty() || st.terms.is_empty() {
+                continue;
+            }
+            st.restarts.push(now);
             let restart = st.restart.clone();
             drop(st);
             if let Err(e) = spawn_detached(&restart, &self.log) {
@@ -475,6 +493,129 @@ impl Holder {
             }
         }
     }
+}
+
+fn owner_still_running(socket: &std::path::Path) -> bool {
+    // Holders::new uses <descriptor stem>.holder.<id>.sock.
+    let Some((stem, _)) = socket.file_name().and_then(|n| n.to_str())
+        .and_then(|n| n.rsplit_once(".holder.")) else { return false };
+    let lock = socket.with_file_name(format!("{stem}.lock"));
+    // On probe errors let the server arbitrate, as on a simultaneous start.
+    graffitty_session_transport::server_holds_lock(&lock).unwrap_or(false)
+}
+
+#[test]
+fn holder_waits_for_the_owner_to_release_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("test.holder.one.holder.12345678.sock");
+    let file = std::fs::File::create(dir.path().join("test.holder.one.lock")).unwrap();
+    fs2::FileExt::lock_exclusive(&file).unwrap();
+    assert!(owner_still_running(&socket));
+    drop(file);
+    assert!(!owner_still_running(&socket));
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn release_and_signal_do_not_hang_up_reaped_pid() {
+    let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let innocent_spec = proto::Spawn {
+        argv: vec!["/bin/sh".into(), "-c".into(), "exec sleep 30".into()],
+        env: [("PATH".into(), path_env.clone())].into(),
+        cwd: String::new(),
+        cols: 80,
+        rows: 24,
+        pixel_width: 0,
+        pixel_height: 0,
+        title: String::new(),
+    };
+    let (_innocent_pty, mut innocent_child) = pty::spawn("innocent", &innocent_spec).unwrap();
+    let innocent_pid = innocent_child.process_id().unwrap();
+
+    let exited_spec = proto::Spawn {
+        argv: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+        env: [("PATH".into(), path_env)].into(),
+        cwd: String::new(),
+        cols: 80,
+        rows: 24,
+        pixel_width: 0,
+        pixel_height: 0,
+        title: String::new(),
+    };
+    let (exited_pty, mut exited_child) = pty::spawn("exited", &exited_spec).unwrap();
+    pty::wait(&mut exited_child).unwrap();
+    let exited_pty = Arc::new(exited_pty);
+
+    let holder = Arc::new(Holder {
+        state: Mutex::new(State {
+            terms: HashMap::new(),
+            core: None,
+            generation: 1,
+            previous: "none",
+            core_left: Instant::now(),
+            restarts: Vec::new(),
+            restart: Vec::new(),
+        }),
+        changed: Condvar::new(),
+        instance: "test".into(),
+        grace: Duration::from_secs(3),
+        socket: std::path::PathBuf::new(),
+        log: std::path::PathBuf::new(),
+        draining: Default::default(),
+    });
+    {
+        let mut st = holder.lock();
+        let (input1, _rx1) = std::sync::mpsc::channel();
+        st.terms.insert(
+            1,
+            Term {
+                pid: innocent_pid,
+                pty: exited_pty.clone(),
+                input: input1,
+                cols: 80,
+                rows: 24,
+                tail: VecDeque::new(),
+                exit: None,
+                reaped: true,
+                reader_done: false,
+                drains_since: Some(Instant::now()),
+            },
+        );
+        let (input2, _rx2) = std::sync::mpsc::channel();
+        st.terms.insert(
+            2,
+            Term {
+                pid: innocent_pid,
+                pty: exited_pty,
+                input: input2,
+                cols: 80,
+                rows: 24,
+                tail: VecDeque::new(),
+                exit: Some(Exit { code: Some(0), signal: None }),
+                reaped: true,
+                reader_done: false,
+                drains_since: Some(Instant::now()),
+            },
+        );
+    }
+
+    let (mut server_side, mut holder_side) = std::os::unix::net::UnixStream::pair().unwrap();
+    server_side
+        .write_all(&proto::json_frame(proto::SIGNAL, 1, &proto::Signal { signal: libc::SIGHUP }))
+        .unwrap();
+    server_side.write_all(&proto::frame(proto::RELEASE, 1, &[])).unwrap();
+    server_side
+        .write_all(&proto::json_frame(proto::SIGNAL, 2, &proto::Signal { signal: libc::SIGHUP }))
+        .unwrap();
+    server_side.write_all(&proto::frame(proto::RELEASE, 2, &[])).unwrap();
+    drop(server_side);
+
+    holder.commands(&mut holder_side, 1).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let still_running = innocent_child.try_wait().unwrap().is_none();
+    let _ = innocent_child.kill();
+    let _ = innocent_child.wait();
+    assert!(still_running, "reaped terminal signaled an unrelated process group");
 }
 
 /// Starts the server again on its own, logging to `log`.

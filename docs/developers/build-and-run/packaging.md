@@ -2,15 +2,17 @@
 
 | Platform | Release guide | Bundle |
 | --- | --- | --- |
-| macOS | [Build the app](packaging-macos.md) | Apple Silicon app in a `tar.gz` |
+| macOS | [Build the app](packaging-macos.md) | Apple Silicon DMG and `tar.gz` update archive |
 | Linux | [Build release archives](packaging-linux.md) | One tarball per CPU |
 | Windows | [Build the release archive](packaging-windows.md) | x64 `zip`, installed by `install.ps1` |
-| Android | `GRAFFITTY_ANDROID_KEYSTORE=<local .properties> mise run android:build`, then copy `build/android/graffitty.apk` to `dist/graffitty-android.apk` | Signed APK |
-| iOS | [Build the release IPA](ios.md#release-ipa) | Unsigned IPA; each person signs it with iLoader |
+| Android | [GPUI mobile](gpui-mobile.md) | Signed Graffitty APK or Play bundle |
+| iOS | [GPUI mobile](gpui-mobile.md) | Graffitty device release |
+
+From 0.0.16, publish only GPUI builds. Keep Godot packages for regression tests.
 
 ## Prepare
 
-- Build on the target platform with matching Godot export templates.
+- Build Graffitty in release mode for the target platform. Only Godot regression builds need matching export templates.
 - Restore the required DVC assets.
 - On macOS and Windows, run `python3 tools/build_filetree_runtime.py` to stage Neovim and plugins. The Linux container does this itself.
 - The build exports the pinned filetree plugins and generates Neovim's package lockfile. The bundled filetree loads those packages offline with `vim.pack`.
@@ -36,8 +38,8 @@ Installing and updating read one release listing, served by the website at
 - `<name>` is the file an installer asks for, such as `graffitty-macos-arm64.tar.gz`.
 - `<address>` is exactly where that file is: an https URL. Releases are published on this repository's GitHub releases, so it is `https://github.com/graffitty/graffitty/releases/download/<tag>/<name>`, which the tool fills in.
 
-1. Set the app version in the package metadata: `frontends/godot/project/export_presets.cfg` (Android name and code), `frontends/godot/ios/export_presets.cfg`, `packaging/macos/package_macos.py` and `packaging/windows/export_presets.cfg`.
-2. Build every archive with the same `GRAFFITTY_BUILD_VERSION`; each `gft --version` must equal the tag without its `v`. Without it the version comes from the last tag, such as `0.0.14+37.g81b46f2`.
+1. Set `GRAFFITTY_BUILD_VERSION` to the tag without its `v`. For mobile, also set `GRAFFITTY_ANDROID_VERSION_CODE` and `GRAFFITTY_IOS_BUILD_NUMBER` as described in [mobile builds](gpui-mobile.md).
+2. Build all archives with that version. Verify each `gft --version` and the app metadata before uploading. A build without an explicit version can include commits since the last tag.
 3. Create the GitHub release tagged `v<version>` on this repository and upload the archives, the APK and the IPA to it. The website cannot hold them: its host limits a file to 25 MiB.
 4. Write the listing entry into the website checkout, then deploy the website:
 
@@ -58,25 +60,27 @@ python3 tools/release_listing.py --version v0.1.0 --latest \
 runs that same current script. No release carries its own copy.
 
 - A mistake in the installer is fixed for every user by publishing the script again.
-- The script must therefore upgrade from every version ever released: keep each older layout's handling (a `gft` without `internal update prepare`, files an older version shipped) until no supported version needs it, and cover it in the script's tests.
+- The script must therefore upgrade from every version ever released: keep each older layout's handling (such as migrating an older fixed Windows folder when safe) until no supported version needs it, and cover it in the script's tests.
 - After changing a script, copy it into the website checkout with `bun run sync-install` there, then deploy.
 
 ## Upgrades keep terminals running
 
-Every install script ends by running the installed `gft internal update finish`. Terminals
-live in holder processes, so replacing Graffitty does not end them:
+`gft self update` sets `GRAFFITTY_HANDOFF=1` so the installer runs the
+installed `gft internal update finish` after the files are ready, even if
+the archive checksum already matches. Direct script installs and
+`gft self update --install-only` defer that step. A parked Windows update
+from an older installer still resumes to recover its sessions.
 
 | Step | macOS and Linux | Windows |
 | --- | --- | --- |
-| Before replacing files | Nothing: running processes keep their old files. | `gft internal update prepare` (the installed version's): saves a checkpoint, tells windows to leave, lets the server exit while holders keep the terminals, and moves files a holder still runs from aside (`*.old-*`). |
-| Replace files | macOS: `Graffitty.app` renamed into place. Linux: a new version directory and the `current` link. | `install.ps1` copies the unpacked archive over the installed files, after checking that none is in use, and deletes installed files the new version no longer ships. |
-| `gft internal update finish` | Saves a checkpoint and restarts the server as the installed version; open windows reopen. | Starts the installed server, which adopts the terminals, and reopens the windows that were closed. |
+| Install files | Layouts unchanged. macOS: `Graffitty.app` renamed into place. Linux: a new version directory under `~/.local/share/graffitty/installs/` and the `current` link. | Unpacks into `%USERPROFILE%\.graffitty\packages\standalone\releases\<version>-<unique>` and points junctions `standalone\current` and `%LOCALAPPDATA%\Programs\Graffitty` to the active release (`%LOCALAPPDATA%\Programs\Graffitty` remains the stable GUI/shortcut/`PATH` location). Migrates an older fixed real `%LOCALAPPDATA%\Programs\Graffitty` folder into `releases` as the previous version when safe without deleting user files; fails safely with guidance if locked. Keeps current, previous, and in-use versions. |
+| Install only (`GRAFFITTY_HANDOFF=0`) | Running server and open windows stay untouched; prints advice to run `gft server restart --relaunch`. | Running server and open windows stay untouched; prints advice to run `gft server restart --relaunch`. |
+| Self-update (`gft self update` / `GRAFFITTY_HANDOFF=1`) | Runs installed `gft internal update finish` after installing (even on checksum match): saves a checkpoint, restarts the server as the installed version, and reopens open windows. | Runs installed `gft internal update finish` after installing (even on checksum match): saves a checkpoint, restarts the server as the installed version while holders keep terminals alive, and reopens open windows. |
 
 - `finish` does nothing when no server runs or the server already runs the installed build, so it is safe to run twice.
 - A holder from the previous version keeps its terminals until they end, then exits; new terminals use the installed version's holder.
 - Holder sockets (`server.holder.<id>.sock`) and logs sit beside the server descriptor in the state directory. A Unix socket path is limited to about 104 bytes (macOS) or 108 (Linux, Windows), so a state directory deeper than about 75 bytes cannot start a holder; the server reports the path instead of moving the sockets elsewhere.
-- If `prepare` cannot park (a window does not leave, a file cannot be moved aside), it restores the server and fails; the install script stops without changing anything.
-- A Linux server, and the `gft` its terminals call, address the installation through the `current` link so they follow the upgrade.
+- Linux (`current`) and Windows (`%LOCALAPPDATA%\Programs\Graffitty`) address the active release through stable links so shortcuts, `PATH` tools, and new launches follow upgrades.
 
 | Test | Covers |
 | --- | --- |

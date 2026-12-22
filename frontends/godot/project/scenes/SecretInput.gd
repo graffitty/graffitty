@@ -15,20 +15,17 @@ var revealed := false:
 ## Loaded on use, not preloaded: a script is compiled before a fresh checkout's
 ## first import, when an image has no loader yet, and that fails a release build.
 static func show_icon() -> Texture2D:
-	return load("res://scenes/icons/eye.svg")
+	return preload("res://scenes/PaneIcons.gd").eye()
 
 
 static func hide_icon() -> Texture2D:
-	return load("res://scenes/icons/eye-off.svg")
+	return preload("res://scenes/PaneIcons.gd").eye_off()
 
 
 func _init() -> void:
 	# `secret` only masks the text. The password keyboard also stops Android
 	# suggesting or learning it, and stays while the text is shown.
 	virtual_keyboard_type = KEYBOARD_TYPE_PASSWORD
-	if OS.has_feature("ios"):
-		focus_entered.connect(func(): ClassDB.class_call_static(&"IosPasswordKeyboard", &"set_focused", true))
-		focus_exited.connect(func(): ClassDB.class_call_static(&"IosPasswordKeyboard", &"set_focused", false))
 	# A blank right icon keeps typed text out from under the button.
 	if _spacer == null:
 		_spacer = ImageTexture.create_from_image(Image.create_empty(TOGGLE_WIDTH - 8, 1, false, Image.FORMAT_RGBA8))

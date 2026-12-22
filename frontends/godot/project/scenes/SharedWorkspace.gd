@@ -55,8 +55,8 @@ func _ready() -> void:
 		if not argument.begins_with("--restore-checkpoint="): continue
 		var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(argument.trim_prefix("--restore-checkpoint=")))
 		if saved is Dictionary and saved.get("version") == 1 and not saved.get("windows", []).is_empty() and not saved.windows[0].get("panes", []).is_empty():
-			settings.workspace = "restore-" + Crypto.new().generate_random_bytes(12).hex_encode()
-			settings.capabilities.erase("new_session")
+			settings.workspace = ""
+			settings.capabilities.new_session = true
 			settings.restore_seed = true
 			settings.startup_world = str(saved.windows[0].get("plugin", ""))
 			var owners: Array = saved.windows[0].panes.filter(func(pane): return not pane.has("filetree"))
@@ -71,7 +71,7 @@ func _ready() -> void:
 	# 3. If the server has no sessions, start one.
 	#
 	# `--new-session` and additional windows start a fresh session.
-	if launch_args == null and settings.capabilities.get("new_session", false) and not "--new-session" in args:
+	if launch_args == null and not settings.get("restore_seed", false) and settings.capabilities.get("new_session", false) and not "--new-session" in args:
 		settings.workspace = ""
 		settings.capabilities.erase("new_session")
 		settings.capabilities.workspace_fallback = true

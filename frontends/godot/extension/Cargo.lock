@@ -1361,9 +1361,12 @@ dependencies = [
 name = "graffitty-client-config"
 version = "0.0.1"
 dependencies = [
+ "graffitty-protocol",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1380,6 +1383,7 @@ dependencies = [
  "graffitty-terminal-core",
  "graffitty-transport",
  "image",
+ "indexmap",
  "libc",
  "serde",
  "serde_json",
@@ -1392,13 +1396,16 @@ dependencies = [
 name = "graffitty-dictation-audio"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "cc",
  "cpal",
  "libc",
  "libloading 0.9.0",
- "ogg",
  "opus",
- "uuid",
+ "rustls",
+ "serde_json",
+ "tungstenite",
+ "url",
 ]
 
 [[package]]
@@ -1415,7 +1422,6 @@ dependencies = [
  "anyhow",
  "base64",
  "cc",
- "cpal",
  "fancy-regex",
  "godot",
  "graffitty-chromium-video",
@@ -1432,10 +1438,10 @@ dependencies = [
  "graffitty-terminal-core",
  "graffitty-video-datagram",
  "graffitty-workspace-core",
+ "graffitty-workspace-renderer",
  "keyring",
  "libc",
  "libghostty-vt-sys",
- "libloading 0.9.0",
  "notify",
  "png",
  "rustix",
@@ -1468,6 +1474,7 @@ dependencies = [
 name = "graffitty-mods"
 version = "0.0.1"
 dependencies = [
+ "graffitty-protocol",
  "graffitty-scene-core",
  "rquickjs",
  "serde",
@@ -1522,6 +1529,7 @@ dependencies = [
 name = "graffitty-secrets"
 version = "0.0.1"
 dependencies = [
+ "graffitty-protocol",
  "libc",
  "serde",
  "toml",
@@ -1532,6 +1540,7 @@ dependencies = [
 name = "graffitty-session-transport"
 version = "0.0.1"
 dependencies = [
+ "fs2",
  "interprocess",
  "libc",
  "widestring",
@@ -1561,6 +1570,7 @@ dependencies = [
  "graffitty-protocol",
  "graffitty-remote-auth",
  "graffitty-session-transport",
+ "graffitty-video-datagram",
  "libc",
  "serde",
  "serde_json",
@@ -1588,7 +1598,15 @@ dependencies = [
  "graffitty-protocol",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "uuid",
+]
+
+[[package]]
+name = "graffitty-workspace-renderer"
+version = "0.0.1"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1868,6 +1886,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -2513,15 +2533,6 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "ogg"
-version = "0.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdab8dcd8d4052eaacaf8fb07a3ccd9a6e26efadb42878a413c68fc4af1dee2b"
-dependencies = [
- "byteorder",
 ]
 
 [[package]]
@@ -3538,6 +3549,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

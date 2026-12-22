@@ -1,7 +1,39 @@
-# Record a video
+# Capture a desktop demo
 
-You can record a video of the real Graffitty app, for example a demo of your
-CLI tool. Graffitty's own demo and effect videos are made this way.
+Open a disposable local workspace and use a trusted JSON file. The recorder
+can switch tabs, create panes and type into a focused terminal. Check what
+will be visible before sharing the images.
+
+Save this example as `demo.json`.
+
+```json
+{"version":1,"steps":[
+  {"type":"wait","ms":500},
+  {"type":"screenshot","name":"initial"},
+  {"type":"action","action":"NewPaneRight"},
+  {"type":"capture_sequence","frames":10,"interval_ms":50,"prefix":"split"}
+]}
+```
+
+Run the desktop executable with a new output folder.
+
+```sh
+mkdir frames
+graffitty --record-script="$PWD/demo.json" --record-output="$PWD/frames"
+```
+
+Inspect the PNG files and `recording.json` in `frames`. Capture requires
+Metal or wgpu. The interval sets a minimum delay between captures.
+
+## Record a Godot regression video
+
+> [!NOTE]
+> This workflow requires Graffitty Godot. The main Graffitty app from
+> 0.0.16 does not run Godot recording scripts.
+
+Build the Godot extension and import the project assets first.
+Set `GODOT_PROJECT` to the absolute path of `frontends/godot/project`
+and put Godot 4.8 on your PATH.
 
 ## How it works
 
@@ -88,19 +120,11 @@ Change the lines after `host = app.host` to script your own demo.
 Run this from the `demo/` folder. Use full paths for the video and the
 script. The video is 1600×1000 at 60 FPS.
 
-=== "macOS"
+=== "macOS and Linux"
 
     ```sh
     XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data" XDG_STATE_HOME="$PWD/state" \
-      /Applications/Graffitty.app/Contents/MacOS/GraffittyRuntime \
-      --write-movie "$PWD/demo.mp4" --fixed-fps 60 -- --record-script="$PWD/record.gd"
-    ```
-
-=== "Linux"
-
-    ```sh
-    XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data" XDG_STATE_HOME="$PWD/state" \
-      ~/.local/share/graffitty/installs/current/gft-gui \
+      godot --path "$GODOT_PROJECT" \
       --write-movie "$PWD/demo.mp4" --fixed-fps 60 -- --record-script="$PWD/record.gd"
     ```
 
@@ -108,7 +132,7 @@ script. The video is 1600×1000 at 60 FPS.
 
     ```powershell
     $env:XDG_CONFIG_HOME = "$PWD\config"; $env:XDG_DATA_HOME = "$PWD\data"; $env:XDG_STATE_HOME = "$PWD\state"
-    & "$env:LOCALAPPDATA\Programs\Graffitty\Graffitty.exe" `
+    godot --path "$env:GODOT_PROJECT" `
       --write-movie "$PWD\demo.mp4" --fixed-fps 60 -- --record-script="$PWD\record.gd"
     ```
 

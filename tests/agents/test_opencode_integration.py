@@ -92,6 +92,8 @@ class OpenCodeIntegration(unittest.TestCase):
                     if p["event"] == "SessionStart":
                         self.transport = p.get("transport")
                     result = {"ok": True, "transport": self.transport}
+                if method == "agent.heartbeat":
+                    result = {"ok": True, "transport": self.transport}
                 if method == "agent.delivery":
                     result = {"ready": not self.typing and any(e["event_id"] == p["event_id"] for e in self.queue)}
                 if method == "graph.ack":
@@ -283,10 +285,11 @@ class OpenCodeIntegration(unittest.TestCase):
     def test_native_queue_ack_only_on_execution_and_cancel_on_revocation(self):
         request = self.start()
         request = self.reply(request, self.snapshot([]))
-        event = {"event_id": "queued-event", "source": "t2", "target": "t1", "run_id": "causal-run", "text": "Implement it", "sessions": []}
+        event = {"event_id": "queued-event", "source": "t2", "source_agent": "Pi, claude-opus-5.5", "target": "t1", "run_id": "causal-run", "text": "Implement it", "sessions": []}
         self.queue = [event]
         request = self.reply(request, self.snapshot([], status="running"))
         self.assertEqual(request["op"], "prompt")
+        self.assertTrue(request["text"].startswith("[Graffitty message from t2 (Pi, claude-opus-5.5); event queued-event;"))
         self.assertIn("run causal-run]", request["text"])
         message_id = request["messageID"]
         request = self.reply(request, {})

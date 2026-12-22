@@ -15,11 +15,12 @@ use godot::classes::{
 use godot::global::{HorizontalAlignment, MouseButton};
 use godot::prelude::*;
 use graffitty_mods::engine::Button;
-use graffitty_scene_core::scroll::{ElasticConfig, ElasticGesture, ScrollGesture, Scroller};
+use graffitty_scene_core::scroll::{ElasticGesture, ScrollGesture, Scroller};
 use graffitty_scene_core::fling::ScrollMotion;
 
-use crate::elastic_gesture::{PAN_TO_PIXELS, PanPhases};
+use crate::elastic_gesture::PanPhases;
 use graffitty_mods::{CopyId, Cursor, Draw, FontSpec, Frame, Mods, Options, PointerEvent, Request, TextAlign, TextMeasure};
+use graffitty_workspace_renderer::{Cache, LabelKey};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -352,7 +353,7 @@ struct MeasureKey {
 const MEASURED_LIMIT: usize = 4096;
 
 impl TextMeasure for Measurer<'_> {
-    fn measure(&mut self, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, _key: &str, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
         let wrap = max_width.map(|width| width * self.zoom);
         let pixels = (font.size * self.zoom).round() as i32;
         let weight = if font.weight >= 800 { 2 } else if font.weight >= 600 { 1 } else { 0 };
@@ -406,6 +407,7 @@ struct ModView {
     fonts: Option<UiFonts>,
     /// Text sizes from earlier layouts with these fonts.
     measured: HashMap<MeasureKey, (f32, f32)>,
+    labels: Cache<(LabelKey, bool, bool, u8), Gd<TextParagraph>>,
     paragraph: Gd<TextParagraph>,
     items: Vec<Rid>,
     spinners: Vec<Spinner>,
@@ -481,7 +483,7 @@ impl IControl for ModView {
         // A default, not a ready-time override: paint-only embedded mods must
         // retain IGNORE or they intercept clicks intended for chrome below.
         base.to_init_gd().set_mouse_filter(MouseFilter::PASS);
-        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, measured: HashMap::new(), paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::new(ElasticConfig::terminal()), pan_at: Vector2::ZERO }
+        Self { base, copy: None, draw_labels: Default::default(), owns: true, fit_content: false, zoom: 1.0, roots: Vec::new(), textures: HashMap::new(), fonts: None, measured: HashMap::new(), labels: Cache::new(64, 65536), paragraph: TextParagraph::new_gd(), items: Vec::new(), spinners: Vec::new(), animated_text: false, error: String::new(), touch: None, momentum: ScrollMotion::default(), momentum_at: Vector2::ZERO, flinging: false, pan_phases: PanPhases::default(), pan_band: ElasticGesture::default(), pan_at: Vector2::ZERO }
     }
 
     fn ready(&mut self) {
@@ -505,6 +507,7 @@ impl IControl for ModView {
             ControlNotification::RESIZED => self.base_mut().queue_redraw(),
             ControlNotification::TRANSLATION_CHANGED | ControlNotification::THEME_CHANGED => {
                 self.fonts = None;
+                self.labels = Cache::new(64, 65536);
                 self.measured.clear();
                 self.textures.clear();
                 with_host(|host| host.invalidate_all());
@@ -530,7 +533,7 @@ impl IControl for ModView {
             let at = finger.start;
             with_host(|host| {
                 host.pointer(copy, PointerEvent::Move { x: at.x, y: at.y });
-                host.pointer(copy, PointerEvent::Down { x: at.x, y: at.y, button: Button::Left });
+                host.pointer(copy, PointerEvent::Down { x: at.x, y: at.y, button: Button::Left, click_count: 1 });
             });
             self.base_mut().queue_redraw();
         }
@@ -636,7 +639,7 @@ impl IControl for ModView {
                             // for dragging ends without a click or drop.
                             host.pointer(copy, PointerEvent::Cancel { x: start.x, y: start.y });
                             host.pointer(copy, PointerEvent::Move { x: start.x, y: start.y });
-                            host.pointer(copy, PointerEvent::Down { x: start.x, y: start.y, button: Button::Right });
+                            host.pointer(copy, PointerEvent::Down { x: start.x, y: start.y, button: Button::Right, click_count: 1 });
                             host.pointer(copy, PointerEvent::Up { x: start.x, y: start.y, button: Button::Right });
                         } else {
                             host.pointer(copy, PointerEvent::Up { x: last.x, y: last.y, button: Button::Left });
@@ -648,7 +651,7 @@ impl IControl for ModView {
                 } else if index == touch.get_index() && !dragged && !braked && !touch.is_canceled() {
                     with_host(|host| {
                         host.pointer(copy, PointerEvent::Move { x: start.x, y: start.y });
-                        host.pointer(copy, PointerEvent::Down { x: start.x, y: start.y, button: Button::Left });
+                        host.pointer(copy, PointerEvent::Down { x: start.x, y: start.y, button: Button::Left, click_count: 1 });
                         host.pointer(copy, PointerEvent::Up { x: start.x, y: start.y, button: Button::Left });
                         host.pointer(copy, PointerEvent::Leave);
                     });
@@ -709,10 +712,12 @@ impl IControl for ModView {
                 self.base_mut().queue_redraw();
                 return;
             }
+            // Godot marks only the second press of a double click; a release has no count.
+            let click_count = if button.is_double_click() { 2 } else { 1 };
             match button.get_button_index() {
-                MouseButton::LEFT => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Left } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Left } }),
-                MouseButton::RIGHT => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Right } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Right } }),
-                MouseButton::MIDDLE => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Middle } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Middle } }),
+                MouseButton::LEFT => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Left, click_count } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Left } }),
+                MouseButton::RIGHT => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Right, click_count } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Right } }),
+                MouseButton::MIDDLE => Some(if pressed { PointerEvent::Down { x: p.x, y: p.y, button: Button::Middle, click_count } } else { PointerEvent::Up { x: p.x, y: p.y, button: Button::Middle } }),
                 // Shift turns a vertical wheel sideways, as browsers do.
                 MouseButton::WHEEL_UP | MouseButton::WHEEL_DOWN | MouseButton::WHEEL_LEFT | MouseButton::WHEEL_RIGHT if pressed => {
                     let step = 48.0 * button.get_factor().max(0.2);
@@ -725,14 +730,13 @@ impl IControl for ModView {
                 _ => None,
             }
         } else if let Ok(pan) = event.clone().try_cast::<InputEventPanGesture>() {
-            // Trackpads scroll by pan gestures, not wheel buttons. Godot's macOS
-            // backend scales their native pixels by 0.03; undo it so a swipe
-            // moves the list by the distance the fingers travelled.
+            // Trackpads scroll by pan gestures in native pixels, not wheel buttons,
+            // so a swipe moves the list by the distance the fingers travelled.
             //
             // Phased pans (trackpads, and finger scrolls a touch recognizer
             // turned into pans) pull the list past its ends.
             let p = pan.get_position();
-            let d = pan.get_delta() * PAN_TO_PIXELS as f32 / zoom;
+            let d = pan.get_delta() / zoom;
             let gesture = self.pan_phases.read(&pan, &self.pan_band);
             if let Some(gesture) = gesture {
                 self.pan_band.began(gesture, true);
@@ -926,7 +930,7 @@ impl ModView {
         let center = rect.position + rect.size / 2.0;
         with_host(|host| {
             host.pointer(copy, PointerEvent::Move { x: center.x, y: center.y });
-            host.pointer(copy, PointerEvent::Down { x: center.x, y: center.y, button: Button::Left });
+            host.pointer(copy, PointerEvent::Down { x: center.x, y: center.y, button: Button::Left, click_count: 1 });
             host.pointer(copy, PointerEvent::Up { x: center.x, y: center.y, button: Button::Left });
         });
         self.base_mut().queue_redraw();
@@ -1209,26 +1213,34 @@ impl ModView {
                         }
                         _ => text,
                     };
-                    self.paragraph.clear();
-                    self.paragraph.set_width(rect.w.max(0.0));
-                    self.paragraph.set_text_overrun_behavior(if *truncate { OverrunBehavior::TRIM_ELLIPSIS } else { OverrunBehavior::NO_TRIMMING });
-                    // Layout measured a single line for nowrap text; painting must not
-                    // wrap it into several, or the extra lines spill over the neighbours.
-                    self.paragraph.set_break_flags(if *nowrap { LineBreakFlag::NONE } else { LineBreakFlag::WORD_BOUND | LineBreakFlag::MANDATORY });
-                    self.paragraph.set_max_lines_visible(if *nowrap { 1 } else { -1 });
-                    self.paragraph.set_alignment(match align {
-                        TextAlign::Left => HorizontalAlignment::LEFT,
-                        TextAlign::Center => HorizontalAlignment::CENTER,
-                        TextAlign::Right => HorizontalAlignment::RIGHT,
-                    });
-                    self.paragraph.add_string(&GString::from(shown), fonts.for_spec(font), font.size.round() as i32);
+                    // Godot retains the glyphs. Position, tint and highlights are applied at draw time.
+                    let key = (LabelKey::new(shown, font.size.round(), font.weight, rect.w), *truncate, *nowrap, *align as u8);
+                    let paragraph = if let Some(line) = self.labels.get(&key) {
+                        line.clone()
+                    } else {
+                        let mut line = TextParagraph::new_gd();
+                        line.set_width(rect.w.max(0.0));
+                        line.set_text_overrun_behavior(if *truncate { OverrunBehavior::TRIM_ELLIPSIS } else { OverrunBehavior::NO_TRIMMING });
+                        // Layout measured a single line for nowrap text; painting must not
+                        // wrap it into several, or the extra lines spill over the neighbours.
+                        line.set_break_flags(if *nowrap { LineBreakFlag::NONE } else { LineBreakFlag::WORD_BOUND | LineBreakFlag::MANDATORY });
+                        line.set_max_lines_visible(if *nowrap { 1 } else { -1 });
+                        line.set_alignment(match align {
+                            TextAlign::Left => HorizontalAlignment::LEFT,
+                            TextAlign::Center => HorizontalAlignment::CENTER,
+                            TextAlign::Right => HorizontalAlignment::RIGHT,
+                        });
+                        line.add_string(&GString::from(shown), fonts.for_spec(font), font.size.round() as i32);
+                        self.labels.insert(key, line.clone(), shown.len());
+                        line
+                    };
                     let at = Vector2::new(rect.x, rect.y);
                     match highlight {
-                        Some((indices, mark)) if self.paragraph.get_line_count() == 1 => {
-                            draw_highlighted_line(&self.paragraph, current, at, *align, color_of(*color), indices, color_of(*mark));
+                        Some((indices, mark)) if paragraph.get_line_count() == 1 => {
+                            draw_highlighted_line(&paragraph, current, at, *align, color_of(*color), indices, color_of(*mark));
                         }
                         _ => {
-                            self.paragraph.draw_ex(current, at).color(color_of(*color)).done();
+                            paragraph.draw_ex(current, at).color(color_of(*color)).done();
                         }
                     }
                 }

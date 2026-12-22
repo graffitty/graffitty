@@ -101,10 +101,7 @@ static func host_in_view(host: Node) -> bool:
 	if not host.is_inside_tree(): return false
 	var window: Window = host.get_window()
 	if not host.get("presentation_active") or not window.visible: return false
-	if window.has_focus(): return true
-	if not window.has_meta(&"monitor_extension"): return false
-	var extension: Node = window.get_meta(&"monitor_extension")
-	return extension.host == host and extension.has_focused_output()
+	return window.has_focus()
 
 
 func _visible_panes(host: Node) -> Array[String]:

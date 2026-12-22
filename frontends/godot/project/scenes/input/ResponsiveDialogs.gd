@@ -37,12 +37,14 @@ func _watch_content(node: Node) -> void:
 	for child in node.get_children(): _watch_content(child)
 
 func _fit_visible() -> void:
-	_pending = false
+	# Fitting emits size_changed synchronously. Keep this pass pending until every dialog is fitted.
 	for index in range(dialogs.size() - 1, -1, -1):
 		if not is_instance_valid(dialogs[index]):
 			dialogs.remove_at(index)
 		elif dialogs[index].visible:
 			fit(dialogs[index])
+
+	_pending = false
 
 func fit(dialog: AcceptDialog) -> void:
 	if not is_instance_valid(dialog) or not dialog.visible or not dialog.is_embedded(): return

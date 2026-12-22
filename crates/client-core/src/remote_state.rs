@@ -1,6 +1,45 @@
 //! Remote-client policies independent of a scene tree or transport API.
 use std::collections::BTreeMap;
 
+/// A remote login initially presents a catalog. A switch can still change
+/// the input destination after its caller cancels, so wait for the newest
+/// reply in wire order even when no one is awaiting it.
+#[derive(Default)]
+pub struct InputTarget {
+    selected: bool,
+    pending: Option<u64>,
+}
+
+impl InputTarget {
+    pub fn new(selected: bool) -> Self {
+        Self { selected, pending: None }
+    }
+
+    pub fn select(&mut self, selected: bool) {
+        self.selected = selected;
+    }
+
+    pub fn switching(&mut self, request: u64) {
+        self.pending = Some(request);
+    }
+
+    pub fn replied(&mut self, request: u64) {
+        if self.pending == Some(request) {
+            self.pending = None;
+        }
+    }
+
+    pub fn accepts_input(&self) -> bool {
+        self.selected && self.pending.is_none()
+    }
+
+    /// The server has a workspace selected for this connection, as of the
+    /// last `ready`, `session_switched` or `session_closed` read.
+    pub fn selected(&self) -> bool {
+        self.selected
+    }
+}
+
 /// Commit the device-local view only after its contents have reached disk.
 pub fn save_view(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
@@ -13,6 +52,35 @@ pub fn save_view(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> 
     Ok(())
 }
 
+/// Reuse an open session only for its ID or exact target name.
+/// Leave prefix and pattern resolution to the live server.
+pub fn matches_session(sessions: &serde_json::Value, current: &str, target: &str) -> bool {
+    let target = target.strip_suffix(':').unwrap_or(target);
+    if current.is_empty() || target.is_empty() { return false; }
+    if target.starts_with('$') { return target == current; }
+    let name = target.strip_prefix('=').unwrap_or(target);
+    sessions.as_array().into_iter().flatten().any(|row| {
+        row["id"].as_str() == Some(current)
+            && row["name"].as_str().or_else(|| current.strip_prefix('$')) == Some(name)
+    })
+}
+
+/// Preserve a pending first attachment across a redial. With no preference,
+/// an empty string asks restore_session to choose the first live session.
+pub fn reconnect_preference<'a>(
+    current: &'a str,
+    restoring: Option<&'a str>,
+    initial: Option<&'a str>,
+    last: &'a str,
+) -> &'a str {
+    if !current.is_empty() {
+        return current;
+    }
+    // A named session can be recreated under a different ID while offline.
+    // An automatic choice has no name, so keep its in-flight ID if available.
+    initial.filter(|name| !name.is_empty()).or(restoring).or(initial).unwrap_or(last)
+}
+
 /// View restoration chooses only from the server's current inventory. An
 /// empty server stays connected without creating or inventing a session.
 pub fn restore_session(sessions: &serde_json::Value, preferred: &str) -> Option<String> {
@@ -21,6 +89,23 @@ pub fn restore_session(sessions: &serde_json::Value, preferred: &str) -> Option<
         .or_else(|| entries.iter().find(|entry| !preferred.is_empty() && entry["name"].as_str() == Some(preferred)))
         .or_else(|| entries.first())?;
     selected["id"].as_str().map(str::to_owned)
+}
+
+/// Keep the original session name until attachment. A fresh catalog can
+/// resolve that name to a different ID after the first target disappears.
+pub fn restore_switch(
+    sessions: &serde_json::Value,
+    preferred: &mut Option<String>,
+    current: &str,
+    refused: Option<&str>,
+) -> Option<String> {
+    let target = restore_session(sessions, preferred.as_deref()?)?;
+    if target == current {
+        // A no-op switch would never emit session_switched.
+        *preferred = None;
+        return None;
+    }
+    (Some(target.as_str()) != refused).then_some(target)
 }
 
 /// The session `step` places from `current` in server order, wrapping at
@@ -229,6 +314,54 @@ pub fn map_value(value: &serde_json::Value, field: Field, id: &mut dyn FnMut(i64
 mod tests {
     use super::*;
     #[test]
+    fn an_open_window_matches_only_the_requested_session() {
+        let sessions = serde_json::json!([{"id":"$1","name":"work"}, {"id":"$2","automatic_name":"workbench"}]);
+        for target in ["work", "=work", "work:", "$1"] {
+            assert!(super::matches_session(&sessions, "$1", target));
+        }
+        for target in ["wor", "workbench", "$2", "1", ""] {
+            assert!(!super::matches_session(&sessions, "$1", target));
+        }
+        assert!(super::matches_session(&sessions, "$2", "2"));
+        assert!(!super::matches_session(&sessions, "$2", "workbench"));
+    }
+
+    #[test]
+    fn redial_before_the_first_attachment_still_selects_a_session() {
+        use super::reconnect_preference;
+        let sessions = serde_json::json!([{"id":"$3"},{"id":"$8","name":"build"}]);
+        for (pending, initial, expected) in [
+            (None, None, "$3"),
+            (None, Some("build"), "$8"),
+            (Some("$8"), None, "$8"),
+            (Some("$8"), Some(""), "$8"),
+            (Some("$2"), Some("build"), "$8"),
+        ] {
+            let preferred = reconnect_preference("", pending, initial, "");
+            assert_eq!(restore_session(&sessions, preferred).as_deref(), Some(expected));
+        }
+        assert_eq!(reconnect_preference("$3", Some("$8"), None, "$9"), "$3");
+        assert_eq!(reconnect_preference("", None, None, "$9"), "$9");
+    }
+
+    #[test]
+    fn a_vanished_restore_target_resolves_again_in_either_reply_order() {
+        use serde_json::json;
+        let original = json!([{"id":"$1"}, {"id":"$2","name":"work"}]);
+        let replaced = json!([{"id":"$1"}, {"id":"$5","name":"work"}]);
+        let mut preference = Some("work".to_owned());
+        assert_eq!(restore_switch(&json!([]), &mut preference, "", None), None);
+        assert_eq!(restore_switch(&original, &mut preference, "", None).as_deref(), Some("$2"));
+        // Reply first. Wait for a changed catalog instead of repeating the failed request.
+        assert_eq!(restore_switch(&original, &mut preference, "", Some("$2")), None);
+        assert_eq!(restore_switch(&replaced, &mut preference, "", None).as_deref(), Some("$5"));
+        // Catalog first. The refusal can resolve the replacement immediately.
+        assert_eq!(restore_switch(&replaced, &mut preference, "", Some("$2")).as_deref(), Some("$5"));
+        assert_eq!(restore_switch(&replaced, &mut preference, "$5", None), None);
+        assert!(preference.is_none());
+    }
+
+    #[test]
     fn view_restore_uses_only_live_sessions_and_does_not_create_one() {
         let sessions = serde_json::json!([{"id":"$3"},{"id":"$8","name":"build"}]);
         assert_eq!(restore_session(&sessions, "build").as_deref(), Some("$8"));
@@ -329,7 +462,170 @@ mod tests {
         );
         assert_eq!(close_action(1008, false), CloseAction::Authentication);
         assert_eq!(close_action(1008, true), CloseAction::Protocol);
+        assert_eq!(close_action(1002, false), CloseAction::Protocol);
+        assert_eq!(close_action(1002, true), CloseAction::Protocol);
+        assert_eq!(close_action(1011, false), CloseAction::Protocol);
         assert_eq!(close_action(1011, true), CloseAction::Protocol);
         assert_eq!(close_action(1006, true), CloseAction::Retry);
+    }
+
+    #[test]
+    fn three_servers_with_colliding_wire_ids_keep_distinct_identities_across_detach() {
+        let chromium = graffitty_protocol::pane_id::CHROMIUM_BASE as i64;
+        let mut server_a = Namespace::default();
+        let mut server_b = Namespace::default();
+        let mut server_c = Namespace::default();
+        for (ns, base) in [(&mut server_a, 100), (&mut server_b, 200), (&mut server_c, 300)] {
+            ns.bind(WireId(1), LocalId(base + 1));
+            ns.bind(WireId(chromium + 2), LocalId(chromium + base + 2));
+        }
+
+        let locals = [
+            server_a.local(WireId(1)).unwrap(),
+            server_b.local(WireId(1)).unwrap(),
+            server_c.local(WireId(1)).unwrap(),
+        ];
+        assert!(locals[0] != locals[1] && locals[0] != locals[2] && locals[1] != locals[2]);
+
+        let edge_a = Field::Edge.map("t1/out>c2/in", |n| server_a.local(WireId(n)).unwrap().0);
+        let edge_b = Field::Edge.map("t1/out>c2/in", |n| server_b.local(WireId(n)).unwrap().0);
+        assert_eq!(edge_a, "t101/out>c102/in");
+        assert_eq!(edge_b, "t201/out>c202/in");
+        assert_eq!(Field::Edge.map(&edge_a, |n| server_a.wire(LocalId(n)).0), "t1/out>c2/in");
+        assert_eq!(Field::Edge.map(&edge_b, |n| server_b.wire(LocalId(n)).0), "t1/out>c2/in");
+
+        // Detach and reattach server A with fresh local IDs: B and C remain unaffected
+        // and A's restored Chromium ID resolves independently.
+        let mut restored_a = Namespace::default();
+        restored_a.bind(WireId(1), LocalId(401));
+        restored_a.bind(WireId(chromium + 2), LocalId(chromium + 402));
+        assert_eq!(restored_a.wire(LocalId(chromium + 402)), WireId(chromium + 2));
+        assert_eq!(server_b.local(WireId(1)), Some(LocalId(201)));
+        assert_eq!(server_c.local(WireId(chromium + 2)), Some(LocalId(chromium + 302)));
+    }
+
+    #[test]
+    fn remote_input_target_blocks_unselected_and_in_flight_switches_until_latest_reply() {
+        let mut target = InputTarget::new(false);
+        assert!(!target.selected() && !target.accepts_input());
+        target.select(true);
+        assert!(target.selected() && target.accepts_input());
+
+        // Switching sessions blocks input until the newest switch request replies.
+        target.switching(10);
+        assert!(!target.accepts_input());
+        target.switching(11);
+        target.replied(10);
+        assert!(!target.accepts_input(), "stale reply must not unlock input before newer switch");
+        target.replied(11);
+        assert!(target.accepts_input());
+
+        // Disconnecting/closing the session blocks input until re-selected.
+        target.select(false);
+        assert!(!target.selected() && !target.accepts_input());
+    }
+
+    #[test]
+    fn graph_connections_targets_pid_rows_and_null_regroup_roundtrip_through_map_value() {
+        use serde_json::json;
+
+        let mut ns = Namespace::default();
+        ns.bind(WireId(7), LocalId(70));
+        ns.bind(WireId(8), LocalId(80));
+
+        let graph = json!({
+            "nodes": [{"node": "t7", "pane": "t7"}, {"node": "t8"}],
+            "edges": [{"from": "t7", "to": "t8", "from_port": "out", "to_port": "in", "edge": "t7/out>t8/in"}],
+            "queues": {"t8": [{"source": "t7", "target": "t8", "edge": "t7/out>t8/in"}]},
+            "by_edge": {"t7/out>t8/in": {"count": 1}}
+        });
+        let mapped = map_value(&graph, Field::Literal, &mut |id| ns.local(WireId(id)).unwrap().0);
+        assert_eq!(mapped["nodes"][0]["node"], "t70");
+        assert_eq!(mapped["nodes"][0]["pane"], "t70");
+        assert_eq!(mapped["edges"][0]["from"], "t70");
+        assert_eq!(mapped["edges"][0]["to"], "t80");
+        assert_eq!(mapped["edges"][0]["edge"], "t70/out>t80/in");
+        assert_eq!(mapped["queues"]["t80"][0]["source"], "t70");
+        assert!(mapped["by_edge"].get("t70/out>t80/in").is_some());
+        let restored = map_value(&mapped, Field::Literal, &mut |id| ns.wire(LocalId(id)).0);
+        assert_eq!(restored, graph);
+
+        let target_alias = map_value(&json!({"target": "@80.1"}), Field::Literal, &mut |id| ns.wire(LocalId(id)).0);
+        assert_eq!(target_alias["target"], "@8.1");
+        let pid_row = map_value(
+            &json!({"pane": "t7", "id": "t7", "tab": "@8", "root_pid": 123}),
+            Field::Literal,
+            &mut |id| ns.local(WireId(id)).unwrap().0,
+        );
+        assert_eq!(pid_row, json!({"pane": "t70", "id": "t70", "tab": "@80", "root_pid": 123}));
+
+        // Regroup targeting a new tab keeps `tab: null` intact while mapping the pane address.
+        let regroup_new = map_value(
+            &json!({"pane": "t70", "tab": null}),
+            Field::Literal,
+            &mut |id| ns.wire(LocalId(id)).0,
+        );
+        assert_eq!(regroup_new, json!({"pane": "t7", "tab": null}));
+    }
+
+    #[test]
+    fn repeated_catalog_still_resolves_an_unattached_restore_preference() {
+        use serde_json::json;
+
+        let catalog = json!([{"id": "$4", "agents": []}]);
+        let mut preferred = Some("$4".to_owned());
+        assert_eq!(restore_switch(&catalog, &mut preferred, "", None).as_deref(), Some("$4"));
+        assert_eq!(preferred.as_deref(), Some("$4"));
+        // Receiving the identical catalog again while still unattached still yields the switch target.
+        assert_eq!(restore_switch(&catalog, &mut preferred, "", None).as_deref(), Some("$4"));
+    }
+
+    #[test]
+    fn graph_snapshot_map_value_preserves_manifest_journal_revisions_and_limits() {
+        use serde_json::json;
+
+        let manifest = json!({
+            "inputs": [],
+            "outputs": [{"id": "send", "name": "Send", "color": "#89ddbd"}]
+        });
+        let counts = json!({
+            "total": 2,
+            "pending": 1,
+            "delete_scope": {
+                "created_revision": 2,
+                "pending_token": "queued",
+                "history_token": "finished"
+            },
+            "by_revision": {
+                "1": {"total": 1, "pending": 0},
+                "2": {"total": 1, "pending": 1}
+            }
+        });
+        let graph = json!({
+            "nodes": [{"node": "t1", "manifest": manifest}],
+            "edges": [{"from": "t1", "to": "t2", "from_port": "send", "to_port": "in"}],
+            "journal": {
+                "events": [{"source": "t1", "target": "t2", "edge": "t1/send>t2/in", "edge_revision": 2}],
+                "by_edge": {"t1/send>t2/in": counts}
+            },
+            "limits": {"pending_per_node": 17, "run_messages": 23}
+        });
+
+        let mapped = map_value(&graph, Field::Literal, &mut |id| id + 100);
+        assert_eq!(mapped["edges"][0]["from"], "t101");
+        assert_eq!(mapped["edges"][0]["to"], "t102");
+        assert_eq!(mapped["edges"][0]["from_port"], "send");
+        assert_eq!(mapped["edges"][0]["to_port"], "in");
+        assert_eq!(mapped["nodes"][0]["node"], "t101");
+        assert_eq!(mapped["nodes"][0]["manifest"], graph["nodes"][0]["manifest"]);
+        assert_eq!(mapped["journal"]["events"][0]["source"], "t101");
+        assert_eq!(mapped["journal"]["events"][0]["target"], "t102");
+        assert_eq!(mapped["journal"]["events"][0]["edge"], "t101/send>t102/in");
+        assert_eq!(mapped["journal"]["events"][0]["edge_revision"], 2);
+        assert_eq!(mapped["journal"]["by_edge"]["t101/send>t102/in"], graph["journal"]["by_edge"]["t1/send>t2/in"]);
+        assert_eq!(mapped["limits"], json!({"pending_per_node": 17, "run_messages": 23}));
+        // Source snapshot stays immutable.
+        assert_eq!(graph["nodes"][0]["node"], "t1");
+        assert_eq!(graph["edges"][0]["from"], "t1");
     }
 }

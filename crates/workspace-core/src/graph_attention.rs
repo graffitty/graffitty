@@ -3,9 +3,11 @@ use super::*;
 use graffitty_protocol::agent_attention::{AgentAttention, AttentionKind};
 
 fn is_agent(node: &Value) -> bool {
-    let agents = ["claude", "codex", "opencode", "pi"];
-    !is_custom_node(node) && (agents.contains(&string(node, "provider"))
-        || agents.contains(&string(&node["program_status"], "app")))
+    // Antigravity gets attention only when registered: its own status report
+    // alone also comes from sessions without the wrapper.
+    let app = string(&node["program_status"], "app");
+    !is_custom_node(node) && (is_agent_provider(string(node, "provider"))
+        || (app != "antigravity" && is_agent_provider(app)))
 }
 
 pub(super) fn identity_replaced(previous: &Value, incoming: &Value) -> bool {
@@ -463,9 +465,11 @@ mod tests {
         }
         let mut graph = Graph::default();
         graph.add(1, "Build".into());
-        for state in ["working", "blocked", "idle"] {
-            graph.observe_program_status(1, Some(&json!({"app":"cargo","state":state})));
-            assert!(receipt(&graph).is_null());
+        for app in ["cargo", "antigravity", "agy"] {
+            for state in ["working", "blocked", "idle"] {
+                graph.observe_program_status(1, Some(&json!({"app":app,"state":state})));
+                assert!(receipt(&graph).is_null(), "{app}");
+            }
         }
     }
 

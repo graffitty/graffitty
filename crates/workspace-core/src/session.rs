@@ -233,21 +233,21 @@ mod tests {
         use std::path::Path;
         let home = std::env::temp_dir().join("fixture-home");
         let base = home.join("projects");
-        let project = base.join("godot-ghostty");
+        let project = base.join("graffitty-dev");
         let a = project.join("src");
         let b = project.join("tests");
         assert_eq!(
             automatic_name([a.as_path(), b.as_path(), project.as_path()], None),
-            Some("godot-ghostty".into())
+            Some("graffitty-dev".into())
         );
         assert_eq!(
             automatic_name([a.as_path(), Path::new("unknown-relative")], None),
             Some("src".into())
         );
-        let sibling = base.join("godot-ghostty-other");
+        let sibling = base.join("graffitty-dev-other");
         assert_eq!(
             automatic_name([project.as_path(), sibling.as_path()], Some(&home)),
-            Some("godot-ghostty".into())
+            Some("graffitty-dev".into())
         );
         assert_eq!(automatic_name([], None), None);
     }
@@ -319,6 +319,21 @@ mod tests {
         assert_eq!(second.to_string(), "$2");
         assert!(sessions.resolve("$1").is_err());
     }
+    #[test]
+    fn stale_menu_actions_cannot_rename_or_remove_a_session_reusing_the_name() {
+        let mut sessions = Sessions::default();
+        let active = sessions.create(Some("original")).unwrap();
+        let target = sessions.create(Some("menu-target")).unwrap();
+        sessions.rename(target, Some("Renamed fixture")).unwrap();
+        assert_eq!(sessions.resolve("=Renamed fixture"), Ok(target));
+        sessions.remove(target).unwrap();
+        let replacement = sessions.create(Some("Renamed fixture")).unwrap();
+        assert_eq!(sessions.rename(target, Some("stale")), Err(SessionError::NotFound(target.to_string())));
+        assert!(sessions.remove(target).is_none());
+        assert_eq!(sessions.resolve("=Renamed fixture"), Ok(replacement));
+        assert_eq!(sessions.resolve("=original"), Ok(active));
+    }
+
     #[test]
     fn defaults_exact_targets_prefixes_and_ambiguity() {
         let mut sessions = Sessions::default();

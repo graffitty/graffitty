@@ -1,6 +1,8 @@
-"""Run with uv run --with version-pioneer==0.0.16 python tests/tools/test_build_info.py."""
+# /// script
+# dependencies = ["version-pioneer==0.0.16"]
+# ///
+"""Run with uv run tests/tools/test_build_info.py."""
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -10,13 +12,12 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "tools/build_info.py"
-spec = importlib.util.spec_from_file_location("build_info", SCRIPT)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
 
 
 class VersionTests(unittest.TestCase):
     def test_tag_commit_and_dirty_versions(self):
+        from version_pioneer.api import get_version_dict_wo_exec
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
 
@@ -51,9 +52,9 @@ class VersionTests(unittest.TestCase):
             self.assertEqual((root / "frontends/godot/project/graffitty/build-info.json").stat().st_mtime_ns, stamp)
 
             source.write_text("two")
-            self.assertTrue(module.get_version_dict_wo_exec(cwd=root)["dirty"])
+            self.assertTrue(get_version_dict_wo_exec(cwd=root)["dirty"])
             git("commit", "-qam", "Next")
-            version = module.get_version_dict_wo_exec(cwd=root)["version"]
+            version = get_version_dict_wo_exec(cwd=root)["version"]
             self.assertTrue(version.startswith("1.2.3+1.g"), version)
             # Linked worktrees store .git as a file; Cargo must watch real refs.
             checkout = root / "worktree"

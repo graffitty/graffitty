@@ -7,7 +7,7 @@ use graffitty_protocol::limits::TerminalLimits;
 use graffitty_protocol::spawn::SpawnOptions;
 use graffitty_workspace_core::graph::NodeSettings;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -207,10 +207,207 @@ impl Default for Remote {
         }
     }
 }
+/// Default location of `server.toml`, shared by the server and CLI.
+pub fn default_config_path() -> Option<PathBuf> {
+    let config_root = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|home| format!("{home}/.config"))
+        })?;
+    Some(PathBuf::from(config_root).join("graffitty").join("server.toml"))
+}
+
+/// Loads the default `server.toml` (plus `GRAFFITTY_SERVER__*` overrides), if readable.
+pub fn load_default() -> Option<Settings> {
+    let path = default_config_path()?;
+    Settings::load(&path, false).ok()
+}
+
+impl Terminal {
+    pub fn restore_shell(&self) -> graffitty_protocol::spawn::CheckpointShell {
+        let env_shell = (!cfg!(windows))
+            .then(|| std::env::var("SHELL").ok())
+            .flatten();
+        self.restore_shell_with(cfg!(windows), env_shell.as_deref(), windows_powershell)
+    }
+
+    pub(crate) fn restore_shell_with(
+        &self,
+        windows: bool,
+        env_shell: Option<&str>,
+        resolve_pwsh: impl FnOnce(Option<&[String]>) -> String,
+    ) -> graffitty_protocol::spawn::CheckpointShell {
+        let (program, args) = match self.shell.as_deref() {
+            Some([program, args @ ..]) => {
+                let program = if windows && is_powershell_host(program) {
+                    resolve_pwsh(Some(std::slice::from_ref(program)))
+                } else {
+                    program.clone()
+                };
+                (program, args.to_vec())
+            }
+            // Windows ignores POSIX `SHELL` (e.g. `/usr/bin/bash` from Git Bash/MSYS).
+            _ if windows => (resolve_pwsh(None), vec![]),
+            _ => (
+                env_shell
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "/bin/sh".into()),
+                vec![],
+            ),
+        };
+        graffitty_protocol::spawn::CheckpointShell { program, args, login: self.login_shell }
+    }
+}
+
+/// Default shell command without `--shell` or `[terminal] shell`.
+///
+/// Windows ignores POSIX `SHELL` (for example `/usr/bin/bash` inherited from
+/// Git Bash or MSYS) and launches PowerShell without its startup banner.
+pub(crate) fn default_shell_command() -> Vec<String> {
+    let env_shell = (!cfg!(windows))
+        .then(|| std::env::var("SHELL").ok())
+        .flatten();
+    resolve_default_shell_command(cfg!(windows), env_shell.as_deref(), || windows_powershell(None))
+}
+
+pub(crate) fn resolve_default_shell_command(
+    windows: bool,
+    env_shell: Option<&str>,
+    resolve_pwsh: impl FnOnce() -> String,
+) -> Vec<String> {
+    if windows {
+        return vec![resolve_pwsh(), "-NoLogo".into()];
+    }
+    vec![
+        env_shell
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| "/bin/sh".into()),
+    ]
+}
+
+pub fn is_powershell_host(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe"
+    )
+}
+
+fn is_windows_apps_dir(dir: &Path) -> bool {
+    dir.to_string_lossy()
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .is_some_and(|segment| segment.eq_ignore_ascii_case("WindowsApps"))
+}
+
+fn find_on_path(
+    file_name: &str,
+    path_dirs: &[PathBuf],
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let mut store_alias = None;
+    for dir in path_dirs {
+        let candidate = dir.join(file_name);
+        if !is_file(&candidate) {
+            continue;
+        }
+        if !is_windows_apps_dir(dir) {
+            return Some(candidate);
+        }
+        store_alias.get_or_insert(candidate);
+    }
+    store_alias
+}
+
+/// Picks the Windows PowerShell executable to launch or run restore scripts.
+///
+/// Honors an explicit `[terminal] shell` when it names a compatible PowerShell
+/// host (`pwsh` / `powershell`), avoiding `PATH` lookups that can hit a broken
+/// `WindowsApps\pwsh.exe` Store execution alias. When falling back to `PATH`,
+/// prefers non-`WindowsApps` installs over the Store alias.
+pub fn resolve_windows_powershell(
+    configured_shell: Option<&[String]>,
+    path_dirs: &[PathBuf],
+    is_file: impl Fn(&Path) -> bool,
+) -> String {
+    if let Some(exe) = configured_shell.and_then(|shell| shell.first()).filter(|exe| is_powershell_host(exe)) {
+        if exe.contains('/') || exe.contains('\\') {
+            if is_file(Path::new(exe)) {
+                return exe.clone();
+            }
+            if !exe.to_ascii_lowercase().ends_with(".exe") {
+                let with_exe = format!("{exe}.exe");
+                if is_file(Path::new(&with_exe)) {
+                    return with_exe;
+                }
+            }
+        } else {
+            let file_name = if exe.to_ascii_lowercase().starts_with("pwsh") {
+                "pwsh.exe"
+            } else {
+                "powershell.exe"
+            };
+            if let Some(found) = find_on_path(file_name, path_dirs, &is_file) {
+                if !found.parent().is_some_and(is_windows_apps_dir) {
+                    return found.to_string_lossy().into_owned();
+                }
+                return file_name.into();
+            }
+            if file_name == "powershell.exe" {
+                return "powershell.exe".into();
+            }
+        }
+    }
+    if let Some(found) = find_on_path("pwsh.exe", path_dirs, &is_file) {
+        if !found.parent().is_some_and(is_windows_apps_dir) {
+            return found.to_string_lossy().into_owned();
+        }
+        return "pwsh.exe".into();
+    }
+    "powershell.exe".into()
+}
+
+pub fn windows_powershell(configured_shell: Option<&[String]>) -> String {
+    let path_list = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<_> = std::env::split_paths(&path_list).collect();
+    resolve_windows_powershell(configured_shell, &dirs, |path| path.is_file())
+}
+
 impl Settings {
     pub fn load(path: &Path, explicit: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::load_over(path, explicit, Self::default())
+    }
+
+    pub(crate) fn load_with_state(path: &Path, explicit: bool, state: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        // Only the host dialog's complete remote section can affect the listener.
+        // An explicit Off in either file prevents sharing on restart.
+        let mut defaults = Self::default();
+        let mut disabled = false;
+        if !state.is_symlink()
+            && let Ok(text) = std::fs::read_to_string(state)
+            && let Ok(saved) = Figment::from(Toml::string(&text)).extract_inner::<crate::host_auth::RemoteSettings>("server.remote")
+            && saved.port != 0
+        {
+            defaults.remote = saved.into();
+            disabled = !defaults.remote.enabled;
+        }
+        let mut settings = Self::load_over(path, explicit, defaults)?;
+        if disabled {
+            settings.remote.enabled = false;
+        }
+        Ok(settings)
+    }
+
+    fn load_over(path: &Path, explicit: bool, defaults: Self) -> Result<Self, Box<dyn std::error::Error>> {
         // Missing default files are fine; permission errors and explicit missing files are not.
-        let mut config = Figment::from(Serialized::defaults(Self::default()));
+        let mut config = Figment::from(Serialized::defaults(defaults));
         match std::fs::read_to_string(path) {
             Ok(source) => {
                 config = config.merge(Toml::string(&source));
@@ -309,6 +506,7 @@ impl Settings {
         if let Some(request) = requested {
             macro_rules! overlay { ($($field:ident),*) => { $(if request.$field.is_some() { result.$field = request.$field.clone(); })* }; }
             overlay!(
+                checkpoint_shell,
                 shell,
                 login,
                 cwd,
@@ -462,6 +660,17 @@ mod tests {
         }
     }
     #[test]
+    fn dictation_requires_streaming_providers_and_models() {
+        for source in [
+            "[dictation]\nprovider='openrouter'",
+            "[dictation.providers.openrouter]\nmodel='openai/gpt-transcribe'",
+            "[dictation.providers.gemini]\nmodel='gemini-3.5-transcribe'",
+            "[dictation.providers.openai]\nmodel='whisper-1'",
+        ] {
+            assert!(parse(source).unwrap().validate().is_err(), "{source}");
+        }
+    }
+    #[test]
     fn invalid_fields_types_and_ranges_are_rejected() {
         assert!(parse("[localization]\nlanguage=12").is_err());
         assert!(parse("[limits]\nkitty_image_storage_mb=123").is_err());
@@ -473,8 +682,9 @@ mod tests {
             "[terminal.font]\nsize=0",
             "[terminal.font]\nline_height=0.1",
             "[terminal]\nworkspace_size=[100,100]",
-            "[dictation]\nprovider='openrouter'",
-            "[dictation.providers.openrouter]\nmodel='openai/gpt-transcribe'\ncredential='unsupported'\nbase_url='https://example.com/v1'",
+            "[dictation]\nprovider='deepgram'",
+            "[dictation.providers.deepgram]\nmodel='nova'\ncredential='unsupported'\nbase_url='https://example.com/v1'",
+            "[dictation.providers.openrouter]\nbase_url='http://openrouter.ai/api/v1'",
         ] {
             assert!(parse(source).unwrap().validate().is_err());
         }
@@ -534,5 +744,170 @@ mod tests {
             serde_json::to_value(&settings).unwrap(),
             serde_json::to_value(Settings::default()).unwrap()
         );
+    }
+    #[test]
+    fn windows_powershell_prefers_configured_host_and_avoids_windows_apps_alias_when_possible() {
+        let windows_apps = PathBuf::from(r"C:\Users\dev\AppData\Local\Microsoft\WindowsApps");
+        let pwsh7_dir = PathBuf::from(r"C:\Program Files\PowerShell\7");
+        let pwsh7 = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        let alias = windows_apps.join("pwsh.exe");
+        let pwsh7_on_path = pwsh7_dir.join("pwsh.exe");
+        let has = |expected: &[&Path]| {
+            let set: Vec<PathBuf> = expected.iter().map(|p| (*p).to_owned()).collect();
+            move |path: &Path| set.iter().any(|entry| entry == path)
+        };
+        // Issue #18: configured PowerShell 7 path is not on PATH while WindowsApps alias is.
+        assert_eq!(
+            resolve_windows_powershell(
+                Some(&[pwsh7.into(), "-NoLogo".into()]),
+                std::slice::from_ref(&windows_apps),
+                has(&[Path::new(pwsh7), &alias]),
+            ),
+            pwsh7
+        );
+        // Configured path without `.exe` still resolves when `.exe` exists.
+        assert_eq!(
+            resolve_windows_powershell(
+                Some(&[r"C:\Program Files\PowerShell\7\pwsh".into()]),
+                std::slice::from_ref(&windows_apps),
+                has(&[Path::new(pwsh7), &alias]),
+            ),
+            pwsh7
+        );
+        // Configured Windows PowerShell stays on powershell.exe even when pwsh.exe is on PATH.
+        assert_eq!(
+            resolve_windows_powershell(
+                Some(&["powershell.exe".into()]),
+                std::slice::from_ref(&pwsh7_dir),
+                has(&[&pwsh7_on_path]),
+            ),
+            "powershell.exe"
+        );
+        // Non-PowerShell terminal.shell falls back to PowerShell lookup.
+        assert_eq!(
+            resolve_windows_powershell(
+                Some(&[r"C:\Program Files\Git\bin\bash.exe".into()]),
+                &[windows_apps.clone(), pwsh7_dir.clone()],
+                has(&[&alias, &pwsh7_on_path]),
+            ),
+            pwsh7_on_path.to_string_lossy()
+        );
+        // Unconfigured: prefers non-WindowsApps pwsh.exe over an earlier WindowsApps alias.
+        assert_eq!(
+            resolve_windows_powershell(
+                None,
+                &[windows_apps.clone(), pwsh7_dir.clone()],
+                has(&[&alias, &pwsh7_on_path]),
+            ),
+            pwsh7_on_path.to_string_lossy()
+        );
+        // Store-only install keeps working when WindowsApps is the only pwsh.exe on PATH.
+        assert_eq!(
+            resolve_windows_powershell(None, std::slice::from_ref(&windows_apps), has(&[&alias])),
+            "pwsh.exe"
+        );
+        // Missing configured path and no pwsh.exe falls back to powershell.exe.
+        assert_eq!(
+            resolve_windows_powershell(
+                Some(&[pwsh7.into()]),
+                std::slice::from_ref(&windows_apps),
+                has(&[]),
+            ),
+            "powershell.exe"
+        );
+    }
+
+    #[test]
+    fn restore_shell_ignores_posix_shell_env_on_windows_and_honors_explicit_config() {
+        let pwsh7 = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        let unconfigured_windows = Terminal {
+            shell: None,
+            login_shell: false,
+            ..Terminal::default()
+        };
+        // Git Bash / MSYS sets POSIX SHELL=/usr/bin/bash; Windows must ignore it.
+        assert_eq!(
+            unconfigured_windows.restore_shell_with(true, Some("/usr/bin/bash"), |_| pwsh7.into()),
+            graffitty_protocol::spawn::CheckpointShell {
+                program: pwsh7.into(),
+                args: vec![],
+                login: false,
+            }
+        );
+        // Explicit [terminal] shell on Windows is still honored (and PowerShell hosts resolved).
+        let explicit_pwsh = Terminal {
+            shell: Some(vec!["pwsh.exe".into(), "-NoLogo".into()]),
+            login_shell: false,
+            ..Terminal::default()
+        };
+        assert_eq!(
+            explicit_pwsh.restore_shell_with(true, Some("/usr/bin/bash"), |configured| {
+                assert_eq!(configured, Some(&["pwsh.exe".to_owned()][..]));
+                pwsh7.into()
+            }),
+            graffitty_protocol::spawn::CheckpointShell {
+                program: pwsh7.into(),
+                args: vec!["-NoLogo".into()],
+                login: false,
+            }
+        );
+        let explicit_git_bash = Terminal {
+            shell: Some(vec![r"C:\Program Files\Git\bin\bash.exe".into(), "-l".into()]),
+            login_shell: false,
+            ..Terminal::default()
+        };
+        assert_eq!(
+            explicit_git_bash.restore_shell_with(true, Some("/usr/bin/bash"), |_| {
+                panic!("non-PowerShell explicit shell must not invoke PowerShell lookup")
+            }),
+            graffitty_protocol::spawn::CheckpointShell {
+                program: r"C:\Program Files\Git\bin\bash.exe".into(),
+                args: vec!["-l".into()],
+                login: false,
+            }
+        );
+        // Unix honors non-empty SHELL and falls back to /bin/sh when unset or empty.
+        let unix_default = Terminal {
+            shell: None,
+            login_shell: true,
+            ..Terminal::default()
+        };
+        assert_eq!(
+            unix_default.restore_shell_with(false, Some("/opt/homebrew/bin/zsh"), |_| unreachable!()),
+            graffitty_protocol::spawn::CheckpointShell {
+                program: "/opt/homebrew/bin/zsh".into(),
+                args: vec![],
+                login: true,
+            }
+        );
+        for missing in [None, Some("")] {
+            assert_eq!(
+                unix_default.restore_shell_with(false, missing, |_| unreachable!()),
+                graffitty_protocol::spawn::CheckpointShell {
+                    program: "/bin/sh".into(),
+                    args: vec![],
+                    login: true,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn default_shell_command_ignores_posix_shell_env_on_windows() {
+        let pwsh7 = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        assert_eq!(
+            resolve_default_shell_command(true, Some("/usr/bin/bash"), || pwsh7.into()),
+            vec![pwsh7.to_owned(), "-NoLogo".to_owned()]
+        );
+        assert_eq!(
+            resolve_default_shell_command(false, Some("/opt/homebrew/bin/zsh"), || unreachable!()),
+            vec!["/opt/homebrew/bin/zsh".to_owned()]
+        );
+        for missing in [None, Some("")] {
+            assert_eq!(
+                resolve_default_shell_command(false, missing, || unreachable!()),
+                vec!["/bin/sh".to_owned()]
+            );
+        }
     }
 }

@@ -1,8 +1,8 @@
 """Main View keeps all four tiling gaps in Flat 3D, Flat 2D and world packs.
 
-World packs come from GRAFFITTY_WORLD_PACKS: `.pck` paths separated by the
-OS path separator, each next to its `<id>.json`. Without it only the flat
-worlds run. GRAFFITTY_MAIN_VIEW_GAPS_OUT saves one screenshot per phase.
+World packs come from GRAFFITTY_WORLDS: world folders `<dir>/<id>`, each
+holding `<id>.pck` and `<id>.json`, separated by the OS path separator.
+Without it only the flat worlds run. GRAFFITTY_MAIN_VIEW_GAPS_OUT saves one screenshot per phase.
 """
 import json
 import os
@@ -23,8 +23,8 @@ def _text(value) -> str:
     return value.decode(errors="replace") if isinstance(value, bytes) else (value or "")
 
 
-def world_packs() -> list[Path]:
-    return [Path(p) for p in os.environ.get("GRAFFITTY_WORLD_PACKS", "").split(os.pathsep) if p]
+def world_folders() -> list[Path]:
+    return [Path(p) for p in os.environ.get("GRAFFITTY_WORLDS", "").split(os.pathsep) if p]
 
 
 class MainViewGapsTests(unittest.TestCase):
@@ -35,14 +35,17 @@ class MainViewGapsTests(unittest.TestCase):
                 self._gaps(world)
 
     @unittest.skipUnless(shutil.which("godot") and sys.platform == "darwin", "Needs Godot with a GPU window")
-    @unittest.skipUnless(world_packs(), "Set GRAFFITTY_WORLD_PACKS to world .pck files")
+    @unittest.skipUnless(world_folders(), "Set GRAFFITTY_WORLDS to world folders")
     def test_world_packs_keep_main_view_gaps(self):
-        for pack in world_packs():
-            with self.subTest(world=pack.stem):
-                manifest = pack.with_suffix(".json")
-                self.assertTrue(pack.is_file() and manifest.is_file(), f"{pack} needs {manifest.name} beside it")
+        for folder in world_folders():
+            with self.subTest(world=folder.name):
+                self.assertNotEqual(folder.suffix, ".pck", f"{folder}: name the world folder, not its pack")
+                pack, manifest = folder / f"{folder.name}.pck", folder / f"{folder.name}.json"
+                self.assertTrue(pack.is_file() and manifest.is_file(), f"{folder} needs {pack.name} and {manifest.name}")
+                world = json.loads(manifest.read_text())["id"]
+                self.assertEqual(world, folder.name, f"{folder} must be named after its id")
                 # The smoke checks this id is the world that loaded.
-                self._gaps(json.loads(manifest.read_text())["id"], pack)
+                self._gaps(world, pack)
 
     def _gaps(self, world: str, pack: Path | None = None):
         if pack is not None:

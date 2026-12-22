@@ -306,3 +306,44 @@ def test_multiple_sessions_keep_their_own_checkpoint_and_identity(tmp_path):
     assert {m["session_id"] for m in messages} == {"codex-session", "claude-session"}
     assert all("FUTURE" not in m["text"] for m in messages)
     assert [m["provider"] for m in messages] == ["codex"] * 10 + ["claude"] * 10
+
+
+def test_host_call_strips_ipc_scheme_and_supports_loopback_tcp(monkeypatch):
+    import tempfile
+
+    async def handle(reader, writer):
+        request = json.loads(await reader.readline())
+        try:
+            reply = {"id": request["id"], "result": {"method": request["method"], "token": request["token"]}}
+            writer.write((json.dumps(reply) + "\n").encode())
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def check():
+        monkeypatch.setenv("GRAFFITTY_TOKEN", "host-token")
+        tcp_server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        async with tcp_server:
+            port = tcp_server.sockets[0].getsockname()[1]
+            monkeypatch.setenv("GRAFFITTY_SOCKET", f"tcp://127.0.0.1:{port}")
+            assert await common.Host().call("agent.heartbeat", {}) == {
+                "method": "agent.heartbeat",
+                "token": "host-token",
+            }
+        for bad in ("tcp://192.0.2.1:1234", "tcp://127.0.0.1:1234/path", "tcp://:pw@127.0.0.1:1234"):
+            monkeypatch.setenv("GRAFFITTY_SOCKET", bad)
+            with pytest.raises(ValueError):
+                await common.Host().call("agent.heartbeat", {})
+        if hasattr(asyncio, "start_unix_server"):
+            with tempfile.TemporaryDirectory(prefix="jev-", dir="/tmp") as directory:
+                sock_path = Path(directory) / "session.sock"
+                unix_server = await asyncio.start_unix_server(handle, path=str(sock_path))
+                async with unix_server:
+                    monkeypatch.setenv("GRAFFITTY_SOCKET", f"ipc://{sock_path}")
+                    assert await common.Host().call("agent.heartbeat", {}) == {
+                        "method": "agent.heartbeat",
+                        "token": "host-token",
+                    }
+
+    asyncio.run(check())

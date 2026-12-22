@@ -41,6 +41,88 @@ func test_all_builtin_panels_request_visible_blur() -> void:
 	var status_source := FileAccess.get_file_as_string("res://mods/status-line/main.js")
 	expect(not status_source.contains(".bg(t.chrome)"), "Status line leaves its panel backdrop visible")
 
+func test_docked_status_line_uses_panel_glass_without_a_second_tint() -> void:
+	var status: Dictionary = preload("res://scenes/mods/ModService.gd").registry()["status-line"]
+	var panel := PanelScript.new()
+	panel.background_opacity = status.background_opacity
+	panel.docked_background_opacity = status.docked_background_opacity
+	panel.background_blur = status.background_blur
+	panel._desktop = PanelContainer.new()
+	panel._desktop.add_theme_stylebox_override("panel", StyleBoxFlat.new())
+	panel._body = PanelContainer.new()
+	panel._body.add_theme_stylebox_override("panel", StyleBoxFlat.new())
+	panel._desktop.add_child(panel._body)
+	panel.apply_background()
+	var material := panel._desktop.material as ShaderMaterial
+	expect(material != null, "Docked status line uses the panel blur shader")
+	if material:
+		expect(is_equal_approx(material.get_shader_parameter("surface_opacity"), 0.45), "Docked status line uses 45% tint")
+	expect(panel._body.get_theme_stylebox("panel").bg_color.a == 0.0, "Status body leaves the glass visible")
+	panel._desktop.free()
+	panel.free()
+
+## The surface a drag preview shows over a dock: the same stylebox the dock
+## duplicates from the panel, holding the moved body as ListDockSpace does.
+func _dock_preview(panel) -> PanelContainer:
+	var preview := PanelContainer.new()
+	preview.add_theme_stylebox_override("panel", panel._desktop.get_theme_stylebox("panel").duplicate())
+	var layout := VBoxContainer.new()
+	preview.add_child(layout)
+	panel._body.get_parent().remove_child(panel._body)
+	layout.add_child(panel._body)
+	return preview
+
+func _floating_panel(opacity: float, docked: float):
+	var panel := PanelScript.new()
+	panel.background_opacity = opacity
+	panel.docked_background_opacity = docked
+	panel.force_native = true
+	panel.transparent = true
+	panel._desktop = PanelContainer.new()
+	panel._desktop.add_theme_stylebox_override("panel", StyleBoxFlat.new())
+	panel._body = PanelContainer.new()
+	panel._body.add_theme_stylebox_override("panel", StyleBoxFlat.new())
+	panel.add_child(panel._body)
+	panel.apply_background()
+	return panel
+
+func test_dock_preview_shows_the_docked_glass_before_release() -> void:
+	var panel = _floating_panel(0.8, 0.45)
+	var preview := _dock_preview(panel)
+	expect(is_equal_approx(preview.get_theme_stylebox("panel").bg_color.a, 0.8), "The duplicated stylebox still carries the floating tint")
+	panel.dress_dock_preview(preview)
+	var glass := preview.material as ShaderMaterial
+	expect(glass != null and glass.shader == preload("res://scenes/mods/panel_backdrop.gdshader"), "Hovering a dock shows the panel glass while dragging")
+	expect(is_equal_approx(preview.get_theme_stylebox("panel").bg_color.a, 0.45), "The preview takes the docked tint while dragging")
+	# Release: ListDockSpace.commit -> attach_to_dock moves the body to the dock.
+	preview.get_child(0).remove_child(panel._body)
+	panel._desktop.add_child(panel._body)
+	panel.apply_background()
+	var docked := panel._desktop.material as ShaderMaterial
+	expect(docked != null, "The dock keeps the glass after release")
+	if glass != null and docked != null:
+		for name in ["radius", "surface_opacity", "tint_surface"]:
+			expect(glass.get_shader_parameter(name) == docked.get_shader_parameter(name), "Release keeps the preview's glass " + name)
+	expect(preview.get_theme_stylebox("panel").bg_color == panel._desktop.get_theme_stylebox("panel").bg_color, "Release keeps the preview's surface colour")
+	preview.free()
+	panel._desktop.free()
+	panel.free()
+
+func test_dock_preview_without_glass_stays_plain() -> void:
+	for item in [{"blur": false, "radius": 12.0, "why": "a panel that opts out of blur"},
+			{"blur": true, "radius": 0.0, "why": "a zero blur radius"}]:
+		var panel = _floating_panel(0.8, -1.0)
+		panel.background_blur = item.blur
+		panel.background_blur_radius = item.radius
+		var preview := _dock_preview(panel)
+		preview.material = ShaderMaterial.new()
+		panel.dress_dock_preview(preview)
+		expect(preview.material == null, "The preview has no glass for " + item.why)
+		expect(is_equal_approx(preview.get_theme_stylebox("panel").bg_color.a, 0.8), "Without a docked opacity the floating tint stays for " + item.why)
+		preview.free()
+		panel._desktop.free()
+		panel.free()
+
 func test_renderer_blur_radius_validation() -> void:
 	for value in [0, 0.5, 12, 64.0]:
 		expect(PanelScript.valid_blur_radius(value), "Accept finite radius " + str(value))

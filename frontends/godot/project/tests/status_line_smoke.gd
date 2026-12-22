@@ -2,8 +2,34 @@ extends "res://tests/mods_fixture.gd"
 ## The status line: a bottom/top-only band showing the window's session and
 ## agents, with an adaptive zoom effect switch that runs an action.
 
+class DisabledServer extends Node:
+	signal acknowledged(message: Dictionary)
+	var connected := true
+	func remote_call(_pane: int, _method: String, _params: Dictionary) -> Dictionary:
+		return {"error": {"code": "dictation_disabled", "message": "disabled"}}
+
+class SilentCapture extends "res://scenes/input/DictationCapture.gd":
+	func start() -> String:
+		recording = true
+		return ""
+
+class TestDictation extends "res://scenes/input/Dictation.gd":
+	func _start_recording() -> void:
+		bar.show()
+		start()
+
 func run() -> void:
 	setup("--android" in OS.get_cmdline_user_args())
+	if "--android" not in OS.get_cmdline_user_args():
+		var recorder := TestDictation.new()
+		recorder.desktop = true
+		recorder.host = host
+		recorder.capture.free()
+		recorder.capture = SilentCapture.new()
+		recorder.server_connection = DisabledServer.new()
+		recorder.add_child(recorder.server_connection)
+		host.desktop_dictation = recorder
+		host.add_child(recorder)
 	app.agents.rows = [{"id": "a", "key": "t1", "title": "One", "provider": "pi", "status": "blocked", "section": "Needs you", "at": 0, "focused": false, "pinned": false, "remote": "", "session": ""}]
 	app.agents.changed.emit()
 	var dialog: Window = PanelWindow.open(host, "status-line")
@@ -21,6 +47,32 @@ func run() -> void:
 	dialog.float_native()
 	await settle()
 	check(not dialog.folded and dock.side == "bottom" and not dialog.visible, "The bar refuses folding and floating")
+	var mic_rect: Rect2 = dialog.view.hit_rect("status-mic")
+	if "--android" in OS.get_cmdline_user_args():
+		check(not mic_rect.has_area() and dialog._mic == null, "Touch controls keep their floating microphone")
+	elif check(mic_rect.has_area() and mic_rect.end.x <= dialog.view.hit_rect("prefix").position.x, "Desktop microphone precedes Prefix"):
+		var mic: Node = dialog._mic
+		var mic_shortcut: String = host.shortcut_text("ToggleDictation")
+		check(dialog._props().mic_shortcut == mic_shortcut, "The microphone tooltip uses the effective ToggleDictation shortcut: %s" % [dialog._props().mic_shortcut])
+		var point: Vector2 = dialog.view.get_global_transform_with_canvas() * mic_rect.get_center()
+		app.mods.run(host, "ToggleDictation", {}, dialog)
+		check(not mic.bar.visible, "A JavaScript action cannot start recording")
+		await click_at(point)
+		await check_key_dialog(mic, "Clicking the microphone")
+		await check_menu_dialog()
+		# Exercise the real mouse capture with a draft and no microphone access.
+		mic.bar.show()
+		mic.preview.text = "Cancel this draft"
+		mic._refresh()
+		await settle()
+		check(dialog._props().mic_active, "The status line shows Stop while reviewing a draft")
+		await drag_between(point, point - Vector2(90, 0))
+		check(not mic.bar.visible and mic.preview.text.is_empty() and not dock.dragging, "Dragging left outside the icon discards without moving the bar")
+		mic.bar.show()
+		mic._refresh()
+		await settle()
+		await click_at(point)
+		check(not mic.bar.visible and not dialog._props().mic_active, "Clicking Stop closes an empty draft")
 	var body_point := dock.get_global_rect().get_center()
 	await click_at(body_point, true)
 	check(not dialog.folded and dock.side == "bottom" and not dialog.visible, "Double-clicking the bar leaves its content docked")
@@ -54,12 +106,12 @@ func run() -> void:
 	check(host.profile_set.is_empty(), "The switches never change the effects profile")
 	# A phone-width bar: informational labels shrink, while the effect icons
 	# remain reachable without overlapping each other or leaving the bar.
-	app.mods.host.publish("session@%d" % host.get_instance_id(), JSON.stringify({"id": "$1", "name": "godot-ghostty", "server": "shared://local", "local": true, "connected": true}))
+	app.mods.host.publish("session@%d" % host.get_instance_id(), JSON.stringify({"id": "$1", "name": "graffitty-dev", "server": "shared://local", "local": true, "connected": true}))
 	var full_size: Vector2 = dialog.view.size
 	dialog.view.size = Vector2(360, full_size.y)
 	await settle()
 	dialog.view.render_now()
-	var order := ["session", "agents", "prefix", "camera.zoom"]
+	var order := ["session", "agents", "status-mic", "prefix", "camera.zoom"]
 	var previous_end := 0.0
 	var overlaps := []
 	for id in order:
@@ -120,6 +172,9 @@ func run() -> void:
 	PanelWindow.toggle(host, "status-line")
 	await settle()
 	check(PanelWindow.find(host, "status-line") == null and not space._saved.status_line.open, "The View menu toggle closes the bar and remembers it is off")
+	if "--android" not in OS.get_cmdline_user_args():
+		check(preload("res://scenes/HostActions.gd").run(host, "ToggleDictation"), "The shortcut dispatches without a status line")
+		await check_key_dialog(host.desktop_dictation, "Using the shortcut")
 	PanelWindow.toggle(host, "status-line")
 	await settle()
 	dialog = PanelWindow.find(host, "status-line")
@@ -142,6 +197,44 @@ func run() -> void:
 	dialog.queue_free()
 	await settle()
 	finish("STATUS_LINE")
+
+
+func check_key_dialog(mic: Node, action: String) -> void:
+	await settle()
+	if check(is_instance_valid(mic.key_settings) and mic.key_settings.visible, action + " opens client-side settings on a disabled server"):
+		check(mic.key_settings.get_script() == preload("res://scenes/input/ClientDictationSettings.gd") and not mic.capture.is_busy(), "The shared provider dialog appears after capture stops")
+		mic.key_settings.hide()
+		await settle()
+		check(not mic.bar.visible, "Closing setup leaves the microphone ready for another attempt")
+
+
+## Edit → Client-side Dictation… opens the shared dialog once, without a failure reason.
+## The fixture host stands in for TerminalHost, so the real menu entry comes
+## from a TerminalHost outside the tree and runs against the fixture.
+func check_menu_dialog() -> void:
+	var terminal_host := preload("res://scenes/TerminalHost.gd").new()
+	var entries: Array = terminal_host._workspace_menu_entries().filter(func(entry): return entry.label == "Edit::Client-side Dictation…")
+	# The entry's lambda belongs to terminal_host: keep it alive until the end.
+	if not check(entries.size() == 1 and entries[0].action is Callable, "Desktop Edit lists Client-side Dictation…"):
+		terminal_host.free()
+		return
+	entries[0].action.call(host)
+	await settle()
+	var dialog: Variant = host.get_node_or_null(^"ClientDictationSettings")
+	if not check(is_instance_valid(dialog) and dialog.visible, "Edit → Client-side Dictation… opens the dialog"):
+		terminal_host.free()
+		return
+	var settings := preload("res://scenes/input/ClientDictationSettings.gd")
+	check(dialog.get_script() == settings and str(dialog.reason).is_empty(),
+		"The menu reuses ClientDictationSettings without a failure reason")
+	entries[0].action.call(host)
+	await settle()
+	check(host.get_children().filter(func(child): return child.get_script() == settings).size() == 1,
+		"Choosing the entry again keeps one dialog")
+	dialog.hide()
+	await settle()
+	check(not is_instance_valid(dialog), "Closing the dialog frees it")
+	terminal_host.free()
 
 
 func click_at(point: Vector2, double := false) -> void:

@@ -110,6 +110,9 @@ func apply_scale() -> void:
 	# A bar smaller than one status row may shrink to its own height.
 	custom_minimum_size.y = minf(space.MIN_BAND_HEIGHT, space.bar_height([self])) if dialog.dock_only() else space.MIN_BAND_HEIGHT
 
+func folded_height() -> float:
+	return maxf(space.MIN_BAND_HEIGHT, _header.get_combined_minimum_size().y + get_theme_stylebox("panel").get_minimum_size().y)
+
 func _lost_focus() -> void:
 	finish(true)
 
@@ -334,8 +337,7 @@ func finish(cancel := false) -> void:
 	elif dragging and _fold_on_click:
 		dialog.toggle_fold()
 	if not cancel and _sizing == "width":
-		if space.widths[side] >= space.COMPACT_WIDTH * space.side_scale(side): space.expanded_widths[side] = space.widths[side]
-		elif _old_width >= space.COMPACT_WIDTH * space.side_scale(side): space.expanded_widths[side] = _old_width
+		space.expanded_widths[side] = float(space._dock_layout_core.sidebar_remember_expanded(space.widths[side], _old_width, space.expanded_widths[side], space.side_scale(side)))
 	dragging = false
 	space._touches.erase(_touch)
 	_touch = -1

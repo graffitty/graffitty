@@ -1,184 +1,229 @@
-# Author a world
+# Author a world in Lua
 
-Start with the shared 3D kit. It supplies terminals, input, tabs, tiling, effects,
-and camera movement; you add the scenery and viewpoints.
+> [!NOTE]
+> **Breaking change in 0.0.16** — Worlds now use Lua. GDScript worlds are no longer supported.
 
-## Build the scene
+## 1. Create a local world
 
-1. Inherit `res://scenes/TerminalWorld3D.tscn` and save it under `res://worlds/my-world/`.
-2. Add scenery and lights as ordinary Godot nodes.
-3. Move or duplicate `TerminalSpace3D.tscn` instances to create terminal destinations.
-4. Adjust each destination's **ViewPose** camera and `visit_order`.
-5. Point `plugin.json` at your scene, [pack it](publishing-a-world.md), and
-   launch the pack:
+Save this as `worlds/garden/init.lua` beside `client.toml`. For local desktop
+development, the folder name `garden` is the world ID. You can try this
+example without assets. For installer imports, [add world.json](#4-import-a-personal-world).
 
-   ```sh
-   mise run dev -- --plugin=/path/to/my-world.pck
-   ```
-
-   Graffitty loads worlds only from packs. Edit the scene in the Godot editor;
-   rebuild the pack to run your changes.
-
-Use `tests/fixtures/StarterWorld.tscn` for a two-destination example.
-Live shells and layouts survive world switches.
-
-## The shape of a world scene
-
-```text
-MyWorld                 TerminalWorld3D
-├── Scenery             Node3D
-└── Spaces              Node3D
-    ├── Destination0    TerminalSpace3D
-    │   └── ViewPose    Camera3D
-    └── Destination1    TerminalSpace3D
-        └── ViewPose    Camera3D
+```lua
+function update(frame, scene)
+    local distance = 4 + 2 * (1 - frame.flight)
+    scene:camera({
+        eye = {0, 1, distance},
+        target = {0, 1, 0},
+        fov_y = 1.0,
+    })
+end
 ```
 
-Prefer a scene entry in the manifest:
+Graffitty calls `update` every frame. As `frame.flight` goes from 0 to 1,
+the camera moves from 6 units away to 4. The target stays fixed.
+`fov_y` sets the vertical field of view in radians.
+
+## 2. Open the world
+
+Set these keys in the `[world]` section of `client.toml`.
+
+```toml
+[world]
+runtime_dirs = ["worlds"]
+path = "garden"
+```
+
+Restart Graffitty. To make the camera land closer, change `4` to `3`
+in `init.lua` and reopen the world.
+
+## 3. Add scenery when ready
+
+If you have an exported `garden.mesh`, put it beside `init.lua` and add
+`scene:load("landscape", "garden.mesh")` inside `update`, before `scene:camera`.
+
+## 4. Import a personal world
+
+### Add world.json
+
+Save this as `worlds/garden/world.json` beside `init.lua`. Installer imports
+require this file. The ZIP can wrap the files in a folder named `Garden 1.0`
+and Graffitty will still install the world as `garden`.
 
 ```json
-{"api": 1, "id": "my-world", "entry": "res://worlds/my-world/world.tscn"}
+{
+  "id": "garden",
+  "name": "Garden",
+  "version": "1.0.0",
+  "engines": { "graffitty": ">=0.0.16 <0.1.0" },
+  "thumbnail": "thumbnail.jpg",
+  "presets": [
+    { "id": "night", "name": "Night", "entry": "init.lua" },
+    { "id": "day", "name": "Day", "entry": "day.lua" }
+  ]
+}
 ```
 
-A world can live in its own repository. Its scenes still use `res://worlds/<id>/`
-paths and the shared kit, so its Godot steps run in a Graffitty checkout's
-project. While those steps run, the world's pipeline links the repository at
-`frontends/godot/project/worlds/<id>` (ignored by Git) and removes the link
-afterwards. Bistro works this way:
+| Field | What to put here |
+| --- | --- |
+| `id` | Stable install key. Use 1–48 lowercase ASCII letters, digits or interior hyphens. Name the landscape `<id>.mesh`. |
+| `name` | Display name in Settings and the World menu. |
+| `version` | The world's own version. Increase it when publishing a new release. |
+| `engines.graffitty` | Supported app versions in npm range syntax. This example accepts 0.0.16 and later 0.0.x releases. |
+| `thumbnail` | Optional JPG, PNG or WebP filename in the same folder. If omitted, Graffitty looks for `thumbnail.jpg`. Without an image the card shows text only. |
+| `presets` | Optional variants of the world, up to 32. Each has an `id` (world `id` rules, unique), a `name` and an `entry`: a lowercase `.lua` file in the same folder. The first preset is the default. A submenu appears only for two or more presets. `init.lua` stays required. |
 
-```sh
-python3 pipeline.py pack --graffitty <checkout>             # dist/bistro.pck, bistro.json
-python3 pipeline.py run --graffitty <checkout> -- --editor  # the editor, with Bistro linked
+`Night` runs the `init.lua` you already have. `Day` is a hypothetical
+`day.lua` you would add beside it. Leave `presets` out for a single script.
+
+### Import an archive
+
+Create a ZIP or tar.zst with one folder containing `world.json`, `init.lua`, `garden.mesh` and any
+thumbnail. Open **View → World → Install…** on desktop or **Settings → Install Worlds** on mobile and find **Personal worlds**.
+
+- **Import ZIP / tar.zst** reads the manifest directly from the archive before extraction.
+- **Import URL** takes a public HTTPS link to a published `world.json` or
+  directly to the archive.
+  - A `world.json` link shows a preview first: name, version, download size
+    and thumbnail. The archive downloads only after you confirm.
+  - A ZIP link downloads the archive before reading the manifest. You can
+    host the same ZIP at multiple addresses without editing `world.json`.
+
+Make the public `world.json` with `uv run tools/pack_world.py`; see
+[Pack and publish](publishing-a-world.md#3-pack-and-publish).
+
+Graffitty checks compatibility before running `init.lua` in a restricted Lua
+environment. See [Publish a personal world](publishing-a-world.md) for the
+folder layout, validation rules and update steps.
+
+### Optional scene data
+
+If you keep data in `garden/data/views.json`, read it once
+above `update` with `local views = world.read_json("data/views.json")`.
+Paths stay inside the world folder.
+
+For multiple tab destinations, call `world.configure` with a Lua table
+once above `update`. Put camera positions in `views` and optional paths in `routes`.
+
+## 5. Keep large worlds light
+
+### Choose a terminal and texture budget by device
+
+Read `world.device` at the top of `init.lua`, before calling `world.configure`.
+This example keeps the 3D scenery everywhere. It draws terminals as a flat
+overlay on phones and tablets and projects them onto a 3D wall on desktop.
+
+```lua
+local device = world.device
+local config = world.read_json("camera.json") -- use {} for a world without camera data
+config.terminal = device.mobile and "2d" or "3d"
+config.terrain = config.terrain or {}
+config.terrain.mobile_texture_size = 256
+config.terrain.texture_compression = true
+world.configure(config)
 ```
 
-Edit its entry, `world.tscn`; it loads the baked scenery from
-`generated/preview/`. Graffitty's own tests load Bistro by id, from the
-installed pack.
+- `device.mobile` is true on Android and iOS. Both support `"2d"` and `"3d"`.
+  Omit `terminal` for the default 3D wall. To flatten only on Android, use
+  `config.terminal = device.platform == "android" and "2d" or "3d"`.
+- `device.platform` is the target OS (`android`, `ios`, `macos`, `windows`, or
+  `linux`). `device.arch` is the CPU architecture, such as `aarch64` or `x86_64`.
+  Architecture alone does not tell you the available GPU memory.
+- Try 256 pixels on mobile for distant scenery. Compared with 512, a square
+  texture then has one quarter as many pixels. Keep signs and other close-up
+  details legible when choosing the limit.
 
-## Where a terminal goes
+### Adapt to a phone, tablet or smaller window
 
-A `TerminalSurface3D` is a place for a tab. Move and rotate it like other geometry.
+Use `device.form_factor` for layout and the available pixels for detail.
+This example replaces the texture limit line above, before `world.configure`.
 
-| Property | Purpose |
-| --- | --- |
-| `canvas` | Screen size and aspect ratio in world units |
-| `visit_order` | Destination order; ties follow scene-tree order |
-| `surface_id` | Stable name; defaults to the node name |
-| `surface_lift` | Offset from backing geometry to avoid z-fighting; default `0.06`. The camera fit and input use this drawn plane |
-
-Tabs occupy destinations in order. Extra tabs share destinations after all places
-are used. Each surface needs a `Camera3D` child such as **ViewPose**.
-Its `fov` is horizontal under `KEEP_WIDTH`; use the editor's Preview to check framing.
-
-The terminal mesh stays a flat quad. The sheet shader handles curvature and ripple.
-
-## World data
-
-Set these on the world's root node. The kit loads them; a world script needs no loader.
-
-| Property | Purpose |
-| --- | --- |
-| `asset_directory` | Folder with `navgraph.json` and optional `camera_routes.json`. Leave empty for straight flights unless you specify a separate graph |
-| `navigation_graph` | A graph file kept elsewhere; its folder holds its `camera_routes.json` |
-| `front_facing_views` | On by default: each **ViewPose** moves onto its screen's normal, facing the page, and keeps its depth along that normal (a pose 4 to the side and 3 in front ends 3 in front). Turn off to keep oblique poses |
-
-### What a pack may contain
-
-A world pack holds only files under its own `res://worlds/<id>/` (the manifest
-`id`) and their imported resources under `res://.godot/imported/`. Graffitty
-refuses a pack that:
-
-- holds any other path, or a host file with different content (it would
-  shadow host files). An identical copy of a host file is fine, in any
-  number of packs: the host keeps providing it;
-- holds a file another loaded pack already provides;
-- provides a world already loaded from another pack path;
-- changed on disk after it was loaded, by any byte (restart Graffitty to use
-  the new copy). Graffitty mounts its own copy of the pack in its cache
-  folder (a copy-on-write clone where the file system has one, else a full
-  copy made in the background while the world waits), so neither a
-  reinstall nor an in-place write changes a loaded world. The check hashes
-  in the background, so it may first answer "being checked". A removed
-  pack's loaded world keeps working until restart.
-
-### Upgrading a world to this kit
-
-Rebuild every world pack for this Graffitty version. A pack built against the
-older kit no longer compiles and fails with "rebuild this world pack for this
-Graffitty version".
-
-1. Delete the world script's own `asset_directory` and `navigation_graph`
-   exports; set the kit's on the root node instead (same names).
-2. Delete loader code the kit now runs: adopting `Surfaces`, `use_navgraph = true`, `default_config`, and front-facing
-   view placement.
-3. Callers and overrides of `_load_navgraph()` pass the graph file:
-   `_load_navgraph(graph_file: String)`.
-4. To add to loading, override `_load_world()` and call `super._load_world()`
-   first. Use scene lights or load your world’s own lighting settings here.
-   A world script can set `wall_shade` and return light levels for `_build_environment()`.
-
-## Test and package
-
-Launch your pack, check framing at several window sizes, then follow
-[Publishing a world](publishing-a-world.md). Packs contain authored assets;
-the shared kit ships with the host.
-
-See [scripted scene serialization](scene-serialization.md).
-
-## Optional customization
-
-Finish and test the basic scene before changing these hooks.
-
-### Camera movement and optional replacements
-
-Straight flights between ViewPose cameras work automatically.
-For a route around scenery, add a `Path3D` and assign it as the destination's
-**Approach Path**. Leave obstacle clearance; routes do not perform collision avoidance.
-
-| Setting | Replace it to customize… |
-| --- | --- |
-| **Terminal Space Scene** | Tabs, buttons, status strip, and workspace UI |
-| **Effects Preset** | The world's effect defaults |
-| `WorldEnvironment` | Lighting and environment; otherwise the kit provides defaults |
-| `_navigation_route()` | Procedural camera routes |
-
-Use [CameraMotion](camera-motion.md) rather than a second camera controller.
-For a custom renderer, see [World UI API](world-ui-api.md) and
-[plugin design](design-plugins.md).
-
-### World-owned settings
-
-Read your `[worlds.<id>]` table from `client.toml`:
-
-```gdscript
-const WorldConfig := preload("res://graffitty/world_config.gd")
-
-func _ready() -> void:
-    var mine: Dictionary = WorldConfig.table("my-world")
+```lua
+local view = device.viewport
+local large = view and math.min(view.width, view.height) >= 1440
+local tablet = device.form_factor == "tablet"
+config.terrain.mobile_texture_size = (tablet and large) and 512 or 256
 ```
 
-The world owns its schema and defaults. Override `read_settings(user)` to use
-`WorldConfig.load_settings(settings_script, user, ["my-world"])` for typed validation.
-Unknown keys, invalid types, and failed validation skip that table with a warning.
+| Field | Meaning at startup |
+| --- | --- |
+| `form_factor` | `desktop`, `phone`, `tablet` or `mobile` when unknown. Android uses a smallest width of at least 600 dp for tablets. iOS distinguishes iPad from iPhone. |
+| `model` | Android product model or iOS machine identifier. May be `nil`, including on desktop. Avoid assuming GPU capability from a model name. |
+| `viewport.width`, `viewport.height` | Window rendering area in physical pixels. Prefer this for split screen. |
+| `display.width`, `display.height` | Current display bounds in pixels at the window scale. The panel's native resolution can differ. |
+| `scale` | Physical pixels per logical window unit. |
 
-Tables apply in order; later tables override only their supplied keys.
+Guard optional fields. Import validation can run without a window, so
+`viewport`, `display` and `scale` can be `nil`. The values are a snapshot.
+Rotating or resizing the window does not rerun `world.configure`.
 
-Users can change a setting from the menu with a
-[`SetWorldSetting` entry](../../customize/world-settings.md#change-a-world-setting-from-the-menu).
-The host sets and validates the value, then calls `settings_changed(setting)` on your
-world scene if it has one. Implement it to apply settings live:
+**Lua sets the budget.** Graffitty handles PNG decoding, resizing, mipmaps and
+GPU texture compression. Where supported, it prepares BC or ETC2 blocks on a
+worker and reuses cached blocks on later loads. A smaller limit saves GPU memory
+but leaves the download and initial source image decode unchanged. Export
+smaller source textures to reduce those costs too.
 
-```gdscript
-func settings_changed(setting: String) -> void:
-    if setting.begins_with("weather."): apply_weather()
+### Load detail by distance
+
+**Existing landscapes get automatic camera culling.** Graffitty skips groups of
+triangles outside the view. The GPU samples smaller texture levels in the distance.
+
+Add `zones` to the same `terrain` table before calling `world.configure` once.
+The following example shows a complete alternative configuration. Keep the main `garden.mesh` small. Put optional scenery in separate
+GFT1 meshes beside it, all in the same coordinates.
+
+```lua
+world.configure({
+    terrain = {
+        mobile_texture_size = 256,
+        zones = {
+            {
+                center = {12, 0, 7},
+                bounds = {min = {8, -1, 3}, max = {16, 6, 11}},
+                lod = {
+                    {distance = 30, mesh = "market-near.mesh"},
+                    {distance = 90, mesh = "market-far.mesh"},
+                },
+            },
+        },
+    },
+})
 ```
 
-Without it, a changed setting takes effect the next time the world loads.
-New windows load changes without changing existing windows.
+1. Within 30 units, load the detailed market.
+2. Out to 90 units, use the simpler model you exported.
+3. Beyond 90 units, leave the market out.
 
-| World | Tables, in order |
+**Optional** `bounds` lets Graffitty skip loading a zone outside the camera view.
+Use a box that encloses every detail level. Each minimum must be smaller than
+its matching maximum. Leave it out to load by distance alone.
+
+The camera measures distance to `center`. A small margin prevents flicker at
+boundaries. Retained scenes keep the old model until the replacement is ready.
+Low-memory devices pick detail when drawing each fixed view.
+
+<details>
+<summary>Optional controls and limits</summary>
+
+| Field | Effect |
 | --- | --- |
-| Bistro | `[worlds.bistro]` |
+| `texture_size` | Limit the longest side of diffuse and emission textures before making mipmaps. Use 1–8192 pixels. |
+| `texture_compression` | Defaults to `true`. Set to `false` to skip block encoding and its cache for sharper details at higher GPU memory cost. Use `device.mobile` to allow compression only on mobile. |
+| `mobile_texture_size` | Override that limit on mobile. Retained and streamed mobile textures are capped at 512 pixels. Device limits may lower the cap. |
+| `max_distance` | Skip groups whose nearest bounding-box point is farther than this distance. This affects the base mesh too. |
+| `occluders` | Supply up to 32 solid boxes, e.g. `{{min={1,0,2}, max={3,4,5}}}`. Keep each inside a permanent opaque wall. Avoid windows, doors and removable models. |
+| `culling = false` | Disable automatic view culling for visual comparison. |
 
-Bistro uses the shared `WorldSettings.gd`. Keep scenery and lighting in authored nodes;
-use code for navigation data, camera interpolation, and computed settings.
+Use up to 64 zones and 8 increasing distances per zone. Give each model a
+unique filename such as `tree-low.mesh`. Include every model in the ZIP.
+The script chooses the files and distances. Graffitty handles loading and removal.
+
+</details>
+
+## Scene post-processing
+
+Add `post = "filmic"` to the table you already pass to `world.configure`.
+To keep a specific view ungraded, set `post = false` in that view's table.
+A view without a setting inherits the world setting. Personal worlds without
+either setting keep the original image. Other presets include `"aces"` and
+`"agx"`. Compare a bright view and a dark view before publishing.

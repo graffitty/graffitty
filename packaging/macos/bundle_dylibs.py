@@ -41,18 +41,27 @@ def bundle(app):
     """Stage absolute non-system dylib dependencies. Rewrite their paths in
     the staged binaries before signing.
 
-    Keep existing @rpath and @loader_path references, including CEF.
+    Resolve sibling dylibs of copied libraries. Keep app and CEF rpaths intact.
     """
     import os
     library_dir = app / "Contents/Frameworks/Libraries"
     queue = [p for p in app.rglob("*") if p.is_file() and not p.is_symlink() and macho(p)]
     copied = {}
+    origins = {}
     identities = {}
     while queue:
         binary = queue.pop()
         changes = []
         for dependency in dependencies(binary):
-            if not dependency.startswith("/") or dependency.startswith(("/usr/lib/", "/System/Library/")):
+            if dependency.startswith("@rpath/") and binary in origins:
+                # A copied library loses its original search path (e.g. Brotli).
+                name = dependency.removeprefix("@rpath/")
+                source = origins[binary].parent / name
+                if "/" in name or name == binary.name or not source.is_file():
+                    continue
+            elif dependency.startswith("/") and not dependency.startswith(("/usr/lib/", "/System/Library/")):
+                source = Path(dependency)
+            else:
                 continue
             # LC_ID_DYLIB is listed by otool too; it is not a dependency.
             identity = inspect_macho(binary, "-D")[1:]
@@ -60,10 +69,9 @@ def bundle(app):
                 subprocess.run(["install_name_tool", "-id", "@rpath/" + binary.name, str(binary)], check=True)
                 resign(binary)
                 continue
-            source = Path(dependency)
             if not source.is_file():
                 raise RuntimeError(f"Missing dylib dependency of {binary}: {source}")
-            if dependency not in copied:
+            if source not in copied:
                 digest = hashlib.sha256(source.read_bytes()).hexdigest()
                 if source.name in identities and identities[source.name] != digest:
                     raise RuntimeError(f"Conflicting dylibs named {source.name}")
@@ -73,9 +81,10 @@ def bundle(app):
                 if not destination.exists():
                     shutil.copy2(source, destination)
                     destination.chmod(destination.stat().st_mode | 0o200)
+                    origins[destination] = source
                     queue.append(destination)
-                copied[dependency] = destination
-            relative = os.path.relpath(copied[dependency], binary.parent)
+                copied[source] = destination
+            relative = os.path.relpath(copied[source], binary.parent)
             changes.extend(["-change", dependency, "@loader_path/" + relative])
         if changes:
             binary.chmod(binary.stat().st_mode | 0o200)

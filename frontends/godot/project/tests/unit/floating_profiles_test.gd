@@ -9,6 +9,11 @@ func test_four_distinct_fold_and_orientation_profiles() -> void:
 	for size in SIZES: keys[Profiles.key(size)] = true
 	expect(keys.size() == 4, "Cover/inner and portrait/landscape each select a separate profile")
 	expect(Profiles.path("user://buttons.conf", Vector2i.ZERO) == "user://buttons.conf", "Desktop retains its regular layout file")
+	# scene-core's floating_profile, shared with GPUI.
+	expect(Profiles.key(Vector2i(1080, 2520)) == "1080x2520" and Profiles.key(Vector2i(2520, 1080)) == "2520x1080", "The key names the oriented display")
+	expect(Profiles.path("user://buttons.conf", Vector2i(2520, 1080)) == "user://buttons.conf.display-2520x1080", "Each display profile has its own file")
+	expect(FloatingButtonLayout.profile_seed("user://buttons.conf", Vector2i(1080, 2520)) == "user://buttons.conf", "A new display profile seeds from the default layout")
+	expect(FloatingButtonLayout.profile_seed("user://buttons.conf", Vector2i.ZERO).is_empty(), "The default layout never seeds itself")
 
 func test_profiles_restore_anchors_and_cancel_cross_screen_drag() -> void:
 	var base := cache_directory().path_join("floating-profile-unit-%d-%d.conf" % [OS.get_process_id(), Time.get_ticks_usec()])
@@ -47,3 +52,42 @@ func test_profiles_restore_anchors_and_cancel_cross_screen_drag() -> void:
 	floating.free()
 	DirAccess.remove_absolute(base)
 	for size in SIZES: DirAccess.remove_absolute(Profiles.path(base, size))
+
+
+func test_settle_tween_keeps_embedded_catcher_aligned() -> void:
+	var root: Window = Engine.get_main_loop().root
+	var prior_embed := root.gui_embed_subwindows
+	var base := cache_directory().path_join("floating-catcher-settle-%d-%d.conf" % [OS.get_process_id(), Time.get_ticks_usec()])
+	root.gui_embed_subwindows = true
+	var floating := Floating.new()
+	floating.preferences_path = base
+	floating.display_size_provider = func(): return Vector2i.ZERO
+	floating.animate_layout = true
+	root.add_child(floating)
+	var button := Button.new()
+	floating.add("mic", button, Vector2(.8, .8))
+	var home: Vector2 = floating.targets["mic"]
+	var free_area := floating.area()
+	var shifted := (home - Vector2(80, 0)).clamp(free_area.position, (free_area.end - button.size).max(free_area.position))
+	button.position = shifted
+	floating._gesture = {"id": "mic", "dragging": false, "moved": true, "at": 0, "can_move": true, "double_hold": false}
+	floating._finish(true)
+	floating._process_body(0.016)
+	expect(floating.is_processing(), "Process stays active while a settle tween moves a floating button")
+	var catcher: Window = floating._catchers.get("mic")
+	var tween: Tween = floating._returns.get("mic", {}).get("tween")
+	expect(catcher != null and tween != null and tween.is_valid(), "Embedded catcher and settle tween are active")
+	if catcher != null and tween != null and tween.is_valid():
+		tween.custom_step(0.10)
+		floating._process_body(0.016)
+		expect(catcher.position == Vector2i(button.get_global_rect().position.floor()), "Embedded catcher tracks the button during settle")
+		tween.custom_step(0.15)
+		tween.custom_step(0.25)
+		expect(not floating._returns.has("mic"), "Finished settle tween clears its return state")
+		expect(catcher.position == Vector2i(button.get_global_rect().position.floor()), "Embedded catcher lands on the settled button position")
+		floating._process_body(0.016)
+		expect(not floating.is_processing(), "Process stops once the settle tween finishes")
+	floating._stop_return("mic")
+	floating.free()
+	root.gui_embed_subwindows = prior_embed
+	DirAccess.remove_absolute(base)

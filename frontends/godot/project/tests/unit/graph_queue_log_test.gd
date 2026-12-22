@@ -62,10 +62,18 @@ func test_connection_inspector_updates_in_place_and_excludes_other_wires() -> vo
 	expect(inspector.rows.size() == 1 and inspector.summary.text.contains("pane t1"), "Wire inspector shows only its connection with public pane names")
 	expect(inspector.events.get_root().get_first_child().get_text(0) == "queued in Graffitty", "Pending delivery starts unchecked")
 	expect(g.queues["t2"].size() == 1, "Opening the inspector does not consume input")
+	inspector._prepare_delete([])
+	var pending_token: String = inspector.delete_params.get("all_token", "")
+	expect(not pending_token.is_empty(), "Pending deletion captures the live connection's token")
 	g.ack("t2", sent.result.event_id, "delivered")
 	inspector.refresh()
 	expect(inspector.rows.is_empty(), "Delivered event leaves the pending tab")
 	inspector._change_tab(false)
+	inspector._prepare_delete([])
+	var history_scope: Dictionary = inspector.last_snapshot.by_edge[key].delete_scope
+	expect(inspector.delete_params.get("all_token") == history_scope.history_token, "History uses the finished set")
+	inspector._prepare_delete([sent.result.event_id])
+	expect(not inspector.delete_params.has("all_token") and not inspector.delete_params.has("all_count"), "Selected deletion uses only IDs")
 	var item := inspector.events.get_root().get_first_child()
 	expect(item.get_text(0) == "sent to receiver" and item.collapsed, "History starts with a collapsed delivery")
 	item.collapsed = false

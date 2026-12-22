@@ -41,8 +41,8 @@ use libghostty_vt::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::font::Fonts;
-use crate::elastic_gesture::{PAN_TO_PIXELS, PanPhases, clock};
-use crate::scroll::{ElasticConfig, ElasticGesture, PIXELS_PER_ROW, ScrollGesture, Scroller};
+use crate::elastic_gesture::{PanPhases, clock};
+use crate::scroll::{ElasticGesture, PIXELS_PER_ROW, ScrollGesture, Scroller};
 use crate::input::{Input, MouseGeometry, event_mods, is_ime_commit, typing_unicode};
 use crate::plugin;
 use crate::pty::{Drained, Pty, Writer};
@@ -299,6 +299,9 @@ impl Terminal {
             self.base_mut().queue_redraw();
         }
         if !active {
+            if self.state.as_ref().is_some_and(|st| st.refresh_held) {
+                self.apply_held();
+            }
             self.clear_preedit();
             self.sync_terminal_key_focus(false);
         }
@@ -392,7 +395,7 @@ impl Terminal {
         }
         let Some(commit) = update.commit.take() else { return };
         if st.holds() {
-            st.hold(Held::Scene(commit));
+            self.hold(Held::Scene(commit));
         } else {
             self.apply_scene(commit);
         }
@@ -594,7 +597,7 @@ impl Terminal {
             return;
         };
         if st.holds() {
-            st.hold(Held::Presentation(data, columns, rows));
+            self.hold(Held::Presentation(data, columns, rows));
         } else {
             self.apply_presentation(data.as_slice(), columns, rows);
         }
@@ -627,7 +630,7 @@ impl Terminal {
             return;
         };
         if st.holds() {
-            st.hold(Held::Stream { data, columns, rows, reset, exited });
+            self.hold(Held::Stream { data, columns, rows, reset, exited });
         } else {
             self.apply_stream(data.as_slice(), columns, rows, reset, exited);
         }
@@ -1345,6 +1348,25 @@ impl Terminal {
         })
     }
 
+    /// Grid size changes this terminal has applied (`drawn_at_new_size`).
+    #[func]
+    fn get_resize_count(&self) -> i64 {
+        self.state.as_ref().map_or(0, |st| st.repaint.resizes() as i64)
+    }
+
+    /// The grid changed size since it had `resizes` changes, and shows that
+    /// size: a shell's reflow at once, a full-screen program's own repaint,
+    /// or one that shows content again on a primary screen the resize emptied
+    /// (terminal-core `repaint`, workspace-core `slide_content::Drawn`).
+    #[func]
+    fn drawn_at_new_size(&self, resizes: i64) -> bool {
+        self.state.as_ref().is_some_and(|st| graffitty_workspace_core::slide_content::Drawn {
+            resized: st.repaint.resizes() as i64 > resizes,
+            since_resize: st.repaint.drawn_since_resize(),
+            redraws: st.repaint.needs_repaint(&st.vt),
+        }.at_new_size())
+    }
+
     /// Draw the in-progress IME text with the terminal's own font, baseline,
     /// cell metrics, and dotted underline.
     ///
@@ -1942,6 +1964,11 @@ impl Terminal {
             family,
             self.font_fallbacks.clone(),
         );
+    }
+
+    #[func]
+    fn default_hyperlink_pattern() -> GString {
+        GString::from(graffitty_client_core::effects::DEFAULT_HYPERLINK_PATTERN)
     }
 
     #[func]
@@ -2818,6 +2845,8 @@ impl Terminal {
         self.awaiting_remote_scene = false;
         let output_received = !commit.text.is_empty() || commit.terminal.is_some();
         let pending = st.writer.suspend();
+        // Before a snapshot replaces the screen: whether the old one showed content.
+        st.repaint.note_size((st.geo.cols, st.geo.rows), (commit.update.columns, commit.update.rows), &st.vt);
         if let Some(prepared) = commit.terminal.take() {
             let mut vt = prepared.adopt();
             let distance = st.vt.scrollbar().map(|b| b.total.saturating_sub(b.len).saturating_sub(b.offset)).unwrap_or(0);
@@ -2833,7 +2862,7 @@ impl Terminal {
             vt.scroll_viewport(ScrollViewport::Bottom);
             if distance > 0 { vt.scroll_viewport(ScrollViewport::Delta(-(distance as isize))); }
             st.vt = vt;
-            st.integration = Integration::default();
+            st.integration.reset_vt();
             st.install_replica_callbacks();
         }
         st.geo.cols = commit.update.columns;
@@ -2852,6 +2881,7 @@ impl Terminal {
         st.scene_budget = self.render_image_budget.min(commit.update.limits.storage_bytes() as usize);
         let just_exited = commit.update.exited && !st.exited;
         st.exited = commit.update.exited;
+        st.repaint.note_output(!commit.text.is_empty(), &st.vt, st.geo.cols, st.geo.rows);
         st.integration.notification = None;
         st.integration.notification_commands.clear();
         st.writer.restore(pending);
@@ -2873,6 +2903,7 @@ impl Terminal {
         };
         let cols = columns.clamp(1, 500) as u16;
         let rows = rows.clamp(1, 300) as u16;
+        st.repaint.note_size((st.geo.cols, st.geo.rows), (cols, rows), &st.vt);
         if st.geo.cols != cols || st.geo.rows != rows {
             st.geo.cols = cols;
             st.geo.rows = rows;
@@ -2884,6 +2915,7 @@ impl Terminal {
         }
         st.progress.feed(data);
         st.vt.vt_write(data);
+        st.repaint.note_output(!data.is_empty(), &st.vt, st.geo.cols, st.geo.rows);
         st.ui_state_dirty = true;
         st.needs_paint = true;
     }
@@ -2895,11 +2927,13 @@ impl Terminal {
         let pending = st.writer.suspend();
         let cols = columns.clamp(1, 500) as u16;
         let rows = rows.clamp(1, 300) as u16;
+        // Before a reset clears the screen: whether the old one showed content.
+        st.repaint.note_size((st.geo.cols, st.geo.rows), (cols, rows), &st.vt);
         if reset {
             st.scroll_fraction = 0.0;
             st.pending_scroll = 0.0;
             st.vt.reset();
-            st.integration = Integration::default();
+            st.integration.reset_vt();
             st.progress = crate::progress::Progress::new();
             st.kitty_images.clear();
             // Native scene replicas keep placements and textures separately
@@ -2937,6 +2971,7 @@ impl Terminal {
         if !data.is_empty() { st.writer.output_received(); }
         let just_exited = exited && !st.exited;
         st.exited = exited;
+        st.repaint.note_output(!data.is_empty(), &st.vt, st.geo.cols, st.geo.rows);
         st.ui_state_dirty = true;
         st.needs_paint = true;
         if just_exited {
@@ -2946,6 +2981,29 @@ impl Terminal {
                 "emit_signal",
                 &["exited".to_variant(), (-1_i64).to_variant()],
             );
+        }
+    }
+
+    fn hold(&mut self, update: Held) {
+        // Rough per-update overhead; an adopted terminal carries a full screen.
+        let Some(st) = self.state.as_mut() else { return };
+        let bytes = match &update {
+            Held::Presentation(data, ..) | Held::Stream { data, .. } => data.len(),
+            Held::Scene(commit) => commit.held_bytes(),
+        };
+        st.held_bytes = st.held_bytes.saturating_add(256).saturating_add(bytes);
+        if st.held_bytes > HELD_LIMIT {
+            st.refresh_held = true;
+        }
+        if st.held.is_empty() {
+            // The status line reports waiting output.
+            st.ui_state_dirty = true;
+            st.needs_paint = true;
+        }
+        st.held.push(update);
+        // Inactive panes have no process callback to perform a scheduled refresh.
+        if st.refresh_held && !self.render_active {
+            self.apply_held();
         }
     }
 
@@ -3551,21 +3609,22 @@ impl Terminal {
                 let rows = yoff * st.options.scroll_multiplier / PIXELS_PER_ROW;
                 let max = bar.total.saturating_sub(bar.len) as usize;
                 let (from, pulled) = (bar.offset as f64 + st.scroll_fraction, st.elastic.elastic.stretch());
-                let (mut top, mut fraction, unused) =
-                    crate::scroll::position(bar.offset as usize, st.scroll_fraction, rows, max);
-                if let Some((momentum, time)) = phased {
-                    let scroller = Scroller {
-                        offset: (top as f64 + fraction) * PIXELS_PER_ROW,
-                        max: max as f64 * PIXELS_PER_ROW,
-                        bounds: f64::from(st.geo.rows) * PIXELS_PER_ROW,
-                    };
-                    st.elastic.elastic.update(-rows * PIXELS_PER_ROW, unused * PIXELS_PER_ROW, time, clock(), momentum, scroller);
-                    // Scrolling away from a pulled edge first lets the pull go.
-                    let back = st.elastic.elastic.reconcile(scroller);
-                    if back != 0.0 {
-                        (top, fraction, _) = crate::scroll::position(top, fraction, back / PIXELS_PER_ROW, max);
-                    }
-                }
+                let (top, fraction) = if let Some((momentum, time)) = phased {
+                    // The enclosing scroll() handles begin/end even on zero-delta events.
+                    let gesture = ScrollGesture { momentum, time: Some(time), ..Default::default() };
+                    let position = st.elastic.scroll(
+                        from * PIXELS_PER_ROW,
+                        max as f64 * PIXELS_PER_ROW,
+                        f64::from(st.geo.rows) * PIXELS_PER_ROW,
+                        -rows * PIXELS_PER_ROW,
+                        Some(gesture),
+                        clock(),
+                    ) / PIXELS_PER_ROW;
+                    (position.floor() as usize, position.fract())
+                } else {
+                    let (top, fraction, _) = crate::scroll::position(bar.offset as usize, st.scroll_fraction, rows, max);
+                    (top, fraction)
+                };
                 st.vt.scroll_viewport(ScrollViewport::Row(top));
                 st.scroll_fraction = fraction;
                 st.pending_scroll = 0.0;
@@ -3648,7 +3707,7 @@ impl Terminal {
             (Some(travel), Some(st)) if st.geo.cell_h > 0.0 => {
                 f64::from(travel.y) / f64::from(st.geo.cell_h) * PIXELS_PER_ROW / st.options.scroll_multiplier.max(1e-6)
             }
-            _ => f64::from(-pan.get_delta().y) * PAN_TO_PIXELS,
+            _ => f64::from(-pan.get_delta().y),
         };
         let gesture = self.pan_gesture(pan);
         let scrolled = self.scroll(yoff, true, mods, pan.get_position(), gesture);
@@ -4015,6 +4074,9 @@ struct State {
     selection: crate::selection::SelectionColors,
     cursor_shape: i32,
     remote_revision: u64,
+    /// Whether the program has drawn since the grid last changed size: a
+    /// slide keeps a resized pane's earlier frame until then.
+    repaint: graffitty_terminal_core::repaint::ResizeRepaint,
     needs_paint: bool,
     /// Semantic invalidation is separate from repainting (blink, selection, IME).
     /// Remains observable while hidden, without repeatedly querying the VT.
@@ -4048,26 +4110,6 @@ impl State {
     /// Updates also wait behind ones already held, so they apply in order.
     fn holds(&self) -> bool {
         self.frozen() || !self.held.is_empty()
-    }
-
-    fn hold(&mut self, update: Held) {
-        // Rough per-update overhead; an adopted terminal carries a full screen.
-        self.held_bytes += 256
-            + match &update {
-                Held::Presentation(data, ..) | Held::Stream { data, .. } => data.len(),
-                Held::Scene(commit) => {
-                    commit.text.len() + if commit.terminal.is_some() { 1 << 20 } else { 0 }
-                }
-            };
-        if self.held_bytes > HELD_LIMIT {
-            self.refresh_held = true;
-        }
-        if self.held.is_empty() {
-            // The status line reports waiting output.
-            self.ui_state_dirty = true;
-            self.needs_paint = true;
-        }
-        self.held.push(update);
     }
 
     fn modal_mode(&self) -> Option<&'static str> {
@@ -4335,7 +4377,7 @@ impl State {
             local_mouse_buttons: Default::default(),
             pending_scroll: 0.0,
             scroll_fraction: 0.0,
-            elastic: ElasticGesture::new(ElasticConfig::terminal()),
+            elastic: ElasticGesture::default(),
             pan_phases: PanPhases::default(),
             touch_scrolled: None,
             last_scroll: None,
@@ -4376,6 +4418,7 @@ impl State {
             theme,
             scheme,
             remote_revision: 1,
+            repaint: Default::default(),
             needs_paint: true,
             ui_state_dirty: true,
             pixel_grid: PixelGrid::default(),
@@ -5615,8 +5658,7 @@ impl State {
                     // cursor splits into plain characters, like ghostty.
                     let run_cell = (self.ligatures || (!self.server_font && !self.options.font_features.is_empty()))
                         && n == 1
-                        && (0x20..=0x7e).contains(&(graphemes[0] as u32))
-                        && !at_cursor
+                        && graffitty_terminal_core::text_runs::can_join_ascii(graphemes[0] as u32, at_cursor)
                         && self
                             .fonts
                             .resolve_index(graphemes[0] as u32, style, || false)
@@ -6321,6 +6363,15 @@ struct Integration {
     remote_clipboard_ticket: Option<i64>,
 }
 impl Integration {
+    /// Reset VT-derived integration state while preserving server-routed clipboard sessions.
+    fn reset_vt(&mut self) {
+        self.observer = Default::default();
+        self.title_stack.clear();
+        self.notification = None;
+        self.pointers = Default::default();
+        self.inline_images = Default::default();
+        self.notification_commands.clear();
+    }
     fn clipboard_operation(&mut self, operation: graffitty_protocol::clipboard::Operation, read_policy: i32, write_enabled: bool) -> String {
         use graffitty_protocol::clipboard::Operation;
         match operation {
@@ -6482,5 +6533,36 @@ fn pointer_shape(name: &str) -> godot::classes::control::CursorShape {
         "nwse-resize" => C::FDIAGSIZE,
         "default" => C::ARROW,
         _ => C::IBEAM,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_vt_clears_vt_state_without_dropping_remote_clipboard_session() {
+        let mut integration = Integration::default();
+        integration.title_stack.push("shell".into());
+        integration.notification = Some(("title".into(), "body".into()));
+        integration.notification_commands.push("i=1:hello".into());
+        integration.pointers.apply(false, "pointer");
+        integration.clipboard_request = Some((7, b'c', true));
+        integration.announce_clipboard = true;
+        integration.extended_read = Some((false, vec!["text/plain".into()]));
+        integration.clipboard_generation = 4;
+        integration.remote_clipboard_ticket = Some(9);
+
+        integration.reset_vt();
+
+        assert!(integration.title_stack.is_empty());
+        assert!(integration.notification.is_none());
+        assert!(integration.notification_commands.is_empty());
+        assert_eq!(integration.pointers.current(false), "");
+        assert_eq!(integration.clipboard_request, Some((7, b'c', true)));
+        assert!(integration.announce_clipboard);
+        assert_eq!(integration.extended_read, Some((false, vec!["text/plain".into()])));
+        assert_eq!(integration.clipboard_generation, 4);
+        assert_eq!(integration.remote_clipboard_ticket, Some(9));
     }
 }

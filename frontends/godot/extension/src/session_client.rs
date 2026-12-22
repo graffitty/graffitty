@@ -141,7 +141,7 @@ impl SessionClient {
                     let session = header["session"].as_u64().context("Missing terminal input session")?;
                     connection.input(graffitty_protocol::SessionId(session), data.to_vec())?;
                 } else {
-                    ensure!(header["type"] == "rpc" && matches!(header["method"].as_str(), Some("dictation.append" | "dictation.live.append")), "Unsupported binary session request");
+                    ensure!(header["type"] == "rpc" && header["method"] == "dictation.live.append", "Unsupported binary session request");
                     connection.binary(header, data.to_vec())?;
                 }
             }

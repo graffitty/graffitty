@@ -152,7 +152,7 @@ func check_manual_takeover(host: Node, path: String) -> void:
 			# Resume so the public navigation method must interrupt on its own.
 			world.fx_camera.resume_projection()
 			match action:
-				"pan": view.pan_workspace(Vector2(100, 60) * (0.03 if OS.get_name() == "macOS" else 1.0), view.size * .5)
+				"pan": view.pan_workspace(Vector2(100, 60), view.size * .5)
 				"zoom": view.zoom_workspace(.7, view.size * .5)
 				"pinch": view.pinch_workspace(view.size * .5, view.size * .5 + Vector2(60, 40), .7)
 			var manual := displayed_points(world)

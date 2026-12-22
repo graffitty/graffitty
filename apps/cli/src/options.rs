@@ -43,6 +43,8 @@ pub enum Command {
     Remote(Remote),
     /// Set up what Graffitty adds to other programs: agent hooks and shell completions.
     Integrate(Integration),
+    /// Launch an agent with Graffitty messaging in the current pane.
+    Agent(AgentGroup),
     /// Serve MCP over stdio using the current workspace capability.
     Mcp,
     /// Print a bundled agent skill; omit the name to list them.
@@ -183,11 +185,12 @@ impl Command {
             Self::Node(a) => W::Node(a),
             Self::Effects(a) => W::Effects(a),
             Self::Checkpoint(a) => W::Checkpoint(a),
-            Self::Server(Server { command: Some(ServerCommand::Restart), .. }) => W::RestartServer,
+            Self::Server(Server { command: Some(ServerCommand::Restart(args)), .. }) => W::RestartServer(args),
             Self::Server(Server { command: Some(ServerCommand::Stop(args)), .. }) => W::StopServer(args),
             Self::Server(a) => W::Server(a.options),
             Self::Remote(a) => W::Remote(a),
             Self::Integrate(a) => W::Integrate(a),
+            Self::Agent(a) => W::Agent(a),
             Self::Mcp => W::Mcp,
             Self::Skill(a) => W::Skill(a),
             Self::Identify => W::Identify,
@@ -266,7 +269,7 @@ pub enum WorkspaceCommand {
     /// Run the headless session server.
     Server(graffitty_server::Options),
     /// Restart the local session server; its terminals keep running.
-    RestartServer,
+    RestartServer(RestartServer),
     StopServer(StopServer),
     /// Display images using the Kitty graphics protocol (kitten icat compatible).
     Icat(crate::icat::Options),
@@ -290,6 +293,8 @@ pub enum WorkspaceCommand {
     GetText(GetText),
     /// Set up what Graffitty adds to other programs: agent hooks and shell completions.
     Integrate(Integration),
+    /// Launch an agent with Graffitty messaging in the current pane.
+    Agent(AgentGroup),
     /// Inspect and edit terminal connections.
     Graph(Graph),
     /// Send a message along an allowed graph connection.
@@ -352,8 +357,7 @@ pub struct SelfManage {
 }
 #[derive(Subcommands)]
 pub enum SelfCommand {
-    /// Install the latest release (or --version) in place of this one.
-    /// Terminals keep running; open windows reopen on the new version.
+    /// Install the release, hand off running terminals to the new server and reopen windows.
     Update(SelfUpdate),
 }
 #[derive(Args)]
@@ -361,6 +365,9 @@ pub struct SelfUpdate {
     /// Release tag to install, such as v0.2.0 (default: the latest release).
     #[usage(long)]
     pub version: Option<String>,
+    /// Install files only. Run `gft server restart --relaunch` later to switch sessions.
+    #[usage(long)]
+    pub install_only: bool,
 }
 
 #[derive(Args)]
@@ -391,6 +398,8 @@ pub struct Update {
 }
 #[derive(Subcommands)]
 pub enum UpdateCommand {
+    /// Refresh an installed official world when its release is newer.
+    Worlds,
     /// Run before replacing files that a running Graffitty locks (Windows).
     /// Saves a checkpoint, closes the windows, and leaves the terminals running.
     Prepare,
@@ -406,6 +415,8 @@ pub struct Internal {
 }
 #[derive(Subcommands)]
 pub enum InternalCommand {
+    /// Signal a turn on the corresponding AGY conversation.
+    AgyHook,
     /// Terminal input for recording demos.
     Terminal(InternalTerminal),
     /// Forward a provider lifecycle event from stdin to the existing server.
@@ -526,6 +537,28 @@ pub struct NewSession {
 }
 
 #[derive(Args)]
+pub struct AgentGroup {
+    #[usage(subcommand)]
+    pub command: AgentCommand,
+}
+
+#[derive(Subcommands)]
+pub enum AgentCommand {
+    /// Start the interactive client in this pane. Use agy for Antigravity.
+    Run(AgentRun),
+}
+
+#[derive(Args)]
+pub struct AgentRun {
+    /// Start or reuse the shared server and connect the client to this pane.
+    #[usage(choices("agy"))]
+    pub provider: String,
+    /// Use the same absolute profile path as gft integrate agent agy.
+    #[usage(long)]
+    pub home: Option<String>,
+}
+
+#[derive(Args)]
 pub struct Integration {
     #[usage(subcommand)]
     pub command: IntegrationCommand,
@@ -533,7 +566,7 @@ pub struct Integration {
 
 #[derive(Subcommands)]
 pub enum IntegrationCommand {
-    /// Preview one-time hook setup for an agent; use --apply to write or --status to inspect.
+    /// Preview, install, check or remove an agent integration.
     Agent(Integrate),
     /// Manage shell completions for Graffitty.
     Completion(Completion),
@@ -616,7 +649,9 @@ pub enum TilingCommand {
     Split(Split),
     /// Rebalance all sibling tiles equally.
     BalanceSizes,
-    /// Show the main area or the overview including stashed panes.
+    /// Expand the focused tile to Main View or restore the original split.
+    ExpandPaneToMainView,
+    /// Show Main View or the overview including stashed panes.
     View(SpaceView),
     /// Open a terminal beside the focused pane using the selected split.
     NewWindow,
@@ -661,9 +696,15 @@ pub struct Server {
 #[derive(Subcommands)]
 pub enum ServerCommand {
     /// Restart the local session server; its terminals keep running.
-    Restart,
+    Restart(RestartServer),
     /// Stop the local server. Active sessions require --kill-sessions.
     Stop(StopServer),
+}
+#[derive(Args)]
+pub struct RestartServer {
+    /// Reopen local windows after an app upgrade so they load the new resources.
+    #[usage(long)]
+    pub relaunch: bool,
 }
 #[derive(Args)]
 pub struct StopServer {
@@ -690,11 +731,17 @@ pub struct CheckpointTag {
 }
 #[derive(Args)]
 pub struct CheckpointSave {
+    /// Save a remote capture without inspecting local processes or shell settings.
+    #[usage(long)]
+    pub remote: bool,
     #[usage(flatten)]
     pub selection: CheckpointTag,
-    /// Internal layout capture supplied by the native menu.
+    /// Internal layout capture supplied by tests or remote callers.
     #[usage(long)]
     pub input: Option<String>,
+    /// Open-window geometry and camera overlays supplied by the native menu.
+    #[usage(long)]
+    pub presentations: Option<String>,
     /// The process list captured with --input, as
     /// `ps -ax -o pid=,ppid=,pgid=,tpgid=,tty=,state=,lstart=,comm=` prints it;
     /// omitted: this computer's processes.
@@ -705,19 +752,22 @@ pub struct CheckpointSave {
     /// then. Automatic saves use this.
     #[usage(long)]
     pub rolling: Option<u64>,
+    /// Internal: count what --input would save, agents included, without
+    /// writing. The server uses this for its checkpoint menu preview.
+    #[usage(long)]
+    pub preview: bool,
 }
 #[derive(Args)]
 pub struct CheckpointRestore {
+    /// Prepare for a remote owner using its paths and ordinary shell panes.
+    #[usage(long)]
+    pub remote: bool,
     #[usage(flatten)]
     pub selection: CheckpointTag,
     /// History index (0 is newest) or a checkpoint file path.
     #[usage(long, default = "0")]
     pub checkpoint: String,
-    /// Native frontend to start when no Graffitty app is running (a running
-    /// app restores into one new window instead); omitted uses the standard GUI.
-    #[usage(long)]
-    pub frontend: Option<String>,
-    /// Prepare a validated restore document without launching a window.
+    /// Prepare a validated restore document without creating sessions.
     #[usage(long)]
     pub prepare_only: bool,
 }
@@ -884,7 +934,7 @@ pub struct GetText {
 }
 #[derive(Args)]
 pub struct Integrate {
-    #[usage(choices("claude", "codex", "opencode", "pi"))]
+    #[usage(choices("claude", "codex", "opencode", "pi", "agy", "antigravity"))]
     pub provider: String,
     /// Apply the displayed changes (default is a read-only preview).
     #[usage(long)]
@@ -892,7 +942,10 @@ pub struct Integrate {
     /// Inspect installation health without changing files; exits 1 if not ready.
     #[usage(long)]
     pub status: bool,
-    /// Remove only Graffitty's hooks from the selected provider home.
+    /// Override the agent’s configuration directory (absolute path).
+    #[usage(long)]
+    pub home: Option<String>,
+    /// Remove only the selected Graffitty integration.
     #[usage(long)]
     pub remove: bool,
 }
@@ -1597,6 +1650,7 @@ impl WorkspaceCommand {
                     TilingCommand::Move(a) => ("move", json!({"direction":a.direction})),
                     TilingCommand::JoinWith(a) => ("join-with", json!({"direction":a.direction})),
                     TilingCommand::Split(a) => ("split", json!({"orientation":a.orientation})),
+                    TilingCommand::ExpandPaneToMainView => ("expand-pane-to-main-view", json!({})),
                     TilingCommand::BalanceSizes => ("balance-sizes", json!({})),
                     TilingCommand::View(a) => ("view", json!({"mode":a.mode})),
                     TilingCommand::NewWindow => ("new-window", json!({})),
@@ -1746,7 +1800,7 @@ impl WorkspaceCommand {
             | Self::Put(_)
             | Self::Server(_)
             | Self::Gui(_)
-            | Self::RestartServer
+            | Self::RestartServer(_)
             | Self::StopServer(_)
             | Self::Icat(_)
             | Self::ListSessions(_)
@@ -1760,6 +1814,7 @@ impl WorkspaceCommand {
             | Self::World(_)
             | Self::Remote(_)
             | Self::Checkpoint(_)
+            | Self::Agent(_)
             | Self::Integrate(_)
             | Self::Node(_)
             | Self::Internal(_)
@@ -1935,6 +1990,32 @@ mod tests {
         assert!(place_created(&beside, &json!({"error": {"code": "x"}})).is_none(), "failed creation is not placed");
         let bad = new(Placement { size: Some("big".into()), ..Placement::default() });
         assert!(bad.request().is_err(), "bad placement is rejected before creating a pane");
+    }
+
+    #[test]
+    fn self_update_and_server_restart_flags_parse() {
+        let parse = |args: &[&str]| {
+            let argv: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+            App::parse_from(&argv).unwrap().command.into_workspace()
+        };
+        let default = match parse(&["self", "update"]) {
+            WorkspaceCommand::SelfManage(SelfManage { command: SelfCommand::Update(update) }) => update,
+            _ => unreachable!(),
+        };
+        assert_eq!(default.version, None);
+        assert!(!default.install_only);
+
+        let staged = match parse(&["self", "update", "--version", "v0.2.0", "--install-only"]) {
+            WorkspaceCommand::SelfManage(SelfManage { command: SelfCommand::Update(update) }) => update,
+            _ => unreachable!(),
+        };
+        assert_eq!(staged.version.as_deref(), Some("v0.2.0"));
+        assert!(staged.install_only);
+
+        match parse(&["server", "restart", "--relaunch"]) {
+            WorkspaceCommand::RestartServer(args) => assert!(args.relaunch),
+            _ => unreachable!(),
+        }
     }
 }
 

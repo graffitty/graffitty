@@ -104,7 +104,7 @@ func exercise_selectors(terminal) -> bool:
 		else: world._fx_step(.05)
 	if not check(is_equal_approx(world.fx_camera.target_zoom, 1.0), "Held camera stays neutral despite typing"): return false
 	if not check(float(world.fx_mat.get_shader_parameter("ripple")) < .001, "Held ripple fades out in the actual sheet shader"): return false
-	if not check(host.workspace_view._pane_zoom.remaining <= 0.0, "Held pane zoom stays idle"): return false
+	if not check(host.workspace_view._pane_zoom.remaining() <= 0.0, "Held pane zoom stays idle"): return false
 	if not check(host.workspace_view.physics_typing, "Functional pane physics typing pin stays active"): return false
 	var off: Callable = Actions.disable().call(host)
 	bursts = effects_overlay.burst_count

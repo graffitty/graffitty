@@ -148,31 +148,6 @@ mod tests {
         );
     }
 }
-/// Encode the event clock for the pinned Ghostty 0.2.2 selection ABI. Its
-/// Windows `instantFromNs` stores the value directly in a QPC timestamp,
-/// while `Instant.since` converts QPC ticks to nanoseconds.
-///
-/// Intervals remain ordinary Durations; only absolute event timestamps need
-/// this workaround.
-pub fn gesture_event_time(elapsed: std::time::Duration) -> std::time::Duration {
-    #[cfg(windows)]
-    {
-        use std::sync::OnceLock;
-        #[link(name = "kernel32")]
-        unsafe extern "system" { fn QueryPerformanceFrequency(value: *mut i64) -> i32; }
-        static FREQUENCY: OnceLock<u64> = OnceLock::new();
-        let frequency = *FREQUENCY.get_or_init(|| {
-            let mut value = 0;
-            assert!(unsafe { QueryPerformanceFrequency(&mut value) } != 0 && value > 0);
-            value as u64
-        });
-        let ticks = elapsed.as_nanos().saturating_mul(u128::from(frequency)) / 1_000_000_000;
-        std::time::Duration::from_nanos(ticks.min(u128::from(u64::MAX)) as u64)
-    }
-    #[cfg(not(windows))]
-    { elapsed }
-}
-
 #[test]
 fn gesture_clock_keeps_double_clicks_and_expires_late_presses() {
     use libghostty_vt::selection::gesture::{Gesture, PressEvent, ReleaseEvent};
@@ -186,7 +161,7 @@ fn gesture_clock_keeps_double_clicks_and_expires_late_presses() {
         let selection = PressEvent::new().unwrap()
             .set_repeat_interval(Duration::from_millis(500)).unwrap()
             .set_repeat_distance(10.).unwrap()
-            .set_time(gesture_event_time(Duration::from_millis(millis))).unwrap()
+            .set_time(Duration::from_millis(millis)).unwrap()
             .set_position(25., 10.).unwrap()
             .apply(&mut gesture, &terminal, point).unwrap();
         terminal.set_selection(selection.as_ref()).unwrap();

@@ -64,6 +64,9 @@ pub fn apply(server: &mut Server, client: &mut Client, target: &str) -> Result<V
     }
     send(client, json!({"type":"session_switched", "workspace":server.workspaces.id(name)}))?;
     // A frontend switching sessions is now showing this one.
-    if client.session_switch { server.last_viewed = Some(name.into()); }
+    if client.session_switch {
+        server.viewer_workspaces.insert(client.frontend_client, key.clone());
+        server.last_viewed = Some(name.into());
+    }
     Ok(crate::session_management::description(server, name))
 }

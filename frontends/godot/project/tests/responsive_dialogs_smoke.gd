@@ -26,7 +26,7 @@ func _run() -> void:
 	var kill: Button
 	if local_close:
 		# Added after the shared policy first runs, as in the real close dialog.
-		kill = dialog.add_button("Kill Server", false, "close_server")
+		kill = preload("res://scenes/DialogActionLayout.gd").add_kill_server(dialog)
 		dialog.dialog_text = "Detach keeps every session running for later. Kill Server ends every session on this computer, including detached sessions."
 	preload("res://scenes/DialogActionLayout.gd").popup_centered(dialog,
 		Vector2i(640 if local_close else 420, 180 if local_close else 140))
@@ -63,7 +63,7 @@ func _run() -> void:
 			check(dialog.get_label().get_global_rect().end.y <= flow.global_position.y, "Warning text stays above the action rows")
 			check(rows.size() == 1 if area.size.x == wide_width else true, "Wide dialogs keep actions in one row")
 			check(rows.size() > 1 if area.size.x == 296 and local_close else true, "Narrow dialogs wrap whole buttons onto multiple rows")
-			check(flow.get_child(-1) == dialog.get_cancel_button(), "Cancel remains last")
+			check(flow.get_child(-1) == dialog.get_ok_button() and flow.get_child(0) == dialog.get_cancel_button(), "Cancel starts the row and the primary action ends it")
 			check(dialog.get_cancel_button().has_focus(), "Resizing and translating preserve Cancel focus")
 			var evidence := OS.get_environment("GRAFFITTY_TEST_EVIDENCE")
 			if not evidence.is_empty() and locale in ["ko", "fr"] and roundi(area.size.x) in [wide_width, 336] and DisplayServer.get_name() != "headless":

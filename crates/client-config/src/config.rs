@@ -5,8 +5,8 @@
 //! in the frontend's typed settings validators; this layer owns syntax, types,
 //! names, enumerations, colors, menus, rules, and bindings.
 use crate::bindings::{
-    Action, InputConfig, PerOs, Platform, PrefixConfig, ResolvedBindings, Shortcuts,
-    default_bindings,
+    Action, InputConfig, MODAL_ACTIONS, MODAL_MODES, PerOs, Platform, PrefixConfig,
+    ResolvedBindings, Shortcuts, default_bindings, parse_chord, valid_terminal_action,
 };
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -18,6 +18,12 @@ pub const FILE_NAME: &str = "client.toml";
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(transparent)]
 pub struct Color(String);
+
+impl Color {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl<'de> Deserialize<'de> for Color {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -69,7 +75,10 @@ macro_rules! section {
     };
 }
 
-section!(WorldSection { path: String });
+section!(WorldSection {
+    path: String,
+    runtime_dirs: Vec<String>,
+});
 section!(MacosWindow { blur_radius: i64 });
 section!(WindowsWindow {
     blur_material: BlurMaterial
@@ -164,6 +173,7 @@ impl EffectTuning {
 }
 
 section!(EffectProfilesSection {
+    terminal: TerminalEffectsSection,
     profile: String,
     profiles: BTreeMap<String, EffectTuning>,
     camera: EffectCamera,
@@ -174,16 +184,90 @@ section!(EffectProfilesSection {
     // Effects switched off at startup, by effect name (the `ToggleEffect` switches).
     disabled: Vec<String>,
 });
+/// What the active effects profile replaced, key by key (Godot's
+/// EffectProfiles `_replaced`): choosing another profile restores exactly
+/// those values, so edits made elsewhere (Effects…) to other keys survive.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileOverlay {
+    replaced: Vec<(Vec<String>, Option<toml::Value>)>,
+}
+
+fn leaves(table: &toml::Table, prefix: &mut Vec<String>, out: &mut Vec<(Vec<String>, toml::Value)>) {
+    for (key, value) in table {
+        prefix.push(key.clone());
+        match value {
+            toml::Value::Table(inner) => leaves(inner, prefix, out),
+            value => out.push((prefix.clone(), value.clone())),
+        }
+        prefix.pop();
+    }
+}
+
+fn leaf<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+    let (last, parents) = path.split_last()?;
+    let mut table = table;
+    for key in parents {
+        table = table.get(key)?.as_table()?;
+    }
+    table.get(last)
+}
+
+fn set_leaf(table: &mut toml::Table, path: &[String], value: Option<toml::Value>) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let mut table = table;
+    for key in parents {
+        let entry = table.entry(key.clone()).or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let Some(inner) = entry.as_table_mut() else { return };
+        table = inner;
+    }
+    match value {
+        Some(value) => {
+            table.insert(last.clone(), value);
+        }
+        None => {
+            table.remove(last);
+        }
+    }
+}
+
 impl EffectProfilesSection {
+    /// EffectProfiles.apply: restore what the previous profile replaced, then
+    /// overlay `profile` (None for World Default and Off), recording what it
+    /// replaces in `overlay`.
+    pub fn select_profile(&mut self, overlay: &mut ProfileOverlay, profile: Option<&EffectTuning>) {
+        let mut table = toml::Table::try_from(self.tuning()).expect("effect tuning serializes");
+        for (path, previous) in overlay.replaced.drain(..).rev() {
+            set_leaf(&mut table, &path, previous);
+        }
+        if let Some(profile) = profile {
+            let mut options = Vec::new();
+            leaves(&toml::Table::try_from(profile).expect("profile serializes"), &mut Vec::new(), &mut options);
+            for (path, value) in options {
+                overlay.replaced.push((path.clone(), leaf(&table, &path).cloned()));
+                set_leaf(&mut table, &path, Some(value));
+            }
+        }
+        let tuning: EffectTuning = table.try_into().expect("validated effect tuning");
+        self.camera = tuning.camera;
+        self.sheet = tuning.sheet;
+        self.lighting = tuning.lighting;
+        self.splash = tuning.splash;
+        self.behavior = tuning.behavior;
+    }
+
     pub fn tuning(&self) -> EffectTuning {
         EffectTuning { camera: self.camera.clone(), sheet: self.sheet.clone(),
             lighting: self.lighting.clone(), splash: self.splash.clone(), behavior: self.behavior.clone() }
     }
-    pub fn profile_options(&self) -> BTreeMap<String, Vec<(String, String, serde_json::Value)>> {
+    pub fn named_profiles(&self) -> BTreeMap<String, EffectTuning> {
         let mut profiles: BTreeMap<String, EffectTuning> = toml::from_str(include_str!("../defaults/effect-profiles.toml"))
             .expect("built-in effect profiles validate");
         profiles.extend(self.profiles.clone().unwrap_or_default());
-        profiles.into_iter().map(|(name, tuning)| (name, tuning.options())).collect()
+        profiles
+    }
+
+    pub fn profile_options(&self) -> BTreeMap<String, Vec<(String, String, serde_json::Value)>> {
+        self.named_profiles().into_iter().map(|(name, tuning)| (name, tuning.options())).collect()
     }
 }
 
@@ -230,7 +314,7 @@ section!(TypingParticlesSection {
     scale: f64,
 });
 section!(TypingPaneZoomSection { scale: f64 });
-section!(EffectsSection {
+section!(TerminalEffectsSection {
     cursor_trail: CursorTrailSection,
     typing_particles: TypingParticlesSection,
     typing_pane_zoom: TypingPaneZoomSection,
@@ -244,7 +328,53 @@ pub struct SymbolMap {
     pub family: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MouseBinding {
+    pub button: u32,
+    pub modifiers: u32,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct KeyBindingEntry {
+    pub key: String,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct KeySequence {
+    pub keys: Vec<String>,
+    pub action: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyTable {
+    pub bindings: Vec<KeyBindingEntry>,
+    pub sequences: Vec<KeySequence>,
+    pub one_shot: bool,
+    pub timeout_ms: i64,
+}
+
+impl Default for KeyTable {
+    fn default() -> Self {
+        Self {
+            bindings: Vec::new(),
+            sequences: Vec::new(),
+            one_shot: true,
+            timeout_ms: 1000,
+        }
+    }
+}
+
 section!(TerminalSection {
+    mouse_bindings: Vec<MouseBinding>, mouse_bypass_modifiers: u32,
+    modal_key_bindings: BTreeMap<String, Vec<KeyBindingEntry>>,
+    leader: String, sequence_timeout_ms: i64,
+    key_sequences: Vec<KeySequence>, key_tables: BTreeMap<String, KeyTable>,
     font_family: String, font_fallbacks: Vec<String>,
     font_regular_path: String, font_bold_path: String, font_italic_path: String, font_bold_italic_path: String,
     font_size: i64, ligatures: bool, line_height: f64, column_width: f64,
@@ -254,8 +384,8 @@ section!(TerminalSection {
     cursor_color: Color, cursor_shape: CursorShape, cursor_blink: CursorBlink, cursor_blink_interval_ms: i64,
     cursor_beam_thickness: f64, cursor_underline_thickness: f64,
     text_outline: bool, text_outline_width: f64, text_outline_color: Color,
-    background: BackgroundSection, effects: EffectsSection,
-    clipboard_read: ClipboardRead, clipboard_write: bool, open_hyperlinks: bool, hyperlink_patterns: Vec<String>,
+    background: BackgroundSection,
+    clipboard_read: ClipboardRead, clipboard_write: bool, open_hyperlinks: bool, hyperlink_patterns: Vec<String>, hyperlink_handler: Vec<String>,
     scroll_multiplier: f64, selection_word_boundaries: String, iskeyword: Vec<String>, copy_on_select: CopyOnSelect,
     quick_select_patterns: Vec<String>, quick_select_defaults: bool, quick_select_alphabet: String,
     audible_bell: bool, visual_bell_duration_ms: i64, visual_bell_color: Color,
@@ -341,6 +471,7 @@ names!(TouchKeyName {
     Copy = "copy", Paste = "paste",
     Escape = "escape", Tab = "tab", Ctrl = "ctrl", Alt = "alt", Shift = "shift",
     Left = "left", Down = "down", Up = "up", Right = "right",
+    Backspace = "backspace", Delete = "delete",
     Home = "home", End = "end", PageUp = "page_up", PageDown = "page_down"
 });
 names!(TouchButton { Keyboard = "keyboard", TextSize = "text_size", Microphone = "microphone" });
@@ -372,7 +503,7 @@ impl<'de> Deserialize<'de> for TouchKey {
             toml::Value::String(name) => TouchKeyName::deserialize(toml::Value::String(name.clone()))
                 .map(TouchKey::Key)
                 .map_err(|_| D::Error::custom(format!(
-                    "unknown touch key {name:?}; use copy, paste, escape, tab, ctrl, alt, shift, left, down, up, right, home, end, page_up, page_down, or {{ label, action }}"
+                    "unknown touch key {name:?}; use copy, paste, escape, tab, ctrl, alt, shift, left, down, up, right, home, end, page_up, page_down, delete, backspace, or {{ label, action }}"
                 ))),
             value @ toml::Value::Table(_) => TouchAction::deserialize(value)
                 .map(TouchAction::into)
@@ -403,13 +534,14 @@ section!(TouchSection {
 });
 
 /// The shipped key strip, left to right. A narrow screen shows the start and
-/// scrolls sideways to the navigation keys at the end.
-pub const DEFAULT_TOUCH_KEYS: [TouchKeyName; 15] = [
+/// scrolls sideways to the navigation and deletion keys.
+pub const DEFAULT_TOUCH_KEYS: [TouchKeyName; 17] = [
     TouchKeyName::Copy, TouchKeyName::Paste,
     TouchKeyName::Escape, TouchKeyName::Tab, TouchKeyName::Ctrl, TouchKeyName::Alt,
     TouchKeyName::Shift, TouchKeyName::Left, TouchKeyName::Down, TouchKeyName::Up,
     TouchKeyName::Right,
     TouchKeyName::Home, TouchKeyName::End, TouchKeyName::PageUp, TouchKeyName::PageDown,
+    TouchKeyName::Delete, TouchKeyName::Backspace,
 ];
 /// The shipped floating buttons.
 pub const DEFAULT_TOUCH_BUTTONS: [TouchButton; 3] =
@@ -443,6 +575,19 @@ pub struct Rule {
     pub exclude: Option<Vec<String>>,
 }
 
+/// The desktop status button is independent of touch buttons and key bindings.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DictationSection {
+    pub desktop_mic: bool,
+}
+
+impl Default for DictationSection {
+    fn default() -> Self {
+        Self { desktop_mic: true }
+    }
+}
+
 /// One client.toml document. Every field is optional so files can be layered.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -471,6 +616,8 @@ pub struct ClientFile {
     pub bindings: Option<BTreeMap<Action, PerOs<Shortcuts>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<MenuSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation: Option<DictationSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touch: Option<TouchSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +661,7 @@ pub struct Settings {
     pub terminal: Option<TerminalSection>,
     /// Always present: configured lists, or the defaults for omitted ones.
     pub touch: TouchSection,
+    pub dictation: DictationSection,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worlds: Option<BTreeMap<String, toml::Value>>,
 }
@@ -561,6 +709,18 @@ pub struct Dirs {
 }
 
 impl Dirs {
+    /// Resolve persistent client directories below the platform's private support
+    /// folder. The OS can purge the separate cache without losing settings.
+    pub fn mobile(home: PathBuf, support: &Path, cache: PathBuf) -> Self {
+        Self {
+            home: Some(home),
+            config: Some(support.join("config")),
+            data: Some(support.join("data")),
+            state: Some(support.join("state")),
+            cache: Some(cache),
+        }
+    }
+
     pub fn home(home: impl Into<PathBuf>) -> Self {
         Self { home: Some(home.into()), ..Self::default() }
     }
@@ -612,16 +772,42 @@ impl Dirs {
 /// text, so the result keeps its `/` on Windows.
 fn beside(base: &Path, path: String) -> String {
     let base = base.display().to_string();
-    // `/fonts/x.ttf` is rooted on Windows without being absolute there.
-    if Path::new(&path).has_root() || base.is_empty() {
+    // `/fonts/x.ttf` is rooted on Windows without being absolute there, and
+    // `C:fonts` names a drive, so neither belongs under `base`.
+    let rooted = matches!(
+        Path::new(&path).components().next(),
+        Some(std::path::Component::RootDir | std::path::Component::Prefix(_))
+    );
+    if rooted || base.is_empty() {
         return path;
     }
     format!("{}/{path}", base.trim_end_matches(['/', '\\']))
 }
 
-/// Parse one document. Relative font and mod paths resolve against its
-/// directory; `~` and `%(kind)` prefixes expand against `dirs` for fonts, mods,
-/// sounds, worlds, and menu worlds.
+/// A world value with a separator is a folder, placed like any client path,
+/// unless the unexpanded value has the `<world>/<preset>` selection shape and
+/// no such folder exists beside the config file. A bare value is a world id
+/// and stays as written.
+fn world_value(base: &Path, raw: &str, expanded: String) -> String {
+    if !expanded.contains(['/', '\\']) {
+        return expanded;
+    }
+    if raw == expanded && crate::world_selection_base(raw).is_some() {
+        if base.as_os_str().is_empty() {
+            return expanded;
+        }
+        let resolved = beside(base, expanded.clone());
+        if !Path::new(&resolved).is_dir() {
+            return expanded;
+        }
+        return resolved;
+    }
+    beside(base, expanded)
+}
+
+/// Resolve relative fonts, mods, world folders and world search directories
+/// beside the document, even one named by a bare file name.
+/// Expand `~` and `%(kind)` prefixes against `dirs` for all client paths.
 pub fn parse(source: &str, path: &Path, dirs: &Dirs) -> Result<toml::Table, String> {
     let label = path.display();
     let mut table: toml::Table = source
@@ -630,17 +816,24 @@ pub fn parse(source: &str, path: &Path, dirs: &Dirs) -> Result<toml::Table, Stri
     let file = ClientFile::deserialize(toml::Value::Table(table.clone()))
         .map_err(|error| format!("{label}: {error}"))?;
     validate_file(&file).map_err(|error| format!("{label}: {error}"))?;
-    let base = path.parent().unwrap_or(Path::new(""));
-    let expand = |text: &str| dirs.expand(text).map_err(|error| format!("{label}: {error}"));
+    // `--config=client.toml` has an empty parent; its folder is the
+    // working directory, so later lookups do not depend on a changed one.
+    let base = if path.has_root() { Some(path.to_path_buf()) } else { std::path::absolute(path).ok() }
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let base = base.as_path();
+    let expand =|text: &str| dirs.expand(text).map_err(|error| format!("{label}: {error}"));
     if let Some(terminal) = table
         .get_mut("terminal")
         .and_then(toml::Value::as_table_mut)
     {
         for key in FONT_PATHS {
-            if let Some(toml::Value::String(value)) = terminal.get_mut(key)
-                && !value.is_empty()
-            {
-                *value = beside(base, expand(value)?);
+            if let Some(toml::Value::String(value)) = terminal.get_mut(key) {
+                if value.trim().is_empty() {
+                    value.clear();
+                } else {
+                    *value = beside(base, expand(value)?);
+                }
             }
         }
     }
@@ -653,11 +846,25 @@ pub fn parse(source: &str, path: &Path, dirs: &Dirs) -> Result<toml::Table, Stri
             }
         }
     }
+    if let Some(toml::Value::Array(roots)) =
+        table.get_mut("world").and_then(|world| world.get_mut("runtime_dirs"))
+    {
+        for root in roots {
+            if let toml::Value::String(value) = root {
+                *value = beside(base, expand(value)?);
+            }
+        }
+    }
     for (section, key) in PATH_FIELDS {
         if let Some(toml::Value::String(value)) =
             table.get_mut(section).and_then(|value| value.get_mut(key))
         {
-            *value = expand(value)?;
+            let expanded = expand(value)?;
+            *value = if section == "sounds" {
+                expanded
+            } else {
+                world_value(base, value, expanded)
+            };
         }
     }
     if let Some(toml::Value::Array(items)) =
@@ -665,7 +872,8 @@ pub fn parse(source: &str, path: &Path, dirs: &Dirs) -> Result<toml::Table, Stri
     {
         for item in items {
             if let Some(toml::Value::String(value)) = item.get_mut("path") {
-                *value = expand(value)?;
+                let expanded = expand(value)?;
+                *value = world_value(base, value, expanded);
             }
         }
     }
@@ -711,10 +919,14 @@ pub fn resolve_documents(
     if let Some(effects) = &file.effects {
         validate_effect_profile(effects)?;
     }
+    if let Some(terminal) = &file.terminal {
+        validate_terminal_refs(terminal)?;
+    }
     let input = InputConfig {
         prefix: file.prefix.clone().unwrap_or_default(),
         bindings: file.bindings.clone().unwrap_or_default(),
     };
+    input.validate()?;
     let bindings = input.resolve(platform, &default_bindings(platform))?;
     let menu = file
         .menu
@@ -741,6 +953,7 @@ pub fn resolve_documents(
             effects: file.effects,
             power: file.power,
             terminal: file.terminal,
+            dictation: file.dictation.unwrap_or_default(),
             touch: resolve_touch(file.touch.unwrap_or_default()),
             worlds: file.worlds,
         },
@@ -765,48 +978,72 @@ pub fn load(
 ) -> Result<Resolved, String> {
     let mut documents = Vec::new();
     for path in paths {
-        let source = std::fs::read_to_string(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let source = crate::terminal_effects_upgrade::read(path, false)?;
         documents.push(parse(&source, path, dirs)?);
     }
     resolve_documents(documents, platform)
 }
 
+/// A world input naming a `.pck` file. Worlds are ids or folders; see
+/// [`crate::world_folder_id`].
+fn names_pck(path: &str) -> bool {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".pck"))
+}
+
 fn validate_file(file: &ClientFile) -> Result<(), String> {
-    if let Some(UiScale::Fixed(scale)) = file.window.as_ref().and_then(|window| window.ui_scale)
-        && (!(scale as f32).is_finite() || (scale as f32) <= 0.0)
+    if let Some(window) = &file.window {
+        if let Some(UiScale::Fixed(scale)) = window.ui_scale
+            && (!(scale as f32).is_finite() || (scale as f32) <= 0.0)
+        {
+            return Err("window.ui_scale must be \"auto\" or a positive finite scale factor".into());
+        }
+        if let Some(fps) = window.max_fps
+            && !(1..=240).contains(&fps)
+        {
+            return Err("window.max_fps must be between 1 and 240".into());
+        }
+        if let Some(fps) = window.inactive_max_fps
+            && !(1..=240).contains(&fps)
+        {
+            return Err("window.inactive_max_fps must be between 1 and 240".into());
+        }
+        if let Some(radius) = window.macos.as_ref().and_then(|m| m.blur_radius)
+            && !(0..=128).contains(&radius)
+        {
+            return Err("window.macos.blur_radius must be between 0 and 128".into());
+        }
+    }
+    if let Some(gap) = file.tiling.as_ref().and_then(|t| t.gap)
+        && (!gap.is_finite() || !(0.0..=128.0).contains(&gap))
     {
-        return Err("window.ui_scale must be \"auto\" or a positive finite scale factor".into());
+        return Err("tiling.gap must be finite and between 0 and 128".into());
     }
     if let Some(mods) = &file.mods { crate::mods::validate(mods)?; }
+    if let Some(roots) = file.world.as_ref().and_then(|world| world.runtime_dirs.as_ref()) {
+        for (index, root) in roots.iter().enumerate() {
+            if root.trim().is_empty() || root.contains('\0') || names_pck(root) {
+                return Err(format!("world.runtime_dirs[{index}] must be a directory path"));
+            }
+        }
+    }
+    let power = file.power.as_ref();
+    for (key, path) in [
+        ("world.path", file.world.as_ref().and_then(|world| world.path.as_deref())),
+        ("power.battery_world", power.and_then(|power| power.battery_world.as_deref())),
+        ("power.external_world", power.and_then(|power| power.external_world.as_deref())),
+    ] {
+        if path.is_some_and(names_pck) {
+            return Err(format!("{key} must be a world id or a world folder, not a .pck file"));
+        }
+    }
     if file.language.as_ref().is_some_and(String::is_empty) {
         return Err("language must be \"auto\" or a locale code".into());
     }
     if let Some(terminal) = &file.terminal {
-        if terminal
-            .palette
-            .as_ref()
-            .is_some_and(|palette| palette.len() != 16)
-        {
-            return Err("terminal.palette must contain 16 ANSI colors".into());
-        }
-        for index in terminal.palette_overrides.iter().flat_map(BTreeMap::keys) {
-            if !index
-                .parse::<u8>()
-                .is_ok_and(|value| value.to_string() == *index)
-            {
-                return Err(format!(
-                    "terminal.palette_overrides key {index:?} must be an index 0..255"
-                ));
-            }
-        }
-        if let Some(maps) = &terminal.symbol_maps {
-            for map in maps {
-                if map.first > map.last || map.last > 0x10ffff || map.family.trim().is_empty() {
-                    return Err("terminal.symbol_maps entries require first <= last <= 0x10FFFF and a family".into());
-                }
-            }
-        }
+        validate_terminal(terminal)?;
     }
     if let Some(effects) = &file.effects {
         validate_effects(effects)?;
@@ -815,7 +1052,7 @@ fn validate_file(file: &ClientFile) -> Result<(), String> {
         prefix: file.prefix.clone().unwrap_or_default(),
         bindings: file.bindings.clone().unwrap_or_default(),
     };
-    input.validate()?;
+    input.validate_syntax()?;
     if let Some(items) = file.menu.as_ref().and_then(|menu| menu.items.as_ref()) {
         validate_menu(items)?;
     }
@@ -829,11 +1066,333 @@ fn validate_file(file: &ClientFile) -> Result<(), String> {
         if rule.event != RuleEvent::Active && rule.action == RuleAction::DisableEffects {
             return Err("DisableEffects rules require event = \"active\"".into());
         }
+        // Godot's UserConfig.validate_startup: Effects.validate on each selector.
+        for name in rule.include.iter().chain(&rule.exclude).flatten() {
+            if !graffitty_protocol::osc::valid_effect(name) {
+                return Err(format!("Unknown effect in rules: {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finite_range(v: Option<f64>, min: f64, max: f64, name: &str) -> Result<(), String> {
+    if let Some(n) = v
+        && (!n.is_finite() || n < min || n > max)
+    {
+        return Err(format!("{name} must be between {min} and {max}"));
+    }
+    Ok(())
+}
+
+fn int_range(v: Option<i64>, min: i64, max: i64, name: &str) -> Result<(), String> {
+    if let Some(n) = v
+        && !(min..=max).contains(&n)
+    {
+        return Err(format!("{name} must be between {min} and {max}"));
+    }
+    Ok(())
+}
+
+fn validate_terminal(terminal: &TerminalSection) -> Result<(), String> {
+    int_range(terminal.font_size, 1, 72, "terminal.font_size")?;
+    finite_range(terminal.line_height, 0.5, 3.0, "terminal.line_height")?;
+    finite_range(terminal.column_width, 0.5, 3.0, "terminal.column_width")?;
+    finite_range(terminal.background.as_ref().and_then(|b| b.alpha), 0.0, 1.0, "terminal.background.alpha")?;
+    finite_range(terminal.text_outline_width, 0.0, 32.0, "terminal.text_outline_width")?;
+    int_range(terminal.cursor_blink_interval_ms, 1, 60000, "terminal.cursor_blink_interval_ms")?;
+    finite_range(terminal.cursor_beam_thickness, 0.0, 100.0, "terminal.cursor_beam_thickness")?;
+    finite_range(terminal.cursor_underline_thickness, 0.0, 100.0, "terminal.cursor_underline_thickness")?;
+    finite_range(terminal.scroll_multiplier, 0.0, 100.0, "terminal.scroll_multiplier")?;
+    int_range(terminal.sequence_timeout_ms, 1, 60000, "terminal.sequence_timeout_ms")?;
+    int_range(terminal.visual_bell_duration_ms, 0, 60000, "terminal.visual_bell_duration_ms")?;
+    if let Some(leader) = &terminal.leader {
+        for platform in Platform::ALL {
+            parse_chord(leader, platform).map_err(|error| format!("terminal.leader: {error}"))?;
+        }
+    }
+    if let Some(modal) = &terminal.modal_key_bindings {
+        for (mode, entries) in modal {
+            if !MODAL_MODES.contains(&mode.as_str()) {
+                return Err(format!("Unknown modal key table: {mode}"));
+            }
+            for platform in Platform::ALL {
+                let mut seen = std::collections::BTreeSet::new();
+                for entry in entries {
+                    let chord = parse_chord(&entry.key, platform)
+                        .map_err(|error| format!("terminal.modal_key_bindings.{mode}: {error}"))?;
+                    if !MODAL_ACTIONS.contains(&entry.action.as_str()) {
+                        return Err(format!(
+                            "Invalid modal action {:?} in terminal.modal_key_bindings.{mode}",
+                            entry.action
+                        ));
+                    }
+                    if !seen.insert(chord) {
+                        return Err(format!(
+                            "Duplicate modal binding {:?} in terminal.modal_key_bindings.{mode} on {}",
+                            entry.key,
+                            platform.name()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(tables) = &terminal.key_tables {
+        for (name, table) in tables {
+            if name.is_empty() {
+                return Err("terminal.key_tables: key table name must not be empty".into());
+            }
+            if !(1..=60000).contains(&table.timeout_ms) {
+                return Err(format!(
+                    "terminal.key_tables.{name}.timeout_ms must be between 1 and 60000"
+                ));
+            }
+            for platform in Platform::ALL {
+                let mut seen = std::collections::BTreeSet::new();
+                for entry in &table.bindings {
+                    let chord = parse_chord(&entry.key, platform)
+                        .map_err(|error| format!("terminal.key_tables.{name}: {error}"))?;
+                    if !valid_terminal_action(&entry.action) {
+                        return Err(format!(
+                            "Invalid key table action {:?} in terminal.key_tables.{name}",
+                            entry.action
+                        ));
+                    }
+                    if !seen.insert(chord) {
+                        return Err(format!(
+                            "Duplicate key {:?} in terminal.key_tables.{name} on {}",
+                            entry.key,
+                            platform.name()
+                        ));
+                    }
+                }
+            }
+            let context = format!("terminal.key_tables.{name}.sequences");
+            for sequence in &table.sequences {
+                validate_key_sequence(sequence, &context)?;
+            }
+        }
+    }
+    if let Some(sequences) = &terminal.key_sequences {
+        for sequence in sequences {
+            validate_key_sequence(sequence, "terminal.key_sequences")?;
+        }
+    }
+    if let Some(fallbacks) = &terminal.font_fallbacks {
+        for family in fallbacks {
+            if family.trim().is_empty() {
+                return Err("terminal.font_fallbacks entries must be non-empty".into());
+            }
+        }
+    }
+    for (tag, _) in terminal.font_features.iter().flatten() {
+        if tag.len() != 4 || !tag.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!("terminal.font_features key {tag:?} must be a 4-character OpenType tag"));
+        }
+    }
+    for (tag, val) in terminal.font_variations.iter().flatten() {
+        if tag.len() != 4 || !tag.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(format!("terminal.font_variations key {tag:?} must be a 4-character OpenType tag"));
+        }
+        if !val.is_finite() {
+            return Err(format!("terminal.font_variations.{tag} must be finite"));
+        }
+    }
+    if let Some(alphabet) = &terminal.quick_select_alphabet {
+        let mut seen = std::collections::BTreeSet::new();
+        for ch in alphabet.chars() {
+            if !ch.is_ascii_lowercase() || !seen.insert(ch) {
+                return Err("terminal.quick_select_alphabet must contain unique lowercase ASCII letters".into());
+            }
+        }
+        if seen.len() < 2 {
+            return Err("terminal.quick_select_alphabet must contain at least 2 unique lowercase ASCII letters".into());
+        }
+    }
+    if let Some(bindings) = &terminal.mouse_bindings {
+        let mut seen = std::collections::BTreeSet::new();
+        const ACTIONS: [&str; 22] = [
+            "select", "open_link", "paste_primary", "scroll_up", "scroll_down",
+            "search", "quick_select", "copy_mode", "copy_last_output", "copy", "paste",
+            "previous_prompt", "next_prompt", "scroll_page_up", "scroll_page_down", "scroll_top",
+            "scroll_bottom", "increase_font_size", "decrease_font_size", "reset_font_size", "ignore",
+            "pop_key_table",
+        ];
+        for b in bindings {
+            if !(1..=9).contains(&b.button) {
+                return Err(format!("terminal.mouse_bindings button {} must be between 1 and 9", b.button));
+            }
+            if !seen.insert((b.button, b.modifiers)) {
+                return Err("Duplicate mouse binding in terminal.mouse_bindings".into());
+            }
+            let valid = ACTIONS.contains(&b.action.as_str())
+                || b.action.starts_with("send_text:")
+                || b.action
+                    .strip_prefix("activate_key_table:")
+                    .is_some_and(|name| !name.is_empty());
+            if !valid {
+                return Err(format!("Invalid mouse action: {}", b.action));
+            }
+        }
+    }
+    if terminal
+        .palette
+        .as_ref()
+        .is_some_and(|palette| palette.len() != 16)
+    {
+        return Err("terminal.palette must contain 16 ANSI colors".into());
+    }
+    for index in terminal.palette_overrides.iter().flat_map(BTreeMap::keys) {
+        if !index
+            .parse::<u8>()
+            .is_ok_and(|value| value.to_string() == *index)
+        {
+            return Err(format!(
+                "terminal.palette_overrides key {index:?} must be an index 0..255"
+            ));
+        }
+    }
+    if let Some(maps) = &terminal.symbol_maps {
+        for map in maps {
+            if map.first > map.last || map.last > 0x10ffff || map.family.trim().is_empty() {
+                return Err("terminal.symbol_maps entries require first <= last <= 0x10FFFF and a family".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_key_sequence(sequence: &KeySequence, context: &str) -> Result<(), String> {
+    if sequence.keys.is_empty() {
+        return Err(format!("{context}: key sequence must not be empty"));
+    }
+    if !valid_terminal_action(&sequence.action) {
+        return Err(format!("{context}: invalid action {:?}", sequence.action));
+    }
+    for (index, key) in sequence.keys.iter().enumerate() {
+        if key == "Leader" {
+            if index != 0 {
+                return Err(format!("{context}: Leader may only appear first in a sequence"));
+            }
+            continue;
+        }
+        for platform in Platform::ALL {
+            parse_chord(key, platform).map_err(|error| format!("{context}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Check the final terminal settings after applying a world's overrides.
+pub fn validate_resolved_terminal(terminal: &TerminalSection) -> Result<(), String> {
+    validate_terminal(terminal)?;
+    validate_terminal_refs(terminal)
+}
+
+/// Cross-field terminal constraints (style font paths, leader, and key table
+/// names) are checked on the merged document so overlays can define them
+/// separately.
+fn validate_terminal_refs(terminal: &TerminalSection) -> Result<(), String> {
+    let regular = terminal.font_regular_path.as_deref().map(str::trim).unwrap_or("");
+    let has_style = [&terminal.font_bold_path, &terminal.font_italic_path, &terminal.font_bold_italic_path]
+        .iter()
+        .any(|p| p.as_deref().is_some_and(|s| !s.trim().is_empty()));
+    if has_style && regular.is_empty() {
+        return Err("terminal.font_regular_path is required when style font paths are set".into());
+    }
+    let has_leader = terminal.leader.is_some();
+    let has_table = |name: &str| {
+        terminal
+            .key_tables
+            .as_ref()
+            .is_some_and(|tables| tables.contains_key(name))
+    };
+    let check_action = |action: &str, context: &str| -> Result<(), String> {
+        if let Some(target) = action.strip_prefix("activate_key_table:")
+            && !has_table(target)
+        {
+            return Err(format!("{context}: unknown key table {target:?}"));
+        }
+        Ok(())
+    };
+    let check_sequence = |sequence: &KeySequence, context: &str| -> Result<(), String> {
+        if sequence.keys.first().map(String::as_str) == Some("Leader") && !has_leader {
+            return Err(format!("{context}: sequence uses Leader without terminal.leader"));
+        }
+        check_action(&sequence.action, context)
+    };
+    if let Some(bindings) = &terminal.mouse_bindings {
+        for binding in bindings {
+            check_action(&binding.action, "terminal.mouse_bindings")?;
+        }
+    }
+    if let Some(sequences) = &terminal.key_sequences {
+        for sequence in sequences {
+            check_sequence(sequence, "terminal.key_sequences")?;
+        }
+    }
+    if let Some(tables) = &terminal.key_tables {
+        for (name, table) in tables {
+            let context = format!("terminal.key_tables.{name}");
+            for binding in &table.bindings {
+                check_action(&binding.action, &context)?;
+            }
+            for sequence in &table.sequences {
+                check_sequence(sequence, &context)?;
+            }
+        }
     }
     Ok(())
 }
 
 fn validate_effects(effects: &EffectProfilesSection) -> Result<(), String> {
+    if let Some(fx) = &effects.terminal {
+        if let Some(trail) = &fx.cursor_trail {
+            int_range(trail.delay_ms, 0, 10000, "effects.terminal.cursor_trail.delay_ms")?;
+            if let Some([a, b]) = trail.decay {
+                if !a.is_finite() || !b.is_finite() || !(0.001..=60.0).contains(&a) || !(a..=60.0).contains(&b) {
+                    return Err("effects.terminal.cursor_trail.decay must be within 0.001..=60 and ordered".into());
+                }
+            }
+            if let Some([x, y]) = trail.start_threshold {
+                if !x.is_finite() || !y.is_finite() || !(0.0..=10000.0).contains(&x) || !(0.0..=10000.0).contains(&y) {
+                    return Err("effects.terminal.cursor_trail.start_threshold must be between 0 and 10000".into());
+                }
+            }
+            if let Some(blaze) = &trail.blaze
+                && let Some(d) = blaze.duration
+                && (!d.is_finite() || d <= 0.0)
+            {
+                return Err("effects.terminal.cursor_trail.blaze.duration must be positive".into());
+            }
+            if let Some(lightning) = &trail.lightning {
+                for (v, name) in [
+                    (lightning.duration, "duration"),
+                    (lightning.core_width, "core_width"),
+                    (lightning.glow_width, "glow_width"),
+                ] {
+                    if let Some(n) = v
+                        && (!n.is_finite() || n <= 0.0)
+                    {
+                        return Err(format!("effects.terminal.cursor_trail.lightning.{name} must be positive"));
+                    }
+                }
+                if let Some(j) = lightning.jaggedness
+                    && (!j.is_finite() || j < 0.0)
+                {
+                    return Err("effects.terminal.cursor_trail.lightning.jaggedness must be >= 0".into());
+                }
+            }
+        }
+        if let Some(particles) = &fx.typing_particles {
+            int_range(particles.amount, 1, 2048, "effects.terminal.typing_particles.amount")?;
+            finite_range(particles.scale, 0.01, 100.0, "effects.terminal.typing_particles.scale")?;
+        }
+        if let Some(zoom) = &fx.typing_pane_zoom {
+            finite_range(zoom.scale, 1.0, 2.0, "effects.terminal.typing_pane_zoom.scale")?;
+        }
+    }
     effects.tuning().validate()?;
     for (name, tuning) in effects.profiles.iter().flatten() {
         let valid_name = !name.is_empty()
@@ -1011,6 +1570,11 @@ fn validate_menu(items: &[MenuItem]) -> Result<(), String> {
         if world != item.path.is_some() {
             return Err(format!(
                 "menu item {label:?}: path is required for SwitchWorld and only allowed there"
+            ));
+        }
+        if item.path.as_deref().is_some_and(names_pck) {
+            return Err(format!(
+                "menu item {label:?}: path must be a world id or a world folder, not a .pck file"
             ));
         }
         if item.world.as_ref().is_some_and(|world| world.trim().is_empty()) {

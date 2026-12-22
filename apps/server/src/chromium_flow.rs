@@ -168,6 +168,7 @@ impl Flow {
     }
 
     /// Acknowledgements are cumulative because the client handles frames in order.
+    #[cfg(test)]
     pub fn acknowledge(&mut self, frame: u64) {
         self.acknowledge_held(frame, Duration::ZERO);
     }

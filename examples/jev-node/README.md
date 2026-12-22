@@ -165,7 +165,13 @@ model calls or equate network failures with negative decisions.
 
 ## Verification
 
+Build the Rust graph fixture from the repository root before running the
+integration tests. For a custom target directory, set `GRAFFITTY_GRAPH_FIXTURE`
+to the absolute path of the built executable.
+
 ```sh
+cargo build -p graffitty-workspace-core --example graph_fixture
+cd examples/jev-node
 uv run pytest -q
 ```
 

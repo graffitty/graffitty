@@ -93,7 +93,7 @@ func inspect_world(label: String) -> void:
 		check(absf(host.workspace_view.navigation_zoom - zoom) < .001, label + ": actual navigation zoom reaches %dx (%.6f)" % [int(zoom), host.workspace_view.navigation_zoom])
 		var zoomed := await capture(label + "-%dx" % int(zoom))
 		check(zoomed >= reference * .75, label + ": %dx text edge sharpness %.2f of rest" % [int(zoom), zoomed / maxf(reference, .001)])
-	await say(label + ": return to Main Area and engage the typing zoom")
+	await say(label + ": return to Main View and engage the typing zoom")
 	host.workspace_view.show_main()
 	await camera_at_rest(20.0)
 	var nearby_reference := await capture(label + "-cursor-rest", true)

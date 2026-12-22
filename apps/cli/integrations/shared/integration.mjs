@@ -108,7 +108,12 @@ export async function graphContext(rpc, guide, provider) {
   const routing = provider === "opencode"
     ? "For OpenCode use the graffitty tool with method and params instead of shell gft commands: this binds calls to this session even with a shared server."
     : "Use the graffitty tool with method and params, or shell gft commands.";
-  return `${guide}\n${routing} Current graph (replaces previous snapshots): ${JSON.stringify(await rpc("graph.adjacent"))}`;
+  const adjacent = await rpc("graph.adjacent");
+  // Unrelated graph edits must not change Pi's prompt prefix. Keep edge revisions.
+  const snapshot = provider === "pi"
+    ? { self: adjacent.self, incoming: adjacent.incoming, outgoing: adjacent.outgoing }
+    : adjacent;
+  return `${guide}\n${routing} Current graph (replaces previous snapshots): ${JSON.stringify(snapshot)}`;
 }
 
 export function privateFile(path, data) {
@@ -122,7 +127,7 @@ export function privateFile(path, data) {
 
 export const messageText = message => typeof message?.content === "string" ? message.content
   : (message?.content ?? []).filter(part => part.type === "text").map(part => part.text).join("\n");
-export const messagePrompt = event => `[Graffitty message from ${event.source ?? ""}; event ${event.event_id ?? ""}; run ${event.run_id ?? ""}]\n${event.text ?? ""}\nPayload (JSON): ${JSON.stringify(event)}`;
+export const messagePrompt = event => `[Graffitty message from ${event.source ?? ""}${event.source_agent ? ` (${event.source_agent})` : ""}; event ${event.event_id ?? ""}; run ${event.run_id ?? ""}]\n${event.text ?? ""}\nPayload (JSON): ${JSON.stringify(event)}`;
 
 // A checkpoint relaunches the agent in this process's own locations, so an
 // alias that chose another account still reopens it; null removes one this

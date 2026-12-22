@@ -21,3 +21,9 @@ At font sizes 16, 24 and 32, two 7.5 px wheel motions must produce one row of hi
 Inspect the search, wheel and Input Settings captures. Search must show the literal query with real matches. Fractional content must remain legible without squeezing or dropped rows. The actual Input dialog must be contained and readable, with the configured bindings and speed visible. Invalid typed settings must preserve the working config and original PTY process. Report unexpected bytes or clipped UI as failures; do not substitute state-only telemetry for image inspection.
 
 Save a separate `visual-review.json` naming each image actually inspected and the frozen binary digest. These injected events do not establish physical trackpad event delivery or OS-level shortcut behavior.
+
+
+In Graffitty, open Edit → Input Settings with enough mouse bindings to
+scroll. Click Add mouse binding. The new row must be visible without a
+manual scroll. Edit its modifiers, apply and reopen. Remove the row, then
+cancel and confirm the saved binding still works.

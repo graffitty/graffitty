@@ -12,7 +12,7 @@ mise run dev
 | Task | Command |
 | --- | --- |
 | Build without installing or opening a window | `mise run cli:build` |
-| Launch a custom world | `mise run dev -- --plugin=/absolute/path/custom-world.pck` |
+| Launch a custom world | `mise run dev -- --plugin=/absolute/path/custom-world` (folder holding `custom-world.pck` and `custom-world.json`) |
 | Rebuild CLI and server | `mise run core:build` |
 | Run the headless server | `gft server` |
 

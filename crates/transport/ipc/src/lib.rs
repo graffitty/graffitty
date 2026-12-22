@@ -21,6 +21,20 @@ use std::{
 pub const MAX_PACKET: usize = 8 * 1024 * 1024;
 pub const MAX_PENDING: usize = 16 * 1024 * 1024;
 
+/// Probe the same exclusive lock as the server without creating a lock file.
+pub fn server_holds_lock(path: &Path) -> std::io::Result<bool> {
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match fs2::FileExt::try_lock_shared(&file) {
+        Ok(()) => Ok(false),
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 /// An owned, non-consuming readiness probe. The duplicate prevents a closed
 /// descriptor being reused underneath a window's background wake monitor.
 pub struct Readiness {
@@ -253,6 +267,51 @@ pub struct BlockingStream {
     write_timeout: std::cell::Cell<Option<std::time::Duration>>,
     nonblocking: std::cell::Cell<bool>,
 }
+#[cfg(target_os = "macos")]
+fn unix_peer_pid(fd: std::os::fd::RawFd) -> Option<u32> {
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut size,
+        )
+    };
+    if result == 0 && size == std::mem::size_of_val(&pid) as libc::socklen_t && pid > 0 {
+        u32::try_from(pid).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn unix_peer_pid(fd: std::os::fd::RawFd) -> Option<u32> {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&cred) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut size,
+        )
+    };
+    if result == 0 && size == std::mem::size_of_val(&cred) as libc::socklen_t && cred.pid > 0 {
+        u32::try_from(cred.pid).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux", target_os = "android"))))]
+fn unix_peer_pid(_fd: std::os::fd::RawFd) -> Option<u32> {
+    None
+}
+
 impl BlockingStream {
     pub fn connect(endpoint: &str) -> io::Result<Self> {
         Ok(Self {
@@ -273,6 +332,13 @@ impl BlockingStream {
     pub fn set_nonblocking(&self, value: bool) -> io::Result<()> {
         self.nonblocking.set(value);
         Ok(())
+    }
+    #[cfg(unix)]
+    pub fn server_process_id(&self) -> io::Result<u32> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let Stream::UdSocket(socket) = &self.stream;
+        unix_peer_pid(socket.as_fd().as_raw_fd())
+            .ok_or_else(|| io::Error::other("Cannot verify the IPC server process"))
     }
     #[cfg(windows)]
     pub fn server_process_id(&self) -> io::Result<u32> {
@@ -305,8 +371,60 @@ fn wait_io<T>(
         }
     }
 }
+/// Reads allowed to wait this long are subscriptions, idle most of the time.
+const LONG_READ: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits for data, a closed peer or `remaining`. May return early.
+#[cfg(unix)]
+fn wait_readable(stream: &Stream, remaining: std::time::Duration) -> io::Result<()> {
+    use std::os::fd::{AsFd, AsRawFd};
+    let Stream::UdSocket(socket) = stream;
+    let mut fd = libc::pollfd { fd: socket.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // Round up, or the last partial millisecond would spin.
+    let milliseconds = remaining.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+    if unsafe { libc::poll(&mut fd, 1, milliseconds) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+impl BlockingStream {
+    /// Waits without waking every millisecond. Windows cannot wait on a
+    /// nonblocking pipe, so its checks slow down to one every 25 ms.
+    fn read_idle(&mut self, bytes: &mut [u8], timeout: std::time::Duration) -> io::Result<usize> {
+        let started = std::time::Instant::now();
+        #[cfg(windows)]
+        let mut pause = std::time::Duration::from_millis(1);
+        loop {
+            match read_stream(&mut self.stream, bytes) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                result => return result,
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            #[cfg(unix)]
+            wait_readable(&self.stream, remaining)?;
+            #[cfg(windows)]
+            {
+                std::thread::sleep(pause.min(remaining));
+                pause = (pause * 2).min(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+}
 impl Read for BlockingStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if let Some(timeout) = self.read_timeout.get()
+            && timeout >= LONG_READ
+            && !self.nonblocking.get()
+        {
+            return self.read_idle(bytes, timeout);
+        }
         wait_io(self.nonblocking.get(), self.read_timeout.get(), || {
             read_stream(&mut self.stream, bytes)
         })
@@ -333,10 +451,61 @@ pub enum Packet {
 pub struct Peer {
     stream: Stream,
     input: Vec<u8>,
+    consumed: usize,
+    /// Bytes of the current JSON line already checked for a newline.
+    line_scanned: usize,
     output: VecDeque<Vec<u8>>,
     written: usize,
     pending: usize,
     line_mode: bool,
+    #[cfg(unix)]
+    relay: Option<Relay>,
+}
+
+/// Received bytes forwarded by a thread into a socket pair this process owns.
+/// macOS lets a peer have only 8 KiB of a local stream in flight, so a reader
+/// that drains the socket once per frame receives about 8 KiB per frame; the
+/// thread drains it as fast as the owner refills it.
+#[cfg(unix)]
+struct Relay {
+    reader: std::os::unix::net::UnixStream,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+#[cfg(unix)]
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(unix)]
+fn relay(source: std::os::fd::OwnedFd, writer: std::os::unix::net::UnixStream, stop: &std::sync::atomic::AtomicBool) {
+    use std::os::fd::AsRawFd;
+    let mut buffer = vec![0u8; 256 * 1024];
+    let fd = source.as_raw_fd();
+    let target = writer.as_raw_fd();
+    while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        let mut ready = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        // Wake periodically so a dropped peer releases the connection.
+        if unsafe { libc::poll(&mut ready, 1, 100) } <= 0 { continue; }
+        let n = unsafe { libc::recv(fd, buffer.as_mut_ptr().cast(), buffer.len(), 0) };
+        if n < 0 {
+            let error = io::Error::last_os_error();
+            if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) { continue; }
+            break;
+        }
+        if n == 0 { break; }
+        let mut sent = 0;
+        while sent < n as usize {
+            let w = unsafe { libc::send(target, buffer[sent..].as_ptr().cast(), n as usize - sent, libc::MSG_NOSIGNAL) };
+            if w < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted { continue; }
+                return;
+            }
+            sent += w as usize;
+        }
+    }
+    // Dropping `writer` reports end of stream to the reader.
 }
 
 impl Peer {
@@ -358,22 +527,8 @@ impl Peer {
             if ok != 0 && pid > 0 { return Some(pid); }
         }
         #[cfg(target_os = "macos")]
-        {
-            let mut pid: libc::pid_t = 0;
-            let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
-            let result = unsafe {
-                libc::getsockopt(
-                    self.raw_fd(),
-                    libc::SOL_LOCAL,
-                    libc::LOCAL_PEERPID,
-                    (&mut pid as *mut libc::pid_t).cast(),
-                    &mut size,
-                )
-            };
-            if result == 0 && pid > 0 {
-                return Some(pid as u32);
-            }
-        }
+        return unix_peer_pid(self.raw_fd());
+        #[cfg(not(target_os = "macos"))]
         None
     }
     pub fn pending_bytes(&self) -> usize {
@@ -382,6 +537,9 @@ impl Peer {
     pub fn readiness(&self) -> io::Result<Readiness> {
         #[cfg(unix)] {
             use std::os::fd::AsFd;
+            if let Some(relay) = &self.relay {
+                return Ok(Readiness { handle: relay.reader.as_fd().try_clone_to_owned()? });
+            }
             let Stream::UdSocket(stream) = &self.stream;
             Ok(Readiness { handle: stream.as_fd().try_clone_to_owned()? })
         }
@@ -401,11 +559,40 @@ impl Peer {
         Self {
             stream,
             input: Vec::new(),
+            consumed: 0,
+            line_scanned: 0,
             output: VecDeque::new(),
             written: 0,
             pending: 0,
             line_mode: false,
+            #[cfg(unix)]
+            relay: None,
         }
+    }
+    /// Receive through a thread (see `Relay`). Call before `readiness`.
+    /// Writes still go straight to the socket. Other platforms keep reading
+    /// in place: a named pipe has no 8 KiB cap.
+    pub fn relay_reads(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        if self.relay.is_none() {
+            use std::os::fd::AsFd;
+            let Stream::UdSocket(socket) = &self.stream;
+            let source = socket.as_fd().try_clone_to_owned()?;
+            let (reader, writer) = std::os::unix::net::UnixStream::pair()?;
+            reader.set_nonblocking(true)?;
+            // Hold a whole scrollback snapshot so the thread never waits on the UI.
+            let size: libc::c_int = 8 * 1024 * 1024;
+            unsafe {
+                use std::os::fd::AsRawFd;
+                libc::setsockopt(writer.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const size).cast(), size_of::<libc::c_int>() as _);
+                libc::setsockopt(reader.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVBUF, (&raw const size).cast(), size_of::<libc::c_int>() as _);
+            }
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = stop.clone();
+            std::thread::Builder::new().name("session-reader".into()).spawn(move || relay(source, writer, &flag))?;
+            self.relay = Some(Relay { reader, stop });
+        }
+        Ok(())
     }
     pub fn is_line_mode(&self) -> bool {
         self.line_mode
@@ -452,34 +639,46 @@ impl Peer {
     }
     pub fn read(&mut self) -> io::Result<Packet> {
         loop {
-            if self.input.first() == Some(&b'{') {
+            let unread = &self.input[self.consumed..];
+            if unread.first() == Some(&b'{') {
                 self.line_mode = true;
             }
             if self.line_mode {
-                if let Some(end) = self.input.iter().position(|b| *b == b'\n') {
-                    let mut data: Vec<_> = self.input.drain(..=end).collect();
-                    data.pop();
+                if let Some(index) = unread[self.line_scanned..].iter().position(|b| *b == b'\n') {
+                    let end = self.line_scanned + index;
+                    if end > MAX_PACKET { return Err(io::ErrorKind::InvalidData.into()); }
+                    let data = unread[..end].to_vec();
+                    self.consumed += end + 1;
+                    self.line_scanned = 0;
                     return Ok(Packet::Text(data));
                 }
-            } else if self.input.len() >= 5 {
-                let kind = self.input[0];
-                let size = u32::from_le_bytes(self.input[1..5].try_into().unwrap()) as usize;
+                self.line_scanned = unread.len();
+                if unread.len() > MAX_PACKET { return Err(io::ErrorKind::InvalidData.into()); }
+            } else if unread.len() >= 5 {
+                let kind = unread[0];
+                let size = u32::from_le_bytes(unread[1..5].try_into().unwrap()) as usize;
                 if ![1, 2].contains(&kind) || size > MAX_PACKET {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                if self.input.len() >= size + 5 {
-                    let bytes: Vec<_> = self.input.drain(..size + 5).skip(5).collect();
-                    return Ok(if kind == 1 {
-                        Packet::Text(bytes)
-                    } else {
-                        Packet::Binary(bytes)
-                    });
+                if unread.len() >= size + 5 {
+                    let bytes = unread[5..size + 5].to_vec();
+                    self.consumed += size + 5;
+                    return Ok(if kind == 1 { Packet::Text(bytes) } else { Packet::Binary(bytes) });
                 }
             }
-            if self.input.len() > MAX_PACKET + 5 {
-                return Err(io::ErrorKind::InvalidData.into());
+            // Compact only when refilling. Removing the front on every packet
+            // repeatedly copied the rest of the same socket read on the UI thread.
+            if self.consumed != 0 {
+                self.input.drain(..self.consumed);
+                self.consumed = 0;
             }
             let mut buffer = [0; 65536];
+            #[cfg(unix)]
+            let n = match &mut self.relay {
+                Some(relay) => relay.reader.read(&mut buffer)?,
+                None => read_stream(&mut self.stream, &mut buffer)?,
+            };
+            #[cfg(not(unix))]
             let n = read_stream(&mut self.stream, &mut buffer)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -532,6 +731,42 @@ mod tests {
         assert_eq!(peer.read().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
         assert_eq!(peer.send(Packet::Text(b"detach".to_vec())).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
+    /// A relayed reader drains the owner's socket while the UI is busy, so
+    /// a multi-megabyte packet leaves the owner without per-frame reads.
+    #[cfg(unix)]
+    #[test]
+    fn relayed_reads_drain_the_socket_without_polling() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = directory.path().join("s");
+        let listener = bind(&path).unwrap();
+        let mut client = Peer::new(connect(&format!("ipc://{}", path.display())).unwrap());
+        client.relay_reads().unwrap();
+        let mut server = Peer::new(accept(&listener).unwrap());
+        let payload: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        server.send(Packet::Binary(payload.clone())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while server.pending_bytes() > 0 {
+            assert!(Instant::now() < deadline, "{} bytes still queued", server.pending_bytes());
+            match server.flush() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
+                result => result.unwrap(),
+            }
+        }
+        assert_eq!(receive(&mut client), Packet::Binary(payload));
+        client.send(Packet::Text(b"written directly".to_vec())).unwrap();
+        assert_eq!(receive(&mut server), Packet::Text(b"written directly".to_vec()));
+        drop(server);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match client.read() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
+                Err(e) => { assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof); break; }
+                Ok(packet) => panic!("unexpected {packet:?}"),
+            }
+        }
+    }
     #[test]
     fn private_packet_round_trip_and_bounds() {
         let dir = tempfile::tempdir().unwrap();
@@ -567,6 +802,15 @@ mod tests {
         assert_eq!(receive(&mut server), Packet::Text(b"hello".to_vec()));
         server.send(Packet::Binary(vec![0, 1, 2, 255])).unwrap();
         assert_eq!(receive(&mut client), Packet::Binary(vec![0, 1, 2, 255]));
+        // Several frames in one read, with the last header split across refills.
+        let mut burst = Vec::new();
+        for n in 0..100u8 { burst.extend_from_slice(&[2, 1, 0, 0, 0, n]); }
+        burst.extend_from_slice(&[2, 2]);
+        server.input.extend_from_slice(&burst);
+        for n in 0..100u8 { assert_eq!(receive(&mut server), Packet::Binary(vec![n])); }
+        assert_eq!(server.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(write_stream(&mut client.stream, &[0, 0, 0, 7, 8]).unwrap(), 5);
+        assert_eq!(receive(&mut server), Packet::Binary(vec![7, 8]));
         let payload = vec![42; 1024 * 1024];
         client.send(Packet::Binary(payload.clone())).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -597,6 +841,16 @@ mod tests {
                 .is_err()
         );
         assert!(connect("tcp://127.0.0.1:1234").is_err());
+        server.input.extend_from_slice(b"{}\n{");
+        assert_eq!(receive(&mut server), Packet::Text(b"{}".to_vec()));
+        assert_eq!(server.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        for _ in 0..3 {
+            server.input.extend_from_slice(b"  ");
+            assert_eq!(server.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        }
+        server.input.extend_from_slice(b"}\n{}\n");
+        assert_eq!(receive(&mut server), Packet::Text(b"{      }".to_vec()));
+        assert_eq!(receive(&mut server), Packet::Text(b"{}".to_vec()));
         drop(server);
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -641,5 +895,71 @@ mod tests {
             Packet::Text(b"{\"method\":\"ping\"}".to_vec())
         );
         assert!(server.is_line_mode());
+    }
+    fn blocking_pair(name: &str) -> (tempfile::TempDir, BlockingStream, ControlStream) {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+            directory.path().join(name)
+        };
+        #[cfg(windows)]
+        let path = std::path::PathBuf::from(format!(r"\\.\pipe\graffitty-{name}-{}", std::process::id()));
+        let listener = bind(&path).unwrap();
+        let client = BlockingStream::connect(&format!("ipc://{}", path.display())).unwrap();
+        let server = ControlStream::accept(&listener).unwrap();
+        (directory, client, server)
+    }
+    #[test]
+    fn long_reads_return_on_data_and_a_closed_peer() {
+        let (_directory, mut client, mut server) = blocking_pair("long-read");
+        client.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            server.write_all(b"changed").unwrap();
+            server
+        });
+        let started = Instant::now();
+        let mut bytes = [0; 7];
+        client.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"changed");
+        let server = writer.join().unwrap();
+        let closer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(server);
+        });
+        assert_eq!(client.read(&mut bytes).unwrap(), 0);
+        closer.join().unwrap();
+        // Well before the timeout, so neither read slept through its event.
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    #[test]
+    fn idle_reads_time_out_and_nonblocking_reads_do_not_wait() {
+        let (_directory, mut client, _server) = blocking_pair("idle-read");
+        let timeout = Duration::from_millis(60);
+        let started = Instant::now();
+        assert_eq!(client.read_idle(&mut [0], timeout).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= timeout);
+        client.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        client.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        assert_eq!(client.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn one_wait_covers_the_whole_idle_time() {
+        let (_directory, client, mut server) = blocking_pair("one-wait");
+        // A signal may end a wait early, so allow a few attempts.
+        assert!((0..5).any(|_| {
+            let started = Instant::now();
+            wait_readable(&client.stream, Duration::from_millis(50)).unwrap();
+            started.elapsed() >= Duration::from_millis(45)
+        }));
+        server.write_all(b"x").unwrap();
+        let started = Instant::now();
+        wait_readable(&client.stream, Duration::from_secs(15)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

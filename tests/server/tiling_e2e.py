@@ -72,6 +72,11 @@ def main():
             checks.append("clients receive the server's layout")
 
             focused = status["focused"]
+            expanded = gft("expand-pane-to-main-view")["result"]
+            assert expanded["expanded"] == focused and expanded["tiles"] == status["tiles"]
+            restored = gft("expand-pane-to-main-view")["result"]
+            assert restored["expanded"] is None and restored["panes"] == status["panes"]
+            checks.append("expand and restore the focused pane without changing the split")
             moved = gft("move", "up")
             if "error" in moved:
                 assert moved["error"]["code"] == "no_neighbor", moved

@@ -3,7 +3,9 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
-from graffitty_graph_protocol import Checkpoint, Event, InputPort, Node, Output, OutputPort, SessionReference
+from graffitty_graph_protocol import (
+    Checkpoint, Event, InputPort, Node, Output, OutputPort, SessionReference, TruncatedReplyError,
+)
 
 EVENT = dict(type="message", event_id="event-1", run_id="run-1", source="t1", target="t2",
              source_port="out", target_port="in", text="hello", sessions=[dict(provider="codex", id="s")])
@@ -75,6 +77,8 @@ def test_pydantic_validation_optional_access_and_preserving_fields():
         with pytest.raises(ValidationError):
             Checkpoint(byte_offset=offset)
     event = Event.model_validate({**EVENT, "future_field": {"keep": True}})
+    assert event.source_agent is None
+    assert Event.model_validate({**EVENT, "source_agent": "Pi, model-a"}).source_agent == "Pi, model-a"
     assert event.sessions[0].path is None
     assert event.model_dump()["future_field"] == {"keep": True}
     assert Output(port="out").overrides() == {}
@@ -156,6 +160,192 @@ def test_sync_handler_does_not_block_heartbeats():
         await node.serve()
         methods = [m for m, p in host.calls]
         assert methods.index("agent.heartbeat") < methods.index("graph.ack")
+    asyncio.run(check())
+
+
+def speed_up_heartbeats(node):
+    original_wait = node._wait
+
+    async def quick_wait(seconds):
+        if seconds == 5:
+            node.session._heartbeat_at = 0
+        await original_wait(.001)
+    node._wait = quick_wait
+
+
+@pytest.mark.parametrize("error", [
+    ConnectionRefusedError("server restarting"),
+    TimeoutError("server restarting"),
+    TruncatedReplyError("server restarting"),
+])
+def test_server_restart_is_retried_until_registration_returns(error):
+    async def check():
+        class RestartingHost(Host):
+            def __init__(self):
+                super().__init__()
+                self.failures = {"graph.inbox": 2, "agent.heartbeat": 2}
+                self.registered = True
+
+            async def call(self, method, params):
+                self.calls.append((method, params))
+                if self.failures.get(method):
+                    self.failures[method] -= 1
+                    if method == "agent.heartbeat":
+                        self.registered = False
+                    raise error
+                if method == "agent.event" and params["event"] == "SessionStart":
+                    self.registered = True
+                if method == "agent.heartbeat":
+                    return {"ok": True, "transport": "inbox" if self.registered else None}
+                if method == "graph.inbox":
+                    restored = [m for m, _ in self.calls].count("agent.register") == 2
+                    return {"events": [EVENT] if restored else []}
+                return {"ok": True}
+
+        host = RestartingHost()
+        node = Node("Restart", inputs=["in"], outputs=[], client=host)
+        speed_up_heartbeats(node)
+
+        @node.on("in")
+        async def handler(event):
+            node.stop()
+
+        async with asyncio.timeout(5):
+            await node.serve()
+        assert host.failures == {"graph.inbox": 0, "agent.heartbeat": 0}
+        assert [m for m, _ in host.calls].count("graph.ack") == 1
+    asyncio.run(check())
+
+
+def test_restart_during_handler_waits_for_ports_before_forwarding():
+    async def check():
+        started = asyncio.Event()
+        lost = asyncio.Event()
+
+        class RestartHost(Host):
+            async def call(self, method, params):
+                if method == "agent.heartbeat":
+                    await started.wait()
+                    if not lost.is_set():
+                        lost.set()
+                        raise ConnectionResetError()
+                    registered = [m for m, _ in self.calls].count("agent.register") == 2
+                    return {"ok": True, "transport": "inbox" if registered else None}
+                if method == "graph.ack":
+                    node.stop()
+                return await super().call(method, params)
+
+        host = RestartHost()
+        node = Node("Restart", inputs=["in"], outputs=["out"], client=host)
+        speed_up_heartbeats(node)
+
+        @node.on("in")
+        async def handler(event):
+            assert not started.is_set()
+            started.set()
+            await lost.wait()
+            return Output(port="out", text=event.text)
+
+        async with asyncio.timeout(5):
+            await node.serve()
+        assert [m for m, _ in host.calls if m in ("agent.register", "graph.forward", "graph.ack")] == [
+            "agent.register", "agent.register", "graph.forward", "graph.ack"
+        ]
+    asyncio.run(check())
+
+
+def test_event_queued_before_registration_returns_waits_and_runs_once():
+    async def check():
+        class EarlyEventHost(Host):
+            """The restarted server restores the queue before the node's ports."""
+            def __init__(self):
+                super().__init__()
+                self.dropped = self.registered = self.acked = False
+
+            async def call(self, method, params):
+                self.calls.append((method, params))
+                if method == "graph.inbox":
+                    if not self.dropped:
+                        self.dropped, self.registered = True, False
+                        raise TruncatedReplyError("server restarting")
+                    return {"events": [] if self.acked else [EVENT]}
+                if method == "agent.register":
+                    self.registered = True
+                if method == "agent.heartbeat":
+                    return {"ok": True, "transport": "inbox" if self.registered else None}
+                if method == "graph.forward":
+                    if not self.registered:
+                        raise RuntimeError("Unknown output")
+                    return {"status": "queued"}
+                if method == "graph.ack":
+                    self.acked = True
+                    node.stop()
+                return {"ok": True}
+
+        host = EarlyEventHost()
+        node = Node("Early", inputs=["in"], outputs=["out"], client=host)
+        original_wait = node._wait
+
+        async def slow_heartbeat(seconds):
+            if seconds == 5:
+                node.session._heartbeat_at = 0
+            await original_wait(.05 if seconds == 5 else .001)
+        node._wait = slow_heartbeat
+        runs = []
+
+        @node.on("in")
+        async def handler(event):
+            runs.append(host.registered)
+            return Output(port="out")
+
+        async with asyncio.timeout(5):
+            await node.serve()
+        assert runs == [True]
+        assert [m for m, _ in host.calls].count("graph.forward") == 1
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("method", ["graph.inbox", "agent.heartbeat"])
+@pytest.mark.parametrize("error", [RuntimeError("Host rejected request"), ValueError("Invalid API response"),
+                                   ValueError("Oversized API response")])
+def test_polling_refusals_still_stop_the_node(method, error):
+    async def check():
+        class RefusingHost(Host):
+            async def call(self, called, params):
+                self.calls.append((called, params))
+                if called == method:
+                    raise error
+                return {"events": []} if called == "graph.inbox" else {"ok": True}
+
+        node = Node("Refused", inputs=["in"], outputs=[], client=RefusingHost())
+        speed_up_heartbeats(node)
+        node.on("in")(lambda event: None)
+        with pytest.raises(ExceptionGroup) as caught:
+            async with asyncio.timeout(5):
+                await node.serve()
+        assert caught.value.exceptions == (error,)
+    asyncio.run(check())
+
+
+def test_connection_loss_while_forwarding_does_not_rerun_the_handler():
+    async def check():
+        class DroppingHost(Host):
+            async def call(self, method, params):
+                if method == "graph.forward":
+                    raise ConnectionResetError("server restarting")
+                return await super().call(method, params)
+
+        runs = []
+        node = Node("Side effect", inputs=["in"], outputs=["out"], client=DroppingHost())
+
+        @node.on("in")
+        async def handler(event):
+            runs.append(event.event_id)
+            return Output(port="out")
+
+        with pytest.raises(ExceptionGroup):
+            await node.serve()
+        assert runs == ["event-1"]
     asyncio.run(check())
 
 

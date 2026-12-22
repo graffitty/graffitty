@@ -14,7 +14,6 @@ var entries: Dictionary = {}
 var sessions: Dictionary = {}
 ## Saved connection identities, most recently watched first; never
 ## credentials or a transient invite. Startup opens the first that connects.
-const RECENT_LIMIT := 4
 var recent_connections: Array[String] = []
 
 ## All windows saving remote-views.json update the same in-memory document.
@@ -35,9 +34,11 @@ func _init(location := "", persistent := true) -> void:
 		if document.get("sessions") is Dictionary: sessions = document.sessions
 		var recent: Variant = document.get("recent_connections", [])
 		if recent is Array:
+			var raw := PackedStringArray()
 			for key in recent:
-				if key is String and not key.is_empty() and key not in recent_connections: recent_connections.append(key)
-			recent_connections.resize(mini(recent_connections.size(), RECENT_LIMIT))
+				if key is String: raw.append(key)
+			var normalized: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "normalize_recent_connections", raw)
+			recent_connections.assign(Array(normalized))
 
 static func _key(transport: Node) -> String:
 	return JSON.stringify([transport.url.strip_edges().trim_suffix("/"), transport.workspace]).sha256_text()
@@ -50,16 +51,20 @@ func session(address: String) -> String:
 	return value if value is String else ""
 
 func remember_connection(key: String) -> void:
-	if not recent_connections.is_empty() and recent_connections[0] == key and not save_pending: return
-	recent_connections.erase(key)
-	recent_connections.push_front(key)
-	recent_connections.resize(mini(recent_connections.size(), RECENT_LIMIT))
+	var updated: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "update_recent_connections", PackedStringArray(recent_connections), key, true)
+	var next: Array[String] = []
+	next.assign(Array(updated))
+	if next == recent_connections and not save_pending: return
+	recent_connections = next
 	_save()
 
 ## An explicit disconnect or removal: startup no longer opens this server.
 func forget_connection(key: String) -> void:
-	if key not in recent_connections and not save_pending: return
-	recent_connections.erase(key)
+	var updated: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "update_recent_connections", PackedStringArray(recent_connections), key, false)
+	var next: Array[String] = []
+	next.assign(Array(updated))
+	if next == recent_connections and not save_pending: return
+	recent_connections = next
 	_save()
 
 func remember_session(transport: Node) -> void:

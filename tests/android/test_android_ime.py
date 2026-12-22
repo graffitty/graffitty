@@ -59,6 +59,8 @@ def main():
         classes.mkdir()
         sources = list((ROOT / "frontends/godot/android/tests").rglob("*.java"))
         sources.extend((ROOT / "frontends/godot/android/src").rglob("*.java"))
+        sources.extend((ROOT / "tests/android/fixtures").rglob("*.java"))
+        sources.append(ROOT / "frontends/gpui/android/src/com/graffitty/gpui/FormField.java")
         run(javac, "--release", "8", "-cp", android, "-d", classes, *sources)
         run(
             build_tools / "d8",

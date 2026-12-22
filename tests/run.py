@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyte>=0.8,<1", "websocket-client", "version-pioneer", "markdown-it-py==4.2.0", "psutil"]
+# dependencies = ["pyte>=0.8,<1", "websocket-client", "version-pioneer", "markdown-it-py==4.2.0", "psutil", "numpy", "pillow"]
 # ///
 """Run Python contracts and integrations with private app state and routing.
 
@@ -19,8 +19,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 # Folders holding Python tests, relative to tests/.
-FOLDERS = ("agents", "android", "chromium", "godot", "graph", "platform/linux", "platform/macos",
-           "platform/windows", "server", "support", "tools")
+FOLDERS = ("agents", "android", "chromium", "godot", "gpui", "graph", "native", "platform/linux",
+           "platform/macos", "platform/windows", "server", "support", "tools")
 
 DISCOVER = """
 import sys, unittest

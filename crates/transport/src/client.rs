@@ -15,6 +15,7 @@ use std::{
     fs, io,
     net::{TcpStream, ToSocketAddrs},
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tungstenite::{
@@ -32,6 +33,11 @@ pub fn reconnect_delay(failures: u32) -> Duration {
 /// Only transport loss is automatically retried. Authentication and protocol failures
 /// need attention, including a rejected credential or a new second-factor requirement.
 pub fn interrupted_login(error: &anyhow::Error) -> bool {
+    // A host that resolved before and doesn't now is a network outage (a
+    // phone between networks, or a backgrounded app cut off), not a typo.
+    if error.chain().any(|cause| cause.is::<Unresolved>()) {
+        return true;
+    }
     if let Some(error) = error.chain().find_map(|cause| cause.downcast_ref::<io::Error>()) {
         return matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted | io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
@@ -42,6 +48,52 @@ pub fn interrupted_login(error: &anyhow::Error) -> bool {
         | tungstenite::Error::AlreadyClosed
         | tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake | tungstenite::error::ProtocolError::HandshakeIncomplete)))
 }
+
+/// The server or the password check turned the login down: trying again
+/// with the same password can't help.
+#[derive(Debug)]
+pub struct Rejected(String);
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// Whether a login failed on its credentials rather than on the network.
+pub fn rejected_login(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<Rejected>())
+}
+
+/// The server speaks another protocol version (RemoteConnection's ready
+/// check): both devices need the same Graffitty.
+#[derive(Debug)]
+pub struct IncompatibleProtocol {
+    pub server: String,
+    pub app: u64,
+}
+
+impl std::fmt::Display for IncompatibleProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Server protocol {} is incompatible with app protocol {}. Update Graffitty on both devices.", self.server, self.app)
+    }
+}
+
+impl std::error::Error for IncompatibleProtocol {}
+
+/// The remote host name didn't resolve to an address.
+#[derive(Debug)]
+pub struct Unresolved(io::Error);
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Resolve remote host: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unresolved {}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -55,16 +107,25 @@ pub enum ClientTransport {
 
 pub enum Readiness {
     Local(ipc::Readiness),
-    Network(TcpStream),
+    Network(TcpStream, Option<crate::video_datagram::DatagramReadiness>, Arc<Mutex<Instant>>),
 }
 impl Readiness {
     pub fn is_ready(&self) -> bool {
         match self {
             Self::Local(peer) => peer.is_ready(),
-            Self::Network(stream) => match stream.peek(&mut [0]) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-                _ => true,
-            },
+            Self::Network(stream, datagrams, probe_due) => {
+                // Losing a VPN route can leave TCP silent indefinitely.
+                if Instant::now() >= *probe_due.lock().unwrap() {
+                    return true;
+                }
+                if datagrams.as_ref().is_some_and(|d| d.is_ready()) {
+                    return true;
+                }
+                match stream.peek(&mut [0]) {
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
+                    _ => true,
+                }
+            }
         }
     }
 }
@@ -73,7 +134,11 @@ impl ClientTransport {
     pub fn readiness(&self) -> Result<Readiness> {
         Ok(match self {
             Self::Local(peer) => Readiness::Local(peer.readiness()?),
-            Self::Network(peer) => Readiness::Network(tcp(&peer.socket)?.try_clone()?),
+            Self::Network(peer) => Readiness::Network(
+                tcp(&peer.socket)?.try_clone()?,
+                peer.video_datagrams.as_ref().map(|d| d.readiness()),
+                peer.probe_due.clone(),
+            ),
         })
     }
     pub fn local_peer_pid(&self) -> Option<u32> {
@@ -89,7 +154,11 @@ impl ClientTransport {
     pub fn flush(&mut self) -> io::Result<()> {
         match self {
             Self::Local(peer) => peer.flush(),
-            Self::Network(peer) => peer.socket.flush().map_err(socket_error),
+            Self::Network(peer) => {
+                let result = peer.socket.flush().map_err(socket_error);
+                peer.write_pending = result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock);
+                result
+            }
         }
     }
 
@@ -100,13 +169,41 @@ impl ClientTransport {
         }
     }
 
+    /// A send or automatic pong during read can occur after the poll's initial flush.
+    pub fn needs_flush(&self) -> bool {
+        match self {
+            Self::Local(peer) => peer.pending_bytes() != 0,
+            Self::Network(peer) => peer.write_pending,
+        }
+    }
+
+    /// Internal WebSocket work can remain even when the TCP socket is no longer readable.
+    pub fn needs_poll(&self) -> bool {
+        self.needs_flush() || matches!(self, Self::Network(peer) if peer.read_yielded)
+    }
+
     pub fn is_remote(&self) -> bool {
         matches!(self, Self::Network(_))
+    }
+
+    /// Local connections only; see `ipc::Peer::relay_reads`.
+    pub fn relay_reads(&mut self) -> io::Result<()> {
+        match self { Self::Local(peer) => peer.relay_reads(), Self::Network(_) => Ok(()) }
     }
 
     /// Display identity learned from the authenticated owner's ready message.
     pub fn remote_hostname(&self) -> &str {
         match self { Self::Network(peer) => &peer.hostname, Self::Local(_) => "" }
+    }
+
+    /// How a remote connection's chromium video travels (Godot's
+    /// `RemoteConnection.video_transport`), for the status line's WS fallback
+    /// warning. Local connections share GPU textures and return `None`.
+    pub fn video_transport(&self, streaming: bool) -> Option<Value> {
+        match self {
+            Self::Network(peer) => Some(peer.video_transport(streaming)),
+            Self::Local(_) => None,
+        }
     }
 }
 
@@ -117,30 +214,108 @@ pub struct NetworkPeer {
     channel: auth::Channel,
     failed: bool,
     hostname: String,
-    last_probe: Instant,
+    probe_due: Arc<Mutex<Instant>>,
     awaiting_pong: bool,
+    write_pending: bool,
+    read_yielded: bool,
+    /// After delivering UDP video, service ready reliable input before another frame.
+    prefer_websocket: bool,
+    /// Optional UDP chromium video datagram link offered in `ready`.
+    video_datagrams: Option<crate::video_datagram::VideoDatagramLink>,
+    /// The owner's offered `(host, port)` for UDP video, if any.
+    video_offer: Option<(std::net::IpAddr, u16)>,
 }
+
+const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl NetworkPeer {
     pub fn new(socket: Socket, channel: auth::Channel) -> Self {
-        Self { socket, channel, failed: false, hostname: String::new(), last_probe: Instant::now(), awaiting_pong: false }
+        Self {
+            socket,
+            channel,
+            failed: false,
+            hostname: String::new(),
+            probe_due: Arc::new(Mutex::new(Instant::now() + PROBE_INTERVAL)),
+            awaiting_pong: false,
+            write_pending: false,
+            read_yielded: false,
+            prefer_websocket: false,
+            video_datagrams: None,
+            video_offer: None,
+        }
+    }
+
+    /// Starts the UDP video datagram receiver when `ready` offered one.
+    fn start_video_datagrams(&mut self, offer: &Value, key: &auth::Key) {
+        let Some(port) = offer["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0) else {
+            return;
+        };
+        let Some(ssrc) = offer["ssrc"].as_u64().and_then(|s| u32::try_from(s).ok()) else {
+            return;
+        };
+        let Ok(host) = tcp(&self.socket).and_then(|s| Ok(s.peer_addr()?.ip())) else {
+            return;
+        };
+        self.video_offer = Some((host, port));
+        if let Ok(link) = crate::video_datagram::VideoDatagramLink::start(
+            key.datagram(auth::Role::Client),
+            host,
+            port,
+            ssrc,
+        ) {
+            self.video_datagrams = Some(link);
+        }
+    }
+
+    /// RemoteConnection.video_transport: reports `"datagram"` or `"websocket"`
+    /// with fallback reason `"unoffered"`, `"unavailable"`, `"no_reply"`, or `"stopped"`.
+    pub fn video_transport(&self, streaming: bool) -> Value {
+        let mut result = json!({"streaming": streaming, "transport": "websocket"});
+        if let Some((host, port)) = self.video_offer {
+            let address = match host {
+                std::net::IpAddr::V6(_) => format!("[{host}]:{port}"),
+                std::net::IpAddr::V4(_) => format!("{host}:{port}"),
+            };
+            result["address"] = json!(address);
+        }
+        let Some(link) = &self.video_datagrams else {
+            result["reason"] = json!(if self.video_offer.is_some() { "unavailable" } else { "unoffered" });
+            return result;
+        };
+        let status = link.status();
+        if status.confirmed {
+            result["transport"] = json!("datagram");
+        } else {
+            result["reason"] = json!(if status.confirmed_once { "stopped" } else { "no_reply" });
+        }
+        result["round_trip_ms"] = json!(status.round_trip.map_or(-1.0, |rtt| rtt.as_secs_f64() * 1000.0));
+        result["frames"] = json!(status.stats.frames);
+        result["recovered"] = json!(status.stats.recovered);
+        result["nacked"] = json!(status.stats.nacked);
+        result["abandoned"] = json!(status.stats.abandoned);
+        result
     }
 
     /// Called after draining received frames, including on the first poll after sleep.
     pub(crate) fn check_liveness(&mut self) -> io::Result<()> {
-        if self.awaiting_pong {
-            if self.last_probe.elapsed() >= Duration::from_secs(10) {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "Remote controller heartbeat timed out"));
-            }
-        } else if self.last_probe.elapsed() >= Duration::from_secs(5) {
-            match self.socket.send(Message::Ping(b"gft-controller".as_slice().into())) {
-                Ok(()) => {}
-                Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(socket_error(e)),
-            }
-            self.awaiting_pong = true;
-            self.last_probe = Instant::now();
+        let now = Instant::now();
+        let mut due = self.probe_due.lock().unwrap();
+        if now < *due {
+            return Ok(());
         }
+        if self.awaiting_pong {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "Remote server heartbeat timed out"));
+        }
+        match self.socket.send(Message::Ping(b"gft-controller".as_slice().into())) {
+            Ok(()) => {}
+            Err(tungstenite::Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                self.write_pending = true;
+            }
+            Err(e) => return Err(socket_error(e)),
+        }
+        self.awaiting_pong = true;
+        *due = now + PONG_TIMEOUT;
         Ok(())
     }
 
@@ -159,7 +334,10 @@ impl NetworkPeer {
         // Tungstenite owns a message once it reports WouldBlock; it is
         // queued for flush. Retrying send here would duplicate input.
         match self.socket.send(Message::Binary(record.into())) {
-            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.write_pending = true;
+                Ok(())
+            }
             Err(error) => {
                 // A numbered record that was never queued breaks the sequence.
                 self.failed = true;
@@ -173,8 +351,70 @@ impl NetworkPeer {
         if self.failed {
             return Err(io::Error::new(io::ErrorKind::NotConnected, "Encrypted connection failed"));
         }
-        loop {
-            match self.socket.read().map_err(socket_error)? {
+        if self.video_datagrams.is_none() { return self.read_websocket(); }
+        if self.prefer_websocket {
+            match self.read_websocket() {
+                Ok(packet) => {
+                    self.prefer_websocket = false;
+                    return Ok(packet);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return self.read_datagram()?.ok_or(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(packet) = self.read_datagram()? {
+            self.prefer_websocket = true;
+            return Ok(packet);
+        }
+        self.read_websocket()
+    }
+
+    fn read_datagram(&mut self) -> io::Result<Option<Packet>> {
+        if let Some(link) = &self.video_datagrams {
+            let changed = link.take_status_changed();
+            let abandoned = link.take_abandoned();
+            for (session, frame) in abandoned {
+                let ack = json!({"type": "chromium_ack", "session": session, "frame": frame});
+                self.send(Packet::Text(ack.to_string().into_bytes()))?;
+                let reset = json!({"type": "chromium_video_reset", "session": session});
+                self.send(Packet::Text(reset.to_string().into_bytes()))?;
+            }
+            if changed {
+                return Ok(Some(Packet::Text(br#"{"type":"video_transport_changed"}"#.to_vec())));
+            }
+            if let Some((bytes, held_ms)) = self.video_datagrams.as_ref().and_then(|l| l.pop_message_held_ms()) {
+                // Only chromium video uses this link; never let other message
+                // types bypass WebSocket authentication/checks.
+                if let Ok((mut header, payload)) = graffitty_protocol::unpack(&bytes, ipc::MAX_PACKET)
+                    && header["type"] == "chromium"
+                {
+                    if held_ms > 0 {
+                        header["datagram_held_ms"] = json!(held_ms);
+                        if let Ok(repacked) = graffitty_protocol::pack(&header, payload) {
+                            return Ok(Some(Packet::Binary(repacked)));
+                        }
+                    }
+                    return Ok(Some(Packet::Binary(bytes)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_websocket(&mut self) -> io::Result<Packet> {
+        self.read_yielded = false;
+        for _ in 0..32 {
+            // Drain queued replies before checking the deadline on resume.
+            let message = match self.socket.read().map_err(socket_error) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.check_liveness()?;
+                    return Err(e);
+                }
+                result => result?,
+            };
+            match message {
                 Message::Binary(record) => {
                     let (kind, bytes) = self.channel.open(&record).map_err(|error| {
                         self.failed = true;
@@ -198,11 +438,19 @@ impl NetworkPeer {
                 // Ping is answered by Tungstenite, including when a flush
                 // has to wait until the next frame's nonblocking poll.
                 Message::Pong(data) if data.as_ref() == b"gft-controller" => {
-                    self.awaiting_pong = false;
+                    if self.awaiting_pong {
+                        self.awaiting_pong = false;
+                        *self.probe_due.lock().unwrap() = Instant::now() + PROBE_INTERVAL;
+                    }
                 }
-                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Ping(_) => self.write_pending = true,
+                Message::Pong(_) | Message::Frame(_) => {}
             }
         }
+        // Control-only traffic still consumes UI time. Tungstenite may already
+        // have the next record buffered, so the client must poll once more.
+        self.read_yielded = true;
+        Err(io::ErrorKind::WouldBlock.into())
     }
 }
 
@@ -218,6 +466,11 @@ fn socket_error(error: tungstenite::Error) -> io::Error {
         tungstenite::Error::Io(error) => error,
         tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => {
             io::Error::new(io::ErrorKind::NotConnected, "Remote server disconnected")
+        }
+        // A peer (or a phone's network) dropping the socket mid-stream: a lost
+        // link, retried like a reset TCP connection.
+        tungstenite::Error::Protocol(tungstenite::error::ProtocolError::ResetWithoutClosingHandshake) => {
+            io::Error::new(io::ErrorKind::ConnectionReset, "Remote server disconnected")
         }
         tungstenite::Error::WriteBufferFull(_) => io::Error::other("Session output limit reached"),
         error => io::Error::other(error.to_string()),
@@ -253,10 +506,7 @@ fn connect(url: &str) -> Result<Socket> {
     let mut stream = None;
     let mut last_error = None;
     let started = Instant::now();
-    for address in (host, port)
-        .to_socket_addrs()
-        .context("Resolve remote host")?
-    {
+    for address in (host, port).to_socket_addrs().map_err(Unresolved)? {
         let Some(remaining) = CONNECT_TIMEOUT.checked_sub(started.elapsed()) else {
             break;
         };
@@ -332,7 +582,9 @@ pub fn normalize_server_url(url: &str) -> Result<String> {
         authority.to_string()
     };
     let path = uri.path_and_query().map(|path| path.as_str()).unwrap_or("");
-    Ok(format!("{}://{authority}{}", uri.scheme_str().unwrap(), if path == "/" { "" } else { path }))
+    let normalized = format!("{}://{authority}{}", uri.scheme_str().unwrap(), if path == "/" { "" } else { path });
+    ensure!(normalized.len() <= 4096, "Invalid remote URL");
+    Ok(normalized)
 }
 
 /// Validate the single destination argument passed to OpenSSH, preserving
@@ -390,8 +642,15 @@ struct Handshake {
     channel: Option<auth::Channel>,
 }
 
+fn auth_time_left(deadline: Instant) -> Result<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    ensure!(!left.is_zero(), "Authentication timed out");
+    Ok(left.min(AUTH_TIMEOUT))
+}
+
 impl Handshake {
-    fn send_json(&mut self, value: &Value) -> Result<()> {
+    fn send_json(&mut self, value: &Value, deadline: Instant) -> Result<()> {
+        tcp(&self.socket)?.set_write_timeout(Some(auth_time_left(deadline)?))?;
         let text = value.to_string();
         let message = match &mut self.channel {
             Some(channel) => Message::Binary(
@@ -406,8 +665,11 @@ impl Handshake {
         Ok(())
     }
 
-    fn read_json(&mut self) -> Result<Value> {
+    fn read_json(&mut self, deadline: Instant) -> Result<Value> {
         loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            ensure!(!left.is_zero(), "Authentication timed out");
+            tcp(&self.socket)?.set_read_timeout(Some(left.min(AUTH_TIMEOUT)))?;
             let text = match (self.socket.read()?, &mut self.channel) {
                 (Message::Text(text), None) => text.as_bytes().to_vec(),
                 (Message::Binary(record), Some(channel)) => {
@@ -433,11 +695,15 @@ impl Handshake {
         }
     }
 
-    fn connected(self, response: &Value) -> Result<ClientTransport> {
-        ensure!(
-            response["version"] == graffitty_protocol::VERSION,
-            "Unsupported remote protocol; update the client and server"
-        );
+    fn connected(self, response: &Value, key: &auth::Key) -> Result<ClientTransport> {
+        if response["version"] != graffitty_protocol::VERSION {
+            let server = match &response["version"] {
+                Value::Null => "?".to_owned(),
+                Value::String(version) => version.clone(),
+                version => version.to_string(),
+            };
+            return Err(IncompatibleProtocol { server, app: graffitty_protocol::VERSION }.into());
+        }
         let channel = self
             .channel
             .context("Server did not open the encrypted channel")?;
@@ -446,6 +712,9 @@ impl Handshake {
         tcp(&self.socket)?.set_nonblocking(true)?;
         let mut peer = NetworkPeer::new(self.socket, channel);
         peer.hostname = response["hostname"].as_str().unwrap_or_default().into();
+        if response["video_datagram"].is_object() {
+            peer.start_video_datagrams(&response["video_datagram"], key);
+        }
         Ok(ClientTransport::Network(Box::new(peer)))
     }
 }
@@ -474,12 +743,12 @@ impl PendingCode {
         );
         let proof = self.key.code_proof(code);
         self.handshake
-            .send_json(&json!({"type":"auth_code","proof":proof}))?;
+            .send_json(&json!({"type":"auth_code","proof":proof}), self.deadline)?;
         loop {
-            let response = self.handshake.read_json()?;
+            let response = self.handshake.read_json(self.deadline)?;
             match response["type"].as_str() {
-                Some("ready") => return self.handshake.connected(&response),
-                Some("error") => bail!("{}", server_error(&response)),
+                Some("ready") => return self.handshake.connected(&response, &self.key),
+                Some("error") => return Err(Rejected(server_error(&response).into()).into()),
                 _ => bail!("Unexpected response after Telegram verification"),
             }
         }
@@ -503,7 +772,7 @@ pub fn authenticate_with_capabilities(
     capabilities: &serde_json::Map<String, Value>,
 ) -> Result<Authentication> {
     let mut context = json!({"type":"auth_start","version":graffitty_protocol::VERSION,"features":["bell"],"chromium_image_format":"png"});
-    for key in ["features", "chromium_image_format", "chromium_video"] {
+    for key in ["features", "chromium_image_format", "chromium_video", "chromium_stream"] {
         if let Some(value) = capabilities.get(key) { context[key] = value.clone(); }
     }
     let binding = auth::wire::context(&context).map_err(anyhow::Error::msg)?;
@@ -511,12 +780,12 @@ pub fn authenticate_with_capabilities(
     let mut client = Some(client);
     let mut handshake = Handshake { socket: connect(url)?, channel: None };
     context["message"] = json!(message);
-    handshake.send_json(&context)?;
-    let mut key = None;
     let deadline = Instant::now() + AUTH_TIMEOUT;
+    handshake.send_json(&context, deadline)?;
+    let mut key = None;
     loop {
         ensure!(Instant::now() < deadline, "Authentication timed out");
-        let response = handshake.read_json()?;
+        let response = handshake.read_json(deadline)?;
         match response["type"].as_str() {
             Some("auth_challenge") => {
                 let client = client.take().context("Unexpected password challenge")?;
@@ -526,15 +795,19 @@ pub fn authenticate_with_capabilities(
                             .as_str()
                             .context("Missing password challenge")?,
                     )
-                    .map_err(anyhow::Error::msg)?;
-                handshake.send_json(&json!({"type":"auth_finish","message":finish}))?;
+                    .map_err(Rejected)?;
+                handshake.send_json(&json!({"type":"auth_finish","message":finish}), deadline)?;
                 // The server answers auth_finish only on the encrypted channel.
                 handshake.channel = Some(verified.channel(auth::Role::Client));
                 key = Some(verified);
             }
-            Some("auth_wait") => ensure!(key.is_some(), "Server did not verify the password"),
+            Some("auth_wait") => {
+                if key.is_none() {
+                    return Err(unverified());
+                }
+            }
             Some("auth_code_required") => {
-                let key = key.context("Server did not verify the password")?;
+                let key = key.ok_or_else(unverified)?;
                 let expires = response["expires_in"].as_u64().unwrap_or(120).min(120);
                 let pending = PendingCode {
                     handshake,
@@ -547,13 +820,17 @@ pub fn authenticate_with_capabilities(
                 };
             }
             Some("ready") => {
-                ensure!(key.is_some(), "Server did not verify the password");
-                return Ok(Authentication::Connected(handshake.connected(&response)?));
+                let key = key.ok_or_else(unverified)?;
+                return Ok(Authentication::Connected(handshake.connected(&response, &key)?));
             }
-            Some("error") => bail!("{}", server_error(&response)),
+            Some("error") => return Err(Rejected(server_error(&response).into()).into()),
             _ => bail!("Unexpected message before authentication"),
         }
     }
+}
+
+fn unverified() -> anyhow::Error {
+    Rejected("Server did not verify the password".into()).into()
 }
 
 fn server_error(response: &Value) -> &str {
@@ -623,20 +900,23 @@ impl SavedConnection {
     }
 }
 
+const MAX_CONNECTION_FILE_BYTES: u64 = 256 * 1024;
+
 pub fn load_connections(path: &Path) -> Result<Vec<SavedConnection>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    use io::Read;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Err(error) => return Err(error.into()),
     };
-    ensure!(
-        bytes.len() <= 256 * 1024,
-        "Saved connections file is too large"
-    );
-    let connections: Vec<SavedConnection> =
+    let mut bytes = Vec::new();
+    file.take(MAX_CONNECTION_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_CONNECTION_FILE_BYTES, "Saved connections file is too large");
+    let mut connections: Vec<SavedConnection> =
         serde_json::from_slice(&bytes).context("Invalid saved connections")?;
     ensure!(connections.len() <= 64, "Too many saved connections");
-    for connection in &connections {
+    for connection in &mut connections {
+        connection.url = saved_url(&connection.url)?;
         connection.validate()?;
     }
     validate_aliases(&connections)?;
@@ -655,6 +935,7 @@ pub fn save_connections(path: &Path, connections: &[SavedConnection]) -> Result<
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(&mut file, connections)?;
     file.write_all(b"\n")?;
+    ensure!(file.as_file().metadata()?.len() <= MAX_CONNECTION_FILE_BYTES, "Saved connections file is too large");
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -679,6 +960,26 @@ pub fn update_saved_session(path: &Path, url: &str, session: &str) -> Result<boo
     entry.initial_session = session.to_owned();
     save_connections(path, &entries)?;
     Ok(true)
+}
+
+/// A ready message updates only the authenticated fields of a still-saved server.
+pub fn update_server_identity(path: &Path, url: &str, hostname: &str, platform: &str, username: &str) -> Result<()> {
+    let url = saved_url(url)?;
+    let _lock = connections_lock(path)?;
+    let mut entries = load_connections(path)?;
+    let Some(index) = entries.iter().position(|entry| entry.url == url) else { return Ok(()) };
+    let entry = &entries[index];
+    if entry.hostname == hostname && entry.platform == platform && entry.username == username {
+        return Ok(());
+    }
+    if entry.alias.is_empty() && !hostname.is_empty() {
+        entries[index].alias = hostname_alias(hostname, |alias| entries.iter().any(|other| other.alias == alias));
+    }
+    let entry = &mut entries[index];
+    entry.hostname = hostname.to_owned();
+    entry.platform = platform.to_owned();
+    entry.username = username.to_owned();
+    save_connections(path, &entries)
 }
 
 pub fn remove_connection(path: &Path, url: &str) -> Result<bool> {
@@ -719,16 +1020,34 @@ pub fn upsert_connection(path: &Path, connection: SavedConnection) -> Result<Sav
     put_connection(path, connection, None)
 }
 
-pub fn put_connection(path: &Path, mut connection: SavedConnection, previous: Option<&str>) -> Result<SavedConnection> {
+/// Checked under the file lock so a stale editor cannot replace another profile.
+pub enum ConnectionWrite<'a> {
+    Upsert,
+    /// The destination must still be unused.
+    Insert,
+    /// The saved source must still exist, including when its address is unchanged.
+    Edit(&'a str),
+}
+
+pub fn put_connection(path: &Path, connection: SavedConnection, previous: Option<&str>) -> Result<SavedConnection> {
+    write_connection(path, connection, previous.map_or(ConnectionWrite::Upsert, ConnectionWrite::Edit))
+}
+
+pub fn write_connection(path: &Path, mut connection: SavedConnection, mode: ConnectionWrite<'_>) -> Result<SavedConnection> {
     connection.url = saved_url(&connection.url)?;
     connection.validate()?;
     // Several windows can authenticate together. Reserve generated aliases in
     // one read/modify/write transaction, including when the file is new.
     let _lock = connections_lock(path)?;
     let mut connections = load_connections(path)?;
-    for entry in &mut connections { entry.url = saved_url(&entry.url)?; }
-    if let Some(old) = previous.map(saved_url).transpose()?.filter(|old| old != &connection.url) {
-        ensure!(!connections.iter().any(|entry| entry.url == connection.url), "Server is saved more than once");
+    if matches!(mode, ConnectionWrite::Insert) {
+        ensure!(!connections.iter().any(|entry| entry.url == connection.url), "That connection already exists.");
+    }
+    if let ConnectionWrite::Edit(previous) = mode {
+        let old = saved_url(previous)?;
+        if old != connection.url {
+            ensure!(!connections.iter().any(|entry| entry.url == connection.url), "That connection already exists.");
+        }
         let entry = connections.iter_mut().find(|entry| entry.url == old).context("Source server is not saved")?;
         entry.url = connection.url.clone();
     }
@@ -801,6 +1120,39 @@ mod tests {
 
     type Server = WebSocket<TcpStream>;
 
+    fn refused_again() -> anyhow::Error {
+        anyhow::Error::new(io::Error::from(io::ErrorKind::ConnectionRefused))
+    }
+
+    #[test]
+    fn a_protocol_mismatch_names_both_versions() {
+        let error = anyhow::Error::new(IncompatibleProtocol { server: "7".into(), app: 1 });
+        assert_eq!(error.to_string(), "Server protocol 7 is incompatible with app protocol 1. Update Graffitty on both devices.");
+        assert!(!interrupted_login(&error) && !rejected_login(&error), "only the user can fix it");
+    }
+
+    #[test]
+    fn handshake_checks_deadline_for_both_directions() {
+        use tungstenite::protocol::Role;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let mut peer = WebSocket::from_raw_socket(server, Role::Server, None);
+        let mut handshake = Handshake {
+            socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None),
+            channel: None,
+        };
+        let expired = Instant::now();
+        let future = expired + Duration::from_secs(5);
+        let message = json!({"type":"test"});
+        assert!(handshake.send_json(&message, expired).is_err());
+        handshake.send_json(&message, future).unwrap();
+        assert_eq!(peer.read().unwrap().into_text().unwrap(), message.to_string());
+        peer.send(Message::Text(message.to_string().into())).unwrap();
+        assert!(handshake.read_json(expired).is_err());
+        assert_eq!(handshake.read_json(future).unwrap(), message);
+    }
+
     #[test]
     fn recovery_backs_off_and_keeps_authentication_failures_terminal() {
         let delays: Vec<_> = (0..10).map(|n| reconnect_delay(n).as_millis()).collect();
@@ -810,6 +1162,14 @@ mod tests {
         let reset = tungstenite::Error::Protocol(tungstenite::error::ProtocolError::HandshakeIncomplete);
         assert!(interrupted_login(&anyhow::Error::new(reset).context("WebSocket handshake failed")));
         assert!(!interrupted_login(&anyhow::Error::msg("Authentication failed")));
+        let unresolved = Unresolved(io::Error::other("No address associated with hostname"));
+        assert!(interrupted_login(&anyhow::Error::new(unresolved).context("redial")));
+        assert!(rejected_login(&unverified().context("sign in")));
+        assert!(!rejected_login(&refused_again()));
+        let dropped = socket_error(tungstenite::Error::Protocol(
+            tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+        ));
+        assert!(interrupted_login(&anyhow::Error::new(dropped).context("poll")));
     }
 
     #[test]
@@ -1001,6 +1361,217 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_backpressured_local_write_keeps_polling() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("session.sock");
+        let listener = ipc::bind(&path).unwrap();
+        let stream = ipc::connect(&format!("ipc://{}", path.display())).unwrap();
+        let mut receiver = ipc::Peer::new(ipc::accept(&listener).unwrap());
+        let mut sender = ClientTransport::Local(ipc::Peer::new(stream));
+        sender.send(Packet::Binary(vec![7; ipc::MAX_PACKET])).unwrap();
+        assert!(sender.needs_poll(), "buffered local output lost its wakeup");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Err(error) = sender.flush() {
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+            }
+            match receiver.read() {
+                Ok(Packet::Binary(data)) => {
+                    assert_eq!(data.len(), ipc::MAX_PACKET);
+                    assert!(data.iter().all(|&b| b == 7));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                _ => panic!("unexpected IPC result"),
+            }
+        }
+        assert!(!sender.needs_poll());
+    }
+
+    fn expire_probe(connection: &ClientTransport) {
+        let ClientTransport::Network(peer) = connection else { unreachable!() };
+        *peer.probe_due.lock().unwrap() = Instant::now();
+    }
+
+    #[test]
+    fn silent_remote_wakes_an_idle_session_and_times_out() {
+        let (finish, done) = mpsc::channel();
+        let (address, _, server) = serve(false, move |_, _| {
+            // TCP remains open but no server traffic gets through.
+            done.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let wake = connection.readiness().unwrap();
+        expire_probe(&connection);
+        assert!(wake.is_ready());
+        assert_eq!(connection.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!wake.is_ready());
+        expire_probe(&connection);
+        assert!(wake.is_ready());
+        assert_eq!(connection.read().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        finish.send(()).unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn queued_pong_after_resume_prevents_a_false_disconnect() {
+        let (finish, done) = mpsc::channel();
+        let (address, _, server) = serve(false, move |socket, _| {
+            assert!(matches!(socket.read()?, Message::Ping(_)));
+            socket.flush()?;
+            done.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let wake = connection.readiness().unwrap();
+        expire_probe(&connection);
+        assert_eq!(connection.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let start = Instant::now();
+        while !wake.is_ready() {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(2));
+        }
+        expire_probe(&connection);
+        assert_eq!(connection.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(!wake.is_ready());
+        finish.send(()).unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn control_only_read_yields_and_resumes_buffered_work() {
+        let (finish, done) = mpsc::channel();
+        let (address, _, server) = serve(false, move |socket, channel| {
+            for _ in 0..32 { socket.write(Message::Pong(Default::default()))?; }
+            socket.write(sealed(channel, json!({"reply":1})))?;
+            socket.flush()?;
+            done.recv_timeout(Duration::from_secs(3))?;
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match connection.read() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && connection.needs_poll() => break,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::yield_now(),
+                _ => panic!("control frames did not yield before the application reply"),
+            }
+        }
+        assert!(matches!(receive(&mut connection), Packet::Text(bytes) if serde_json::from_slice::<Value>(&bytes).unwrap()["reply"] == 1));
+        assert!(!connection.needs_poll());
+        finish.send(()).unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn queued_video_and_reliable_replies_each_get_a_turn() {
+        let (start, wait) = mpsc::channel();
+        let (finish, done) = mpsc::channel();
+        let (address, _, server) = serve(false, move |socket, channel| {
+            wait.recv_timeout(Duration::from_secs(3))?;
+            for n in 1..=2 { socket.write(sealed(channel, json!({"reply":n})))?; }
+            socket.flush()?;
+            done.recv_timeout(Duration::from_secs(3))?;
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let ClientTransport::Network(peer) = &mut connection else { unreachable!() };
+        let packets = (1..=3).map(|n| graffitty_protocol::pack(&json!({"type":"chromium","frame":n}), &[n]).unwrap()).collect();
+        peer.video_datagrams = Some(crate::video_datagram::VideoDatagramLink::with_messages(packets));
+        start.send(()).unwrap();
+        let stream = tcp(&peer.socket).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while let Err(error) = stream.peek(&mut [0]) {
+            assert!(error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline);
+            thread::yield_now();
+        }
+        for n in 1..=2 {
+            let Packet::Binary(bytes) = receive(&mut connection) else { panic!("expected video") };
+            assert_eq!(graffitty_protocol::unpack(&bytes, ipc::MAX_PACKET).unwrap().1, &[n]);
+            let Packet::Text(bytes) = receive(&mut connection) else { panic!("video delayed a ready WebSocket reply") };
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["reply"], n);
+        }
+        assert!(matches!(receive(&mut connection), Packet::Binary(_)));
+        finish.send(()).unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn abandoned_static_video_returns_credit_and_requests_recovery_without_another_frame() {
+        let (address, _, server) = serve(false, |socket, channel| {
+            for (session, frame) in [(12, 9), (18, 3)] {
+                assert_eq!(opened(channel, socket.read()?)?, json!({"type":"chromium_ack", "session":session, "frame":frame}));
+                assert_eq!(opened(channel, socket.read()?)?, json!({"type":"chromium_video_reset", "session":session}));
+            }
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let ClientTransport::Network(peer) = &mut connection else { unreachable!() };
+        peer.video_datagrams = Some(crate::video_datagram::VideoDatagramLink::with_abandoned(vec![(12, 9), (18, 3), (12, 4)]));
+        assert!(matches!(receive(&mut connection), Packet::Text(bytes) if bytes == br#"{"type":"video_transport_changed"}"#));
+        connection.flush().unwrap();
+        server.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn queued_video_reset_flushes_when_the_reader_resumes() {
+        // The ephemeral loopback server reads nothing until `resume`, so the
+        // socket stays full for as long as the test needs.
+        let (resume, wait) = mpsc::channel();
+        let (address, _, server) = serve(false, move |socket, channel| {
+            let count = wait.recv_timeout(Duration::from_secs(5))?;
+            for index in 0..count {
+                let Message::Binary(record) = socket.read()? else { anyhow::bail!("missing pending data") };
+                let (_, data) = channel.open(&record).map_err(anyhow::Error::msg)?;
+                assert_eq!((data.len(), data[0]), (1024 * 1024, index));
+            }
+            // The recovery request follows the data queued before it, in order.
+            assert_eq!(opened(channel, socket.read()?)?, json!({"type":"chromium_ack","session":12,"frame":9}));
+            assert_eq!(opened(channel, socket.read()?)?, json!({"type":"chromium_video_reset","session":12}));
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let mut count = 0u8;
+        // A first partial write can drain into the peer's kernel buffer
+        // before the reset is queued. Confirm sustained pressure first.
+        let mut blocked = 0;
+        while blocked < 3 {
+            if !connection.needs_flush() {
+                assert!(count < 32, "loopback socket did not apply backpressure");
+                connection.send(Packet::Binary(vec![count; 1024 * 1024])).unwrap();
+                count += 1;
+            }
+            thread::sleep(Duration::from_millis(10));
+            match connection.flush() {
+                Ok(()) => blocked = 0,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => blocked += 1,
+                Err(e) => panic!("filling loopback socket: {e}"),
+            }
+        }
+        let ClientTransport::Network(peer) = &mut connection else { unreachable!() };
+        peer.video_datagrams = Some(crate::video_datagram::VideoDatagramLink::with_abandoned(vec![(12, 9)]));
+        assert!(matches!(peer.read_datagram().unwrap(), Some(Packet::Text(_))));
+        // Denied while the reader is stalled: the reset stays queued, not dropped or failed.
+        for _ in 0..3 {
+            assert_eq!(connection.flush().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(connection.needs_flush() && connection.needs_poll());
+        }
+        resume.send(count).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connection.needs_flush() {
+            if let Err(error) = connection.flush() { assert_eq!(error.kind(), io::ErrorKind::WouldBlock); }
+            assert!(Instant::now() < deadline, "the queued reset never flushed");
+            thread::yield_now();
+        }
+        server.join().unwrap().unwrap();
+    }
+
     #[test]
     fn opaque_loopback_connection_uses_the_packet_transport() {
         let (url, _, worker) = peer(false);
@@ -1130,6 +1701,33 @@ mod tests {
     }
 
     #[test]
+    fn saved_url_limit_includes_the_default_scheme_and_port() {
+        let prefix = "server.test/";
+        let suffix = "x".repeat(4096 - "ws://server.test:7183/".len());
+        let address = format!("{prefix}{suffix}");
+        let normalized = normalize_server_url(&address).unwrap();
+        assert_eq!(normalized.len(), 4096);
+        assert_eq!(normalize_server_url(&normalized).unwrap(), normalized);
+        assert!(normalize_server_url(&format!("{address}x")).is_err());
+    }
+
+    #[test]
+    fn oversized_connection_list_preserves_the_previous_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let profiles: Vec<SavedConnection> = (0..64).map(|i| {
+            serde_json::from_value(json!({
+                "name": format!("Server {i}"),
+                "url": format!("wss://server-{i}.test/{}", "a".repeat(4000))
+            })).unwrap()
+        }).collect();
+        save_connections(&path, &profiles[..1]).unwrap();
+        let error = save_connections(&path, &profiles).unwrap_err();
+        assert_eq!(error.to_string(), "Saved connections file is too large");
+        assert_eq!(load_connections(&path).unwrap(), profiles[..1]);
+    }
+
+    #[test]
     fn saved_connections_contain_only_reconnect_metadata() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("connections.json");
@@ -1242,6 +1840,33 @@ mod tests {
     }
 
     #[test]
+    fn saved_server_mutations_recognize_legacy_addresses_without_ports() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let legacy = br#"[{"name":"A","alias":"alpha","url":"ws://a.test"},{"name":"B","alias":"beta","url":"ws://b.test"}]"#;
+        let a = "ws://a.test:7183";
+        let b = "ws://b.test:7183";
+
+        fs::write(&path, legacy).unwrap();
+        assert!(update_saved_session(&path, a, "$2").unwrap());
+        let entries = load_connections(&path).unwrap();
+        assert_eq!(entries[0].url, a);
+        assert_eq!(entries[0].initial_session, "$2");
+        assert!(entries[1].initial_session.is_empty());
+
+        fs::write(&path, legacy).unwrap();
+        reorder_connections(&path, b, a, true).unwrap();
+        let entries = load_connections(&path).unwrap();
+        assert_eq!((entries[0].alias.as_str(), entries[1].alias.as_str()), ("beta", "alpha"));
+
+        fs::write(&path, legacy).unwrap();
+        assert!(remove_connection(&path, a).unwrap());
+        let entries = load_connections(&path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].url, b);
+    }
+
+    #[test]
     fn saved_connection_reordering_preserves_groups_and_metadata() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("connections.json");
@@ -1346,6 +1971,41 @@ mod tests {
     }
 
     #[test]
+    fn ready_metadata_preserves_edits_and_respects_removal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let url = "ws://desk.test";
+        let entry = serde_json::from_value(json!({"url": url, "name": "Desk", "remember": true})).unwrap();
+        let mut edited = upsert_connection(&path, entry).unwrap();
+        edited.name = "Edited during login".into();
+        edited.initial_session = "$2".into();
+        put_connection(&path, edited.clone(), Some(url)).unwrap();
+        update_server_identity(&path, url, "Workstation", "linux", "dev").unwrap();
+        edited.hostname = "Workstation".into();
+        edited.alias = "workstation".into();
+        edited.platform = "linux".into();
+        edited.username = "dev".into();
+        assert_eq!(load_connections(&path).unwrap(), vec![edited]);
+        remove_connection(&path, url).unwrap();
+        update_server_identity(&path, url, "New name", "linux", "dev").unwrap();
+        assert!(load_connections(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn editing_a_forgotten_profile_does_not_recreate_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let profile = serde_json::from_value(json!({"url": "ws://desk.test", "name": "Desk"})).unwrap();
+        let mut edited = upsert_connection(&path, profile).unwrap();
+        let old = edited.url.clone();
+        assert!(write_connection(&path, edited.clone(), ConnectionWrite::Insert).is_err());
+        remove_connection(&path, &old).unwrap();
+        edited.name = "New label".into();
+        assert!(put_connection(&path, edited, Some(&old)).is_err());
+        assert!(load_connections(&path).unwrap().is_empty());
+    }
+
+    #[test]
     fn saved_connection_updates_validate_without_overwriting_corrupt_state() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("connections.json");
@@ -1372,5 +2032,568 @@ mod tests {
         fs::write(&path, b"broken JSON").unwrap();
         assert!(upsert_connection(&path, saved).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken JSON");
+    }
+
+    #[test]
+    fn remember_false_invalid_url_and_edit_recovery_keep_single_tokenless_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let entry: SavedConnection = serde_json::from_value(json!({
+            "name": "Build server",
+            "url": "ws://remote.test:7183",
+            "remember": false
+        }))
+        .unwrap();
+        let saved = write_connection(&path, entry, ConnectionWrite::Upsert).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let rows = parsed.as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "Build server");
+        assert_eq!(rows[0]["remember"], false);
+        assert!(rows[0].get("token").is_none(), "plaintext password must not persist");
+
+        // Invalid https:// URL is rejected without altering saved entries.
+        let before = fs::read(&path).unwrap();
+        let invalid: SavedConnection = serde_json::from_value(json!({
+            "name": "Bad",
+            "url": "https://example.invalid",
+            "remember": false
+        }))
+        .unwrap();
+        assert!(write_connection(&path, invalid, ConnectionWrite::Upsert).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // Editing the existing entry during auth recovery never creates a duplicate.
+        let recovered = write_connection(&path, saved.clone(), ConnectionWrite::Edit(&saved.url)).unwrap();
+        assert_eq!(load_connections(&path).unwrap(), vec![recovered]);
+
+        // Typed authentication rejections stay classified as rejected (never retried as interrupted).
+        let rejected = anyhow::Error::new(Rejected("Authentication failed".into())).context("sign in");
+        assert!(rejected_login(&rejected) && !interrupted_login(&rejected));
+    }
+
+    #[test]
+    fn video_datagram_offer_confirms_delivers_chromium_frames_and_falls_back_to_websocket() {
+        use graffitty_video_datagram as wire;
+        use std::net::UdpSocket;
+
+        // Without a server offer, `video_transport` reports WebSocket with reason "unoffered".
+        let (unoffered_addr, _, unoffered_worker) = serve(false, |_, _| Ok(()));
+        let unoffered = connect_test(&format!("ws://{unoffered_addr}"));
+        let status = unoffered
+            .video_transport(true)
+            .expect("network transport reports video_transport status");
+        assert_eq!(status["streaming"], true);
+        assert_eq!(status["transport"], "websocket");
+        assert_eq!(status["reason"], "unoffered");
+        assert!(status.get("address").is_none());
+        unoffered_worker.join().unwrap().unwrap();
+
+        // With an offered UDP endpoint, encrypted login probes UDP, promotes to "datagram",
+        // ignores non-chromium packets, delivers chromium frames, and falls back to WebSocket
+        // with reason "stopped" once hello replies cease.
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let udp_port = udp.local_addr().unwrap().port();
+        let ssrc = 0x51a7_c0de_u32;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_addr = listener.local_addr().unwrap();
+        let (reply_hello_tx, reply_hello_rx) = mpsc::channel();
+        let (send_ws_tx, send_ws_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let worker = thread::spawn(move || -> Result<()> {
+            let (tcp, _) = listener.accept()?;
+            tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut socket = tungstenite::accept(tcp)?;
+            let start: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            let mut server = auth::Server::new(auth::Config::default(), "test-secret-password")
+                .map_err(anyhow::Error::msg)?;
+            let context = auth::wire::context(&start).map_err(anyhow::Error::msg)?;
+            let (pending, message) = server
+                .start(start["message"].as_str().unwrap(), &context)
+                .map_err(anyhow::Error::msg)?;
+            socket.send(Message::Text(
+                json!({"type": "auth_challenge", "message": message})
+                    .to_string()
+                    .into(),
+            ))?;
+            let finish: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+            let key = pending
+                .finish(finish["message"].as_str().unwrap())
+                .map_err(anyhow::Error::msg)?;
+            let mut channel = key.channel(auth::Role::Server);
+            let mut sender = wire::Sender::new(key.datagram(auth::Role::Server), ssrc);
+            socket.send(sealed(
+                &mut channel,
+                json!({
+                    "type": "ready",
+                    "version": graffitty_protocol::VERSION,
+                    "workspace": "test",
+                    "epoch": "test",
+                    "hostname": "Build Host",
+                    "video_datagram": {"port": udp_port, "ssrc": ssrc},
+                }),
+            ))?;
+
+            reply_hello_rx.recv_timeout(Duration::from_secs(5))?;
+            let mut buf = [0u8; 2048];
+            let (len, peer) = udp.recv_from(&mut buf)?;
+            let feedback = sender.open(&buf[..len]).map_err(anyhow::Error::msg)?;
+            let reply = sender
+                .reply(&feedback.hello.context("expected UDP hello")?)
+                .map_err(anyhow::Error::msg)?;
+            udp.send_to(&reply, peer)?;
+
+            // Send a non-chromium packet first (must be rejected by `read_datagram`)
+            // followed by a real chromium frame over UDP.
+            let now = Instant::now();
+            let bogus = graffitty_protocol::pack(
+                &json!({"type": "terminal", "session": 42}),
+                b"non-chromium-ignored",
+            )?;
+            let video = graffitty_protocol::pack(
+                &json!({"type": "chromium", "session": 42, "frame": 2, "key": true}),
+                b"udp-chromium-frame",
+            )?;
+            sender.send(42, 1, bogus, now).map_err(anyhow::Error::msg)?;
+            sender.send(42, 2, video, now).map_err(anyhow::Error::msg)?;
+            sender.set_rate(1e12);
+            sender.poll(now + Duration::from_secs(1), |pkt| {
+                udp.send_to(pkt, peer).map(|_| ())
+            })?;
+
+            // Stop answering hellos so the client drops out of datagram mode, then
+            // resume delivery over the encrypted WebSocket.
+            send_ws_rx.recv_timeout(Duration::from_secs(10))?;
+            let fallback = graffitty_protocol::pack(
+                &json!({"type": "chromium", "session": 42, "frame": 3, "key": true}),
+                b"ws-fallback-frame",
+            )?;
+            socket.send(Message::Binary(
+                channel
+                    .seal(auth::Kind::Binary, &fallback)
+                    .map_err(anyhow::Error::msg)?
+                    .into(),
+            ))?;
+            done_rx.recv_timeout(Duration::from_secs(5))?;
+            Ok(())
+        });
+
+        let mut connection = connect_test(&format!("ws://{ws_addr}"));
+        let pending = connection.video_transport(true).unwrap();
+        assert_eq!(pending["transport"], "websocket");
+        assert_eq!(pending["reason"], "no_reply");
+        assert_eq!(pending["address"], format!("127.0.0.1:{udp_port}"));
+
+        reply_hello_tx.send(()).unwrap();
+        assert!(matches!(
+            receive(&mut connection),
+            Packet::Text(bytes) if bytes == br#"{"type":"video_transport_changed"}"#
+        ));
+        let active = connection.video_transport(true).unwrap();
+        assert_eq!(active["transport"], "datagram");
+        assert!(active.get("reason").is_none(), "{active}");
+        assert!(active["round_trip_ms"].as_f64().unwrap() >= 0.0, "{active}");
+
+        // Non-chromium UDP message is dropped; the next delivered packet is frame 2.
+        let Packet::Binary(bytes) = receive(&mut connection) else {
+            panic!("expected UDP chromium frame");
+        };
+        let (header, payload) = graffitty_protocol::unpack(&bytes, ipc::MAX_PACKET).unwrap();
+        assert_eq!(header["type"], "chromium");
+        assert_eq!(header["session"], 42);
+        assert_eq!(header["frame"], 2);
+        assert_eq!(header["key"], true);
+        assert_eq!(payload, b"udp-chromium-frame");
+        assert!(connection.video_transport(true).unwrap()["frames"].as_u64().unwrap() >= 1);
+
+        // Without further hello replies, SILENT (3 s) transitions back to WebSocket ("stopped").
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            match connection.read() {
+                Ok(Packet::Text(bytes)) if bytes == br#"{"type":"video_transport_changed"}"# => break,
+                Ok(other) => panic!("unexpected packet while awaiting datagram silence: {other:?}"),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("datagram silence did not trigger fallback: {e}"),
+            }
+        }
+        let fallen_back = connection.video_transport(true).unwrap();
+        assert_eq!(fallen_back["transport"], "websocket");
+        assert_eq!(fallen_back["reason"], "stopped");
+
+        // Subsequent chromium frames arrive over the encrypted WebSocket.
+        send_ws_tx.send(()).unwrap();
+        let Packet::Binary(ws_bytes) = receive(&mut connection) else {
+            panic!("expected WebSocket fallback chromium frame");
+        };
+        let (ws_header, ws_payload) = graffitty_protocol::unpack(&ws_bytes, ipc::MAX_PACKET).unwrap();
+        assert_eq!(ws_header["type"], "chromium");
+        assert_eq!(ws_header["frame"], 3);
+        assert_eq!(ws_payload, b"ws-fallback-frame");
+
+        done_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn unnamed_connection_keeps_empty_name_separate_from_authenticated_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let entry = SavedConnection {
+            name: String::new(),
+            alias: String::new(),
+            url: "ws://192.0.2.77:8080".into(),
+            initial_session: String::new(),
+            hostname: "MyMac".into(),
+            platform: "macos".into(),
+            username: "developer".into(),
+            remember: false,
+            chromium_stream: StreamQuality::default(),
+        };
+        upsert_connection(&path, entry).unwrap();
+        let saved = load_connections(&path).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].name.is_empty(), "hostname must not become an explicit alias");
+        assert_eq!(saved[0].hostname, "MyMac");
+        assert_eq!(saved[0].platform, "macos");
+        assert_eq!(saved[0].username, "developer");
+
+        // Post-auth identity updates also keep an empty explicit alias empty.
+        let bare: SavedConnection = serde_json::from_value(json!({
+            "name": "",
+            "url": "ws://192.0.2.78:8080",
+        }))
+        .unwrap();
+        upsert_connection(&path, bare).unwrap();
+        update_server_identity(&path, "ws://192.0.2.78:8080", "MyMac", "macos", "developer").unwrap();
+        let reloaded = load_connections(&path).unwrap();
+        let second = reloaded.iter().find(|c| c.url == "ws://192.0.2.78:8080").unwrap();
+        assert!(second.name.is_empty());
+        assert_eq!(second.hostname, "MyMac");
+        assert_eq!(second.platform, "macos");
+        assert_eq!(second.username, "developer");
+    }
+
+    #[test]
+    fn server_identity_updates_preserve_custom_name_and_clear_unavailable_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let url = "ws://127.0.0.1:49881";
+        let initial: SavedConnection = serde_json::from_value(json!({
+            "name": "",
+            "url": url,
+            "remember": false
+        }))
+        .unwrap();
+        upsert_connection(&path, initial).unwrap();
+
+        update_server_identity(&path, url, "MyMac", "macos", "developer").unwrap();
+        let mut current = load_connections(&path).unwrap().remove(0);
+        assert!(current.name.is_empty());
+        assert_eq!(current.hostname, "MyMac");
+        assert_eq!(current.alias, "mymac");
+        assert_eq!(current.platform, "macos");
+        assert_eq!(current.username, "developer");
+
+        // A user-assigned custom display name and generated CLI alias survive hostname changes.
+        current.name = "Work Mac".into();
+        put_connection(&path, current, Some(url)).unwrap();
+        update_server_identity(&path, url, "RenamedMac", "macos", "developer").unwrap();
+        let renamed = load_connections(&path).unwrap().remove(0);
+        assert_eq!(renamed.name, "Work Mac");
+        assert_eq!(renamed.alias, "mymac");
+        assert_eq!(renamed.hostname, "RenamedMac");
+
+        // Unavailable platform/username clears previously cached metadata.
+        update_server_identity(&path, url, "RenamedMac", "", "").unwrap();
+        let cleared = load_connections(&path).unwrap().remove(0);
+        assert_eq!(cleared.name, "Work Mac");
+        assert!(cleared.platform.is_empty());
+        assert!(cleared.username.is_empty());
+    }
+
+    #[test]
+    fn blank_and_whitespace_addresses_are_rejected_without_creating_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        for blank in ["", "   ", "\t\n"] {
+            let entry = SavedConnection {
+                name: String::new(),
+                alias: String::new(),
+                url: blank.into(),
+                initial_session: String::new(),
+                hostname: String::new(),
+                platform: String::new(),
+                username: String::new(),
+                remember: false,
+                chromium_stream: StreamQuality::default(),
+            };
+            assert!(write_connection(&path, entry.clone(), ConnectionWrite::Upsert).is_err(), "{blank:?}");
+            assert!(write_connection(&path, entry.clone(), ConnectionWrite::Insert).is_err(), "{blank:?}");
+            assert!(write_connection(&path, entry, ConnectionWrite::Edit(blank)).is_err(), "{blank:?}");
+        }
+        assert!(load_connections(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stream_quality_roundtrip_removal_and_bounds_preserve_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+
+        // Auto and explicit stream preferences survive 3 consecutive load/edit/save cycles.
+        for stream in [
+            StreamQuality { max_height: 0, fps: 0, bitrate_kbps: 0 },
+            StreamQuality { max_height: 1440, fps: 30, bitrate_kbps: 12000 },
+        ] {
+            let url = format!("ws://roundtrip-{}.example.test:7183", stream.max_height);
+            let initial = SavedConnection {
+                name: String::new(),
+                alias: String::new(),
+                url: url.clone(),
+                initial_session: String::new(),
+                hostname: String::new(),
+                platform: String::new(),
+                username: String::new(),
+                remember: false,
+                chromium_stream: stream,
+            };
+            upsert_connection(&path, initial).unwrap();
+            for cycle in 0..3 {
+                let mut loaded = load_connections(&path)
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.url == url)
+                    .unwrap();
+                loaded.hostname = format!("server-{cycle}");
+                upsert_connection(&path, loaded.clone()).unwrap();
+                let persisted = load_connections(&path)
+                    .unwrap()
+                    .into_iter()
+                    .find(|c| c.url == url)
+                    .unwrap();
+                assert_eq!(persisted.hostname, loaded.hostname);
+                assert_eq!(persisted.chromium_stream, stream);
+            }
+        }
+
+        // Removing one saved server preserves another server's chromium_stream preferences.
+        let remove_path = directory.path().join("remove-connections.json");
+        let kept_quality = StreamQuality { max_height: 720, fps: 60, bitrate_kbps: 0 };
+        for server in ["keep-quality", "remove-quality"] {
+            let entry = SavedConnection {
+                name: String::new(),
+                alias: String::new(),
+                url: format!("ws://{server}.example.test:7183"),
+                initial_session: String::new(),
+                hostname: String::new(),
+                platform: String::new(),
+                username: String::new(),
+                remember: false,
+                chromium_stream: kept_quality,
+            };
+            upsert_connection(&remove_path, entry).unwrap();
+        }
+        assert!(remove_connection(&remove_path, "ws://remove-quality.example.test:7183").unwrap());
+        let remaining = load_connections(&remove_path).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].url, "ws://keep-quality.example.test:7183");
+        assert_eq!(remaining[0].chromium_stream, kept_quality);
+
+        // Out-of-range StreamQuality limits fail both single-entry and bulk saves without touching disk.
+        let bounds_path = directory.path().join("bounds-connections.json");
+        let valid = SavedConnection {
+            name: String::new(),
+            alias: String::new(),
+            url: "ws://validate-quality.example.test:7183".into(),
+            initial_session: String::new(),
+            hostname: String::new(),
+            platform: String::new(),
+            username: String::new(),
+            remember: false,
+            chromium_stream: StreamQuality { max_height: 1080, fps: 60, bitrate_kbps: 8000 },
+        };
+        upsert_connection(&bounds_path, valid.clone()).unwrap();
+        let before = fs::read(&bounds_path).unwrap();
+        for invalid in [
+            StreamQuality { max_height: 2161, fps: 60, bitrate_kbps: 8000 },
+            StreamQuality { max_height: 1080, fps: 61, bitrate_kbps: 8000 },
+            StreamQuality { max_height: 1080, fps: 60, bitrate_kbps: 200_001 },
+        ] {
+            let mut single = valid.clone();
+            single.chromium_stream = invalid;
+            let err = upsert_connection(&bounds_path, single).unwrap_err();
+            assert!(err.to_string().contains("Invalid Chromium stream quality"), "{err}");
+            assert_eq!(fs::read(&bounds_path).unwrap(), before);
+
+            let mut extra = valid.clone();
+            extra.url = "ws://validate-quality-batch.example.test:7183".into();
+            extra.chromium_stream = invalid;
+            let batch_err = save_connections(&bounds_path, &[valid.clone(), extra]).unwrap_err();
+            assert!(batch_err.to_string().contains("Invalid Chromium stream quality"), "{batch_err}");
+            assert_eq!(fs::read(&bounds_path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn stream_quality_schema_requires_integers_and_known_fields_without_overwriting_corrupt_file() {
+        for bad in [
+            json!({"max_height": -1}),
+            json!({"fps": 0.0}),
+            json!({"fps": 0.5}),
+            json!({"fps": true}),
+            json!({"fps": "0"}),
+            json!({"obsolete_limit": 0}),
+        ] {
+            assert!(
+                serde_json::from_value::<SavedConnection>(json!({
+                    "name": "",
+                    "url": "ws://example.test:7183",
+                    "chromium_stream": bad,
+                }))
+                .is_err(),
+                "must reject invalid chromium_stream {bad}"
+            );
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("strict-connections.json");
+        let valid: SavedConnection = serde_json::from_value(json!({
+            "name": "",
+            "url": "ws://strict-document.example.test:7183",
+        }))
+        .unwrap();
+        for malformed in [
+            &br#"[{"name":"","url":"ws://example.test:7183","chromium_stream":{"fps":0.0}}]"#[..],
+            &br#"[{"name":"","url":"ws://example.test:7183","workspace":"main","chromium_stream":{"fps":0.0}}]"#[..],
+        ] {
+            fs::write(&path, malformed).unwrap();
+            assert!(load_connections(&path).is_err());
+            assert!(upsert_connection(&path, valid.clone()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), malformed);
+        }
+    }
+
+    #[test]
+    fn failed_network_send_returns_not_connected_without_advancing_channel_sequence() {
+        let (address, _, worker) = serve(false, |socket, channel| {
+            assert_eq!(opened(channel, socket.read()?)?, json!({"ok": true}));
+            Ok(())
+        });
+        let mut connection = connect_test(&format!("ws://{address}"));
+        let ClientTransport::Network(peer) = &mut connection else { unreachable!() };
+        peer.failed = true;
+        assert_eq!(
+            peer.send(Packet::Text(b"late update".to_vec())).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            peer.send(Packet::Binary(vec![1])).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
+        assert_eq!(peer.read().unwrap_err().kind(), io::ErrorKind::NotConnected);
+
+        // If either rejected send had sealed a record, the implicit nonce counter
+        // would have advanced and the server would reject this first real record.
+        peer.failed = false;
+        connection.send(Packet::Text(br#"{"ok":true}"#.to_vec())).unwrap();
+        connection.flush().unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn reconnect_advertises_configured_chromium_stream_limits() {
+        let limits = json!({"max_height": 360, "fps": 30, "bitrate_kbps": 2000});
+        let mut capabilities = serde_json::Map::new();
+        capabilities.insert("chromium_stream".into(), limits.clone());
+
+        for epoch in ["initial", "initial", "replacement"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let expected = limits.clone();
+            let worker = thread::spawn(move || -> Result<()> {
+                let (tcp, _) = listener.accept()?;
+                tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut socket = tungstenite::accept(tcp)?;
+                let start: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                assert_eq!(start["type"], "auth_start");
+                assert_eq!(start["chromium_stream"], expected);
+                let mut server = auth::Server::new(auth::Config::default(), "test-secret-password")
+                    .map_err(anyhow::Error::msg)?;
+                let context = auth::wire::context(&start).map_err(anyhow::Error::msg)?;
+                let (pending, message) = server
+                    .start(start["message"].as_str().unwrap(), &context)
+                    .map_err(anyhow::Error::msg)?;
+                socket.send(Message::Text(
+                    json!({"type":"auth_challenge","message":message}).to_string().into(),
+                ))?;
+                let finish: Value = serde_json::from_str(socket.read()?.to_text()?)?;
+                let key = pending
+                    .finish(finish["message"].as_str().unwrap())
+                    .map_err(anyhow::Error::msg)?;
+                let mut channel = key.channel(auth::Role::Server);
+                socket.send(sealed(
+                    &mut channel,
+                    json!({
+                        "type": "ready",
+                        "version": graffitty_protocol::VERSION,
+                        "workspace": "",
+                        "epoch": epoch,
+                        "hostname": "Build Host",
+                    }),
+                ))?;
+                Ok(())
+            });
+
+            let Authentication::Connected(connection) = authenticate_with_capabilities(
+                &format!("ws://{address}"),
+                "test-secret-password",
+                None,
+                &capabilities,
+            )
+            .unwrap()
+            else {
+                panic!("Unexpected 2FA");
+            };
+            assert_eq!(connection.remote_hostname(), "Build Host");
+            drop(connection);
+            worker.join().unwrap().unwrap();
+        }
+    }
+
+    #[test]
+    fn handshake_close_codes_stop_retrying_protocol_and_server_failures_and_preserve_reason() {
+        use tungstenite::protocol::{Role, frame::coding::CloseCode};
+        let cases = [
+            (CloseCode::Protocol, "Formatter hyperlink cell mismatch", false),
+            (CloseCode::Error, "Formatter hyperlink cell mismatch", false),
+            (CloseCode::Policy, "Session not found: $4", false),
+            (CloseCode::Restart, "Server restarting", true),
+        ];
+        for (code, reason, retryable) in cases {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            let mut peer = WebSocket::from_raw_socket(server, Role::Server, None);
+            let mut handshake = Handshake {
+                socket: WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None),
+                channel: None,
+            };
+            peer.send(Message::Close(Some(CloseFrame {
+                code,
+                reason: reason.to_owned().into(),
+            })))
+            .unwrap();
+            let error = handshake
+                .read_json(Instant::now() + Duration::from_secs(5))
+                .unwrap_err();
+            assert_eq!(error.to_string(), reason, "{code:?}");
+            assert_eq!(interrupted_login(&error), retryable, "{code:?}");
+            assert!(!rejected_login(&error), "{code:?}");
+        }
     }
 }

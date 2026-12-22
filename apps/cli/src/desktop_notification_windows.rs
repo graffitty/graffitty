@@ -9,7 +9,7 @@ use windows::{
     },
     core::HSTRING,
 };
-const APP: &str = "dev.graffitty.terminal";
+const APP: &str = "com.graffitty.app";
 const GROUP: &str = "graffitty";
 /// The toast for one request; its handlers report to `outcomes`.
 fn toast(r: &Request, outcomes: &mpsc::Sender<(String, Value)>) -> Result<(ToastNotification, String)> {
@@ -93,7 +93,7 @@ pub fn serve(commands: mpsc::Receiver<Command>) -> Result<()> {
     let status = std::process::Command::new("reg.exe")
         .args([
             "add",
-            r"HKCU\Software\Classes\AppUserModelId\dev.graffitty.terminal",
+            r"HKCU\Software\Classes\AppUserModelId\com.graffitty.app",
             "/v",
             "DisplayName",
             "/t",

@@ -3,10 +3,32 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use crate::limits::{TerminalLimits, MAX_SCROLLBACK_BYTES};
 
+/// Interactive shell to reopen when a local checkpoint restores a pane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointShell {
+    pub program: String,
+    pub args: Vec<String>,
+    pub login: bool,
+}
+
+impl CheckpointShell {
+    pub fn validate(&self) -> Result<(), String> {
+        SpawnOptions {
+            shell: Some(self.program.clone()),
+            args: self.args.clone(),
+            ..Default::default()
+        }.validate()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpawnOptions {
     pub shell: Option<String>,
+    /// Original interactive shell when a generated checkpoint script starts this pane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_shell: Option<CheckpointShell>,
     /// Literal executable arguments, never interpreted by a command shell.
     pub args: Vec<String>,
     pub login: Option<bool>,
@@ -39,6 +61,7 @@ impl SpawnOptions {
     /// Safe to use in a frontend: no filesystem access and no host assumptions.
     pub fn validate(&self) -> Result<(), String> {
         self.terminal_limits().validate()?;
+        if let Some(shell) = &self.checkpoint_shell { shell.validate()?; }
         if self.args.len() > 128 || self.args.iter().any(|s| s.contains('\0'))
             || self.args.iter().map(String::len).sum::<usize>() > 256 * 1024 {
             return Err("Executable arguments must fit in 256 KiB without NUL (at most 128)".into());

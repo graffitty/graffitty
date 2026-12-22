@@ -39,6 +39,7 @@ class Peer extends Fixture.Peer:
 		return {"type": "ack"}
 
 class Client extends Node:
+	var host: Node
 	var federated := false
 
 class SessionHost extends Fixture.Host:
@@ -94,6 +95,7 @@ func run() -> void:
 	var session_host := SessionHost.new()
 	session_host.application = app
 	client.add_child(session_host)
+	client.host = session_host
 	var peer := Peer.new()
 	root.add_child(peer)
 	peer.available_sessions = [
@@ -102,18 +104,39 @@ func run() -> void:
 	session_host.session_backend.connection = peer
 	var manager_opened := [false]
 	host.server_chooser = func(): manager_opened[0] = true
+	session_host.server_chooser = host.server_chooser
 	app.hosts = [session_host]
 	app.mods._publish_sessions()
-	var dialog: Window = PanelWindow.open(host, "sessions")
+	var sessions_command := preload("res://scenes/session/SessionsDialog.gd")
+	var dialog: Window = sessions_command.open(host)
 	await settle()
 	check(is_instance_valid(dialog._desktop) and dialog._desktop.side == "left" and not dialog.visible, "Sessions docks into the left sidebar by default")
 	check_drop_targets(dialog, peer, "Docked")
+	var dock = dialog._desktop
+	print("First Sessions command: side=", dock.side, " width=", dock.space.widths[dock.side], " folded=", dialog.folded, " owner_focus=", root.has_focus())
+	check(sessions_command.open(host) == dialog, "Repeating Sessions reuses the docked panel")
+	await settle()
+	print("Repeated Sessions command: side=", dock.side, " width=", dock.space.widths[dock.side], " folded=", dialog.folded, " owner_focus=", root.has_focus())
+	check(dock.visible and not dialog.folded and root.has_focus(), "Dock stays open in the focused owner")
+	dialog.view.click("session-%s-$2" % peer.url)
+	pump()
+	await settle()
+	check(peer.switched == "$2" and dock.visible and root.has_focus(), "Docked selection focuses the workspace")
+	dialog.close_requested.emit()
+	await settle()
+	check(not is_instance_valid(dialog) and root.has_focus(), "Closing docked Sessions keeps the owner focused")
+	dialog = sessions_command.open(host)
+	await settle()
 	# The rest exercises the floating window, as a title double-click leaves it.
 	dialog.float_native()
 	await settle()
 	check(dialog.load_error.is_empty() and dialog.view.last_error().is_empty(), "Sessions mod loads and renders: " + dialog.view.last_error())
 	check(dialog._available().encloses(Rect2i(dialog.position, dialog.size)), "Window fits the screen")
 	check_drop_targets(dialog, peer, "Floating")
+	root.grab_focus()
+	check(sessions_command.open(host) == dialog, "Repeating Sessions reuses the floating window")
+	await settle()
+	check(dialog.has_focus(), "Repeating Sessions focuses its floating window")
 	var shown := texts(dialog)
 	check("Remote fixture" in shown and "first" in shown and "fourth" in shown and "$2" in shown, "Server header, names and ids are drawn: %s" % [shown])
 	check(not dialog.exclusive and not dialog.unresizable, "Non-modal and resizable")
@@ -125,7 +148,7 @@ func run() -> void:
 	pump()
 	await settle()
 	check(peer.switched == "$2", "Selection uses session_switch on the owning peer")
-	check(dialog.visible, "Switching leaves the non-modal list open")
+	check(dialog.visible and root.has_focus(), "Switching focuses the owning workspace and leaves the list open")
 	await check_switch_feedback(dialog, peer)
 	dialog.view.click("new-%s" % peer.url)
 	pump()
@@ -160,6 +183,8 @@ func run() -> void:
 	dialog.set_bottom_inset(0)
 	await process_frame
 	check(Rect2i(dialog.position, dialog.size) == rect, "Removing the inset restores geometry")
-	dialog.queue_free()
+	dialog.grab_focus()
+	dialog.close_requested.emit()
 	await settle()
+	check(not is_instance_valid(dialog) and root.has_focus(), "Closing Sessions returns focus to the owner")
 	finish("SESSIONS_DIALOG")

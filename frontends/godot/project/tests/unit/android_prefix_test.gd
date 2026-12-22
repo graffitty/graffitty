@@ -276,3 +276,26 @@ func test_ctrl_after_tab_change_is_not_cleared_by_the_next_key() -> void:
 	expect(not bar.buttons.ctrl.button_pressed, "Ctrl is consumed once after a tab change")
 	bar.free()
 	host.free()
+
+class SplitView extends RefCounted:
+	var directions: Array[String] = []
+	func split_window(direction: String) -> void:
+		directions.append(direction)
+
+class SplitHost extends Host:
+	var workspace_view := SplitView.new()
+
+func test_korean_prefix_split() -> void:
+	for code in [KEY_BACKSLASH, KEY_NONE, KEY_UNKNOWN]:
+		var host := SplitHost.new()
+		var prefix := Prefix.new()
+		prefix.host = host
+		prefix.settings = Settings.PrefixSettings.new()
+		prefix.settings.key = KEY_A | KEY_MASK_CTRL
+		var trigger := ime_key("a", KEY_A)
+		trigger.ctrl_pressed = true
+		expect(prefix.handle(trigger) and prefix.active, "Ctrl+A arms the prefix")
+		prefix.handle(ime_key("a", KEY_A, false))
+		expect(prefix.handle(ime_key("₩", code)) and not prefix.active and host.workspace_view.directions == ["h"],
+			"Korean won key splits right exactly once (%d)" % code)
+		host.free()

@@ -28,7 +28,7 @@ func finish_slide() -> void:
 		if not is_instance_valid(space._slide): return
 		var slide: Control = space._slide
 		if slide._held_since >= 0: slide._resume()
-		if slide._tween != null: slide._tween.custom_step(5.0)
+		if slide._path != null: slide._sample_slide(5.0)
 		await process_frame
 
 ## The folded column, its panels and the terminal's left edge.

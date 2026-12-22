@@ -2,6 +2,27 @@ extends "res://tests/unit/test_case.gd"
 
 const Connection := preload("res://scenes/remote/RemoteConnection.gd")
 
+func test_established_remote_disconnect_keeps_workspace_without_opening_servers() -> void:
+	var client := preload("res://scenes/remote/RemoteClient.gd").new()
+	var opens := [0]
+	client.server_chooser = func(): opens[0] += 1
+	client.host = Node.new()
+	client._show_remote_unavailable()
+	expect(opens[0] == 0, "An offline established workspace does not open Servers")
+	client.host.free()
+	client.host = null
+	client.connection.lost_connection = true
+	client._show_remote_unavailable()
+	expect(opens[0] == 0, "A lost established connection stays in place without a host")
+	client.connection.lost_connection = false
+	client._show_remote_unavailable()
+	expect(opens[0] == 1, "An initial connection failure can still open Servers")
+	client.connection.connected = true
+	client._show_remote_unavailable()
+	expect(opens[0] == 1, "An active connection never opens Servers")
+	client._exit_tree()
+	client.free()
+
 class FailedPeer extends RefCounted:
 	var code := 1011
 	var reason := "Formatter hyperlink cell mismatch"
@@ -82,6 +103,10 @@ func test_incompatible_server_version_returns_a_recoverable_connection_error() -
 	connection.free()
 
 class RecordingPeer extends RefCounted:
+	var packets: Array[PackedByteArray] = []
+	func send(data: PackedByteArray) -> int:
+		packets.append(data)
+		return OK
 	var sent: Array = []
 	func send_text(text: String) -> int:
 		sent.append(JSON.parse_string(text))
@@ -114,6 +139,35 @@ func test_ready_binds_all_views_to_the_same_epoch_namespace() -> void:
 	expect(first.subscriptions.is_empty(), "Replacement drops previous-epoch subscriptions")
 	expect(graph.target == "t%d" % replacement and fresh.local_id(7) == replacement, "Graph-first and pane-first bindings match on the replacement")
 	for peer in [first, old, fresh]: peer.free()
+
+
+func test_catalog_and_pending_switch_discard_keys_and_binary_input() -> void:
+	var connection := Connection.new()
+	var peer := RecordingPeer.new()
+	connection.socket = peer
+	connection.connected = true
+	connection.url = "ws://example.test:7183"
+	connection.password_verified = true
+	connection._receive({"type": "ready", "version": Connection.Protocol.VERSION, "epoch": "server"})
+	var baseline := peer.sent.size()
+	for i in range(5):
+		connection.send_action("key", 7, {"unicode": 97 + i})
+	connection.send_input(7, "한".to_utf8_buffer())
+	for kind in ["text", "paste", "clipboard_reply"]:
+		expect(connection.send_action(kind, 7, {"text": "stale"}) == -1, "Drop %s before attachment" % kind)
+	expect(peer.sent.size() == baseline and peer.packets.is_empty(), "Catalog discards outgoing keys and IME bytes")
+	connection._receive({"type": "session_switched", "workspace": "$0"})
+	var request := connection.send_action("session_switch", -1, {"name": "$1"})
+	connection.send_input(7, "stale".to_utf8_buffer())
+	expect(connection.send_action("key", 7, {"unicode": 120}) == -1, "No key while a switch is pending")
+	var latest := connection.send_action("session_new", -1)
+	connection._receive({"type": "session_switched", "workspace": "$1"})
+	connection._receive({"type": "ack", "request": request})
+	connection.send_input(7, "between".to_utf8_buffer())
+	connection._receive({"type": "error", "request": latest, "message": "Creation refused"})
+	connection.send_input(7, "new".to_utf8_buffer())
+	expect(peer.packets.size() == 1, "Only new bytes reach a selected session")
+	connection.free()
 
 
 func test_reauthenticated_socket_restores_the_previous_session() -> void:
@@ -196,6 +250,7 @@ func test_failed_input_and_actions_retry_without_replaying_or_discarding_workspa
 		connection.socket = peer
 		connection.enabled = true
 		connection.connected = true
+		connection._receive({"type": "session_switched", "workspace": "$0"})
 		connection.subscriptions = [7]
 		connection.epoch = "same-server"
 		connection.topology = {"tabs": [{"id": 7}], "panes": [{"id": 7}], "edges": []}
@@ -302,8 +357,16 @@ func test_final_packets_before_eof_do_not_trigger_reconnection() -> void:
 	connection.socket = peer
 	var replies := []
 	connection.acknowledged.connect(func(reply): replies.append(reply))
+	# More replies than one receive budget can consume, even on a fast machine.
+	for id in range(2, 42):
+		peer.packets.append({"type": "ack", "request": id})
 	connection._process(0.0)
-	expect(replies.size() == 1 and replies[0].request == 1, "Final close acknowledgement survives EOF")
+	expect(connection._close_tail > 0 and peer.packets.size() == connection._close_tail, "Keep the close pending across receive budgets")
+	for i in range(42):
+		if peer.packets.is_empty(): break
+		connection._process(0.0)
+	expect(connection._close_tail == -1, "Finish closing after the buffered batch")
+	expect(replies.size() == 41 and replies[0].request == 1 and replies[-1].request == 41, "Final close acknowledgements survive EOF")
 	expect(connection.retry_at == 0 and connection.last_error.is_empty(), "Orderly close does not schedule reconnection")
 	# The regular event loop runs this deferred after draining the batch.
 	connection._complete_session_close(peer)
@@ -320,6 +383,32 @@ class HandshakePeer extends OpenPeer:
 	func send_text(text: String) -> int:
 		sent.append(JSON.parse_string(text))
 		return OK
+
+func test_new_selection_cancels_a_pending_close_across_receive_budgets() -> void:
+	var connection := Connection.new()
+	var peer := HandshakePeer.new()
+	connection.url = "ws://example.test:7183"
+	connection.enabled = true
+	connection.connected = true
+	connection.auth_sent = true
+	connection.socket = peer
+	for id in range(2, 42):
+		peer.packets.append({"type": "ack", "request": id})
+	peer.packets.append({"type": "session_switched", "workspace": "$2"})
+	peer.packets.append({"type": "ack", "request": 42})
+	connection._process(0.0)
+	expect(connection._close_tail > 0, "Close waits for the remaining replies")
+	for i in range(44):
+		if peer.packets.is_empty(): break
+		connection._process(0.0)
+	expect(connection.workspace == "$2" and connection._close_tail == -1, "New selection supersedes the old close")
+	expect(connection.send_action("key", 7, {"unicode": 122}) >= 0, "New selection accepts input")
+	var replacement := RecordingPeer.new()
+	connection.socket = replacement
+	connection._complete_session_close(peer)
+	expect(connection.socket == replacement and connection.workspace == "$2", "An old socket cannot clear its replacement")
+	connection.free()
+
 
 func test_reconnect_advertises_configured_stream_limits() -> void:
 	var connection := Connection.new()

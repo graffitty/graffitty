@@ -12,6 +12,10 @@ class NavigationView extends Control:
 		var region := preload("res://scenes/WorkspaceRegion.gd").new()
 		region.configure(Vector2(1600, 1000), Vector4.ZERO)
 		return region
+	## No side panel toggle here, so nothing is held (WorkspaceView.camera_region
+	## and world_main_frame return the live region and Main View frame).
+	func camera_region(_typing: bool) -> RefCounted: return workspace_region()
+	func world_main_frame() -> Dictionary: return main_frame()
 
 class Host extends Node:
 	var active_session_id := -1

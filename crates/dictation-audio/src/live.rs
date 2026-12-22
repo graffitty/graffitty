@@ -70,7 +70,7 @@ impl LiveEncoder {
         bytes.extend_from_slice(&(if self.first { self.skip as u16 } else { 0 }).to_le_bytes());
         bytes.extend_from_slice(&(trim as u16).to_le_bytes());
         let mut packet = [0; 1275];
-        for frame in self.pending[..count * FRAME].chunks_exact(FRAME) {
+        for frame in self.pending.as_chunks::<FRAME>().0 {
             let size = self
                 .codec
                 .encode_float(frame, &mut packet)

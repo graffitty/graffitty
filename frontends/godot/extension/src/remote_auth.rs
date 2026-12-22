@@ -49,7 +49,7 @@ impl RemoteAuth {
     }
 
     #[func]
-    fn save_connection(&self, path: GString, settings: VarDictionary, previous: GString) -> GString {
+    fn save_connection(&self, path: GString, settings: VarDictionary, previous: GString, #[opt(default = false)] insert_only: bool) -> GString {
         reply((|| {
             // Godot's JSON reader uses floats even for saved integer limits.
             // Adapt UI values once; fractions and out-of-range values still fail
@@ -57,7 +57,15 @@ impl RemoteAuth {
             let value = crate::graph_client::from_variant(&settings.to_variant())?;
             let entry = serde_json::from_value::<graffitty_client_core::transport::SavedConnection>(value).map_err(|e| e.to_string())?;
             let previous = previous.to_string();
-            let entry = graffitty_client_core::transport::put_connection(Path::new(&path.to_string()), entry, (!previous.is_empty()).then_some(previous.as_str())).map_err(|e| e.to_string())?;
+            use graffitty_client_core::transport::{write_connection, ConnectionWrite};
+            let mode = if !previous.is_empty() {
+                ConnectionWrite::Edit(&previous)
+            } else if insert_only {
+                ConnectionWrite::Insert
+            } else {
+                ConnectionWrite::Upsert
+            };
+            let entry = write_connection(Path::new(&path.to_string()), entry, mode).map_err(|e| e.to_string())?;
             Ok(json!({"ok": true, "connection": entry}))
         })())
     }

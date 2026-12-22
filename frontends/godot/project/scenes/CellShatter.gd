@@ -19,13 +19,18 @@ var _cells := 0
 var _spread := 7.0
 var _captures: Array[SubViewport] = []
 var _raster_targets: Array[WeakRef] = []
+var _wire_viewport_dirty := false
 var live_source: WeakRef
 
 ## A cursor belongs only to a live texture, never to a retained glyph snapshot.
 ## Return the same deformed plane that the depth shader displays.
 func presentation_frame(point: Vector2) -> Transform3D:
 	var source: SubViewport = live_source.get_ref()
-	var size := Vector2(TerminalEffects.layout_size(source))
+	return presentation_frame_at(point, Vector2(TerminalEffects.layout_size(source)))
+
+## presentation_frame() for `point` on a `size` source of this layer's texture
+## (a live workspace view: LiveWorkspaceView).
+func presentation_frame_at(point: Vector2, size: Vector2) -> Transform3D:
 	var uv := point / size
 	var origin := _presented_point(uv)
 	var right := (_presented_point(uv + Vector2(1.0 / size.x, 0)) - origin).normalized()
@@ -107,11 +112,12 @@ func _exit_tree() -> void:
 
 
 static func capture_control(control: Control) -> SubViewport:
-	# Screen-space labels become approaching 3D cards. Preserve their native DPI
-	# and start with enough detail for the visible 3x enlargement.
+	# Preserve native DPI; strips fade with pane backings instead of enlarging
+	# toward the camera, so mobile avoids 3x supersampling every graph strip.
 	var logical := Vector2i(control.size.ceil()).max(Vector2i.ONE)
 	var density := control.get_viewport().get_final_transform().get_scale().abs()
-	var scale := 3.0 * maxf(1.0, maxf(density.x, density.y))
+	var factor := 1.0 if OS.has_feature("android") or OS.has_feature("ios") else 3.0
+	var scale := factor * maxf(1.0, maxf(density.x, density.y))
 	scale = minf(scale, 8192.0 / maxf(logical.x, logical.y))
 	scale = minf(scale, sqrt(4_000_000.0 / (float(logical.x) * logical.y)))
 	var still := preload("res://scenes/RetainedViewport.gd").new()
@@ -353,6 +359,45 @@ func _emit(
 	return _cells
 
 
+## Analytic hollow-rectangle card with no SubViewport capture, so thin borders
+## stay anti-aliased across zoom and perspective without pixel-budget pressure.
+func build_analytic_region(
+	uv_origin: Vector3,
+	uv_du: Vector3,
+	uv_dv: Vector3,
+) -> int:
+	var quad := QuadMesh.new()
+	quad.size = Vector2.ONE
+	var material := ShaderMaterial.new()
+	material.shader = ShatterShader
+	_spread = 0.0
+	material.set_shader_parameter("cell_uv", Vector2.ONE)
+	for side in ["a", "b"]:
+		material.set_shader_parameter("plane_%s_origin" % side, uv_origin)
+		material.set_shader_parameter("plane_%s_du" % side, uv_du)
+		material.set_shader_parameter("plane_%s_dv" % side, uv_dv)
+	material.set_shader_parameter("travel", 0.0)
+	material.set_shader_parameter("progress", 1.0)
+	material.set_shader_parameter("spread", 0.0)
+	material.set_shader_parameter("spin", 0.0)
+	quad.surface_set_material(0, material)
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_custom_data = true
+	mm.mesh = quad
+	mm.instance_count = 1
+	var normal := uv_du.cross(uv_dv).normalized()
+	var centre := uv_origin + (uv_du + uv_dv) * 0.5
+	mm.set_instance_transform(0, Transform3D(Basis(uv_du, -uv_dv, normal), centre))
+	mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.55, 0.3))
+	multimesh = mm
+	_cells = 1
+	var span := (uv_du + uv_dv).length()
+	custom_aabb = AABB(uv_origin - Vector3.ONE * span, Vector3.ONE * span * 3.0)
+	return 1
+
+
 func build_regions(
 	viewport: SubViewport,
 	regions: Array,
@@ -505,12 +550,68 @@ func update_raster(camera: Camera3D) -> void:
 		if is_instance_valid(viewport): viewport.request_extent(extent)
 
 
+func set_depth_opacity(value: float) -> void:
+	_material().set_shader_parameter("depth_opacity", clampf(value, 0.0, 1.0))
+	_sync_wire_connected()
+
+
+func _sync_wire_connected() -> void:
+	var live: Variant = get_meta("live_workspace") if has_meta("live_workspace") else null
+	var has_live := is_instance_valid(live)
+	if not has_meta("wire_capture") and not has_live: return
+	var drawing: Node2D = get_meta("wire_capture") if has_meta("wire_capture") else null
+	if not is_instance_valid(drawing) and not has_live: return
+	var m := _material()
+	var t := float(m.get_shader_parameter("fly"))
+	var connected: float
+	if get_meta("depth_mode", false):
+		var depth_op = m.get_shader_parameter("depth_opacity")
+		connected = (1.0 - clampf(t, 0.0, 1.0)) * clampf(float(depth_op) if depth_op != null else 1.0, 0.0, 1.0)
+	else:
+		connected = 1.0 - smoothstep(0.0, 1.0, t)
+	# Push/Pull's live workspace draws its graph on the same curve.
+	if has_live: live.set_graph_connected(connected)
+	if not is_instance_valid(drawing): return
+	var redraws_before := _wire_redraw_count(drawing)
+	var changed: bool = drawing.set_connected(connected)
+	if changed and _wire_capture_changed_pixels(drawing, redraws_before):
+		_wire_viewport_dirty = true
+	# Both 3D wire shaders discard every fragment once opacity <= 0.0001; keep
+	# `_wire_viewport_dirty` armed so any reversal or arrival still refreshes.
+	if not _wire_viewport_dirty or connected <= 0.0001:
+		return
+	var vp: Node = drawing.get_viewport() if drawing.is_inside_tree() else drawing.get_parent()
+	if vp is SubViewport:
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_wire_viewport_dirty = false
+
+
+static func _wire_redraw_count(drawing: Node2D) -> int:
+	var count = drawing.get("marker_redraw_requests")
+	return int(count) if count != null else -1
+
+
+static func _wire_capture_changed_pixels(drawing: Node2D, redraws_before: int) -> bool:
+	var batches = drawing.get("_batches")
+	var commands = drawing.get("commands")
+	var has_batches: bool = batches is Dictionary and not batches.is_empty()
+	var has_commands: bool = commands is Array and not commands.is_empty()
+	# Command-only captures (owner links, compact ribbons, or markers with no GPU
+	# stroke batches) stay pixel-identical until GraphWireLayer crosses a marker
+	# or ribbon visibility threshold and queues a canvas redraw.
+	if not has_batches and has_commands:
+		var redraws_after := _wire_redraw_count(drawing)
+		return redraws_after < 0 or redraws_after != redraws_before
+	return true
+
+
 func set_fly(target: Vector3, t: float) -> void:
 	## Set the destination point and progress along the flight.
 	## The pieces converge on that point near the viewer.
 	var m := _material()
 	m.set_shader_parameter("fly_target", target)
 	m.set_shader_parameter("fly", maxf(t, 0.0))
+	_sync_wire_connected()
 	if departing_lens.y > 0.0:
 		departing_radius = departing_lens.y * (1.0 - smoothstep(0.0, aperture_end_phase, t))
 		# The spatial shader uses the same lens when screen-space DoF is unavailable.

@@ -1,4 +1,6 @@
 # All shipped native code is built against Jammy's glibc 2.35.
+# The app (GPUI) links xkbcommon-x11 for X11 keyboards and FreeType and
+# fontconfig for fonts; Vulkan, Wayland and EGL load at run time.
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -8,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libx11-dev libxcursor-dev libxinerama-dev libxrandr-dev libxi-dev \
     libwayland-dev wayland-protocols libxkbcommon-dev libgl1-mesa-dev \
     libvulkan-dev libfontconfig1-dev libspeechd-dev \
+    libxkbcommon-x11-dev libfreetype-dev \
     zstd libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcairo2 libcups2 \
     libpango-1.0-0 libxcomposite1 libxdamage1 libgbm1 && rm -rf /var/lib/apt/lists/*
 # Godot 4.8's build compresses generated sources with zstandard.

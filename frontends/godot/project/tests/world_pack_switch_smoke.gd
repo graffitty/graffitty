@@ -24,12 +24,13 @@ func _initialize() -> void:
 	run.call_deferred()
 
 
-## A pack holding `files` (res:// path -> file contents or a source res:// path)
-## and its manifest; returns the pack's path.
+## A world folder `<cache>/<id>` holding a pack of `files` (res:// path ->
+## file contents or a source res:// path) and its manifest; returns the folder.
 func make_pack(id: String, entry: String, files: Dictionary) -> String:
 	var directory := OS.get_cache_dir().path_join("graffitty-pack-switch-%d" % OS.get_process_id())
-	DirAccess.make_dir_recursive_absolute(directory)
-	var pack := directory.path_join(id + ".pck")
+	var folder := directory.path_join(id)
+	DirAccess.make_dir_recursive_absolute(folder)
+	var pack := folder.path_join(id + ".pck")
 	var packer := PCKPacker.new()
 	packer.pck_start(pack)
 	for target in files:
@@ -40,8 +41,8 @@ func make_pack(id: String, entry: String, files: Dictionary) -> String:
 			source = written
 		packer.add_file(target, source)
 	packer.flush()
-	FileAccess.open(pack.get_basename() + ".json", FileAccess.WRITE).store_string(JSON.stringify({"api": 1, "id": id, "entry": entry}))
-	return pack
+	FileAccess.open(folder.path_join(id + ".json"), FileAccess.WRITE).store_string(JSON.stringify({"api": 1, "id": id, "entry": entry}))
+	return folder
 
 
 func run() -> void:

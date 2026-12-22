@@ -1,5 +1,5 @@
-//! Finger flings: Chromium's touch handling with Apple's glide, to match the
-//! Apple rubber band every scroller uses (`scroll::ElasticConfig::terminal`).
+//! Finger flings: Chromium's touch handling with Apple's glide, paired with the
+//! shared rubber band in [`crate::scroll::ElasticGesture`].
 //!
 //! - Release velocity: Chromium's `ui/events/velocity_tracker` (default
 //!   `LSQ2`, a quadratic least-squares fit over the last 100 ms).
@@ -13,7 +13,6 @@
 //! milliseconds on the caller's monotonic clock.
 use glam::Vec2;
 use std::collections::VecDeque;
-use std::sync::OnceLock;
 
 /// `ViewConfiguration`'s minimum and maximum fling velocity, dips per second.
 pub const MIN_FLING_VELOCITY: f32 = 50.;
@@ -120,7 +119,7 @@ impl VelocityTracker {
 
     /// Pixels per second at the newest sample: the slope of a quadratic fit
     /// over the last `HORIZON_MS`, evaluated there.
-    fn velocity(&self) -> Vec2 {
+    fn velocity(&self, released: i64) -> Vec2 {
         let mut samples = self.samples.iter().rev().copied();
         let Some((newest, position)) = samples.next() else { return Vec2::ZERO };
         let mut recent = vec![(newest, position)];
@@ -145,11 +144,32 @@ impl VelocityTracker {
         let time: Vec<f32> = recent.iter().map(|(t, _)| -((newest - t) as f32) / 1000.).collect();
         let xs: Vec<f32> = recent.iter().map(|(_, p)| p.x).collect();
         let ys: Vec<f32> = recent.iter().map(|(_, p)| p.y).collect();
-        let n = m.min(3);
-        match (solve_least_squares(&time, &xs, n), solve_least_squares(&time, &ys, n)) {
-            (Some(bx), Some(by)) => Vec2::new(bx[1], by[1]),
-            _ => Vec2::ZERO,
-        }
+        // Android can extrapolate the last move beyond the actual lift.
+        // A short correction within touch slop must not reverse a steady
+        // flick. A linear fit includes the real endpoint without amplifying
+        // the correction into the release velocity.
+        let lift_adjustment = match recent.as_slice() {
+            [(end, tip), (last, prior), (before, earlier), ..] => {
+                let tail = *tip - *prior;
+                let preceding = *prior - *earlier;
+                let distance = tail.length();
+                let slow_tail = distance * 1000. <= MIN_FLING_VELOCITY * (end - last) as f32;
+                released - end <= 8 && released - last < MOVE_STOPPED_MS
+                    && preceding.length() * 1000. >= MIN_SPARSE_FLING_SPEED * (last - before) as f32
+                    && ((distance <= 1. && slow_tail) || (distance <= 4. && tail.dot(preceding) < 0.))
+            }
+            _ => false,
+        };
+        let n = if lift_adjustment { 2 } else { m.min(3) };
+        // A quadratic can peak before the last sample even when every
+        // move went forward. Glide only along directions the finger took.
+        // Samples are newest first. Check each axis independently.
+        let speed = |positions: &[f32]| {
+            let Some(fit) = solve_least_squares(&time, positions, n) else { return 0. };
+            let v = fit[1];
+            if positions.windows(2).any(|p| (p[0] - p[1]) * v > 0.) { v } else { 0. }
+        };
+        Vec2::new(speed(&xs), speed(&ys))
     }
 }
 
@@ -293,7 +313,7 @@ impl ScrollMotion {
         self.glide = None;
         self.velocity = Vec2::ZERO;
         let stopped = self.tracker.last_time().is_none_or(|last| now - last >= UP_STOPPED_MS);
-        let mut velocity = if stopped { Vec2::ZERO } else { self.tracker.velocity() };
+        let mut velocity = if stopped { Vec2::ZERO } else { self.tracker.velocity(now) };
         velocity = velocity.clamp(Vec2::splat(-MAX_FLING_VELOCITY), Vec2::splat(MAX_FLING_VELOCITY));
         if velocity.x.abs() <= MIN_FLING_VELOCITY && velocity.y.abs() <= MIN_FLING_VELOCITY {
             return;
@@ -394,6 +414,31 @@ mod tests {
     }
 
     #[test]
+    fn slowing_without_reversing_never_launches_a_backward_fling() {
+        for axis in [Vec2::Y, -Vec2::Y, Vec2::X, -Vec2::X] {
+            for interval in [8, 16, 24] {
+                let mut motion = ScrollMotion::default();
+                motion.begin(0);
+                motion.track(axis * 40., interval);
+                motion.track(axis * 5., interval * 2);
+                motion.release(interval * 2);
+                assert!(motion.velocity().dot(axis) >= 0., "{axis} {interval} {:?}", motion.velocity());
+                assert!(motion.advance(interval * 3).dot(axis) >= 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_real_reversal_can_launch_a_fling_in_the_new_direction() {
+        let mut motion = ScrollMotion::default();
+        motion.begin(0);
+        motion.track(Vec2::Y * 40., 16);
+        motion.track(-Vec2::Y * 25., 32);
+        motion.release(32);
+        assert!(motion.velocity().y < 0.);
+    }
+
+    #[test]
     fn an_accelerating_finger_flings_at_its_final_speed() {
         // A quadratic fit sees the speed at release, not the average.
         let mut motion = ScrollMotion::default();
@@ -428,6 +473,33 @@ mod tests {
         motion.track(Vec2::Y * 1., 30_016 + MOVE_STOPPED_MS);
         motion.release(30_024 + MOVE_STOPPED_MS);
         assert!(motion.velocity().y < 200., "a pause forgets the earlier jump: {}", motion.velocity());
+    }
+
+    #[test]
+    fn subpixel_lift_adjustment_keeps_the_glide_in_the_drag_direction() {
+        for direction in [Vec2::NEG_X, Vec2::NEG_Y] {
+            let mut motion = ScrollMotion::default();
+            motion.begin(0);
+            for t in [16, 32, 48, 64] {
+                motion.track(direction * (22. / 3.), t);
+            }
+            motion.track(direction * (2. / 3.), 96);
+            motion.release(96);
+            assert!(motion.velocity().dot(direction) > 200.);
+            assert!(motion.advance(112).dot(direction) > 0.);
+        }
+    }
+
+    #[test]
+    fn android_resampling_overshoot_keeps_the_release_moving_forward() {
+        let mut motion = ScrollMotion::default();
+        motion.begin(0);
+        for (ms, y) in [(24, -11.), (32, -14.67), (40, -18.33), (48, -22.),
+                        (64, -29.33), (72, -33.), (96, -30.)] {
+            motion.sample(Vec2::Y * y, ms);
+        }
+        motion.release(96);
+        assert!(motion.velocity().y < -250.);
     }
 
     #[test]
@@ -474,6 +546,19 @@ mod tests {
             motion.release(9 + gap);
             assert_eq!(motion.velocity(), Vec2::ZERO, "gap {gap}, distance {distance}");
         }
+    }
+
+    #[test]
+    fn three_contacts_per_timestamp_measure_centroid_speed_after_a_stationary_start() {
+        let mut motion = ScrollMotion::default();
+        motion.begin(0);
+        for time in [1000, 1020, 1040, 1060] {
+            for _ in 0..3 {
+                motion.track(Vec2::Y * (20. / 3.), time);
+            }
+        }
+        motion.release(1060);
+        assert!(motion.velocity().distance(Vec2::Y * 1000.) < 0.01, "{:?}", motion.velocity());
     }
 
     #[test]

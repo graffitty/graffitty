@@ -6,7 +6,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, ProtocolObject},
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSUserNotification,
+    NSArray, NSBundle, NSDate, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSUserNotification,
     NSUserNotificationAction, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
 };
 use std::{cell::RefCell, collections::{HashMap, HashSet}};
@@ -186,7 +186,11 @@ impl Shown {
 }
 
 pub fn serve(commands: mpsc::Receiver<Command>) -> Result<()> {
-    notify_rust::set_application("dev.graffitty.terminal")?;
+    let main = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string());
+    let packaged = std::env::current_exe().ok().and_then(|exe| enclosing_identity(&exe));
+    if let Some(identity) = notification_override(main.as_deref(), packaged.as_deref()) {
+        notify_rust::set_application(identity)?;
+    }
     let delegate: Retained<Delegate> =
         unsafe { msg_send![super(Delegate::alloc().set_ivars(State::default())), init] };
     let center = NSUserNotificationCenter::defaultUserNotificationCenter();
@@ -267,4 +271,51 @@ pub fn serve(commands: mpsc::Receiver<Command>) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+// The helper can live under MacOS or Resources. Its main bundle need not
+// identify the enclosing app that owns the user's notification permission.
+fn enclosing_identity(exe: &std::path::Path) -> Option<String> {
+    let contents = exe.ancestors().find(|dir| {
+        dir.ends_with("Contents")
+            && dir.parent().and_then(|app| app.extension()).is_some_and(|ext| ext == "app")
+    })?;
+    let app = NSBundle::bundleWithPath(&NSString::from_str(contents.parent()?.to_str()?))?;
+    app.bundleIdentifier().map(|id| id.to_string()).filter(|id| !id.is_empty())
+}
+
+// Skip Launch Services entirely when the helper already has the app identity.
+fn notification_override<'a>(main: Option<&str>, packaged: Option<&'a str>) -> Option<&'a str> {
+    match packaged {
+        Some(id) => (main != Some(id)).then_some(id),
+        None if matches!(main, Some("com.graffitty.app" | "com.graffitty.app.godot")) => None,
+        None => Some("com.graffitty.app"),
+    }
+}
+
+#[test]
+fn notification_helper_uses_the_enclosing_apps_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let contents = tmp.path().join("Test App.app/Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    std::fs::write(contents.join("Info.plist"), r#"<plist version="1.0"><dict>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleIdentifier</key><string>org.example.fixture</string>
+    </dict></plist>"#).unwrap();
+    for path in ["MacOS/gft", "Resources/bin/gft"] {
+        let id = enclosing_identity(&contents.join(path));
+        assert_eq!(id.as_deref(), Some("org.example.fixture"));
+        assert_eq!(notification_override(id.as_deref(), id.as_deref()), None);
+        assert_eq!(notification_override(None, id.as_deref()), id.as_deref());
+        assert_eq!(notification_override(Some("other.app"), id.as_deref()), id.as_deref());
+    }
+    assert_eq!(enclosing_identity(&tmp.path().join("Contents/MacOS/gft")), None);
+}
+
+#[test]
+fn notification_helper_preserves_unbundled_fallback() {
+    assert_eq!(notification_override(Some("com.graffitty.app"), None), None);
+    assert_eq!(notification_override(Some("com.graffitty.app.godot"), None), None);
+    assert_eq!(notification_override(None, None), Some("com.graffitty.app"));
+    assert_eq!(notification_override(Some("other.app"), None), Some("com.graffitty.app"));
 }

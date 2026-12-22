@@ -23,7 +23,7 @@ static func capture_wires(view: Control, keys: Array) -> Array:
 	for layer in [view.agent_links.wire_layer, view.chromium_links.wire_layer]:
 		for entry in layer.get_children():
 			if entry.get_meta(&"wire_pane", "") in keys and not entry.commands.is_empty() and not entry.is_queued_for_deletion():
-				strokes.append({"commands": entry.commands.duplicate(), "color": entry.modulate})
+				strokes.append({"commands": entry.commands.duplicate(), "color": entry.modulate, "material": entry.material})
 	return strokes
 
 func present(view: Control, target: Control, held: Dictionary, key: String, tab: int, strokes: Array, origin: Vector2) -> void:
@@ -36,6 +36,7 @@ func present(view: Control, target: Control, held: Dictionary, key: String, tab:
 			wire.frozen = true
 			wire.commands = stroke.commands
 			wire.modulate = stroke.color
+			wire.material = stroke.material
 			wire_snapshot.add_child(wire)
 	source = view
 	anchor = key

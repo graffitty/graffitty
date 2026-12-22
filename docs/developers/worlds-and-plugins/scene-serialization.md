@@ -1,5 +1,8 @@
 # Generate a Godot scene
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Use these rules only when generating `.tscn` files from code. The editor handles serialization for ordinary authored scenes.
 
 ## Appendix: writing a `.tscn` from a script

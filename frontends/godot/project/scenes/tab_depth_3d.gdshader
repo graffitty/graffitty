@@ -28,6 +28,10 @@ uniform vec3 flight_camera_eye;
 uniform mat3 flight_camera_axes = mat3(1.0);
 uniform float ink_gain = 1.0;
 uniform float exposure_compensation = 1.0;
+uniform bool border_layer = false;
+uniform vec4 border_color : source_color = vec4(1.0);
+uniform vec2 border_rect_size = vec2(1.0);
+uniform float border_width = 4.0;
 #include "piece_sheet_projection.gdshaderinc"
 varying vec2 source_uv;
 varying float opacity;
@@ -52,6 +56,18 @@ void fragment() {
  vec2 uv_dy = dFdy(source_uv);
  if (SCREEN_UV.y < workspace_clip_top || opacity <= 0.0001) { discard; }
  DEPTH = clamp(FRAGCOORD.z + stack_depth_bias, 0.0, 1.0);
+ if (border_layer) {
+  vec2 p = source_uv * border_rect_size;
+  vec2 half_size = border_rect_size * 0.5;
+  vec2 fw = max((abs(uv_dx) + abs(uv_dy)) * border_rect_size, vec2(1e-4));
+  vec2 d_out = abs(p - half_size) - half_size;
+  vec2 d_in = abs(p - half_size) - max(half_size - vec2(border_width), vec2(0.0));
+  vec2 out_cov = clamp((0.5 * fw - d_out) / fw, vec2(0.0), vec2(1.0));
+  vec2 in_cov = clamp((0.5 * fw - d_in) / fw, vec2(0.0), vec2(1.0));
+  float cov = clamp(out_cov.x * out_cov.y - in_cov.x * in_cov.y, 0.0, 1.0);
+  ALBEDO = border_color.rgb * terminal_defocus_gain(source_ink_depth) * ink_gain / max(exposure_compensation, 0.0001);
+  ALPHA = border_color.a * cov * opacity * title_ink_coverage(source_uv.y);
+ } else {
  vec4 ink = texture(terminal_tex, source_uv);
  float radius = min(blur_limit, max(blur, abs(1.0 - focus_depth / max(piece_depth, 0.01)) * blur_radius));
  if (!screen_dof && radius > 0.45) {
@@ -74,5 +90,6 @@ void fragment() {
  }
  ALBEDO = ink.rgb / max(ink.a, 0.0001) * terminal_defocus_gain(source_ink_depth) * ink_gain / max(exposure_compensation, 0.0001);
  ALPHA = ink.a * opacity * title_ink_coverage(source_uv.y);
+ }
  if (ALPHA <= 0.0001) { discard; }
 }

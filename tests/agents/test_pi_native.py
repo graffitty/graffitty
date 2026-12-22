@@ -122,14 +122,23 @@ class NativePi(unittest.TestCase):
         node = checkpoint["windows"][0]["panes"][0]["node"]
         self.assertEqual((node["command"][1:], node["env"]),
                          (["--session", start["session_file"]], {"PI_CODING_AGENT_DIR": str(home), "PI_CODING_AGENT_SESSION_DIR": None}))
-        # /new creates another runtime in the same process, ending the old binding.
         tmux("send-keys", "-t", "test", "C-u")
+        for turn in (2, 3):
+            tmux("send-keys", "-t", "test", "-l", f"Follow-up {turn}")
+            tmux("send-keys", "-t", "test", "Enter")
+            self.wait(lambda: len(fixture.lifecycle("Stop")) == turn, f"turn {turn}", capture)
+        # Inspect actual model requests, including both tool continuations.
+        counts = [json.dumps(call["messages"]).count("Current graph (replaces previous snapshots)") for call in calls]
+        self.assertEqual(counts, [1] * 5)
+        entries = Path(start["session_file"]).read_text().splitlines()
+        self.assertFalse(any(json.loads(line).get("customType") == "graffitty" for line in entries))
+        # /new creates another runtime in the same process, ending the old binding.
         tmux("send-keys", "-t", "test", "-l", "/new")
         tmux("send-keys", "-t", "test", "Enter")
         self.wait(lambda: len(fixture.lifecycle("SessionStart")) == 2, "session replacement", capture)
         self.assertEqual(len(fixture.lifecycle("SessionEnd")), 1)
         self.assertNotEqual(*[event["session_id"] for event in fixture.lifecycle("SessionStart")])
-        self.assertEqual(len(fixture.lifecycle("Stop")), 1)
+        self.assertEqual(len(fixture.lifecycle("Stop")), 3)
 
     def wait(self, predicate, label, capture):
         end = time.monotonic() + 20

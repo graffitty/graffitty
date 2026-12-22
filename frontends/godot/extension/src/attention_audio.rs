@@ -2,7 +2,7 @@
 use godot::{classes::{IRefCounted, RefCounted}, prelude::*};
 use std::sync::mpsc::{self, Receiver, Sender};
 
-mod output;
+use graffitty_dictation_audio::attention_output as output;
 
 #[derive(GodotClass)]
 #[class(base=RefCounted)]

@@ -54,10 +54,10 @@ export default class Sessions extends View {
       cx.stop_propagation();
       run("SessionContextMenu", { server: group.id, session: s.id });
     });
-    // Touch keeps its existing list scrolling and tap-to-select behavior.
-    if (window()?.touch) return el.on_click(() => run("SelectSession", { server: group.id, session: s.id }));
     const drop = live("sessions_drop") ?? {};
     const active = drop.server === group.id && drop.session === s.id;
+    // Touch keeps its existing list scrolling and tap-to-select behavior.
+    if (window()?.touch) return el.when(active, (e) => e.bg(theme().hover)).on_click(() => run("SelectSession", { server: group.id, session: s.id }));
     const press = this.sessionPress;
     const over = press?.server === group.id && this.sessionOver === s.id && press.session !== s.id;
     return el.relative()

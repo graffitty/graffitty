@@ -47,15 +47,15 @@ actions! {
     NewPaneLeft, NewPaneRight, NewPaneAbove, NewPaneBelow,
     FocusLeft, FocusRight, FocusUp, FocusDown,
     RenamePane, ClosePane, CloseTab, CloseWindow,
-    NewSession, NextSession, PreviousSession, LastSession, CloseSession,
+    NewSession, NextSession, PreviousSession, LastSession, RenameSession, CloseSession,
     SelectSession1, SelectSession2, SelectSession3, SelectSession4, SelectSession5,
     SelectSession6, SelectSession7, SelectSession8, SelectSession9,
     NextAgent, PreviousAgent,
-    ResizeToFitMain, FitToPane, FitToMainArea, FitToAllPanes, Overview,
-    ToggleTiling, ToggleSidePanels, ToggleFiletree, ToggleFiletreeFocus,
+    BalanceTileSizes, ResizePaneToFitMainView, ExpandPaneToMainView, FitToPane, FitToMainView, FitToAllPanes, Overview, MainViewSizeFitToThisWindow, MainViewSizeFollowServer,
+    ToggleTiling, ToggleDictation, ToggleSidePanels, ToggleFiletree, ToggleFiletreeFocus,
     SendPrefix, TogglePrefix, SendLiteral, SettleEffects, ReleaseEffectHolds, SetEffectsProfile, ToggleEffect,
-    PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, Info, Agents, AllSessions,
-    SaveCheckpoint, SaveCheckpointAndQuit,
+    PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, Info, Agents, AllSessions, Servers, RemoteAccessSettings, TabTransitionNone, TabTransitionPushPull, SessionTransitionNone, SessionTransitionFlyAwayAndIn, SessionTransitionFlyAway,
+    SaveCheckpoint,
     // Terminal pane actions.
     Copy, Paste, Find, QuickSelect, CopyMode, CopyLastOutput,
     PreviousPrompt, NextPrompt, ScrollPageUp, ScrollPageDown, ScrollTop, ScrollBottom,
@@ -279,7 +279,8 @@ pub struct Modifiers {
 /// Treat plain Control or Command chords as shortcuts.
 pub fn prefix_punctuation(text: &str, modifiers: Modifiers) -> Option<char> {
     if modifiers.meta || (modifiers.ctrl && !modifiers.alt) { return None; }
-    match text { "\\" => Some('\\'), "|" => Some('|'), "-" => Some('-'), "_" => Some('_'), _ => None }
+    // Korean input sources may report the backslash key as the won sign.
+    match text { "\\" | "₩" => Some('\\'), "|" => Some('|'), "-" => Some('-'), "_" => Some('_'), _ => None }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -333,6 +334,99 @@ pub const NAMED_KEYS: &[&str] = &[
     "Dollar",
     "At",
 ];
+
+/// Terminal modal key tables (`[terminal.modal_key_bindings]`).
+pub const MODAL_MODES: &[&str] = &["search", "copy_mode", "quick_select"];
+
+/// Actions allowed in `[terminal.modal_key_bindings]`.
+/// `"unbound"` explicitly disables a default binding for that key.
+pub const MODAL_ACTIONS: &[&str] = &[
+    "cancel",
+    "next",
+    "previous",
+    "left",
+    "right",
+    "up",
+    "down",
+    "page_up",
+    "page_down",
+    "line_start",
+    "line_end",
+    "top",
+    "bottom",
+    "toggle_selection",
+    "accept",
+    "copy",
+    "refresh",
+    "backspace",
+    "clear",
+    "ignore",
+    "unbound",
+];
+
+/// Terminal actions allowed in `terminal.key_sequences` and `terminal.key_tables`.
+pub const TERMINAL_SEQUENCE_ACTIONS: &[&str] = &[
+    "search",
+    "quick_select",
+    "copy_mode",
+    "copy_last_output",
+    "copy",
+    "paste",
+    "previous_prompt",
+    "next_prompt",
+    "scroll_page_up",
+    "scroll_page_down",
+    "scroll_top",
+    "scroll_bottom",
+    "increase_font_size",
+    "decrease_font_size",
+    "reset_font_size",
+    "ignore",
+    "pop_key_table",
+];
+
+/// Whether `action` is syntactically valid for a terminal sequence or key table.
+pub fn valid_terminal_action(action: &str) -> bool {
+    TERMINAL_SEQUENCE_ACTIONS.contains(&action)
+        || action.starts_with("send_text:")
+        || action
+            .strip_prefix("activate_key_table:")
+            .is_some_and(|name| !name.is_empty())
+}
+
+/// Parse a direct chord (no `Prefix+` marker) for `platform`.
+pub fn parse_chord(text: &str, platform: Platform) -> Result<Chord, String> {
+    let shortcut = Shortcut::parse(text, platform)?;
+    if shortcut.prefix {
+        return Err(format!("{text:?} cannot contain Prefix"));
+    }
+    Ok(shortcut.chord)
+}
+
+/// Default modal bindings per mode (matching Godot's `default_modal_bindings`).
+pub fn default_modal_bindings(platform: Platform) -> BTreeMap<String, BTreeMap<Chord, String>> {
+    let chord = |text: &str| parse_chord(text, platform).expect("valid default modal binding");
+    let copy_key = chord("CmdOrCtrlShift+C");
+    let quick_select = BTreeMap::from([
+        (chord("Escape"), "cancel".into()),
+        (chord("Backspace"), "backspace".into()),
+        (chord("Ctrl+U"), "clear".into()),
+        (chord("Up"), "previous".into()),
+        (chord("Down"), "next".into()),
+        (chord("Enter"), "previous".into()),
+        (chord("PageUp"), "page_up".into()),
+        (chord("PageDown"), "page_down".into()),
+        (chord("Ctrl+P"), "previous".into()),
+        (chord("Ctrl+N"), "next".into()),
+    ]);
+    let search = BTreeMap::from([(copy_key.clone(), "copy".into())]);
+    let copy_mode = BTreeMap::from([(copy_key, "accept".into())]);
+    BTreeMap::from([
+        ("search".into(), search),
+        ("quick_select".into(), quick_select),
+        ("copy_mode".into(), copy_mode),
+    ])
+}
 
 impl Shortcut {
     pub fn parse(text: &str, platform: Platform) -> Result<Self, String> {
@@ -442,7 +536,7 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
         (PreviousAgent, vec![format!("{app}+BracketLeft")]),
         // Repeating the prefix key (bare or with its modifiers) also sends it.
         (SendPrefix, vec!["Prefix+A".into()]),
-        (ResizeToFitMain, vec!["Prefix+E".into()]),
+        (ResizePaneToFitMainView, vec!["Prefix+E".into()]),
         (SettleEffects, vec!["Prefix+R".into()]),
         (ToggleFiletree, vec!["Prefix+Tab".into()]),
         (ToggleFiletreeFocus, vec!["Prefix+Backspace".into()]),
@@ -455,7 +549,7 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
         (FocusUp, vec!["Prefix+K".into(), "Prefix+Up".into()]),
         (FocusRight, vec!["Prefix+L".into(), "Prefix+Right".into()]),
         (FitToPane, vec![format!("{app}+Enter")]),
-        (FitToMainArea, vec![format!("{app_alt}+Enter")]),
+        (FitToMainView, vec![format!("{app_alt}+Enter")]),
         (Copy, vec![format!("{app}+C")]),
         (Paste, vec![format!("{app}+V")]),
         (Find, vec![format!("{app}+F")]),
@@ -492,6 +586,9 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
     ].into_iter().enumerate() {
         table.push((action, vec![format!("{app_alt}+{}", index + 1)]));
     }
+    if matches!(platform, Platform::Macos | Platform::Windows | Platform::Linux) {
+        table.push((ToggleDictation, vec![format!("{app}+D")]));
+    }
     if platform.is_apple() {
         table.push((CloseWindow, vec!["Cmd+Shift+W".into()]));
         table.push((CloseTab, vec!["Cmd+Alt+W".into()]));
@@ -506,6 +603,50 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
             (action, keys)
         })
         .collect()
+}
+
+fn parse_binding_entry<'a>(
+    action: Action,
+    entry: &'a Entry,
+    platform: Platform,
+) -> Result<(Shortcut, Option<&'a str>, Option<Condition>), String> {
+    let name = action.name();
+    let EntryParts { key, text, when } = entry
+        .parts()
+        .map_err(|error| format!("bindings.{name}: {error}"))?;
+    if (action == Action::SendText) != text.is_some() {
+        return Err(format!(
+            "bindings.{name}: SendText entries are {{ key = \"…\", text = \"…\" }} tables, and only SendText has text"
+        ));
+    }
+    let shortcut = Shortcut::parse(key, platform)
+        .map_err(|error| format!("bindings.{name}: {error}"))?;
+    if shortcut.prefix && matches!(action, Action::SendText | Action::Ignore) {
+        return Err(format!(
+            "bindings.{name}: terminal key routing uses direct shortcuts, not Prefix+"
+        ));
+    }
+    if let Some(text) = text {
+        if text.is_empty() {
+            return Err("bindings.SendText: text must not be empty".into());
+        }
+    }
+    let condition = if let Some(when) = when {
+        if !action.is_terminal() {
+            return Err(format!(
+                "bindings.{name}: when applies only to terminal actions"
+            ));
+        }
+        if shortcut.prefix {
+            return Err(format!(
+                "bindings.{name}: when applies to direct shortcuts, not Prefix+"
+            ));
+        }
+        Some(Condition::parse(when).map_err(|error| format!("bindings.{name}: {error}"))?)
+    } else {
+        None
+    };
+    Ok((shortcut, text, condition))
 }
 
 impl InputConfig {
@@ -545,43 +686,13 @@ impl InputConfig {
             let Some(values) = values.get(platform) else {
                 continue;
             };
-            let name = action.name();
             let mut shortcuts = Vec::new();
             for entry in values.iter() {
-                let EntryParts { key, text, when } = entry
-                    .parts()
-                    .map_err(|error| format!("bindings.{name}: {error}"))?;
-                if (*action == Action::SendText) != text.is_some() {
-                    return Err(format!(
-                        "bindings.{name}: SendText entries are {{ key = \"…\", text = \"…\" }} tables, and only SendText has text"
-                    ));
-                }
-                let shortcut = Shortcut::parse(key, platform)
-                    .map_err(|error| format!("bindings.{name}: {error}"))?;
-                if shortcut.prefix && matches!(action, Action::SendText | Action::Ignore) {
-                    return Err(format!(
-                        "bindings.{name}: terminal key routing uses direct shortcuts, not Prefix+"
-                    ));
-                }
+                let (shortcut, text, condition) = parse_binding_entry(*action, entry, platform)?;
                 if let Some(text) = text {
-                    if text.is_empty() {
-                        return Err("bindings.SendText: text must not be empty".into());
-                    }
                     texts.insert(shortcut.clone(), text.to_owned());
                 }
-                if let Some(when) = when {
-                    if !action.is_terminal() {
-                        return Err(format!(
-                            "bindings.{name}: when applies only to terminal actions"
-                        ));
-                    }
-                    if shortcut.prefix {
-                        return Err(format!(
-                            "bindings.{name}: when applies to direct shortcuts, not Prefix+"
-                        ));
-                    }
-                    let condition = Condition::parse(when)
-                        .map_err(|error| format!("bindings.{name}: {error}"))?;
+                if let Some(condition) = condition {
                     conditions.insert(shortcut.clone(), condition);
                 }
                 shortcuts.push(shortcut);
@@ -631,6 +742,37 @@ impl InputConfig {
             texts,
             conditions,
         })
+    }
+
+    /// Validate syntax and per-action rules on every OS branch without checking
+    /// cross-action, default, or prefix conflicts that depend on merged layers.
+    pub fn validate_syntax(&self) -> Result<(), String> {
+        for platform in Platform::ALL {
+            if let Some(prefix_text) = self.prefix.key.get(platform) {
+                let prefix = Shortcut::parse(prefix_text, platform)
+                    .map_err(|error| format!("prefix.key: {error}"))?;
+                if prefix.prefix {
+                    return Err("prefix.key cannot contain Prefix".into());
+                }
+            }
+            for (action, values) in &self.bindings {
+                let Some(values) = values.get(platform) else {
+                    continue;
+                };
+                let mut own = BTreeSet::new();
+                for entry in values.iter() {
+                    let (shortcut, _, _) = parse_binding_entry(*action, entry, platform)?;
+                    if !own.insert(shortcut) {
+                        return Err(format!(
+                            "duplicate binding for {} on {}",
+                            action.name(),
+                            platform.name()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Validate every OS branch, not only the machine reading the file.

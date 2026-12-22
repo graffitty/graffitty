@@ -150,6 +150,18 @@ func run() -> void:
 	await settle(2)
 	check(status_dock.side == edge and status_dock.row == 0 and status_dock.position.y == dock.position.y and status_dock.position.x >= dock.get_rect().end.x + space.gap(), "Committed cell sits right of the monitor in the same row")
 	check(dock._divider.visible and dock._divider.mouse_default_cursor_shape == Control.CURSOR_HSIZE, "Side-by-side panels share a horizontal-resize divider")
+	dialog.set_panel_scale(3.0)
+	dialog.set_folded(true)
+	space.band_rows[edge][0] = space.MIN_BAND_HEIGHT
+	space.reflow()
+	await settle()
+	check(dock._header.visible and dock.size.y >= 60.0 and status_dock.size.y == dock.size.y, "A folded 300% title and its open neighbor share the full row")
+	check(host.workspace_view.insets[axis] == dock.size.y + space.gap(), "The mixed row reserves the zoomed title and gap")
+	dialog.set_folded(false)
+	dialog.set_panel_scale(1.0)
+	space.band_rows[edge][0] = full_height
+	space.reflow()
+	await settle()
 	var monitor_width: float = dock.size.x
 	dock.begin_resize(dock._divider.get_global_rect().get_center(), "band_weight")
 	dock.resize_to(dock._divider.get_global_rect().get_center() + Vector2(60, 0))
@@ -164,10 +176,11 @@ func run() -> void:
 	check(above and status_dock.size.x == dock.size.x, "The new row spans the band width " + ("above" if edge == "top" else "below") + " the monitor")
 	check(host.workspace_view.insets[axis] == dock.size.y + status_dock.size.y + 2 * space.gap(), "The reservation covers both rows and the gap between them")
 	var status_height: float = status_dock.size.y
-	status_dock.begin_resize(status_dock._edge.get_global_rect().get_center(), "band_height")
-	status_dock.resize_to(status_dock._edge.get_global_rect().get_center() + drag_delta)
-	status_dock.finish()
-	check(status_dock.size.y > status_height and dock.size.y == full_height, "Each row resizes independently")
+	# The status line is a fixed-height bar. Resize its flexible neighbour.
+	dock.begin_resize(dock._edge.get_global_rect().get_center(), "band_height")
+	dock.resize_to(dock._edge.get_global_rect().get_center() + drag_delta)
+	dock.finish()
+	check(dock.size.y > full_height and status_dock.size.y == status_height, "Resizing Pane Status preserves the status line height")
 	space.save_layout()
 	var saved := Space.new()
 	saved.state_path = space.state_path

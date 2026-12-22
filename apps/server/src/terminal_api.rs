@@ -118,7 +118,7 @@ fn number(value: &str) -> Option<u64> {
     let id = value.parse::<u64>().ok()?;
     (id.to_string() == value).then_some(id)
 }
-fn tab(state: &Snapshot, value: &str) -> Option<u64> {
+pub(super) fn tab(state: &Snapshot, value: &str) -> Option<u64> {
     if let Some(id) = value.strip_prefix('@').and_then(number) {
         return state.layout.tabs.contains_key(&id).then_some(id);
     }
@@ -366,5 +366,74 @@ mod tests {
         state.layout.tabs.get_mut(&7).unwrap().remove("t12");
         assert_eq!(resolve(&state, ":1.1").as_deref(), Some("t8"));
         assert_eq!(resolve(&state, ":1.2").as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn resolve_tracks_chromium_reorder_move_and_rejects_malformed_targets() {
+        let mut state = state();
+        state.layout.tabs.get_mut(&7).unwrap().windows[1] = Window::new("c3", [0., 0., 1., 1.]);
+        assert_eq!(resolve(&state, "t3").as_deref(), Some("t3"));
+        assert_eq!(resolve(&state, "c3").as_deref(), Some("c3"));
+        assert_eq!(resolve(&state, ":1.2").as_deref(), Some("c3"));
+
+        state.order.reverse(); // [9, 7]
+        assert_eq!(resolve(&state, ":1.1").as_deref(), Some("t9"));
+        assert_eq!(resolve(&state, "@7.1").as_deref(), Some("t3"));
+
+        let moved = state.layout.tabs.get_mut(&7).unwrap().windows.remove(1);
+        state.layout.tabs.get_mut(&9).unwrap().windows.push(moved);
+        assert_eq!(resolve(&state, "c3").as_deref(), Some("c3"));
+        assert_eq!(resolve(&state, ":1.2").as_deref(), Some("c3"));
+
+        for invalid in [
+            "%3", "t0", "c0", "t3a", "t999", "%+3", "t03",
+            ":0.1", ":1.0", "@7.0", ":1.-1", ":99.1", "@999.1", ":1.1.1",
+        ] {
+            assert_eq!(resolve(&state, invalid), None, "{invalid}");
+        }
+
+        let hint = |value| api::error_details(&unknown_target(value, "Unknown pane target"))["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(hint(":1.0").contains("pane numbers start at 1"));
+        assert!(hint("@7.0").contains("pane numbers start at 1"));
+        assert!(!hint(":1.1").contains("pane numbers start at 1"));
+        assert!(!hint(":10").contains("pane numbers start at 1"));
+    }
+
+    #[test]
+    fn pid_details_validation_and_snapshot_filtering() {
+        let err = boolean(&json!({"details": "yes"}), "details").unwrap_err();
+        assert_eq!(api::error_details(&err)["code"], "invalid_params");
+        assert!(!boolean(&json!({}), "details").unwrap());
+
+        let past = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(9));
+        let raw = terminal_resource_monitor::Snapshot {
+            root_pid: 4321,
+            status: "paused".into(),
+            coverage_gap: true,
+            sampled_at: Some(past.unwrap_or_else(std::time::Instant::now)),
+            processes: vec![terminal_resource_monitor::ProcessSnapshot {
+                pid: 4322,
+                parent: 4321,
+                start: 1001,
+                name: "worker".into(),
+                memory: 42,
+            }],
+            ..Default::default()
+        };
+        let snap = crate::resources::snapshot(raw);
+        assert_eq!(snap["root_pid"], 4321);
+        assert_eq!(snap["status"], "paused");
+        assert_eq!(snap["coverage_gap"], true);
+        let age = snap["sample_age_seconds"].as_f64().unwrap();
+        assert!(age >= if past.is_some() { 8.5 } else { 0.0 }, "age={age}");
+        let proc0 = snap["processes"][0].as_object().unwrap();
+        let mut keys: Vec<&str> = proc0.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["memory_current", "name", "parent_pid", "pid", "start_identity"]);
+        assert_eq!(proc0["start_identity"], 1001);
+        assert!(!proc0.contains_key("argv") && !proc0.contains_key("env"));
     }
 }

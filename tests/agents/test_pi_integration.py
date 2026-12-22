@@ -143,6 +143,30 @@ class PiIntegration(unittest.TestCase):
         self.assertEqual(len(self.lifecycle("SessionEnd")), 2)
         self.child.stdin.close(); self.child.stdout.close(); self.child.stderr.close()
 
+    def test_live_model_reported_on_events_changes_and_clear(self):
+        request = self.reply(self.start(), self.snapshot(model="claude-opus-5-5"))
+        self.assertEqual(self.lifecycle("SessionStart")[0]["model"], "claude-opus-5-5")
+        request = self.reply(request, self.snapshot(model="openai/gpt-oss-120b"))
+        heartbeats = [r["params"] for r in self.requests if r["method"] == "agent.heartbeat"]
+        self.assertEqual(heartbeats[-1], {"model": "openai/gpt-oss-120b"})
+        self.assertEqual(self.lifecycle("Ready"), [])
+        request = self.reply(request, self.snapshot(
+            [self.message("user", "hi"), self.message("assistant", "ok")], idle=False, model="openai/gpt-oss-120b"))
+        self.assertEqual(self.lifecycle("UserPromptSubmit")[-1]["model"], "openai/gpt-oss-120b")
+        request = self.reply(request, self.snapshot(idle=False, model="claude-sonnet-5-5[1m]"))
+        heartbeats = [r["params"] for r in self.requests if r["method"] == "agent.heartbeat"]
+        self.assertEqual(heartbeats[-1], {"model": "claude-sonnet-5-5[1m]"})
+        self.assertEqual(len(self.lifecycle("PreToolUse")), 1)
+        request = self.reply(request, self.snapshot(
+            [{"type": "agent_settled", "id": "m1", "aborted": False}], model="claude-sonnet-5-5[1m]"))
+        self.assertEqual(self.lifecycle("Stop")[-1]["model"], "claude-sonnet-5-5[1m]")
+        request = self.reply(request, self.snapshot(model=None))
+        heartbeats = [r["params"] for r in self.requests if r["method"] == "agent.heartbeat"]
+        self.assertEqual(heartbeats[-1], {"model": None})
+        self.assertEqual(self.lifecycle("Ready"), [])
+        request = self.reply(request, self.snapshot(session="pi-other", model=None))
+        self.assertNotIn("model", self.lifecycle("SessionStart")[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -188,7 +188,7 @@ func play() -> void:
 	for i in 2:
 		await select_tab(i)
 		# Startup inspection can precede the replay's logical viewport resize.
-		# This fixed-view pixel comparison uses Main Area in both tabs.
+		# This fixed-view pixel comparison uses Main View in both tabs.
 		host.workspace_view.show_main()
 		await camera_at_rest()
 		await type("printf 'HANDOFF ALIGNMENT 0123456789\\nSECOND LINE 0123456789\\n'{enter}")

@@ -64,7 +64,9 @@ func _ready() -> void:
 				number(id, style.capitalize() + " " + key.replace("_", " "), value)
 	var fx = host.world.fx_cfg
 	_add_blur_controls(host.effect_enabled("camera.dof"), Color(str(fx.scene.camera.dof_blur_tint)))
-	var camera: Dictionary = host.world.get_meta("effects_camera_settings", {"intensity": 1.0, "maximum": fx.frame(str(fx.behavior.active_state))["camera.zoom"]})
+	# Read the saved zoom: frame() reports 1.0 while Adaptive zoom is on.
+	var saved_zoom = fx.states.get(str(fx.behavior.active_state), {}).get("camera.zoom", 1.0)
+	var camera: Dictionary = host.world.get_meta("effects_camera_settings", {"intensity": 1.0, "maximum": saved_zoom})
 	zoom_mode.add_item(tr("Typing zoom"))
 	zoom_mode.add_item(tr("Adaptive zoom"))
 	zoom_mode.select(1 if fx.scene.camera.zoom_mode == "adaptive" else 0)
@@ -76,7 +78,7 @@ func _ready() -> void:
 	number("adaptive_out", "Adaptive zoom-out time (seconds)", fx.scene.camera.adaptive_zoom_out_seconds)
 	adaptive_group_values = fx.scene.camera.adaptive_group.duplicate()
 	var groups := VBoxContainer.new()
-	for item in [["main_view", "Main view"], ["filetree", "Filetree"], ["chromium", "Chromium"], ["spawned", "Spawned panes"], ["graph", "Graph"]]:
+	for item in [["main_view", "Main View"], ["filetree", "Filetree"], ["chromium", "Chromium"], ["spawned", "Spawned panes"], ["graph", "Graph"]]:
 		var button := CheckBox.new()
 		button.text = item[1]
 		var value = adaptive_group_values[item[0]]
@@ -157,6 +159,8 @@ func apply_changes() -> void:
 			status.text = "Particle count and delay must be whole numbers."
 			return
 	for rule in [["intensity", 0, 1], ["maximum", 1, 2], ["enter", .001, 60], ["hold", 0, 60], ["leave", .001, 60], ["adaptive_in", .001, 60], ["adaptive_out", .001, 60]]:
+		# Adaptive zoom disables these fields and keeps the saved typing zoom.
+		if zoom_mode.selected == 1 and rule[0] in ["intensity", "maximum"]: continue
 		if values[rule[0]] < rule[1] or values[rule[0]] > rule[2]:
 			status.text = tr("%s must be between %s and %s.") % [tr(captions[rule[0]]), rule[1], rule[2]]
 			return
@@ -178,7 +182,7 @@ func apply_changes() -> void:
 		return
 	var config_source := preload("res://config/UserConfig.gd")
 	var edited: Dictionary = config_source.changed(config_source.terminal_effects_table(host.terminal_config.effects), config_source.terminal_effects_table(candidate.effects))
-	if not edited.is_empty(): config_source.remember(OS.get_cmdline_user_args(), {"terminal": {"effects": edited}})
+	if not edited.is_empty(): config_source.remember(OS.get_cmdline_user_args(), {"effects": {"terminal": edited}})
 	for config in [host.terminal_config, host.world.terminal_config]: config.effects = candidate.copy().effects
 	var world: Node = host.world
 	candidate.apply_effects(world.fx_cfg)
@@ -191,11 +195,12 @@ func apply_changes() -> void:
 	world.fx_cfg.set_option("scene.camera", "adaptive_zoom_in_seconds", values.adaptive_in)
 	world.fx_cfg.set_option("scene.camera", "adaptive_zoom_out_seconds", values.adaptive_out)
 	world.fx_cfg.set_option("scene.camera", "adaptive_group", _selected_adaptive_groups())
-	world.fx_cfg.set_option("state." + str(world.fx_cfg.behavior.active_state), "camera.zoom", 1.0 + (values.maximum - 1.0) * values.intensity)
+	if zoom_mode.selected == 0:
+		world.fx_cfg.set_option("state." + str(world.fx_cfg.behavior.active_state), "camera.zoom", 1.0 + (values.maximum - 1.0) * values.intensity)
+		world.set_meta("effects_camera_settings", {"intensity": values.intensity, "maximum": values.maximum})
 	for item in [["enter_duration", "enter", "fx_enter_duration"], ["idle_after", "hold", "fx_idle_after"], ["leave_duration", "leave", "fx_leave_duration"]]:
 		world.fx_cfg.set_option("behavior", item[0], values[item[1]])
 		world.set(item[2], values[item[1]])
-	world.set_meta("effects_camera_settings", {"intensity": values.intensity, "maximum": values.maximum})
 	for property in ["terminal_effects", "effects_2d"]:
 		var renderer = world.get(property)
 		if renderer != null: renderer.configure(world.fx_cfg)

@@ -43,10 +43,12 @@ func run() -> void:
 	var camera := Camera.new()
 	camera.follow_threshold = Vector2(.7, .7)
 	var sheet := Vector2(1400, 900)
+	# Zoom past 1400/640 so the camera footprint is narrower than each pane;
+	# smaller panes intentionally pull toward the sheet centre to stay wholly visible.
 	camera.follow_rect = Rect2(40, 80, 640, 460)
-	var left: Vector2 = camera._follow_target(Vector2(100, 300), sheet, 2, false)
+	var left: Vector2 = camera._follow_target(Vector2(100, 300), sheet, 2.5, false)
 	camera.follow_rect = Rect2(760, 80, 640, 460)
-	var right: Vector2 = camera._follow_target(Vector2(820, 300), sheet, 2, false)
+	var right: Vector2 = camera._follow_target(Vector2(820, 300), sheet, 2.5, false)
 	check(
 		absf(right.x - left.x - 720) < .001,
 		'Identical cursor positions follow their own terminal instead of the whole space',
@@ -64,7 +66,9 @@ func run() -> void:
 	root.size = Vector2i(1200, 800)
 	var host: Node = load('res://scenes/TerminalHost.gd').new()
 	root.add_child(host)
-	await create_timer(.6).timeout
+	await create_timer(.2).timeout
+	check(host.switch_world('flat-3d'), 'Flat 3D world activates for 3D layer alignment checks')
+	await create_timer(.4).timeout
 	host.application.set_process(false)
 	var world: Node = host.world
 	world.set_process(false)
@@ -80,10 +84,25 @@ func run() -> void:
 	for i in 16:
 		pixels.append_array(PackedByteArray([240, 40, 30, 255]))
 	var payload := Marshalls.raw_to_base64(pixels)
-	terminal.send_text(
-		"printf '\\033[2J\\033[HOVERLAPPED TEXT AND IMAGES\\n\\033_Ga=T,f=32,s=4,v=4,c=16,r=7;"
-		+ payload + "\\033\\\\'; sleep 30\n"
-	)
+	if terminal.remote_mode:
+		var grid: Vector2i = terminal.get_grid_size()
+		var stream := (
+			"\u001b[2J\u001b[HOVERLAPPED TEXT AND IMAGES\n\u001b_Ga=T,f=32,s=4,v=4,c=16,r=7;"
+			+ payload
+			+ "\u001b\\"
+		)
+		terminal.remote_feed_stream(
+			stream.to_utf8_buffer(),
+			maxi(grid.x, 80),
+			maxi(grid.y, 24),
+			false,
+			false,
+		)
+	else:
+		terminal.send_text(
+			"printf '\\033[2J\\033[HOVERLAPPED TEXT AND IMAGES\\n\\033_Ga=T,f=32,s=4,v=4,c=16,r=7;"
+			+ payload + "\\033\\\\'; sleep 30\n"
+		)
 	var placements: Array = []
 	for i in 50:
 		await create_timer(.1).timeout

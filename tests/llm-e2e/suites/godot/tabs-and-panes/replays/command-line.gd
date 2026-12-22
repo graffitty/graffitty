@@ -90,7 +90,7 @@ func play() -> void:
 	await keys("enter")
 	await owner_at_rest()
 	check(host.pane_focus == panes[0], "The stable terminal ID focuses that pane")
-	await say("Overview identifies panes by position and stable ID; FitToMainArea animates home")
+	await say("Overview identifies panes by position and stable ID; FitToMainView animates home")
 	var view: Control = host.workspace_view
 	view.show_overview()
 	# Status strips appear once the overview animation settles.
@@ -101,9 +101,9 @@ func play() -> void:
 	var start_zoom: float = view.navigation_zoom
 	var target: Dictionary = view.main_frame()
 	await keys("ctrl+a")
-	await type(":fittomainarea")
+	await type(":fittomainview")
 	await keys("enter")
-	check(view._inspect_tween != null and view._inspect_tween.is_running(), "FitToMainArea starts an animation")
+	check(view._inspect_tween != null and view._inspect_tween.is_running(), "FitToMainView starts an animation")
 	await hold(0.1)
 	check(view.navigation_zoom > start_zoom and view.navigation_zoom < float(target.zoom), "The camera passes through intermediate zoom values")
 	await hold(0.4)

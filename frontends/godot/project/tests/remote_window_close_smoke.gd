@@ -8,6 +8,7 @@ class World extends RefCounted:
 	func set_video_layers(_layers: Array) -> void: pass
 
 class Host extends Node:
+	var application: Node
 	var current_plugin := ""
 	var chromiums := {}
 	var world := World.new()
@@ -22,7 +23,7 @@ class TestClient extends Client:
 			add_child(child)
 		get_window().close_requested.connect(request_close_window)
 	func _process(_dt: float) -> void: pass
-	func _refresh() -> void: pass
+	func _refresh(_switch_tab := -1) -> void: pass
 	# View persistence needs a real workspace view; it is not under test here.
 	func _save_view() -> void: pass
 
@@ -75,6 +76,7 @@ func fixture() -> Dictionary:
 	peer.connection = client.connection
 	client.connection.socket = peer
 	client.host = Host.new()
+	client.host.application = root.get_node("TerminalApplication")
 	var detached := []
 	client.detached.connect(func(): detached.append(true))
 	root.add_child(client)
@@ -144,8 +146,8 @@ func run() -> void:
 	f.client.request_close_window()
 	var prompt: ConfirmationDialog = f.client.host.close_dialog
 	check(prompt != null and prompt.visible and f.detached.is_empty(), "Connected close asks before detaching")
-	check(buttons(prompt) == ["Detach", "Cancel"], "Remote close offers only Detach and Cancel: " + str(buttons(prompt)))
-	check(prompt.get_cancel_button().has_focus(), "Cancel starts focused")
+	check(buttons(prompt) == ["Cancel", "Detach"], "Remote close offers only Detach and Cancel: " + str(buttons(prompt)))
+	check(prompt.get_ok_button().has_focus(), "Detach starts focused")
 	prompt.get_cancel_button().pressed.emit()
 	await process_frame
 	check(f.detached.is_empty() and f.client.host.close_dialog == null and f.client.connection.connected, "Cancel keeps the window attached")
@@ -200,7 +202,7 @@ func run() -> void:
 	f.client.federated = true
 	f.client.host.tabs = [{"id": 1}, {"id": 2}, {"id": 3}]
 	f.client.request_close_window()
-	check(buttons(f.client.host.close_dialog) == ["Detach", "Cancel"], "Federated close never offers server shutdown")
+	check(buttons(f.client.host.close_dialog) == ["Cancel", "Detach"], "Federated close never offers server shutdown")
 	f.client.host.close_dialog.get_ok_button().pressed.emit()
 	await process_frame
 	await process_frame

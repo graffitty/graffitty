@@ -200,7 +200,7 @@ func test_adaptive_group_setting_is_merged_and_validated() -> void:
 	var fx := Effects.new()
 	var defaults: Dictionary = fx.scene.camera.adaptive_group
 	expect(defaults.main_view == true and defaults.filetree == 0.25 and defaults.chromium == false and defaults.spawned == false and defaults.graph == false,
-		"Main view and filetree group by default: %s" % [defaults])
+		"Main View and filetree group by default: %s" % [defaults])
 	fx.set_option("scene.camera", "adaptive_group", {"graph": 0.4, "chromium": true})
 	var merged: Dictionary = fx.scene.camera.adaptive_group
 	expect(merged.filetree == 0.25 and merged.graph == 0.4 and merged.chromium == true, "Given relations merge over the defaults: %s" % [merged])
@@ -523,3 +523,28 @@ func test_displayed_adaptive_frame_converges_without_reversing() -> void:
 	world.cam.free()
 	c.free()
 	world.free()
+
+
+## A gesture can leave Main View before the typing camera's first frame; the
+## controller then initializes itself on that frame. It used to drop the
+## navigation takeover there, and the adaptive filter moved the navigated
+## camera one frame toward its fit (3 px under the fingers at 30 Hz).
+func test_a_navigation_takeover_survives_the_first_advance() -> void:
+	var viewport := Vector2(1280, 832)
+	var reference := {"transform": Transform3D(Basis(), Vector3(0, 0, 30)), "rect": Vector4(-.25, -.16, .5, .32)}
+	var fitted := {"transform": Transform3D(Basis(), Vector3(4, 0, 24)), "rect": Vector4(-.3, -.16, .4, .26)}
+	var c := Controller.new()
+	c.adaptive_enabled = true
+	expect(c.take_over_navigation(), "Navigation takes over before the first frame")
+	c.advance(1.0 / 30, viewport * .5, viewport, Vector2(10, 20), 1, 0, 0, 0, true, .5)
+	var shown: Dictionary = c.project(reference, fitted)
+	expect(Transform3D(shown.transform).is_equal_approx(reference.transform) and Vector4(shown.rect).is_equal_approx(reference.rect),
+			"The navigated frame stays where the gesture put it: %s" % [shown])
+	expect(not c.take_over_navigation(), "The takeover still holds")
+	# Explicit resets (tab switch, back to Main View) still drop it.
+	c.reset(viewport)
+	c.advance(1.0 / 30, viewport * .5, viewport, Vector2(10, 20), 1, 0, 0, 0, true, .5)
+	var fitting: Dictionary = c.project(reference, fitted)
+	expect(not (Transform3D(fitting.transform).is_equal_approx(reference.transform) and Vector4(fitting.rect).is_equal_approx(reference.rect)),
+			"After a reset the adaptive camera fits again: %s" % [fitting])
+	c.free()

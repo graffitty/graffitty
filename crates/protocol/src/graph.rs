@@ -48,6 +48,11 @@ pub fn normalize_icon(value: &Value) -> Result<Value> {
     Ok(json!({"text":text,"font":font}))
 }
 
+/// The socket color of an input port that declares none.
+pub const INPUT_COLOR: &str = "#8ecaff";
+/// The socket color of an output port that declares none; its wires take it.
+pub const OUTPUT_COLOR: &str = "#89ddbd";
+
 pub fn normalize_manifest(value: &Value) -> Result<Value> {
     if !value.is_object() {
         return Err("Manifest must be an object".into());
@@ -109,9 +114,9 @@ pub fn normalize_manifest(value: &Value) -> Result<Value> {
                 p["color"] = json!(c.to_ascii_lowercase());
             } else {
                 p["color"] = json!(if direction == "inputs" {
-                    "#8ecaff"
+                    INPUT_COLOR
                 } else {
-                    "#89ddbd"
+                    OUTPUT_COLOR
                 });
             }
             if direction == "outputs" {
@@ -252,12 +257,24 @@ pub struct Node {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+/// Agents with built-in graph ports. Any other provider is a custom node.
+pub fn is_agent_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "claude" | "codex" | "opencode" | "pi" | "antigravity"
+    )
+}
 impl Node {
     pub fn builtin(&self) -> bool {
-        matches!(self.provider.as_deref(), Some("claude" | "codex" | "opencode" | "pi"))
+        self.provider.as_deref().is_some_and(is_agent_provider)
     }
+    /// A custom node's manifest is authoritative even when empty. An agent
+    /// with no advertised ports (for example a manifest restored before its
+    /// provider was known) keeps its provider's built-in ports.
     pub fn ports(&self, output: bool) -> Vec<Port> {
-        if let Some(manifest) = &self.manifest {
+        if let Some(manifest) = self.manifest.as_ref().filter(|m| {
+            self.kind == Some(NodeKind::Custom) || !m.inputs.is_empty() || !m.outputs.is_empty()
+        }) {
             return if output {
                 &manifest.outputs
             } else {
@@ -269,7 +286,7 @@ impl Node {
     }
 }
 pub fn builtin_ports(provider: &str, output: bool) -> Vec<Port> {
-    if !matches!(provider, "claude" | "codex" | "opencode" | "pi") {
+    if !is_agent_provider(provider) {
         return vec![];
     }
     let ports = if output {
@@ -460,11 +477,21 @@ pub struct Counts {
     pub total: u64,
     pub pending: u64,
 }
+/// Opaque identifiers for the full pending and finished sets of a live wire.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeleteScope {
+    pub created_revision: u64,
+    pub pending_token: String,
+    pub history_token: String,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EdgeCounts {
     #[serde(flatten)]
     pub all: Counts,
     pub by_revision: BTreeMap<u64, Counts>,
+    /// Disconnected wires may still have history but cannot be edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delete_scope: Option<DeleteScope>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -523,6 +550,18 @@ mod tests {
     fn schema_normalizes_icons_and_rejects_invalid_declarations() {
         let base = json!({"inputs":[{"id":"in"}],"outputs":[{"id":"out","icon":"✓","color":"#AB12CD","line_style":"solid"}],"icon":{"text":"⚖","font":"Symbols Nerd Font Mono"}});
         let manifest = Manifest::decode(base.clone()).unwrap();
+        assert_eq!(manifest.icon, Some(Icon::Text {
+            text: "⚖".into(),
+            font: "Symbols Nerd Font Mono".into(),
+        }));
+        let mut output = base.clone();
+        let svg = |length: usize| json!({"svg": format!("<svg>{}</svg>", "x".repeat(length - 11))});
+        output["outputs"][0]["icon"] = svg(16384);
+        Manifest::decode(output.clone()).unwrap();
+        for invalid in [svg(16385), json!({"text":123})] {
+            output["outputs"][0]["icon"] = invalid;
+            assert!(Manifest::decode(output.clone()).is_err());
+        }
         assert_eq!(manifest.outputs[0].color, "#ab12cd");
         assert_eq!(manifest.outputs[0].mode, Some(PortMode::Send));
         assert_eq!(
@@ -576,5 +615,61 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+    #[test]
+    fn antigravity_connects_through_builtin_ports() {
+        let node = |provider: &str| -> Node {
+            serde_json::from_value(json!({"provider":provider})).unwrap()
+        };
+        let (agy, claude) = (node("antigravity"), node("claude"));
+        assert!(agy.builtin() && !node("agy").builtin());
+        assert_eq!(agy.ports(true), claude.ports(true));
+        assert_eq!(agy.ports(false), claude.ports(false));
+        for mode in ["send", "turn_completed"] {
+            let mut params = json!({"from":"t1","to":"t2"});
+            params[mode] = json!(true);
+            for (source, target) in [(&agy, &claude), (&claude, &agy)] {
+                let edge = connection(&params, source, target, |_| None).unwrap();
+                assert_eq!(edge.from_port, mode);
+            }
+        }
+    }
+    #[test]
+    fn empty_agent_manifest_keeps_builtin_ports_and_custom_manifest_stays_authoritative() {
+        let empty = json!({"name":"","inputs":[],"outputs":[]});
+        let codex: Node = serde_json::from_value(
+            json!({"node":"t1","kind":"agent","provider":"codex","manifest":empty}),
+        )
+        .unwrap();
+        let ids = |ports: Vec<Port>| ports.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(codex.ports(true)),
+            ["read", "send", "turn_completed", "waiting", "error"]
+        );
+        assert_eq!(ids(codex.ports(false)), ["in"]);
+        let custom: Node =
+            serde_json::from_value(json!({"node":"t2","kind":"custom","manifest":empty})).unwrap();
+        assert!(custom.ports(true).is_empty() && custom.ports(false).is_empty());
+        let send = json!({"from":"t1","to":"t3","send":true});
+        let target: Node = serde_json::from_value(json!({"provider":"claude"})).unwrap();
+        assert_eq!(
+            connection(&send, &codex, &target, |_| None)
+                .unwrap()
+                .from_port,
+            "send"
+        );
+        let turn = json!({"from":"t1","to":"t3","turn_completed":true});
+        let edge = connection(&turn, &codex, &target, |_| None).unwrap();
+        assert!(edge.turn_completed && edge.read && !edge.send);
+        assert!(
+            connection(
+                &json!({"from":"t2","to":"t3","from_port":"out"}),
+                &custom,
+                &target,
+                |_| None
+            )
+            .is_err()
+        );
+        assert!(connection(&json!({"from":"t3","to":"t2"}), &target, &custom, |_| None).is_err());
     }
 }

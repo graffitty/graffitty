@@ -76,14 +76,14 @@ spark_streak_vector(vec2 velocity_streak, float seed, float age) {
     // the particles' physical directions. This gives the fountain a source
     // without pinning older fragments into an artificial radial star.
     float young = smoothstep(0.10, 0.38, age);
-    vec2 coherent = vec2(0.0, -magnitude);
+    vec2 launch_axis = vec2(0.0, -magnitude);
     float open = 0.22 + 0.78 * young;
-    float axis_cross = coherent.x * velocity_streak.y - coherent.y * velocity_streak.x;
-    float axis_dot = dot(coherent, velocity_streak);
+    float axis_cross = launch_axis.x * velocity_streak.y - launch_axis.y * velocity_streak.x;
+    float axis_dot = dot(launch_axis, velocity_streak);
     float sweep = open * atan(axis_cross, axis_dot);
     float sweep_s = sin(sweep), sweep_c = cos(sweep);
-    vec2 axis = vec2(coherent.x * sweep_c - coherent.y * sweep_s,
-                               coherent.x * sweep_s + coherent.y * sweep_c);
+    vec2 axis = vec2(launch_axis.x * sweep_c - launch_axis.y * sweep_s,
+                               launch_axis.x * sweep_s + launch_axis.y * sweep_c);
     float signed_turn = 2.0 * spark_hash(seed, 18.0) - 1.0;
     float rare = smoothstep(0.90, 1.0, spark_hash(seed, 19.0));
     float disorder = smoothstep(0.14, 0.92, age);

@@ -91,6 +91,7 @@ impl TerminalSceneDecoder {
                     serde_json::from_value(value.clone())?,
                     serde_json::from_value(value["scene"].clone())?,
                     data.to_vec(),
+                    std::time::Instant::now(),
                 )
             })
         })();
@@ -115,11 +116,15 @@ impl TerminalSceneDecoder {
             if started.elapsed() >= std::time::Duration::from_millis(2) { break; }
             let Ok(prepared) = self.worker.output.try_recv() else { break; };
             let item = match prepared {
-                Prepared::Terminal(id, commit) => {
+                Prepared::Terminal(id, commit, _) => {
                     TerminalSceneUpdate::packet(id.0, Some(commit), None)
                 }
                 Prepared::Asset(id, pixels) => {
                     TerminalSceneUpdate::packet(id.0, None, Some(pixels))
+                }
+                Prepared::AssetError(_, error) => {
+                    godot_warn!("Terminal image: {error}");
+                    continue;
                 }
                 Prepared::Error(id, error) => {
                     let mut item = VarDictionary::new();
