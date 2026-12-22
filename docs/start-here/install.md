@@ -6,6 +6,8 @@
 curl -fsSL https://graffitty.com/install.sh | sh
 ```
 
+On macOS, you can also [download the notarized DMG](https://github.com/graffitty/graffitty/releases/latest/download/graffitty-macos-arm64.dmg). Open it and drag **Graffitty** to **Applications**.
+
 | | Linux | macOS |
 | --- | --- | --- |
 | **Requires** | x86_64 or arm64; glibc 2.35 or later (musl distributions such as Alpine are not supported) | Apple Silicon; macOS 12 or later |
@@ -29,10 +31,6 @@ curl -fsSL https://graffitty.com/install.sh | sh
   ```
 
 - **Cannot write to `/Applications`?** Set `GRAFFITTY_APP_DIR` to a folder you own, such as `~/Applications`, and run it again.
-
-On macOS, Graffitty is not notarized by Apple. The script downloads with
-`curl`, which leaves no quarantine flag, so the app launches without the
-Gatekeeper warning; this does not mean Apple has checked the app.
 
 ## Windows
 
