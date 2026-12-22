@@ -467,36 +467,41 @@ fn notify_ssh_failure(source: &WeakEntity<Desktop>, message: String, open_server
     }
 }
 
-/// Opens a remote desktop window for an SSH tunnel that authenticated cleanly
-/// in the background without opening the Servers window.
-fn open_background_ssh_desktop(
+/// Keep the source Desktop unleased while replacing its root or placing a sibling.
+pub(super) fn open_verified_server(
+    target: Option<WindowHandle<Desktop>>,
     settings: graffitty_client_config::config::Resolved,
     profile: &SavedConnection,
-    token: String,
+    password: String,
     transport: transport::ClientTransport,
-    tunnel: SshTunnel,
+    tunnel: Option<SshTunnel>,
     pending: Option<crate::sessions_panel::PendingAction>,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
     let display = pending.as_ref().map(|action| action.display(cx)).transpose()?.flatten();
     let connection = crate::commands::remote_connection(transport, &profile.url)?;
-    let handle = open_desktop(
-        connection,
-        settings,
-        display,
-        pending.as_ref().and_then(crate::sessions_panel::PendingAction::placement),
-        false,
-        cx,
-    )?;
+    let (handle, local_return) = match target.filter(|_| display.is_none()) {
+        Some(window) => {
+            let local = window.read(cx)?.return_point();
+            (swap_for_connection(window, connection, settings, cx)?, local)
+        }
+        None => {
+            let saved = pending.as_ref().and_then(crate::sessions_panel::PendingAction::placement);
+            (open_desktop(connection, settings, display, saved, false, cx)?, None)
+        }
+    };
     handle.update(cx, |desktop, _, cx| -> Result<()> {
         desktop.remote_url = Some(profile.url.clone());
-        desktop.remote_password = None;
-        desktop.ssh_sign_in = tunnel.endpoint().map(|endpoint| SshSignIn {
-            endpoint: endpoint.to_owned(),
-            token,
-        });
-        desktop.local_return = None;
-        desktop.keep_ssh_tunnel(tunnel, cx);
+        desktop.local_return = local_return;
+        if let Some(tunnel) = tunnel {
+            desktop.ssh_sign_in = tunnel.endpoint().map(|endpoint| SshSignIn {
+                endpoint: endpoint.to_owned(),
+                token: password,
+            });
+            desktop.keep_ssh_tunnel(tunnel, cx);
+        } else {
+            desktop.remote_password = Some(password);
+        }
         crate::sessions_panel::apply_pending_action(desktop, profile, pending, cx)
     })??;
     Ok(handle)
@@ -698,7 +703,7 @@ fn stream_title(key: &str, value: u32) -> String {
     }
 }
 
-fn unsaved_profile(url: String) -> SavedConnection {
+pub(super) fn unsaved_profile(url: String) -> SavedConnection {
     SavedConnection {
         name: String::new(), alias: String::new(), url, initial_session: String::new(),
         hostname: String::new(), platform: String::new(), username: String::new(),
@@ -1526,7 +1531,7 @@ impl Desktop {
                 let result = match result {
                     Ok((Authentication::Connected(transport), password)) => {
                         let settings = ui.window_settings();
-                        crate::sessions_panel::open_verified_server(settings, &profile, password, transport, Some(action), cx).map(|_| ())
+                        open_verified_server(None, settings, &profile, password, transport, None, Some(action), cx).map(|_| ())
                     }
                     // This window's password may have been typed and never saved.
                     Ok((Authentication::CodeRequired(code), password)) => source.update(cx, |ui, cx| {
@@ -1588,7 +1593,6 @@ impl Desktop {
                 Some(ChooserSshState::Tunnel) => {
                     let _ = handle.update(cx, |chooser, window, cx| {
                         if let Some(ssh) = chooser.ssh.get_mut(&url) {
-                            ssh.in_new_window = true;
                             if let Some(action) = pending.take() {
                                 chooser.session_actions.insert(url.clone(), action);
                             }
@@ -1604,11 +1608,6 @@ impl Desktop {
                 Some(ChooserSshState::Verifying) => {
                     let _ = handle.update(cx, |chooser, window, cx| {
                         let is_redial = chooser.codes.iter().any(|code| code.profile.url == url && code.redial.is_some());
-                        for code in &mut chooser.codes {
-                            if code.profile.url == url && code.redial.is_none() {
-                                code.in_new_window = true;
-                            }
-                        }
                         if !is_redial && let Some(action) = pending.take() {
                             chooser.session_actions.insert(url.clone(), action);
                         }
@@ -1762,12 +1761,14 @@ impl Desktop {
                             cx.refresh_windows();
                             match signed {
                                 Ok((token, Some(Authentication::Connected(transport)))) => {
-                                    if let Err(error) = open_background_ssh_desktop(
+                                    let Some(owner) = source.upgrade() else { return };
+                                    if let Err(error) = open_verified_server(
+                                        owner.read(cx).session_target(),
                                         settings,
                                         &profile,
                                         token,
                                         transport,
-                                        tunnel,
+                                        Some(tunnel),
                                         pending,
                                         cx,
                                     ) {
@@ -1969,6 +1970,20 @@ impl Desktop {
 }
 
 impl Chooser {
+    /// Use isolated replay credentials without touching the user's keychain.
+    pub(super) fn replay_connect_all(&mut self, entries: Vec<remote_launch::Entry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.entries.clear();
+        for entry in entries {
+            let mut profile = entry.saved_connection();
+            profile.remember = true;
+            self.passwords.insert(profile.url.clone(), ServerPassword::new(entry.password, true));
+            self.entries.push(profile);
+        }
+        self.more = self.entries.iter().map(|_| Rc::default()).collect();
+        self.cards = self.entries.iter().map(|_| Rc::default()).collect();
+        self.connect_all(window, cx);
+    }
+
     /// A point inside the rendered server card, away from the overflow button.
     pub(super) fn replay_card_center(&self, url: &str) -> Option<Point<Pixels>> {
         let index = self.entries.iter().position(|entry| entry.url == url)?;
@@ -2300,7 +2315,7 @@ impl Chooser {
         self.ssh.insert(url.clone(), Ssh {
             profile,
             tunnel,
-            in_new_window: true,
+            in_new_window: cfg!(any(target_os = "ios", target_os = "android")),
             prompt: String::new(),
             answer: Field::default(),
             revealed: false,
@@ -2333,7 +2348,7 @@ impl Chooser {
         self.codes.push_back(Code {
             continuation: None,
             profile,
-            in_new_window: true,
+            in_new_window: cfg!(any(target_os = "ios", target_os = "android")),
             password,
             pending: pending_code,
             field: Field::default(),
@@ -2669,41 +2684,17 @@ impl Chooser {
         in_new_window: bool,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let settings = match self.owner.upgrade() {
+            Some(owner) => owner.read(cx).window_settings(),
+            None => self.home_settings(cx).ok_or_else(|| anyhow::anyhow!("Missing window"))?,
+        };
+        let pending = self.session_actions.remove(&profile.url);
+        let target = self.parent.downcast::<Desktop>().filter(|_| !opens_in_new_window(in_new_window, pending.as_ref()));
         let ssh = tunnel.is_some();
-        let (settings, local_return) = match self.owner.upgrade() {
-            Some(owner) => {
-                let desktop = owner.read(cx);
-                (desktop.window_settings(), desktop.return_point())
-            }
-            None => (self.home_settings(cx).ok_or_else(|| anyhow::anyhow!("Missing window"))?, None),
-        };
-        let pending_action = self.session_actions.remove(&profile.url);
-        let in_new_window = opens_in_new_window(in_new_window, pending_action.is_some());
-        let display = pending_action.as_ref().map(|action| action.display(cx)).transpose()?.flatten();
-        let connection = crate::commands::remote_connection(transport, &profile.url)?;
-        let target = self.parent.downcast::<Desktop>().filter(|_| !in_new_window);
-        let handle = match target {
-            Some(window) => swap_for_connection(window, connection, settings, cx)?,
-            None => open_desktop(connection, settings, display, pending_action.as_ref().and_then(crate::sessions_panel::PendingAction::placement), false, cx)?,
-        };
-        handle.update(cx, |desktop, _, cx| -> Result<()> {
-            desktop.remote_url = Some(profile.url.clone());
-            // RemoteConnection keeps its token: a dropped link signs in again.
-            desktop.remote_password = (!ssh).then(|| password.text.clone());
-            // An SSH window's later sign-ins (checkpoint restore) go to its tunnel.
-            desktop.ssh_sign_in = tunnel.as_ref().and_then(SshTunnel::endpoint).map(|endpoint| SshSignIn {
-                endpoint: endpoint.to_owned(),
-                token: password.text.clone(),
-            });
-            desktop.local_return = if in_new_window { None } else { local_return };
-            if let Some(tunnel) = tunnel {
-                desktop.keep_ssh_tunnel(tunnel, cx);
-            }
-            crate::sessions_panel::apply_pending_action(desktop, profile, pending_action, cx)
-        })??;
+        let _handle = open_verified_server(target, settings, profile, password.text.clone(), transport, tunnel, pending, cx)?;
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.is_home() {
-            Self::close_home_workspaces(&profile.url, Some(handle), cx);
+            Self::close_home_workspaces(&profile.url, Some(_handle), cx);
         }
         // ClientAuthentication.remember: keep the password for next time (under
         // `"ssh:<dest>"` for SSH profiles); with Remember unchecked, a password
@@ -2815,7 +2806,8 @@ impl Chooser {
                             Ok((password, Some(Authentication::Connected(transport)))) => {
                                 let verified = ServerPassword::verified(ui.passwords.get(&url), password.clone(), profile.remember, from_vault);
                                 ui.passwords.insert(url.clone(), verified);
-                                match crate::sessions_panel::open_verified_server(settings, &profile, password, transport, action, cx) {
+                                let target = ui.parent.downcast::<Desktop>().filter(|_| !cfg!(any(target_os = "ios", target_os = "android")));
+                                match open_verified_server(target, settings, &profile, password, transport, None, action, cx) {
                                     Ok(_) => {
                                         ui.attempts.remove(&url);
                                         if ui.can_close_after_connect() {
@@ -3009,7 +3001,7 @@ impl Chooser {
         }
         let submitted = ServerPassword::submitted(editor.prefilled.as_ref(), password.clone(), entry.remember);
         let action = editor.session_action.take().filter(|_| editor.editing.as_ref().is_some_and(|original| original.url == url));
-        let in_new_window = in_new_window || action.is_some();
+        let in_new_window = opens_in_new_window(in_new_window, action.as_ref());
         if let Some(action) = action {
             self.session_actions.insert(url.clone(), action);
         }
@@ -3089,8 +3081,8 @@ impl Chooser {
         Self::close(window);
     }
 
-    /// DesktopServers._connect_all: every server not yet connected, then the
-    /// window hides while the attempts continue.
+    /// Keep the batch on the chooser. Replacing the first Desktop would
+    /// otherwise drop the source of the remaining sign-in callbacks.
     fn connect_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.home.is_some() {
@@ -3098,6 +3090,8 @@ impl Chooser {
             return;
         }
         let Some(owner) = self.owner.upgrade() else { return };
+        let current = owner.read(cx);
+        let occupied = current.connection.client.is_remote() && !current.messages.server_lost();
         let ordered: Vec<String> = self.entries.iter().map(|e| e.url.clone()).collect();
         let connected: Vec<String> = self
             .entries
@@ -3106,15 +3100,16 @@ impl Chooser {
             .map(|e| e.url.clone())
             .collect();
         let urls = server_directory::connect_order(&ordered, &connected);
-        cx.defer(move |cx| {
-            owner.update(cx, |ui, cx| {
-                for url in urls {
-                    let result = ui.connect_server(url, None, cx);
-                    ui.result(result, cx);
-                }
-            });
-        });
-        Self::close(window);
+        if urls.is_empty() {
+            Self::close(window);
+            return;
+        }
+        for (position, url) in urls.iter().enumerate() {
+            if let Some(index) = self.entries.iter().position(|entry| entry.url == *url) {
+                // Each simultaneous remote needs a view. Reuse a local view once.
+                self.open(index, occupied || position > 0, window, cx);
+            }
+        }
     }
 
     /// DesktopServers._input: Escape cancels a reorder, leaves a dialog,
@@ -5856,10 +5851,18 @@ mod tests {
         assert_eq!(chooser_ssh_state(false, false, true, None), ChooserSshState::Verifying);
         assert_eq!(chooser_ssh_state(false, true, true, Some(Attempt::Authenticating)), ChooserSshState::Verifying);
         assert_eq!(chooser_ssh_state(false, false, false, Some(Attempt::Verification)), ChooserSshState::Verifying);
-        assert!(!opens_in_new_window(false, false));
-        assert!(opens_in_new_window(true, false));
-        assert!(opens_in_new_window(false, true), "pending session/display actions must open a new window");
-        assert!(opens_in_new_window(true, true));
+        assert!(!opens_in_new_window(false, None));
+        assert!(opens_in_new_window(true, None));
+    }
+
+    #[test]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    fn desktop_session_actions_reuse_the_window_unless_explicitly_detached() {
+        use crate::sessions_panel::PendingAction;
+        for action in [PendingAction::Open("$1".into()), PendingAction::NewSession] {
+            assert!(!super::opens_in_new_window(false, Some(&action)));
+            assert!(super::opens_in_new_window(true, Some(&action)));
+        }
     }
 
     #[test]
@@ -5930,8 +5933,8 @@ mod tests {
         // Opening in a new window creates an independent remote window; remember=false
         // clears stored-vault state even when a matching stored password already exists;
         // auth rejection always routes to terminal password recovery (beating interruption).
-        assert!(opens_in_new_window(true, false));
-        assert!(!opens_in_new_window(false, false));
+        assert!(opens_in_new_window(true, None));
+        assert!(!opens_in_new_window(false, None));
         let stored = ServerPassword::new("secret".into(), true);
         assert!(ServerPassword::submitted(Some(&stored), "secret".into(), true).stored.get());
         assert!(!ServerPassword::submitted(Some(&stored), "secret".into(), false).stored.get());
@@ -6132,10 +6135,12 @@ fn chooser_escape_op(key: &str, is_held: bool) -> ChooserEscapeOp {
     }
 }
 
-/// A queued Sessions-panel or multi-monitor sibling action always opens in a
-/// new window, even when attached to an in-place sign-in already in flight.
-fn opens_in_new_window(in_new_window: bool, has_pending_action: bool) -> bool {
-    in_new_window || has_pending_action
+fn opens_in_new_window(explicit: bool, pending: Option<&crate::sessions_panel::PendingAction>) -> bool {
+    explicit || match pending {
+        Some(crate::sessions_panel::PendingAction::OpenOnDisplay { .. }) => true,
+        Some(_) => cfg!(any(target_os = "ios", target_os = "android")),
+        None => false,
+    }
 }
 
 fn connect_return_home_with<T>(

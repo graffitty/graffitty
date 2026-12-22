@@ -93,28 +93,6 @@ pub(crate) fn apply_pending_action(
     Ok(())
 }
 
-/// Opens a desktop window for a freshly authenticated remote server (either
-/// directly from `connect_server` or after Telegram 2FA verification) and
-/// applies any queued Sessions-panel action (`Open` or `NewSession`).
-pub(crate) fn open_verified_server(
-    settings: graffitty_client_config::config::Resolved,
-    profile: &SavedConnection,
-    password: String,
-    transport: transport::ClientTransport,
-    pending: Option<PendingAction>,
-    cx: &mut App,
-) -> Result<WindowHandle<Desktop>> {
-    let connection = crate::commands::remote_connection(transport, &profile.url)?;
-    let display = pending.as_ref().map(|action| action.display(cx)).transpose()?.flatten();
-    let handle = open_desktop(connection, settings, display, pending.as_ref().and_then(PendingAction::placement), false, cx)?;
-    handle.update(cx, |desktop, _, cx| -> Result<()> {
-        desktop.remote_url = Some(profile.url.clone());
-        desktop.remote_password = Some(password);
-        apply_pending_action(desktop, profile, pending, cx)
-    })??;
-    Ok(handle)
-}
-
 /// Builds a synthetic connected `This computer` attachment from parked
 /// `Desktop.local_return` targets when no live local window is open.
 fn parked_local_attachment<'a>(
@@ -510,6 +488,9 @@ impl Desktop {
         let server = args["server"].as_str().unwrap_or(self.session_group()).to_owned();
         let session = args["session"].as_str().unwrap_or_default().to_owned();
         if name == "ConnectServer" {
+            if server == self.session_group() && !self.messages.server_lost() {
+                return Some(Ok(()));
+            }
             if server == sessions_list::LOCAL {
                 if let Some(handle) = self.window_for_group(&server, cx) {
                     return Some(handle.update(cx, |_, window, _| window.activate_window()));
@@ -580,8 +561,6 @@ impl Desktop {
             return Some(result.and_then(|r| r));
         }
         Some(match name {
-            // TerminalApplication.open_local_session(["--new-session"]): this
-            // computer with no window opens one on a new local session.
             "NewSession" if server == sessions_list::LOCAL => self.open_local_session(LocalOpen::NewSession, cx),
             // A parked local session returns in place instead of opening the remote Servers window.
             "SelectSession" if server == sessions_list::LOCAL => {
@@ -601,22 +580,33 @@ impl Desktop {
         })
     }
 
-    /// Opens a window on the local server (started if needed) using `target`'s
+    /// Mobile keeps separate workspaces for swiping between servers.
+    pub(super) fn session_target(&self) -> Option<WindowHandle<Desktop>> {
+        self.host_window.downcast::<Desktop>().filter(|_| !cfg!(any(target_os = "ios", target_os = "android")))
+    }
+
+    /// Connect to the local server (started if needed) using `target`'s
     /// `auth_local` attach options so the server opens or creates one session atomically.
     fn open_local_session(&mut self, target: LocalOpen, cx: &mut Context<Self>) -> Result<()> {
+        let descriptor = self.return_point().map(|(path, _)| path);
         let task = cx.background_spawn(async move {
+            let descriptor = descriptor.map(Ok).unwrap_or_else(local_descriptor)?;
             let options = local_attach_options(&target);
-            Connection::connect_or_start(&local_descriptor()?, &local_launch()?, &options)
+            Connection::connect_or_start(&descriptor, &local_launch()?, &options)
         });
-        let settings = self.settings.clone();
+        let settings = self.window_settings();
         cx.spawn(async move |ui, cx| {
             let connection = task.await;
             cx.update(|cx| {
                 let Some(source) = ui.upgrade() else { return };
-                let opened = connection
-                    .and_then(|connection| open_desktop(connection, settings, None, None, false, cx))
-                    .map(|_| ());
-                source.update(cx, |ui, cx| ui.result(opened, cx));
+                let target = source.read(cx).session_target();
+                let opened = connection.and_then(|connection| match target {
+                    Some(window) => servers::swap_for_connection(window, connection, settings, cx),
+                    None => open_desktop(connection, settings, None, None, false, cx),
+                });
+                if let Err(error) = opened {
+                    source.update(cx, |ui, cx| ui.result(Err(error), cx));
+                }
             });
         })
         .detach();
@@ -638,6 +628,17 @@ impl Desktop {
         if !profile.remember {
             return if pending.is_some() { self.prompt_session_password(profile, pending, cx) } else { self.show_servers(cx) };
         }
+        self.connect_saved(profile, pending, |url| Ok(crate::vault::entry(url)?.get_password()?), cx)
+    }
+
+    pub(super) fn connect_saved(
+        &mut self,
+        profile: SavedConnection,
+        pending: Option<PendingAction>,
+        password_for: impl FnOnce(&str) -> Result<String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let url = profile.url.clone();
         if !cx.default_global::<crate::servers::Signing>().start(&url, pending) {
             return Ok(());
         }
@@ -645,11 +646,11 @@ impl Desktop {
         let task = cx.background_spawn({
             let url = url.clone();
             async move {
-                let password = crate::vault::entry(&url)?.get_password()?;
+                let password = password_for(&url)?;
                 Ok((crate::servers::sign_in_streaming(&url, &password, stream)?, password))
             }
         });
-        let settings = self.settings.clone();
+        let settings = self.window_settings();
         cx.refresh_windows();
         cx.spawn(async move |ui, cx| {
             let result: Result<_> = task.await;
@@ -657,11 +658,11 @@ impl Desktop {
                 let pending = cx.default_global::<crate::servers::Signing>().0.remove(&url).flatten();
                 cx.refresh_windows();
                 let Some(source) = ui.upgrade() else { return };
-                // Creating a sibling can consult the source window. Keep the
-                // source Desktop free until the new window has opened.
+                // Replacing the root needs exclusive access to the source Desktop.
                 match result {
                     Ok((Authentication::Connected(transport), password)) => {
-                        if let Err(error) = open_verified_server(settings, &profile, password, transport, pending, cx) {
+                        let target = source.read(cx).session_target();
+                        if let Err(error) = servers::open_verified_server(target, settings, &profile, password, transport, None, pending, cx) {
                             // A remote failure must not disconnect the local session.
                             source.update(cx, |ui, cx| {
                                 ui.messages.record(error.to_string());

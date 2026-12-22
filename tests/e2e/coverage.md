@@ -165,6 +165,12 @@ remains unverified.
 
 The following macOS replays used an isolated server.
 
+- `tests/gpui/remote_display.py --reuse-only` used a fixture password in
+  place of a Keychain read. Sessions signed in, received a shell echo and
+  returned to the original local session in the same desktop window.
+  Connect all reached two live shells in two windows including the original.
+  Both cases passed three consecutive runs on macOS. SSH and verification
+  codes were outside this replay.
 - `tests/gpui/remote_display.py --empty-only` started with zero sessions.
   With the fixture shell missing, one rejected request left the dialog
   active. Two Enter presses sent a single retry. Escape opened Servers and

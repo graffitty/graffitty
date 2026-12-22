@@ -40,6 +40,9 @@ pub(super) struct Trial {
     /// An empty server's first session: `Some(true)` when the fixture shell
     /// is missing, so the server refuses it.
     empty: Option<bool>,
+    sessions_connect: bool,
+    batch: Vec<String>,
+    local: Option<String>,
     /// When the refusal dialog was first seen.
     refused_at: Option<Instant>,
     click_buttons: bool,
@@ -83,6 +86,9 @@ impl Trial {
             retired: Vec::new(),
             requested_extra: false,
             empty: has("--test-remote-empty").then(|| has("--test-remote-empty-refused")),
+            batch: Vec::new(),
+            sessions_connect: has("--test-sessions-connect"),
+            local: None,
             refused_at: None,
             reselected: false,
             click_buttons: has("--test-remote-empty-click"),
@@ -114,6 +120,22 @@ impl Trial {
                 self.requested_extra, self.retired.len(), ui.messages.latest()
             );
         }
+        if !self.batch.is_empty() {
+            let views = cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).collect::<Vec<_>>();
+            anyhow::ensure!(views.len() <= self.batch.len(), "Connect all left an extra desktop");
+            return Ok(self.batch.iter().all(|url| views.iter().any(|view| {
+                let desktop = if *view == handle { &*ui } else if let Ok(other) = view.read(cx) { other } else { return false };
+                desktop.remote_url.as_ref() == Some(url) && frame_contains(desktop, "@@READY@@")
+            })));
+        }
+        if self.sessions_connect {
+            anyhow::ensure!(cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).count() == 1,
+                "Sessions opened another desktop");
+            if matches!(self.phase, Phase::ReturnHome) {
+                return Ok(!ui.connection.client.is_remote() && ui.workspace_topology_ready
+                    && Some(&ui.workspace) == self.local.as_ref());
+            }
+        }
         if let Some(refused) = self.empty
             && !matches!(self.phase, Phase::Launch)
         {
@@ -123,7 +145,21 @@ impl Trial {
             Phase::Launch if ui.workspace_topology_ready => {
                 let entries = remote_launch::prepare(&std::env::args().collect::<Vec<_>>())
                     .context("Missing remote fixture")?;
-                remote_launch::present_with(handle, entries, servers::prompt_code_required, cx);
+                if self.sessions_connect && entries.len() > 1 {
+                    self.batch = entries.iter().map(|entry| entry.url.clone()).collect();
+                    ui.show_servers(cx)?;
+                    let chooser = ui.servers.context("Missing Servers window")?;
+                    cx.defer(move |cx| {
+                        let _ = chooser.update(cx, |list, window, cx| list.replay_connect_all(entries, window, cx));
+                    });
+                } else if self.sessions_connect {
+                    self.local = Some(ui.workspace.clone());
+                    let entry = entries.into_iter().next().context("Missing test server")?;
+                    let profile = servers::unsaved_profile(entry.url);
+                    ui.connect_saved(profile, None, move |_| Ok(entry.password), cx)?;
+                } else {
+                    remote_launch::present_with(handle, entries, servers::prompt_code_required, cx);
+                }
                 self.phase = Phase::Open;
             }
             Phase::Open if ui.connection.client.is_remote() && std::env::var_os("GFT_TEST_REMOTE_VIEW").is_some() => {
@@ -534,6 +570,14 @@ impl Trial {
                 anyhow::ensure!(ui.pane == self.pane && sessions.len() == 1, "The attached terminal changed");
                 if frame_contains(ui, &marker) {
                     println!("Empty server: one session {} attached and its shell echoed {marker}.", ui.workspace);
+                    if self.sessions_connect {
+                        anyhow::ensure!(ui.local_return.as_ref().map(|(_, id)| id) == self.local.as_ref(),
+                            "Missing original local session");
+                        ui.session_action("ConnectServer", &json!({"server": graffitty_client_core::sessions_list::LOCAL}), win, cx)
+                            .context("Missing local connect action")??;
+                        self.phase = Phase::ReturnHome;
+                        return Ok(false);
+                    }
                     return Ok(true);
                 }
             }

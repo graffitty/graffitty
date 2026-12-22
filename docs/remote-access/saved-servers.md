@@ -30,6 +30,7 @@ Use **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" 
 
 | Action | Result |
 | --- | --- |
+| Connect | Use the current desktop window. Select **This Computer** in the Sessions panel to return to your local session. |
 | Open in new window | Keep it beside the current workspace |
 | Disconnect | Keep the saved server and its running sessions |
 | Remove | Forget the bookmark and saved password; does not stop the server |

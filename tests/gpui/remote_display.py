@@ -11,6 +11,7 @@ Cancel and a second selection of the same server. With the shell back,
 a new sign-in creates one session and its shell echoes input.
 
 Add --linked with a Chromium host available to the test server to exercise a split presentation.
+Add --reuse-only to verify Sessions connects and returns home in one window.
 Add --empty-only to run just the empty-server scenarios.
 """
 import json
@@ -48,7 +49,7 @@ def listed_sessions(owner):
     return json.loads(listed.stdout)
 
 
-def empty_server():
+def empty_server(sessions_connect=False):
     with tempfile.TemporaryDirectory(prefix="gft-empty-") as root, Owner(network=True, empty=True) as owner:
         descriptor = json.loads(owner.descriptor.read_text())
         launch = Path(root) / "launch.json"
@@ -66,7 +67,7 @@ def empty_server():
             assert result.returncode == 0, f"Empty-server replay {extra} exited {result.returncode}"
             return output
 
-        if os.name != "nt":
+        if not sessions_connect and os.name != "nt":
             # A real server refusal: the server cannot start its shell.
             shell = owner.path / "writer.py"
             unavailable = shell.with_name("writer.py.unavailable")
@@ -88,14 +89,14 @@ def empty_server():
                     print(f"PASS Refused creation retries once and stays cancelled after a late refusal ({route})")
             finally:
                 unavailable.rename(shell)
-        else:
+        elif not sessions_connect:
             print("SKIP Missing-shell refusal requires a POSIX fixture")
 
         marker = "empty-" + uuid4().hex[:12]
         payload = Path(root) / "empty-payload"
         payload.write_text(marker)
         env.update(GFT_TEST_DISPLAY_PAYLOAD=str(payload), GFT_TEST_DISPLAY_MARKER=marker)
-        output = replay()
+        output = replay("--test-sessions-connect") if sessions_connect else replay()
         assert f"its shell echoed {marker}." in output, output
         assert "Could not create session:" not in output, "The accepted first session was refused"
         sessions = listed_sessions(owner)
@@ -134,10 +135,32 @@ def restore_remote_view(root, descriptor, workspace):
     assert targets[0] == targets[1], targets
 
 
+def connect_all():
+    with (tempfile.TemporaryDirectory(prefix="gft-batch-") as root,
+          Owner(network=True, empty=True) as first, Owner(network=True, empty=True) as second):
+        connections = []
+        for owner in (first, second):
+            descriptor = json.loads(owner.descriptor.read_text())
+            connections.append({"url": descriptor["url"], "token": descriptor["token"]})
+        launch = Path(root) / "batch.json"
+        launch.touch(mode=0o600)
+        launch.write_text(json.dumps({"connections": connections}))
+        result = subprocess.run([GPUI, "--smoke-test", "--test-remote-display",
+                                 "--test-sessions-connect", f"--remote-connections={launch}"],
+                                env=frontend_env(root), capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert all(len(listed_sessions(owner)) == 1 for owner in (first, second))
+        print("PASS Connect all keeps two live servers in two windows, reusing the original")
+
+
 def main():
     # The server puts Unix holder sockets under its test state directory.
     if sys.platform == "darwin":
         tempfile.tempdir = os.environ["TMPDIR"] = "/tmp"
+    empty_server(sessions_connect=True)
+    connect_all()
+    if "--reuse-only" in sys.argv:
+        return
     empty_server()
     if "--empty-only" in sys.argv:
         return
