@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
-import { client, observe } from "../../apps/cli/integrations/shared/integration.mjs";
+import { client, messagePrompt, observe } from "../../apps/cli/integrations/shared/integration.mjs";
 
 async function until(check) {
   const deadline = Date.now() + 3000;
@@ -136,4 +136,13 @@ test("real loopback subscription reconnects and preserves capability validation"
   await until(() => recovered === 1);
   assert.equal(updates, 3);
   assert.equal(watchRequests, 2);
+});
+
+test("message header uses the sending agent even with forwarded sessions", () => {
+  const event = { source: "t286", event_id: "e", run_id: "r", sessions: [{ provider: "codex" }] };
+  for (const agent of [undefined, "Pi", "Pi, claude-opus-5.5"]) {
+    const label = agent ? ` (${agent})` : "";
+    assert.equal(messagePrompt({ ...event, source_agent: agent }).split("\n")[0],
+      `[Graffitty message from t286${label}; event e; run r]`);
+  }
 });

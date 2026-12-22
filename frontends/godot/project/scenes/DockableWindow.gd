@@ -50,6 +50,7 @@ const TITLE_HEIGHT := 24.0
 ## workspace when docked or embedded, the desktop when floating natively.
 ## Set before the window enters the tree.
 var background_opacity := 1.0
+var docked_background_opacity := -1.0
 const SURFACE := Color("202126")
 ## Narrower than this, panels show their compact rail/row form.
 const COMPACT_WIDTH := preload("res://scenes/ListDockSpace.gd").COMPACT_WIDTH
@@ -248,15 +249,6 @@ func _finish_drag() -> void:
 	_stop_desktop_mouse_move()
 	if is_instance_valid(_desktop):
 		if not _native_candidate.is_empty(): _desktop.commit_dock(_native_candidate)
-		elif force_native and get_parent().get_window().has_meta(&"monitor_extension"):
-			var group = get_parent().get_window().get_meta(&"monitor_extension")
-			var at := _screen_pointer()
-			var output: Control = group.output_at(at)
-			var target: Window = output.get_window() if output != null else group.owner_window
-			if target != _desktop.get_window():
-				var destination := preload("res://scenes/ListDockSpace.gd").for_window(target)
-				var plan: Dictionary = destination.plan(_desktop, destination.screen_to_local(at))
-				if not plan.is_empty(): group.move_panel(_desktop, target, true, plan)
 		elif not force_native: _fit()
 		_desktop.clear_dock_preview()
 		_desktop.space.save_layout()
@@ -345,7 +337,10 @@ func _close_panel() -> void:
 	if is_instance_valid(_desktop):
 		_desktop.clear_dock_preview()
 		_desktop.space.remember_closed(_desktop)
+	var owner_host: Variant = get("source")
 	queue_free()
+	if is_instance_valid(owner_host) and owner_host.has_method("_update_menu"):
+		owner_host._update_menu.call_deferred()
 
 func _init() -> void:
 	visible = false
@@ -389,8 +384,6 @@ func present() -> void:
 				extent = extent.min(available.size)
 				_native_rect = Rect2i(available.position + (available.size - extent) / 2, extent)
 		if not _desktop.space.restore_panel(_desktop) and not _desktop.space.dock_default(_desktop, default_dock_side()): float_native()
-		var owner := get_parent().get_window()
-		if owner.has_meta(&"monitor_extension"): owner.get_meta(&"monitor_extension").restore_panel.call_deferred(_desktop)
 		_follow_workspace()
 		return
 	var bounds := _available()
@@ -716,19 +709,25 @@ func _resize_input(event: InputEvent) -> void:
 		size = (_resize_size + Vector2i(pointer - _resize_origin)).clamp(min_size, limit)
 	_resize_grip.accept_event()
 
+func surface_opacity() -> float:
+	if docked_background_opacity >= 0.0 and is_instance_valid(_desktop) and is_instance_valid(_body) and _body.get_parent() != self:
+		return docked_background_opacity
+	return background_opacity
+
+
 ## Whether the surface can be translucent where this window draws: a native
 ## window needs per-pixel transparency (desktop only).
 func translucent() -> bool:
-	if background_opacity >= 1.0: return false
+	if surface_opacity() >= 1.0: return false
 	# Docked surfaces are ordinary canvas controls, even when their floating
 	# Window is native. They do not need OS per-pixel window transparency.
 	if is_instance_valid(_desktop) and is_instance_valid(_body) and _body.get_parent() != self: return true
 	return not force_native or transparent
 
 
-## The panel background: the chrome colour at `background_opacity` when it can show through.
+## The panel background: the chrome colour at the current placement’s opacity when it can show through.
 func surface_color() -> Color:
-	return Color(SURFACE, background_opacity) if translucent() else SURFACE
+	return Color(SURFACE, surface_opacity()) if translucent() else SURFACE
 
 
 ## Repaints the window chrome, body and dock surfaces with `surface_color()`.
@@ -748,6 +747,15 @@ func apply_background() -> void:
 ## A native window was shown floating: subclasses may set a desktop backdrop.
 func _backdrop_changed() -> void:
 	pass
+
+
+## Dresses the dock preview as this panel will look once docked: the docked
+## surface colour now, so releasing over the dock changes nothing on screen.
+## Call after the body moved into the preview, so placement reads as docked.
+func dress_dock_preview(target: Control) -> void:
+	var box := target.get_theme_stylebox("panel") as StyleBoxFlat
+	if box != null: box.bg_color = surface_color()
+	target.material = null
 
 
 static func surface(color: Color) -> StyleBoxFlat:

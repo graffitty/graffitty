@@ -113,18 +113,40 @@ impl Schedule {
     }
 }
 
+/// Serialize one tab's server layout tree for a v1 checkpoint.
+fn tab_tree(layout: &graffitty_workspace_core::tiling::TabLayout) -> Value {
+    let windows: Vec<_> = layout.windows.iter().map(|w| json!({"pane":w.key,"shown":w.shown,
+        "stashed":w.stashed,"graph_floating":w.graph_floating,"rect":{"rect2":w.rect}})).collect();
+    json!({"windows":windows,"tiling":layout.enabled,"physics":layout.physics,
+        "expanded":layout.expanded,"physics_anchor":layout.physics_anchor,
+        "tiling_axis":layout.axis,"tiling_gap":layout.gap,
+        "tiles":layout.tiles.as_ref().map(|v|serde_json::to_value(v).unwrap()).unwrap_or(json!({}))})
+}
+
 pub fn capture(server: &mut Server, names: &[String]) -> Result<Value, Error> {
     let mut windows = vec![];
     for name in names {
         workspace::sync(server, name)?;
         let state = server.workspace_state.snapshot(name);
-        let panes: Vec<_> = server
+        let sessions: Vec<_> = server
             .sessions
             .values()
             .filter(|s| &s.workspace == name)
+            .collect();
+        let panes: Vec<_> = sessions.iter()
             .map(|s| {
                 let mut pane = json!({"id":s.id,"pid":s.pid(),"cwd":s.cwd().unwrap_or_default(),
                 "title":s.pinned_title,"font_size":s.font_size});
+                let shell = s.checkpoint_shell.clone().unwrap_or_else(|| {
+                    let mut shell = server.settings.terminal.restore_shell();
+                    // A holder adopted during an upgrade still knows its original executable.
+                    if crate::session::is_shell_name(&s.shell) && shell.program != s.shell {
+                        shell.program.clone_from(&s.shell);
+                        shell.args.clear();
+                    }
+                    shell
+                });
+                pane["shell"] = json!(shell);
                 if let Some(tree) = crate::filetree::checkpoint(server, s.id) {
                     pane["filetree"] = tree;
                 }
@@ -176,24 +198,30 @@ pub fn capture(server: &mut Server, names: &[String]) -> Result<Value, Error> {
         chromiums.sort_by_key(|entry| entry["id"].as_u64());
         let tabs: Vec<_> = state.order.iter().map(|id| {
             let layout = &state.layout.tabs[id];
-            let windows: Vec<_> = layout.windows.iter().map(|w| json!({"pane":w.key,"shown":w.shown,
-                "stashed":w.stashed,"graph_floating":w.graph_floating,"rect":{"rect2":w.rect}})).collect();
             let mut visual = serde_json::to_value(&layout.graph_visual).unwrap();
             for point in visual["reroutes"].as_object_mut().unwrap().values_mut() {
                 point["position"] = json!({"vec2":point["position"]});
             }
             json!({"id":id,"title":server.tab_titles.get(id).cloned().unwrap_or_default(),
                 "focused":layout.focused,"area":state.tabs[id].area,"graph_visual":visual,
-                "tree":{"windows":windows,"tiling":layout.enabled,"physics":layout.physics,
-                    "physics_anchor":layout.physics_anchor,"tiling_axis":layout.axis,"tiling_gap":layout.gap,
-                    "tiles":layout.tiles.as_ref().map(|v|serde_json::to_value(v).unwrap()).unwrap_or(json!({}))}})
+                "tree":tab_tree(layout)})
         }).collect();
         let area = state
             .active
             .and_then(|id| state.tabs.get(&id))
             .map(|s| s.area)
             .unwrap_or([0., 34., 1280., 766.]);
-        windows.push(json!({"workspace":server.workspaces.id(name),"active":state.active,"tabs":tabs,"panes":panes,"chromiums":chromiums,
+        // Use the captured directories so the label describes this snapshot.
+        // Only session_name can rename a restored session.
+        let session_name = &server.workspaces.info(name).name;
+        let automatic_name = session_name.is_none().then(|| {
+            let directories = panes.iter()
+                .filter(|pane| pane.get("filetree").is_none())
+                .filter_map(|pane| pane["cwd"].as_str().map(std::path::Path::new));
+            crate::session_management::automatic_name(&sessions, directories)
+        }).flatten();
+        windows.push(json!({"workspace":server.workspaces.id(name),"session_name":session_name,
+            "automatic_name":automatic_name,"active":state.active,"tabs":tabs,"panes":panes,"chromiums":chromiums,
             "position":[0,0],"size":[area[2],area[1]+area[3]],"mode":0,"plugin":"",
             "graph":server.graphs.get(name).map(|g|g.checkpoint()).unwrap_or(json!({"nodes":[],"edges":[]}))}));
     }
@@ -592,5 +620,24 @@ mod tests {
         node["status"] = json!("offline");
         lifecycle.hook(1, &json!("SessionEnd"), &node);
         assert!(std::mem::take(&mut lifecycle.pending));
+    }
+
+    #[test]
+    fn captured_tab_tree_preserves_expanded_pane() {
+        use graffitty_workspace_core::tiling::{TabLayout, Window};
+        let mut layout = TabLayout {
+            enabled: true,
+            focused: "t2".into(),
+            windows: vec![
+                Window::new("t1", [0., 0., 400., 300.]),
+                Window::new("t2", [400., 0., 400., 300.]),
+            ],
+            ..TabLayout::default()
+        };
+        assert_eq!(tab_tree(&layout)["expanded"], Value::Null);
+        assert!(layout.toggle_expanded("t2"));
+        let tree = tab_tree(&layout);
+        assert_eq!(tree["tiling"], true);
+        assert_eq!(tree["expanded"], "t2");
     }
 }

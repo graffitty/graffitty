@@ -3,9 +3,6 @@ extends "res://scenes/ElasticScrollContainer.gd"
 ## No terminal or chromium session ownership lives in this control.
 const ScreenSpace := preload("res://scenes/ScreenSpace.gd")
 const ActionStyle := preload("res://scenes/TabActionStyle.gd")
-# Chromium TabContainer / BoundsAnimator: 200 ms, quadratic EASE_OUT,
-# retarget from current bounds and leave unchanged targets running.
-const BOUNDS_DURATION := 0.2
 const INSERTION_WIDTH := 16.0
 
 
@@ -97,6 +94,7 @@ var current_tab: int:
 		if value >= 0 and value < ids.size():
 			selected.emit(int(ids[value]))
 var _pressed_id := -1
+var _touch_finger := -1
 var _hold_on_close := false
 var _hold_id := -1
 var _hold_point := Vector2.ZERO
@@ -143,6 +141,10 @@ var _hover_hint := -1
 var _hover_progress := 0.0
 var _hover_overlay := Control.new()
 var _reorder_hover_styles: Dictionary = {}
+var _tab_strip_core: RefCounted = ClassDB.instantiate("SceneTabStrip")
+var _bounds_duration: float = _tab_strip_core.bounds_duration()
+var _close_exit_duration: float = _tab_strip_core.close_exit_duration()
+var _touch_close_exit_duration: float = _tab_strip_core.touch_close_exit_duration()
 
 
 func _ready() -> void:
@@ -187,7 +189,7 @@ func _ready() -> void:
 	add_child(_commit_timer)
 	_close_exit_timer.one_shot = true
 	_close_exit_timer.timeout.connect(func():
-		if _closing_touch and _dragging: _close_exit_timer.start(2.0)
+		if _closing_touch and _dragging: _close_exit_timer.start(_touch_close_exit_duration)
 		else: _exit_closing_mode())
 	add_child(_close_exit_timer)
 	# Unit fixtures call _ready() outside a window; the strip still works without the exit hook.
@@ -526,25 +528,28 @@ func _fit() -> void:
 	# An incoming placeholder takes a slot without resizing tabs: a narrowing
 	# strip would slide the tab under a held pointer away from it.
 	var count := ids.size() - (1 if _drag_external else 0)
-	var slots := count + (1 if external_drop_hint >= 0 else 0)
 	var reserved := 36.0 if inline_plus else 0.0
-	var minimum := minimum_tab_width
+	var compact_ordinal := -1.0
 	if compact_tabs:
 		# Keep even three/four-digit ordinals readable before falling back to scroll.
-		minimum = maxf(
-			minimum,
-			get_theme_font("font")
-			.get_string_size(str(maxi(count, 1)), HORIZONTAL_ALIGNMENT_LEFT, -1, get_theme_font_size(
-				"font_size"
-			))
-			.x
-			+ 8,
-		)
-		# Phones have no hover: the selected tab's close must fit beside its
-		# number. Narrower strips scroll instead of hiding the close.
-		if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
-			minimum = maxf(minimum, _touch_close_width(str(maxi(count, 1))))
-	_tab_width = clampf(constrained_width(size.x - reserved) / maxi(1, count) - 3, minimum, maximum_tab_width)
+		compact_ordinal = get_theme_font("font").get_string_size(
+			str(maxi(count, 1)), HORIZONTAL_ALIGNMENT_LEFT, -1, get_theme_font_size("font_size")
+		).x
+	var touch := preload("res://scenes/input/InteractionProfile.gd").touch_controls()
+	var fitted: Dictionary = _tab_strip_core.layout(
+		size.x - reserved,
+		count,
+		external_drop_hint,
+		minimum_tab_width,
+		maximum_tab_width,
+		compact_ordinal,
+		touch,
+		0.0,
+		_closing_available,
+	)
+	_tab_width = float(fitted.tab_width)
+	var stride: float = float(fitted.stride)
+	var content_width: float = float(fitted.content_width)
 	var height := 32.0
 	if connected_tabs:
 		height = 34.0
@@ -555,10 +560,10 @@ func _fit() -> void:
 			height = maxf(height, ceilf(get_theme_font("font", tab_theme_type).get_height(
 				get_theme_font_size("font_size", tab_theme_type)
 			)) + button.get_theme_stylebox("normal").get_minimum_size().y)
-	row.custom_minimum_size = Vector2(slots * (_tab_width + 3) + (32 if inline_plus else 0), maxf(34, height))
+	row.custom_minimum_size = Vector2(content_width + (32 if inline_plus else 0), maxf(34, height))
 	if inline_plus:
 		plus.size = Vector2(32, 32)
-		place_plus(Vector2(slots * (_tab_width + 3), 0))
+		place_plus(Vector2(content_width, 0))
 	for i in _visual_order.size():
 		var button: Button = buttons[_visual_order[i]]
 		var arriving: bool = not button.get_meta("laid_out", false)
@@ -569,7 +574,7 @@ func _fit() -> void:
 		if arriving:
 			button.set_meta("laid_out", true)
 			button.set_meta("opening", _resizing_tabs)
-			button.position = Vector2(i * (_tab_width + 3), 0)
+			button.position = Vector2(i * stride, 0)
 			if _resizing_tabs and i > 0:
 				var previous: Button = buttons[_visual_order[i - 1]]
 				# Chromium subtracts its decorative overlap here. Our slots have
@@ -702,8 +707,7 @@ func _update_icon(button: Button, item: Dictionary) -> void:
 func _input(event: InputEvent) -> void:
 	if _closing_available >= 0.0 and not _closing_touch and event is InputEventMouse:
 		var point: Vector2 = get_global_transform_with_canvas().affine_inverse() * event.position
-		var region := Rect2(Vector2.ZERO, size + Vector2(60, 40))
-		if region.has_point(point):
+		if _tab_strip_core.in_close_area(point, Vector2.ZERO, size, 1.0):
 			_close_exit_timer.stop()
 		elif event is InputEventMouseButton and event.pressed:
 			_exit_closing_mode()
@@ -723,13 +727,13 @@ func _request_close(id: int) -> void:
 		_closing_available = ids.size() * (_tab_width + 3.0)
 	_closing_touch = preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 	_close_exit_timer.stop()
-	if _closing_touch: _close_exit_timer.start(2.0)
+	if _closing_touch: _close_exit_timer.start(_touch_close_exit_duration)
 	closed.emit(id)
 
 
 func _schedule_close_exit() -> void:
 	if _closing_available >= 0.0 and not _closing_touch and _close_exit_timer.is_stopped():
-		_close_exit_timer.start(0.3)
+		_close_exit_timer.start(_close_exit_duration)
 
 
 func _clear_closing_mode() -> void:
@@ -784,16 +788,48 @@ func _start_hold(id: int, point: Vector2, on_close: bool) -> void:
 	_hold_on_close = on_close
 	_touch_hold.start()
 
+func _start_tab_drag(id: int, button: Button) -> void:
+	_touch_hold.stop()
+	_dragging = true
+	_sync_reorder_appearance()
+	_drop_index = ids.find(id)
+	hover_id = -1
+	button.z_index = 5
+	_pending_order.clear()
+	_commit_timer.stop()
+	set_process(true)
+	drag_started.emit(id)
+
+
 func _touch_input(id: int, button: Button, event: InputEvent, on_close: bool) -> void:
 	if event is InputEventScreenTouch:
 		if event.pressed and not event.canceled and event.index == 0:
+			_touch_finger = event.index
 			_start_hold(id, event.position, on_close)
-		else: _touch_hold.stop()
-	elif event.position.distance_to(_hold_point) > 6: _touch_hold.stop()
+			if not on_close:
+				_pointer = button.position + row.position + event.position
+				_pressed_id = id
+				_press_was_selected = id == selected_id
+				_press_point = _pointer
+				_grab_offset = event.position.x
+				selected.emit(id)
+		else:
+			if event.index == _touch_finger: _touch_finger = -1
+			_touch_hold.stop()
+	elif event is InputEventScreenDrag:
+		if event.position.distance_to(_hold_point) > 6: _touch_hold.stop()
+		if not on_close and event.index == _touch_finger and _pressed_id == id:
+			_pointer = button.position + row.position + event.position
+			if not _dragging and _pointer.distance_to(_press_point) > 6:
+				_start_tab_drag(id, button)
+				_update_drop()
+				if external_motion.is_valid():
+					external_motion.call(ScreenSpace.of(self, _pointer))
 	button.accept_event()
 
 func _tab_input(id: int, button: Button, event: InputEvent) -> void:
-	# The emulated mouse handles selection and drag. Raw touch times the hold.
+	# The emulated mouse handles selection and drag. Raw touch times the hold
+	# and initiates drags immediately so they survive moving off the strip.
 	if event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_touch_input(id, button, event, false)
 		return
@@ -826,6 +862,9 @@ func _tab_input(id: int, button: Button, event: InputEvent) -> void:
 			button.accept_event()
 		elif event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
+				if event.device == InputEvent.DEVICE_ID_EMULATION and _touch_finger >= 0 and _pressed_id == id:
+					button.accept_event()
+					return
 				_pressed_id = id
 				_press_was_selected = id == selected_id
 				_press_point = _pointer
@@ -849,16 +888,7 @@ func _tab_input(id: int, button: Button, event: InputEvent) -> void:
 			_pressed_id = -1
 			return
 		if not _dragging and _pointer.distance_to(_press_point) > 6:
-			_touch_hold.stop()
-			_dragging = true
-			_sync_reorder_appearance()
-			_drop_index = ids.find(id)
-			hover_id = -1
-			button.z_index = 5
-			_pending_order.clear()
-			_commit_timer.stop()
-			set_process(true)
-			drag_started.emit(id)
+			_start_tab_drag(id, button)
 		if _dragging:
 			# Resolve the slot first so the owner sees this pointer's hover target.
 			_update_drop()
@@ -877,6 +907,7 @@ func commit_drag() -> void:
 		_dragging = false
 		_sync_reorder_appearance()
 		_pressed_id = -1
+		_touch_finger = -1
 		_drop_index = -1
 		hover_id = -1
 		_settle()
@@ -895,21 +926,12 @@ func commit_drag() -> void:
 ## Results are measured against where tabs settle, not where they are
 ## mid-slide, so the slot never chases the pointer.
 func _placement(x: float, others: Array, gap: int) -> Dictionary:
-	var slot := _tab_width + 3
-	var visual := floori(x / slot)
-	if visual < 0:
-		return { "index": 0, "hover": -1 }
-	if gap >= 0 and visual == gap:
-		return { "index": gap, "hover": -1 }
-	var i := visual if gap < 0 or visual < gap else visual - 1
-	if i >= others.size():
-		return { "index": others.size(), "hover": -1 }
-	var within := (x - visual * slot) / _tab_width
-	if within < 0.25:
-		return { "index": i, "hover": -1 }
-	if within > 0.75:
-		return { "index": i + 1, "hover": -1 }
-	return { "index": i + 1 if gap < 0 or i < gap else i, "hover": int(others[i]) }
+	var place: Dictionary = _tab_strip_core.drop_slot(x, others.size(), _tab_width, gap)
+	var hover_index: int = int(place.hover_index)
+	return {
+		"index": int(place.index),
+		"hover": int(others[hover_index]) if hover_index >= 0 and hover_index < others.size() else -1,
+	}
 
 
 func _update_drop() -> void:
@@ -937,7 +959,7 @@ func _process(dt: float) -> void:
 
 func _process_body(dt: float) -> void:
 	if _dragging and not _drag_external and not window_drag:
-		var direction := -1 if _pointer.x < 32 else (1 if _pointer.x > size.x - 32 else 0)
+		var direction := int(_tab_strip_core.autoscroll_direction(_pointer.x, size.x))
 		if direction:
 			scroll_horizontal += int(direction * 500 * dt)
 		_update_drop()
@@ -960,10 +982,9 @@ func _process_body(dt: float) -> void:
 		# A server update can create a tab late in a slow frame. That frame's
 		# elapsed time predates the animation; render its start before advancing.
 		if animation.started:
-			animation.elapsed = minf(BOUNDS_DURATION, animation.elapsed + dt)
+			animation.elapsed += dt
 		animation.started = true
-		var progress := animation.elapsed / BOUNDS_DURATION
-		var weight := 1.0 - (1.0 - progress) * (1.0 - progress)
+		var weight: float = _tab_strip_core.bounds_weight(animation.elapsed)
 		var rect := Rect2(animation.start.position.lerp(animation.target.position, weight), animation.start.size.lerp(animation.target.size, weight))
 		if control is Button and control != plus and control != incoming_tab:
 			_fit_button(control, rect.size.x, rect.size.y)
@@ -975,7 +996,7 @@ func _process_body(dt: float) -> void:
 					tab.icon = null
 				tab.size = rect.size
 		control.position = rect.position
-		if progress >= 1.0:
+		if animation.elapsed >= _bounds_duration:
 			_bounds_animations.erase(control)
 	_separate_opening_tabs()
 	for button: Button in buttons.values():
@@ -1030,10 +1051,14 @@ func set_drag_pointer(screen_position: Vector2) -> void:
 ## the same stable zones as reordering. Only a pointer inside the strip hovers.
 func incoming_placement(screen_position: Vector2) -> Dictionary:
 	var point := ScreenSpace.into(self, screen_position)
-	var place := _placement(point.x + scroll_horizontal, ids, external_drop_hint)
-	if point.y < 0 or point.y > size.y:
-		place.hover = -1
-	return place
+	var hint: Dictionary = _tab_strip_core.external_drop_hint(
+		point.x, point.y, scroll_horizontal, size.x, size.y, ids.size(), _tab_width, external_drop_hint
+	)
+	var hover_index: int = int(hint.hover_index)
+	return {
+		"index": int(hint.index),
+		"hover": int(ids[hover_index]) if hover_index >= 0 and hover_index < ids.size() else -1,
+	}
 
 
 ## Outlines a tab a drag is resting on; the bar fills until it opens.
@@ -1121,7 +1146,7 @@ func _draw() -> void:
 
 func _draw_body() -> void:
 	if external_drop_hint >= 0:
-		var x := clampf(external_drop_hint * (_tab_width + 3) - scroll_horizontal, 2, size.x - 2)
+		var x: float = _tab_strip_core.indicator_x(external_drop_hint, _tab_width, scroll_horizontal, size.x)
 		draw_line(Vector2(x, 2), Vector2(x, 32), Color("8caee8"), 3)
 
 
@@ -1131,6 +1156,7 @@ func _cancel_drag() -> void:
 	if buttons.has(_pressed_id):
 		buttons[_pressed_id].z_index = 0
 	_pressed_id = -1
+	_touch_finger = -1
 	_dragging = false
 	_sync_reorder_appearance()
 	_drop_index = -1

@@ -7,13 +7,14 @@ class Host extends Node:
 	func create_chromium_session(_a, _b, _c): pass
 	func is_terminal_pane(_key): return false
 	func is_chromium_pane(_key): return false
+	func shortcut_text(_action: String) -> String: return ""
 class View extends Node:
 	func split_window(_a, _b): pass
 	func split_direction_icon(_direction): return preload("res://scenes/PaneIcons.gd").monitor()
 class Pane extends "res://scenes/WorkspacePane.gd":
 	func refresh(): pass
 	func _refresh_title(): pass
-	func _resize_terminal_preview(): pass
+	func _resize_terminal_preview(_destination := Vector2i.ZERO): pass
 func _initialize():
 	preload("../../../../tests/llm-e2e/replay/background.gd").install(self)
 	call_deferred("run")

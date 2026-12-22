@@ -139,8 +139,8 @@ def export_smoke(output):
         needle = 'run/main_scene.android="res://scenes/remote_manager.tscn"'
         assert needle in previous_project, "Android entry scene missing from staging project"
         project.write_text(previous_project.replace(needle, 'run/main_scene.android="res://tests/android_runtime_smoke.tscn"'))
-        identity = 'package/unique_name="com.graffitty.client"'
-        label = 'package/name="Graffitty"'
+        identity = 'package/unique_name="com.graffitty.client.godot"'
+        label = 'package/name="Graffitty Godot"'
         assert identity in previous_preset and label in previous_preset, "Production APK identity changed; review test isolation before installing"
         preset.write_text(previous_preset.replace(identity, f'package/unique_name="{PACKAGE}"')
                           .replace(label, 'package/name="Graffitty E2E"').replace("tests/*,", ""))

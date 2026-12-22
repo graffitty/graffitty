@@ -4,13 +4,23 @@ use godot::{
     prelude::*,
 };
 use graffitty_client_core::remote_state::{
-    CloseAction, Field, LocalId, Namespace, PollAction, SocketState, WireId,
+    CloseAction, Field, InputTarget, LocalId, Namespace, PollAction, SocketState, WireId,
 };
+use graffitty_client_core::server_directory;
+
+fn to_strings(values: &PackedStringArray) -> Vec<String> {
+    values.as_slice().iter().map(GString::to_string).collect()
+}
+
+fn from_strings(values: &[String]) -> PackedStringArray {
+    values.iter().map(GString::from).collect()
+}
 #[derive(GodotClass)]
 #[class(base=RefCounted)]
 struct RemoteClientCore {
     base: Base<RefCounted>,
     namespace: Namespace,
+    input_target: InputTarget,
     controller: Option<graffitty_client_core::controller::Bridge>,
     // One current converted value per large, independently changing topology
     // section. Title animation must not rebuild thousands of Godot Variants.
@@ -22,6 +32,7 @@ impl IRefCounted for RemoteClientCore {
         Self {
             base,
             namespace: Namespace::default(),
+            input_target: InputTarget::default(),
             controller: None,
             decoded_parts: Default::default(),
         }
@@ -143,6 +154,26 @@ impl RemoteClientCore {
             Field::from_key(&field.to_string()),
             &allocate,
         )
+    }
+    #[func]
+    fn input_ready(&mut self, selected: bool) {
+        self.input_target = InputTarget::new(selected);
+    }
+    #[func]
+    fn input_selected(&mut self, selected: bool) {
+        self.input_target.select(selected);
+    }
+    #[func]
+    fn input_switching(&mut self, request: i64) {
+        self.input_target.switching(request as u64);
+    }
+    #[func]
+    fn input_replied(&mut self, request: i64) {
+        self.input_target.replied(request as u64);
+    }
+    #[func]
+    fn accepts_input(&self) -> bool {
+        self.input_target.accepts_input()
     }
     #[func]
     fn reconnect_delay_msec(&self, failures: u32) -> i64 {
@@ -274,5 +305,68 @@ impl RemoteClientCore {
             d.set("payload", &PackedByteArray::from(payload));
         }
         d
+    }
+    #[func]
+    fn merge_saved_order(
+        saved_order: PackedStringArray,
+        discovered: PackedStringArray,
+    ) -> PackedStringArray {
+        from_strings(&server_directory::merge_saved_order(
+            &to_strings(&saved_order),
+            &to_strings(&discovered),
+        ))
+    }
+    #[func]
+    fn order_by_saved(
+        saved_order: PackedStringArray,
+        present: PackedStringArray,
+    ) -> PackedInt32Array {
+        let indices: Vec<i32> = server_directory::order_by_saved(
+            &to_strings(&saved_order),
+            &to_strings(&present),
+        )
+        .into_iter()
+        .map(|i| i as i32)
+        .collect();
+        PackedInt32Array::from(indices.as_slice())
+    }
+    #[func]
+    fn connect_order(ordered: PackedStringArray, skip: PackedStringArray) -> PackedStringArray {
+        from_strings(&server_directory::connect_order(
+            &to_strings(&ordered),
+            &to_strings(&skip),
+        ))
+    }
+    #[func]
+    fn launch_connect_plan(
+        saved: PackedStringArray,
+        recent: PackedStringArray,
+        connected: PackedStringArray,
+    ) -> VarDictionary {
+        let plan = server_directory::launch_connect_plan(
+            &to_strings(&saved),
+            &to_strings(&recent),
+            &to_strings(&connected),
+        );
+        let mut out = VarDictionary::new();
+        out.set("connect", &from_strings(&plan.connect));
+        out.set("candidates", &from_strings(&plan.candidates));
+        out
+    }
+    #[func]
+    fn normalize_recent_connections(recent: PackedStringArray) -> PackedStringArray {
+        from_strings(&server_directory::normalize_recent_connections(&to_strings(&recent)))
+    }
+    #[func]
+    fn update_recent_connections(
+        recent: PackedStringArray,
+        url: GString,
+        remember: bool,
+    ) -> PackedStringArray {
+        from_strings(&server_directory::update_recent_connections(
+            &to_strings(&recent),
+            &url.to_string(),
+            remember,
+        ))
     }
 }

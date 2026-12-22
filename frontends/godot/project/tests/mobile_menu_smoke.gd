@@ -76,6 +76,7 @@ func run() -> void:
 	expect(menu.size == Vector2(60, 44) and menu.expand_button.visible and not menu.row.visible, "Collapsed pill only shows ellipsis")
 	expect(menu.expand_button.icon_alignment == HORIZONTAL_ALIGNMENT_CENTER, "Ellipsis is centered inside its button, not left-aligned")
 	expect(menu.expand_button.get_global_rect().get_center().distance_to(menu.get_global_rect().get_center()) < .5, "Ellipsis button is centered inside the collapsed pill")
+	expect(menu.position.is_equal_approx(menu.mover.area().position), "New menu starts at the upper left below the tab strip")
 	var closed_alpha := menu.surface.bg_color.a
 	await snapshot("collapsed")
 	# Headless root.push_input can bypass embedded windows. Deliver the mouse
@@ -88,15 +89,27 @@ func run() -> void:
 		mouse.pressed = pressed
 		catcher.get_child(0).gui_input.emit(mouse)
 	expect(menu.expanded, "Desktop catcher expands the menu on release")
+	await create_timer(.4).timeout
+	expect(menu.position.is_equal_approx(menu.mover.area().position), "The default menu opens to the right")
+	# Exercise the existing glide checks from a user-positioned menu.
+	menu.mover.entries["menu"].anchor = Vector2(.5, 0)
 	menu.set_expanded(false, false)
+	await process_frame
 	down(menu.expand_button)
 	expect(not menu.expanded, "Press waits for release before expanding")
 	up(menu)
-	await create_timer(.06).timeout
-	expect(menu.progress > 0 and menu.progress < 1 and menu.size.x > 60, "Expansion has visible intermediate frames")
-	await create_timer(.3).timeout
+	var saw_intermediate := false
+	var min_open_x := menu.position.x
+	for _frame in 14:
+		await create_timer(.02).timeout
+		if menu.progress > 0.0 and menu.progress < 1.0 and menu.size.x > 60.0:
+			saw_intermediate = true
+		min_open_x = minf(min_open_x, menu.position.x)
+	expect(saw_intermediate, "Expansion has visible intermediate frames")
+	await create_timer(.18).timeout
 	expect(menu.expanded and is_equal_approx(menu.progress, 1) and not menu.expand_button.visible, "Expansion animation finishes")
-	expect(is_equal_approx(closed_alpha, .10) and is_equal_approx(menu.surface.bg_color.a, .30), "Expanded surface is more opaque but still translucent")
+	expect(min_open_x < menu.position.x - 2.0, "Expansion glides past center and settles home like GPUI (min_x=%.1f rest_x=%.1f)" % [min_open_x, menu.position.x])
+	expect(is_equal_approx(closed_alpha, .10) and is_equal_approx(menu.surface.bg_color.a, .92), "Expanded surface masks the pane title behind the icons")
 	for button in menu.buttons.get_children():
 		expect(button.icon != null and button.text.is_empty() and not button.tooltip_text.is_empty(), "Menu has an SVG and accessible label: " + button.name)
 	expect(menu.get_global_rect().encloses(menu.collapse_button.get_global_rect()), "Collapse chevron is inside the expanded pill")
@@ -152,8 +165,13 @@ func run() -> void:
 	down(menu.collapse_button)
 	expect(menu.expanded, "Chevron does not fold on press")
 	up(menu)
-	await create_timer(.3).timeout
+	var max_close_x := menu.position.x
+	for _frame in 14:
+		await create_timer(.02).timeout
+		max_close_x = maxf(max_close_x, menu.position.x)
+	await create_timer(.18).timeout
 	expect(not popup.visible and not menu.row.visible and menu.expand_button.visible, "Collapse closes popups and restores ellipsis")
+	expect(max_close_x > menu.position.x + 2.0 and is_equal_approx(menu.size.x, 60.0), "Collapse glides past center and settles home like GPUI (max_x=%.1f rest_x=%.1f)" % [max_close_x, menu.position.x])
 	menu.set_expanded(true)
 	await create_timer(.05).timeout
 	menu.set_expanded(false)

@@ -2,7 +2,7 @@ required_frontends = ["godot"]
 
 name = "window-close-policy"
 instructions = "window-close-policy.md"
-goal = "Window close always asks with Cancel focused; Detach keeps sessions, Kill Server ends the local server, and remote windows only detach."
+goal = "Window close always asks with Detach focused; Detach keeps sessions, Kill Server ends the local server, and remote windows only detach."
 verify = "actual_dialog_buttons_and_process_birth_identities"
 tool_budget = 120
 turn_timeout_seconds = 300

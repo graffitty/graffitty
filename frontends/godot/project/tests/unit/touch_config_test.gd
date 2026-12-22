@@ -91,3 +91,34 @@ func test_face_follows_press_and_lock_states() -> void:
 	expect(props.call().locked, "A locked modifier's face is locked")
 	expect(props.call().palette.pressed != props.call().palette.normal or props.call().locked_color != props.call().palette.normal, "The face carries the native color for each state")
 	bar.free()
+
+
+func test_text_size_half_press_feedback_uses_single_half_without_full_pill_tint() -> void:
+	var Floating := preload("res://scenes/input/FloatingButtons.gd")
+	var pill: Button = preload("res://scenes/input/TextSizeButton.gd").new()
+	Floating._style(pill)
+	pill.size = pill.custom_minimum_size
+	var face: Control = pill.get_node("Face")
+	var props := func() -> Dictionary: return face.get_meta(&"face_props")
+	expect(pill.get_theme_stylebox("pressed").base.bg_color == pill.get_theme_stylebox("normal").base.bg_color,
+		"Text-size pill preserves normal capsule background while pressed")
+	expect(not props.call().has("pressed_half") and face.last_error().is_empty(),
+		"Text-size face omits pressed_half at rest and renders cleanly")
+	pill.press_at(Vector2(20, 26))
+	expect(pill.pressed_half == "minus" and props.call().get("pressed_half") == "minus" and face.last_error().is_empty(),
+		"Left press highlights only the minus half")
+	pill.cancel()
+	expect(pill.pressed_half == null and not props.call().has("pressed_half") and face.last_error().is_empty(),
+		"Cancel clears pressed_half")
+	pill.press_at(Vector2(84, 26))
+	expect(pill.pressed_half == "plus" and props.call().get("pressed_half") == "plus" and face.last_error().is_empty(),
+		"Right press highlights only the plus half")
+	pill.activate()
+	expect(pill.pressed_half == null and not props.call().has("pressed_half") and face.last_error().is_empty(),
+		"Release clears pressed_half")
+	var regular := Button.new()
+	Floating._style(regular)
+	expect(regular.get_theme_stylebox("pressed").base.bg_color != regular.get_theme_stylebox("normal").base.bg_color,
+		"Other floating buttons keep their full pressed purple background")
+	regular.free()
+	pill.free()

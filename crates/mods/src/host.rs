@@ -29,6 +29,11 @@ impl Snapshot {
         true
     }
 
+    pub fn remove(&mut self, key: &str) -> bool {
+        self.revisions.remove(key);
+        self.values.remove(key).is_some()
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.values.get(key)
     }
@@ -71,6 +76,7 @@ impl LiveReads {
 
 /// Values every mod can read (persisted as JSON); setting one re-renders all.
 pub struct SharedStore {
+    pub(crate) revision: u64,
     values: Map<String, Value>,
     path: Option<PathBuf>,
 }
@@ -82,7 +88,7 @@ impl SharedStore {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
             .unwrap_or_default();
-        Self { values, path }
+        Self { values, path, revision: 0 }
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -94,6 +100,7 @@ impl SharedStore {
         if self.values.get(&key) == Some(&value) {
             return false;
         }
+        self.revision += 1;
         self.values.insert(key, value);
         if let Some(path) = &self.path {
             if let Some(dir) = path.parent() {
@@ -172,6 +179,22 @@ mod tests {
         assert!(snapshot.publish("agents", serde_json::json!([{"id": 1}])));
         assert!(reads.changed(&snapshot));
         assert!(!reads.changed(&snapshot), "a change is reported once");
+    }
+
+    #[test]
+    fn forgetting_a_pane_releases_its_revision_and_wakes_readers_on_reuse() {
+        let mut snapshot = Snapshot::default();
+        let key = "pane/t7";
+        snapshot.publish(key, serde_json::json!(7));
+        let mut reads = LiveReads::default();
+        reads.record(key, &snapshot);
+        assert!(snapshot.remove(key));
+        assert!(snapshot.get(key).is_none());
+        assert!(snapshot.revisions().is_empty());
+        assert!(reads.changed(&snapshot));
+        assert!(!snapshot.remove(key));
+        snapshot.publish(key, serde_json::json!(7));
+        assert!(reads.changed(&snapshot));
     }
 
     #[test]

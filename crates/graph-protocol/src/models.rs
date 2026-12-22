@@ -186,6 +186,9 @@ pub struct Event {
     #[serde(rename = "type")]
     pub event_type: String,
     pub source: String,
+    /// Sender display label at enqueue time. Use source for routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_agent: Option<String>,
     pub target: String,
     pub source_port: String,
     pub target_port: String,

@@ -27,6 +27,137 @@ def copy_shell(destination):
 
 
 class IntegrationSetupTests(unittest.TestCase):
+    def test_home_override_selects_one_profile_for_every_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(os.environ, HOME=tmp, USERPROFILE=tmp)
+            for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR",
+                        "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+                env.pop(key, None)
+            for agent, folder in (("agy", ".gemini"), ("claude", ".claude"),
+                                  ("codex", ".codex"), ("pi", ".pi/agent"),
+                                  ("opencode", ".config/opencode")):
+                with self.subTest(agent=agent):
+                    default = root / folder
+                    default.mkdir(parents=True)
+                    other = root / (agent + " work")
+                    other.mkdir()
+                    base = [BIN, "integrate", "agent", agent]
+                    custom = [*base, "--home", other]
+                    subprocess.check_output(custom, env=env)
+                    self.assertEqual(list(other.iterdir()), [])
+                    subprocess.check_output([*custom, "--apply"], env=env)
+                    subprocess.check_output([*custom, "--status"], env=env)
+                    self.assertEqual(list(default.iterdir()), [])
+                    subprocess.check_output([*custom, "--remove", "--apply"], env=env)
+                    self.assertNotEqual(subprocess.run([*custom, "--status"], env=env,
+                                                       capture_output=True).returncode, 0)
+                    subprocess.check_output([*base, "--apply"], env=env)
+                    subprocess.check_output([*base, "--status"], env=env)
+                    self.assertTrue(list(default.iterdir()))
+            for flags in (["--home", "relative"], ["--rc-file", root / "rc"]):
+                result = subprocess.run([BIN, "integrate", "agent", "agy", *flags, "--apply"],
+                                        env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_antigravity_and_agy_share_hooks(self):
+        with tempfile.TemporaryDirectory() as home:
+            short = [BIN, "integrate", "agent", "agy"]
+            full = [BIN, "integrate", "agent", "antigravity"]
+            subprocess.check_output([*full, "--home", home, "--apply"])
+            subprocess.check_output([*short, "--home", home, "--status"])
+            subprocess.check_output([*full, "--home", home, "--remove", "--apply"])
+
+    def test_agy_setup_rejects_shell_option(self):
+        result = subprocess.run([BIN, "integrate", "agent", "agy", "--shell", "zsh"],
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(b"alias agy", result.stdout)
+
+    def test_agent_run_help_and_provider(self):
+        help_text = subprocess.check_output([BIN, "agent", "run", "--help"], text=True)
+        self.assertIn("agy", help_text)
+        self.assertIn("--home", help_text)
+        for args in (["internal", "agy", "--help"], ["agent", "run", "unknown"]):
+            self.assertNotEqual(subprocess.run([BIN, *args], capture_output=True).returncode, 0)
+
+    def test_agy_alias_and_agent_run(self):
+        self.assertNotEqual(subprocess.run([BIN, "agy"], capture_output=True).returncode, 0)
+        for shell, flags in [("bash", ["--norc", "-O", "expand_aliases"]), ("zsh", ["-f"]), ("fish", ["--no-config"])]:
+            if not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                profile = root / "profile"
+                alias = "alias agy 'gft agent run agy'" if shell == "fish" else "alias agy='gft agent run agy'"
+                profile.write_text(alias + "\n")
+                fake = root / "agy"
+                fake.write_text("""#!/bin/sh
+echo "${AGY_ENABLE_SHARED_SERVER-unset}:${GRAFFITTY_PANE-unset}:$*" >> "$LOG"
+if [ "$2" = server ]; then exit "${FAIL:-0}"; fi
+# Without ACP, the launcher falls back to a blank client.
+if [ "$2" = acp ]; then exit 1; fi
+""")
+                fake.chmod(0o700)
+                (root / "gft").symlink_to(BIN.resolve())
+                log = root / "log"
+                env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LOG=str(log),
+                           HOME=tmp, GRAFFITTY_PANE="t1", AGY_ENABLE_SHARED_SERVER="old", FAIL="0")
+                (root / ".gemini").mkdir()
+                subprocess.check_output([BIN, "integrate", "agent", "agy", "--apply"], env=env)
+                def run(script, **changes):
+                    master, slave = pty.openpty()
+                    try:
+                        child_env = {k: v for k, v in {**env, **changes}.items() if v is not None}
+                        result = subprocess.run([shell, *flags, "-c", "source ./profile; eval " + shlex.quote(script)], cwd=tmp,
+                                                env=child_env, stdin=slave, stdout=slave,
+                                                stderr=subprocess.PIPE, timeout=8)
+                        return result.returncode
+                    finally:
+                        os.close(slave)
+                        os.close(master)
+                self.assertEqual(run("agy"), 0)
+                self.assertEqual(run("agy -p 'a b'"), 0)
+                self.assertEqual(run("agy", GRAFFITTY_PANE=""), 0)
+                self.assertEqual(run("agy", FAIL="7"), 7)
+                self.assertEqual(run("echo data | agy"), 0)
+                self.assertEqual(run("agy --help"), 0)
+                self.assertEqual(run('agy --home "$HOME/.gemini" -- --mode auto'), 0)
+                lines = log.read_text().splitlines()
+                start = f"1:unset:--gemini_dir={root}/.gemini server start"
+                # Creating the conversation must not report through this pane.
+                acp = f":unset:--gemini_dir={root}/.gemini acp"
+                client = f"1:t1:--gemini_dir={root}/.gemini "
+                def check_fresh(calls, options=""):
+                    self.assertEqual(len(calls), 3, calls)
+                    self.assertEqual(calls[0], start)
+                    self.assertTrue(calls[1].endswith(acp), calls[1])
+                    self.assertTrue(calls[2].startswith(client + options + "--server --log-file "), calls[2])
+                check_fresh(lines[:3])
+                self.assertEqual(lines[3:8], ["old:t1:-p a b", "old::", start, "old:t1:", "old:t1:--help"])
+                check_fresh(lines[8:], "--mode auto ")
+
+                # These choose or start their own conversation, so none is created first.
+                for options in ("--conversation 0b9d3a52-6f0e-4d0c-9a53-3f2f4c1f7f10", "--continue",
+                                "--prompt-interactive hello"):
+                    with self.subTest(options=options):
+                        log.write_text("")
+                        self.assertEqual(run("agy -- " + options), 0)
+                        calls = log.read_text().splitlines()
+                        self.assertEqual(len(calls), 2, calls)
+                        self.assertEqual(calls[0], start)
+                        self.assertTrue(calls[1].startswith(client + options + " --server --log-file "), calls[1])
+
+                # Outside Graffitty, only explicit server commands opt in.
+                outside = dict(GRAFFITTY_PANE=None, GRAFFITTY_SOCKET=None, GRAFFITTY_TOKEN=None,
+                               AGY_ENABLE_SHARED_SERVER=None)
+                log.write_text("")
+                for script in ("agy", "agy --server", "agy server status", "agy --no-server"):
+                    self.assertEqual(run(script, **outside), 0)
+                self.assertEqual(log.read_text().splitlines(), [
+                    "unset:unset:", "1:unset:--server", "1:unset:server status", "unset:unset:--no-server",
+                ])
+
     def test_claude_model_subprocess_does_not_take_over_pi_integration(self):
         """Pi can run Claude Code as its model. That Claude's hooks stay silent:
         Pi owns the pane. A Claude that Pi did not start reports as usual."""
@@ -277,6 +408,46 @@ class IntegrationSetupTests(unittest.TestCase):
             self.assertEqual(removed["hooks"]["Stop"][0]["hooks"], [])
             self.assertEqual(removed["hooks"]["Stop"][1]["hooks"][0]["command"], "echo later")
             self.assertIn("# dotfiles comment", target.read_text())
+
+    def test_repair_bare_hook_in_place(self):
+        for provider in ["codex", "claude"]:
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                config = home / ("config.toml" if provider == "codex" else "settings.json")
+                old = f"gft internal agent-hook-integrate session-start --provider {provider}"
+                if provider == "codex":
+                    config.write_text(f'[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ncommand="{old}"\ntype="command"\n')
+                else:
+                    config.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"command": old, "type": "command"}]}]}}))
+                for _ in range(2):
+                    self.assertEqual(self.setup(home, provider).returncode, 0)
+                groups = self.read(home, provider)["hooks"]["SessionStart"]
+                self.assertEqual(len(groups), 1)
+                self.assertIn("GRAFFITTY_BIN", groups[0]["hooks"][0]["command"])
+
+    def test_daemon_hooks_resolve_executable_without_interactive_path(self):
+        for provider in ["codex", "claude"]:
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                self.assertEqual(self.setup(home, provider).returncode, 0)
+                command = self.read(home, provider)["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+                env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+                binary = home / "Graffitty tools" / "gft"
+                binary.parent.mkdir()
+                binary.write_text('#!/bin/sh\necho "$@"\n')
+                binary.chmod(0o700)
+                def invoke(**overrides):
+                    return subprocess.run(["/bin/sh", "-c", command], env={**env, **overrides},
+                                          capture_output=True, text=True, check=True).stdout.strip()
+                expected = f"internal agent-hook-integrate session-start --provider {provider}"
+                self.assertEqual(invoke(GRAFFITTY_BIN=str(binary)), expected)
+                local = home / ".local/bin/gft"
+                local.parent.mkdir(parents=True)
+                binary.rename(local)
+                self.assertEqual(invoke(GRAFFITTY_BIN=str(binary)), expected)
+                self.assertEqual(invoke(), expected)
+                local.unlink()
+                self.assertEqual(invoke(), "")
 
     def test_hooks_are_noops_outside_graffitty_and_when_server_has_exited(self):
         for provider in ["claude", "codex"]:

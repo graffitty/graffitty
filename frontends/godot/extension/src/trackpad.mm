@@ -118,88 +118,21 @@ template <typename F> static void replace(Class cls, SEL sel, F replacement, F *
     if (!class_addMethod(cls, sel, (IMP)replacement, method_getTypeEncoding(method)))
         method_setImplementation(class_getInstanceMethod(cls, sel), (IMP)replacement);
 }
-// Sidecar delivers screen contacts to gesture recognizers. Keep the two
-// contacts in one recognizer so each camera update has a matching scale and
-// midpoint, including frames where the fingers only translate.
-@interface GraffittyScreenPinch : NSGestureRecognizer <NSGestureRecognizerDelegate>
-@end
-@implementation GraffittyScreenPinch {
-    NSPoint _anchor, _center, _delivered;
-    CGFloat _span, _deliveredSpan;
-}
-- (instancetype)init {
-    if ((self = [super initWithTarget:nil action:@selector(deliver:)])) {
-        self.target = self;
-        self.delegate = self;
-        self.allowedTouchTypes = NSTouchTypeMaskDirect;
-    }
-    return self;
-}
-- (BOOL)gestureRecognizer:(NSGestureRecognizer *)sender shouldAttemptToRecognizeWithEvent:(NSEvent *)event {
-    return NO; // Mouse input continues to Godot.
-}
-- (BOOL)gestureRecognizer:(NSGestureRecognizer *)sender shouldReceiveTouch:(NSTouch *)touch {
-    return touch.type == NSTouchTypeDirect;
-}
-- (void)sample:(NSEvent *)event {
-    NSPoint points[2];
-    NSUInteger n = 0;
-    for (NSTouch *touch in [event touchesMatchingPhase:NSTouchPhaseTouching inView:self.view]) {
-        if (touch.type != NSTouchTypeDirect) continue;
-        if (n == 2) {
-            self.state = self.state == NSGestureRecognizerStatePossible ?
-                NSGestureRecognizerStateFailed : NSGestureRecognizerStateCancelled;
-            return;
-        }
-        points[n++] = [touch locationInView:self.view];
-    }
-    if (n != 2) return;
-    CGFloat span = std::hypot(points[0].x - points[1].x, points[0].y - points[1].y);
-    if (span <= 0) return;
-    _center = NSMakePoint((points[0].x + points[1].x) / 2, (points[0].y + points[1].y) / 2);
-    _span = span;
-    if (self.state == NSGestureRecognizerStatePossible) {
-        _anchor = _delivered = _center;
-        _deliveredSpan = span;
-        self.state = NSGestureRecognizerStateBegan;
-    } else if (self.state == NSGestureRecognizerStateBegan || self.state == NSGestureRecognizerStateChanged) {
-        self.state = NSGestureRecognizerStateChanged;
-    }
-}
-- (NSPoint)locationInView:(NSView *)view {
-    return [self.view convertPoint:_center toView:view];
-}
-- (void)deliver:(id)sender {
-    NSView *view = self.view;
-    if (!view.window || _deliveredSpan <= 0 || self.state == NSGestureRecognizerStateCancelled) return;
-    if (NSEqualPoints(_delivered, _center) && _span == _deliveredSpan) return;
-    auto y = [&](CGFloat value) { return view.isFlipped ? value - NSMinY(view.bounds) : NSMaxY(view.bounds) - value; };
-    CGFloat left = NSMinX(view.bounds);
-    graffitty_trackpad_event((__bridge void *)view.window, NSWidth(view.bounds), NSHeight(view.bounds),
-        _anchor.x - left, y(_anchor.y), _delivered.x - left, y(_delivered.y),
-        _center.x - left, y(_center.y), _span / _deliveredSpan);
-    _delivered = _center;
-    _deliveredSpan = _span;
-}
-- (void)touchesBeganWithEvent:(NSEvent *)event { [self sample:event]; }
-- (void)touchesMovedWithEvent:(NSEvent *)event { [self sample:event]; }
-- (void)touchesEndedWithEvent:(NSEvent *)event {
-    self.state = self.state == NSGestureRecognizerStatePossible ? NSGestureRecognizerStateFailed : NSGestureRecognizerStateEnded;
-}
-- (void)touchesCancelledWithEvent:(NSEvent *)event {
-    self.state = self.state == NSGestureRecognizerStatePossible ? NSGestureRecognizerStateFailed : NSGestureRecognizerStateCancelled;
-}
-- (void)reset {
-    [super reset];
-    _deliveredSpan = 0;
-}
-@end
+#import "../../../macos/sidecar.h"
+extern "C" void graffitty_screen_touch(void *window, double width, double height,
+    int index, int phase, double x, double y, double dx, double dy);
+
 static void enableView(NSView *view) {
     view.allowedTouchTypes |= NSTouchTypeMaskIndirect;
     if (@available(macOS 27.0, *)) {
         for (NSGestureRecognizer *recognizer in view.gestureRecognizers)
-            if ([recognizer isKindOfClass:GraffittyScreenPinch.class]) return;
-        [view addGestureRecognizer:[GraffittyScreenPinch new]];
+            if ([recognizer isKindOfClass:GraffittyScreenTouch.class]) return;
+        GraffittyScreenTouch *screen = [GraffittyScreenTouch new];
+        screen.receive = ^(NSWindow *window, double w, double h, int index, int phase,
+                           double x, double y, double dx, double dy) {
+            graffitty_screen_touch((__bridge void *)window, w, h, index, phase, x, y, dx, dy);
+        };
+        [view addGestureRecognizer:screen];
     }
 }
 using WindowHandler = void (*)(id, SEL);

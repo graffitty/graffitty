@@ -10,6 +10,7 @@ use graffitty_dictation_audio as audio;
 #[class(base=RefCounted)]
 struct DictationAudio {
     base: Base<RefCounted>,
+    live_decoder: Option<audio::live::LiveDecoder>,
     live_encoder: Option<audio::live::LiveEncoder>,
     #[cfg(any(
         target_os = "android",
@@ -26,6 +27,7 @@ impl IRefCounted for DictationAudio {
         Self {
             base,
             live_encoder: None,
+            live_decoder: None,
             #[cfg(any(
                 target_os = "android",
                 target_os = "macos",
@@ -74,21 +76,6 @@ impl DictationAudio {
         }
     }
 
-    #[func]
-    fn encode_opus(frames: PackedVector2Array, rate: i64) -> VarDictionary {
-        if !(8000..=48000).contains(&rate) || frames.len() > rate as usize * 10 {
-            return bytes(Err(
-                "Unsupported microphone sample rate or segment length".into()
-            ));
-        }
-        let mono: Vec<f32> = frames
-            .as_slice()
-            .iter()
-            .map(|s| (s.x + s.y) * 0.5)
-            .collect();
-        bytes(audio::encode(&mono, rate as u32))
-    }
-
     /// One stateful encoder per recording; PCM is local only, never the wire format.
     #[func]
     fn encode_live(&mut self, pcm: PackedByteArray, finish: bool) -> VarDictionary {
@@ -107,34 +94,16 @@ impl DictationAudio {
         bytes(result)
     }
 
-    /// Direct-device requests use the same validation and format policy as the server.
+    /// Device diagnostics verify the streaming codec preserves the microphone tail.
     #[func]
-    fn provider_audio(
-        opus: PackedByteArray,
-        provider: GString,
-        model: GString,
-        base_url: GString,
-    ) -> VarDictionary {
-        match audio::provider_audio(
-            opus.as_slice(),
-            &provider.to_string(),
-            &model.to_string(),
-            &base_url.to_string(),
-        ) {
-            Ok(audio) => {
-                let mut reply = bytes(Ok(audio.bytes));
-                reply.set("format", audio.format);
-                reply.set("mime", audio.mime);
-                reply
+    fn decode_live(&mut self, encoded: PackedByteArray) -> VarDictionary {
+        let result = (|| {
+            if self.live_decoder.is_none() {
+                self.live_decoder = Some(audio::live::LiveDecoder::new()?);
             }
-            Err(error) => bytes(Err(error)),
-        }
-    }
-
-    /// Decode to WAV for compatibility and capture-duration diagnostics.
-    #[func]
-    fn provider_wave(opus: PackedByteArray) -> VarDictionary {
-        bytes(audio::provider_wave(opus.as_slice()))
+            self.live_decoder.as_mut().unwrap().decode(encoded.as_slice())
+        })();
+        bytes(result)
     }
 
     #[func]

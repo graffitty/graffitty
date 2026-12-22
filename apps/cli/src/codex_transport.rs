@@ -1,12 +1,105 @@
-//! Queue delivery to verified existing Codex sessions. Preserves the original thread owner.
+//! Delivery to verified existing Codex sessions. Preserves the original thread owner.
+//!
+//! A thread loaded by a reachable owner takes the message directly: `turn/start`
+//! when idle, `turn/steer` into the active turn otherwise. An embedded TUI is
+//! reachable only through its durable queue. Never read or modify the terminal composer.
 use crate::agent_bridge::Result;
 use graffitty_protocol::{CodexCancelOutcome, CodexQueueStatus};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Submit through Codex's native queue; never read or modify the terminal composer.
-pub fn queue(target: &Value, text: &str, event_id: &str) -> Result<Value> {
-    queue_request(target, "thread/queue/add", json!({"input":[{"type":"text","text":text,"text_elements":[]}],"clientUserMessageId":uuid::Uuid::parse_str(event_id)?.to_string()}))
+/// Deliver one graph message to the original thread owner.
+pub fn deliver(target: &Value, text: &str, event_id: &str, allow_queue: bool) -> Result<Value> {
+    let client_id = uuid::Uuid::parse_str(event_id)?.to_string();
+    let input = json!([{"type":"text","text":text,"text_elements":[]}]);
+    let (thread, route) = route(target)?;
+    match route {
+        Route::Owner(mut rpc) => direct(&mut rpc, &thread, &input, &client_id),
+        Route::Embedded { .. } if !allow_queue => Ok(json!({"queueFull":true})),
+        embedded => queue(&thread, embedded, json!({"input":input,"clientUserMessageId":client_id})),
+    }
+}
+
+/// One JSON-RPC exchange with the thread's owner.
+trait Call {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value>;
+}
+impl Call for crate::codex_discovery::Rpc {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> { crate::codex_discovery::Rpc::call(self, method, params) }
+}
+
+/// An explicit JSON-RPC rejection: nothing was accepted. Both transports keep
+/// the error object as the message.
+fn rejected(error: &str) -> bool {
+    serde_json::from_str::<Value>(error).is_ok_and(|reply| reply["code"].is_i64())
+}
+
+/// Start or steer a turn on the state `thread/read` reports. Anything unclear
+/// sends nothing. A lost reply to a submission might mean it was accepted, so
+/// it is never retried; the server marks it unconfirmed without a queue entry.
+fn direct(rpc: &mut dyn Call, thread: &str, input: &Value, client_id: &str) -> Result<Value> {
+    // An explicit steer rejection (the active turn ended) is read once more.
+    for _ in 0..2 {
+        let read = rpc.call("thread/read", json!({"threadId":thread,"includeTurns":false}))?;
+        let state = &read["thread"];
+        if state["id"] != thread {
+            return Err("Codex answered for a different thread; no message was sent".into());
+        }
+        if state["canAcceptDirectInput"] == false {
+            return Err("Codex thread does not accept direct input; no message was sent".into());
+        }
+        let (method, mut params) = match state["status"]["type"].as_str() {
+            Some("idle") => ("turn/start", json!({})),
+            Some("active") => {
+                if state["status"]["activeFlags"].as_array().is_none_or(|flags| !flags.is_empty()) {
+                    return Err("Codex is waiting on approval or input; no message was sent".into());
+                }
+                let page = rpc.call("thread/turns/list",
+                    json!({"threadId":thread,"sortDirection":"desc","itemsView":"summary","limit":1}))?;
+                let [turn] = page["data"].as_array().ok_or("Missing Codex turn summaries")?.as_slice() else {
+                    return Err("Codex reported an active thread without its turn; no message was sent".into());
+                };
+                if turn["status"] != "inProgress" { continue; }
+                let id = turn["id"].as_str().filter(|id| !id.is_empty()).ok_or("Missing Codex turn ID")?;
+                ("turn/steer", json!({"expectedTurnId":id}))
+            }
+            status => return Err(format!("Codex thread is {}; no message was sent", status.unwrap_or("unknown")).into()),
+        };
+        params["threadId"] = json!(thread);
+        params["input"] = input.clone();
+        params["clientUserMessageId"] = json!(client_id);
+        match rpc.call(method, params) {
+            Ok(reply) => {
+                let turn = if method == "turn/start" { &reply["turn"]["id"] } else { &reply["turnId"] };
+                return Ok(match turn.as_str().filter(|id| !id.is_empty()) {
+                    Some(id) => json!({"direct":true,"turnId":id}),
+                    None => json!({"direct":true,"acceptanceUnconfirmed":true}),
+                });
+            }
+            Err(error) if method == "turn/steer" && rejected(&error.to_string()) => continue,
+            Err(error) if rejected(&error.to_string()) => return Err(error),
+            Err(_) => return Ok(json!({"direct":true,"acceptanceUnconfirmed":true})),
+        }
+    }
+    Err("Codex turn kept changing; no message was sent".into())
+}
+
+/// Submit through Codex's native queue, for an owner that only reads its queue.
+fn queue(thread: &str, route: Route, params: Value) -> Result<Value> {
+    send(thread, route, "thread/queue/add", params).or_else(|error| {
+        // Both transports preserve explicit JSON-RPC rejections. A lost
+        // reply might mean the submission was accepted, so never retry it.
+        if queue_full(&error.to_string()) { Ok(json!({"queueFull":true})) } else { Err(error) }
+    })
+}
+
+fn queue_full(error: &str) -> bool {
+    let Ok(reply) = serde_json::from_str::<Value>(error) else { return false };
+    reply["code"] == -32600 && reply["message"].as_str().is_some_and(|message| {
+        message.strip_prefix("queue cannot contain more than ")
+            .and_then(|s| s.strip_suffix(" submissions"))
+            .is_some_and(|limit| limit.parse::<usize>().is_ok())
+    })
 }
 
 pub fn cancel_queue(target: &Value, id: Option<&str>, event: &str) -> Result<Value> {
@@ -103,14 +196,21 @@ fn verified_owner(target: &Value) -> Result<crate::sessions::Process> {
     }
 }
 
-fn queue_request(target: &Value, method: &str, mut params: Value) -> Result<Value> {
+/// How the verified original owner of the thread is reached.
+enum Route {
+    /// The owner's own app server, with the thread loaded.
+    Owner(crate::codex_discovery::Rpc),
+    /// An embedded TUI: only its durable queue store reaches it.
+    Embedded { executable: String, home: PathBuf, paths: Vec<PathBuf> },
+}
+
+fn route(target: &Value) -> Result<(String, Route)> {
     let thread = target["session_id"].as_str().ok_or("Codex thread not resolved from process evidence")?;
     uuid::Uuid::parse_str(thread)?;
     let owner = verified_owner(target)?;
     let home = Path::new(target["provider_home"].as_str().ok_or("Codex home missing")?);
-    params["threadId"] = json!(thread);
     if target["discovery_transport"] == "codex_tui_listener" {
-        return crate::codex_discovery::verify(target, home, owner.pid)?.call(method, params);
+        return Ok((thread.into(), Route::Owner(crate::codex_discovery::verify(target, home, owner.pid)?)));
     }
     let paths = crate::sessions::open_paths(owner.pid);
     let lock = home.join("thread-writer-locks").join(format!("{thread}.lock"));
@@ -121,23 +221,37 @@ fn queue_request(target: &Value, method: &str, mut params: Value) -> Result<Valu
             || !Path::new(&owner.executable).is_absolute() {
             return Err("Embedded Codex thread ownership could not be verified".into());
         }
-        // Codex stores the thread at its first turn; until then no other process
-        // can queue into it. Nothing was sent: the server keeps the message.
-        if method == "thread/queue/add" && !rollout_open(&paths, thread) {
-            return Ok(json!({"threadNotStarted":true}));
-        }
-        let mut stores = paths.iter().filter(|p| p.file_name().is_some_and(|name| name == "queue_1.sqlite"))
-            .filter_map(|p| p.parent()).collect::<Vec<_>>();
-        stores.sort();
-        stores.dedup();
-        let [store] = stores.as_slice() else { return Err("Embedded Codex queue store could not be verified".into()); };
-        return embedded_queue(&owner.executable, home, store, method, params);
+        return Ok((thread.into(), Route::Embedded { executable: owner.executable, home: home.into(), paths }));
     }
     if let Some(reason) = target["queue_error"].as_str() { return Err(reason.into()); }
     if target["integrated"] != true {
         return Err("Codex thread has no verified queue binding; no message was sent".into());
     }
-    crate::codex_discovery::Rpc::connect(home)?.call(method, params)
+    Ok((thread.into(), Route::Owner(crate::codex_discovery::Rpc::connect(home)?)))
+}
+
+fn queue_request(target: &Value, method: &str, params: Value) -> Result<Value> {
+    let (thread, route) = route(target)?;
+    send(&thread, route, method, params)
+}
+
+fn send(thread: &str, route: Route, method: &str, mut params: Value) -> Result<Value> {
+    params["threadId"] = json!(thread);
+    let (executable, home, paths) = match route {
+        Route::Owner(mut rpc) => return rpc.call(method, params),
+        Route::Embedded { executable, home, paths } => (executable, home, paths),
+    };
+    // Codex stores the thread at its first turn; until then no other process
+    // can queue into it. Nothing was sent: the server keeps the message.
+    if method == "thread/queue/add" && !rollout_open(&paths, thread) {
+        return Ok(json!({"threadNotStarted":true}));
+    }
+    let mut stores = paths.iter().filter(|p| p.file_name().is_some_and(|name| name == "queue_1.sqlite"))
+        .filter_map(|p| p.parent()).collect::<Vec<_>>();
+    stores.sort();
+    stores.dedup();
+    let [store] = stores.as_slice() else { return Err("Embedded Codex queue store could not be verified".into()); };
+    embedded_queue(&executable, &home, store, method, params)
 }
 
 /// Codex keeps a thread's rollout open once its first turn stores it. Only the
@@ -203,6 +317,130 @@ fn embedded_queue(executable: &str, home: &Path, store: &Path, method: &str, par
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_explicit_queue_capacity_rejection_is_retryable() {
+        let message = "queue cannot contain more than 100 submissions";
+        assert!(queue_full(&json!({"code":-32600,"message":message}).to_string()));
+        assert!(!queue_full(&json!({"code":-32600,"message":"invalid thread"}).to_string()));
+        assert!(!queue_full(&json!({"code":-32000,"message":message}).to_string()));
+        assert!(!queue_full(message));
+        assert!(!queue_full("queue helper timed out"));
+    }
+
+    /// Replies in order; records every request.
+    struct Script(std::collections::VecDeque<std::result::Result<Value, String>>, Vec<(String, Value)>);
+    impl Call for Script {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.1.push((method.into(), params));
+            self.0.pop_front().expect("an unscripted request").map_err(Into::into)
+        }
+    }
+
+    const THREAD: &str = "00000000-0000-4000-8000-000000000001";
+    const CLIENT: &str = "00000000-0000-4000-8000-0000000000aa";
+
+    fn run(replies: Vec<std::result::Result<Value, String>>) -> (std::result::Result<Value, String>, Vec<(String, Value)>) {
+        let mut script = Script(replies.into(), vec![]);
+        let input = json!([{"type":"text","text":"hi","text_elements":[]}]);
+        let result = direct(&mut script, THREAD, &input, CLIENT).map_err(|e| e.to_string());
+        assert!(script.0.is_empty(), "unused replies {:?}", script.0);
+        (result, script.1)
+    }
+
+    fn thread(status: Value) -> std::result::Result<Value, String> {
+        Ok(json!({"thread":{"id":THREAD,"status":status,"canAcceptDirectInput":true}}))
+    }
+
+    fn turns(id: &str, status: &str) -> std::result::Result<Value, String> {
+        Ok(json!({"data":[{"id":id,"status":status}],"nextCursor":null}))
+    }
+
+    fn rejection() -> std::result::Result<Value, String> {
+        Err(json!({"code":-32600,"message":"expected active turn does not match"}).to_string())
+    }
+
+    fn methods(calls: &[(String, Value)]) -> Vec<&str> { calls.iter().map(|(m, _)| m.as_str()).collect() }
+
+    #[test]
+    fn an_idle_thread_starts_a_turn_with_the_graph_event_identity() {
+        let (result, calls) = run(vec![thread(json!({"type":"idle"})), Ok(json!({"turn":{"id":"turn-1"}}))]);
+        assert_eq!(result.unwrap(), json!({"direct":true,"turnId":"turn-1"}));
+        assert_eq!(methods(&calls), ["thread/read", "turn/start"]);
+        let start = &calls[1].1;
+        assert_eq!((start["threadId"].as_str(), start["clientUserMessageId"].as_str()), (Some(THREAD), Some(CLIENT)));
+        assert_eq!(start["input"][0]["text"], "hi");
+        assert!(start.get("expectedTurnId").is_none());
+    }
+
+    #[test]
+    fn an_active_thread_steers_only_the_turn_it_reported() {
+        let (result, calls) = run(vec![
+            thread(json!({"type":"active","activeFlags":[]})), turns("turn-7", "inProgress"), Ok(json!({"turnId":"turn-7"})),
+        ]);
+        assert_eq!(result.unwrap(), json!({"direct":true,"turnId":"turn-7"}));
+        assert_eq!(methods(&calls), ["thread/read", "thread/turns/list", "turn/steer"]);
+        assert_eq!(calls[2].1["expectedTurnId"], "turn-7");
+        assert_eq!(calls[2].1["clientUserMessageId"], CLIENT);
+    }
+
+    #[test]
+    fn a_rejected_steer_reads_the_thread_again() {
+        let (result, calls) = run(vec![
+            thread(json!({"type":"active","activeFlags":[]})), turns("turn-7", "inProgress"), rejection(),
+            thread(json!({"type":"idle"})), Ok(json!({"turn":{"id":"turn-8"}})),
+        ]);
+        assert_eq!(result.unwrap(), json!({"direct":true,"turnId":"turn-8"}));
+        assert_eq!(methods(&calls), ["thread/read", "thread/turns/list", "turn/steer", "thread/read", "turn/start"]);
+    }
+
+    #[test]
+    fn a_lost_reply_is_never_retried() {
+        for (status, extra) in [(json!({"type":"idle"}), vec![]), (json!({"type":"active","activeFlags":[]}), vec![turns("t", "inProgress")])] {
+            let mut replies = vec![thread(status)];
+            replies.extend(extra);
+            replies.push(Err("Codex discovery timed out".into()));
+            let (result, calls) = run(replies);
+            assert_eq!(result.unwrap(), json!({"direct":true,"acceptanceUnconfirmed":true}));
+            assert_eq!(calls.iter().filter(|(m, _)| m.starts_with("turn/")).count(), 1);
+        }
+        // A success without a turn ID cannot be tracked either.
+        let (result, _) = run(vec![thread(json!({"type":"idle"})), Ok(json!({}))]);
+        assert_eq!(result.unwrap(), json!({"direct":true,"acceptanceUnconfirmed":true}));
+    }
+
+    #[test]
+    fn an_unclear_thread_sends_nothing() {
+        let other = Ok(json!({"thread":{"id":"00000000-0000-4000-8000-000000000002","status":{"type":"idle"}}}));
+        let refused = Ok(json!({"thread":{"id":THREAD,"status":{"type":"idle"},"canAcceptDirectInput":false}}));
+        let cases: Vec<Vec<std::result::Result<Value, String>>> = vec![
+            vec![other],
+            vec![refused],
+            vec![thread(json!({"type":"notLoaded"}))],
+            vec![thread(json!({"type":"systemError"}))],
+            vec![thread(json!({"type":"active","activeFlags":["waitingOnApproval"]}))],
+            vec![thread(json!({"type":"active"}))],
+            vec![thread(json!({"type":"active","activeFlags":[]})), Ok(json!({"data":[]}))],
+            // The turn ends between reads both times.
+            vec![thread(json!({"type":"active","activeFlags":[]})), turns("a", "completed"),
+                 thread(json!({"type":"active","activeFlags":[]})), turns("b", "completed")],
+            vec![thread(json!({"type":"idle"})), rejection()],
+            vec![Err("Codex discovery timed out".into())],
+        ];
+        for replies in cases {
+            let (result, calls) = run(replies);
+            assert!(result.is_err(), "{calls:?} -> {result:?}");
+            assert!(calls.iter().all(|(m, _)| !m.starts_with("turn/") || m == "turn/start"), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn only_json_rpc_errors_count_as_rejections() {
+        assert!(rejected(&json!({"code":-32600,"message":"no"}).to_string()));
+        assert!(!rejected("Codex discovery timed out"));
+        assert!(!rejected(&json!({"message":"no code"}).to_string()));
+    }
+
     use std::{io, process::{Command, Stdio}};
 
     #[test]

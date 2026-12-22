@@ -29,6 +29,8 @@ var dialog: Window
 var last_revision := -1
 var next_inventory_check := 0
 var starting := true
+var _topology: Array = []
+var _topology_generation := -1
 
 static func available(host: Node) -> bool:
 	if host.get_window().has_meta(&"monitor_subtabs"): return true
@@ -55,7 +57,6 @@ static func toggle(host: Node) -> void:
 		window.get_meta(&"monitor_subtabs").stop()
 		return
 	if not available(host): return
-	if window.has_meta(&"monitor_extension"): window.get_meta(&"monitor_extension").stop()
 	var group: Node = load("res://scenes/MonitorSubtabs.gd").new()
 	window.add_child(group)
 	group.start(host, Desktop.owner_of(host))
@@ -69,6 +70,8 @@ func start(host: Node, client: Node) -> void:
 		client.subtab_window_slots.clear()
 	assignments = client.subtab_window_slots
 	client.subtab_camera_workspace = workspace
+	_topology = app.current_display_topology()
+	_topology_generation = app._display_topology_generation
 	screens.append(owner.current_screen)
 	for i in DisplayServer.get_screen_count():
 		if i != owner.current_screen: screens.append(i)
@@ -85,6 +88,9 @@ func start(host: Node, client: Node) -> void:
 			stop()
 			return
 	if stopping: return
+	if _topology_changed():
+		stop(true)
+		return
 	_read_layout()
 	active = maxi(0, family_of(selected))
 	starting = false
@@ -109,7 +115,12 @@ func _session_changed(client: Node) -> void:
 		following.erase(client)
 		if session != workspace: switching_session = true
 		elif not switching_session and client != clients[primary]:
-			client.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot_for(clients.find_key(client)) + 1)
+			var index: Variant = clients.find_key(client)
+			if index != null:
+				client.presentation_tabs = View.tabs(clients[primary].connection.topology.workspace_state, slot_for(int(index)) + 1)
+				if not families.is_empty() and client.connection.session_view_ready(workspace):
+					client.topology_signature = ""
+					client._refresh(view_id(active, slot_for(int(index))))
 		return
 	if stopping or session == workspace: return
 	if client.connection.session_restored:
@@ -126,9 +137,11 @@ func _select_workspace(session: String) -> void:
 	failed_follows.clear()
 	failed_resize.clear()
 	last_revision = -1
+	next_inventory_check = 0
 	for other in clients.values():
 		other.subtab_cameras.clear()
 		other.subtab_camera_workspace = session
+	_follow_windows()
 
 func _follow_session(client: Node, session: String, attempt: Array) -> void:
 	following[client] = session
@@ -163,21 +176,34 @@ func _update_session() -> void:
 		resizing_session = false
 		if stopping: return
 		if reply.get("type") == "error":
+			if workspace != attempt[0] or connection.transport_generation != attempt[1] or not connection.session_view_ready(workspace):
+				return
+			if connection.topology.get("workspace_state", {}).get("revision") != attempt[2]:
+				return
 			failed_resize = attempt
 			push_warning(str(reply.message))
-			var unchanged: bool = workspace == attempt[0] and connection.connected and connection.topology.get("workspace_state", {}).get("revision") == attempt[2]
-			if unchanged and connection.available_sessions.any(func(row): return row.id == previous_workspace):
+			if connection.available_sessions.any(func(row): return row.id == previous_workspace):
 				_select_workspace(previous_workspace)
 				previous_workspace = "" # A rejected fallback must not switch the group back again.
+			else:
+				# Keep presenting the destination's available slots after the failed resize.
+				switching_session = false
 		return
 	switching_session = false
 	families.clear()
 	_read_layout()
-	active = maxi(0, family_of(clients[primary].host.workspace_layout.active)) if is_instance_valid(clients[primary].host) else 0
-	for client in clients.values():
+	var preferred: int = clients[primary].view_state.active_tab(connection)
+	if preferred < 0 and snapshot.get("active") != null:
+		preferred = int(snapshot.active)
+	if preferred < 0 and is_instance_valid(clients[primary].host):
+		preferred = clients[primary].host.workspace_layout.active
+	active = maxi(0, family_of(preferred))
+	for i in windows:
+		var client: Node = clients[i]
 		if not client.connection.session_view_ready(workspace): continue
+		var tab := -1 if families.is_empty() else view_id(active, slot_for(i))
 		client.topology_signature = ""
-		client._refresh()
+		client._refresh(tab)
 	_refresh_slots()
 
 ## The main Godot window owns the dock and cannot be freed independently.
@@ -233,12 +259,15 @@ func close_view(window: Window) -> void:
 		stop()
 
 func _open_slot(slot: int) -> void:
+	var screen_count := DisplayServer.get_screen_count()
+	if screen_count <= 0: return
 	var window := Window.new()
 	window.visible = false
 	window.force_native = true
 	window.set_meta(&"monitor_dock_state_path", "")
 	window.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
-	var screen: int = screens[slot] if slot < screens.size() else screens[0]
+	var raw_screen: int = screens[slot] if slot < screens.size() else screens[0]
+	var screen := clampi(raw_screen, 0, screen_count - 1)
 	var usable := DisplayServer.screen_get_usable_rect(screen)
 	window.size = Vector2i(Vector2(usable.size) * 0.8)
 	window.position = usable.position + (usable.size - window.size) / 2
@@ -373,12 +402,24 @@ func _refresh_slots() -> void:
 				peer.host.select_workspace(tab, true)
 			peer.host.workspace_view.tab_bar._queue_refresh()
 
+func _topology_changed() -> bool:
+	if app != null and _topology_generation >= 0 and app._display_topology_generation != _topology_generation:
+		return true
+	var current: Array = app.current_display_topology() if app != null else []
+	return current != _topology
+
 func _process(_delta: float) -> void:
-	if starting or stopping or transferring or Time.get_ticks_msec() < next_inventory_check: return
-	next_inventory_check = Time.get_ticks_msec() + 150
-	if screens.size() != DisplayServer.get_screen_count():
-		stop()
+	if stopping: return
+	if app != null and _topology_generation >= 0 and app._display_topology_generation != _topology_generation:
+		stop(true)
 		return
+	var now := Time.get_ticks_msec()
+	if now >= next_inventory_check and _topology_changed():
+		stop(true)
+		return
+	if starting or transferring: return
+	if not switching_session and now < next_inventory_check: return
+	next_inventory_check = now + 150
 	_follow_windows()
 	if switching_session:
 		_update_session()
@@ -520,14 +561,16 @@ func move_group(host: Node, key: String, target: int, placement := {}, anchor :=
 		clients[i]._refresh(tab)
 	_refresh_slots()
 
-func stop() -> void:
+func stop(topology_changed := false) -> void:
 	if stopping: return
 	stopping = true
-	while transferring: await get_tree().process_frame
+	if not topology_changed:
+		while transferring: await get_tree().process_frame
 	_store_cameras()
 	if is_instance_valid(dialog): dialog.queue_free()
 	for i in windows:
 		var window: Window = windows[i]
+		if not is_instance_valid(window): continue
 		window.remove_meta(&"monitor_subtabs")
 		if i != primary:
 			clients[i].presentation_tabs.clear()
@@ -542,3 +585,5 @@ func stop() -> void:
 	var peer: Node = clients[primary]
 	peer.topology_signature = ""
 	peer._refresh.call_deferred()
+	if is_instance_valid(app):
+		app.recover_window_reachability()

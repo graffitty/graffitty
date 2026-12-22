@@ -464,13 +464,12 @@ impl CopyMode {
         if let Some(visual) = self.visual.as_mut() {
             visual.anchor = self.text.clamp(vt, visual.anchor);
         }
-        if let Some(search) = self.search.as_mut() {
+        if self.prompt.as_ref().is_some_and(|p| p.flash) {
+            self.update_prompt(vt);
+        } else if let Some(search) = self.search.as_mut() {
             search.matches = self
                 .text
                 .search_keywords(vt, &search.regex, search.whole_keyword);
-        }
-        if self.prompt.as_ref().is_some_and(|p| p.flash) {
-            self.update_prompt(vt);
         }
         self.sync(vt);
     }
@@ -1632,8 +1631,9 @@ impl CopyMode {
         if self.prompt.as_ref().is_some_and(|p| p.flash) {
             if let Key::Char(c) = input.key
                 && !input.ctrl
-                && let Some((target, _, _)) =
-                    self.flash_labels.iter().find(|(_, _, label)| *label == c)
+                && let Some((target, _, _)) = self.flash_labels.iter().find(|(_, _, label)| {
+                    *label == c || flash::jamo_label_key(c) == Some(*label)
+                })
             {
                 return self.accept_flash(vt, *target);
             }
@@ -1781,8 +1781,13 @@ impl CopyMode {
     ) -> Option<String> {
         let (mut start, mut end) = (a.min(b), a.max(b));
         let mut span = span;
-        if span == Span::Exclusive && end.y > start.y && end.x == 0 {
+        if span == Span::Exclusive
+            && end.y > start.y
+            && end.x == 0
+            && !self.text.wrapped(vt, end.y - 1)
+        {
             // Vim's exclusive-linewise and exclusive-line rules (:h exclusive).
+            // Column 0 of a soft-wrapped row is still inside its line.
             end.y -= 1;
             if start <= self.text.first_non_blank(vt, start.y) {
                 span = Span::Lines;
@@ -2442,6 +2447,9 @@ impl Text {
             return Some((a, b));
         }
         let (cells, index) = self.line_cells(vt, p);
+        if cells.is_empty() {
+            return None;
+        }
         let mut escaped = false;
         let mut quotes = Vec::new();
         for (i, (_, c)) in cells.iter().enumerate() {
@@ -3426,6 +3434,178 @@ mod tests {
     }
 
     #[test]
+    fn flash_two_set_hangul_matches_prefix_syllables_and_continuations() {
+        let mut vt = terminal(60, 4, "x 하 한 한글 하느 gks");
+        let mut m = CopyMode::new(&mut vt, (0, 0));
+
+        // `sgk` matches 하, 한, 한(in 한글), 하(in 하느), and literal `gk` in `gks`.
+        press(&mut m, &mut vt, "sgk");
+        assert!(m.wants_text());
+        let starts: Vec<u16> = m
+            .search
+            .as_ref()
+            .unwrap()
+            .matches
+            .iter()
+            .map(|(p, _)| p.x)
+            .collect();
+        // Cells: 0:'x', 1:' ', 2..3:'하', 4:' ', 5..6:'한', 7:' ', 8..9:'한',
+        // 10..11:'글', 12:' ', 13..14:'하', 15..16:'느', 17:' ', 18:'g', 19:'k', 20:'s'.
+        assert_eq!(starts, vec![2, 5, 8, 13, 18]);
+        assert!(
+            m.flash_labels.iter().all(|(_, _, c)| !"sS".contains(*c)),
+            "mid-syllable ㄴ ('s') continuation must not be assigned as a jump label"
+        );
+
+        // Narrowing with `s` (`sgks`) keeps 한, 한(in 한글), 하느, and literal gks, dropping 하.
+        press(&mut m, &mut vt, "s");
+        assert!(m.wants_text());
+        let starts: Vec<u16> = m
+            .search
+            .as_ref()
+            .unwrap()
+            .matches
+            .iter()
+            .map(|(p, _)| p.x)
+            .collect();
+        assert_eq!(starts, vec![5, 8, 13, 18]);
+        assert!(
+            m.flash_labels.iter().all(|(_, _, c)| !"rRmM".contains(*c)),
+            "next syllable initials/vowels ('r' for 글, 'm' for 느) must stay excluded"
+        );
+
+        // Narrowing with `r` (`sgksr`) selects 한글 only, and highlights both syllables.
+        press(&mut m, &mut vt, "r");
+        assert_eq!(
+            m.search.as_ref().unwrap().matches,
+            vec![(Pos::new(8, 0), Pos::new(11, 0))]
+        );
+        let (target, _, label) = m.flash_labels[0];
+        assert_eq!(target, Pos::new(8, 0));
+        m.key(&mut vt, Input::char(label));
+        assert!(!m.wants_text());
+        assert_eq!(m.cursor, Pos::new(8, 0));
+
+        // Streaming across syllable boundary: `sgksm` jumps to 하느.
+        press(&mut m, &mut vt, "gg0sgksm");
+        assert_eq!(
+            m.search.as_ref().unwrap().matches,
+            vec![(Pos::new(13, 0), Pos::new(16, 0))]
+        );
+        press(&mut m, &mut vt, "<CR>");
+        assert_eq!(at(&m), (13, 0));
+
+        // Direct Korean `하` matches both 하 and 한, but never literal ASCII `gks`.
+        press(&mut m, &mut vt, "gg0s하");
+        let starts: Vec<u16> = m
+            .search
+            .as_ref()
+            .unwrap()
+            .matches
+            .iter()
+            .map(|(p, _)| p.x)
+            .collect();
+        assert_eq!(starts, vec![2, 5, 8, 13]);
+
+        // Direct Korean `한` matches 한 (and 하느 stream), never 하 or literal ASCII `gks`.
+        press(&mut m, &mut vt, "<Esc>s한");
+        let starts: Vec<u16> = m
+            .search
+            .as_ref()
+            .unwrap()
+            .matches
+            .iter()
+            .map(|(p, _)| p.x)
+            .collect();
+        assert_eq!(starts, vec![5, 8, 13]);
+
+        // Mid-syllable vowel `k` does not match inside 하 or 한.
+        press(&mut m, &mut vt, "<Esc>sk");
+        assert_eq!(
+            m.search.as_ref().unwrap().matches,
+            vec![(Pos::new(19, 0), Pos::new(19, 0))]
+        );
+    }
+
+    #[test]
+    fn flash_hangul_jump_tracks_reflow_after_resize() {
+        let mut vt = terminal(24, 5, "abcdefghij 한글");
+        let mut m = CopyMode::new(&mut vt, (0, 0));
+        press(&mut m, &mut vt, "sgksr");
+        let (original, _, _) = m.flash_labels[0];
+        assert_eq!(original, Pos::new(11, 0));
+
+        vt.resize(8, 5, 10, 20).unwrap();
+        m.refresh(&mut vt);
+        let [(target, cell, label)] = m.flash_labels.as_slice() else {
+            panic!("Expected one visible label after reflow");
+        };
+        let target = *target;
+        assert_eq!(target, Pos::new(3, 1));
+        assert!(cell.x < 8);
+        assert_eq!(*label, 'a');
+        m.key(&mut vt, Input::char('ㅁ'));
+        assert!(!m.wants_text());
+        assert_eq!(m.cursor, target);
+    }
+
+    #[test]
+    fn flash_hangul_compounds_smartcase_jamo_and_nfd() {
+        let mut vt = terminal(70, 4, "x 오 와 왜 외 일 읽 가 까 잇 있 Git ㅋㅋ 한");
+        let mut m = CopyMode::new(&mut vt, (0, 0));
+
+        // Compound vowel prefix `dh` matches 오, 와, 왜, 외; `dhk` narrows to 와.
+        press(&mut m, &mut vt, "sdh");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 4);
+        assert!(m.flash_labels.iter().all(|(_, _, c)| !"kKoOlL".contains(*c)));
+        press(&mut m, &mut vt, "k");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>");
+
+        // Compound final `dlf` matches 일 and 읽; `dlfr` narrows to 읽.
+        press(&mut m, &mut vt, "sdlf");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 2);
+        assert!(m.flash_labels.iter().all(|(_, _, c)| !"rR".contains(*c)));
+        press(&mut m, &mut vt, "r");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>");
+
+        // Smartcase: lowercase `rk` matches 가 and 까; `Rk` matches 까 only.
+        press(&mut m, &mut vt, "srk");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 2);
+        press(&mut m, &mut vt, "<Esc>sRk");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>");
+
+        // Smartcase for tense final: `dlt` matches 잇 and 있; `dlT` matches 있 only.
+        press(&mut m, &mut vt, "sdlt");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 2);
+        press(&mut m, &mut vt, "<Esc>sdlT");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>");
+
+        // Uppercase `G` matches literal `Git` only, not Hangul `ㅎ`.
+        press(&mut m, &mut vt, "sG");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>");
+
+        // Compatibility jamo `ㅋㅋ` matches `szz`, and jamo label jumps to target.
+        press(&mut m, &mut vt, "szz");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        let (target, _, label) = m.flash_labels[0];
+        assert_eq!(label, 'a');
+        m.key(&mut vt, Input::char('ㅁ'));
+        assert!(!m.wants_text());
+        assert_eq!(m.cursor, target);
+
+        // NFD Hangul `한` matches `sgks` and `sgk`.
+        press(&mut m, &mut vt, "gg0sgks");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+        press(&mut m, &mut vt, "<Esc>sgk");
+        assert_eq!(m.search.as_ref().unwrap().matches.len(), 1);
+    }
+
+    #[test]
     fn word_motions_follow_vim_classes() {
         let mut vt = terminal(40, 6, PROSE);
         let mut m = CopyMode::new(&mut vt, (0, 0));
@@ -3680,6 +3860,26 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_yanks_ending_at_a_soft_wrap_stay_characterwise() {
+        for (cursor, keys) in [((0, 0), "yw"), ((0, 1), "yb"), ((0, 1), "y0")] {
+            let mut vt = terminal(5, 3, "abcd efgh\r\nnext");
+            let mut m = CopyMode::new(&mut vt, cursor);
+            assert_eq!(
+                copied(press(&mut m, &mut vt, keys)).as_deref(),
+                Some("abcd "),
+                "{keys}"
+            );
+        }
+        // A hard line break still makes the same kind of motion linewise.
+        let mut vt = terminal(5, 3, "abcd\r\nefgh");
+        let mut m = CopyMode::new(&mut vt, (0, 1));
+        assert_eq!(
+            copied(press(&mut m, &mut vt, "yb")).as_deref(),
+            Some("abcd")
+        );
+    }
+
+    #[test]
     fn visual_newline_beyond_a_full_row_stays_on_the_renderable_grid() {
         let mut vt = terminal(3, 2, "abc\r\n");
         let mut m = CopyMode::new(&mut vt, (0, 0));
@@ -3833,5 +4033,28 @@ mod tests {
         m.find_text(&mut vt, "a.b", true);
         assert_eq!(at(&m), (0, 0));
         assert_eq!(m.find_text(&mut vt, "A.B", false), 0, "case-sensitive");
+    }
+
+    #[test]
+    fn visual_around_quote_on_empty_line_is_a_noop() {
+        let mut vt = terminal(20, 4, "hello\r\n\r\nworld");
+        for quote in ['"', '\'', '`'] {
+            let keys = format!("Va{quote}");
+            let mut m = CopyMode::new(&mut vt, (0, 1));
+            assert_eq!(
+                press(&mut m, &mut vt, &keys),
+                [Effect::None, Effect::None, Effect::None]
+            );
+            assert_eq!(at(&m), (0, 1));
+            assert_eq!(m.visual.map(|v| v.kind), Some(VisualKind::Line));
+        }
+        let mut m = CopyMode::new(&mut vt, (0, 0));
+        press(&mut m, &mut vt, "vja\"");
+        assert_eq!(at(&m), (0, 1));
+        assert_eq!(m.visual.map(|v| v.kind), Some(VisualKind::Char));
+        let mut m = CopyMode::new(&mut vt, (0, 0));
+        press(&mut m, &mut vt, "<C-v>ja'");
+        assert_eq!(at(&m), (0, 1));
+        assert_eq!(m.visual.map(|v| v.kind), Some(VisualKind::Block));
     }
 }

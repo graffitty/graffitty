@@ -68,7 +68,7 @@ export function agents(): AgentRow[];
 
 export interface PaneInfo {
   key: string;
-  kind: "terminal" | "chromium";
+  kind: "terminal" | "chromium" | "model";
   title: string;
   focused: boolean;
 }
@@ -264,7 +264,7 @@ export function scrollTo(id: string, offset: { x?: number; y?: number }): { x: n
  * - `NewSession` and `ConnectServer`: `server`.
  * - `OpenServers`: no arguments.
  * - `FocusPane`: `key` and optional `host`.
- * - `FocusAgent`: `id`.
+ * - `FocusAgent`: `id` and optional `fit` to toggle Fit to Pane after focus.
  * - `PinAgent`: `id`, `pinned`.
  * - `MoveServer`: `server`, `index`.
  */

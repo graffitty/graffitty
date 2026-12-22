@@ -14,6 +14,7 @@ const RenderUpdates := preload("res://scenes/RenderUpdates.gd")
 ## Pointer input is un-projected through that camera into the canvas.
 const ScreenSpace := preload("res://scenes/ScreenSpace.gd")
 const Layout := preload('res://scenes/WorkspaceLayout.gd')
+const Ports := preload("res://scenes/GraphPorts.gd")
 const TypingPaneZoom := preload("res://scenes/TypingPaneZoom.gd")
 const BAR_HEIGHT := 36.0
 const HEADER_HEIGHT := 30.0
@@ -21,15 +22,6 @@ const HEADER_HEIGHT := 30.0
 const COMPACT_HEADER_THRESHOLD := 15.0
 const STATUS_STRIP_THRESHOLD := 24.0
 const Mods := preload("res://scenes/mods/ModService.gd")
-## Header drag handle that stays inside the frame so a window can be grabbed again.
-const GRAB_EXTENT := 80.0
-## Holding a dragged window's pointer in this band at the view's edge, for
-## EDGE_PAN_DELAY seconds, pans the view.
-const EDGE_PAN_BAND := 24.0
-const EDGE_PAN_DELAY := .25
-## Ease from rest to the cap after the dwell, in screen pixels per second.
-const EDGE_PAN_RAMP := .8
-const EDGE_PAN_MAX_SPEED := 800.0
 var host: Node
 var tab_bar: Control
 ## Clip fixed workspace overlays below the tabs without changing their
@@ -43,6 +35,24 @@ var foreground_root := Control.new()
 ## Windows, in sheet layout pixels. Its texture is the world sheet's texture.
 var canvas := SubViewport.new()
 var canvas_root := Control.new()
+var _pane_scene := ScenePaneStack.new()
+var _pane_members_dirty := true
+var _expanded_tile := ""
+var _expanded_tab := -1
+signal expansion_finished
+var _expansion_started_usec := -1
+var _expansion_key := ""
+var _expansion_from := Rect2()
+var _expansion_blur := 0.0
+var _expansion_start_blur := 0.0
+var _expansion_fraction := 1.0
+## Expand moved to a covered tile: the old sheet returns to its tile on the
+## same edge progress, under the new one. Each of the two keeps its own depth
+## start so neither changes tint on the first or last frame.
+var _expansion_previous := ""
+var _previous_from := Rect2()
+var _swap_depths := {}
+var _main_tiles: Array[String] = []
 var chromium_links := preload("res://scenes/WorkspaceChromiumLinks.gd").new()
 var agent_links := preload("res://scenes/AgentGraphOverlay.gd").new()
 ## Catches pointer input under the fixed chrome and forwards it into the canvas.
@@ -115,14 +125,21 @@ var _inspect_tween: Tween
 ## Overview decorations (Main View's outline, the selected panes' glow) fade
 ## out while a fit flies into Main View, reaching zero as it lands.
 var overview_fade := 1.0
-## A fit to Main View that reflows this window's main area: holds the frame on
+## A fit to Main View that reflows this window's Main View: holds the frame on
 ## screen, then stretches the reflowed workspace (FitReflowTransition).
 var _fit_reflow: Control
 var _fit_return: Dictionary = { }
-var _main_magnet_held := false
-var _main_magnet_raw_center := Vector2.ZERO
-var _main_magnet_raw_zoom := 1.0
-var _main_magnet_input_ms := 0
+var _main_nav: RefCounted = ClassDB.instantiate("SceneMainDetent")
+var _inspection: RefCounted = ClassDB.instantiate("SceneInspection")
+## The fits' tween steps on the dock slide's clock (motion::SlideClock): a
+## late frame advances the camera at most one paced frame (_pace_inspection).
+var _inspect_clock: RefCounted = ClassDB.instantiate("SlideClock")
+## The tween's seconds when the clock started (-1: not yet), and the process
+## seconds since then.
+var _inspect_clock_from := -1.0
+var _inspect_clock_time := 0.0
+## Main View outline and selection glow (scene-core workspace_outline).
+var outline_spec: Dictionary = ClassDB.instantiate("SceneWorkspaceOutline").spec()
 var moving := ""
 var toolbar := HBoxContainer.new()
 var tile_button: Button
@@ -133,6 +150,9 @@ var main_button: Button
 var boundary := Panel.new()
 var layout_preview := preload("res://scenes/WorkspaceDropPreview.gd").new()
 var preview_plan: Dictionary = { }
+## preview_window_move()'s arguments for preview_plan, the point as shown: a
+## tile slide re-targets it each frame.
+var _preview_args: Array = []
 var tile_resize: Dictionary = { }
 var pane_physics := preload("res://scenes/WorkspacePhysics.gd").new()
 var physics_tab := -1
@@ -186,7 +206,7 @@ func _ready() -> void:
 	pointer.gui_input.connect(_forward_pointer)
 	pointer.mouse_entered.connect(_pointer_entered)
 	pointer.mouse_exited.connect(_pointer_left)
-	if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+	if OS.has_feature("macos") or preload("res://scenes/input/InteractionProfile.gd").touch_controls():
 		mobile_pointer = preload("res://scenes/input/MobilePointer.gd").new()
 		mobile_pointer.view = self
 		add_child(mobile_pointer)
@@ -249,11 +269,13 @@ func _ready() -> void:
 	drop_hint.hide()
 	# This border lives on the sheet, so its dimensions track the OS window.
 	boundary.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# Only the canvas draws it, never a tab switch's live views.
+	boundary.visibility_layer = MAIN_OUTLINE_LAYER
 	boundary.hide()
 	var border := StyleBoxFlat.new()
 	border.bg_color = Color(0, 0, 0, 0)
-	border.border_color = Color("8ecaff")
-	border.set_border_width_all(4)
+	border.border_color = outline_spec.tint
+	border.set_border_width_all(int(outline_spec.main_view_width))
 	boundary.add_theme_stylebox_override("panel", border)
 	canvas_root.add_child(boundary)
 	canvas_root.move_child(boundary, 0)
@@ -269,7 +291,7 @@ func _ready() -> void:
 	if tile_button != null:
 		tile_button.toggle_mode = true
 		tile_button.text = "Tile"
-		tile_button.tooltip_text = "Tile windows inside the main area; stashed windows stay free"
+		tile_button.tooltip_text = "Tile windows inside Main View; stashed windows stay free"
 		tile_button.pressed.connect(toggle_tiling)
 	if split_right_button != null:
 		split_right_button.icon = split_icon(false)
@@ -283,7 +305,7 @@ func _ready() -> void:
 		overview_button.text = "Overview"
 		overview_button.pressed.connect(show_overview)
 	if main_button != null:
-		main_button.text = "Fit to main area"
+		main_button.text = "Fit to Main View"
 		main_button.pressed.connect(fit_to_main_area)
 	toolbar.visible = toolbar.get_child_count() > 0
 	canvas_root.add_child(layout_preview)
@@ -311,7 +333,7 @@ func _sync_foreground_clip() -> void:
 	foreground_root.position = -area.position
 	foreground_root.size = size
 	toolbar.position.y = area.position.y + 4.0
-	_links_dirty = true
+	_dirty_links(&"clip")
 	_invalidate_headers()
 
 
@@ -344,7 +366,7 @@ func dividers_at(point: Vector2, touch := false) -> Array[Dictionary]:
 		return result
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
 	var tree: Dictionary = group.get("tree", { })
-	if not tree.get("tiling", false):
+	if not tree.get("tiling", false) or not _expansion_key.is_empty():
 		return result
 	var over := window_at(point)
 	if (
@@ -354,6 +376,8 @@ func dividers_at(point: Vector2, touch := false) -> Array[Dictionary]:
 			or Layout.find(tree, over).get("graph_floating", false)
 			# The header (title and buttons) wins over the divider grip, which grows with zoom.
 			or panes[over].header.covers(canvas_root.get_global_transform() * point)
+			# Presentation keeps the pane's top strip for its exit pull-down.
+			or panes[over].reserves_presentation_top(panes[over].get_transform().affine_inverse() * point, touch)
 		)
 	):
 		return result
@@ -461,17 +485,96 @@ func _update_tile_resize(point: Vector2) -> void:
 	refresh()
 
 
-func _refresh_after_resize() -> void:
+## `reset_camera`: the viewport changed, so the navigation camera starts over
+## at its new size. A dock refit keeps the viewport, and the camera keeps its
+## typing zoom, lean and framing; its next advance takes the docks' area
+## (follow and visible rects). Resetting them made a Main View the navigation
+## camera frames (another client's area) jump on Cmd+B while typing.
+func _refresh_after_resize(reset_camera := true) -> void:
 	if not is_inside_tree(): return
 	# Container sizes and chrome settle after the resize signal. Refit using
 	# those final dimensions, even while an unfocused world's animation sleeps.
+	var passes := _refresh_passes
+	# The refit below moves the camera: the graph syncs once, after it.
+	_links_after_refit = true
 	refresh()
-	if host == null or not is_instance_valid(host.world): return
+	_links_after_refit = false
+	var laid_out := _refresh_passes != passes
+	# Laid out with the newest docks: a queued dock refresh is done.
+	if laid_out: _dock_refresh = DOCK_IDLE
+	if host == null or not is_instance_valid(host.world):
+		if laid_out: _sync_links_after_refresh()
+		return
 	var world: Node = host.world
-	if world.navigation_camera != null:
+	if reset_camera and world.navigation_camera != null:
 		world.navigation_camera.reset(canvas_size())
 	world._fit_uv_basis()
 	world._apply_camera_fx()
+	if laid_out: _sync_links_after_refresh()
+
+
+## No dock refresh queued; a plain refresh(); a _refresh_after_resize().
+enum { DOCK_IDLE, DOCK_REFRESH, DOCK_REFIT }
+## The dock refresh queued for this frame, if any.
+var _dock_refresh := DOCK_IDLE
+## Refreshes that got past refresh()'s guards.
+var _refresh_passes := 0
+## True while _refresh_after_resize() runs refresh(): it syncs the graph itself.
+var _links_after_refit := false
+
+## Dock changes (set_dock_insets, each slide frame's set_slide_insets) can
+## arrive several times in one frame. Queue one deferred refresh that reads
+## the newest docks when it runs; a refit request upgrades a plain one.
+## `after_process` (Cmd+B during a Zoom To Main): the slide's first frame
+## samples in this frame's process pass, after the deferred calls queued
+## before it ran; a refresh run then synced the graph twice in that frame.
+## While this view processes, the refresh waits for its _process and joins
+## the slide's; still before the tweens step and the frame draws.
+func _queue_dock_refresh(refit: bool, after_process := false) -> void:
+	_probe("dock_request")
+	var queued := _dock_refresh != DOCK_IDLE
+	_dock_refresh = maxi(_dock_refresh, DOCK_REFIT if refit else DOCK_REFRESH)
+	if queued: return
+	if after_process and is_processing():
+		_dock_refresh_after_process = true
+		# Should processing stop before the pass, the draw still lays out the docks.
+		if not RenderingServer.frame_pre_draw.is_connected(_run_held_dock_refresh):
+			RenderingServer.frame_pre_draw.connect(_run_held_dock_refresh, CONNECT_ONE_SHOT)
+		return
+	_defer_dock_refresh()
+
+## A queued dock refresh waits for this view's _process (_queue_dock_refresh).
+var _dock_refresh_after_process := false
+
+func _defer_dock_refresh() -> void:
+	_run_dock_refresh.call_deferred()
+
+## _process: the held dock refresh runs at the flush after the process pass,
+## with what the slide sampled before it (its process priority is lower).
+func _take_held_dock_refresh() -> void:
+	if not _dock_refresh_after_process: return
+	_dock_refresh_after_process = false
+	if _dock_refresh != DOCK_IDLE: _defer_dock_refresh()
+
+## frame_pre_draw, when no process pass took the held dock refresh.
+func _run_held_dock_refresh() -> void:
+	if not _dock_refresh_after_process: return
+	_dock_refresh_after_process = false
+	_run_dock_refresh()
+
+## refresh() got past its guards. It lays out the newest docks, so a queued
+## plain dock refresh has nothing left; a refit still runs.
+func _note_refresh_pass() -> void:
+	_refresh_passes += 1
+	_probe("refresh")
+	_probe_refresh_caller()
+	if _dock_refresh == DOCK_REFRESH: _dock_refresh = DOCK_IDLE
+
+func _run_dock_refresh() -> void:
+	var kind := _dock_refresh
+	_dock_refresh = DOCK_IDLE
+	if kind == DOCK_REFIT: _refresh_after_resize(false)
+	elif kind == DOCK_REFRESH: refresh()
 
 
 ## The canvas is this view as the resting camera frames it, in layout pixels:
@@ -583,16 +686,22 @@ func _displayed_camera_zoom(fallback: float) -> float:
 	# Its length already excludes the pane scale that WorkspacePane applies.
 	var center := pane.get_transform() * (pane.size * 0.5)
 	var radius := Vector2(32, 0)
-	var left: Vector2 = host.world.sheet_window_fraction(center - radius)
-	var right: Vector2 = host.world.sheet_window_fraction(center + radius)
+	var left: Vector2 = host.world.sheet_window_fraction(sheet_from_layout(center - radius))
+	var right: Vector2 = host.world.sheet_window_fraction(sheet_from_layout(center + radius))
 	var zoom := ((right - left) * size).length() / (2.0 * radius.x)
 	return zoom if is_finite(zoom) and zoom > 0.0 else fallback
 
 
 func update_raster_region() -> void:
+	var world: Node = host.world
+	# While a transition hides the live sheet, keep the current raster crop
+	# instead of resetting it to Main View and reallocating the hidden canvas.
+	if world != null and world.tab_fx_t >= 0.0 and raster_region.has_area():
+		# Hit-testing follows sheet_offset at once; so must the drawing.
+		if drawn_sheet_offset() != _mapped_sheet_offset or drawn_sheet_scale() != _mapped_sheet_scale: _map_canvas(raster_region)
+		return
 	var full := Rect2(Vector2.ZERO, canvas_size())
 	var region := full
-	var world: Node = host.world
 	if (
 		world != null
 		and world.fly_dur <= 0.0 and world.tab_fx_t < 0.0
@@ -623,23 +732,35 @@ func update_raster_region() -> void:
 	var previous_size := canvas.size
 	sync_canvas()
 	changed = changed or canvas.size != previous_size
-	var scale := full.size / region.size
-	var mapping := Transform2D(Vector2(scale.x, 0), Vector2(0, scale.y), -region.position * scale)
-	if not canvas.canvas_transform.is_equal_approx(mapping):
-		canvas.canvas_transform = mapping
+	_map_canvas(region)
 	if world != null and world.fx_mat != null:
 		world.set_workspace_render_region(
 			Rect2(region.position / full.size, region.size / full.size)
 		)
-	boundary.visible = main_boundary_visible()
+	boundary.visible = overview_fade > 0.0 if _inspect_tween != null else main_boundary_visible()
 	boundary.modulate.a = overview_fade
 	# Also supports custom worlds that publish their camera through this method.
-	_links_dirty = true
+	_dirty_links(&"raster")
 	_invalidate_headers()
 	if changed:
 		for pane in panes.values():
 			if pane.visible:
 				pane._resize_terminal_preview()
+
+
+## Layout points to texels of a canvas of `extent` showing sheet `region`,
+## where the sheet draws layout point p at p * `content_scale` + `offset`.
+static func canvas_mapping(region: Rect2, extent: Vector2, offset: Vector2, content_scale := 1.0) -> Transform2D:
+	var scale := extent / region.size
+	return Transform2D(Vector2(scale.x * content_scale, 0), Vector2(0, scale.y * content_scale), (offset - region.position) * scale)
+
+## Draws the layout under `region` (sheet pixels) into the canvas texture.
+func _map_canvas(region: Rect2) -> void:
+	var mapping := canvas_mapping(region, canvas_size(), drawn_sheet_offset(), drawn_sheet_scale())
+	_mapped_sheet_offset = drawn_sheet_offset()
+	_mapped_sheet_scale = drawn_sheet_scale()
+	if not canvas.canvas_transform.is_equal_approx(mapping):
+		canvas.canvas_transform = mapping
 
 
 func refresh() -> void:
@@ -655,12 +776,32 @@ func refresh() -> void:
 	if not tile_resize.is_empty() and host.workspace_layout.active != tile_resize.tab:
 		cancel_tile_resize()
 	_refreshing = true
-	var main_frame_changed := false
+	_note_refresh_pass()
+	var main_frame_changed := _keep_laid_corner()
+	var tile_sliding := false
 	if not overview:
 		var target := main_frame()
+		# A hold that no longer applies (another tab or window size, or an
+		# area this window lays out itself) ends: Main View frames afresh.
+		if not _camera_hold.is_empty() and not target.has("sheet_scale"):
+			_release_camera_hold()
+			target = main_frame()
+		# The owner's fixed area may change under the hold; an ownership
+		# change at rest keeps the hold while the area stays this one.
+		elif target.has("sheet_scale") and _shows_fixed_area(): _camera_hold.area = content_rect()
+		tile_sliding = target.get("tile_slide", false)
 		main_frame_changed = not navigation_center.is_equal_approx(target.center) or not is_equal_approx(navigation_zoom, target.zoom)
-		navigation_center = target.center
-		navigation_zoom = target.zoom
+		_show_main_frame(target)
+	else:
+		# A Zoom To Main following the docks lands on tiles already sliding.
+		var goal: Dictionary = _main_zoom_goal() if _main_zoom.get("follows", false) else {}
+		sheet_offset = goal.get("sheet_offset", Vector2.ZERO)
+		tile_sliding = goal.get("tile_slide", false)
+		# Navigated: a later slide starts from the Main View shown on return.
+		_shown_main = {}
+	# The sheet offset for this frame is set: a held pane drag stays under the
+	# pointer (set_window_rect's own refresh waits for this one).
+	_follow_held_drag()
 	_bind_projection_world()
 	if physics_typing and _typing_tab != host.workspace_layout.active:
 		_typing_timer.stop()
@@ -678,6 +819,7 @@ func refresh() -> void:
 			panes[key].texture.texture = null
 			panes[key].queue_free()
 			panes.erase(key)
+			_pane_members_dirty = true
 		else:
 			panes[key].visible = key in shown
 			# Hovering another tab hides a dragged pane. Without an OS pointer to
@@ -690,6 +832,7 @@ func refresh() -> void:
 			pane.host = host
 			pane.key = key
 			panes[key] = pane
+			_pane_members_dirty = true
 			canvas_root.add_child(pane)
 			pane.header_changed.connect(_invalidate_headers)
 			pane.item_rect_changed.connect(_invalidate_headers)
@@ -701,6 +844,8 @@ func refresh() -> void:
 		if host.is_terminal_pane(key) and not host.sessions.has(id) and host.world != null:
 			host.session_for(id, host.world)
 		panes[key].refresh()
+	# A live tab switch's departing panes are hidden now; they still draw.
+	_apply_live_switch_layers()
 	pane_rects.clear()
 	Layout.arrange(
 		group.get('tree', { }),
@@ -709,19 +854,29 @@ func refresh() -> void:
 		group.get("focused", ""),
 		moving,
 	)
-	var tiled_area := Layout.tiling_area(group.get('tree', { }), content_rect())
+	_sync_expansion(group.get("tree", {}))
+	_update_tile_slide(tile_sliding)
+	var tiled_area := Layout.tiling_area(group.get('tree', { }), _shown_area())
 	for key in pane_rects:
 		# Render the canonical position, including newly created neighbors above
 		# Main View. Clamping here overlaps them with their source and prevents
 		# focus navigation from seeing that they need to be revealed.
 		#
 		# Pointer moves still enforce reachability in set_window_rect().
-		panes[key].position = pane_rects[key].position
-		panes[key].size = pane_rects[key].size
+		var tiled := key in _main_tiles
+		panes[key].header.set_expansion(tiled, tiled and _main_tiles.size() > 1, key == _expanded_tile)
+		panes[key].position = shown_rect(key).position
+		panes[key].size = shown_rect(key).size
 		panes[key].refresh_background(group.get('tree', { }), tiled_area)
 		_apply_pane_zoom(key)
-		panes[key]._resize_terminal_preview()
-	_sync_chromium_links()
+		# A landing pane's column sorts again at the size it lands at: its
+		# last slide frame can stop within Godot's resize tolerance of it.
+		if key in _settling_tiles: panes[key].settle_layout()
+		# Resize a landing pane's grid once, after this refresh, at the
+		# laid-out size.
+		if key in _landed_tiles: panes[key]._resize_terminal_preview.call_deferred()
+		else: panes[key]._resize_terminal_preview()
+	_apply_expansion()
 	# One full-frame world behind every floating window. Never reset its
 	# anchors on refresh: that briefly shrank the PTY on every UI click.
 	host.world_container.visible = host.world != null
@@ -745,8 +900,8 @@ func refresh() -> void:
 		split_right_button.disabled = not can_split
 	if split_down_button != null:
 		split_down_button.disabled = not can_split
-	boundary.position = content_rect().position
-	boundary.size = content_rect().size
+	boundary.position = _shown_area().position
+	boundary.size = _shown_area().size
 	# Layout changes must update the canvas mapping even when the world's
 	# animation loop sleeps in an inactive window. Otherwise the old X/Y
 	# scale squeezes the entire workspace into the newly sized viewport.
@@ -759,6 +914,7 @@ func refresh() -> void:
 	if main_frame_changed and is_instance_valid(host.world):
 		host.world._apply_camera_fx()
 	update_raster_region()
+	_sync_links_after_refresh()
 	_update_compact_headers()
 	_update_monitor()
 	_refreshing = false
@@ -837,7 +993,7 @@ func _resource_status_changed(_data: Dictionary, key: String) -> void:
 
 
 func _agent_status_changed() -> void:
-	_links_dirty = true # Explicit edges can hide/reveal an ownership wire.
+	_dirty_links(&"agents") # Explicit edges can hide/reveal an ownership wire.
 	for key in status_strips:
 		if host.is_terminal_pane(key): _refresh_status(key)
 	for key in panes: _refresh_header_agent(key)
@@ -871,7 +1027,7 @@ func _update_header_hover(sheet_point: Vector2) -> void:
 	var hovered := window_at(sheet_point) if sheet_point.is_finite() else ""
 	if not hovered.is_empty():
 		var pane: Control = panes[hovered]
-		if (pane.get_transform().affine_inverse() * sheet_point).y >= pane.body.position.y:
+		if pane.get("presentation_mode") == true or (pane.get_transform().affine_inverse() * sheet_point).y >= pane.body.position.y:
 			hovered = ""
 	if hovered == _hovered_header: return
 	if panes.has(_hovered_header) and is_instance_valid(panes[_hovered_header]):
@@ -980,7 +1136,7 @@ func _piece_in_content(piece: PackedVector2Array, content: Rect2) -> bool:
 	for i in piece.size():
 		# Include edge midpoints for the curved world sheet.
 		for at: Vector2 in [piece[i], (piece[i] + piece[(i + 1) % piece.size()]) * 0.5]:
-			var point: Vector2 = host.world.sheet_window_fraction(at) * size if host.world != null and host.world.has_method("sheet_window_fraction") else at
+			var point: Vector2 = host.world.sheet_window_fraction(sheet_from_layout(at)) * size if host.world != null and host.world.has_method("sheet_window_fraction") else at
 			if not point.is_finite(): continue
 			if content.has_point(point) and point.x > content.position.x and point.y > content.position.y: return true
 			outline.append(point)
@@ -993,10 +1149,7 @@ func pane_in_content(key: String) -> bool:
 	var content := viewport_content_rect()
 	if not content.has_area(): return false
 	var shape := pane.get_transform() * _rect_outline(Rect2(Vector2.ZERO, pane.size))
-	var areas: Array[Rect2] = [content]
-	if is_inside_tree() and get_window().has_meta(&"monitor_extension"):
-		areas.append_array(get_window().get_meta(&"monitor_extension").visible_areas())
-	if not areas.any(func(area): return _piece_in_content(shape, area)): return false
+	if not _piece_in_content(shape, content): return false
 	var bounds := _polygon_bounds(shape)
 	var pieces: Array[PackedVector2Array] = [shape]
 	var overlapped := false
@@ -1015,7 +1168,7 @@ func pane_in_content(key: String) -> bool:
 	# Most panes have no overlapping siblings and need just the first projection.
 	if not overlapped: return true
 	for piece in pieces:
-		if areas.any(func(area): return _piece_in_content(piece, area)): return true
+		if _piece_in_content(piece, content): return true
 	return false
 
 
@@ -1025,24 +1178,45 @@ func _presentation_settled() -> bool:
 	return host.world.fly_dur <= 0.0 and host.world.tab_fx_t < 0.0
 
 
+## Headers and status strips lay out only while the presentation rests.
+## Push/Pull draws its tab switch live, so the switch alone does not count
+## as moving: arriving titles and strips stay shown in flight.
+func _layout_settled(for_transition: bool) -> bool:
+	return for_transition or _presentation_settled() \
+		or (host.world.fly_dur <= 0.0 and _live_tab_switch())
+
+
 func _update_compact_headers(for_transition := false) -> void:
 	if not is_inside_tree() or host == null or not is_instance_valid(host.world):
 		return
 	for key in status_strips.keys():
 		if not panes.has(key) or not is_instance_valid(panes[key]):
 			pane_status.erase(key)
-			status_strips[key].queue_free()
+			var parent: Node = status_strips[key].get_parent()
+			if parent is CanvasGroup: parent.queue_free()
+			else: status_strips[key].queue_free()
 			status_strips.erase(key)
 			_status_placements.erase(key)
 	for key in pane_titles.keys():
 		if not panes.has(key) or not is_instance_valid(panes[key]):
 			pane_titles[key].queue_free()
 			pane_titles.erase(key)
-	var settled: bool = for_transition or _presentation_settled()
+	var settled := _layout_settled(for_transition)
 	var navigation_transform := _status_navigation_transform()
 	for key in panes:
 		var pane: Control = panes[key]
 		if not is_instance_valid(pane) or not pane.is_node_ready():
+			continue
+		if key in _departing_panes:
+			# Hidden for the arriving tab, still drawn by the departing live
+			# view: hold its header as laid out. A redraw would blank it.
+			continue
+		if pane.get("presentation_mode") == true:
+			pane.header.visible = false
+			if pane_titles.has(key):
+				pane_titles[key].visible = false
+			if host.pane_focus != key and pane.has_method("_cancel_presentation_focus"):
+				pane._cancel_presentation_focus()
 			continue
 		# view_point falls back to sheet coordinates when a projection is unavailable.
 		# Validate layout here; only the title bounds need projecting.
@@ -1082,9 +1256,7 @@ func _update_compact_headers(for_transition := false) -> void:
 			title.set_meta("navigation", navigation)
 		# Header actions share the title's readable scale.
 		pane.header.scale = title.scale
-		var header_width := maxf(0, pane.size.x - 16) / title.scale.x
-		pane.header.set_available_width(header_width)
-		pane.header.size = Vector2(header_width, 30)
+		_layout_header_width(pane)
 		var title_height := title.get_theme_font("font").get_height(title.get_theme_font_size("font_size"))
 		if eligible: pane.set_compact_header(compact, title_height * title.scale.y)
 		var handle_rect: Rect2 = pane.title_handle_rect()
@@ -1095,6 +1267,7 @@ func _update_compact_headers(for_transition := false) -> void:
 		title.tooltip_text = pane.handle.tooltip_text
 		title.visible = eligible and pane.size.y >= title.position.y + title.size.y * title.scale.y \
 			and Rect2(Vector2.ZERO, size).intersects(title_screen_rect(title))
+		title.refresh_title_glass()
 		pane.handle.modulate.a = 0.0
 		# Reserve room locally; no inverse camera samples or PTY resizing needed.
 		var inset := 0.0
@@ -1104,15 +1277,20 @@ func _update_compact_headers(for_transition := false) -> void:
 			inset = maxf(inset, pane.header.size.y * pane.header.scale.y - pane.body.position.y)
 		pane.set_title_inset(inset)
 	_update_status_strips(for_transition)
+	_apply_live_switch_layers()
 
 
 ## Bake readable status placement in the deliberate navigation frame. The live
 ## camera then tilts, magnifies and blurs this canvas with the rest of the sheet.
+## Layout to screen through the camera and the sheet's content transform
+## (sheet_from_layout): status strips, headers and graph ports keep their
+## screen size when a held camera scales the content.
 func _status_navigation_transform() -> Transform2D:
 	var navigating := uses_navigation_camera()
-	var zoom := maxf(navigation_zoom, .01) if navigating else 1.0
-	var center := navigation_center if navigating else canvas_size() * .5
-	return _status_transform(center, zoom)
+	var zoom := maxf(world_camera_zoom(), .01) if navigating else 1.0
+	var center := world_camera_center() if navigating else canvas_size() * .5
+	var content := drawn_sheet_scale()
+	return _status_transform(center, zoom) * Transform2D(Vector2(content, 0), Vector2(0, content), drawn_sheet_offset())
 
 
 func _status_transform(center: Vector2, zoom: float) -> Transform2D:
@@ -1129,7 +1307,7 @@ func _update_status_strips(for_transition := false) -> void:
 		for key in status_strips:
 			_refresh_status(key)
 			_measure_status_strip(status_strips[key])
-	var settled: bool = for_transition or _presentation_settled()
+	var settled := _layout_settled(for_transition)
 	_layout_status_strips(_status_navigation_transform(), settled)
 
 
@@ -1153,22 +1331,23 @@ func _layout_status_strips(mapping: Transform2D, settled: bool) -> void:
 	var snapshot: Array = [host.world.get_instance_id(), host.world.active, mapping, bounds, settled]
 	# Only pane stacking affects occlusion. Raising a pane past paint-only
 	# siblings (for example while typing) must not invalidate status placement.
-	var pane_order: Array[String] = []
-	for child in canvas_root.get_children():
-		if _is_current_pane(child): pane_order.append(child.key)
-	snapshot.append(pane_order)
+	snapshot.append(_capture_pane_scene())
+	var displayed := _pane_scene.rectangles()
 	for key in panes:
 		var pane: Control = panes[key]
 		if not is_instance_valid(pane) or not pane.is_node_ready(): continue
 		var minimum: Vector2 = status_strips[key].get_combined_minimum_size() if status_strips.has(key) else Vector2.ZERO
-		snapshot.append([key, pane.get_rect(), pane.visible, pane.body.position.y, minimum, _has_session_status(key)])
+		snapshot.append([key, pane.visible, pane.body.position.y, minimum, _has_session_status(key)])
 	var port_rects: Array[Rect2] = []
 	for output in [false, true]:
-		for port: Control in agent_links.sockets(output).values():
+		var sockets: Dictionary = agent_links.sockets(output)
+		for socket: String in sockets:
+			var port: Control = sockets[socket]
 			if port.is_visible_in_tree():
 				# Use the socket's authored anchor and fixed hit-box offset. Its
 				# current screen position includes the temporary camera effects.
-				var anchor: Vector2 = port.get_meta("sheet_anchor")
+				# Mid-slide the port shows where its pane shows.
+				var anchor: Vector2 = agent_links.shown_anchor(Ports.node_id(socket), port.get_meta("sheet_anchor"))
 				var offset: Vector2 = port.get_meta("anchor_offset")
 				port_rects.append(Rect2(mapping * anchor + offset, port.size).grow(4))
 	snapshot.append(port_rects)
@@ -1180,14 +1359,14 @@ func _layout_status_strips(mapping: Transform2D, settled: bool) -> void:
 	var owners: Array[Rect2] = []
 	var previous: Array[Rect2] = []
 	var obstacles: Array[Rect2] = []
-	for pane in panes.values():
-		if is_instance_valid(pane) and pane.visible and pane.is_node_ready():
-			obstacles.append(mapping * pane.get_rect())
+	var exposed: Dictionary
+	for key in displayed:
+		if panes[key].is_node_ready(): obstacles.append(mapping * displayed[key])
 	for key in panes:
 		var pane: Control = panes[key]
 		if not is_instance_valid(pane) or not pane.is_node_ready(): continue
 		if status_strips.has(key): status_strips[key].modulate.a = 1.0
-		var show_status: bool = _has_session_status(key) and settled and pane.visible and pane.body.position.y * mapping.y.length() < STATUS_STRIP_THRESHOLD
+		var show_status: bool = _has_session_status(key) and settled and pane.visible and pane.get("presentation_mode") != true and pane.body.position.y * mapping.y.length() < STATUS_STRIP_THRESHOLD
 		if not show_status:
 			if status_strips.has(key): status_strips[key].hide()
 			continue
@@ -1196,16 +1375,14 @@ func _layout_status_strips(mapping: Transform2D, settled: bool) -> void:
 			strip.z_index = 6
 			canvas_root.add_child(strip)
 			status_strips[key] = strip
+			_update_strip_depth(key)
 			strip.minimum_size_changed.connect(_invalidate_headers)
 			_refresh_status(key)
 			# Measure now: placement below needs the strip's extent this frame.
 			_measure_status_strip(strip)
-		var header_center: Vector2 = pane.position + Vector2(pane.size.x * 0.5, HEADER_HEIGHT * 0.5)
-		var frame: Rect2 = mapping * pane.get_rect()
-		var on_screen: bool = (
-			Rect2(Vector2.ZERO, size).intersects(frame)
-			and window_at(header_center) == key
-		)
+		if exposed.is_empty(): exposed = _pane_scene.exposed_headers(HEADER_HEIGHT)
+		var frame: Rect2 = mapping * displayed.get(key, Rect2())
+		var on_screen := (exposed.has(key) or covered_tile(key)) and Rect2(Vector2.ZERO, size).intersects(frame)
 		var strip: Control = status_strips[key]
 		strip.visible = show_status and on_screen
 		if not strip.visible:
@@ -1264,9 +1441,10 @@ func _begin_status_motion(center: Vector2, zoom: float) -> void:
 		"placements": _status_placements.duplicate(true), "snapshot": _status_layout_snapshot.duplicate(true)}
 	_status_placements = placements
 	_status_layout_snapshot = snapshot
+	var displayed := _pane_scene.rectangles()
 	for key in end:
-		if not panes.has(key): continue
-		var owner: Rect2 = panes[key].get_rect()
+		if not displayed.has(key): continue
+		var owner: Rect2 = displayed[key]
 		var to: Dictionary = end[key]
 		var from: Dictionary = start.get(key, {"visible": false, "alpha": 0.0})
 		if not from.visible and not to.visible: continue
@@ -1297,7 +1475,7 @@ func _animate_status_motion(weight: float) -> void:
 		strip.visible = weight < 1.0 or item.visible
 		var alpha := lerpf(item.from_alpha, item.to_alpha, weight)
 		_status_motion.alpha[key] = alpha
-		strip.modulate.a = 0.0 if host.world.tab_fx_t >= 0.0 else alpha
+		strip.modulate.a = 0.0 if host.world.tab_fx_t >= 0.0 and not _live_tab_switch() else alpha
 
 
 func _finish_inspection(main_view: bool) -> void:
@@ -1308,6 +1486,7 @@ func _finish_inspection(main_view: bool) -> void:
 		_status_layout_snapshot = _status_motion.snapshot
 	_status_motion = {}
 	_inspect_tween = null
+	_main_zoom = {}
 	var claim := _claim_on_main and main_view
 	_claim_on_main = false
 	if main_view: show_main(true)
@@ -1407,7 +1586,7 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 		"main": was_main,
 	}
 	# A fresh session may already be fitted. Give its first toggle a useful
-	# return view instead of animating from Main Area back to Main Area.
+	# return view instead of animating from Main View back to Main View.
 	if (
 		not fallback.is_empty() and navigation_center.distance_to(target.center) < 1.0
 		and absf(navigation_zoom - target.zoom) < 0.001
@@ -1418,15 +1597,20 @@ func _toggle_fit_frame(key: String, rect: Rect2, target: Dictionary, fallback: D
 	_animate_fit(target.center, target.zoom, target.main)
 
 
-## Godot's fit animation. Landing on Main View with a new main area for this
+## Godot's fit animation. Landing on Main View with a new Main View for this
 ## window (it claims one there) first holds the frame on screen, as Cmd+B
 ## does: no half-reflowed frame ever shows.
 func _animate_fit(target_center: Vector2, target_zoom: float, main_view: bool) -> void:
 	var backend: RefCounted = host.session_backend
+	var shown := _world_page_and_lens() if main_view and _world_reads_page() else {}
+	# Main View takes the area docks left after a toggle while navigated.
+	if main_view: _camera_docks.release_layout()
 	if main_view and backend != null and backend.has_method("main_refit_needed") and backend.main_refit_needed(host):
 		_hold_fit_reflow()
 		return
+	_world_before_main = shown
 	_animate_inspection(target_center, target_zoom, main_view)
+	_world_before_main = {}
 
 
 ## Captures the frame on screen, claims Main View's new area, and animates
@@ -1435,14 +1619,35 @@ func _hold_fit_reflow() -> void:
 	_end_fit_reflow()
 	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
 	const Layers := preload("res://scenes/WorkspaceLayers.gd")
-	var on_screen := FitReflow.screen_rect(self, content_rect())
+	var anchor := _fit_anchor()
 	var layer: CanvasLayer = Layers.for_window(get_window()).create_layer(Layers.Order.WORKSPACE_HOLD)
 	var transition: Control = FitReflow.new()
 	layer.add_child(transition)
 	_fit_reflow = transition
 	transition.captured.connect(_claim_fit_area)
-	transition.resumed.connect(_animate_reflowed_fit.bind(transition, on_screen))
+	transition.resumed.connect(_animate_reflowed_fit.bind(transition, anchor))
 	transition.begin(self, _workspace_bounds())
+
+
+## What a fit's reflow keeps in place, as the frame on screen shows it: the
+## focused pane's top-left (`key`), and Main View's centre for when that pane
+## is gone after the reflow. `at` in view coordinates; `scale` in screen
+## pixels per canvas pixel.
+func _fit_anchor() -> Dictionary:
+	var key: String = host.pane_focus
+	var center := content_rect().get_center()
+	var anchor := {"key": key if pane_rects.has(key) else "", "area_at": view_point(center), "area_scale": _drawn_scale(center)}
+	if not anchor.key.is_empty():
+		# Where the pane shows: mid-slide, its tile's shown corner.
+		var corner: Vector2 = shown_rect(key).position
+		anchor.at = view_point(corner)
+		anchor.scale = _drawn_scale(corner)
+	return anchor
+
+
+## Screen pixels per canvas pixel where the camera draws canvas `point`.
+func _drawn_scale(point: Vector2) -> float:
+	return (view_point(point + Vector2(100, 0)) - view_point(point)).length() / 100.0
 
 
 ## Claims need Main View; the camera stays where it is until the reflow.
@@ -1453,17 +1658,22 @@ func _claim_fit_area() -> void:
 	overview = was_overview
 
 
-## The reflow is in: start the camera over the reflowed area where the old one
-## was on screen, stretched to its old shape, and animate both to Main View.
-func _animate_reflowed_fit(transition: Control, on_screen: Rect2) -> void:
+## The reflow is in: start the camera with the anchor (the focused pane's
+## top-left) where the held frame shows it, at the same scale, and animate to
+## Main View. The held frame fades out over it (FitReflowTransition).
+func _animate_reflowed_fit(transition: Control, anchor: Dictionary) -> void:
 	if transition != _fit_reflow: return
-	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
 	var area := content_rect()
 	var main := main_frame()
-	_place_camera_over(area, on_screen)
-	var shown := FitReflow.screen_rect(self, area)
-	transition.area = area
-	transition.factor = on_screen.size / shown.size.max(Vector2.ONE) if shown.has_area() else Vector2.ONE
+	var pane: bool = pane_rects.has(anchor.key)
+	var point: Vector2 = shown_rect(anchor.key).position if pane else area.get_center()
+	var at: Vector2 = anchor.at if pane else anchor.area_at
+	var scale: float = anchor.scale if pane else anchor.area_scale
+	_place_camera_on(point, at, scale)
+	transition.anchor = point
+	transition.anchor_key = anchor.key if pane else ""
+	transition.captured_point = get_global_rect().position + at
+	transition.captured_scale = scale
 	transition.sample(0.0)
 	# The toggle's Main endpoint is the reflowed one.
 	var target: Dictionary = _fit_return.get("target", {})
@@ -1475,19 +1685,17 @@ func _animate_reflowed_fit(transition: Control, on_screen: Rect2) -> void:
 	_animate_inspection(main.center, main.zoom, true)
 
 
-## Moves the camera so the canvas rect `area` has `on_screen`'s centre and
-## mean scale; the stretch corrects the aspect.
-func _place_camera_over(area: Rect2, on_screen: Rect2) -> void:
-	const FitReflow := preload("res://scenes/FitReflowTransition.gd")
-	var mean := sqrt(on_screen.get_area() / maxf(area.get_area(), 1.0))
+## Moves the camera so it draws canvas `point` at `at` (view coordinates),
+## `scale` screen pixels per canvas pixel. A 3D world's projection needs a
+## few rounds.
+func _place_camera_on(point: Vector2, at: Vector2, scale: float) -> void:
+	if not (scale > 0.0) or not at.is_finite(): return
 	for i in 3:
-		var shown := FitReflow.screen_rect(self, area)
-		var actual := sqrt(shown.get_area() / maxf(area.get_area(), 1.0))
-		if actual > 0.0 and is_finite(actual): navigation_zoom *= mean / actual
+		var actual := _drawn_scale(point)
+		if actual > 0.0 and is_finite(actual): navigation_zoom *= scale / actual
 		_apply_navigation()
-		shown = FitReflow.screen_rect(self, area)
-		var scale := shown.size.x / maxf(area.size.x, 1.0)
-		if scale > 0.0 and is_finite(scale): navigation_center += (shown.get_center() - on_screen.get_center()) / scale
+		actual = _drawn_scale(point)
+		if actual > 0.0 and is_finite(actual): navigation_center += (view_point(point) - at) / actual
 		_apply_navigation()
 
 
@@ -1520,6 +1728,8 @@ func reveal_navigation_target(key: String, instant := false) -> void:
 	# target is already readable at the current animation sample.
 	_cancel_inspect()
 	var main := main_frame()
+	# A held camera's Main View, in layout coordinates: its content's fit.
+	if main.has("sheet_scale"): main = main.slid
 	# Use deliberate navigation zoom, not transient typing magnification. Main
 	# framing depends on current geometry/zoom, never how the camera got here.
 	var stable := {"center": navigation_center, "zoom": navigation_zoom} if overview else main
@@ -1531,7 +1741,8 @@ func reveal_navigation_target(key: String, instant := false) -> void:
 		else: _animate_inspection(main.center, main.zoom, true)
 		return
 	var center := canvas_point_at(size * 0.5)
-	var zoom: float = maxf((host.world._navigation_camera_zoom() if uses_navigation_camera() else host.world.fx_cam_zoom * host.world.gesture_zoom) if host.world != null else 1.0, 0.01)
+	# The world's zoom in layout pixels (see drawn_sheet_scale).
+	var zoom: float = maxf((host.world._navigation_camera_zoom() if uses_navigation_camera() else host.world.fx_cam_zoom * host.world.gesture_zoom) * drawn_sheet_scale() if host.world != null else 1.0, 0.01)
 	# Work in layout pixels, independent of transient tilt and pane animation.
 	var viewport: Rect2 = workspace_region().canvas_rect(center, zoom)
 	var cursor := Rect2()
@@ -1588,9 +1799,7 @@ func pan_after_close(key: String, origin: Dictionary) -> void:
 	# every later animation instead of returning to the main framing.
 	if not origin.overview and content_rect().grow(1.0).encloses(pane_rects[key]):
 		overview = false
-		var main := main_frame()
-		navigation_center = main.center
-		navigation_zoom = main.zoom
+		_show_main_frame(main_frame())
 		_apply_navigation()
 		return
 	if origin.overview:
@@ -1612,19 +1821,291 @@ static func fit_frame(rect: Rect2, visible: Rect2, viewport_size: Vector2, cover
 		viewport_size.x - visible.end.x, viewport_size.y - visible.end.y))
 	return region.fit(rect, coverage)
 
+## Main View: the camera centre and zoom. `content` and `region` (the top-left
+## corners of the content and of the area the docks leave) let a slide that
+## starts or reverses later continue from this frame.
 func main_frame() -> Dictionary:
-	return workspace_region().fit(content_rect())
+	if _main_zoom.get("follows", false): return _main_zoom_goal()
+	return _main_frame_for(content_rect())
+
+## main_frame() for Main View's area `area`.
+func _main_frame_for(area: Rect2) -> Dictionary:
+	var slid := _slid_main_frame(area)
+	if _camera_held():
+		# Another owner's fixed area with the camera held: the content takes
+		# Main View's fit to the docks' area, at rest and mid-slide, even
+		# where that fit rests unscaled at the window centre.
+		var held := Vector3(_camera_hold.center.x, _camera_hold.center.y, _camera_hold.zoom)
+		var content: Vector3 = Layout._core().held_camera_content(held, Vector3(slid.center.x, slid.center.y, slid.zoom))
+		return {"center": _camera_hold.center, "zoom": _camera_hold.zoom, "content": slid.content, "region": slid.region,
+				"slid": slid, "sheet_offset": Vector2(content.x, content.y), "sheet_scale": content.z}
+	if _local_slide_shift(slid) == null: return slid
+	# A local layout keeps its camera (scenery, glass, typing framing) at
+	# rest: the tiles' edges follow the docks instead; see tile_slide.
+	return {"center": slid.rest_center, "zoom": slid.rest_zoom, "content": slid.content, "region": slid.region,
+			"slid": slid, "tile_slide": true}
+
+## Main View of `area` with the docks' slide in the camera.
+func _slid_main_frame(area: Rect2) -> Dictionary:
+	var region := workspace_region()
+	var rest: Dictionary = region.fit(area)
+	var origin: Vector2 = region.rect().position
+	rest.content = area.position
+	rest.region = origin
+	if _slide_insets == null or _slide_from.is_empty(): return rest
+	# Cmd+B and sidebar folds: the content's corner rides the docks' moving
+	# edges. See motion::dock_slide_framing.
+	var visual: Vector4 = _slide_insets
+	var corner := _slide_corner(visual)
+	var core: RefCounted = Layout._core()
+	var framed: Vector3 = core.dock_slide_framing(_slide_from.placement,
+			Vector3(rest.center.x, rest.center.y, rest.zoom), area.position, region.viewport_size, origin,
+			corner, core.dock_slide_progress(_slide_from.visual, dock_insets, visual))
+	return {"center": Vector2(framed.x, framed.y), "zoom": framed.z, "content": area.position, "region": corner,
+			"rest_center": rest.center, "rest_zoom": rest.zoom}
+
+## While the docks slide over a workspace that rests unscaled at the window
+## centre (a local layout), the translation the camera framing would add to
+## Main View, in sheet pixels; null otherwise.
+func _local_slide_shift(main: Dictionary) -> Variant:
+	if overview and not _main_zoom.get("follows", false): return null
+	if _slide_insets == null or not main.has("rest_center"): return null
+	if not _rests_locally(main.rest_center, float(main.rest_zoom)): return null
+	if not is_equal_approx(float(main.zoom), float(main.rest_zoom)): return null
+	return Vector2(main.center) - Vector2(main.rest_center)
+
+## Whether Main View at rest shows the sheet unscaled at the window centre.
+func _rests_locally(center: Vector2, zoom: float) -> bool:
+	return absf(zoom - 1.0) <= .0001 and center.distance_to(size * .5) <= .01
+
+## Main View's tiles as shown while the docks slide over a local layout
+## (Cmd+B, sidebar folds): a TileSlidePath (WorkspaceLayoutCore.tile_slide)
+## from the laid-out pane_rects into the docks' moving area; null otherwise.
+## The camera stays at rest meanwhile. Panes, the Main boundary and the graph
+## overlay (AgentGraphOverlay.set_tile_slide) show through it; a dragged pane
+## stays under the pointer. shown_rect() gives a pane's rect as shown.
+var tile_slide: RefCounted = null
+var _shown_rects := {}
+var _tile_slide_area := Rect2()
+## _shown_area() as the last refresh left it. A slide starts where it is
+## drawn (_slide_start).
+var _last_shown_area := Rect2()
+## What _update_tile_slide() last mapped: [area, current, tiled, floating,
+## dragged pane], or empty.
+var _tile_slide_inputs: Array = []
+## Panes this refresh lands from a slide: their bodies take the new size
+## when their containers sort, after this refresh.
+var _landed_tiles: Array = []
+## Every pane this refresh lands from a slide, held grids included: their
+## columns sort again at the landed size (WorkspacePane.settle_layout()).
+var _settling_tiles: Array = []
+
+## A pane's rect as shown (sheet pixels): its layout rect except mid-slide.
+func shown_rect(key: String) -> Rect2:
+	return _shown_rects.get(key, pane_rects.get(key, Rect2()))
+
+## Whether this window's area claims wait for the docks to land: Main View's
+## tiles slide with them, and the landing refresh claims once. A freeze left
+## by navigating mid-slide holds the tiles, not the claims.
+func holds_area_claim() -> bool:
+	return tile_slide != null and _slide_insets != null
+
+## Terminals a sliding Main View shows at their grid from the slide's start:
+## key -> grid (TerminalViewportUpdates.hold_grid). A PTY resize answered
+## mid-slide (an area claim still open when the slide began) waits there,
+## its last frame shown, until the area settles after landing.
+var _grid_hold := preload("res://scenes/SlideGridHold.gd").new()
+
+## The sliding terminals' grids now: key -> grid, for `keys`.
+func _terminal_grids(keys: Array) -> Dictionary:
+	var grids := {}
+	for key in keys:
+		var id := PaneAddress.id(key)
+		if host.is_terminal_pane(key) and host.sessions.has(id): grids[key] = host.sessions[id].term.get_grid_size()
+	return grids
+
+
+## Their resize counts now (`_handed_over`): key -> int.
+func _terminal_resizes(keys: Array) -> Dictionary:
+	var counts := {}
+	for key in keys:
+		var term: Object = host.sessions[PaneAddress.id(key)].term
+		if term.has_method("get_resize_count"): counts[key] = term.get_resize_count()
+	return counts
+
+func _hold_slide_grids() -> void:
+	if not is_instance_valid(host) or not is_inside_tree(): return
+	if holds_area_claim():
+		var grids := _terminal_grids(_shown_rects.keys())
+		for key in _grid_hold.slide(grids, _terminal_resizes(grids.keys())):
+			ViewportUpdates.hold_grid(host.sessions[PaneAddress.id(key)].vp, _grid_hold.grids[key])
+		return
+	if _grid_hold.grids.is_empty(): return
+	# Landed (or frozen): each keeps its last frame until the area settles;
+	# the first landing refresh fixes the deadline.
+	var landing := _grid_hold.deadline == 0
+	_show_slide_grids(_grid_hold.land(_terminal_grids(_grid_hold.grids.keys()), Time.get_ticks_msec()), false)
+	if _grid_hold.grids.is_empty(): return
+	# They still ask the owner for their laid-out grid now (as a landing
+	# resize would), so the area can settle; only their display waits.
+	if landing and not overview:
+		for key in _grid_hold.grids: _request_held_grid.call_deferred(key)
+	if not get_tree().process_frame.is_connected(_poll_slide_grids):
+		get_tree().process_frame.connect(_poll_slide_grids)
+
+
+func _request_held_grid(key: String) -> void:
+	if is_instance_valid(host) and _grid_hold.holds(key) and host.is_terminal_pane(key):
+		host.session_backend.sync_pane_grid(host, key)
+
+
+## `keys` show their terminals' current frames again; `resize`: at their
+## laid-out size, now that they no longer slide.
+func _show_slide_grids(keys: Array, resize := true) -> void:
+	for key in keys:
+		var id := PaneAddress.id(key)
+		if host.sessions.has(id): ViewportUpdates.release_grid(host.sessions[id].vp)
+		if resize and panes.has(key): panes[key]._resize_terminal_preview()
+
+
+## A resized grid shows once the area settles (no open claim, every grid at
+## the owner's size), at its laid-out size: one reflow after landing. Without
+## a connection nothing will settle it.
+func _poll_slide_grids() -> void:
+	var done := not is_instance_valid(host) or holds_area_claim() or _grid_hold.grids.is_empty()
+	if not done:
+		var backend: Object = host.session_backend
+		var connection: Variant = backend.get("connection") if "connection" in backend else null
+		var lost: bool = connection != null and "connected" in connection and not connection.connected
+		# Without a connection no frame will come: show what there is.
+		_show_slide_grids(_grid_hold.release_all() if lost else _grid_hold.poll(backend.transition_layout_ready(host), Time.get_ticks_msec(), _handed_over))
+		done = _grid_hold.grids.is_empty()
+	if done and get_tree().process_frame.is_connected(_poll_slide_grids):
+		get_tree().process_frame.disconnect(_poll_slide_grids)
+
+
+## Whether a terminal still shows its frame from before a mid-slide resize
+## (until the area settles after landing, or the fallback).
+func holding_slide_grids() -> bool:
+	return not _grid_hold.grids.is_empty()
+
+
+## Whether `key`'s terminal, in a settled area, can show now: its grid is the
+## one it is held at (the landing left it alone; the owner's resizes came
+## before its answer), or it shows the size it resized to since it had
+## `resizes` resizes: a shell's reflow, or a full-screen program's own repaint
+## (a resize alone shows its old screen reflowed, colour lost).
+func _handed_over(key: String, resizes: int) -> bool:
+	var id := PaneAddress.id(key)
+	if not host.sessions.has(id): return true
+	if ViewportUpdates.shows_held_grid(host.sessions[id].vp): return true
+	var term: Object = host.sessions[id].term
+	return not term.has_method("drawn_at_new_size") or term.drawn_at_new_size(resizes)
+
+
+## Input on a held terminal shows it at once: typing must see its echo.
+func show_slide_grids() -> void:
+	if not holds_area_claim() and not _grid_hold.grids.is_empty(): _show_slide_grids(_grid_hold.release_all())
+
+
+## Whether `key` shows through tile_slide: its terminal keeps its grid.
+func sliding_tile(key: String) -> bool:
+	if _grid_hold.holds(key): return true
+	return _shown_rects.has(key)
+
+## Main View's area as shown: the docks' moving area mid-slide.
+func _shown_area() -> Rect2:
+	return _tile_slide_area if tile_slide != null else content_rect()
+
+## Maps this refresh's pane_rects into the area the docks' drawn edges leave.
+##
+## The area moves from where the tiles showed when the slide started or
+## turned (_slide_from.area) to where Main View lands, as far as the docks
+## have gone: a slide that starts after a return to Main View, or reverses,
+## continues from the frame on screen. Navigated mid-slide, the tiles stay
+## where they show until Main View returns.
+func _update_tile_slide(sliding: bool) -> void:
+	var was := _shown_rects
+	var current: Variant = null
+	if sliding and _slide_insets != null and _slide_from.has("area"):
+		var start: Rect2 = _slide_from.area
+		var end := _landing_content_rect() if overview else content_rect()
+		var progress := clampf(Layout._core().dock_slide_progress(_slide_from.visual, dock_insets, _slide_insets), 0.0, 1.0)
+		# Drawn there whatever sheet offset is left: a 3D Zoom To Main's
+		# offset until its next step drops it.
+		current = Rect2(start.position.lerp(end.position, progress) - drawn_sheet_offset(), start.size.lerp(end.size, progress))
+		# A Zoom To Main following the docks keeps the slide's last frame
+		# until it lands (_main_zoom_goal).
+		if overview and _main_zoom.get("follows", false): _main_zoom.tiles_slid = true
+	elif sliding and overview and _main_zoom.get("tiles_slid", false):
+		var landing := _landing_content_rect()
+		current = Rect2(landing.position - drawn_sheet_offset(), landing.size)
+	elif overview and not _main_zoom.get("follows", false) and tile_slide != null:
+		current = _tile_slide_area
+	var area := content_rect()
+	var tiled := {}
+	var floating := {}
+	if current != null:
+		for key in pane_rects:
+			if key == moving: continue
+			if key in _main_tiles: tiled[key] = pane_rects[key]
+			else: floating[key] = pane_rects[key]
+	# The same map (a freeze, a refresh between slide frames) keeps the
+	# overlay's mapped wires and ports.
+	var inputs: Array = [area, current, tiled, floating, moving] if current != null else []
+	if inputs.is_empty() or inputs != _tile_slide_inputs:
+		var slid := tile_slide != null
+		_tile_slide_inputs = inputs
+		tile_slide = null
+		_shown_rects = {}
+		if current != null:
+			var slide: RefCounted = Layout._core().tile_slide(area, current, tiled)
+			if not slide.is_identity():
+				tile_slide = slide
+				_tile_slide_area = current
+				_shown_rects = slide.rects(tiled, floating)
+		# Floating panes only move with the area; a dragged pane stays under
+		# the pointer. refresh() syncs the graph next, placing the ports once.
+		agent_links.set_tile_slide(tile_slide, floating.keys(), [moving] if not moving.is_empty() else [], false)
+		# A drag's target and outline follow the tiles under a still pointer.
+		if (slid or tile_slide != null) and not _preview_args.is_empty():
+			preview_window_move.callv(_preview_args)
+	_hold_slide_grids()
+	_landed_tiles = was.keys().filter(func(key): return not _shown_rects.has(key) and not _grid_hold.holds(key))
+	_settling_tiles = was.keys().filter(func(key): return not _shown_rects.has(key))
+	_last_shown_area = _shown_area()
+
+## Whether the world moves the sheet's content (3D) rather than its camera
+## (Flat 2D) for a Zoom To Main that lands on an area the panes do not hold
+## yet; see _main_zoom_goal.
+func _world_slides_sheet() -> bool:
+	return is_instance_valid(host) and is_instance_valid(host.world) \
+			and host.world.has_method("slides_sheet_content") and host.world.slides_sheet_content()
+
+## Shows `target` (a main_frame()) as Main View: the camera, the frame a
+## later slide continues from, and the sheet offset.
+func _show_main_frame(target: Dictionary) -> void:
+	_carried = {}
+	_world_hold = {}
+	navigation_center = target.center
+	navigation_zoom = target.zoom
+	_shown_main = target.get("slid", target)
+	sheet_offset = target.get("sheet_offset", Vector2.ZERO)
+	sheet_scale = target.get("sheet_scale", 1.0)
 
 ## Intentional framing, not temporary typing effects or camera drift. Main's
 ## outline disappears only when both navigation pan and zoom match its fit.
 func main_boundary_visible() -> bool:
 	if not overview: return false
 	var main := main_frame()
-	return navigation_center.distance_to(main.center) > .01 or not is_equal_approx(navigation_zoom, float(main.zoom))
+	var area := content_rect()
+	var projected := Rect2((area.position - navigation_center) * navigation_zoom + size * .5, area.size * navigation_zoom)
+	var fitted := Rect2((area.position - Vector2(main.center)) * float(main.zoom) + size * .5, area.size * float(main.zoom))
+	return Layout._core().main_boundary_visible(projected, fitted)
 
 
 func uses_navigation_camera() -> bool:
-	if overview: return true
+	if overview or _world_settle_applies(): return true
 	var target := main_frame()
 	return absf(float(target.zoom) - 1.0) > 0.0001 or Vector2(target.center).distance_to(size * 0.5) > 0.01
 
@@ -1650,24 +2131,48 @@ func _jump_inspection(target_center: Vector2, target_zoom: float, main_view: boo
 func _animate_inspection(target_center: Vector2, target_zoom: float, main_view: bool) -> void:
 	var start_center := navigation_center
 	var start_zoom := navigation_zoom
+	var from_alpha := boundary.modulate.a if boundary.visible else 0.0
+	var to_alpha := 0.0 if main_view else 1.0
+	overview_fade = from_alpha
+	var from_ports: float = agent_links.port_opacity if is_instance_valid(agent_links) else from_alpha
 	_begin_status_motion(target_center, target_zoom)
+	if main_view: _begin_main_zoom(start_center, start_zoom, target_center, target_zoom)
+	else: _main_zoom = {}
 	_inspect_tween = create_tween()
-	_inspect_tween.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	_inspect_clock_from = -1.0
+	set_process(true)
+	# The curve and fades are shared with GPUI (scene-core `inspection`).
 	_inspect_tween.tween_method(
-		func(weight: float):
+		func(progress: float):
+			var weight: float = _inspection.weight(progress)
 			# Animated navigation changes the same crop as a pinch. Keep its
 			# render targets until the camera settles instead of reallocating
 			# the canvas and terminal textures at every tween sample.
 			begin_navigation_render()
-			navigation_center = start_center.lerp(target_center, weight)
-			navigation_zoom = exp(lerpf(log(start_zoom), log(target_zoom), weight))
-			overview_fade = 1.0 - weight if main_view and overview else 1.0
+			var camera: Vector3
+			if _main_zoom.is_empty():
+				camera = _inspection.sample(start_center, start_zoom, target_center, target_zoom, progress)
+			elif _main_zoom.has("carried"):
+				camera = _carried_zoom_sample(progress, weight)
+			else:
+				var goal := _main_zoom_goal()
+				camera = _inspection.sample(_main_zoom.start_center, _main_zoom.start_zoom, goal.center, goal.zoom, progress)
+				sheet_offset = goal.get("sheet_offset", Vector2.ZERO)
+				_main_zoom.weight = weight
+				# The page blends too (sheet_page_region): refit the sheet to it
+				# before the camera frames it.
+				if _main_zoom.has("world_from") and is_instance_valid(host.world) and host.world.has_method("sync_sheet_window"):
+					host.world.sync_sheet_window()
+			navigation_center = Vector2(camera.x, camera.y)
+			navigation_zoom = camera.z
+			overview_fade = _inspection.fade(from_alpha, to_alpha, progress)
+			agent_links.port_opacity = _inspection.fade(from_ports, to_alpha, progress)
 			_apply_navigation()
 			if is_instance_valid(_fit_reflow): _fit_reflow.sample(weight)
 			_animate_status_motion(weight),
 		0.0,
 		1.0,
-		0.3,
+		_inspection.seconds(),
 	)
 	_inspect_tween.finished.connect(_finish_inspection.bind(main_view))
 
@@ -1695,14 +2200,17 @@ func _disconnect_projection_world() -> void:
 	_typing_timer.stop()
 	physics_typing = false
 	_typing_tab = -1
-	_reset_pane_zoom()
+	# A replacement world frees the canvas and all its panes before this
+	# view exits. Only a live canvas needs its zoom and blur reset.
+	if is_instance_valid(canvas): _reset_pane_zoom()
 
 
 ## World animation owns projection changes. Coalesce its camera/sheet updates
 ## with container layout notifications after the final pose for this frame.
 func _projection_changed() -> void:
+	_projection_serial += 1
 	_raster_dirty = true
-	_links_dirty = true
+	_dirty_links(&"camera")
 	_invalidate_headers(true)
 
 
@@ -1728,27 +2236,67 @@ func _invalidate_headers(camera := false) -> void:
 		_flush_presentation_updates.call_deferred()
 
 
+func _presentation_paused_for_transition() -> bool:
+	return is_instance_valid(host) and is_instance_valid(host.world) and host.world.tab_fx_t >= 0.0
+
+
+## refresh() syncs the graph at once, after its camera and canvas mapping, so
+## picking and this frame's draw see the new layout. The flush that mapping
+## queued has nothing left to sync unless the camera moves again. Deferring
+## this to the flush left Flat 2D ports a frame behind during a dock slide.
+## While a zoom or a held fit frame syncs at the draw (_links_sync_at_draw),
+## it joins that frame's draw flush instead, still before the draw.
+func _sync_links_after_refresh() -> void:
+	if _links_after_refit or _links_for_shared_move:
+		_links_dirty = true
+		_links_left_for_move = _links_for_shared_move
+		return
+	_links_dirty = false
+	_sync_links_from(&"refresh" if _refreshing else &"refit")
+
+
 func _flush_presentation_updates() -> void:
 	_last_presentation_frame = Engine.get_process_frames()
 	if not is_inside_tree() or not is_instance_valid(host) or not host.presentation_active:
 		_presentation_pending = false
 		return
+	# Live sheet, headers and graph are hidden during transitions. Skipping
+	# per-frame projection flushes avoids re-syncing hidden graph chrome and
+	# dirtying the hidden canvas on every animation frame.
+	if _presentation_paused_for_transition():
+		_presentation_pending = false
+		return
+	# A camera that moved this frame (Flat 2D's Cmd+B slide) moves the sheet
+	# under a held pane drag after refresh() placed it.
+	var notices := _projection_serial
+	var passes := _refresh_passes
+	_follow_held_drag()
+	# Its refresh() rastered this camera after any camera move of its own. The
+	# region follows the camera, not the panes: only a later notice needs more.
+	if _refresh_passes != passes and _projection_serial == notices: _raster_dirty = false
 	if _raster_dirty:
 		_raster_dirty = false
 		update_raster_region()
-	if _links_dirty:
+	# Panes physics moved sync at this frame's draw (_flush_before_draw): a
+	# topology later this frame then syncs them with its own layout. A pane's
+	# rect signal can flush earlier, in the same frame.
+	if _links_dirty and (_flushing_before_draw or not _links_wait_for_draw()):
 		_links_dirty = false
-		_sync_chromium_links()
+		_sync_links_from(&"flush")
 	_headers_dirty = false
 	_update_compact_headers()
 	_presentation_pending = false
 	# Header/container layout can synchronously invalidate the new presentation.
 	# Drain it once more instead of losing that update inside the current pass.
-	if _headers_dirty or _raster_dirty or _links_dirty:
+	if _headers_dirty or _raster_dirty or (_links_dirty and (_flushing_before_draw or not _links_wait_for_draw())):
 		_invalidate_headers()
 
 
 func _typing_started() -> void:
+	# input_activity arrives before the cursor effect, even with a hidden cursor.
+	# Release settled effects now. Explicit holds still block the first key.
+	host.effect_control.pulse()
+	show_slide_grids()
 	_typing_tab = host.workspace_layout.active
 	_typing_timer.start()
 	_return_to_main_for_typing()
@@ -1770,15 +2318,17 @@ func _typing_started() -> void:
 ## excursion that left Main and only panned counts: any wheel, pinch, keyboard
 ## zoom or fit since then makes it a chosen view. Overview chosen outright
 ## (the Overview action, pinch, wheel, fit, a restored tab) stays until Fit to
-## Main Area, even when its zoom happens to equal Main's.
+## Main View, even when its zoom happens to equal Main's.
 ##
 ## Once back, the window claims Main as the keystroke would have in Main View
 ## (in Overview the claim was refused), so one keystroke is enough.
 func _return_to_main_for_typing() -> void:
-	if not overview or navigation_in_progress() or not pane_rects.has(host.pane_focus): return
-	if not content_rect().grow(1.0).encloses(pane_rects[host.pane_focus]): return
-	# NAN after any user zoom; a pan keeps the zoom it left at.
-	if not is_equal_approx(navigation_zoom, _departure_zoom): return
+	if not pane_rects.has(host.pane_focus): return
+	if not _main_nav.should_return_to_main(
+		overview, navigation_in_progress(), navigation_zoom, _departure_zoom,
+		content_rect(), pane_rects[host.pane_focus],
+	):
+		return
 	var main := main_frame()
 	_fit_return = {}
 	_cancel_main_magnet()
@@ -1803,28 +2353,193 @@ func cancel_typing_effects() -> void:
 
 
 func _reset_pane_zoom() -> void:
-	for key in _pane_zoom.weights:
+	for key in _pane_zoom.keys():
 		if panes.has(key):
 			panes[key].scale = Vector2.ONE
 			panes[key].pivot_offset = Vector2.ZERO
 	_pane_zoom = TypingPaneZoom.new()
+	_apply_background_depth()
 	_pane_zoom_tab = -1
-	set_process(false)
+	set_process(_expansion_started_usec >= 0 or _inspecting())
+
+
+func toggle_expansion(key: String) -> void:
+	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
+	if not group.has("tree") or not Layout._core().toggle_expanded(group.tree, key): return
+	host.focus_pane(key)
+	refresh()
+	if host.session_backend.is_remote: host.session_backend.commit_workspace(host)
+	host.ui_changed.emit()
+
+
+func _sync_expansion(tree: Dictionary) -> void:
+	var target := str(tree.get("expanded", ""))
+	var tab: int = host.workspace_layout.active
+	var old := _expanded_tile
+	var changed := target != old or tab != _expanded_tab
+	# The depths shown now, before the new sheet and tiles replace them.
+	var shown := {old: _background_depth(old), target: _background_depth(target)} if changed else {}
+	_main_tiles.clear()
+	if tree.get("tiling", false): _main_tiles = Layout.main_keys(tree)
+	if not changed: return
+	_expansion_started_usec = -1
+	_expansion_previous = ""
+	_swap_depths = {}
+	var key := old if target.is_empty() else target
+	var animate := tab == _expanded_tab and key in _main_tiles and panes.has(key) and pane_rects.has(key)
+	_expanded_tab = tab
+	_expanded_tile = target
+	_expansion_key = key if animate else target
+	_expansion_fraction = 1.0
+	if not animate:
+		_expansion_blur = 0.0 if target.is_empty() else 1.0
+		return
+	_expansion_from = Rect2(panes[key].position, panes[key].size)
+	_expansion_start_blur = _expansion_blur
+	_expansion_fraction = 0.0
+	_expansion_started_usec = Time.get_ticks_usec()
+	panes[key].prepare_expansion(pane_rects[key].size)
+	if not target.is_empty() and not old.is_empty() and old in _main_tiles and panes.has(old) and pane_rects.has(old):
+		_expansion_previous = old
+		_previous_from = Rect2(panes[old].position, panes[old].size)
+		_swap_depths = {old: shown[old], target: shown[target]}
+		panes[old].prepare_expansion(pane_rects[old].size)
+	set_process(true)
+
+
+func _step_expansion(seconds: float) -> void:
+	_expansion_fraction = Layout._core().expansion_progress(seconds)
+	_expansion_blur = Layout._core().expansion_fade(_expansion_fraction, _expansion_start_blur, not _expanded_tile.is_empty())
+	if _expansion_fraction >= 1.0:
+		_expansion_started_usec = -1
+		_expansion_blur = 0.0 if _expanded_tile.is_empty() else 1.0
+		_expansion_fraction = 1.0
+	_apply_expansion()
+	_sync_links_from(&"expansion")
+	_invalidate_headers()
+	if _expansion_started_usec < 0: expansion_finished.emit()
+
+
+func animating_expansion(key: String) -> bool:
+	return not key.is_empty() and (key == _expansion_key or key == _expansion_previous) and _expansion_started_usec >= 0
+
+
+func _background_depth(key: String) -> float:
+	if not _expansion_key.is_empty():
+		# A moved Expand: the old sheet frosts and the new one clears with their
+		# shared edge progress, each from the depth it showed.
+		if _swap_depths.has(key):
+			return Layout._core().expansion_fade(_expansion_fraction, _swap_depths[key], key == _expansion_previous)
+		return _expansion_blur if covered_tile(key) else 0.0
+	var sheet := _pane_zoom.raised()
+	if sheet.is_empty() or key == sheet or not panes.has(sheet): return 0.0
+	return _pane_zoom.weight(sheet)
+
+
+func covered_tile(key: String) -> bool:
+	return not _expansion_key.is_empty() and key != _expansion_key and key in _main_tiles
+
+
+# Group only covered strips. Keep the mod controls and their layout intact.
+func _update_strip_depth(key: String) -> void:
+	var strip: Control = status_strips[key]
+	var group := strip.get_parent() as CanvasGroup
+	var amount := _background_depth(key) if covered_tile(key) or _swap_depths.has(key) else 0.0
+	if amount <= 0.0:
+		if group != null:
+			strip.reparent(canvas_root, false)
+			group.queue_free()
+		strip.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_INHERITED
+		return
+	if group == null:
+		group = CanvasGroup.new()
+		group.fit_margin = 3.0
+		group.material = ShaderMaterial.new()
+		group.material.shader = preload("res://scenes/strip_depth.gdshader")
+		canvas_root.add_child(group)
+		strip.reparent(group, false)
+	strip.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED if covered_tile(key) else Control.MOUSE_BEHAVIOR_INHERITED
+	group.material.set_shader_parameter("amount", amount)
+
+
+func _apply_background_depth() -> void:
+	for key in status_strips: _update_strip_depth(key)
+	for key in pane_rects:
+		var pane = panes[key]
+		var covered := covered_tile(key)
+		# The new sheet of a moved Expand clears from under the old one. It keeps
+		# the covered glass and dimming until its depth reaches zero.
+		var clearing := key == _expansion_key and _swap_depths.has(key)
+		var amount := _background_depth(key)
+		var cover := Rect2()
+		var fronts: Array[String] = [_expansion_key if covered else _pane_zoom.raised()]
+		if clearing: fronts = [_expansion_previous]
+		# Other tiles stay under both sheets, so their glass never drops between them.
+		elif covered and not _expansion_previous.is_empty() and key != _expansion_previous: fronts.append(_expansion_previous)
+		var fronted := false
+		for front in fronts:
+			if amount <= 0.0 or not panes.has(front): continue
+			var sheet: Control = panes[front]
+			var local: Transform2D = pane.get_transform().affine_inverse() * sheet.get_transform()
+			var rect: Rect2 = local * Rect2(Vector2.ZERO, sheet.size)
+			cover = cover.merge(rect) if fronted else rect
+			fronted = true
+		if fronted and not cover.intersects(Rect2(Vector2.ZERO, pane.size)): amount = 0.0
+		var glass: Vector2 = Layout._core().pane_glass(amount, covered or clearing) if amount > 0.0 else Vector2(1.0, 0.0)
+		pane.set_expansion_blur(glass, covered, cover, covered or clearing)
+		if pane_titles.has(key):
+			pane_titles[key].set_title_glass(glass, cover)
+
+
+func _layout_header_width(pane: Control) -> void:
+	var row: Vector2 = Layout._core().pane_header_row(pane.size.x, pane.header.scale.x)
+	pane.header.position.x = row.x
+	pane.header.layout_width(row.y)
+
+
+func _apply_expansion() -> void:
+	# A moved Expand returns the old sheet to its tile on the same edge progress.
+	var sheets := {_expansion_key: _expansion_from}
+	if not _expansion_previous.is_empty(): sheets[_expansion_previous] = _previous_from
+	for key in sheets:
+		if not pane_rects.has(key): continue
+		var pane = panes[key]
+		if not (pane._dragging or pane._resizing):
+			var frame: Rect2 = shown_rect(key)
+			if _expansion_fraction < 1.0:
+				var from: Rect2 = sheets[key]
+				frame = Rect2(from.position.lerp(frame.position, _expansion_fraction), from.size.lerp(frame.size, _expansion_fraction))
+			pane.position = frame.position
+			pane.size = frame.size
+			pane.scale = Vector2.ONE
+			# The deferred header flush can fall a frame behind the moving left edge.
+			# Resize the toolbar now so its right-aligned actions stay under the pointer.
+			_layout_header_width(pane)
+			if not animating_expansion(key): pane._resize_terminal_preview.call_deferred()
+	# Land the old sheet first, then restore sibling input in this same frame.
+	if _expansion_started_usec < 0:
+		_expansion_key = _expanded_tile
+		_expansion_previous = ""
+		_swap_depths = {}
+	_apply_background_depth()
+	if not _expansion_key.is_empty(): raise_window(_expansion_key)
 
 
 func _apply_pane_zoom(key: String) -> void:
 	if not panes.has(key) or not pane_rects.has(key): return
-	var weight: float = _pane_zoom.weights.get(key, 0.0)
-	var zoom := 1.0
+	if key == _expansion_key:
+		panes[key].scale = Vector2.ONE
+		return
+	var amount := 1.0
 	var bounds := Rect2()
-	if weight > 0.0 and is_instance_valid(host.world):
-		zoom = lerpf(1.0, host.world.fx_cfg.typing_settings().pane_zoom, weight)
+	if not _pane_zoom.is_empty() and _pane_zoom.weight(key) > 0.0 and is_instance_valid(host.world):
+		amount = host.world.fx_cfg.typing_settings().pane_zoom
 		bounds = _pane_zoom_bounds(key)
-	TypingPaneZoom.apply(panes[key], pane_rects[key], zoom, bounds)
+	_pane_zoom.apply(panes[key], key, shown_rect(key), amount, bounds)
 	# Render every sample from canonical geometry, never the previous sample.
 	# Adding offsets cumulatively sends the pane backwards and leaves it there.
 	if not (panes[key]._dragging or panes[key]._resizing):
-		panes[key].position = pane_rects[key].position
+		panes[key].position = shown_rect(key).position
 	if _remote_move_tab == host.workspace_layout.active and not (panes[key]._dragging or panes[key]._resizing):
 		panes[key].position += Vector2(_remote_move_offsets.get(key, Vector2.ZERO)) * _remote_move_weight
 
@@ -1841,15 +2556,36 @@ func _pane_zoom_bounds(key: String) -> Rect2:
 ## The canvas rectangle typing pane zoom draws `key` in once its current
 ## animation lands; empty while the pane is not magnified.
 ##
-## A full-width tile grows past the Main area's edges. Adaptive framing must
+## A full-width tile grows past Main View's edges. Adaptive framing must
 ## contain that footprint, and must aim at the landing size rather than chase
 ## the animation.
 func typing_zoom_rect(key: String) -> Rect2:
-	if not _pane_zoom.weights.has(key) or not pane_rects.has(key) or not is_instance_valid(host.world): return Rect2()
+	if _pane_zoom.is_empty() or not pane_rects.has(key) or not is_instance_valid(host.world): return Rect2()
 	var focused: String = host.pane_focus if host.world.fx_enabled else ""
-	var weight := maxf(_pane_zoom.weights[key], _pane_zoom.target_weight(key, focused))
-	var zoom := lerpf(1.0, host.world.fx_cfg.typing_settings().pane_zoom, weight)
-	return TypingPaneZoom.geometry(pane_rects[key], zoom, _pane_zoom_bounds(key))
+	return _pane_zoom.landing(key, focused, pane_rects[key], host.world.fx_cfg.typing_settings().pane_zoom, _pane_zoom_bounds(key))
+
+
+## True while lay_out_then_shared_move() lays out: the move's first frame
+## syncs the graph, so the layout's own sync would only be redone.
+var _links_for_shared_move := false
+## The layout lay_out_then_shared_move() ran left its graph sync to the move.
+var _links_left_for_move := false
+
+## Lays out a received topology with `lay_out`, then starts its shared move
+## from `previous`: one graph sync, with the move's offsets, or the layout's
+## when nothing moves.
+func lay_out_then_shared_move(lay_out: Callable, previous: Dictionary) -> void:
+	_links_for_shared_move = true
+	_links_left_for_move = false
+	lay_out.call()
+	_links_for_shared_move = false
+	animate_shared_move(previous)
+	# Nothing moved, so no sync covered the layout's (a sync clears
+	# _links_dirty). A pending refit still syncs after itself.
+	var left := _links_left_for_move
+	_links_left_for_move = false
+	if left and _links_dirty and not _links_after_refit:
+		_sync_links_from(&"refresh")
 
 
 ## Animate received geometry only. Neither intermediate frames nor camera state
@@ -1883,7 +2619,7 @@ func animate_shared_move(previous: Dictionary) -> void:
 		agent_links.tools.remote_weight = weight
 		for key in _remote_move_offsets:
 			_apply_pane_zoom(key)
-		_sync_chromium_links()
+		_sync_links_from(&"remote_move")
 		_invalidate_headers()
 	render.call(1.0)
 	_remote_move_tween.tween_method(render, 1.0, 0.0, 0.15)
@@ -1891,6 +2627,10 @@ func animate_shared_move(previous: Dictionary) -> void:
 
 func _process(dt: float) -> void:
 	var profiled_started := Time.get_ticks_usec()
+	_take_held_dock_refresh()
+	_pace_inspection(dt)
+	if _expansion_started_usec >= 0:
+		_step_expansion((profiled_started - _expansion_started_usec) / 1000000.0)
 	_process_body(dt)
 	preload("res://graffitty/frame_profile.gd").add("WorkspaceView", Time.get_ticks_usec() - profiled_started)
 
@@ -1899,63 +2639,73 @@ func _process_body(dt: float) -> void:
 	_advance_wheel_zoom(dt)
 	if not is_instance_valid(host) or _pane_zoom_tab != host.workspace_layout.active:
 		_reset_pane_zoom()
-		if _wheel_zoom != 0.0: set_process(true)
+		if _main_nav.wheel_active(): set_process(true)
 		return
 	var world: Node = host.world
 	var focused: String = host.pane_focus if is_instance_valid(world) and world.fx_enabled else ""
 	var behavior: Dictionary = world.fx_cfg.behavior if is_instance_valid(world) else {}
+	var previous_sheet := _pane_zoom.raised()
 	var changed := _pane_zoom.advance(dt, focused, float(behavior.get("enter_duration", 0.5)), float(behavior.get("leave_duration", 1.5)))
 	for key in changed:
 		_apply_pane_zoom(key)
 		if panes.has(key): panes[key]._resize_terminal_preview()
 	if not changed.is_empty():
-		_links_dirty = true
+		_apply_background_depth()
+		_dirty_links(&"pane_zoom")
 		_invalidate_headers()
-	if _pane_zoom.weights.is_empty() and _wheel_zoom == 0.0: set_process(false)
+	if not previous_sheet.is_empty() and _pane_zoom.raised().is_empty() and previous_sheet != focused:
+		raise_window(focused)
+	if _pane_zoom.is_empty() and not _main_nav.wheel_active() and _expansion_started_usec < 0 and not _inspecting(): set_process(false)
+
+
+## Sets the speed of this frame's fit step (tweens step after every node's
+## _process, by this frame's dt) so the tween reaches the clock's time. The
+## first step, in the frame the fit began, stays Godot's; the clock counts
+## from there. Steady frames step at speed 1, exactly as before.
+func _pace_inspection(dt: float) -> void:
+	if not _inspecting() or dt <= 0.0: return
+	var elapsed := _inspect_tween.get_total_elapsed_time()
+	if elapsed <= 0.0: return
+	if _inspect_clock_from < 0.0:
+		_inspect_clock_from = elapsed
+		_inspect_clock_time = 0.0
+		_inspect_clock.start(0.0)
+	_inspect_clock_time += dt
+	var target: float = _inspect_clock_from + _inspect_clock.tick(_inspect_clock_time)
+	_inspect_tween.set_speed_scale(maxf(target - elapsed, 0.0) / dt)
+
+
+func _inspecting() -> bool:
+	return _inspect_tween != null and _inspect_tween.is_running()
 
 
 ## Wheel notches ease out like a trackpad pinch instead of jumping: each notch
 ## adds to a pending zoom, spent exponentially toward the pointer it turned at.
-const WHEEL_ZOOM_STEP := 1.15
-## Time constant: about 95% of a notch lands within three of these.
-const WHEEL_ZOOM_TIME := 0.05
-## Pending natural-log zoom and the point it zooms about.
-var _wheel_zoom := 0.0
-var _wheel_zoom_at := Vector2.ZERO
-
-
 func wheel_zoom(notches: float, at: Vector2) -> void:
-	# Fast spinning queues at most about 20x either way, never a long glide.
-	_wheel_zoom = clampf(_wheel_zoom + notches * log(WHEEL_ZOOM_STEP), -3.0, 3.0)
-	_wheel_zoom_at = at
-	# A notch ending inside Main's detent eases into Main instead of snapping there.
-	var main_zoom := float(main_frame().zoom)
-	if navigation_zoom > 0.0 and absf(navigation_zoom * exp(_wheel_zoom) - main_zoom) <= 0.05:
-		_wheel_zoom = log(main_zoom / navigation_zoom)
+	# Navigated, the notch stops where the detent snaps (_magnetize_navigation).
+	var main_zoom := float(_detent_landing().main.zoom if overview else main_frame().zoom)
+	_main_nav.queue_wheel_zoom(notches, at, navigation_zoom, main_zoom)
 	# The first frame's share lands at once, so a notch responds without delay.
 	_advance_wheel_zoom(1.0 / 60.0)
 	set_process(true)
 
 
 func _cancel_wheel_zoom() -> void:
-	_wheel_zoom = 0.0
+	_main_nav.cancel_wheel_zoom()
 
 
 func _advance_wheel_zoom(dt: float) -> void:
-	if _wheel_zoom == 0.0: return
+	if not _main_nav.wheel_active(): return
 	if (
 		not is_instance_valid(host) or not moving.is_empty() or not tile_resize.is_empty()
 		or not host.application.drag.is_empty()
 		or (host.world != null and (host.world.fly_dur > 0.0 or host.world.tab_fx_t >= 0.0))
 	):
-		_wheel_zoom = 0.0
+		_main_nav.cancel_wheel_zoom()
 		return
-	var step := _wheel_zoom * (1.0 - exp(-maxf(dt, 0.0) / WHEEL_ZOOM_TIME))
-	if absf(_wheel_zoom - step) < 0.0005:
-		step = _wheel_zoom
-	_wheel_zoom -= step
+	var step: Dictionary = _main_nav.advance_wheel_zoom(dt)
 	# The detent applies once, where the notch lands.
-	_zoom_about(exp(step), _wheel_zoom_at, _wheel_zoom == 0.0)
+	_zoom_about(float(step.factor), Vector2(step.anchor), bool(step.settled))
 
 
 func _chromium_owners() -> Dictionary:
@@ -1976,26 +2726,386 @@ func set_connection_transition(transitioning: bool) -> void:
 	# Screen-space sockets must yield to the captured graph during flight.
 	agent_links.modulate.a = 0.0 if transitioning else 1.0
 	# Wire layers are reparented beneath panes, outside their overlay controls.
-	# Only the captured transition layers should draw during a tab change.
-	agent_links.wire_layer.visible = not transitioning
-	agent_links.marker_layer.visible = not transitioning
-	chromium_links.wire_layer.visible = not transitioning
+	# Only the captured transition layers should draw during a session switch;
+	# Push/Pull draws the arriving graph and status strips live (LiveWorkspaceView).
+	var hidden := transitioning and not _live_tab_switch()
+	agent_links.wire_layer.visible = not hidden
+	agent_links.marker_layer.visible = not hidden
+	chromium_links.wire_layer.visible = not hidden
 	for key in status_strips:
-		status_strips[key].modulate.a = 0.0 if transitioning else float(_status_motion.get("alpha", {}).get(key, 1.0))
+		status_strips[key].modulate.a = 0.0 if hidden else float(_status_motion.get("alpha", {}).get(key, 1.0))
+	if is_instance_valid(canvas):
+		var active: bool = not transitioning and host.get("presentation_active") != false
+		RenderUpdates.set_enabled(canvas, active)
+		if active: RenderUpdates.prepare(canvas)
+	if not transitioning and (_headers_dirty or _raster_dirty or _links_dirty):
+		_invalidate_headers()
 
+
+## The world shows this tab switch through live workspace views (Push/Pull).
+func _live_tab_switch() -> bool:
+	return is_instance_valid(host) and is_instance_valid(host.world) and host.world.has_method("live_tab_switch") and host.world.live_tab_switch()
+
+
+## Push/Pull's live tab switch draws this canvas through LiveWorkspaceView,
+## once per tab: the real panes, headers, terminals, pages and graph, never
+## copies. ARRIVING_LAYER marks what the arriving tab draws (its panes, status
+## strips and graph layers); DEPARTING_LAYER the departing tab's panes and
+## strips, which keep drawing while hidden (no input or focus), and its graph
+## as routed at the switch: the overlay routes only the shown tab. The canvas
+## itself skips DEPARTING_LAYER. Items on layer 1 show in both. Main View's
+## outline draws on MAIN_OUTLINE_LAYER, which neither view draws: tab switches
+## hide it until the tab settles. Canvas visibility layers 11 to 13; terminals
+## draw on 18 to 20 in their own viewports.
+const ARRIVING_LAYER := 1 << 10
+const DEPARTING_LAYER := 1 << 11
+const MAIN_OUTLINE_LAYER := 1 << 12
+## The departing tab's panes while a live switch holds them, and who holds them.
+var _departing_panes: Array[String] = []
+var _live_switch_owner: Object = null
+var _departing_graph: Array[Node2D] = []
+var _held_cull_mask := 0
+
+
+func live_switch_active() -> bool:
+	return is_instance_valid(_live_switch_owner)
+
+
+## Holds `keys` (the panes on screen, before the arriving tab installs)
+## drawing for `owner`, the departing LiveWorkspaceView, until
+## end_live_switch(owner). A newer switch freezes the previous holder first.
+func begin_live_switch(keys: Array, owner: Object) -> void:
+	var previous := _live_switch_owner
+	if is_instance_valid(previous) and previous != owner and previous.has_method("freeze"): previous.freeze()
+	end_live_switch(_live_switch_owner)
+	_live_switch_owner = owner
+	_departing_panes.assign(keys)
+	_held_cull_mask = canvas.canvas_cull_mask
+	canvas.canvas_cull_mask = _held_cull_mask & ~DEPARTING_LAYER
+	for drawing in _copy_departing_graph():
+		drawing.visibility_layer = DEPARTING_LAYER
+		# Below the panes, as the live wires and sockets are.
+		canvas_root.add_child(drawing)
+		canvas_root.move_child(drawing, 0)
+		_departing_graph.append(drawing)
+	_apply_live_switch_layers()
+
+
+## Lets `owner`'s held panes go: every item back on layer 1, hidden panes
+## hidden again, the canvas drawing every layer.
+func end_live_switch(owner: Object) -> void:
+	if owner == null or owner != _live_switch_owner: return
+	_live_switch_owner = null
+	var departing := _departing_panes.duplicate()
+	_departing_panes.clear()
+	canvas.canvas_cull_mask = _held_cull_mask
+	for drawing in _departing_graph:
+		if is_instance_valid(drawing): drawing.queue_free()
+	_departing_graph.clear()
+	for key in panes:
+		for item in _live_switch_items(key):
+			_live_switch_top(item).visibility_layer = 1
+			if key in departing: _restore_drawn(item)
+	for layer in _live_graph_layers(): layer.visibility_layer = 1
+
+
+## Push/Pull draws each tab's graph along its paths, as captured switches do
+## (GraphWireLayer.set_connected): `value` of every wire from its output, and
+## only the queue indicators and pulses on that part. `owner` is a
+## LiveWorkspaceView. The departing view clips its graph copies; the arriving
+## view the live wires and the live, still animating markers. The latest
+## arriving view owns the live graph until release_live_graph(owner).
+var _live_graph_owner: Object = null
+
+
+func set_live_graph_connected(owner: Object, departing: bool, value: float) -> void:
+	value = clampf(value, 0.0, 1.0)
+	if departing:
+		if owner != _live_switch_owner: return
+		for drawing in _departing_graph:
+			if is_instance_valid(drawing) and drawing.get_meta("graph_layer", "") == "wires": drawing.set_connected(value)
+		return
+	_live_graph_owner = owner
+	_set_arriving_graph_connected(value)
+
+
+## Shows the whole live graph again if `owner` still draws it.
+func release_live_graph(owner: Object) -> void:
+	if owner == null or owner != _live_graph_owner: return
+	_live_graph_owner = null
+	_set_arriving_graph_connected(1.0)
+
+
+func live_graph_connected() -> float:
+	return agent_links.wire_layer._connected if is_instance_valid(agent_links) and agent_links.wire_layer != null else 1.0
+
+
+func _set_arriving_graph_connected(value: float) -> void:
+	if is_instance_valid(agent_links):
+		for layer in [agent_links.wire_layer, agent_links.marker_layer]:
+			if is_instance_valid(layer): layer.set_connected(value)
+	if is_instance_valid(chromium_links) and is_instance_valid(chromium_links.wire_layer): chromium_links.wire_layer.set_connected(value)
+
+
+## The departing graph as routed now: wires with owner links and selection,
+## then sockets, as retained drawing commands in canvas pixels.
+func _copy_departing_graph() -> Array[Node2D]:
+	var drawings: Array[Node2D] = []
+	if not is_instance_valid(agent_links) or agent_links.wire_layer == null: return drawings
+	var wires: Node2D = agent_links.wire_layer.still_copy(true, true)
+	if is_instance_valid(chromium_links) and chromium_links.wire_layer != null:
+		var owners: Node2D = chromium_links.wire_layer.still_copy()
+		wires.commands.append_array(owners.commands)
+		owners.free()
+	var sockets: Node2D = agent_links.wire_layer.get_script().new()
+	sockets.frozen = true
+	sockets.unproject = agent_links.wire_layer.unproject
+	agent_links.draw_sockets(sockets)
+	wires.set_meta("graph_layer", "wires")
+	for drawing in [wires, sockets]:
+		if drawing.commands.is_empty() and drawing.get_child_count() == 0: drawing.free()
+		else: drawings.append(drawing)
+	return drawings
+
+
+## Puts every pane and strip on its tab's layer; departing ones hidden by
+## refresh() or the status layout still draw (for the departing view only).
+func _apply_live_switch_layers() -> void:
+	if not live_switch_active(): return
+	for key in panes:
+		var departing: bool = key in _departing_panes
+		for item in _live_switch_items(key):
+			_live_switch_top(item).visibility_layer = DEPARTING_LAYER if departing else ARRIVING_LAYER
+			if departing and not item.visible: _draw_hidden(item)
+	for layer in _live_graph_layers(): layer.visibility_layer = ARRIVING_LAYER
+
+
+## A pane and its status strip.
+func _live_switch_items(key: String) -> Array[CanvasItem]:
+	var items: Array[CanvasItem] = []
+	if is_instance_valid(panes.get(key)): items.append(panes[key])
+	if is_instance_valid(status_strips.get(key)): items.append(status_strips[key])
+	return items
+
+
+## The item canvas_root holds: a strip may sit in its own CanvasGroup.
+func _live_switch_top(item: CanvasItem) -> CanvasItem:
+	return item.get_parent() if item.get_parent() is CanvasGroup else item
+
+
+func _live_graph_layers() -> Array[CanvasItem]:
+	var layers: Array[CanvasItem] = []
+	for layer in [agent_links.wire_layer, agent_links.marker_layer, chromium_links.wire_layer]:
+		if is_instance_valid(layer): layers.append(layer)
+	return layers
+
+
+## Draws a hidden item and its subtree; the Controls stay hidden to input
+## and focus. Hiding a node hides every descendant's canvas item too
+## (CanvasItem::_handle_visibility_change), so the whole subtree needs it.
+func _draw_hidden(item: CanvasItem) -> void:
+	for drawn in hidden_draw_items(item):
+		RenderingServer.canvas_item_set_visible(drawn.get_canvas_item(), true)
+
+
+func _restore_drawn(item: CanvasItem) -> void:
+	for drawn in hidden_draw_items(item):
+		RenderingServer.canvas_item_set_visible(drawn.get_canvas_item(), drawn.is_visible_in_tree())
+
+
+## `item` and the descendants it would draw if shown: children hidden on
+## their own stay hidden. Viewports end the walk; they draw their own canvas.
+static func hidden_draw_items(item: CanvasItem) -> Array[CanvasItem]:
+	var items: Array[CanvasItem] = [item]
+	var index := 0
+	while index < items.size():
+		for child in items[index].get_children(true):
+			if child is CanvasItem and child.visible: items.append(child)
+		index += 1
+	return items
+
+
+## Graph syncs so far (ports, wire projection, receipts). Tests compare it per
+## frame; `--render-stats` reports the cost as WorkspaceView.graph_sync.
+var graph_syncs := 0
+## Counts by source, for tests that set graph_sync_probe_enabled:
+## "sync:<caller>", "dirty:<reason>" (what asked the flush to sync),
+## "refresh" and "refresh<-<caller><-<its caller>" (passes), "dock_request"
+## and "skip:flush".
+var graph_sync_probe := {}
+var graph_sync_probe_enabled := false
+
+func _probe(label: String) -> void:
+	if not graph_sync_probe_enabled: return
+	graph_sync_probe[label] = int(graph_sync_probe.get(label, 0)) + 1
+	# Ordered too, with the engine phase (physics or idle) and process frame.
+	graph_sync_order.append("%s@%s%d" % [label, "physics" if Engine.is_in_physics_frame() else "idle", Engine.get_process_frames()])
+	graph_sync_order_count += 1
+	if graph_sync_order.size() > 256: graph_sync_order = graph_sync_order.slice(-128)
+
+## With the probe on, the latest probe labels in order (at most 256), and how
+## many were ever appended: a reader keeps the count it saw last.
+var graph_sync_order: Array[String] = []
+var graph_sync_order_count := 0
+## _sync_key()'s parts, named for the probe's "flush-why" labels.
+const SYNC_KEY_PARTS := ["projection", "size", "area", "sheet_offset", "sheet_scale", "scene", "pane_rects", "layout_transform",
+	"opacity", "overview", "tab_fx", "expansion_started", "expansion_key", "remote_weight"]
+
+## With the probe on, which functions called refresh(). Script backtraces
+## exist in debug builds; without them this records "?".
+func _probe_refresh_caller() -> void:
+	if not graph_sync_probe_enabled: return
+	var callers := PackedStringArray()
+	var traces: Array = Engine.capture_script_backtraces()
+	if not traces.is_empty():
+		var trace: ScriptBacktrace = traces[0]
+		for frame in trace.get_frame_count():
+			var function := trace.get_frame_function(frame)
+			if function in ["_probe_refresh_caller", "_note_refresh_pass", "refresh"]: continue
+			callers.append(function)
+			if callers.size() == 2: break
+	_probe("refresh<-" + ("<-".join(callers) if not callers.is_empty() else "?"))
+
+## Why the links are dirty since the last sync; empty: unknown, always sync.
+var _links_dirty_reasons := {}
+## _sync_key() as of the last sync; empty: never skip.
+var _synced_key: Array = []
+
+## The graph must follow `reason` at this frame's presentation flush.
+func _dirty_links(reason: StringName) -> void:
+	_links_dirty = true
+	_links_dirty_reasons[reason] = true
+	if graph_sync_probe_enabled: _probe("dirty:%s" % reason)
+	if _links_sync_at_draw(): _sync_links_before_draw()
+
+## A fit's reflow hold shows the frame captured before it (FitReflowTransition):
+## the server's layout for the claim and a camera step can both land in one
+## held frame, and each synced the graph (two syncs before one draw). While it
+## holds, every graph sync waits for this frame's draw (_flush_before_draw):
+## one sync covers them all, the ports placed before the draw and before the
+## next input picks them.
+func _fit_frame_held() -> bool:
+	return is_instance_valid(_fit_reflow) and _fit_reflow.has_method("holding") and _fit_reflow.holding()
+
+## Every graph sync waits for this frame's draw flush (_flush_before_draw),
+## which syncs once with all the frame moved: in a held fit frame
+## (_fit_frame_held), and while a fit or Zoom To Main animates the camera. Its
+## tween steps after _process, and a camera move after the frame's flush
+## flushes the next frame first (_invalidate_headers): a dock refresh in the
+## Cmd+B slide, or that early flush, synced before the step's own flush (two
+## syncs before one draw). The draw flush runs after the world copies the
+## tween's final camera (_prepare_ink_frame), so the ports sit where this
+## frame draws them and the next input picks them.
+func _links_sync_at_draw() -> bool:
+	return _fit_frame_held() or _inspecting()
+
+## The graph syncs at this frame's frame_pre_draw, once, with what is then laid out.
+func _sync_links_before_draw() -> void:
+	_links_dirty = true
+	if not RenderingServer.frame_pre_draw.is_connected(_flush_before_draw):
+		RenderingServer.frame_pre_draw.connect(_flush_before_draw, CONNECT_ONE_SHOT)
+
+## Only camera or raster notices dirtied the links since the last sync.
+func _links_follow_projection_only() -> bool:
+	if _links_dirty_reasons.is_empty(): return false
+	for reason in _links_dirty_reasons:
+		if reason != &"camera" and reason != &"raster": return false
+	return true
+
+## Everything a graph sync reads apart from the graph, whose changes sync on
+## their own: the world's projection, this view's size, area and sheet offset,
+## the panes as laid out and drawn, the overlay's measure, opacity and mode,
+## and the expansion and remote-move animations. Empty when the world cannot
+## vouch for its projection (no projection_key(), or null).
+func _sync_key(area: Rect2, scene_revision: int, layout_transform: Transform2D, opacity: float) -> Array:
+	var world: Node = host.world
+	if world == null or not world.has_method("projection_key"): return []
+	var projection: Variant = world.projection_key()
+	if projection == null: return []
+	return [projection, size, area, drawn_sheet_offset(), drawn_sheet_scale(), scene_revision, pane_rects.hash(), layout_transform, opacity,
+		is_overview(), world.tab_fx_t >= 0.0, _expansion_started_usec, _expansion_key, _remote_move_weight]
+
+## The caller of the running _sync_chromium_links(), if it said.
+var _sync_source := &""
+
+## A flush for camera or raster notices that left everything where the last
+## sync put the graph (`key`): syncing again would change nothing.
+func _flush_sync_unchanged(source: StringName, key: Array) -> bool:
+	return source == &"flush" and _links_follow_projection_only() and not key.is_empty() and key == _synced_key
+
+## _sync_chromium_links() from `source`, counted in graph_sync_probe.
+func _sync_links_from(source: StringName) -> void:
+	if _links_sync_at_draw() and not _flushing_before_draw:
+		_dirty_links(&"held_fit" if _fit_frame_held() else &"zoom")
+		return
+	if graph_sync_probe_enabled: _probe("sync:%s" % source)
+	# This sync reads everything as it is now: a flush queued earlier (physics
+	# at frame_pre_draw) has nothing left, unless the sync dirties it again or
+	# a refit still has to sync after itself.
+	if not _links_after_refit: _links_dirty = false
+	_sync_source = source
+	_sync_chromium_links()
+	_sync_source = &""
 
 func _sync_chromium_links() -> void:
+	var source := _sync_source
+	_sync_source = &""
+	var area := content_rect()
+	var scene_revision := _capture_pane_scene()
+	# Only the node overlay reads the camera's layout transform and port
+	# opacity; without an agent API, nothing asks the camera for them.
+	var agents: bool = host.agent_api != null
+	var layout_transform := _status_navigation_transform() if agents else Transform2D.IDENTITY
+	var opacity: float = (agent_links.port_opacity if _inspect_tween != null else float(is_overview())) if agents else 0.0
+	var key := _sync_key(area, scene_revision, layout_transform, opacity)
+	var unchanged := _flush_sync_unchanged(source, key)
+	if graph_sync_probe_enabled and source == &"flush" and not unchanged:
+		# Why a flush synced: its dirty reasons and the key parts that changed.
+		var changed := PackedStringArray()
+		for i in key.size():
+			if i >= _synced_key.size() or key[i] != _synced_key[i]: changed.append(SYNC_KEY_PARTS[i] if i < SYNC_KEY_PARTS.size() else str(i))
+		_probe("flush-why:%s|%s" % [",".join(PackedStringArray(_links_dirty_reasons.keys().map(func(r): return str(r)))), ",".join(changed)])
+	_links_dirty_reasons.clear()
+	if unchanged:
+		_probe("skip:flush")
+		return
+	_synced_key = key
+	var profiled_started := Time.get_ticks_usec()
+	graph_syncs += 1
 	set_connection_transition(host.world != null and host.world.tab_fx_t >= 0.0)
-	chromium_links.visible_area = content_rect()
+	chromium_links.visible_area = area
+	var displayed := _pane_scene.rectangles()
 	var visual_rects := pane_rects.duplicate()
-	for key in visual_rects:
-		if panes.has(key): visual_rects[key] = panes[key].get_transform() * Rect2(Vector2.ZERO, panes[key].size)
+	for key_name in visual_rects:
+		if displayed.has(key_name): visual_rects[key_name] = displayed[key_name]
 	var graph_edges: Array = host.agent_api.graph.edges.values() if host.agent_api != null else []
-	chromium_links.sync(visual_rects, _chromium_owners(), view_point, pane_rects, graph_edges)
+	var routes := pane_rects
+	if _expansion_started_usec >= 0 and visual_rects.has(_expansion_key):
+		routes = pane_rects.duplicate()
+		routes[_expansion_key] = visual_rects[_expansion_key]
+		if visual_rects.has(_expansion_previous): routes[_expansion_previous] = visual_rects[_expansion_previous]
+	chromium_links.sync(visual_rects, _chromium_owners(), view_point, routes, graph_edges)
 	if host.agent_api != null:
 		agent_links.graph = host.agent_api.graph
 		agent_links.tools.view = self
-		agent_links.sync(visual_rects, host.agent_api.graph.edges.values(), view_point, is_overview(), pane_rects)
+		# The overlay measures lengths with this, never positions. Without the
+		# camera's translation, a far pan cannot round port pitch or receipt scale.
+		# Mid-slide the overlay shows the laid-out rects through tile_slide
+		# (set_tile_slide): give it those, so a slide neither reroutes nor
+		# moves a socket twice.
+		var graph_rects := visual_rects
+		if tile_slide != null:
+			graph_rects = visual_rects.duplicate()
+			# As displayed at rest: the pane scene snaps origins to pixels
+			# (_capture_pane_scene), so an unsnapped -9.8 would reroute twice.
+			var snap: bool = canvas_root.is_inside_tree() and canvas_root.get_viewport().gui_snap_controls_to_pixels
+			for key_name in _shown_rects:
+				if not pane_rects.has(key_name): continue
+				var laid: Rect2 = pane_rects[key_name]
+				if snap: laid.position = (laid.position + Vector2(.5, .5)).floor()
+				graph_rects[key_name] = laid
+		agent_links.sync(graph_rects, host.agent_api.graph.edges.values(), view_point, is_overview(), routes, opacity, func(p: Vector2): return layout_transform.basis_xform(p))
+	preload("res://graffitty/frame_profile.gd").add("WorkspaceView.graph_sync", Time.get_ticks_usec() - profiled_started)
 
 
 func physics_enabled() -> bool:
@@ -2036,6 +3146,11 @@ func _physics_process(dt: float) -> void:
 		pane_physics.reset()
 	# Transfers, tile divider edits and flight captures own their whole layout.
 	if host.layout_transaction or not tile_resize.is_empty() or not host.application.drag.is_empty():
+		return
+	# A dock slide holds the layout area until it lands. Stepping here would
+	# nudge resting floating panes against mid-slide bounds and reroute every
+	# wire; contacts resume from the landed area (refresh wakes physics).
+	if holds_area_claim():
 		return
 	var pinned := { }
 	if not moving.is_empty():
@@ -2093,8 +3208,31 @@ func _physics_process(dt: float) -> void:
 				preview_item["rect"] = next[key]
 				preview_plan.rectangles[key] = next[key]
 				layout_preview.queue_redraw()
-	_sync_chromium_links()
-	_invalidate_headers()
+	# One graph sync per frame, before this frame's draw: a refresh() later in
+	# this frame (a topology reply) syncs the moved panes with its own layout,
+	# else the flush at frame_pre_draw does (two physics ticks share it too).
+	_dirty_links(&"drag")
+	_headers_dirty = true
+	if not RenderingServer.frame_pre_draw.is_connected(_flush_before_draw):
+		RenderingServer.frame_pre_draw.connect(_flush_before_draw, CONNECT_ONE_SHOT)
+
+
+## The presentation flush physics left for this frame's draw: graph sync, then
+## status strips at the synced ports. Nothing if a sync already covered it.
+func _flush_before_draw() -> void:
+	if not is_inside_tree() or not is_instance_valid(host): return
+	if not (_links_dirty or _headers_dirty or _raster_dirty): return
+	_flushing_before_draw = true
+	_flush_presentation_updates()
+	_flushing_before_draw = false
+
+var _flushing_before_draw := false
+
+## Only physics dirtied the links, or syncs wait for the draw
+## (_links_sync_at_draw), and this frame's draw flush will sync them.
+func _links_wait_for_draw() -> bool:
+	if not RenderingServer.frame_pre_draw.is_connected(_flush_before_draw): return false
+	return _links_sync_at_draw() or (_links_dirty_reasons.size() == 1 and _links_dirty_reasons.has(&"drag"))
 
 
 ## Canvas pixels, which are the windows' layout coordinates, under a point of
@@ -2103,22 +3241,19 @@ func canvas_point_at(local: Vector2) -> Vector2:
 	if host.world != null and host.world.has_method('sheet_point_at'):
 		var point: Vector2 = host.world.sheet_point_at(local / size.max(Vector2.ONE))
 		if point.is_finite():
-			return point
+			return layout_from_sheet(point)
 	return local
 
 
 ## Window-layout coordinates under a desktop point.
 func layout_point(screen: Vector2) -> Vector2:
-	if get_window().has_meta(&"monitor_extension"):
-		var output = get_window().get_meta(&"monitor_extension").output_at(screen)
-		if output != null: return canvas_point_at(output.view_point(ScreenSpace.into(output, screen)))
 	return canvas_point_at(ScreenSpace.into(self, screen))
 
 
 ## Where a canvas point is drawn in this view (the inverse of canvas_point_at).
 func view_point(point: Vector2) -> Vector2:
 	if host.world != null and host.world.has_method('sheet_window_fraction'):
-		var fraction: Vector2 = host.world.sheet_window_fraction(point)
+		var fraction: Vector2 = host.world.sheet_window_fraction(sheet_from_layout(point))
 		if fraction.is_finite():
 			return fraction * size
 	return point
@@ -2242,7 +3377,6 @@ func _forward_pointer(event: InputEvent, replay_click := false) -> void:
 		get_viewport(),
 		pointer.get_global_transform_with_canvas() * event.position,
 	)
-	if event.has_meta(&"monitor_screen_point"): pointer_screen = event.get_meta(&"monitor_screen_point")
 	var command: bool = event.meta_pressed or (OS.get_name() != "macOS" and event.ctrl_pressed)
 	if event is InputEventMouseButton and event.pressed:
 		_pinch_anchor = Vector2.INF
@@ -2289,7 +3423,7 @@ func _forward_pointer(event: InputEvent, replay_click := false) -> void:
 					delta = _navigation_delta
 					pointer.mouse_default_cursor_shape = Control.CURSOR_DRAG
 				var at: Vector2 = pointer.get_transform() * event.position
-				pan_workspace(-delta * (0.03 if OS.get_name() == "macOS" else 1.0), at)
+				pan_workspace(-delta, at)
 		return
 	if scroll_zoom or drag_start or pinch_pan or event is InputEventMagnifyGesture:
 		if (
@@ -2330,7 +3464,7 @@ func _forward_pointer(event: InputEvent, replay_click := false) -> void:
 			if not is_equal_approx(event.factor, 1.0) or not previous.is_equal_approx(center):
 				pinch_workspace(previous, center, event.factor)
 		elif event is InputEventPanGesture:
-			zoom_workspace(exp(clampf(-event.delta.y * 0.08, -1.0, 1.0)), at)
+			zoom_workspace(exp(clampf(-event.delta.y * 0.0024, -1.0, 1.0)), at)
 		elif event.pressed:
 			var direction := 1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
 			wheel_zoom(direction * maxf(event.factor, 1.0), at)
@@ -2531,7 +3665,13 @@ func handle_workspace_key(event: InputEvent) -> bool:
 	if not event is InputEventKey:
 		return false
 	var pane: Control = panes.get(host.pane_focus)
-	return pane != null and pane.chrome != null and pane.chrome.handle_shortcut(event)
+	if pane == null:
+		return false
+	if pane.chrome != null and pane.chrome.handle_shortcut(event):
+		return true
+	if pane.has_method("handle_presentation_escape") and pane.handle_presentation_escape(event):
+		return true
+	return false
 
 
 func drop_zone(screen: Vector2) -> Dictionary:
@@ -2550,49 +3690,635 @@ func drop_zone(screen: Vector2) -> Dictionary:
 var dock_insets := Vector4.ZERO # left, right, top, bottom
 var _region := preload("res://scenes/WorkspaceRegion.gd").new()
 
-# Parallax belongs to the moving panel. At either endpoint the world uses
-# its authored eye, independent of window dimensions and static chrome.
-func set_dock_camera_travel(edges: Vector4) -> void:
-	if not is_instance_valid(host.world) or not host.world.has_method("set_dock_camera_shift"): return
-	var center_shift := Vector2(edges.x - edges.y, edges.w - edges.z) * 0.5
-	host.world.set_dock_camera_shift(center_shift / size.max(Vector2.ONE))
+# Only the visual fit follows the sliding panels. The server receives the final
+# layout once, and the live world keeps its camera and glass compositing.
+var _slide_insets: Variant = null
+## Where the slide's framing starts: the docks' edges (`visual`) and the
+## placement of Main View as last shown, when the slide began or changed
+## direction. ListDockSpace changes the reservation (and a local layout)
+## before the slide starts, so it is the last refresh's frame.
+var _slide_from := {}
+## Main View as the last refresh applied it; see main_frame().
+var _shown_main := {}
+## A Zoom To Main under way: its start and fixed destination. A side panel
+## toggle during it (`follows`) makes Main View slide at once and the zoom
+## land on it wherever the slide is; see _follow_toggle_into_main_zoom.
+var _main_zoom := {}
+
+## Starts a Zoom To Main (see _main_zoom). Main View may land on another area
+## than the one the panes keep while navigated: the docks changed after this
+## window's area was last applied (Cmd+B while a fit holds its reflow). The
+## zoom then lands on Main View as it will show, as after a toggle during it.
+func _begin_main_zoom(start_center: Vector2, start_zoom: float, target_center: Vector2, target_zoom: float) -> void:
+	# The 3D world blends from its page and lens on screen: as before Fit To
+	# Main View released the layout (_world_before_main), else as now (a
+	# reveal keeps the layout's pre-toggle area, an interrupted zoom its
+	# _world_hold, a zoom restarted mid-way its blend).
+	var world := {}
+	if not _carrying() and _world_reads_page():
+		world = _world_before_main.duplicate(true) if not _world_before_main.is_empty() else _world_page_and_lens()
+	_main_zoom = {"start_center": start_center, "start_zoom": start_zoom, "center": target_center, "zoom": target_zoom}
+	if _carrying(): _main_zoom.carried = _carried.duplicate()
+	elif not world.is_empty(): _main_zoom.world_from = world
+	_world_hold = {}
+	_world_settle = {}
+	_end_world_settle()
+	if _landing_content_rect() == content_rect(): return
+	var drawn := drawn_sheet_offset()
+	_main_zoom.follows = true
+	# Carried navigation stays in layout coordinates: the carried transform
+	# takes the step on its way to the landing (_carried_landing).
+	if _main_zoom.has("carried"): return
+	# A 3D world shows the step between the two areas in the sheet offset. The
+	# camera takes the same step, so nothing moves before the zoom does.
+	sheet_offset = _main_zoom_goal().get("sheet_offset", Vector2.ZERO)
+	var step := sheet_offset - drawn
+	if step == Vector2.ZERO: return
+	_main_zoom.start_center += step
+	navigation_center += step
+	if _main_zoom.has("world_from"):
+		# The world stays too: its page and lens take the camera's step.
+		var from: Dictionary = _main_zoom.world_from
+		from.page.origin = Vector2(from.page.origin) + step
+		from.lens.center = Vector2(from.lens.center) + step
+	if is_instance_valid(host): _apply_navigation()
+
+## Whether a Zoom To Main runs.
+func _zooming_to_main() -> bool:
+	return not _main_zoom.is_empty() and _inspect_tween != null and _inspect_tween.is_running()
+
+## Where the Zoom To Main lands now: its destination, or Main View sliding
+## with the side panels after a toggle during the zoom.
+func _main_zoom_goal() -> Dictionary:
+	if not _main_zoom.get("follows", false): return {"center": _main_zoom.center, "zoom": _main_zoom.zoom}
+	# Main View as it shows on landing, a 3D world's sheet offset included.
+	var landing := _landing_content_rect()
+	var goal := _main_frame_for(landing)
+	# A 3D world keeps its camera and sheet at rest mid-slide: the tiles of
+	# the area held show in the landing area's moving frame
+	# (_update_tile_slide). Flat 2D frames the slide with its camera below.
+	if goal.get("tile_slide", false) and _world_slides_sheet(): return goal
+	# The docks stopped before the zoom lands: the tiles stay where their
+	# slide left them, in the landing area (_update_tile_slide), and the camera
+	# at rest. The held area's tiles at their own size under a sheet offset
+	# made the far edges jump (58 px) and jump back on landing (60 px).
+	if _main_zoom.get("tiles_slid", false) and _slide_insets == null and _world_slides_sheet() \
+			and _rests_locally(goal.center, float(goal.zoom)):
+		return {"center": goal.center, "zoom": goal.zoom, "content": goal.get("content", landing.position),
+				"region": goal.get("region", Vector2.ZERO), "tile_slide": true}
+	# Navigated, the panes keep the area last applied until landing. Show its
+	# corner where Main View shows the landing area's; the layout keeps each
+	# pane's place from that corner, so the focused terminal lands in place.
+	var held := content_rect().position
+	var delta := held - landing.position
+	if delta == Vector2.ZERO: return goal
+	var slid: Dictionary = goal.get("slid", goal).duplicate()
+	slid.center = Vector2(slid.center) + delta
+	slid.content = held
+	# A 3D world keeps the camera at rest and moves the sheet, also once the
+	# panels stop: a camera that took the delta mid-zoom would get only part
+	# of it.
+	var sheet := _world_slides_sheet() and _rests_locally(goal.center, float(goal.zoom))
+	if not sheet: return slid
+	return {"center": goal.center, "zoom": goal.zoom, "content": held, "region": goal.region,
+			"sheet_offset": Vector2(goal.get("sheet_offset", Vector2.ZERO)) - delta, "slid": slid}
+
+## The area Main View lays the panes out in once a Zoom To Main lands. A
+## navigated window keeps the area last applied (RemoteSessionBackend: Overview
+## cannot fit); read it as Main View, as _claim_fit_area does. Nothing is
+## claimed: another owner's size stays.
+func _landing_content_rect() -> Rect2:
+	var was_overview := overview
+	overview = false
+	_reading_landing = true
+	var area := content_rect()
+	_reading_landing = false
+	overview = was_overview
+	return area
+
+## [tab, session backend, area corner] of the panes as refresh() last laid
+## them out.
+var _laid_corner := []
+
+## Navigated, the camera was placed against the panes as last laid out. When
+## refresh() lays them out in an area at another corner, keep that corner on
+## screen; each pane keeps its place from it, as in _main_zoom_goal. Leaving a
+## Main View this window drives before the server applies its area, a reply
+## that comes late, another owner's area or none at all each move it.
+## A Zoom To Main and a fit's held reflow frame the area themselves.
+## Returns whether the camera moved.
+func _keep_laid_corner() -> bool:
+	var laid := [host.workspace_layout.active, host.session_backend, content_rect().position]
+	var previous := _laid_corner
+	_laid_corner = laid
+	if not overview or previous.size() != 3 or previous[0] != laid[0] or previous[1] != laid[1]: return false
+	if not _main_zoom.is_empty() or (_inspect_tween != null and _inspect_tween.is_running()) or is_instance_valid(_fit_reflow): return false
+	var shift: Vector2 = laid[2] - previous[2]
+	if shift == Vector2.ZERO: return false
+	navigation_center += shift
+	save_navigation()
+	return true
+
+## True while _landing_content_rect reads Main View's area: a read, taken on
+## every gesture step, must not end a navigated Cmd+B's layout hold.
+var _reading_landing := false
+## Where the sheet draws layout point p: at p + sheet_offset. Zero except
+## while side panels slide over a local workspace in a 3D world, which keeps
+## its camera at rest and moves only the sheet's content. The canvas mapping,
+## canvas_point_at() and view_point() all apply it.
+var sheet_offset := Vector2.ZERO
+var _mapped_sheet_offset := Vector2.ZERO
+## With sheet_offset: layout point p draws at p * sheet_scale + sheet_offset.
+## 1 except under a held camera (_camera_hold).
+var sheet_scale := 1.0
+var _mapped_sheet_scale := 1.0
+## A 3D world keeps its camera while the docks change around another owner's
+## fixed area in Main View: Main View's camera as the docks began to change
+## ({center, zoom, tab, size}), or empty. The sheet's content takes Main
+## View's fit to the docks' area instead (motion::held_camera_content), so
+## the camera, scenery and glass never move with the docks. It lasts while
+## the area stays fixed or unchanged (an ownership change at rest keeps it)
+## and through navigation (_carried); a tab or window size change ends it.
+var _camera_hold := {}
+## Navigation that left a held camera: the content transform as Main View
+## drew it ({offset, scale}), or empty. Navigation runs in layout coordinates
+## as always; the sheet keeps drawing them through this transform and the 3D
+## world's camera is navigation's seen through it (world_camera_center), so
+## the world and the content stay together. Main View takes over on return.
+var _carried := {}
+
+## The sheet scale as drawn, with drawn_sheet_offset().
+func drawn_sheet_scale() -> float:
+	if _carrying(): return float(_carried.scale)
+	return sheet_scale if not overview or _main_zoom.get("follows", false) else 1.0
+
+## Where the sheet draws layout point `point` (sheet pixels).
+func sheet_from_layout(point: Vector2) -> Vector2:
+	return point * drawn_sheet_scale() + drawn_sheet_offset()
+
+## The layout point the sheet draws at sheet point `point`.
+func layout_from_sheet(point: Vector2) -> Vector2:
+	return (point - drawn_sheet_offset()) / drawn_sheet_scale()
+
+## Whether _camera_hold applies now (Main View).
+func _camera_held() -> bool:
+	return not overview and _hold_applies()
+
+## Whether _camera_hold still fits this tab, window and area.
+func _hold_applies() -> bool:
+	return not _camera_hold.is_empty() and is_instance_valid(host) and _world_slides_sheet() \
+			and _camera_hold.tab == host.workspace_layout.active and _camera_hold.size == size \
+			and (_shows_fixed_area() or content_rect() == _camera_hold.area)
+
+## Navigation's camera as the 3D world shows it, in sheet pixels: the
+## navigation camera itself, seen through _carried, or easing in _world_settle.
+func world_camera_center() -> Vector2:
+	if _world_settle_applies():
+		return Vector2(_world_settle.camera.center).lerp(navigation_center, float(_world_settle.weight))
+	if not _carrying(): return navigation_center
+	return navigation_center * float(_carried.scale) + Vector2(_carried.offset)
+
+func world_camera_zoom() -> float:
+	if _world_settle_applies():
+		return lerpf(float(_world_settle.camera.zoom), navigation_zoom, float(_world_settle.weight))
+	if not _carrying(): return navigation_zoom
+	return navigation_zoom / float(_carried.scale)
+
+## A Zoom To Main from carried navigation keeps carrying, also when it
+## follows the docks or a pending area: _carried blends into the content
+## transform Main View shows on landing (_carried_landing).
+func _carrying() -> bool:
+	return overview and not _carried.is_empty()
+
+## Main View's camera as the 3D world fits its lens to it, in sheet pixels
+## (TerminalWorld._navigation_frame_inputs): main_frame(), or under a held
+## camera, also carried into navigation, the held camera. Navigation's world
+## camera (world_camera_center) is relative to it; a lens refitted to Main
+## View's layout fit would move the world when navigation leaves Main View
+## or the docks change while zoomed out.
+func world_main_frame() -> Dictionary:
+	# A Zoom To Main from carried navigation moves the lens to its landing's.
+	if _carrying() and _main_zoom.has("lens"): return _main_zoom.lens
+	if not _camera_hold.is_empty() and (_camera_held() or _carrying()):
+		return {"center": _camera_hold.center, "zoom": _camera_hold.zoom}
+	# A Zoom To Main blends the lens shown into Main View's on landing, as
+	# sheet_page_region does the page (_world_before_main).
+	if _main_zoom.has("world_from"):
+		var from: Dictionary = _main_zoom.world_from.lens
+		var to := _main_frame_for(_landing_content_rect())
+		var weight := _world_blend_weight()
+		return {"center": Vector2(from.center).lerp(to.center, weight), "zoom": lerpf(float(from.zoom), float(to.zoom), weight)}
+	if _world_settle_applies():
+		var from: Dictionary = _world_settle.lens
+		var to := main_frame()
+		var weight := float(_world_settle.weight)
+		return {"center": Vector2(from.center).lerp(to.center, weight), "zoom": lerpf(float(from.zoom), float(to.zoom), weight)}
+	if _world_hold_applies(): return _world_hold.lens.duplicate()
+	return _layout_main_frame()
+
+## world_main_frame() outside a Zoom To Main's blend.
+func _layout_main_frame() -> Dictionary:
+	# Zoomed out, Main View as the shared layout keeps it: the docks' area from
+	# before a toggle (_layout_region) until Main View, as the page keeps it
+	# (sheet_page_region). Main View's own fit to the new docks refit the lens.
+	if overview and not _main_zoom.get("follows", false):
+		var area := content_rect()
+		var frame: Dictionary = _layout_region().fit(area)
+		frame.content = area.position
+		return frame
+	return main_frame()
+
+## A Fit To Main View that left a navigated Cmd+B without a claim's held
+## frame (_animate_fit): the 3D world's page and lens as they showed before
+## Main View took the docks' area ({page: {origin, size}, lens: {center,
+## zoom}}), for _begin_main_zoom; empty otherwise. The zoom blends both into
+## Main View's on landing (_main_zoom.world_from), so the wall and scenery
+## move with it instead of jumping at its start (525 px and more) and again
+## at landing (167 px) once the server lays out the docks' area.
+var _world_before_main := {}
+
+## A pan, pinch or reveal stopped that blend mid-zoom (_cancel_inspect): the
+## page and lens it showed, kept while navigating this tab at this size and
+## area ({page, lens, tab, size, area}), or empty. Without it the world snapped to the
+## docks' area (as at the zoom's start). The next Zoom To Main blends from it;
+## Main View (_show_main_frame) ends it.
+var _world_hold := {}
+
+func _world_hold_applies() -> bool:
+	if _world_hold.is_empty() or not overview or not is_instance_valid(host): return false
+	# Another tab, window size or area ends it for good: it never revives.
+	if _world_hold.tab != host.workspace_layout.active or _world_hold.size != size or content_rect() != _world_hold.area:
+		_world_hold = {}
+		return false
+	return true
+
+## An instant way back into Main View (show_main's `settle_world`): the page
+## and lens the 3D world showed, seen from Main View's camera, easing into
+## Main View's by `weight` over a Zoom To Main's time ({page, lens, weight,
+## tab, size}), or empty. The camera and input are Main View's at once; the
+## detent snapped the page and lens instead (153-180 px after a navigated
+## Cmd+B). Main View's own refreshes keep it; another tab or window size, a
+## Zoom To Main or leaving Main View (_hold_world_settle keeps it as
+## _world_hold) ends it.
+var _world_settle := {}
+var _world_settle_tween: Tween
+
+func _world_settle_applies() -> bool:
+	if _world_settle.is_empty() or overview or not is_instance_valid(host): return false
+	if _world_settle.tab != host.workspace_layout.active or _world_settle.size != size:
+		_end_world_settle()
+		return false
+	return true
+
+## The world on screen for _settle_world_from: its page, lens and camera.
+func _world_shown() -> Dictionary:
+	var lens := world_main_frame()
+	return {"page": _page_of(content_rect(), sheet_page_region()),
+			"lens": {"center": lens.center, "zoom": lens.zoom},
+			"camera": {"center": world_camera_center(), "zoom": world_camera_zoom()}}
+
+## Starts the settle from `shown` (_world_shown before the camera landed):
+## the 3D world eases from `shown` into Main View's page, lens and camera
+## while Main View's input and navigation are already at rest.
+func _settle_world_from(shown: Dictionary) -> void:
+	_world_settle = {}
+	_end_world_settle()
+	var page: Dictionary = shown.page
+	var lens: Dictionary = shown.lens
+	var camera: Dictionary = shown.camera
+	var main := main_frame()
+	var target_page := _page_of(content_rect(), viewport_content_rect())
+	if Vector2(page.origin).is_equal_approx(target_page.origin) \
+			and Vector2(page.size).is_equal_approx(target_page.size) \
+			and Vector2(lens.center).is_equal_approx(main.center) \
+			and is_equal_approx(float(lens.zoom), float(main.zoom)) \
+			and Vector2(camera.center).is_equal_approx(navigation_center) \
+			and is_equal_approx(float(camera.zoom), navigation_zoom):
+		return
+	_world_settle = {"page": page, "lens": lens, "camera": camera, "weight": 0.0,
+			"tab": host.workspace_layout.active, "size": size}
+	_refit_world()
+	if not is_inside_tree(): return
+	_world_settle_tween = create_tween()
+	_world_settle_tween.tween_method(_step_world_settle, 0.0, 1.0, _inspection.seconds())
+	_world_settle_tween.finished.connect(_end_world_settle)
+
+## One step of the settle at `progress`: only the world refits; the camera,
+## layout and navigation stay.
+func _step_world_settle(progress: float) -> void:
+	if not _world_settle_applies(): return
+	_world_settle.weight = _inspection.weight(progress)
+	_refit_world()
+
+## Captures the settled world on screen before `overview` turns true, then
+## clears _world_settle so _apply_world_hold can bind _world_hold to Overview's
+## content_rect().
+func _take_world_settle() -> Dictionary:
+	if not _world_settle_applies(): return {}
+	var world := _world_page_and_lens()
+	world.camera = {"center": world_camera_center(), "zoom": world_camera_zoom()}
+	_world_settle = {}
+	_end_world_settle()
+	return world
+
+## Installs `held` (from _take_world_settle) once `overview` is true, keeping
+## the page, lens and world camera as shown.
+func _apply_world_hold(held: Dictionary) -> void:
+	if held.is_empty(): return
+	navigation_center = Vector2(held.camera.center)
+	navigation_zoom = float(held.camera.zoom)
+	_world_hold = {"page": held.page, "lens": held.lens,
+			"tab": host.workspace_layout.active, "size": size, "area": content_rect()}
+
+func _end_world_settle() -> void:
+	if _world_settle_tween != null:
+		_world_settle_tween.kill()
+		_world_settle_tween = null
+	if _world_settle.is_empty(): return
+	_world_settle = {}
+	_refit_world()
+
+func _refit_world() -> void:
+	if not _world_reads_page(): return
+	host.world.sync_sheet_window()
+	host.world._apply_camera_fx()
+
+## The blend's eased progress into Main View's page and lens. A Cmd+B during
+## the zoom restarts it from the world on screen (`weight` there).
+func _world_blend_weight() -> float:
+	var from := float(_main_zoom.world_from.get("weight", 0.0))
+	if from >= 1.0: return 1.0
+	return clampf((float(_main_zoom.get("weight", 0.0)) - from) / (1.0 - from), 0.0, 1.0)
+
+## `world` (as _world_page_and_lens) seen from a camera `step` further on, so
+## the wall and scenery stay where they are.
+static func _world_moved(world: Dictionary, step: Vector2) -> Dictionary:
+	return {"page": {"origin": Vector2(world.page.origin) + step, "size": world.page.size},
+			"lens": {"center": Vector2(world.lens.center) + step, "zoom": world.lens.zoom}}
+
+## Whether a 3D world fits its page and lens to this view
+## (TerminalWorld._sheet_window and _navigation_frame_inputs).
+func _world_reads_page() -> bool:
+	return is_instance_valid(host) and "world" in host and is_instance_valid(host.world) and host.world.has_method("sync_sheet_window")
+
+## The page and lens the 3D world shows now (see _world_before_main).
+func _world_page_and_lens() -> Dictionary:
+	var lens := world_main_frame()
+	return {"page": _page_of(content_rect(), sheet_page_region()), "lens": {"center": lens.center, "zoom": lens.zoom}}
+
+## TerminalWorld._sheet_window's page for the area laid out (`retained`)
+## measured against `visible`: its origin and size in layout pixels.
+func _page_of(retained: Rect2, visible: Rect2) -> Dictionary:
+	return {"origin": retained.position - visible.position, "size": retained.size + size - visible.size}
+
+## The inverse of _page_of for the area laid out now: the region that
+## measures it as `page`.
+func _region_showing(page: Dictionary) -> Rect2:
+	var retained := content_rect()
+	return Rect2(retained.position - Vector2(page.origin), retained.size + size - Vector2(page.size))
+
+## A Zoom To Main from carried navigation at `progress` (eased `weight`):
+## the camera moves in layout coordinates while the content transform blends
+## into Main View's, so the world lands on Main View's camera. Returns the
+## navigation camera (center, zoom).
+func _carried_zoom_sample(progress: float, weight: float) -> Vector3:
+	var land := _carried_landing()
+	var from: Dictionary = _main_zoom.carried
+	if not _main_zoom.has("lens_from"): _main_zoom.lens_from = world_main_frame()
+	# The lens lands on Main View's as the world sees it there: the held
+	# camera, else the landing camera through its content transform.
+	var lens: Dictionary = _main_zoom.lens_from
+	var to := {"center": Vector2(land.center) * float(land.scale) + Vector2(land.offset), "zoom": float(land.zoom) / float(land.scale)}
+	_main_zoom.lens = {"center": Vector2(lens.center).lerp(to.center, weight), "zoom": lerpf(float(lens.zoom), to.zoom, weight)}
+	_carried = {"offset": Vector2(from.offset).lerp(land.offset, weight), "scale": lerpf(float(from.scale), float(land.scale), weight)}
+	return _inspection.sample(_main_zoom.start_center, _main_zoom.start_zoom, land.center, land.zoom, progress)
+
+## Where a Zoom To Main from carried navigation lands: navigation's layout
+## camera ({center, zoom}) and the content transform ({offset, scale}) that
+## Main View shows there, so the world camera (world_camera_center) lands
+## where Main View holds it: the held camera, or a follow's camera at rest.
+func _carried_landing() -> Dictionary:
+	var goal := _main_zoom_goal()
+	var layout: Dictionary = goal.get("slid", goal) if goal.has("sheet_offset") else goal
+	var landing := {"center": Vector2(layout.center), "zoom": float(layout.zoom), "offset": goal.get("sheet_offset", Vector2.ZERO), "scale": 1.0}
+	# The held camera, unless the zoom lands on another area.
+	if _hold_applies() and _landing_content_rect() == content_rect():
+		var held := Vector3(_camera_hold.center.x, _camera_hold.center.y, _camera_hold.zoom)
+		var content: Vector3 = Layout._core().held_camera_content(held, Vector3(landing.center.x, landing.center.y, landing.zoom))
+		landing.offset = Vector2(content.x, content.y)
+		landing.scale = content.z
+	return landing
+
+## The docks just changed in Main View, before the camera follows: a 3D
+## world showing another owner's fixed area holds its camera (see
+## _camera_hold). A camera at rest that lands at rest again has nothing to
+## hold: the tiles slide (tile_slide).
+func _hold_camera_for_docks() -> void:
+	if _camera_held() or overview or not is_instance_valid(host) or not _world_slides_sheet(): return
+	if not _shows_fixed_area(): return
+	if _rests_locally(navigation_center, navigation_zoom):
+		var landing: Dictionary = workspace_region().fit(content_rect())
+		if _rests_locally(landing.center, float(landing.zoom)): return
+	_camera_hold = {"center": navigation_center, "zoom": navigation_zoom, "tab": host.workspace_layout.active, "size": size,
+			"area": content_rect()}
+
+## Ends _camera_hold. A camera still showing the held view takes the
+## content's transform over, so nothing on screen moves: overview, a graph
+## frame or an adaptive takeover starts from the view as shown. Navigation
+## that already framed the view (_begin_navigation) and Main View framing
+## afresh set the camera themselves.
+func _release_camera_hold() -> void:
+	if not _camera_hold.is_empty() and sheet_scale > 0.0 and navigation_center.is_equal_approx(_camera_hold.center) \
+			and is_equal_approx(navigation_zoom, _camera_hold.zoom):
+		navigation_center = (navigation_center - sheet_offset) / sheet_scale
+		navigation_zoom *= sheet_scale
+		sheet_offset = Vector2.ZERO
+	_camera_hold = {}
+	_carried = {}
+	sheet_scale = 1.0
+
+## Navigation leaves Main View under a held camera: it carries the content
+## transform (_carried). A camera still at the held view moves to layout
+## coordinates first; the world sees it where it was.
+func _carry_camera_hold() -> void:
+	if not _carried.is_empty(): return
+	if not _hold_applies() or not _world_slides_sheet() or is_equal_approx(sheet_scale, 1.0) and sheet_offset == Vector2.ZERO:
+		_release_camera_hold()
+		return
+	if sheet_scale > 0.0 and navigation_center.is_equal_approx(_camera_hold.center) and is_equal_approx(navigation_zoom, _camera_hold.zoom):
+		navigation_center = (navigation_center - sheet_offset) / sheet_scale
+		navigation_zoom *= sheet_scale
+	_carried = {"offset": sheet_offset, "scale": sheet_scale}
+	sheet_offset = Vector2.ZERO
+	sheet_scale = 1.0
+
+## Main View shows another owner's area, fixed in size: the docks do not
+## reflow it.
+func _shows_fixed_area() -> bool:
+	if not is_instance_valid(host) or not "session_backend" in host or not "workspace_layout" in host: return false
+	var backend: Object = host.session_backend
+	return backend != null and backend.has_method("size_owner") and backend.size_owner(host.workspace_layout.active) == "other"
+
+## The region a 3D world measures its sheet's page against
+## (TerminalWorld._sheet_window): Main View's region; for another owner's
+## fixed area, the same region without the docks, so the page on the wall
+## does not change when they show or hide. Zoomed out, the region the shared
+## layout keeps (_layout_region): a toggle there resizes the page only once
+## Main View takes the docks' area, together with the layout and the lens.
+func sheet_page_region() -> Rect2:
+	if _shows_fixed_area(): return _region_for_docks(Vector4.ZERO, _page_region).rect()
+	if _main_zoom.has("world_from"):
+		# Blending into Main View's page (_world_before_main): the region that
+		# measures the area laid out now as that page.
+		var from: Dictionary = _main_zoom.world_from.page
+		var to := _page_of(_landing_content_rect(), viewport_content_rect())
+		var weight := _world_blend_weight()
+		return _region_showing({"origin": Vector2(from.origin).lerp(to.origin, weight), "size": Vector2(from.size).lerp(to.size, weight)})
+	if _world_settle_applies():
+		var from: Dictionary = _world_settle.page
+		var to := _page_of(content_rect(), viewport_content_rect())
+		var weight := float(_world_settle.weight)
+		return _region_showing({"origin": Vector2(from.origin).lerp(to.origin, weight), "size": Vector2(from.size).lerp(to.size, weight)})
+	if _world_hold_applies(): return _region_showing(_world_hold.page)
+	return _layout_region().rect() if overview else viewport_content_rect()
+var _page_region := preload("res://scenes/WorkspaceRegion.gd").new()
+
+## The sheet offset as drawn: Main View only. Navigation that starts mid-slide
+## moves the camera to the point on screen (see _begin_navigation) and drops
+## the offset in the same frame, before any refresh.
+func drawn_sheet_offset() -> Vector2:
+	if _carrying(): return _carried.offset
+	return sheet_offset if not overview or _main_zoom.get("follows", false) else Vector2.ZERO
+
+# A side panel toggle while navigated keeps the camera's area; see CameraDockHold.
+var _camera_docks := preload("res://scenes/CameraDockHold.gd").new()
+var _camera_region := preload("res://scenes/WorkspaceRegion.gd").new()
+var _layout_docks_region := preload("res://scenes/WorkspaceRegion.gd").new()
+
+func set_slide_insets(value: Variant) -> void:
+	# Navigated, Main View does not follow the panels, except as a Zoom To
+	# Main's destination.
+	if overview and not _main_zoom.get("follows", false): value = null
+	if _slide_insets == value: return
+	if value == null: _slide_from = {}
+	elif _slide_insets == null: _slide_from = _slide_start(value)
+	_slide_insets = value
+	# A Zoom To Main that follows the docks shows its tiles sliding too.
+	if is_inside_tree() and (not overview or _main_zoom.get("follows", false)):
+		_queue_dock_refresh(false)
 
 func set_dock_insets(value: Vector4) -> void:
 	if dock_insets.is_equal_approx(value): return
+	var zooming := overview and _zooming_to_main()
+	var before: Dictionary = _main_zoom_goal() if zooming else {}
+	var world: Dictionary = _world_page_and_lens() if zooming and _main_zoom.has("world_from") else {}
+	if zooming:
+		# The slide starts at the zoom's destination as it is now.
+		_shown_main = {"center": before.center, "zoom": before.zoom, "content": content_rect().position}
+		if _slide_insets == null: _slide_insets = dock_insets
+		_main_zoom.follows = true
+	# A reversed slide continues from the frame on screen.
+	if _slide_insets != null: _slide_from = _slide_start(_slide_insets)
 	dock_insets = value
+	_hold_camera_for_docks()
+	if zooming: _follow_toggle_into_main_zoom(before, world)
 	cancel_tile_resize()
 	# A dock changes the usable area, not the viewport. Preserve a navigated
-	# camera, including the projection taken over from adaptive zoom.
-	if overview: refresh.call_deferred()
-	else: _refresh_after_resize.call_deferred()
+	# camera, including the projection taken over from adaptive zoom. During a
+	# Zoom To Main the slide's first frame joins this refresh.
+	_queue_dock_refresh(not overview, zooming)
+
+## Side panels are about to show or hide.
+func hold_camera_docks() -> void:
+	# A Zoom To Main takes the docks' new area at once, as Main View does.
+	var navigated := overview and not _zooming_to_main()
+	_camera_docks.hold(navigated, dock_insets, navigation_center, navigation_zoom, host.workspace_layout.active)
+
+## The docks changed during a Zoom To Main: the shared layout reflowed into
+## their new area, and Main View, the zoom's destination, slid to keep that
+## content where it was (`before`). Move the zoom's start and its current
+## frame with it, so nothing jumps, and let the zoom land on Main View as
+## the panels slide; neither animation outlasts its own deadline.
+## The 3D world's page and lens blend on into Main View's from where they
+## showed (`world`, before the toggle), seen past the camera's shift.
+func _follow_toggle_into_main_zoom(before: Dictionary, world := {}) -> void:
+	# Carried navigation samples its landing afresh each frame.
+	if _main_zoom.has("carried"): return
+	var after := _main_zoom_goal()
+	var same_zoom := is_equal_approx(float(after.zoom), float(before.zoom))
+	var shift: Vector2 = Vector2(after.center) - Vector2(before.center) if same_zoom else Vector2.ZERO
+	if not world.is_empty():
+		_main_zoom.world_from = _world_moved(world, shift)
+		_main_zoom.world_from.weight = float(_main_zoom.get("weight", 0.0))
+	if not same_zoom: return
+	_main_zoom.start_center += shift
+	navigation_center += shift
+	sheet_offset = after.get("sheet_offset", Vector2.ZERO)
+	if is_instance_valid(host): _apply_navigation()
+
+## The area the navigation camera frames: the workspace region, except that a
+## navigated view keeps its pre-toggle docks until the next input.
+func camera_region(typing: bool) -> RefCounted:
+	var docks: Vector4 = _camera_docks.insets(dock_insets, typing, overview, navigation_center, navigation_zoom, host.workspace_layout.active)
+	var region := workspace_region()
+	if docks == dock_insets: return region
+	var delta := docks - dock_insets
+	_camera_region.configure(region.viewport_size, region.insets + Vector4(delta.x, delta.z, delta.y, delta.w))
+	return _camera_region
+
+## The workspace region the shared layout is offered: a navigated view keeps
+## its pre-toggle docks until it returns to Main View.
+func _layout_region() -> RefCounted:
+	var region := workspace_region()
+	# Main View takes the docks' area; reading it releases nothing.
+	var docks: Vector4 = dock_insets if _reading_landing else _camera_docks.layout_insets(dock_insets, overview, host.workspace_layout.active)
+	if docks == dock_insets: return region
+	var delta := docks - dock_insets
+	_layout_docks_region.configure(region.viewport_size, region.insets + Vector4(delta.x, delta.z, delta.y, delta.w))
+	return _layout_docks_region
+
+## Where the last refresh showed Main View, for a slide to continue from.
+## The placement is measured from the corner the docks at `visual` leave, the
+## corner the slide's first frame rides, so that frame is the one on screen
+## even when Main View was entered after the docks were reserved.
+func _slide_start(visual: Vector4) -> Dictionary:
+	var shown: Dictionary = _shown_main if not _shown_main.is_empty() else main_frame().get("slid", main_frame())
+	var placement: Vector3 = Layout._core().dock_slide_placement(Vector3(shown.center.x, shown.center.y, shown.zoom),
+			shown.get("content", Vector2.ZERO), size, _slide_corner(visual))
+	# Where the tiles are drawn now: a Zoom To Main can have moved the sheet
+	# offset and the camera by the same step since the last refresh.
+	var area := _last_shown_area
+	area.position += drawn_sheet_offset()
+	return {"visual": visual, "placement": placement, "area": area}
+
+## The top-left corner of the area the docks leave while their edges are at
+## `visual` (screen).
+func _slide_corner(visual: Vector4) -> Vector2:
+	return workspace_region().rect().position + Vector2(visual.x - dock_insets.x, visual.z - dock_insets.z)
 
 func workspace_region() -> RefCounted:
+	return _region_for_docks(dock_insets, _region)
+
+## `region` configured for this view's chrome and `docks` (as dock_insets).
+func _region_for_docks(docks: Vector4, region: RefCounted) -> RefCounted:
 	var top := _foreground_rect().position.y
 	for chrome in [tab_bar, toolbar]:
 		if chrome != null and chrome.is_visible_in_tree():
 			top = maxf(top, chrome.get_global_rect().end.y - global_position.y)
-	var reserved := Vector4(dock_insets.x, top + dock_insets.z, dock_insets.y, dock_insets.w)
-	if is_instance_valid(host) and host.monitor_bounds.has_area():
-		var origin: Vector2 = -host.monitor_bounds.position
-		var margin: Vector2 = size - origin - host.layout_root.size
-		reserved += Vector4(origin.x, 0, margin.x, margin.y)
-	_region.configure(size, reserved)
-	return _region
+	var reserved := Vector4(docks.x, top + docks.z, docks.y, docks.w)
+	region.configure(size, reserved)
+	return region
 
 func viewport_content_rect() -> Rect2:
 	return workspace_region().rect()
 
-## The main area this window offers when it sizes the shared layout, in whole
+## Main View this window offers when it sizes the shared layout, in whole
 ## logical pixels.
 ##
 ## The active Android client reflows the shared layout into the space above
 ## its keyboard and accessory bar, just as a window resize does.
 func window_fit_rect() -> Rect2:
-	var main: Rect2 = workspace_region().layout_rect()
-	# Server-owned pane coordinates keep their origin on the principal screen.
-	if is_instance_valid(host) and host.monitor_bounds.has_area():
-		main.position += host.monitor_bounds.position
-	return main
+	return _layout_region().layout_rect()
 
 
 func content_rect() -> Rect2:
@@ -2605,10 +4331,8 @@ func content_rect() -> Rect2:
 ## A pointer drag supplies the visible canvas bounds, so pan/zoom never turns
 ## the main-area border into a barrier. Bodies may extend outside.
 func reachable_rect(key: String, rect: Rect2, bounds := Rect2()) -> Rect2:
-	if not bounds.has_area():
-		# Non-pointer placement in Overview may be anywhere on the canvas.
-		if is_overview():
-			return rect
+	var unconstrained := not bounds.has_area() and is_overview()
+	if not bounds.has_area() and not unconstrained:
 		bounds = workspace_region().rect()
 		if host.session_backend.is_remote and host.session_backend.authoritative():
 			bounds = content_rect()
@@ -2619,12 +4343,7 @@ func reachable_rect(key: String, rect: Rect2, bounds := Rect2()) -> Rect2:
 				.handle \
 				.get_combined_minimum_size() \
 				.x
-	var handle := maxf(rect.size.x - controls, 1.0)
-	var grab := minf(GRAB_EXTENT, handle)
-	rect.position.x = clampf(rect.position.x, bounds.position.x + grab - handle, maxf(bounds.position.x + grab - handle, bounds.end.x - grab))
-	var top := bounds.position.y
-	rect.position.y = clampf(rect.position.y, top, maxf(top, bounds.end.y - HEADER_HEIGHT))
-	return rect
+	return ScenePanePhysics.constrain_floating(rect, bounds, unconstrained, controls)
 
 
 func set_window_rect(key: String, rect: Rect2, resizing := false) -> void:
@@ -2643,7 +4362,27 @@ func set_window_rect(key: String, rect: Rect2, resizing := false) -> void:
 	# re-tile a floating pane as soon as its edge crosses the Main boundary.
 	if moving != key and not resizing:
 		Layout.place(group.tree, key, rect, content_rect())
+	if moving == key and not resizing: _held_mapping = _held_drag_mapping()
 	refresh()
+
+
+## Camera notices so far: the drawn projection moved this many times.
+var _projection_serial := 0
+## _held_drag_mapping() when the pointer last placed the moving window.
+var _held_mapping: Array = []
+
+## What maps the held pointer onto the layout: the moving window, the sheet
+## offset, the docks' area and the camera.
+func _held_drag_mapping() -> Array:
+	return [moving, drawn_sheet_offset(), drawn_sheet_scale(), content_rect(), _projection_serial]
+
+## The sheet moved under a held pane drag (a Cmd+B slide: Main View's sheet
+## offset, the docks' area, or Flat 2D's camera): put the window back under
+## the pointer. Normal drag motion places it with the current mapping, so
+## this does nothing then.
+func _follow_held_drag() -> void:
+	if moving.is_empty() or not panes.has(moving) or _held_drag_mapping() == _held_mapping: return
+	panes[moving].follow_held_pointer()
 
 
 ## A window edge is being dragged: its rectangle is still a preview.
@@ -2683,7 +4422,14 @@ static func held_fields(tab: Dictionary, held_panes: Dictionary, divider: Dictio
 
 
 func raise_window(key: String) -> void:
-	if panes.has(key):
+	for other_key in panes:
+		if other_key != key:
+			var other: Control = panes[other_key]
+			if is_instance_valid(other) and other.get("presentation_mode") == true and other.has_method("_cancel_presentation_focus"):
+				other._cancel_presentation_focus()
+	if not _expansion_key.is_empty() and key in _main_tiles: key = _expansion_key
+	elif panes.has(_pane_zoom.raised()): key = _pane_zoom.raised()
+	if panes.has(key) and panes[key].get_index() != canvas_root.get_child_count() - 1:
 		canvas_root.move_child(panes[key], canvas_root.get_child_count() - 1)
 
 
@@ -2721,13 +4467,29 @@ func _is_current_pane(child: Node) -> bool:
 	return "key" in child and panes.get(child.key) == child
 
 
-## The window drawn topmost at a canvas point.
+func _pane_order_changed() -> void:
+	_pane_members_dirty = true
+
+
+func _capture_pane_scene() -> int:
+	if _pane_members_dirty:
+		if not canvas_root.child_order_changed.is_connected(_pane_order_changed):
+			canvas_root.child_order_changed.connect(_pane_order_changed)
+		var layers: Array[Control] = []
+		for child in canvas_root.get_children():
+			if _is_current_pane(child): layers.append(child)
+		_pane_scene.set_members(layers)
+		_pane_members_dirty = false
+	return _pane_scene.capture(canvas_root.is_inside_tree() and canvas_root.get_viewport().gui_snap_controls_to_pixels)
+
+
+## Use the same sheet coordinates and stacking rules as status attachments.
 func window_at(point: Vector2) -> String:
-	for index in range(canvas_root.get_child_count() - 1, -1, -1):
-		var child := canvas_root.get_child(index)
-		if _is_current_pane(child) and child.visible and Rect2(Vector2.ZERO, child.size).has_point(child.get_transform().affine_inverse() * point):
-			return child.key
-	return ''
+	_capture_pane_scene()
+	var picked := _pane_scene.pick(point)
+	if not _expansion_key.is_empty() and picked != _expansion_key and picked in _main_tiles:
+		return ""
+	return picked
 
 
 func show_drop(zone: Dictionary) -> void:
@@ -2755,6 +4517,10 @@ func toggle_tiling() -> void:
 			item.erase("graph_floating")
 	refresh()
 	host.session_backend.set_tiling(host, tree.tiling)
+
+
+func balance_tile_sizes() -> void:
+	if not _main_tiles.is_empty(): resize_to_fit_main(_main_tiles[0])
 
 
 func resize_to_fit_main(key := "") -> void:
@@ -2817,8 +4583,11 @@ func show_overview() -> void:
 
 ## Overview chosen outright, not reached by panning: typing keeps it.
 func enter_overview() -> void:
+	var held := _take_world_settle()
 	overview = true
+	_apply_world_hold(held)
 	_departure_zoom = NAN
+	_carry_camera_hold()
 
 
 ## A wheel, pinch, keyboard zoom or fit changed the scale on purpose: even
@@ -2832,6 +4601,9 @@ func _begin_navigation() -> void:
 		return
 	navigation_center = canvas_point_at(size * 0.5)
 	navigation_zoom = (host.world._navigation_camera_zoom() if uses_navigation_camera() else host.world.fx_cam_zoom * host.world.gesture_zoom) if host.world != null else 1.0
+	# A held camera's content scale becomes the navigation camera's: the view
+	# stays as shown while the content returns to the sheet's own scale.
+	navigation_zoom *= drawn_sheet_scale()
 	_leave_main(navigation_zoom)
 	_apply_navigation()
 
@@ -2841,7 +4613,10 @@ func _begin_navigation() -> void:
 ## Overview chosen outright uses `enter_overview()`.
 func _leave_main(departure: float) -> void:
 	if not overview: _departure_zoom = departure
+	var held := _take_world_settle()
 	overview = true
+	_apply_world_hold(held)
+	_carry_camera_hold()
 
 
 ## Store intentional navigation, never an in-flight camera sample. Keeping it on
@@ -2856,7 +4631,7 @@ func save_navigation() -> void:
 			"zoom": navigation_zoom,
 			# A pan-only excursion still returns to Main on typing after a tab
 			# switch or reconnect.
-			"pan_only": overview and is_equal_approx(navigation_zoom, _departure_zoom),
+			"pan_only": _main_nav.is_pan_only(overview, navigation_zoom, _departure_zoom),
 		}
 		if group.get("navigation") != navigation:
 			group.navigation = navigation
@@ -2874,19 +4649,26 @@ func navigation_in_progress() -> bool:
 
 
 func restore_navigation(tab_id: int) -> void:
+	# Ends the old tab's zoom, its status strip motion and a fit's held frame.
+	_cancel_main_magnet()
+	# The cancel ran with this tab already active: what it held is the old
+	# tab's world.
+	_world_hold = {}
+	_end_world_settle()
 	_pinch_anchor = Vector2.INF
 	_fit_return = { }
-	_cancel_main_magnet()
 	var saved: Dictionary = host.workspace_layout.tab(tab_id).get("navigation", { })
 	overview = saved.get("overview", false)
+	# Another tab's camera, or this one's on return, is framed afresh.
+	_release_camera_hold()
 	_departure_zoom = NAN
-	# A new tab starts at the same fitted Main Area as Cmd+Enter, including
+	# A new tab starts at the same fitted Main View as Cmd+Enter, including
 	# when the owner's sheet differs from this frontend's viewport.
 	var main := main_frame()
 	if not overview:
-		navigation_center = main.center
-		navigation_zoom = main.zoom
+		_show_main_frame(main)
 		return
+	sheet_offset = Vector2.ZERO
 	var center: Array = saved.get("center", [main.center.x, main.center.y])
 	navigation_zoom = saved.get("zoom", main.zoom)
 	if saved.get("pan_only", false): _departure_zoom = navigation_zoom
@@ -2911,12 +4693,15 @@ func keep_screen_position(previous: Rect2) -> void:
 
 func pan_workspace(delta: Vector2, at: Vector2) -> void:
 	begin_navigation_render()
+	# Read the point under the fingers from the frame on screen, before Main
+	# View's camera (typing framing, a Cmd+B slide's sheet offset) hands over to
+	# navigation; that handover matches the old camera only at the view's centre.
+	var grabbed := canvas_point_at(at)
 	_begin_magnetic_navigation()
-	# Godot macOS converts native scroll pixels to pan units by multiplying .03.
-	var pixels := delta * (1.0 / 0.03 if OS.get_name() == "macOS" else 1.0)
 	var before := canvas_point_at(at)
-	var after := canvas_point_at(at + pixels)
-	navigation_center += after - before
+	var after := canvas_point_at(at + delta)
+	# The handover's error at the fingers, then the pan itself.
+	navigation_center += after - before + grabbed - before
 	_apply_navigation()
 	_magnetize_navigation()
 
@@ -2925,12 +4710,13 @@ func pinch_workspace(previous_center: Vector2, center: Vector2, factor: float) -
 	if not is_finite(factor) or factor <= 0.0:
 		return
 	begin_navigation_render()
-	_begin_magnetic_navigation()
 	# Direct manipulation: retain the sheet point under the old centroid at the
 	# new centroid after scaling, then apply the same Main detent as pan/wheel.
+	# Before the handover to navigation; see pan_workspace.
 	var anchor := canvas_point_at(previous_center)
+	_begin_magnetic_navigation()
 	navigation_zoom = clampf(navigation_zoom * factor, 0.05, 6.0)
-	if not is_equal_approx(factor, 1.0): _zoomed_by_user()
+	if _main_nav.changes_zoom(factor): _zoomed_by_user()
 	# Only update the camera for the anchor calculation. Allocate and draw once
 	# after both zoom and translation have been resolved.
 	if host.world != null: host.world._apply_camera_fx()
@@ -2949,22 +4735,23 @@ func _zoom_about(factor: float, at: Vector2, magnetize: bool) -> void:
 	if not is_finite(factor) or factor <= 0.1 or factor > 10.0:
 		return
 	begin_navigation_render()
-	_begin_magnetic_navigation()
+	# Before the handover to navigation; see pan_workspace.
 	var anchor := canvas_point_at(at)
-	navigation_zoom = clampf(navigation_zoom * factor, 0.05, 6.0)
-	if not is_equal_approx(factor, 1.0): _zoomed_by_user()
+	_begin_magnetic_navigation()
+	navigation_zoom = _main_nav.clamp_zoom(navigation_zoom * factor)
+	if _main_nav.changes_zoom(factor): _zoomed_by_user()
 	if host.world != null: host.world._apply_camera_fx()
-	# Keep the point under the fingers fixed instead of snapping to the main area.
+	# Keep the point under the fingers fixed instead of snapping to Main View.
 	navigation_center += anchor - canvas_point_at(at)
 	_apply_navigation()
 	if magnetize:
 		_magnetize_navigation()
 	else:
-		_main_magnet_held = false
+		_main_nav.release_detent()
 
 
 func _cancel_main_magnet() -> void:
-	_main_magnet_held = false
+	_main_nav.release_detent()
 	_cancel_inspect()
 
 
@@ -2978,6 +4765,20 @@ func _cancel_inspect() -> void:
 		_status_motion = {}
 		_status_layout_snapshot.clear()
 		_invalidate_headers()
+	# The world blending into Main View stays as shown (_world_hold).
+	var world: Dictionary = _world_page_and_lens() if overview and _main_zoom.has("world_from") else {}
+	# A zoom that followed the docks drew a 3D sheet offset; the camera takes
+	# it over so the view stays where it is.
+	if overview and _main_zoom.get("follows", false):
+		if not world.is_empty(): world = _world_moved(world, -sheet_offset)
+		navigation_center -= sheet_offset
+		sheet_offset = Vector2.ZERO
+	_main_zoom = {}
+	if not world.is_empty() and is_instance_valid(host):
+		_world_hold = world
+		_world_hold.tab = host.workspace_layout.active
+		_world_hold.size = size
+		_world_hold.area = content_rect()
 
 
 ## Move the displayed framing into navigation before the next camera update.
@@ -2989,8 +4790,12 @@ func _take_over_adaptive_navigation() -> void:
 	var anchor := canvas_point_at(midpoint)
 	var span := Vector2(0, 32)
 	var shown := view_point(anchor + span).distance_to(view_point(anchor - span))
-	var pan_only := not overview or is_equal_approx(navigation_zoom, _departure_zoom)
+	var at_main := not overview
+	var previous_zoom := navigation_zoom
+	var held := _take_world_settle()
 	overview = true
+	_apply_world_hold(held)
+	_carry_camera_hold()
 	world._apply_camera_fx()
 	var reference := view_point(anchor + span).distance_to(view_point(anchor - span))
 	if is_finite(shown) and is_finite(reference) and shown > 0 and reference > 0:
@@ -2998,7 +4803,7 @@ func _take_over_adaptive_navigation() -> void:
 		world._apply_camera_fx()
 		navigation_center += anchor - canvas_point_at(midpoint)
 		world._apply_camera_fx()
-	if pan_only: _departure_zoom = navigation_zoom
+	_departure_zoom = _main_nav.pan_departure(at_main, previous_zoom, _departure_zoom, navigation_zoom)
 
 
 func _begin_magnetic_navigation() -> void:
@@ -3007,35 +4812,37 @@ func _begin_magnetic_navigation() -> void:
 	_take_over_adaptive_navigation()
 	# Accumulate finger movement behind the detent so small events can escape it.
 	# A new gesture starts from the visible view, never an old hidden offset.
-	var now := Time.get_ticks_msec()
-	if now - _main_magnet_input_ms > 300:
-		_main_magnet_held = false
-	_main_magnet_input_ms = now
-	if _main_magnet_held:
+	var held: Dictionary = _main_nav.begin_detent(Time.get_ticks_msec())
+	if bool(held.held):
 		# The detent was showing Main; the excursion leaves from Main's zoom.
+		# The held pose is in the landing area's frame (_magnetize_navigation).
 		_leave_main(navigation_zoom)
-		navigation_center = _main_magnet_raw_center
-		navigation_zoom = _main_magnet_raw_zoom
+		navigation_center = Vector2(held.center) + Vector2(_detent_landing().shift)
+		navigation_zoom = float(held.zoom)
 		_apply_navigation()
 	else:
 		_begin_navigation()
 
 
 func _magnetize_navigation() -> void:
-	# Enter while fingers are moving; a wider exit band prevents boundary jitter.
-	var zoom_range := 0.08 if _main_magnet_held else 0.05
-	var position_range := minf(size.x, size.y) * (0.055 if _main_magnet_held else 0.035)
-	var target := main_frame()
-	if (
-		absf(navigation_zoom - float(target.zoom)) > zoom_range
-		or navigation_center.distance_to(target.center) > position_range
-	):
-		_main_magnet_held = false
+	# Compare with the Main View the snap shows, both in its area's frame.
+	var landing := _detent_landing()
+	var target: Dictionary = landing.main
+	var shift: Vector2 = landing.shift
+	if not _main_nav.evaluate_detent(navigation_center - shift, navigation_zoom, target.center, float(target.zoom), size):
 		return
-	_main_magnet_raw_center = navigation_center
-	_main_magnet_raw_zoom = navigation_zoom
-	show_main()
-	_main_magnet_held = true
+	show_main(false, true, true)
+
+
+## Main View as a detent snap shows it (`main`, a camera), and `shift`, how
+## far the panes' area corner on screen now is from the one it lands on.
+## After a navigated Cmd+B the panes keep the area last applied while Main
+## View lands on the docks' new one; the layout keeps each pane's place from
+## the corner, as _main_zoom_goal does for a Zoom To Main.
+func _detent_landing() -> Dictionary:
+	var landing := _landing_content_rect()
+	var main := _main_frame_for(landing)
+	return {"main": main.get("slid", main), "shift": content_rect().position - landing.position}
 
 
 ## Explicit navigation animates; internal resets and the gesture detent settle immediately.
@@ -3045,17 +4852,22 @@ func fit_to_main_area() -> void:
 	_toggle_fit_frame("@main", content_rect(), target)
 
 
-func show_main(preserve_fit := false) -> void:
+## `settle_world`: an instant way back (the wheel or pinch detent,
+## tiling.view main). The camera lands at once; the 3D world eases from what
+## it showed into Main View's page and lens (_world_settle).
+func show_main(preserve_fit := false, keep_magnet := false, settle_world := false) -> void:
+	var shown: Dictionary = _world_shown() if settle_world and overview and _world_reads_page() else {}
 	if not preserve_fit:
 		_fit_return = { }
-	_cancel_main_magnet()
+	if keep_magnet:
+		_cancel_inspect()
+	else:
+		_cancel_main_magnet()
 	if physics_typing:
 		_typing_timer.stop()
 		_typing_finished()
 	overview = false
-	var target := main_frame()
-	navigation_center = target.center
-	navigation_zoom = target.zoom
+	_show_main_frame(main_frame())
 	save_navigation()
 	if host.world != null:
 		var state := String(host.world.fx_cfg.behavior["rest_state"])
@@ -3063,6 +4875,8 @@ func show_main(preserve_fit := false) -> void:
 		host.world.fx_last_key = -1e6
 		host.world._settle_camera_at_rest()
 		host.world._apply_camera_fx()
+	# From the camera at rest: the world's own camera has landed too.
+	if not shown.is_empty(): _settle_world_from(shown)
 	refresh()
 
 
@@ -3084,31 +4898,12 @@ func visible_canvas_rect() -> Rect2:
 	return bounds
 
 
-## -1..1 pressure per axis while a dragged window's pointer rests in a band at
-## the view's edge; zero elsewhere, including over the tab bar.
-func edge_pan_push() -> Vector2:
-	return edge_pan_pressure(ScreenSpace.into(self, pointer_screen), viewport_content_rect())
-
-
-## Only the cursor matters, never how much of a pane extends offscreen.
-static func edge_pan_pressure(cursor: Vector2, visible: Rect2) -> Vector2:
-	if not visible.has_point(cursor):
-		return Vector2.ZERO
-	return Vector2(
-		_edge_push(cursor.x - visible.position.x, visible.end.x - cursor.x),
-		_edge_push(cursor.y - visible.position.y, visible.end.y - cursor.y),
-	).limit_length()
-
-
-## Cumulative screen travel at full pressure. Integrating the smoothstep speed
-## ramp makes both acceleration and distance independent of the frame rate.
-static func edge_pan_travel(held: float) -> float:
-	var elapsed := maxf(held - EDGE_PAN_DELAY, 0.0)
-	var t := minf(elapsed / EDGE_PAN_RAMP, 1.0)
-	return EDGE_PAN_MAX_SPEED * (
-		EDGE_PAN_RAMP * (t * t * t - .5 * t * t * t * t)
-		+ maxf(elapsed - EDGE_PAN_RAMP, 0.0)
-	)
+## Screen pixels to pan this frame while a dragged window's pointer rests in
+## the edge band of the visible content, excluding the tab bar. The shared
+## `SceneEdgePan` owns the band, dwell and ramp; only the cursor matters,
+## never how much of a pane extends offscreen.
+func advance_edge_pan(motion: RefCounted, dt: float) -> Vector2:
+	return motion.advance(ScreenSpace.into(self, pointer_screen), viewport_content_rect(), dt)
 
 
 ## Follow a dragged window without zooming. Overview is only a fit command,
@@ -3130,11 +4925,6 @@ func edge_pan(key: String, pixels: Vector2) -> bool:
 	return true
 
 
-## Smoothly rise from zero at the band's inner boundary to full edge speed.
-static func _edge_push(before: float, after: float) -> float:
-	return smoothstep(0.0, EDGE_PAN_BAND, before) - smoothstep(0.0, EDGE_PAN_BAND, after)
-
-
 func finish_window_move(key: String, cancel := false) -> void:
 	var drop_point: Vector2 = preview_plan.get("point", Vector2.INF)
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.containing(key))
@@ -3142,7 +4932,8 @@ func finish_window_move(key: String, cancel := false) -> void:
 		moving = ""
 		return
 	if not cancel:
-		var rect: Rect2 = Layout.find(group.tree, key).get("rect", pane_rects.get(key, Rect2()))
+		# Held where shown: mid-slide, drop it without the remaining shift.
+		var rect: Rect2 = laid_rect(Layout.find(group.tree, key).get("rect", pane_rects.get(key, Rect2())))
 		if not preview_plan.is_empty() and key in preview_plan.incoming:
 			group.tree.assign(preview_plan.tree)
 		else:
@@ -3156,7 +4947,7 @@ func finish_window_move(key: String, cancel := false) -> void:
 
 func is_overview() -> bool:
 	return (
-		overview or (host.world != null and host.world.fx_cam_zoom * host.world.gesture_zoom < 0.95)
+		overview or (host.world != null and _main_nav.zoomed_out(host.world.fx_cam_zoom * host.world.gesture_zoom))
 	)
 
 
@@ -3171,21 +4962,63 @@ func preview_window_move(
 ) -> Dictionary:
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.active)
 	var area := content_rect()
+	# Mid-slide the pointer is over the tiles as shown: target the tile under
+	# it, and drop (move_pane) at that point of the layout.
+	var seen := [rect, point, placements]
+	point = laid_point(point)
+	# Free windows (the carried pane, a transfer's placements) are held where
+	# shown; the layout keeps them without the area's remaining shift.
+	rect = laid_rect(rect)
+	if tile_slide != null and not placements.is_empty():
+		var laid := {}
+		for member in placements: laid[member] = laid_rect(placements[member])
+		placements = laid
 	var manual_return := drag_started_outside_main and area.has_point(point)
 	if group.is_empty() or (not group.tree.get("tiling", false) and incoming.is_empty() and not manual_return):
 		clear_layout_preview()
 		return { }
+	_preview_args = [key, seen[0], seen[1], incoming, seen[2], drag_started_outside_main, live_incoming]
 	if incoming.is_empty():
 		incoming = Layout.find(group.tree, key)
 	preview_plan = Layout.preview_placement(group.tree, incoming, rect, area, point, placements, manual_return)
 	# A local drag already carries its pane. A transfer needs a visible outline
-	# even when the destination is floating or outside the Main Area.
-	layout_preview.present(preview_plan, content_rect(), point, key.is_empty() and not live_incoming)
+	# even when the destination is floating or outside Main View.
+	layout_preview.present(shown_plan(preview_plan), content_rect(), point, key.is_empty() and not live_incoming)
 	return preview_plan
+
+
+## A point among the tiles as shown (the pointer over a sliding Main View),
+## in the layout they slide from: TileSlidePath.laid_point.
+func laid_point(shown: Vector2) -> Vector2:
+	return tile_slide.laid_point(shown) if tile_slide != null and shown.is_finite() else shown
+
+
+## A free window's rect held where it shows mid-slide (a carried pane, a
+## drop), in the layout: without the shift free windows show with.
+func laid_rect(shown: Rect2) -> Rect2:
+	if tile_slide == null: return shown
+	return Rect2(shown.position - tile_slide.floating(Rect2()).position, shown.size)
+
+
+## `plan` (a placement preview, in the layout) with its outlines where the
+## sliding tiles would show it: its own tiles mapped onto the area as shown
+## (a proposed split keeps its gap), free windows (the incoming one too,
+## back under the pointer) moved with the area.
+func shown_plan(plan: Dictionary) -> Dictionary:
+	if tile_slide == null or not plan.has("rectangles"): return plan
+	var tiles: Array = Layout.tile_keys(plan.tree.get("tiles", { }))
+	var tiled := {}
+	var floating := {}
+	for key in plan.rectangles:
+		if key in tiles: tiled[key] = plan.rectangles[key]
+		else: floating[key] = plan.rectangles[key]
+	var slide: RefCounted = Layout._core().tile_slide(content_rect(), _tile_slide_area, tiled)
+	return plan.merged({"rectangles": slide.rects(tiled, floating)}, true)
 
 
 func clear_layout_preview() -> void:
 	preview_plan = { }
+	_preview_args = []
 	layout_preview.hide()
 
 

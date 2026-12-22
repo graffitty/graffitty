@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from mise_tasks import godot, require_godot  # noqa: E402
+from mise_tasks import require_godot  # noqa: E402
 from check_godot import failed as godot_failed  # noqa: E402
 
 # Windows' inbox ConPTY re-renders output and drops what it does not handle,
@@ -75,33 +75,7 @@ def run_godot(launch: str, *args) -> None:
         raise RuntimeError("Godot export failed; see the engine errors above")
 
 
-def main() -> None:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--godot")
-    args = parser.parse_args()
-    launch = args.godot or godot()
-    # packaging/godot-engines.toml: Windows ships a newer engine than mise.toml.
-    engine = require_godot(launch, "windows")
-    source = ROOT / "frontends/godot/project"
-    chromium = ROOT / "dist/chromium-windows"
-    for path in [
-        source / "addons/graffitty/bin/libgraffitty.windows.x86_64.dll",
-        ROOT / "dist/bin/gft.exe",
-        ROOT / "dist/bin/gft-gui.cmd",
-        chromium / "graffitty_chromium.exe",
-        chromium / "graffitty_chromium.dll",
-        chromium / "libcef.dll",
-        ROOT / "dist/filetree/manifest.json",
-    ]:
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Build the Windows native dependencies first: {path}"
-            )
-    if json.loads((ROOT / "dist/filetree/manifest.json").read_text())["platform"] != "windows-x86_64":
-        raise RuntimeError("Build dist/filetree for windows-x86_64 with tools/build_filetree_runtime.py")
-    stage = ROOT / "build/windows-installer/project"
-    output = ROOT / "dist/windows"
+def export_godot(stage, output, engine, source, launch):
     # Both directories are generated outputs owned by this packaging task.
     # The import cache belongs to the engine that wrote it.
     marker = stage / ".godot/graffitty-engine"
@@ -155,6 +129,42 @@ def main() -> None:
     subprocess.run([str(rc), "/nologo", "/fo", str(resource.with_suffix(".res")), str(resource)], check=True)
     subprocess.run(["rustc", str(Path(__file__).with_name("gui.rs")), "-C",
                     f"link-arg={resource.with_suffix('.res')}", "-o", str(output / "Graffitty.exe")], check=True)
+
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--godot")
+    args = parser.parse_args()
+    gpui = ROOT / "target/release/graffitty-gpui.exe"
+    source = ROOT / "frontends/godot/project"
+    chromium = ROOT / "dist/chromium-windows"
+    for path in [
+        source / "addons/graffitty/bin/libgraffitty.windows.x86_64.dll" if args.godot else gpui,
+        ROOT / "dist/bin/gft.exe",
+        ROOT / "dist/bin/gft-gui.cmd",
+        chromium / "graffitty_chromium.exe",
+        chromium / "graffitty_chromium.dll",
+        chromium / "libcef.dll",
+        ROOT / "dist/filetree/manifest.json",
+    ]:
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Build the Windows native dependencies first: {path}"
+            )
+    if json.loads((ROOT / "dist/filetree/manifest.json").read_text())["platform"] != "windows-x86_64":
+        raise RuntimeError("Build dist/filetree for windows-x86_64 with tools/build_filetree_runtime.py")
+    stage = ROOT / "build/windows-installer/project"
+    output = ROOT / "dist/windows"
+    if args.godot:
+        launch = args.godot
+        engine = require_godot(launch, "windows")
+        export_godot(stage, output, engine, source, launch)
+    else:
+        if output.exists():
+            shutil.rmtree(output)
+        output.mkdir(parents=True)
+        shutil.copy2(gpui, output / "Graffitty.exe")
     tools = output / "tools"
     tools.mkdir()
     for name in ("gft.exe", "gft-gui.cmd"):

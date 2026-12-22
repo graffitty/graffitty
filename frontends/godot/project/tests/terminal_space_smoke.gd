@@ -31,6 +31,16 @@ var error_watch := ErrorWatch.new()
 
 
 class TestHost extends "res://scenes/TerminalHost.gd":
+	func resolve_world(value: String) -> String:
+		if value in ["test-custom", "test-basic"]:
+			return value
+		return super.resolve_world(value)
+
+	func current_world_id() -> String:
+		if current_plugin in ["test-custom", "test-basic"]:
+			return current_plugin
+		return super.current_world_id()
+
 	func _plugin_entry(path: String) -> String:
 		if path == "test-custom":
 			return "res://tests/fixtures/CustomSpaceWorld.gd"

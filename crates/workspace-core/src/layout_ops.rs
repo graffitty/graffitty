@@ -193,6 +193,16 @@ pub fn replay(current: &TabLayout, sent: &[LayoutOp], queued: &[LayoutOp]) -> Re
     }
 }
 
+/// A finished gesture, made on `seen` and ending in `after`, carried onto the
+/// owner's `current` layout. Unrelated changes made meanwhile (focus, another
+/// pane's move) stay. `None` when any field the gesture changes was changed
+/// elsewhere too, or a pane it moves was closed: the gesture is then dropped
+/// whole rather than half applied.
+pub fn rebase(seen: &TabLayout, after: &TabLayout, current: &TabLayout) -> Result<Option<TabLayout>> {
+    let result = replay(current, &[], &diff(seen, after)?)?;
+    Ok(result.conflicts.is_empty().then_some(result.layout))
+}
+
 /// One pass of [`replay`] without the `dropped` operations: the layout,
 /// the conflicts, and the indices (in order) of the operations it carries
 /// out. An operation is either carried out or reported, never both.

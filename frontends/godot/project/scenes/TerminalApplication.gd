@@ -97,8 +97,8 @@ func present_desktop_client(client: Node, flight := true, focus_wire := -1) -> v
 		var shared: Node
 		for active in hosts.duplicate():
 			if active.get_window() != window: continue
-			var source := DesktopView.owner_of(active)
-			if source == client: continue
+			var source := DesktopView.client_of(active)
+			if source == null or source == client: continue
 			var prior := desktop_presentation(source)
 			if not is_instance_valid(client.host) and active.has_meta("desktop_client"):
 				var order := session_groups().map(func(group): return group.id)
@@ -222,7 +222,7 @@ func open_remote_server(source: Node, settings: Dictionary, in_new_window := fal
 	if in_new_window:
 		context = null
 		var target := Window.new()
-		target.title = "Graffitty"
+		target.title = "Graffitty Godot"
 		target.size = window.size
 		target.min_size = Vector2i(480, 300)
 		target.position = window.position + Vector2i(40, 40)
@@ -307,7 +307,15 @@ class DragInput extends Node:
 		application._drag_input(event, get_viewport())
 
 var drag_preview: Window
+var _tab_drag_chip: CanvasLayer
 var _closing := false
+var _quitting := false
+var _quit_dialog: ConfirmationDialog
+var _pending_native_menu_removals: Array[Dictionary] = []
+var _native_menu_cleanup_pending := false
+var _display_topology: Array = []
+var _display_topology_generation := 0
+var _display_topology_timer: Timer
 var responsive_dialogs: Node
 ## This process holds the desktop app role for its session server and
 ## publishes its API socket for later launches.
@@ -341,7 +349,7 @@ func _hand_over_launch() -> int:
 		elif argument.begins_with("--restore-checkpoint="):
 			request = {"method": "application.restore_checkpoint", "params": {"path": argument.trim_prefix("--restore-checkpoint=")}}
 	# Development runs never open their windows in the installed app.
-	var role := "app" if OS.has_feature("template") else "dev-app"
+	var role := "godot-app" if OS.has_feature("template") else "godot-dev-app"
 	var gate: Dictionary = ClassDB.class_call_static(&"AppInstance", &"launch", server, role, JSON.stringify(request))
 	match str(gate.get("role", "")):
 		"primary":
@@ -427,6 +435,7 @@ func _ready() -> void:
 	if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
 		responsive_dialogs = preload("res://scenes/input/ResponsiveDialogs.gd").new()
 		add_child(responsive_dialogs)
+		preload("res://scenes/input/TouchTextSelection.gd").ensure(self)
 	get_tree().node_added.connect(_configure_dialog)
 	# Godot returns major.minor.build from RtlGetVersion. Corner preferences start at 22000.
 	if DisplayServer.get_name() == "Windows" and OS.get_version().get_slice(".", 2).to_int() >= 22000:
@@ -435,6 +444,14 @@ func _ready() -> void:
 	if DisplayServer.get_name() in ["Windows", "Wayland", "X11"] or ui_scale is not String:
 		configure_window_scale(get_tree().root)
 		get_tree().node_added.connect(_watch_window_scale)
+	if DisplayServer.get_name() == "macOS" and ClassDB.class_exists(&"NativeWindowFrame"):
+		ClassDB.class_call_static(&"NativeWindowFrame", &"watch_macos_lifecycle", get_instance_id())
+	_display_topology = current_display_topology()
+	_display_topology_timer = Timer.new()
+	_display_topology_timer.wait_time = 0.5
+	_display_topology_timer.timeout.connect(_check_display_topology)
+	add_child(_display_topology_timer)
+	_display_topology_timer.start()
 	preload("res://scenes/RecordScript.gd").attach.call_deferred(get_tree())
 	if OS.has_feature("android"):
 		_finish_android_launch.call_deferred()
@@ -445,11 +462,357 @@ func _finish_android_launch() -> void:
 	Engine.get_singleton("JavaClassWrapper").wrap("com.graffitty.launch.GraffittyApplication").finishLaunch()
 
 
+## True while any global system menu (including macOS Application/Window/Help
+## menus) or any Graffitty-owned submenu is currently open.
+func any_native_menu_open(extra_menus: Array[RID] = []) -> bool:
+	if not NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU):
+		return false
+	for sys_id in [NativeMenu.MAIN_MENU_ID, NativeMenu.APPLICATION_MENU_ID, NativeMenu.WINDOW_MENU_ID, NativeMenu.HELP_MENU_ID]:
+		if NativeMenu.has_system_menu(sys_id):
+			var rid := NativeMenu.get_system_menu(sys_id)
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
+	for rid in extra_menus:
+		if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+			return true
+	for host in hosts:
+		if not is_instance_valid(host): continue
+		for rid in host.owned_menus:
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
+		for item in host.native_menu_items:
+			var rid: RID = item.menu
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
+	for retired in _pending_native_menu_removals:
+		for rid in retired.owned:
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
+		for item in retired.items:
+			var rid: RID = item.menu
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
+	return false
+
+
+## Take ownership of a retiring or rebuilding host's native menu items/RIDs so
+## teardown never mutates or frees an open macOS NSMenu.
+func retire_native_menu(items: Array[Dictionary], owned: Array[RID]) -> void:
+	if items.is_empty() and owned.is_empty():
+		return
+	_pending_native_menu_removals.append({ "items": items.duplicate(), "owned": owned.duplicate() })
+	_flush_retired_native_menus()
+
+
+func _flush_retired_native_menus() -> void:
+	_native_menu_cleanup_pending = false
+	if _pending_native_menu_removals.is_empty():
+		return
+	if any_native_menu_open():
+		if is_inside_tree() and not _native_menu_cleanup_pending:
+			_native_menu_cleanup_pending = true
+			get_tree().create_timer(0.2).timeout.connect(_flush_retired_native_menus)
+		return
+	var system_rids: Array[RID] = []
+	for sys_id in [NativeMenu.MAIN_MENU_ID, NativeMenu.APPLICATION_MENU_ID, NativeMenu.WINDOW_MENU_ID, NativeMenu.HELP_MENU_ID]:
+		if NativeMenu.has_system_menu(sys_id):
+			system_rids.append(NativeMenu.get_system_menu(sys_id))
+	var remaining: Array[Dictionary] = []
+	for record in _pending_native_menu_removals:
+		var kept_items: Array[Dictionary] = []
+		var items: Array = record.items
+		for i in range(items.size() - 1, -1, -1):
+			var item: Dictionary = items[i]
+			var menu_rid: RID = item.menu
+			if not menu_rid.is_valid() or not NativeMenu.has_menu(menu_rid):
+				continue
+			if NativeMenu.is_opened(menu_rid):
+				kept_items.push_front(item)
+				continue
+			var idx := NativeMenu.find_item_index_with_tag(menu_rid, item.tag)
+			if idx >= 0:
+				var sub := NativeMenu.get_item_submenu(menu_rid, idx)
+				if sub.is_valid() and NativeMenu.has_menu(sub) and NativeMenu.is_opened(sub):
+					kept_items.push_front(item)
+					continue
+				NativeMenu.remove_item(menu_rid, idx)
+		var kept_owned: Array[RID] = []
+		var owned: Array = record.owned
+		for i in range(owned.size() - 1, -1, -1):
+			var rid: RID = owned[i]
+			if not rid.is_valid() or not NativeMenu.has_menu(rid) or rid in system_rids:
+				continue
+			if NativeMenu.is_opened(rid):
+				kept_owned.push_front(rid)
+				continue
+			NativeMenu.free_menu(rid)
+		if not kept_items.is_empty() or not kept_owned.is_empty():
+			remaining.append({ "items": kept_items, "owned": kept_owned })
+	_pending_native_menu_removals = remaining
+	if not remaining.is_empty() and is_inside_tree() and not _native_menu_cleanup_pending:
+		_native_menu_cleanup_pending = true
+		get_tree().create_timer(0.2).timeout.connect(_flush_retired_native_menus)
+
+
 func _exit_tree() -> void:
 	# This launch's world pack copies (a crash leaves them to the next launch).
 	ClassDB.class_call_static("WorldPack", "remove_copies")
 	# Cached DPI textures must be released while the renderer still exists.
 	pane_icon_cache.clear()
+
+
+## True while an application-wide Quit is being dispatched from macOS AppKit or
+## committed here. Per-window close handlers skip single-window actions then.
+func is_native_quit_dispatching() -> bool:
+	if _quitting:
+		return true
+	if ClassDB.class_exists(&"NativeWindowFrame"):
+		return bool(ClassDB.class_call_static(&"NativeWindowFrame", &"is_native_quit_active"))
+	return false
+
+
+func _all_presentations() -> Array[Node]:
+	var clients: Array[Node] = []
+	if is_inside_tree():
+		for node in get_tree().get_nodes_in_group("shared_presentations"):
+			if is_instance_valid(node) and not node.is_queued_for_deletion() and node not in clients:
+				clients.append(node)
+	for host in hosts:
+		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
+		if host.session_backend != null and host.session_backend.is_remote:
+			var owner := DesktopView.owner_of(host)
+			if is_instance_valid(owner) and not owner.is_queued_for_deletion() and owner not in clients:
+				clients.append(owner)
+	for view in desktop_presentations:
+		if is_instance_valid(view.client) and not view.client.is_queued_for_deletion() and view.client not in clients:
+			clients.append(view.client)
+	return clients
+
+
+func _quit_owner_window() -> Window:
+	var fallback: Window = get_tree().root if is_inside_tree() else (Engine.get_main_loop().root as Window if Engine.get_main_loop() is SceneTree else null)
+	for host in hosts:
+		if not is_instance_valid(host) or host.is_queued_for_deletion() or not host.is_inside_tree(): continue
+		var win: Window = host.get_window()
+		if is_instance_valid(win) and win.visible and win.has_focus():
+			return win
+		if is_instance_valid(win) and win.visible and fallback == get_tree().root:
+			fallback = win
+	return fallback
+
+
+## Application-wide Quit transaction, separate from single-window close.
+## Covers active, secondary, and parked presentations without promoting survivors.
+func request_quit() -> void:
+	if _quitting:
+		return
+	var DialogLayout := preload("res://scenes/DialogActionLayout.gd")
+	if _quit_dialog != null:
+		if DialogLayout.recover_dialog(_quit_dialog):
+			return
+		_quit_dialog = null
+	var clients := _all_presentations()
+	var has_connected_remote := false
+	var local_server_client: Node = null
+	for client in clients:
+		if client.has_method("_save_view"):
+			client._save_view()
+		if client.has_method("_can_close_local_server") and client._can_close_local_server():
+			has_connected_remote = true
+			if local_server_client == null:
+				local_server_client = client
+		elif "connection" in client and is_instance_valid(client.connection):
+			if client.get("federated"):
+				for peer in client.connection.connections:
+					if is_instance_valid(peer) and peer.connected:
+						has_connected_remote = true
+			elif client.connection.connected:
+				has_connected_remote = true
+	var has_local_busy := false
+	for host in hosts:
+		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
+		if host.session_backend != null and host.session_backend.is_remote: continue
+		if not host.chromiums.is_empty():
+			has_local_busy = true
+		for id in host.sessions:
+			if host.session_has_running_process(id):
+				has_local_busy = true
+	if not has_connected_remote and not has_local_busy:
+		_commit_quit(false)
+		return
+	# Supersede any per-window close dialog so an exclusive dialog cannot block Quit.
+	for host in hosts:
+		if is_instance_valid(host) and is_instance_valid(host.close_dialog):
+			var existing: AcceptDialog = host.close_dialog
+			host.close_dialog = null
+			existing.exclusive = false
+			existing.hide()
+			if existing.get_parent() != null:
+				existing.get_parent().remove_child(existing)
+			existing.queue_free()
+	var owner := _quit_owner_window()
+	if owner == null:
+		_commit_quit(false)
+		return
+	if not owner.is_embedded():
+		if owner.mode == Window.MODE_MINIMIZED:
+			owner.mode = Window.MODE_WINDOWED
+		DialogLayout.fit_to_screen(owner)
+	var prompt := ConfirmationDialog.new()
+	_quit_dialog = prompt
+	prompt.dialog_autowrap = true
+	prompt.title = "Quit Graffitty?"
+	var server_button: Button
+	if has_connected_remote:
+		prompt.ok_button_text = "Detach and Quit"
+		if local_server_client != null:
+			prompt.dialog_text = "Detach and Quit keeps every session running for later. Kill Server ends every session on this computer, including detached sessions."
+			server_button = DialogLayout.add_kill_server(prompt)
+		else:
+			prompt.dialog_text = "Detach and Quit keeps every session running for later."
+	else:
+		prompt.ok_button_text = "Quit"
+		prompt.dialog_text = "Quit Graffitty? Running processes and unsaved chromium state will be lost."
+	owner.add_child(prompt)
+	if has_connected_remote:
+		preload("res://scenes/DialogActionStyle.gd").apply(prompt.get_ok_button(), Color("287346"))
+		if server_button != null:
+			server_button.icon = preload("res://scenes/PaneIcons.gd").trash()
+			preload("res://scenes/DialogActionStyle.gd").apply(server_button, preload("res://scenes/UIAccent.gd").DANGER)
+	else:
+		prompt.get_ok_button().icon = preload("res://scenes/PaneIcons.gd").trash()
+		preload("res://scenes/DialogActionStyle.gd").apply(prompt.get_ok_button(), preload("res://scenes/UIAccent.gd").DANGER)
+	prompt.canceled.connect(func(): _finish_native_quit(false))
+	prompt.confirmed.connect(func(): _commit_quit.call_deferred(false))
+	prompt.custom_action.connect(func(action):
+		if action == "close_server":
+			prompt.hide()
+			if not is_instance_valid(local_server_client) or not local_server_client._can_close_local_server():
+				request_quit.call_deferred()
+				return
+			_commit_quit.call_deferred(true, local_server_client))
+	prompt.visibility_changed.connect(_quit_dialog_hidden.bind(prompt))
+	DialogLayout.popup_centered(prompt,
+		Vector2i(640 if server_button != null else 460, 180 if server_button != null else 150))
+	if prompt.is_inside_tree():
+		(prompt.get_ok_button() if has_connected_remote else prompt.get_cancel_button()).grab_focus()
+
+
+func _quit_dialog_hidden(prompt: ConfirmationDialog) -> void:
+	if not is_instance_valid(prompt) or prompt.visible:
+		return
+	if _quit_dialog == prompt:
+		_quit_dialog = null
+	prompt.queue_free()
+
+
+func _finish_native_quit(accepted: bool) -> bool:
+	if OS.get_name() == "macOS" and ClassDB.class_has_method(&"NativeWindowFrame", &"finish_native_quit"):
+		return bool(ClassDB.class_call_static(&"NativeWindowFrame", &"finish_native_quit", accepted))
+	return false
+
+
+func _commit_quit(kill_server: bool, local_server_client: Node = null) -> void:
+	if _quitting:
+		return
+	_quitting = true
+	_closing = true
+	if kill_server:
+		if not is_instance_valid(local_server_client) or not local_server_client._can_close_local_server():
+			_quitting = false
+			_closing = false
+			request_quit()
+			return
+		var result: Dictionary = await local_server_client.connection.request_action("close_server")
+		if result.get("type") == "error" and result.get("code") != "owner_unavailable":
+			_quitting = false
+			_closing = false
+			_finish_native_quit(false)
+			var owner := _quit_owner_window()
+			if owner != null:
+				var failure := AcceptDialog.new()
+				failure.title = "Could not kill server"
+				failure.dialog_text = str(result.get("message", "The session owner did not respond."))
+				owner.add_child(failure)
+				failure.confirmed.connect(failure.queue_free)
+				failure.canceled.connect(failure.queue_free)
+				preload("res://scenes/DialogActionLayout.gd").popup_centered(failure, Vector2i(420, 140))
+			return
+	if not drag.is_empty():
+		cancel_drag()
+	for client in _all_presentations():
+		if client.has_method("_save_view"):
+			client._save_view()
+		if client.has_method("close_ssh_tunnel"):
+			client.close_ssh_tunnel()
+		if "connection" in client and is_instance_valid(client.connection):
+			client.connection.set_block_signals(true)
+			client.connection.disconnect_remote()
+	if is_inside_tree() and not _finish_native_quit(true):
+		get_tree().quit()
+
+
+## Snapshot of all connected displays: position, size, usable rect, and scale.
+## Catches same-count replacements and rearrangements, not only count changes.
+func current_display_topology() -> Array:
+	var snapshot: Array = []
+	for i in DisplayServer.get_screen_count():
+		snapshot.append([
+			DisplayServer.screen_get_position(i),
+			DisplayServer.screen_get_size(i),
+			DisplayServer.screen_get_usable_rect(i),
+			DisplayServer.screen_get_scale(i),
+		])
+	return snapshot
+
+
+func _check_display_topology() -> void:
+	var next := current_display_topology()
+	if next == _display_topology:
+		return
+	_display_topology = next
+	_display_topology_generation += 1
+	recover_window_reachability()
+
+
+func _on_display_topology_changed() -> void:
+	_display_topology = current_display_topology()
+	_display_topology_generation += 1
+	recover_window_reachability()
+
+
+## Bring surviving workspace windows and visible native dialogs back onto
+## currently connected displays without waiting on network operations.
+func recover_window_reachability() -> void:
+	if not is_inside_tree() or DisplayServer.get_screen_count() <= 0:
+		return
+	var DialogLayout := preload("res://scenes/DialogActionLayout.gd")
+	var seen_windows: Array[Window] = []
+	var root_win := get_tree().root
+	if is_instance_valid(root_win):
+		seen_windows.append(root_win)
+	for host in hosts:
+		if not is_instance_valid(host) or host.is_queued_for_deletion() or not host.is_inside_tree():
+			continue
+		var win := host.get_window()
+		if is_instance_valid(win) and win not in seen_windows:
+			seen_windows.append(win)
+	for win in seen_windows:
+		if not win.visible or win.is_embedded() or win.mode == Window.MODE_MINIMIZED:
+			continue
+		DialogLayout.fit_to_screen(win)
+		configure_window_scale(win)
+	for host in hosts:
+		if is_instance_valid(host) and not host.is_queued_for_deletion() and host.is_inside_tree():
+			if host.has_method("_refresh_workspace_layout"):
+				host._refresh_workspace_layout()
+			if "world" in host and is_instance_valid(host.world):
+				host.world._on_window_size_changed()
+	for node in get_tree().root.find_children("*", "AcceptDialog", true, false):
+		var dialog := node as AcceptDialog
+		if is_instance_valid(dialog) and not dialog.is_queued_for_deletion() and dialog.visible and not dialog.is_embedded():
+			DialogLayout.fit_to_screen(dialog)
+	_flush_retired_native_menus()
 
 
 func _configure_dialog(node: Node) -> void:
@@ -671,6 +1034,15 @@ func bind_window(host: Node) -> void:
 		var relay := DragInput.new()
 		relay.application = self
 		window.add_child(relay)
+		# Capture active touch drags on window_input too, before embedded
+		# floating panels (like Sessions on mobile) intercept the gesture.
+		var touch_relay := func(event: InputEvent) -> void:
+			if not drag.is_empty() and int(drag.get("touch_finger", -1)) >= 0 and (
+				event is InputEventScreenTouch or event is InputEventScreenDrag
+				or (event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION)
+			):
+				_drag_input(event, window)
+		window.window_input.connect(touch_relay)
 		window.set_meta(&"workspace_drag_input", relay)
 	configure_window_scale(window)
 	if OS.has_feature("movie"):
@@ -881,7 +1253,11 @@ func _compatible_shared_hosts(source: Node, target: Node) -> bool:
 	if not source.session_backend.is_remote or not target.session_backend.is_remote: return false
 	var a: Node = DesktopView.owner_of(source)
 	var b: Node = DesktopView.owner_of(target)
-	return not a.federated and not b.federated and not a.connection.epoch.is_empty() and a.connection.epoch == b.connection.epoch and a.connection.url == b.connection.url
+	var SessionDrag := preload("res://scenes/session/SessionPanelDrag.gd")
+	var peer_a: Node = SessionDrag._source_peer(self, source) if a.federated else a.connection
+	var peer_b: Node = SessionDrag._source_peer(self, target) if b.federated else b.connection
+	if not is_instance_valid(peer_a) or not is_instance_valid(peer_b): return false
+	return not peer_a.epoch.is_empty() and peer_a.epoch == peer_b.epoch and peer_a.url == peer_b.url
 
 
 func _compatible_tab_owners(source: Node, id: int, target: Node, destination: int) -> bool:
@@ -897,6 +1273,11 @@ func _compatible_tab_owners(source: Node, id: int, target: Node, destination: in
 func _transfer_tab(source: Node, id: int, target: Node = null) -> Dictionary:
 	var client: Node = DesktopView.owner_of(source)
 	if client.transferring: return {"type": "error", "message": "Tab transfer already in progress"}
+	var peer: Node = client.connection.owners.get(id, client.connection.selected) if client.federated else client.connection
+	if not is_instance_valid(peer) or not peer.connected:
+		return {"type": "error", "message": "Source server is not connected"}
+	if target != null and preload("res://scenes/session/SessionPanelDrag.gd")._same_session(peer, target.session_backend.connection.workspace):
+		return {"workspace": peer.workspace, "tab": id, "source_empty": false}
 	# Finish pending geometry edits before transferring the persisted tab.
 	var deadline := Time.get_ticks_msec() + 10000
 	while source.session_backend.work_pending() and Time.get_ticks_msec() < deadline:
@@ -912,9 +1293,9 @@ func _transfer_tab(source: Node, id: int, target: Node = null) -> Dictionary:
 		# Bind the witness through its owning connection before send_action
 		# translates source-local IDs back to server IDs.
 		if target.workspace_layout.active >= 0:
-			request.destination_tab = client.connection.local_id(target.session_backend.connection.wire_id(target.workspace_layout.active))
+			request.destination_tab = peer.local_id(target.session_backend.connection.wire_id(target.workspace_layout.active))
 		DesktopView.owner_of(target).applying = true
-	var response: Dictionary = await client.connection.request_action("session_transfer", request)
+	var response: Dictionary = await peer.request_action("session_transfer", request)
 	if response.get("type") != "error" and target != null:
 		# Keep `applying` true until the destination has read through the server's
 		# topology barrier. The transfer and topology use different connections.
@@ -939,6 +1320,7 @@ func _finish_transfer(client: Node) -> void:
 	if client.connection.connected and not parked: client._refresh.call_deferred()
 
 func _close_shared_presentation(client: Node) -> void:
+	if _quitting: return
 	var window: Window = client.get_window()
 	if is_instance_valid(client): client.queue_free()
 	# Detaching the root window's session used to leave that window open and
@@ -1157,7 +1539,9 @@ func move_workspace(source: Node, target: Node, id: int, index := -1, select := 
 		return false
 	var source_client: Node = DesktopView.owner_of(source)
 	var target_client: Node = DesktopView.owner_of(target)
-	if source_client.connection.workspace != target_client.connection.workspace:
+	var source_peer: Node = source_client.connection.owners.get(id, source_client.connection.selected) if source_client.federated else source_client.connection
+	var federated_preview: bool = source_client.federated and target_client.get_meta(&"federated_drag_preview", false)
+	if not preload("res://scenes/session/SessionPanelDrag.gd")._same_session(source_peer, target_client.connection.workspace):
 		var response := await _transfer_tab(source, id, target)
 		if response.get("type") == "error": return false
 		var returning: RefCounted = source_client.local_return
@@ -1170,6 +1554,19 @@ func move_workspace(source: Node, target: Node, id: int, index := -1, select := 
 				returning.client.moving_presentation = true
 				returning.client.reparent(returning.window)
 				returning.client.moving_presentation = false
+	if federated_preview:
+		# The federated client is about to session_switch to the destination
+		# session; rebuild target from server topology without tearing down source.
+		_finish_transfer(source_client)
+		_finish_transfer(target_client)
+		var synced_until := Time.get_ticks_msec() + 5000
+		while is_instance_valid(target) and target.workspace_layout.tab(id).is_empty() and Time.get_ticks_msec() < synced_until:
+			_apply_topology(target_client)
+			await get_tree().process_frame
+		if is_instance_valid(target) and not target.workspace_layout.tab(id).is_empty():
+			if index >= 0: target.move_session(id, index, true)
+			if select: target.select_workspace(id)
+		return true
 	if not source_client.primary_presentation: source_client.presentation_tabs.erase(id)
 	if not target_client.primary_presentation and id not in target_client.presentation_tabs: target_client.presentation_tabs.append(id)
 	var bundle := _take_group(source, id)
@@ -1207,7 +1604,8 @@ func merge_workspace(
 	if not _compatible_tab_owners(source, id, target, destination): return false
 	var group: Dictionary = source.workspace_layout.tab(id)
 	if group.is_empty() or target.workspace_layout.tab(destination).is_empty(): return false
-	if source != target and source.session_backend.connection.workspace != target.session_backend.connection.workspace:
+	var source_peer: Node = preload("res://scenes/session/SessionPanelDrag.gd")._source_peer(self, source, id)
+	if source != target and not preload("res://scenes/session/SessionPanelDrag.gd")._same_session(source_peer, target.session_backend.connection.workspace):
 		# Cross the session boundary without showing the carried tab: the
 		# window stays on the previewed destination while its panes arrive.
 		if not await move_workspace(source, target, id, -1, false): return false
@@ -1297,7 +1695,7 @@ func move_pane(
 	if "owners" in connection:
 		connection = connection.owners.get(from)
 		if connection == null: return false
-	if source != target and connection.workspace != target.session_backend.connection.workspace:
+	if source != target and not preload("res://scenes/session/SessionPanelDrag.gd")._same_session(connection, target.session_backend.connection.workspace):
 		var transfer_tab := from
 		if Layout.keys(source.workspace_layout.tab(from).tree).size() > 1:
 			var split: Dictionary = await connection.request_action("regroup", {"pane": key, "tab": null})
@@ -1369,6 +1767,8 @@ func chromium_host(id: int) -> Node:
 
 
 func retire_empty_host(host: Node, detach_session := false) -> void:
+	if _quitting:
+		return
 	if (
 		not is_instance_valid(host) or host.is_queued_for_deletion()
 		or (not detach_session and not host.get_tabs().is_empty())
@@ -1486,6 +1886,7 @@ func _vacate_window(window: Window) -> void:
 ## session that was showing.
 func leave_for_update(relaunch: bool) -> void:
 	if _closing: return
+	_quitting = true
 	_closing = true
 	# The relaunched app must become the app, not hand its window to this one.
 	if primary_app:
@@ -1523,6 +1924,7 @@ func begin_drag(source: Node, strip: Control, id: int) -> void:
 	drag.rectangles = {}
 	Layout.arrange(source.workspace_layout.tab(id).tree.duplicate(true), source.workspace_view.content_rect(), drag.rectangles)
 	drag.grab_offset = Vector2(strip._grab_offset, strip._press_point.y)
+	drag.touch_finger = strip._touch_finger if "_touch_finger" in strip else -1
 	if source.get_tabs().size() == 1 and opens_windows() and not source.get_window().has_meta(&"monitor_subtabs"):
 		strip.window_drag = true
 		strip.buttons[id].position = Vector2.ZERO
@@ -1542,6 +1944,10 @@ func begin_pane_drag(source: Node, pane: Control, key: String, detach := false) 
 		pane.handle.text,
 	)
 	drag.pane = key
+	drag.touch_finger = -1
+	if source.workspace_view != null and source.workspace_view.mobile_pointer != null:
+		var fingers: Dictionary = source.workspace_view.mobile_pointer.gestures.fingers
+		if not fingers.is_empty(): drag.touch_finger = int(fingers.keys()[0])
 	drag.rectangles = {}
 	drag.keys = pane_transfer_keys(source, key)
 	var original: Dictionary = pane.drag_start_rectangles if "drag_start_rectangles" in pane else source.workspace_view.pane_rects
@@ -1605,11 +2011,56 @@ func _free_drag_preview() -> void:
 		drag_preview.hide()
 		drag_preview.queue_free()
 	drag_preview = null
+	if is_instance_valid(_tab_drag_chip):
+		_tab_drag_chip.queue_free()
+	_tab_drag_chip = null
 
 
-func cancel_drag(restore := true) -> void:
+func _show_tab_drag_chip(screen_position: Vector2) -> void:
+	if opens_windows() or drag.is_empty() or drag.kind != "tab": return
+	if not is_instance_valid(_tab_drag_chip):
+		_tab_drag_chip = CanvasLayer.new()
+		_tab_drag_chip.layer = preload("res://scenes/WorkspaceLayers.gd").Order.FLOATING_CONTROLS
+		var panel := PanelContainer.new()
+		panel.name = "Chip"
+		panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		panel.focus_mode = Control.FOCUS_NONE
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color(0.14, 0.17, 0.23, 0.88)
+		style.border_color = preload("res://scenes/UIAccent.gd").ACCENT
+		style.set_border_width_all(1)
+		style.set_corner_radius_all(8)
+		style.content_margin_left = 12
+		style.content_margin_right = 12
+		style.content_margin_top = 6
+		style.content_margin_bottom = 6
+		panel.add_theme_stylebox_override("panel", style)
+		var label := Label.new()
+		label.name = "Title"
+		label.text = str(drag.get("title", "Tab"))
+		label.add_theme_color_override("font_color", Color("f1f5fb"))
+		label.add_theme_font_size_override("font_size", 14)
+		panel.add_child(label)
+		_tab_drag_chip.add_child(panel)
+		add_child(_tab_drag_chip)
+	var chip: Control = _tab_drag_chip.get_node("Chip")
+	chip.show()
+	var root_window := get_tree().root
+	var local: Vector2 = root_window.get_screen_transform().affine_inverse() * (screen_position - Vector2(root_window.position))
+	var size := chip.get_combined_minimum_size()
+	chip.size = size
+	chip.position = (local - Vector2(size.x * 0.5, size.y + 18.0)).round()
+
+
+func _hide_tab_drag_chip() -> void:
+	if is_instance_valid(_tab_drag_chip):
+		_tab_drag_chip.get_node("Chip").hide()
+
+
+func cancel_drag(restore := true, clear_session := true) -> void:
 	clear_live_pane_drag()
-	preload("res://scenes/session/SessionPanelDrag.gd").clear(self)
+	if clear_session:
+		preload("res://scenes/session/SessionPanelDrag.gd").clear(self)
 	var strip: Variant = drag.get("strip")
 	var previews: Dictionary = drag.get("previews", { })
 	_stop_hover()
@@ -1627,8 +2078,9 @@ func cancel_drag(restore := true) -> void:
 func _end_drag(keep: Node) -> void:
 	preload("res://scenes/session/SessionPanelDrag.gd").clear(self, keep)
 	var previews: Dictionary = drag.get("previews", { })
-	cancel_drag(false)
-	previews.erase(keep)
+	cancel_drag(false, false)
+	var keep_host: Node = keep.get("host") if is_instance_valid(keep) and "host" in keep else keep
+	previews.erase(keep_host)
 	_restore_previews(previews)
 
 
@@ -1672,7 +2124,7 @@ func _window_at(screen_position: Vector2, ignored: Node = null) -> Node:
 		for host in hosts:
 			if host == ignored or host.workspace_view == null: continue
 			var window: Window = host.get_window()
-			if window.get_window_id() == window_id or (window.has_meta(&"monitor_extension") and window.get_meta(&"monitor_extension").owns_window(window_id)):
+			if window.get_window_id() == window_id:
 				return host
 		# The moving source window covers the pointer. Look for a destination
 		# underneath it, but never reach through an unrelated application's window.
@@ -1795,7 +2247,9 @@ func update_drag(screen_position: Vector2) -> void:
 		return
 	drag.pointer = screen_position
 	if is_instance_valid(live_pane_drag): live_pane_drag.hide()
-	if preload("res://scenes/session/SessionPanelDrag.gd").update(self, screen_position): return
+	if preload("res://scenes/session/SessionPanelDrag.gd").update(self, screen_position):
+		if drag.kind == "tab": _show_tab_drag_chip(screen_position)
+		return
 	var moving_window: bool = drag.get("window_drag", false)
 	if moving_window:
 		NativeFrame.move_window(source.get_window(), Vector2i((screen_position - drag.window_offset).round()))
@@ -1814,11 +2268,13 @@ func update_drag(screen_position: Vector2) -> void:
 		is_tab and drag.mode == DragMode.REORDER and hit == source
 		and _within_bar(source, screen_position, DETACH_DISTANCE)
 	):
+		_hide_tab_drag_chip()
 		# The source strip reorders the tab and reports what it rests on.
 		_hover_tab(source, strip.hover_id)
 		return
 	if is_tab and not moving_window:
 		strip.set_drag_external(true)
+		_show_tab_drag_chip(screen_position)
 	if is_tab and source.get_window().has_meta(&"monitor_subtabs"):
 		var group: Node = source.get_window().get_meta(&"monitor_subtabs")
 		if hit != null and hit != source and hit.get_window() in group.windows.values():
@@ -1850,6 +2306,7 @@ func update_drag(screen_position: Vector2) -> void:
 		if is_instance_valid(drag_preview):
 			drag_preview.hide()
 		if is_tab and dock == source:
+			_hide_tab_drag_chip()
 			_clear_drop_hints()
 			drag.mode = DragMode.REORDER
 			drag.target = null
@@ -2010,7 +2467,7 @@ func finish_drag(screen_position: Vector2) -> bool:
 			var index: int = drag.index
 			_end_drag(target)
 			if is_tab:
-				move_workspace.call_deferred(source, target, id, index)
+				_dock_tab.call_deferred(source, target, id, index)
 			else:
 				_dock_pane.call_deferred(source, target, key, index, rectangles)
 			return true
@@ -2057,17 +2514,32 @@ func _finish_detach(source: Node, id: int, key: String, is_tab: bool, position: 
 		preview.queue_free()
 
 
+func _dock_tab(source: Node, target: Node, id: int, index: int) -> void:
+	var focus_wire := -1
+	var peer: Node = preload("res://scenes/session/SessionPanelDrag.gd")._source_peer(self, source, id)
+	if is_instance_valid(peer) and is_instance_valid(source) and not source.workspace_layout.tab(id).is_empty():
+		var keys: Array = Layout.keys(source.workspace_layout.tab(id).get("tree", {}))
+		if not keys.is_empty(): focus_wire = peer.wire_id(PaneAddress.id(str(keys[0])))
+	var moved := await move_workspace(source, target, id, index)
+	await preload("res://scenes/session/SessionPanelDrag.gd").settle_federated_preview(self, source, target, peer, focus_wire, moved)
+
+
 func _dock_pane(source: Node, target: Node, key: String, index: int, rectangles: Dictionary = {}) -> void:
 	var client: Node = DesktopView.owner_of(target)
+	var peer: Node = preload("res://scenes/session/SessionPanelDrag.gd")._source_peer(self, source, source.workspace_layout.containing(key))
+	var focus_wire: int = peer.wire_id(PaneAddress.id(key)) if is_instance_valid(peer) else -1
 	# The topology broadcast can arrive before the regroup acknowledgement.
 	# Select the new tab in the same layout pass that removes the pane.
 	client.docking_panes[key] = source.workspace_layout.containing(key)
 	var moved := await move_pane(source, target, key, -1, "", "right", true, rectangles)
 	if is_instance_valid(client): client.docking_panes.erase(key)
 	if moved and is_instance_valid(target): target.move_session(target.workspace_layout.active, index, true)
+	await preload("res://scenes/session/SessionPanelDrag.gd").settle_federated_preview(self, source, target, peer, focus_wire, moved)
 
 
 func _merge_pane(source: Node, target: Node, key: String, zone: Dictionary) -> void:
+	var peer: Node = preload("res://scenes/session/SessionPanelDrag.gd")._source_peer(self, source, source.workspace_layout.containing(key))
+	var focus_wire: int = peer.wire_id(PaneAddress.id(key)) if is_instance_valid(peer) else -1
 	# Regroup membership first, then publish the exact preview in one layout edit.
 	# An intermediate default arrangement would race the final preview's CAS,
 	# including one committed by a topology refresh during the transfer.
@@ -2078,15 +2550,26 @@ func _merge_pane(source: Node, target: Node, key: String, zone: Dictionary) -> v
 	var moved: bool = await move_pane(source, target, key, zone.tab, zone.pane, zone.edge, false)
 	backend.layout_batch_depth -= 1
 	if not moved or not is_instance_valid(target):
+		await preload("res://scenes/session/SessionPanelDrag.gd").settle_federated_preview(self, source, target, peer, focus_wire, false)
 		return
 	if zone.has("layout_plan"):
 		target.workspace_layout.tab(zone.tab).tree = zone.layout_plan.tree
 		target.workspace_view.refresh()
 	else:
-		target.workspace_view.set_window_rect(key, zone.rect)
+		# Held where shown: a sliding view keeps it without the remaining shift.
+		target.workspace_view.set_window_rect(key, target.workspace_view.laid_rect(zone.rect))
 	target.focus_pane(key)
 	_restore_drop_camera(target, zone.tab, navigation)
 	target.session_backend.commit_workspace(target)
+	await preload("res://scenes/session/SessionPanelDrag.gd").settle_federated_preview(self, source, target, peer, focus_wire, true)
+
+
+func _over_embedded_panel(viewport: Viewport, point: Vector2) -> bool:
+	for panel in get_tree().get_nodes_in_group(&"panel_window"):
+		if panel is Window and panel.visible and panel.is_embedded() and panel.get_parent().get_viewport() == viewport:
+			if Rect2(Vector2(panel.position), Vector2(panel.size)).has_point(point):
+				return true
+	return false
 
 
 func _drag_input(event: InputEvent, viewport: Viewport) -> void:
@@ -2098,6 +2581,63 @@ func _drag_input(event: InputEvent, viewport: Viewport) -> void:
 		cancel_drag()
 		viewport.set_input_as_handled()
 		return
+	var touch_finger: int = int(drag.get("touch_finger", -1))
+	var source_owner := DesktopView.owner_of(drag.source)
+	var source_parked := false
+	for view in desktop_presentations:
+		if view.client == source_owner:
+			source_parked = view.parked
+			break
+	var panel_touch := false
+	if touch_finger >= 0 and drag.kind == "pane" and not source_parked:
+		if (event is InputEventScreenDrag or event is InputEventScreenTouch) and event.index == touch_finger:
+			panel_touch = _over_embedded_panel(viewport, event.position)
+	# Track touch drags directly at the window level so tab drags, parked-source
+	# pane drags, and drags over floating panels keep moving cleanly across
+	# hover-opened sessions.
+	if touch_finger >= 0 and (drag.kind == "tab" or source_parked or panel_touch):
+		if event is InputEventScreenDrag and event.index == touch_finger:
+			var t_point := screen_point(viewport, event.position)
+			if "session_backend" in drag.source:
+				drag.source.session_backend.note_activity(drag.source, false)
+			if drag.kind == "pane":
+				var motion := InputEventMouseMotion.new()
+				motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+				var source_viewport: Viewport = drag.strip.get_viewport()
+				motion.position = source_viewport.canvas_transform * drag.source.workspace_view.layout_point(t_point)
+				motion.global_position = motion.position
+				drag.source.workspace_view.pointer_screen = t_point
+				drag.strip._input(motion)
+			else:
+				drag.strip.set_drag_pointer(t_point)
+				update_drag(t_point)
+			viewport.set_input_as_handled()
+			return
+		if event is InputEventScreenTouch and event.index == touch_finger and not event.pressed:
+			var r_point := screen_point(viewport, event.position)
+			if drag.kind == "pane":
+				if event.canceled:
+					cancel_drag()
+				else:
+					var release := InputEventMouseButton.new()
+					release.button_index = MOUSE_BUTTON_LEFT
+					release.pressed = false
+					var source_viewport: Viewport = drag.strip.get_viewport()
+					release.position = source_viewport.canvas_transform * drag.source.workspace_view.layout_point(r_point)
+					release.global_position = release.position
+					drag.source.workspace_view.pointer_screen = r_point
+					drag.strip._input(release)
+			else:
+				if event.canceled:
+					cancel_drag()
+				else:
+					drag.strip.set_drag_pointer(r_point)
+					if not finish_drag(r_point): drag.strip.commit_drag()
+			viewport.set_input_as_handled()
+			return
+		if event is InputEventMouse and event.device == -1:
+			viewport.set_input_as_handled()
+			return
 	if not event is InputEventMouse: return
 	# Touch controllers forward their own synthetic mouse events. Do not also
 	# consume the engine's emulated mouse stream for the same finger.
@@ -2149,6 +2689,8 @@ func _merge_tab_preview(source: Node, target: Node, id: int, zone: Dictionary) -
 	# arrangement over the complete multi-pane drop preview.
 	var backend: RefCounted = target.session_backend
 	var focused: String = source.workspace_layout.tab(id).focused
+	var peer: Node = preload("res://scenes/session/SessionPanelDrag.gd")._source_peer(self, source, id)
+	var focus_wire: int = peer.wire_id(PaneAddress.id(focused)) if is_instance_valid(peer) and not focused.is_empty() else -1
 	target.workspace_view.save_navigation()
 	var navigation: Dictionary = target.workspace_layout.tab(zone.tab).get("navigation", {}).duplicate(true)
 	backend.layout_batch_depth += 1
@@ -2162,6 +2704,7 @@ func _merge_tab_preview(source: Node, target: Node, id: int, zone: Dictionary) -
 		target.focus_pane(focused)
 		_restore_drop_camera(target, zone.tab, navigation)
 		target.session_backend.commit_workspace(target)
+	await preload("res://scenes/session/SessionPanelDrag.gd").settle_federated_preview(self, source, target, peer, focus_wire, merged)
 
 
 func _restore_drop_camera(target: Node, tab: int, navigation: Dictionary) -> void:

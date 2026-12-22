@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build an isolated snapshot of current source in a Linux baseline container."""
+"""Build an isolated snapshot of current source in a Linux baseline container.
+
+Builds the Graffitty (GPUI) release; `--godot-regression` builds the Godot
+regression bundle under its own names instead.
+"""
 import argparse
 import fcntl
 import os
@@ -17,6 +21,13 @@ def run(*args, **kwargs):
     subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
+def outputs(arch, godot_regression=False):
+    """The bundle folder and archive under dist/ (build_native.release)."""
+    if godot_regression:
+        return f"godot-linux-{arch}", f"graffitty-godot-linux-{arch}.tar.gz"
+    return f"linux-{arch}", f"graffitty-linux-{arch}.tar.gz"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--arch", choices=("arm64", "x86_64"), default={
@@ -26,14 +37,19 @@ def main():
     p.add_argument("--check", action="store_true", help="Only native packaging tests")
     p.add_argument("--cache", type=Path, help="Build cache for this CPU (default: in the user cache folder)")
     p.add_argument("--fresh", action="store_true", help="Build everything from scratch, without the build cache")
+    p.add_argument("--godot-regression", action="store_true",
+                   help="Build the Godot regression bundle, never a release")
     args = p.parse_args()
     if not args.arch or args.jobs < 1:
         p.error("Choose a supported architecture and positive job count")
     if args.fresh and args.cache:
         p.error("--fresh builds without a cache; drop --cache")
+    if args.godot_regression and args.check:
+        p.error("--check runs the packaging tests only; drop --godot-regression")
     name = f"linux-{args.arch}"
-    archive = ROOT / f"dist/graffitty-{name}.tar.gz"
-    output = ROOT / f"dist/{name}"
+    folder, archive_name = outputs(args.arch, args.godot_regression)
+    archive = ROOT / "dist" / archive_name
+    output = ROOT / "dist" / folder
     if not args.check and (archive.exists() or output.exists()):
         p.error(f"Output already exists: {output} or {archive}")
     image = f"graffitty-build-{name}"
@@ -81,12 +97,14 @@ def main():
     if args.resume and not args.check:
         # A failure during post-export smoke checks can leave generated outputs.
         # Re-export these inside the isolated snapshot; installed copies are never touched.
-        previous = source / f"dist/{name}"
+        previous = source / "dist" / folder
         if previous.exists():
             shutil.rmtree(previous)
-        (source / f"dist/graffitty-{name}.tar.gz").unlink(missing_ok=True)
+        (source / "dist" / archive_name).unlink(missing_ok=True)
     print(f"Build workspace: {work}", flush=True)
     extra = ["--check"] if args.check else []
+    if args.godot_regression:
+        extra.append("--godot-regression")
     # Toolchains, downloads and compiled objects persist between builds of this
     # CPU; the source is still a fresh snapshot every time.
     mounts = []
@@ -109,8 +127,8 @@ def main():
         "--jobs", args.jobs, *extra)
     if not args.check:
         output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source / f"dist/{name}", output, symlinks=True)
-        shutil.copy2(source / f"dist/graffitty-{name}.tar.gz", archive)
+        shutil.copytree(source / "dist" / folder, output, symlinks=True)
+        shutil.copy2(source / "dist" / archive_name, archive)
         print(archive)
     # Keep failed workspaces for diagnosis; delete successful build intermediates.
     if not (args.resume and args.check):

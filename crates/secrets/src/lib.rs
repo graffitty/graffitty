@@ -107,8 +107,11 @@ fn config_path() -> Result<(PathBuf, bool)> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
+            #[cfg(target_os = "android")]
+            let home = graffitty_protocol::home_env();
+            #[cfg(not(target_os = "android"))]
+            let home = std::env::var_os("HOME");
+            home.or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|p| PathBuf::from(p).join(".config"))
         })
         .ok_or("Cannot locate host secrets.toml")?;

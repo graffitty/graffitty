@@ -9,7 +9,6 @@ extends CanvasLayer
 
 ## Overlay controls in this group stay directly tappable; MobilePointer does
 ## not turn touches on them into terminal input.
-const Layout := preload("res://scenes/input/FloatingButtonLayout.gd")
 const CHROME := &"touch_chrome"
 const SIZE := Vector2(52, 52)
 const MARGIN := 8.0
@@ -224,7 +223,7 @@ func _save_position(id: String, position: Vector2) -> void:
 	# Rebase deliberate moves to the current full canvas, not the obstructed
 	# bounds. This also permits moving between edges after a window expansion.
 	var canvas := get_viewport().get_visible_rect().size
-	var positions := Layout.solve(_homes(true), reference_size, canvas, Rect2(Vector2.ONE * MARGIN, canvas - Vector2.ONE * (2 * MARGIN)))
+	var positions := FloatingButtonLayout.solve(_homes(true), reference_size, canvas, Rect2(Vector2.ONE * MARGIN, canvas - Vector2.ONE * (2 * MARGIN)))
 	positions[id] = position
 	reference_size = canvas
 	for key in positions:
@@ -243,15 +242,21 @@ func layout() -> void:
 	set_process(true)
 	var canvas := get_viewport().get_visible_rect().size
 	if reference_size == Vector2.ZERO: reference_size = canvas
-	targets = Layout.solve(_homes(), reference_size, canvas, area())
+	targets = FloatingButtonLayout.solve(_homes(), reference_size, canvas, area())
 	var current := {}
 	for id in targets:
 		current[id] = entries[id].button.get_rect()
 	# Correct newly obstructed groups together before easing toward preferences.
 	# Independently clamping buttons here would briefly collapse their spacing.
-	var safe := Layout.solve(current, canvas, canvas, area())
+	var safe := FloatingButtonLayout.solve(current, canvas, canvas, area())
 	for id in targets:
 		if _gesture.get("id") == id: continue
+		if not changed_profile and _returns.get(id, {}).get("follow", false):
+			var button: Control = entries[id].button
+			button.scale = Vector2.ONE
+			var state: Dictionary = _returns[id]
+			button.position = _settle_at(state.from, targets[id], button.size, area(), state.t)
+			continue
 		_stop_return(id)
 		var button: Control = entries[id].button
 		button.scale = Vector2.ONE
@@ -260,11 +265,42 @@ func layout() -> void:
 
 func _stop_return(id: String) -> void:
 	if not _returns.has(id): return
-	_returns[id].tween.kill()
+	var state: Dictionary = _returns[id]
+	if state.has("tween") and state.tween != null:
+		state.tween.kill()
 	_returns.erase(id)
 
 
+## Track a moving target (such as MobileMenu resizing) with GPUI's `settle_at`
+## motion: 0.20 s cubic-out to 12% (max 8 pt) past home, then 0.14 s sine in-out.
+func follow_settle(id: String) -> void:
+	if not entries.has(id): return
+	_stop_return(id)
+	var button: Control = entries[id].button
+	_returns[id] = {"follow": true, "from": button.position, "t": 0.0}
+	set_process(true)
+
+
+static func _settle_at(from: Vector2, home: Vector2, button_size: Vector2, free: Rect2, t: float) -> Vector2:
+	const OUT := 0.20
+	const BACK := 0.14
+	if t >= OUT + BACK:
+		return home
+	var max_pos := (free.end - button_size).max(free.position)
+	var travel := home - from
+	var overshoot := (home + (travel * .12).limit_length(8.0)).clamp(free.position, max_pos)
+	var pos: Vector2
+	if t < OUT:
+		var u := clampf(t / OUT, 0.0, 1.0)
+		pos = from.lerp(overshoot, 1.0 - pow(1.0 - u, 3.0))
+	else:
+		var u := clampf((t - OUT) / BACK, 0.0, 1.0)
+		pos = overshoot.lerp(home, 0.5 - 0.5 * cos(u * PI))
+	return pos.clamp(free.position, max_pos)
+
+
 func _settle(id: String) -> void:
+	if _returns.get(id, {}).get("follow", false): return
 	_stop_return(id)
 	var button: Control = entries[id].button
 	var destination := destination(id)
@@ -274,10 +310,15 @@ func _settle(id: String) -> void:
 	var overshoot := (destination + (travel * .12).limit_length(8)).clamp(free.position, (free.end - button.size).max(free.position))
 	var tween := create_tween()
 	_returns[id] = {"tween": tween, "target": destination}
+	set_process(true)
 	tween.tween_property(button, "position", overshoot, .20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	tween.parallel().tween_property(button, "scale", Vector2.ONE, .20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	tween.tween_property(button, "position", destination, .14).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	tween.finished.connect(func(): _returns.erase(id))
+	tween.finished.connect(func():
+		if _returns.get(id, {}).get("tween") == tween:
+			_returns.erase(id)
+		_sync_catcher(id)
+	)
 
 
 func _button_input(event: InputEvent, id: String, handle: Control = null) -> void:
@@ -323,8 +364,10 @@ func _begin(id: String, point: Vector2, pointer := -1) -> void:
 			and Time.get_ticks_msec() - _last_tap.get("at", 0) <= DOUBLE_TAP_MS}
 	_last_tap = {}
 	_pointer_capture.show()
+	var local_point: Vector2 = entry.button.get_global_transform().affine_inverse() * point
 	if entry.get("scale_feedback", true): entry.button.scale = Vector2.ONE * .92
 	set_process(true)
+	if entry.button.has_method(&"press_at"): entry.button.press_at(local_point)
 	if entry.press.is_valid(): entry.press.call()
 
 
@@ -368,7 +411,27 @@ func _process_body(_dt: float) -> void:
 			entries.erase(id)
 			_stop_return(id)
 			continue
-		if _gesture.get("id") == id or _returns.has(id): continue
+		if _gesture.get("id") == id: continue
+		if _returns.has(id):
+			var state: Dictionary = _returns[id]
+			if state.get("follow", false):
+				state.t = float(state.t) + _dt
+				var button: Control = entries[id].button
+				if state.t >= 0.34:
+					button.position = targets[id]
+					_returns.erase(id)
+				else:
+					button.position = _settle_at(state.from, targets[id], button.size, area(), state.t)
+					moving = true
+				_sync_catcher(id)
+			elif state.has("tween"):
+				var tween: Tween = state.tween
+				if tween != null and tween.is_valid():
+					moving = true
+				else:
+					_returns.erase(id)
+				_sync_catcher(id)
+			continue
 		var button: Control = entries[id].button
 		if animate_layout and button.position.distance_to(targets[id]) > .1:
 			button.position = button.position.lerp(targets[id], 1.0 - exp(-18.0 * _dt))
@@ -400,7 +463,11 @@ func _move(point: Vector2) -> void:
 		var free := area()
 		button.position = (point - _gesture.grab).clamp(free.position, (free.end - button.size).max(free.position))
 	else:
-		if point.distance_to(_gesture.start) > SLOP: _gesture.moved = true
+		if not _gesture.moved and point.distance_to(_gesture.start) > SLOP:
+			_gesture.moved = true
+			var entry: Dictionary = entries[_gesture.id]
+			if entry.hold_to_move and not entry.get("swipe", Callable()).is_valid() and entry.cancel.is_valid():
+				entry.cancel.call()
 		if entries[_gesture.id].get("drag", Callable()).is_valid():
 			if entries[_gesture.id].drag.call(point - _gesture.start): _finish(true)
 
@@ -479,7 +546,8 @@ static func _style(button: Button) -> void:
 	for state in ["normal", "hover", "pressed", "disabled"]:
 		var style := StyleBoxFlat.new()
 		style.bg_color = Color(0.07, 0.09, 0.12, 0.72)
-		if state == "pressed": style.bg_color = Color(preload("res://scenes/UIAccent.gd").ACTIVE, .85)
+		if state == "pressed" and not button.get_meta(&"half_press_feedback", false):
+			style.bg_color = Color(preload("res://scenes/UIAccent.gd").ACTIVE, .85)
 		style.border_color = Color(1, 1, 1, 0.16)
 		style.set_border_width_all(1)
 		style.set_corner_radius_all(int(SIZE.x / 2))

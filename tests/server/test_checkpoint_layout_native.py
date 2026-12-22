@@ -19,6 +19,40 @@ sys.path[:0] = [str(ROOT / d) for d in ("tests/support",)]
 from e2e_server import PrivateServer
 
 
+def checkpoint_fixture(out, base, template):
+    fixture = json.loads((ROOT / 'tests/fixtures/checkpoint-layout.json').read_text())
+    for window in fixture['windows']:
+        # Freeze simulation so geometry assertions measure restoration itself.
+        for tab in window['tabs']:
+            tab['tree']['physics'] = False
+            tab['tree']['tiling_gap'] = 8.0
+            tab['graph_visual'] = {'reroutes':{},'routes':{},'serial':0}
+        for pane in window['panes']:
+            pane['cwd'] = str(out); pane['font_size'] = 19
+    ports = {'inputs':[{'id':'in'}], 'outputs':[{'id':'out','mode':'send'}]}
+    fixture['windows'][1]['graph'] = {
+        'nodes':[{'node':f't{i}','manifest':ports} for i in [10,11]],
+        'edges':[{'from':'t10','to':'t11','from_port':'out','to_port':'in',
+                  'muted':True,'contains':'keep','outcome':'success','stop_at':4102444800}],
+        'run_messages':42}
+    fixture['windows'][1]['tabs'][0]['graph_visual'] = {
+        'reroutes':{'r1':{'position':{'vec2':[650,120]}}}, 'routes':{'t10/out>t11/in':['r1']}}
+    for index, (browser, owner, urls) in enumerate([(20,fixture['windows'][0]['panes'][0]['id'],['second','first']),(21,None,['third'])]):
+        window = fixture['windows'][index]
+        # Checkpoints store a numeric ID while the layout uses its cN address.
+        window['chromiums'] = [{'id':(1 << 32) + browser,'owner':owner,'title':'Docs' if index == 0 else '',
+            **({'profile':''} if index == 0 else {'profile_template':str(template)}),
+            'urls':[base + '/' + name + '.html' for name in urls]}]
+        leaf = {'pane':f'c{browser}','shown':True,'rect':{'rect2':[920,80,420,500]}}
+        if index == 0:
+            window['tabs'][0]['tree']['windows'].append(leaf)
+        else:
+            window['tabs'].append({'id':browser,'focused':f'c{browser}',
+                'tree':{'windows':[leaf],'physics':False,'tiling_gap':8.0},
+                'graph_visual':{'reroutes':{},'routes':{},'serial':0}})
+    return fixture
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ['cli', 'frontend', 'godot', 'project', 'host', 'shell']:
@@ -35,23 +69,6 @@ def main():
     for kind in ['CONFIG', 'STATE', 'DATA', 'CACHE']:
         env['XDG_' + kind + '_HOME'] = str(out / kind.lower())
     os.environ['GRAFFITTY_TEST_SERVER'] = args.cli
-    fixture = json.loads((ROOT / 'tests/fixtures/checkpoint-layout.json').read_text())
-    for window in fixture['windows']:
-        # Freeze simulation so geometry assertions measure restoration itself.
-        for tab in window['tabs']:
-            tab['tree']['physics'] = False
-            tab['tree']['tiling_gap'] = 8.0
-            tab['graph_visual'] = {'reroutes':{},'routes':{},'serial':0}
-        for pane in window['panes']:
-            pane['cwd'] = str(out); pane['font_size'] = 19
-    ports = {'inputs':[{'id':'in'}], 'outputs':[{'id':'out','mode':'send'}]}
-    fixture['windows'][1]['graph'] = {
-        'nodes':[{'node':'%' + str(i),'manifest':ports} for i in [10,11]],
-        'edges':[{'from':'t10','to':'t11','from_port':'out','to_port':'in',
-                  'muted':True,'contains':'keep','outcome':'success','stop_at':4102444800}],
-        'run_messages':42}
-    fixture['windows'][1]['tabs'][0]['graph_visual'] = {
-        'reroutes':{'r1':{'position':{'vec2':[650,120]}}}, 'routes':{'t10/out>t11/in':['r1']}}
     pages = out / 'pages'; pages.mkdir()
     for name in ['first','second','third']:
         (pages / (name + '.html')).write_text('<title>' + name + '</title>' + name)
@@ -62,18 +79,7 @@ def main():
         stack.callback(web.server_close); stack.callback(web.shutdown)
         base = 'http://127.0.0.1:' + str(web.server_port)
         template = out / 'profile template'; (template / 'Default').mkdir(parents=True)
-        for index, (browser, owner, urls) in enumerate([(20,fixture['windows'][0]['panes'][0]['id'],['second','first']),(21,None,['third'])]):
-            window = fixture['windows'][index]
-            window['chromiums'] = [{'id':browser,'owner':owner,'title':'Docs' if index == 0 else '',
-                **({'profile':''} if index == 0 else {'profile_template':str(template)}),
-                'urls':[base + '/' + name + '.html' for name in urls]}]
-            leaf = {'pane':'%' + str(browser),'shown':True,'rect':{'rect2':[920,80,420,500]}}
-            if index == 0:
-                window['tabs'][0]['tree']['windows'].append(leaf)
-            else:
-                window['tabs'].append({'id':browser,'focused':'%' + str(browser),
-                    'tree':{'windows':[leaf],'physics':False,'tiling_gap':8.0},
-                    'graph_visual':{'reroutes':{},'routes':{},'serial':0}})
+        fixture = checkpoint_fixture(out, base, template)
         checkpoint = out / 'input.json'; checkpoint.write_text(json.dumps(fixture))
         stack.enter_context(PrivateServer(env, out, args.shell))
         def cleanup():

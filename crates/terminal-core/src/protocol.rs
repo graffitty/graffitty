@@ -254,17 +254,21 @@ pub fn prompt_rows(vt: &Terminal<'_, '_>) -> Vec<usize> {
         return vec![];
     }
     (0..vt.total_rows().unwrap_or(0))
-        .filter(|&y| {
-            vt.grid_ref(Point::Screen(PointCoordinate { x: 0, y: y as u32 }))
-                .ok()
-                .and_then(|r| r.row().ok())
-                .is_some_and(|r| {
-                    r.semantic_prompt().ok() == Some(RowSemanticPrompt::Prompt)
-                        && !r.is_wrap_continuation().unwrap_or(false)
-                })
-        })
+        .filter(|&y| starts_prompt(vt, y as u32))
         .collect()
 }
+
+/// Check a single row without scanning the entire scrollback.
+pub fn starts_prompt(vt: &Terminal<'_, '_>, y: u32) -> bool {
+    vt.grid_ref(Point::Screen(PointCoordinate { x: 0, y }))
+        .ok()
+        .and_then(|r| r.row().ok())
+        .is_some_and(|r| {
+            r.semantic_prompt().ok() == Some(RowSemanticPrompt::Prompt)
+                && !r.is_wrap_continuation().unwrap_or(false)
+        })
+}
+
 pub fn jump_prompt(vt: &mut Terminal<'_, '_>, direction: i64) -> bool {
     if vt.active_screen().ok() == Some(Screen::Alternate) || direction == 0 {
         return false;
@@ -273,6 +277,7 @@ pub fn jump_prompt(vt: &mut Terminal<'_, '_>, direction: i64) -> bool {
         return false;
     };
     let top = scroll.offset as usize;
+    let bottom = scroll.total.saturating_sub(scroll.len) as usize;
     let rows = prompt_rows(vt);
     let target = if direction < 0 {
         rows.into_iter().rev().find(|&r| r < top)
@@ -280,9 +285,15 @@ pub fn jump_prompt(vt: &mut Terminal<'_, '_>, direction: i64) -> bool {
         rows.into_iter().find(|&r| r > top)
     };
     if let Some(row) = target {
-        vt.scroll_viewport(ScrollViewport::Row(row));
+        if direction > 0 && row >= bottom {
+            vt.scroll_viewport(ScrollViewport::Bottom);
+        } else {
+            vt.scroll_viewport(ScrollViewport::Row(row));
+        }
     } else if direction > 0 {
         vt.scroll_viewport(ScrollViewport::Bottom);
+    } else if top > 0 {
+        vt.scroll_viewport(ScrollViewport::Top);
     }
     true
 }
@@ -385,6 +396,188 @@ mod tests {
         assert_eq!(vt.scrollbar().unwrap().offset, 1);
         assert!(!openable_link("javascript:alert(1)"));
         assert!(openable_link("https://example.test"));
+    }
+
+    #[test]
+    fn jump_prompt_reaches_top_and_bottom_without_marks() {
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(
+            b"line0\r\nline1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8\r\nline9",
+        );
+        assert!(prompt_rows(&vt).is_empty());
+        let scroll = vt.scrollbar().unwrap();
+        let bottom = scroll.total - scroll.len;
+        assert_eq!(bottom, 7);
+        assert_eq!(scroll.offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+
+        vt.scroll_viewport(ScrollViewport::Row(4));
+        assert_eq!(vt.scrollbar().unwrap().offset, 4);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+
+        vt.scroll_viewport(ScrollViewport::Row(4));
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+    }
+
+    #[test]
+    fn jump_prompt_reaches_top_and_bottom_beyond_marks() {
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(
+            concat!(
+                "pre0\r\n",
+                "pre1\r\n",
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd1\r\n",
+                "\x1b]133;C\x07out1a\r\n",
+                "out1b\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd2\r\n",
+                "\x1b]133;C\x07out2a\r\n",
+                "out2b\r\n",
+                "out2c\r\n",
+                "out2d",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(prompt_rows(&vt), [2, 5]);
+        let bottom = 7;
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 5);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 2);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 2);
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 5);
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+    }
+
+    #[test]
+    fn jump_prompt_clamps_active_area_mark_to_bottom_and_respects_guards() {
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(
+            concat!(
+                "pre0\r\n",
+                "pre1\r\n",
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd1\r\n",
+                "\x1b]133;C\x07o3\r\n",
+                "o4\r\n",
+                "o5\r\n",
+                "o6\r\n",
+                "o7\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07$ \x1b]133;B\x07cmd2\r\n",
+                "\x1b]133;C\x07after",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(prompt_rows(&vt), [2, 8]);
+        let bottom = 7;
+
+        vt.scroll_viewport(ScrollViewport::Top);
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 2);
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 2);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+
+        vt.scroll_viewport(ScrollViewport::Row(2));
+        assert!(!jump_prompt(&mut vt, 0));
+        assert_eq!(vt.scrollbar().unwrap().offset, 2);
+        vt.vt_write(b"\x1b[?1049h");
+        assert!(!jump_prompt(&mut vt, -1));
+        assert!(!jump_prompt(&mut vt, 1));
+
+        let mut single = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        single.vt_write(b"a\r\nb");
+        assert!(jump_prompt(&mut single, -1));
+        assert_eq!(single.scrollbar().unwrap().offset, 0);
+        assert!(single.viewport_active().unwrap());
+        assert!(jump_prompt(&mut single, 1));
+        assert_eq!(single.scrollbar().unwrap().offset, 0);
+        assert!(single.viewport_active().unwrap());
+    }
+
+    /// Touch selection's prompt endpoints and prompt jumps both stop only at
+    /// `prompt_rows`: one row per prompt, never a prompt's later rows.
+    #[test]
+    fn prompt_rows_stop_once_per_prompt_across_its_continuation_rows() {
+        // A two-line PS1: the line feed inside the prompt starts a continuation row.
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(
+            concat!(
+                "\x1b]133;A\x07user@host\r\n$ \x1b]133;B\x07ls\r\n",
+                "\x1b]133;C\x07out\r\n\x1b]133;D;0\x07",
+                "\x1b]133;A\x07user@host\r\n$ \x1b]133;B\x07",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(prompt_rows(&vt), [0, 3]);
+        // Prompt jumps land on the prompt's first row, never its second.
+        let bottom = 2;
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(jump_prompt(&mut vt, -1));
+        assert_eq!(vt.scrollbar().unwrap().offset, 0);
+        assert!(jump_prompt(&mut vt, 1));
+        assert_eq!(vt.scrollbar().unwrap().offset, bottom);
+        assert!(vt.viewport_active().unwrap());
+
+        // A secondary prompt (PS2, `k=s`) continues its command.
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(
+            concat!(
+                "\x1b]133;A\x07$ \x1b]133;B\x07for x in 1\r\n",
+                "\x1b]133;A;k=s\x07> \x1b]133;B\x07done\r\n",
+                "\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+            )
+            .as_bytes(),
+        );
+        assert_eq!(prompt_rows(&vt), [0, 2]);
+
+        // A prompt wider than the terminal wraps onto a second row.
+        let mut vt = crate::new_vt(10, 3, 64 * 1024).unwrap();
+        vt.vt_write(b"\x1b]133;A\x07abcdefghij-prompt$ \x1b]133;B\x07\r\n\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(prompt_rows(&vt), [0, 2]);
+    }
+
+    #[test]
+    fn prompt_rows_follow_unterminated_output_and_skip_the_alternate_screen() {
+        // Output without a final newline: the prompt still starts its own row.
+        let mut vt = crate::new_vt(40, 3, 64 * 1024).unwrap();
+        vt.vt_write(b"\x1b]133;C\x07partial\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(prompt_rows(&vt), [1]);
+        // Full-screen programs have no prompts; leaving restores them.
+        vt.vt_write(b"\x1b[?1049h\x1b]133;A\x07$ ");
+        assert!(prompt_rows(&vt).is_empty());
+        vt.vt_write(b"\x1b[?1049l");
+        assert_eq!(prompt_rows(&vt), [1]);
     }
 }
 
@@ -596,10 +789,21 @@ pub fn hyperlink_match(
         if !openable_link(&uri) {
             return None;
         }
+        use libghostty_vt::screen::CellWide;
         let mut cells = std::collections::HashSet::new();
+        let is_spacer_head = |col, row| {
+            vt.grid_ref(Point::Viewport(PointCoordinate { x: col, y: row }))
+                .ok()
+                .and_then(|g| g.cell().ok())
+                .and_then(|c| c.wide().ok())
+                == Some(CellWide::SpacerHead)
+        };
         let adjacent = |(col, row): (u16, u32), next: bool| -> Option<(u16, u32)> {
             if next && col + 1 < cols {
-                return Some((col + 1, row));
+                let next_col = col + 1;
+                if !(next_col + 1 == cols && is_spacer_head(next_col, row)) {
+                    return Some((next_col, row));
+                }
             }
             if !next && col > 0 {
                 return Some((col - 1, row));
@@ -616,11 +820,13 @@ pub fn hyperlink_match(
             {
                 return None;
             }
-            Some(if next {
-                (0, row + 1)
+            if next {
+                Some((0, row + 1))
+            } else if is_spacer_head(cols - 1, row - 1) {
+                cols.checked_sub(2).map(|col| (col, row - 1))
             } else {
-                (cols - 1, row - 1)
-            })
+                Some((cols - 1, row - 1))
+            }
         };
         for next in [false, true] {
             let mut at = (x, y);
@@ -646,11 +852,11 @@ pub fn hyperlink_match(
     while first > 0
         && target_y - first < 512
         && vt
-            .grid_ref(point(0, first))
+            .grid_ref(point(0, first - 1))
             .ok()?
             .row()
             .ok()?
-            .is_wrap_continuation()
+            .is_wrapped()
             .ok()?
     {
         first -= 1;
@@ -798,6 +1004,100 @@ mod hyperlink_tests {
             custom_hyperlink(&client, 0, 0, &[]).as_deref(),
             Some("file:///tmp/Cargo.toml")
         );
+    }
+
+    #[test]
+    fn wrapped_regex_urls_match_both_rows_scrollback_and_wide_chars_without_joining_hard_newlines() {
+        let patterns = [std::sync::Arc::new(
+            fancy_regex::Regex::new(r#"(?:https?://|ftp://|file://)[^\s<>\"]+"#).unwrap(),
+        )];
+        let mut vt = terminal(20, 4);
+        vt.vt_write(b"https://example.test/very/long/path\r\nhttps://hard.example\r\n/not-a-suffix");
+        let top_hit = hyperlink_match(&vt, 4, 0, &patterns).unwrap();
+        let bottom_hit = hyperlink_match(&vt, 4, 1, &patterns).unwrap();
+        assert_eq!(top_hit.uri, "https://example.test/very/long/path");
+        assert_eq!(bottom_hit, top_hit);
+        assert!(top_hit.cells.contains(&(19, 0)));
+        assert!(top_hit.cells.contains(&(0, 1)));
+        assert!(top_hit.cells.contains(&(14, 1)));
+        assert!(!top_hit.cells.contains(&(15, 1)));
+
+        let hard = hyperlink_match(&vt, 4, 2, &patterns).unwrap();
+        assert_eq!(hard.uri, "https://hard.example");
+        assert!(!hard.cells.contains(&(0, 3)));
+        assert!(hyperlink_match(&vt, 4, 3, &patterns).is_none());
+
+        let mut scrolled = terminal(20, 2);
+        scrolled.vt_write(b"top\r\nhttps://example.test/very/long/path\r\nbottom");
+        let bottom_only = hyperlink_match(&scrolled, 3, 0, &patterns).unwrap();
+        assert_eq!(bottom_only.uri, "https://example.test/very/long/path");
+        assert_eq!(bottom_only.cells.len(), 15);
+        assert!(bottom_only.cells.iter().all(|&(_, r)| r == 0));
+
+        scrolled.scroll_viewport(ScrollViewport::Top);
+        let top_only = hyperlink_match(&scrolled, 3, 1, &patterns).unwrap();
+        assert_eq!(top_only.uri, "https://example.test/very/long/path");
+        assert_eq!(top_only.cells.len(), 20);
+        assert!(top_only.cells.iter().all(|&(_, r)| r == 1));
+
+        let mut wide = terminal(22, 3);
+        wide.vt_write("https://example.test/한a".as_bytes());
+        let from_row0 = hyperlink_match(&wide, 5, 0, &patterns).unwrap();
+        assert_eq!(from_row0.uri, "https://example.test/한a");
+        assert_eq!(hyperlink_match(&wide, 0, 1, &patterns), Some(from_row0.clone()));
+        assert_eq!(hyperlink_match(&wide, 1, 1, &patterns), Some(from_row0.clone()));
+        assert_eq!(hyperlink_match(&wide, 2, 1, &patterns), Some(from_row0.clone()));
+        assert!(!from_row0.cells.contains(&(21, 0)));
+        assert!(from_row0.cells.contains(&(0, 1)));
+        assert!(from_row0.cells.contains(&(1, 1)));
+        assert!(from_row0.cells.contains(&(2, 1)));
+        assert!(hyperlink_match(&wide, 21, 0, &patterns).is_none());
+    }
+
+    #[test]
+    fn erased_prior_wrapped_row_does_not_hide_link_on_following_row() {
+        let patterns = [std::sync::Arc::new(
+            fancy_regex::Regex::new(r#"(?:https?://|ftp://|file://)[^\s<>\"]+"#).unwrap(),
+        )];
+        let mut vt = terminal(20, 4);
+        vt.vt_write(b"12345678901234567890https://example.test");
+        vt.vt_write(b"\x1b[1;1H\x1b[K");
+        let link = hyperlink_match(&vt, 5, 1, &patterns).unwrap();
+        assert_eq!(link.uri, "https://example.test");
+        assert!(link.cells.contains(&(0, 1)));
+        assert!(link.cells.contains(&(19, 1)));
+        assert!(link.cells.iter().all(|&(_, r)| r == 1));
+    }
+
+    #[test]
+    fn osc8_wrapped_with_wide_spacer_head_keeps_cells_across_both_rows() {
+        let mut vt = terminal(7, 4);
+        vt.vt_write(
+            "\x1b]8;;https://example.test\x1b\\123456한\x1b]8;;\x1b\\\r\n\x1b]8;;https://example.test\x1b\\other\x1b]8;;\x1b\\"
+                .as_bytes(),
+        );
+        let from_row0 = hyperlink_match(&vt, 0, 0, &[]).unwrap();
+        let from_wide_head = hyperlink_match(&vt, 0, 1, &[]).unwrap();
+        let from_wide_tail = hyperlink_match(&vt, 1, 1, &[]).unwrap();
+        assert_eq!(from_row0.uri, "https://example.test");
+        assert_eq!(from_wide_head, from_row0);
+        assert_eq!(from_wide_tail, from_row0);
+        assert_eq!(from_row0.cells.len(), 8);
+        assert!(!from_row0.cells.contains(&(6, 0)));
+        assert!(!from_row0.cells.contains(&(0, 2)));
+    }
+
+    #[test]
+    fn osc8_single_column_wrap_with_wide_char_stays_in_bounds() {
+        let mut vt = terminal(1, 4);
+        vt.vt_write("\x1b]8;;https://example.test\x1b\\a한b\x1b]8;;\x1b\\".as_bytes());
+        for row in 0..4 {
+            if let Some(link) = hyperlink_match(&vt, 0, row, &[]) {
+                assert_eq!(link.uri, "https://example.test");
+                assert!(link.cells.iter().all(|&(col, r)| col == 0 && r < 4));
+            }
+        }
+        assert!(hyperlink_match(&vt, 0, 0, &[]).is_some());
     }
 }
 

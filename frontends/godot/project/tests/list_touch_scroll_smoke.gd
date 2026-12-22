@@ -25,8 +25,9 @@ func drag(from: Vector2, to: Vector2, steps := 6) -> void:
 	await settle()
 
 func run() -> void:
-	setup(true)
-	Input.emulate_mouse_from_touch = true
+	var sidecar := "--sidecar" in OS.get_cmdline_user_args()
+	setup(not sidecar)
+	Input.emulate_mouse_from_touch = not sidecar
 	var rows := []
 	# Long enough that a flick glides mid-list rather than into its end.
 	for i in 120: rows.append({"id": "test-%d" % i, "key": PaneAddress.key(i), "title": "Agent %d" % i, "provider": "pi", "status": "idle", "section": "Idle", "at": 0, "focused": false, "pinned": false, "remote": "", "session": ""})
@@ -34,14 +35,17 @@ func run() -> void:
 	app.agents.changed.emit()
 	var dialog: Window = PanelWindow.open(host, "agents")
 	await settle()
-	dialog.size = Vector2i(280, 300)
+	if sidecar:
+		space.commit(dialog._desktop, space.plan(dialog._desktop, Vector2(1, 100)))
+	else:
+		dialog.size = Vector2i(280, 300)
 	await settle()
-	check(dialog.load_error.is_empty(), "Agents mod loads on the embedded mobile window")
+	check(dialog.load_error.is_empty(), "Agents mod loads in the panel")
 	var view: Control = dialog.view
 	var list: Rect2 = view.hit_rect("ag-list")
 	check(list.size.y > 0 and view.scroll_offset("ag-list") == 0, "List starts at the top")
 	var origin: Vector2 = view.get_global_transform_with_canvas() * list.get_center()
-	var window_origin := Vector2(dialog.position)
+	var window_origin := Vector2.ZERO if sidecar else Vector2(dialog.position)
 	await drag(window_origin + origin, window_origin + origin - Vector2(0, 120))
 	check(view.scroll_offset("ag-list") > 0, "Dragging a finger across rows scrolls the list")
 	check(view.scroll_offset("ag-list") > 125, "A flick keeps gliding past where the finger lifted")
@@ -93,6 +97,8 @@ func run() -> void:
 	var before: float = view.scroll_offset("ag-list")
 	await drag(window_origin + origin, window_origin + origin + Vector2(0, 400))
 	check(view.scroll_offset("ag-list") == 0 and before > 0, "Dragging back down returns to the top without overshooting")
+	# Let the previous pull at the top edge spring back before measuring a new flick.
+	await create_timer(0.75).timeout
 	# A slow frame after touchdown leaves only one move beyond the drag
 	# threshold. The earlier small move still supplies a velocity sample.
 	var start := window_origin + origin
@@ -109,8 +115,16 @@ func run() -> void:
 	var lifted: float = view.scroll_offset("ag-list")
 	app.agents.rows[0].status = "working"
 	app.agents.changed.emit()
-	await settle()
+	deadline = Time.get_ticks_msec() + 500
+	while view.scroll_offset("ag-list") <= lifted + 5 and Time.get_ticks_msec() < deadline:
+		await process_frame
 	check(view.scroll_offset("ag-list") > lifted + 5, "A short flick keeps gliding through an agent status refresh")
+	if sidecar:
+		var panel: Control = dialog._desktop
+		var edge := panel.get_global_rect()
+		var at_edge := Vector2(edge.end.x, edge.get_center().y)
+		await drag(at_edge, at_edge + Vector2(60, 0))
+		check(panel.size.x > edge.size.x, "A finger resizes a docked desktop panel")
 	dialog.queue_free()
 	await settle()
 	finish("LIST_TOUCH_SCROLL")

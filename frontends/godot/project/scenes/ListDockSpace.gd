@@ -5,7 +5,6 @@ extends Control
 ## Top and bottom are bands: rows of side-by-side panels, one row above
 ## another, each row with its own height.
 const Paths := preload("res://graffitty/paths.gd")
-const MIN_CENTER := 320.0
 const MIN_PANEL := 40.0
 ## A folded sidebar's rail is as narrow as a drag can make it: a rail row
 ## (a two-digit number and a status dot) fits in 40 px at 100%.
@@ -52,9 +51,10 @@ var _fold_width := 0.0
 var _fold_visual := Vector4.ZERO
 var _reflow_pending := false
 var _mobile_resize := preload("res://scenes/MobileDockResize.gd").new()
+var _dock_layout_core: RefCounted = ClassDB.instantiate("SceneDockLayout")
 
 func center_minimum() -> float:
-	return 120.0 if preload("res://scenes/input/InteractionProfile.gd").touch_controls() else MIN_CENTER
+	return float(_dock_layout_core.center_minimum(preload("res://scenes/input/InteractionProfile.gd").touch_controls()))
 
 func touch_active() -> bool: return not _touches.is_empty()
 
@@ -100,7 +100,7 @@ func _input(event: InputEvent) -> void:
 	if (event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE) or (event is InputEventScreenTouch and event.canceled):
 		for panel in panels:
 			if is_instance_valid(panel.dialog): panel.dialog.cancel_native_drag()
-	if preload("res://scenes/input/InteractionProfile.gd").touch_controls() and _mobile_resize.handle(event, targets):
+	if event is InputEventScreenTouch and _mobile_resize.handle(event, targets):
 		get_window().set_input_as_handled()
 
 func set_workspace_active(active: bool) -> void:
@@ -162,6 +162,10 @@ func set_panels_hidden(hidden: bool) -> void:
 
 func _apply_panels_hidden(hidden: bool) -> void:
 	if panels_hidden == hidden: return
+	# Navigated content keeps its screen position: the camera ignores the toggle.
+	for host in _window_hosts():
+		if is_instance_valid(host.workspace_view) and host.workspace_view.has_method("hold_camera_docks"):
+			host.workspace_view.hold_camera_docks()
 	panels_hidden = hidden
 	var window := get_window()
 	window.set_meta(&"side_panels_hidden", hidden)
@@ -295,22 +299,22 @@ func stack_flexible(count: int) -> float:
 
 func width_limit(side: String) -> float:
 	var other := "right" if side == "left" else "left"
-	var count := 1 + int(not column(other).is_empty())
-	return maxf(MIN_PANEL, bounds().size.x - center_minimum() - count * gap() - (count - 1) * MIN_PANEL)
+	return float(_dock_layout_core.sidebar_width_limit(bounds().size.x, not column(other).is_empty(), center_minimum(), gap()))
 
 ## `folding`: the panels' layout while a fold slides, at the wider width.
 func _column_rect(side: String, left: Array, right: Array, folding := false) -> Rect2:
-	var rect := bounds()
-	var spacing := gap()
-	var count := int(not left.is_empty()) + int(not right.is_empty())
 	var wide := {"left": widths.left, "right": widths.right}
 	if folding and not _fold_side.is_empty(): wide[_fold_side] = _fold_width
-	# Existing docks take priority over the preferred center width. Resizing
-	# the app must never change panel ownership or persisted placement.
-	var available := maxf(count * MIN_PANEL, rect.size.x - center_minimum() - count * spacing)
-	var l := clampf(wide.left, MIN_PANEL, available - (MIN_PANEL if not right.is_empty() else 0)) if not left.is_empty() else 0.0
-	var r := clampf(wide.right, MIN_PANEL, available - l) if not right.is_empty() else 0.0
-	return Rect2(Vector2(rect.position.x + spacing if side == "left" else rect.end.x - spacing - r, rect.position.y + spacing), Vector2(l if side == "left" else r, maxf(0, rect.size.y - 2 * spacing)))
+	return _dock_layout_core.sidebar_column_rect(
+		side == "left",
+		bounds(),
+		not left.is_empty(),
+		not right.is_empty(),
+		wide.left,
+		wide.right,
+		center_minimum(),
+		gap(),
+	)
 
 static func compact_for(side: String, extent: Vector2) -> bool:
 	return extent.x < COMPACT_WIDTH or (side in ["top", "bottom"] and extent.y < COMPACT_BAND_HEIGHT)
@@ -319,7 +323,7 @@ static func compact_for(side: String, extent: Vector2) -> bool:
 func band_height_limit(side: String, other_rows: Array = []) -> float:
 	var other := "bottom" if side == "top" else "top"
 	var taken := _rows_total(other_rows if not other_rows.is_empty() else heights_of(other))
-	return bounds().size.y - 2 * gap() - MIN_HEIGHT - (taken + gap() if taken > 0 else 0.0)
+	return float(_dock_layout_core.band_height_limit(bounds().size.y, taken, 0.0, gap()))
 
 ## The stored heights for a band's rows, defaulting new rows.
 ##
@@ -332,7 +336,8 @@ func heights_of(side: String, rows: Array = []) -> Array:
 	for row in rows:
 		var index: int = row[0].row if row is Array and not row.is_empty() else result.size()
 		var bar := bar_height(row) if row is Array else 0.0
-		result.append(bar if bar > 0.0 else (float(stored[index]) if index < stored.size() else DEFAULT_ROW_HEIGHT))
+		var requested := float(stored[index]) if index < stored.size() else DEFAULT_ROW_HEIGHT
+		result.append(bar if bar > 0.0 else maxf(MIN_BAND_HEIGHT, requested))
 	return result
 
 ## A row holding only bars is exactly as tall as the tallest bar at its
@@ -362,60 +367,36 @@ func _compact_rows(side: String) -> void:
 	band_rows[side] = kept
 
 func _rows_total(heights: Array) -> float:
-	var total := 0.0
-	for height in heights: total += float(height)
-	return total + maxi(0, heights.size() - 1) * gap()
+	return float(_dock_layout_core.rows_total(PackedFloat32Array(heights), gap()))
 
 ## Row heights clamped so the band fits above the terminal's minimum.
-func _fit_heights(side: String, heights: Array, other_rows: Array = []) -> Array:
+func _fit_heights(side: String, heights: Array, other_rows: Array = [], floors: Array = []) -> Array:
 	var limit := band_height_limit(side, other_rows)
-	# A bar smaller than one status row keeps its own height as its floor.
-	var floors: Array = heights.map(func(h): return minf(MIN_BAND_HEIGHT, float(h)))
-	var fitted: Array = heights.map(func(h): return float(h))
-	var excess := _rows_total(fitted) - limit
-	# Shrink from the terminal-facing row inward, never below one status row.
-	var order := range(fitted.size() - 1, -1, -1) if side == "top" else range(fitted.size())
-	for index in order:
-		if excess <= 0: break
-		var give := minf(excess, fitted[index] - floors[index])
-		fitted[index] -= give
-		excess -= give
-	return fitted
+	var fitted: PackedFloat32Array = _dock_layout_core.fit_band_heights(side == "top", PackedFloat32Array(heights), PackedFloat32Array(floors), limit, gap())
+	return Array(fitted)
 
-func _band_span(left: Array, right: Array) -> Vector2:
-	var area := bounds()
-	var l := _column_rect("left", left, right)
-	var r := _column_rect("right", left, right)
-	var start := (l.end.x if not left.is_empty() else area.position.x) + gap()
-	var end := (r.position.x if not right.is_empty() else area.end.x) - gap()
+func _band_insets(left: Array, right: Array) -> Vector2:
 	if not _fold_side.is_empty():
 		# Mid-fold the bands span between the sidebars' moving edges.
-		start = area.position.x + (_fold_visual.x if not left.is_empty() else 0.0) + gap()
-		end = area.end.x - (_fold_visual.y if not right.is_empty() else 0.0) - gap()
-	return Vector2(start, maxf(0, end - start))
+		return Vector2(_fold_visual.x if not left.is_empty() else 0.0, _fold_visual.y if not right.is_empty() else 0.0)
+	var l := _column_rect("left", left, right)
+	var r := _column_rect("right", left, right)
+	var spacing := gap()
+	return Vector2(l.size.x + spacing if not left.is_empty() else 0.0, r.size.x + spacing if not right.is_empty() else 0.0)
+
+func _band_span(left: Array, right: Array) -> Vector2:
+	var side_insets := _band_insets(left, right)
+	return _dock_layout_core.band_span(bounds(), side_insets.x, side_insets.y, gap())
 
 ## Rects per row of a band, outermost first, given its heights.
 func _row_rects(side: String, heights: Array, left: Array, right: Array) -> Array:
-	var area := bounds()
-	var span := _band_span(left, right)
-	var rects: Array = []
-	var y := area.position.y + gap() if side == "top" else area.end.y - gap() - _rows_total(heights)
-	for height in heights:
-		rects.append(Rect2(Vector2(span.x, y), Vector2(span.y, float(height))))
-		y += float(height) + gap()
-	return rects
+	var side_insets := _band_insets(left, right)
+	return Array(_dock_layout_core.band_row_rects(side == "top", bounds(), side_insets.x, side_insets.y, 0.0, PackedFloat32Array(heights), gap()))
 
 ## Side-by-side cells inside one row, by weight.
 func row_cells(items: Array, weights: Array, rect: Rect2) -> Array[Rect2]:
-	var total := 0.0
-	for weight in weights: total += maxf(0.001, weight)
 	var result: Array[Rect2] = []
-	var x := rect.position.x
-	var flexible := maxf(0, rect.size.x - items.size() * MIN_PANEL - maxi(0, items.size() - 1) * gap())
-	for index in items.size():
-		var w := MIN_PANEL + flexible * maxf(0.001, weights[index]) / total
-		result.append(Rect2(Vector2(x, rect.position.y), Vector2(w, rect.size.y)))
-		x += w + gap()
+	result.assign(_dock_layout_core.band_row_cells(rect, PackedFloat32Array(weights.slice(0, items.size())), gap()))
 	return result
 
 func cells(items: Array, weights: Array, rect: Rect2) -> Array[Rect2]:
@@ -423,13 +404,13 @@ func cells(items: Array, weights: Array, rect: Rect2) -> Array[Rect2]:
 	var minimum := maxi(0, items.size() - 1) * gap()
 	for index in items.size():
 		var folded: bool = items[index].dialog.folded
-		minimum += MIN_BAND_HEIGHT if folded else MIN_HEIGHT
+		minimum += items[index].folded_height() if folded else MIN_HEIGHT
 		if not folded: total += maxf(0.001, weights[index])
 	var result: Array[Rect2] = []
 	var y := rect.position.y
 	var flexible := maxf(0, rect.size.y - minimum)
 	for index in items.size():
-		var h: float = MIN_BAND_HEIGHT if items[index].dialog.folded else MIN_HEIGHT + flexible * maxf(0.001, weights[index]) / maxf(total, 0.001)
+		var h: float = items[index].folded_height() if items[index].dialog.folded else MIN_HEIGHT + flexible * maxf(0.001, weights[index]) / maxf(total, 0.001)
 		result.append(Rect2(Vector2(rect.position.x, y), Vector2(rect.size.x, h)))
 		y += h + gap()
 	return result
@@ -452,9 +433,13 @@ func _plan_band(panel: Control, pointer: Vector2, side: String, left: Array, rig
 	var near := pointer.y <= area.position.y + gap() + occupied + reach if side == "top" else pointer.y >= area.end.y - gap() - occupied - reach
 	if not forced and (pointer.x < span.x or pointer.x > span.x + span.y or not near): return {}
 	if span.y < MIN_PANEL: return {}
+	# A standalone status bar can be shorter than a resizable panel row.
+	var bar := bar_height([panel])
+	var minimum := minf(MIN_BAND_HEIGHT, bar) if bar > 0 else MIN_BAND_HEIGHT
+	var preferred := bar if bar > 0 else _preferred_row_height(panel)
 	if rows.is_empty():
-		var height := _fit_heights(side, [_preferred_row_height(panel)], heights_of("bottom" if side == "top" else "top", other))
-		if height[0] < MIN_BAND_HEIGHT or band_height_limit(side, heights_of("bottom" if side == "top" else "top", other)) < MIN_BAND_HEIGHT: return {}
+		var height := _fit_heights(side, [preferred], heights_of("bottom" if side == "top" else "top", other))
+		if height[0] < minimum or band_height_limit(side, heights_of("bottom" if side == "top" else "top", other)) < minimum: return {}
 		var rect: Rect2 = _row_rects(side, height, left, right)[0]
 		return {"panel": panel, "side": side, "rows": [[panel]], "weights": [[1.0]], "heights": height, "row": 0, "rect": rect}
 	var rects := _row_rects(side, heights, left, right)
@@ -466,10 +451,10 @@ func _plan_band(panel: Control, pointer: Vector2, side: String, left: Array, rig
 	elif pointer.y > rects[rects.size() - 1].end.y - edge: row_index = rows.size()
 	var new_row := row_index >= 0
 	if new_row:
-		if band_height_limit(side, heights_of("bottom" if side == "top" else "top", other)) - _rows_total(heights) - gap() < MIN_BAND_HEIGHT: return {}
+		if band_height_limit(side, heights_of("bottom" if side == "top" else "top", other)) - _rows_total(heights) - gap() < minimum: return {}
 		rows.insert(row_index, [panel])
 		weights.insert(row_index, [1.0])
-		heights.insert(row_index, _preferred_row_height(panel))
+		heights.insert(row_index, preferred)
 	else:
 		for index in rects.size():
 			if pointer.y <= rects[index].end.y + gap() / 2.0 or index == rects.size() - 1:
@@ -598,6 +583,8 @@ func show_preview(candidate: Dictionary) -> void:
 				_preview_content.reparent(destination)
 				_preview_content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 			previous.dialog.set_dock_preview(false)
+		# The next source dresses the preview with its own surface and glass.
+		preview.material = null
 		_preview_source = source
 		_preview_content = null
 		_preview_header = null
@@ -617,6 +604,9 @@ func show_preview(candidate: Dictionary) -> void:
 		_preview_content.reparent(_preview_layout)
 		_preview_content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		source.dialog.set_dock_preview(true)
+		# Placement now reads as docked: show the docked colour and glass while
+		# dragging, not a bare translucent floating tint that glass replaces on release.
+		source.dialog.dress_dock_preview(preview)
 	move_child(preview, get_child_count() - 1)
 	reflow()
 	_preview_header.visible = not compact
@@ -632,6 +622,8 @@ func _fit_preview() -> void:
 	# Reapply the same live plan once that update lands; never retain the expanded size.
 	preview.position = _candidate.rect.position
 	preview.size = _candidate.rect.size
+	if preview.material is ShaderMaterial:
+		preview.material.set_shader_parameter("panel_size", preview.size)
 
 func commit(panel: Control, candidate: Dictionary) -> void:
 	if candidate.is_empty(): return
@@ -708,7 +700,7 @@ func reflow() -> void:
 			"top", "bottom":
 				bands[_candidate.side] = _candidate.rows
 				band_weights[_candidate.side] = _candidate.weights
-				band_heights[_candidate.side] = _candidate.heights
+				band_heights[_candidate.side] = _candidate.heights.duplicate()
 	var l := _column_rect("left", left, right)
 	var r := _column_rect("right", left, right)
 	for pair in [[left, _column_rect("left", left, right, true), "left"], [right, _column_rect("right", left, right, true), "right"]]:
@@ -723,14 +715,25 @@ func reflow() -> void:
 			items[i].position = placements[i].position
 			items[i].size = placements[i].size
 			items[i].place_handles(i < items.size() - 1)
+	# Use visible row heights on both edges when reserving terminal space.
+	var floors := {"top": [], "bottom": []}
+	for edge in bands:
+		for index in bands[edge].size():
+			var row: Array = bands[edge][index]
+			var preferred: float = band_heights[edge][index]
+			var floor_height := minf(MIN_BAND_HEIGHT, preferred) if bar_height(row) > 0 else MIN_BAND_HEIGHT
+			var all_folded := true
+			for panel in row:
+				if panel.dialog.folded: floor_height = maxf(floor_height, panel.folded_height())
+				else: all_folded = false
+			floors[edge].append(floor_height)
+			band_heights[edge][index] = floor_height if all_folded else maxf(floor_height, preferred)
 	var heights := {"top": 0.0, "bottom": 0.0}
 	for edge in bands:
 		var rows: Array = bands[edge]
 		if rows.is_empty(): continue
-		var shown_heights: Array = band_heights[edge].duplicate()
-		for index in rows.size():
-			if rows[index].all(func(p): return p.dialog.folded): shown_heights[index] = MIN_BAND_HEIGHT
-		var fitted := _fit_heights(edge, shown_heights, band_heights["bottom" if edge == "top" else "top"] if not bands["bottom" if edge == "top" else "top"].is_empty() else [])
+		var opposite := "bottom" if edge == "top" else "top"
+		var fitted := _fit_heights(edge, band_heights[edge], band_heights[opposite] if not bands[opposite].is_empty() else [], floors[edge])
 		var rects := _row_rects(edge, fitted, left, right)
 		for row_index in rows.size():
 			var row: Array = rows[row_index]
@@ -739,7 +742,7 @@ func reflow() -> void:
 				var panel: Control = row[index]
 				panel.prepare(placements[index].size, edge)
 				panel.position = placements[index].position
-				panel.size = Vector2(placements[index].size.x, MIN_BAND_HEIGHT) if panel.dialog.folded else placements[index].size
+				panel.size = Vector2(placements[index].size.x, panel.folded_height()) if panel.dialog.folded else placements[index].size
 				panel.place_handles(index < row.size() - 1)
 		heights[edge] = _rows_total(fitted) + gap()
 	# The terminal tiling area's own inner gap supplies the content-side spacing;
@@ -763,8 +766,7 @@ func rescale(panel: Control, previous: float) -> void:
 		var others := 1.0
 		for other in column(panel.side, panel):
 			if is_instance_valid(other.dialog): others = maxf(others, other.dialog.layout_scale())
-		if absf(widths[panel.side] - COLLAPSED_WIDTH * maxf(others, previous)) < 0.5:
-			widths[panel.side] = COLLAPSED_WIDTH * maxf(others, current)
+		widths[panel.side] = float(_dock_layout_core.sidebar_rescaled_width(widths[panel.side], maxf(others, previous), maxf(others, current)))
 	reflow()
 	save_layout()
 
@@ -775,11 +777,9 @@ func toggle_fold(side: String, animate := false) -> void:
 	# One sidebar folds at a time; another side's fold ends where it is going.
 	if animate and not _fold_side.is_empty() and _fold_side != side: _finish_slide()
 	var before: float = widths[side]
-	if widths[side] < COMPACT_WIDTH * side_scale(side):
-		widths[side] = expanded_widths[side]
-	else:
-		expanded_widths[side] = widths[side]
-		widths[side] = COLLAPSED_WIDTH * side_scale(side)
+	var toggled: Vector2 = _dock_layout_core.sidebar_toggle_fold(widths[side], expanded_widths[side], side_scale(side))
+	widths[side] = toggled.x
+	expanded_widths[side] = toggled.y
 	if not animate or not workspace_active or panels_hidden:
 		reflow()
 		save_layout()

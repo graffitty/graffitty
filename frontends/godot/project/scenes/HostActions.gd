@@ -21,7 +21,7 @@ const FONT_SIZE := {"IncreaseFontSize": 1, "DecreaseFontSize": -1, "ResetFontSiz
 const NATIVE_FONT_SIZE := {"IncreaseFontSize": "increase_font_size", "DecreaseFontSize": "decrease_font_size", "ResetFontSize": "reset_font_size"}
 ## Held keys repeat these actions.
 const REPEATABLE := ["IncreaseFontSize", "DecreaseFontSize", "ScrollPageUp", "ScrollPageDown", "PreviousPrompt", "NextPrompt"]
-const CHECKPOINTS := ["SaveCheckpoint", "SaveCheckpointAndQuit"]
+const CHECKPOINTS := ["SaveCheckpoint"]
 
 
 static func names() -> PackedStringArray:
@@ -38,16 +38,21 @@ static func applicable(host: Node, action: String) -> bool:
 	if FONT_SIZE.has(action):
 		return host.is_terminal_pane(host.pane_focus) or host.is_chromium_pane(host.pane_focus)
 	match action:
+		"ToggleDictation":
+			return not preload("res://scenes/input/InteractionProfile.gd").touch_controls() and (
+				is_instance_valid(host.desktop_dictation) and host.desktop_dictation.bar.visible
+				or host.is_terminal_pane(host.pane_focus) or host.is_chromium_pane(host.pane_focus))
 		"NewWindow":
 			return not preload("res://scenes/input/InteractionProfile.gd").touch_controls()
-		"NewPaneLeft", "NewPaneRight", "NewPaneAbove", "NewPaneBelow", "ResizeToFitMain", "FitToMainArea", "FitToAllPanes", "Overview", "ToggleTiling", "RenamePane", "ClosePane":
+		"NewPaneLeft", "NewPaneRight", "NewPaneAbove", "NewPaneBelow", "ExpandPaneToMainView", "BalanceTileSizes", "ResizePaneToFitMainView", "FitToMainView", "FitToAllPanes", "Overview", "ToggleTiling", "RenamePane", "ClosePane":
 			return view
 		"FitToPane":
 			return view and host.workspace_view.pane_rects.has(host.pane_focus)
 		"SetEffectsProfile":
 			return is_instance_valid(host.world) and host.world.get("fx_cfg") != null
-		"SaveCheckpoint", "SaveCheckpointAndQuit":
-			return not OS.has_feature("mobile")
+		"SaveCheckpoint":
+			# Mobile saves on a connected server only.
+			return not OS.has_feature("mobile") or not host.application.checkpoints.save_targets().is_empty()
 	return true
 
 
@@ -95,7 +100,8 @@ static func run(host: Node, action: String, params: Dictionary = {}) -> bool:
 		host.select_numbered_tab(KEY_0 + int(action.trim_prefix("SelectTab")))
 		return true
 	if action in CHECKPOINTS:
-		var entry := {"action": action, "tag": params.get("tag", "manual")}
+		# A user command chooses the server and sees what it will save.
+		var entry := {"action": action, "tag": params.get("tag", "manual"), "choose": true}
 		host.application.checkpoints.menu_action(host, entry)
 		return true
 	var focus := {"FocusLeft": "left", "FocusRight": "right", "FocusUp": "up", "FocusDown": "down"}
@@ -128,9 +134,11 @@ static func run(host: Node, action: String, params: Dictionary = {}) -> bool:
 		"NextSession": preload("res://scenes/session/LiveSessionMenu.gd").step(host, "next")
 		"PreviousSession": preload("res://scenes/session/LiveSessionMenu.gd").step(host, "previous")
 		"LastSession": preload("res://scenes/session/LiveSessionMenu.gd").step(host, "last")
-		"ResizeToFitMain": host.workspace_view.resize_to_fit_main()
+		"ExpandPaneToMainView": host.workspace_view.toggle_expansion(host.pane_focus)
+		"BalanceTileSizes": host.workspace_view.balance_tile_sizes()
+		"ResizePaneToFitMainView": host.workspace_view.resize_to_fit_main()
 		"FitToPane": host.workspace_view.toggle_fit_pane(host.pane_focus)
-		"FitToMainArea": host.workspace_view.fit_to_main_area()
+		"FitToMainView": host.workspace_view.fit_to_main_area()
 		"FitToAllPanes": host.workspace_view.toggle_fit_all()
 		"Overview": host.workspace_view.show_overview()
 		"ToggleTiling": host.workspace_view.toggle_tiling()
@@ -138,6 +146,7 @@ static func run(host: Node, action: String, params: Dictionary = {}) -> bool:
 		"ToggleFiletreeFocus": host.prefix_commands.filetree.toggle(host, true)
 		"SendPrefix": host.prefix_commands.send_prefix()
 		"TogglePrefix": host.prefix_commands.toggle()
+		"ToggleDictation": preload("res://scenes/input/Dictation.gd").for_desktop(host).toggle_hands_free()
 		"SendLiteral": host.navigator.send_literal()
 		"SettleEffects": host.settle_effects(Effects.resolve({"include": ["typing"]}))
 		"ReleaseEffectHolds": host.release_effect_holds()
@@ -146,7 +155,7 @@ static func run(host: Node, action: String, params: Dictionary = {}) -> bool:
 		"ToggleSidePanels": preload("res://scenes/ListDockSpace.gd").for_window(host.get_window()).toggle_panels()
 		"StatusLine": preload("res://scenes/mods/PanelWindow.gd").toggle(host, "status-line")
 		"Agents": preload("res://scenes/mods/PanelWindow.gd").toggle(host, "agents")
-		"AllSessions": preload("res://scenes/session/SessionsDialog.gd").open(host)
+		"AllSessions": preload("res://scenes/session/SessionsDialog.gd").toggle(host)
 		"Messages":
 			if host.diagnostic_panel != null and is_instance_valid(host.diagnostic_panel.window): host.diagnostic_panel.dismiss_messages()
 			else: host.show_messages()

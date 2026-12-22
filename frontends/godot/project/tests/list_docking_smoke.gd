@@ -3,6 +3,9 @@ extends SceneTree
 class Base extends "res://scenes/DockableWindow.gd":
 	var _list := VBoxContainer.new()
 	func _create_content() -> Control: return _list
+class Glass extends "res://scenes/TranslucentPanelWindow.gd":
+	var _list := VBoxContainer.new()
+	func _create_content() -> Control: return _list
 ## Inject the display-server observations while exercising the real title handlers.
 class MousePanel extends Base:
 	var driver := "macOS"
@@ -32,6 +35,9 @@ class View extends Control:
 	var insets := Vector4.ZERO
 	var camera_travel := Vector4.ZERO
 	func set_dock_camera_travel(value: Vector4) -> void: camera_travel = value
+	## WorkspaceView.hold_camera_docks: each toggle holds before its insets change.
+	var camera_holds: Array[Vector4] = []
+	func hold_camera_docks() -> void: camera_holds.append(insets)
 	var inset_changes: Array[Vector4] = []
 	func _ready() -> void:
 		add_child(tab_bar)
@@ -41,6 +47,7 @@ class View extends Control:
 		if value != insets: inset_changes.append(value)
 		insets = value
 class Host extends Node:
+	var session_backend: Node
 	var tiling_config := {"gap": 8.0}
 	var layout_root := Control.new()
 	var workspace_view := View.new()
@@ -60,7 +67,7 @@ var failures: Array[String] = []
 ## tween starts at a known position. dock_slide_backdrop_smoke covers the hold.
 func moving(slide: Control) -> void:
 	for i in 60:
-		if slide._tween != null or slide._held_since >= 0: break
+		if slide._path != null or slide._held_since >= 0: break
 		await process_frame
 	if slide._held_since >= 0: slide._resume()
 
@@ -94,16 +101,16 @@ func fold_case(space: Control, host: Node, band: Control) -> void:
 	var wide_insets: Vector4 = host.workspace_view.insets
 	space.toggle_fold(side, true)
 	var slide: Control = space._slide
-	check(is_instance_valid(slide) and slide._tween == null, "Fold holds the frame on screen until the workspace reflows")
+	check(is_instance_valid(slide) and slide._path == null, "Fold holds the frame on screen until the workspace reflows")
 	if not is_instance_valid(slide): return
 	await moving(slide)
 	var rail: float = host.workspace_view.insets[edge]
 	check(rail < wide_insets[edge] and slide._target[edge] == rail, "Fold reserves the rail once, before the slide")
-	slide._tween.pause()
+	slide.set_process(false)
 	var last := fold_sample(space, slide, panel, band, edge, wide, "Folding")
 	var narrowing := true
 	for i in 8:
-		slide._tween.custom_step(slide.STEP_SECONDS * 0.5)
+		slide._sample_slide((i + 1) * 0.010)
 		var v := fold_sample(space, slide, panel, band, edge, wide, "Folding")
 		narrowing = narrowing and v <= last and v >= rail
 		last = v
@@ -125,7 +132,7 @@ func fold_case(space: Control, host: Node, band: Control) -> void:
 		var seen: Array = inks.map(func(ink): return image.get_pixelv(Vector2i(ink.global_position * scale)).g > 0.8)
 		check(seen[0] and not seen[1], "Folding Metal frame clips the panel at its moving edge, anchored at the window edge")
 		for ink in inks: ink.queue_free()
-	slide._tween.custom_step(2.0)
+	slide._sample_slide(2.0)
 	check(space._slide == null and panel.dialog.compact and panel.size.x < space.COMPACT_WIDTH, "The rail's own layout comes when the fold ends")
 	# The animated fold ends exactly where a plain fold does: the rail, as
 	# narrow as a drag allows, with the terminal right after it.
@@ -139,12 +146,12 @@ func fold_case(space: Control, host: Node, band: Control) -> void:
 	space.toggle_fold(side, true)
 	slide = space._slide
 	await moving(slide)
-	slide._tween.pause()
+	slide.set_process(false)
 	check(not panel.dialog.compact and Rect2(panel.position, panel.size).is_equal_approx(wide), "Unfolding shows the full list at once, clipped at the rail")
 	last = fold_sample(space, slide, panel, band, edge, wide, "Unfolding")
 	var widening := true
 	for i in 4:
-		slide._tween.custom_step(slide.STEP_SECONDS * 0.5)
+		slide._sample_slide((i + 1) * 0.010)
 		var v := fold_sample(space, slide, panel, band, edge, wide, "Unfolding")
 		widening = widening and v >= last
 		last = v
@@ -152,15 +159,32 @@ func fold_case(space: Control, host: Node, band: Control) -> void:
 	space.toggle_fold(side, true)
 	check(space._slide == slide and is_equal_approx(slide._visual[edge], last), "Folding again mid-way keeps the current width")
 	await moving(slide)
-	slide._tween.pause()
+	slide.set_process(false)
 	check(is_equal_approx(slide._visual[edge], last), "The reversal resumes from where it held")
-	slide._tween.custom_step(slide.STEP_SECONDS * 2)
+	slide._sample_slide(0.04)
 	check(slide._visual[edge] < last, "The reversal narrows from the current width")
-	slide._tween.custom_step(2.0)
+	slide._sample_slide(2.0)
 	space.toggle_fold(side, true)
 	await moving(space._slide)
-	space._slide._tween.custom_step(2.0)
+	space._slide._sample_slide(2.0)
 	check(space._slide == null and Rect2(panel.position, panel.size).is_equal_approx(wide) and host.workspace_view.insets.is_equal_approx(wide_insets), "Unfolding ends at the expanded width")
+
+## crates/workspace-core/src/motion.rs DockSlide: 120 ms plus 0.4 ms per px
+## of the longest edge travel, at most 200 ms, on a cubic smoothstep.
+func slide_seconds(travel: Vector4) -> float:
+	var longest := maxf(maxf(absf(travel.x), absf(travel.y)), maxf(absf(travel.z), absf(travel.w)))
+	return minf(0.120 + longest * 0.0004, 0.200)
+
+## The share of the travel a dock slide has covered after `seconds`.
+func slide_share(travel: Vector4, seconds: float) -> float:
+	var t := clampf(seconds / slide_seconds(travel), 0.0, 1.0)
+	return t * t * (3.0 - 2.0 * t)
+
+## Every edge of a slide from `start` to none has moved `share` of its travel.
+func moved_by(start: Vector4, now: Vector4, share: float) -> bool:
+	for i in 4:
+		if absf((start[i] - now[i]) - start[i] * share) > 0.01: return false
+	return true
 
 func check(ok: bool, message: String) -> void:
 	print("%s %s" % ["PASS" if ok else "FAIL", message])
@@ -281,7 +305,9 @@ func run() -> void:
 	a.persistence_key = "agents"
 	root.add_child(a)
 	a.present()
-	var b := Base.new()
+	var b := Glass.new()
+	b.background_opacity = 0.8
+	b.docked_background_opacity = 0.45
 	b.title = "Sessions"
 	b.persistence_key = "sessions"
 	root.add_child(b)
@@ -344,8 +370,12 @@ func run() -> void:
 				await process_frame
 				check(window.compact == (width < space.COMPACT_WIDTH) and not window.compact_row and window._desktop._header.visible == (width >= space.COMPACT_WIDTH), window.title + " preview retains destination rail layout through drag updates")
 				check(space.preview.get_rect().is_equal_approx(preview_plan.rect), window.title + " preview matches narrow/wide target bounds")
+				if window == b:
+					var glass := space.preview.material as ShaderMaterial
+					check(glass != null and glass.get_shader_parameter("panel_size") == space.preview.size and is_equal_approx(glass.get_shader_parameter("surface_opacity"), 0.45), "Glass follows the dock preview through width changes")
 			window._native_drag = false
 			space.show_preview({})
+			check(space.preview.material == null, "Cancel clears the preview glass")
 			check(window.visible and not window.compact and window.is_ancestor_of(window._body), window.title + " cancellation restores floating content and layout")
 			space.widths[edge] = original_width
 			space.reflow()
@@ -358,6 +388,7 @@ func run() -> void:
 	var live_body: Control = a._body
 	space.show_preview(plan)
 	check(space.preview.visible, "Exact destination preview is shown")
+	check(space.preview.get_theme_stylebox("panel").bg_color == a.surface_color() and space.preview.material == null, "The preview shows the docked surface of an opaque panel, without glass")
 	check(not a.visible and not first.visible, "Preview hides the source window and original dock")
 	check(space._preview_content == live_body and space.preview.is_ancestor_of(a._list), "Preview owns the actual live controls, not a copy")
 	await process_frame
@@ -382,6 +413,7 @@ func run() -> void:
 	space.commit(first, plan)
 	check(first.position == plan.rect.position and first.size.is_equal_approx(plan.rect.size), "Dock commit matches preview rectangle")
 	check(not a.visible and first.is_ancestor_of(a._list), "Dock transfers existing content and hides native window")
+	check(first.get_theme_stylebox("panel").bg_color == a.surface_color(), "Release keeps the surface the preview showed")
 	var pointer := preload("res://scenes/input/MobilePointer.gd").new()
 	root.add_child(pointer)
 	pointer.set_process(false)
@@ -444,7 +476,11 @@ func run() -> void:
 	space.show_preview({})
 	check(is_equal_approx(first.size.y, unsplit), "Canceled preview restores the original layout")
 	check(b.visible and b.is_ancestor_of(b._list), "Cancel restores the floating window without duplicate content")
+	space.show_preview(plan)
+	var preview_glass := space.preview.material as ShaderMaterial
 	space.commit(second, plan)
+	var docked_glass := second.material as ShaderMaterial
+	check(preview_glass != null and docked_glass != null and preview_glass.get_shader_parameter("surface_opacity") == docked_glass.get_shader_parameter("surface_opacity"), "Release preserves the preview glass opacity")
 	check(second.size.is_equal_approx(plan.rect.size), "Stacked drop occupies the exact preview")
 	check(second._divider.color.a == 0 and second._divider.get_child_count() == 0, "Stack divider has no painted bar")
 	check(second._divider.size.y == space.gap() + 5, "Stack divider spans the gap and desktop edge target")
@@ -555,7 +591,7 @@ func run() -> void:
 	b._close_panel()
 	await process_frame
 	check(not space._saved.sessions.open and space._saved.sessions.side == "left", "Closing remembers its position but not open state")
-	b = Base.new()
+	b = Glass.new()
 	b.persistence_key = "sessions"
 	root.add_child(b)
 	b.present()
@@ -620,14 +656,15 @@ func run() -> void:
 	var saved_layout := FileAccess.get_file_as_string(space.state_path)
 	var status_rect := Rect2(status._desktop.position, status._desktop.size)
 	host.workspace_view.inset_changes.clear()
+	host.workspace_view.camera_holds.clear()
 	space.toggle_panels()
 	check(is_instance_valid(space._slide), "Cmd+B starts a transition with docked panels")
 	if is_instance_valid(space._slide):
 		var slide := space._slide
-		check(slide._tween == null, "Cmd+B holds the frame on screen until the workspace reflows")
+		check(slide._path == null, "Cmd+B holds the frame on screen until the workspace reflows")
 		await moving(slide)
-		slide._tween.pause()
-		slide._tween.custom_step(slide.STEP_SECONDS * 3)
+		slide.set_process(false)
+		slide._sample_slide(0.06)
 		if DisplayServer.get_name() != "headless":
 			# A narrow marker makes a wrong sample coordinate visible in the framebuffer.
 			var marker := ColorRect.new()
@@ -643,7 +680,7 @@ func run() -> void:
 			ink.position = Vector2(status._desktop.size.x / 2, 3)
 			ink.draw.connect(func(): ink.draw_rect(Rect2(-4, -2, 8, 4), Color.LIME))
 			await RenderingServer.frame_post_draw
-			slide._tween.pause()
+			slide.set_process(false)
 			var image := root.get_texture().get_image()
 			var dest: Vector2 = slide._main.global_position + slide._main.size * sample
 			var pixel := Vector2i(dest * Vector2(image.get_size()) / root.get_visible_rect().size)
@@ -658,8 +695,9 @@ func run() -> void:
 			ink.queue_free()
 			marker.queue_free()
 		var middle: Vector4 = slide._visual
-		check(host.workspace_view.camera_travel.w > 0 and host.workspace_view.camera_travel.w < middle.w, "Camera tracks the visible edge between layout commits")
-		check(is_equal_approx(dock_insets.w - middle.w, 7.0), "Closing travels 1, 2 and 4 pixels over its first three ticks")
+		check(host.workspace_view.camera_travel == Vector4.ZERO, "The world camera stays fixed during panel travel")
+		var closing := slide_share(dock_insets, 0.06)
+		check(closing > 0.0 and closing < 0.06 / slide_seconds(dock_insets) and moved_by(dock_insets, middle, closing), "Closing eases in: after 60 ms every edge has moved the same smoothstep share (%s)" % closing)
 		check(slide._main.size.y > slide.size.y - dock_insets.z - dock_insets.w and slide._main.size.y < slide.size.y, "Workspace scales through an intermediate height")
 		var bottom_moved := false
 		for item in slide._panels:
@@ -670,20 +708,26 @@ func run() -> void:
 		check(space._slide == slide and slide._visual.is_equal_approx(middle), "Reversing a toggle keeps the current position")
 		await moving(slide)
 		check(slide._visual.is_equal_approx(middle), "A reversal resumes from where it held")
-		slide._tween.custom_step(2.0)
+		slide._sample_slide(2.0)
 		check(host.workspace_view.camera_travel == Vector4.ZERO, "The resting scene returns to its authored camera")
 		check(space._slide == null and space.modulate.a == 1.0, "Showing finishes with live interactive panels")
 	check(host.workspace_view.inset_changes == [Vector4.ZERO, dock_insets], "Each toggle commits one final workspace inset")
+	var holds: Array[Vector4] = host.workspace_view.camera_holds
+	check(holds.size() == 2 and holds[0] == dock_insets and holds[1] == host.workspace_view.inset_changes[0],
+		"Each toggle asks the workspace to hold its camera before its insets change (%s)" % [holds])
 	space.toggle_panels()
 	await moving(space._slide)
-	space._slide._tween.custom_step(2.0)
+	space._slide._sample_slide(2.0)
 	check(not b._desktop.is_visible_in_tree() and not a.visible, "Finished hide conceals dock and floating windows")
 	space.toggle_panels()
 	var opening := space._slide
 	await moving(opening)
-	opening._tween.pause()
-	opening._tween.custom_step(opening.STEP_SECONDS * 2)
-	check(is_equal_approx(opening._visual.x, floorf(dock_insets.x / 4) + floorf((dock_insets.x - floorf(dock_insets.x / 4)) / 4)) and a.visible, "Dock opens fast while the floating window appears immediately")
+	opening.set_process(false)
+	opening._sample_slide(0.04)
+	check(is_equal_approx(opening._visual.x, dock_insets.x * slide_share(dock_insets, 0.04)) and a.visible, "Dock opens on the shared smoothstep while the floating window appears immediately")
+	# Mid-slide: half the sidebar shows, so live content is on screen.
+	opening._sample_slide(slide_seconds(dock_insets) * 0.5)
+	check(is_equal_approx(opening._visual.x, dock_insets.x * 0.5), "Halfway through its time the opening dock is halfway out")
 	if DisplayServer.get_name() != "headless":
 		var ink := Node2D.new()
 		b._list.add_child(ink)
@@ -694,10 +738,11 @@ func run() -> void:
 		var center_pixel := Vector2i(opening._main.get_global_rect().get_center() * Vector2(image.get_size()) / root.get_visible_rect().size)
 		check(image.get_pixelv(center_pixel).a < 0.03, "Opening preserves the transparent workspace background")
 		var at: Vector2 = ink.global_position - Vector2.RIGHT * (dock_insets.x - opening._visual.x)
-		var color := image.get_pixelv(Vector2i(at * Vector2(image.get_size()) / root.get_visible_rect().size))
-		check(color.g > 0.8 and color.r < 0.2 and color.b < 0.2, "Opening sidebar displays live list content before it settles")
+		var at_pixel := Vector2i(at * Vector2(image.get_size()) / root.get_visible_rect().size)
+		var inside := Rect2i(Vector2i.ZERO, image.get_size()).has_point(at_pixel)
+		check(inside and image.get_pixelv(at_pixel).g > 0.8 and image.get_pixelv(at_pixel).r < 0.2 and image.get_pixelv(at_pixel).b < 0.2, "Opening sidebar displays live list content before it settles (at %s)" % at_pixel)
 		ink.queue_free()
-	opening._tween.custom_step(2.0)
+	opening._sample_slide(2.0)
 	host.workspace_view.overview = true
 	var fixed_marker := ColorRect.new()
 	host.workspace_view.add_child(fixed_marker)
@@ -707,8 +752,8 @@ func run() -> void:
 	for hidden in [true, false]:
 		space.toggle_panels()
 		var dock_slide := space._slide
-		dock_slide._tween.pause()
-		dock_slide._tween.custom_step(dock_slide.STEP_SECONDS * 5)
+		dock_slide.set_process(false)
+		dock_slide._sample_slide(0.1)
 		check(dock_slide._main == null and not dock_slide._panels.is_empty(), "Overview animates only the docks (hidden=%s)" % hidden)
 		if DisplayServer.get_name() != "headless":
 			await RenderingServer.frame_post_draw
@@ -716,7 +761,7 @@ func run() -> void:
 			var pixel := Vector2i(fixed_marker.get_global_rect().get_center() * Vector2(image.get_size()) / root.get_visible_rect().size)
 			var color := image.get_pixelv(pixel)
 			check(color.g > .8 and color.b > .8 and color.r < .2, "Overview marker stays at its screen pixel during dock motion")
-		dock_slide._tween.custom_step(2.0)
+		dock_slide._sample_slide(2.0)
 	fixed_marker.queue_free()
 	host.workspace_view.overview = false
 	space.set_panels_hidden(true)

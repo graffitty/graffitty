@@ -74,7 +74,11 @@ func _exit_tree() -> void:
 func refresh() -> void:
 	var entries: Array = Diagnostics.history if showing_history else _undismissed()
 	if entries.is_empty():
-		_withdraw()
+		if showing_history:
+			messages.text = ""
+			_present()
+		else:
+			_withdraw()
 		return
 	var lines := PackedStringArray()
 	for entry in entries:

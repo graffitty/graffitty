@@ -18,7 +18,7 @@ float box_distance(vec2 p, vec2 half_size) {
 void fragment() {
 	vec2 at = UV * bar_size;
 	float coverage = 1.0;
-	if (active_rect.z > 0.0 && at.x >= visible_x.x && at.x <= visible_x.y) {
+	if (active_rect.z > 0.0) {
 		vec2 p = at - active_rect.xy;
 		vec2 size = active_rect.zw;
 		float radius = min(top_radius, min(size.x, size.y) * 0.5);
@@ -39,7 +39,10 @@ void fragment() {
 			shape = min(shape, -1.0);
 		}
 		float aa = max(fwidth(shape) * 0.5, 0.001);
-		coverage = smoothstep(-aa, aa, shape);
+		// Adjacent fragments need the same distance field for fwidth, even across the clip.
+		if (at.x >= visible_x.x && at.x <= visible_x.y) {
+			coverage = smoothstep(-aa, aa, shape);
+		}
 	}
 	COLOR = vec4(frame_color.rgb, frame_color.a * coverage);
 }

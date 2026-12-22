@@ -92,9 +92,8 @@ credential = "dictation_gemini"
 Define `dictation_gemini` in `secrets.toml` using either source type above.
 The server resolves it; clients do not receive the key.
 
-Without a name, built-in providers use `GRAFFITTY_GEMINI_API_KEY` or
-`GRAFFITTY_OPENAI_API_KEY`, then their default binding. Custom providers require
-an explicit credential, model, and base URL. See [dictation](../../everyday-use/dictation.md).
+Without a named credential, Gemini uses `GRAFFITTY_GEMINI_API_KEY` and
+OpenAI uses `GRAFFITTY_OPENAI_API_KEY`. See [dictation](../../everyday-use/dictation.md).
 
 ## Use a credential for Telegram login codes
 

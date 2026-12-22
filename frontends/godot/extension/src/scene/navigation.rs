@@ -3,7 +3,157 @@ use godot::{
     builtin::AnyArray,
     classes::{IRefCounted, RefCounted},
 };
-use graffitty_scene_core::navigation::NavigationGraph;
+use graffitty_scene_core::{
+    main_detent::{self, MainDetent, WheelZoomAccumulator},
+    navigation::NavigationGraph,
+};
+
+#[derive(GodotClass)]
+#[class(base=RefCounted)]
+struct SceneMainDetent {
+    base: Base<RefCounted>,
+    detent: MainDetent,
+    wheel: WheelZoomAccumulator,
+}
+#[godot_api]
+impl IRefCounted for SceneMainDetent {
+    fn init(base: Base<RefCounted>) -> Self {
+        Self {
+            base,
+            detent: MainDetent::default(),
+            wheel: WheelZoomAccumulator::default(),
+        }
+    }
+}
+#[godot_api]
+impl SceneMainDetent {
+    #[func]
+    fn begin_detent(&mut self, now_ms: i64) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        match self.detent.begin(now_ms.max(0) as u64) {
+            Some((center, zoom)) => {
+                out.set("held", true);
+                out.set("center", g2(center));
+                out.set("zoom", zoom);
+            }
+            None => {
+                out.set("held", false);
+            }
+        }
+        out
+    }
+    #[func]
+    fn evaluate_detent(
+        &mut self,
+        center: Vector2,
+        zoom: f32,
+        main_center: Vector2,
+        main_zoom: f32,
+        viewport: Vector2,
+    ) -> bool {
+        self.detent
+            .evaluate(v2(center), zoom, v2(main_center), main_zoom, v2(viewport))
+    }
+    #[func]
+    fn release_detent(&mut self) {
+        self.detent.release();
+    }
+    #[func]
+    fn is_detent_held(&self) -> bool {
+        self.detent.is_held()
+    }
+    #[func]
+    fn queue_wheel_zoom(
+        &mut self,
+        notches: f32,
+        anchor: Vector2,
+        current_zoom: f32,
+        main_zoom: f32,
+    ) {
+        let main = (main_zoom > 0.0 && main_zoom.is_finite()).then_some(main_zoom);
+        self.wheel.queue(notches, v2(anchor), current_zoom, main);
+    }
+    #[func]
+    fn advance_wheel_zoom(&mut self, dt: f32) -> VarDictionary {
+        let step = self.wheel.advance(dt);
+        let mut out = VarDictionary::new();
+        out.set("factor", step.factor);
+        out.set("anchor", g2(step.anchor));
+        out.set("settled", step.settled);
+        out.set("active", self.wheel.active());
+        out
+    }
+    #[func]
+    fn cancel_wheel_zoom(&mut self) {
+        self.wheel.cancel();
+    }
+    #[func]
+    fn wheel_active(&self) -> bool {
+        self.wheel.active()
+    }
+    #[func]
+    fn clamp_zoom(&self, zoom: f32) -> f32 {
+        main_detent::clamp_zoom(zoom)
+    }
+    #[func]
+    fn zoomed_out(&self, zoom: f32) -> bool {
+        main_detent::zoomed_out(zoom, 1.)
+    }
+    #[func]
+    fn changes_zoom(&self, factor: f32) -> bool {
+        main_detent::changes_zoom(factor)
+    }
+    #[func]
+    fn pan_departure(&self, at_main: bool, zoom: f32, departure: f32, rebased_zoom: f32) -> f32 {
+        main_detent::pan_departure(
+            at_main,
+            zoom,
+            departure.is_finite().then_some(departure),
+            rebased_zoom,
+        )
+        .unwrap_or(f32::NAN)
+    }
+    #[func]
+    fn is_pan_only(&self, overview: bool, zoom: f32, departure: f32) -> bool {
+        main_detent::is_pan_only_excursion(
+            overview,
+            zoom,
+            departure.is_finite().then_some(departure),
+        )
+    }
+    #[func]
+    fn should_return_to_main(
+        &self,
+        overview: bool,
+        navigation_in_progress: bool,
+        zoom: f32,
+        departure_zoom: f32,
+        main_rect: Rect2,
+        pane_rect: Rect2,
+    ) -> bool {
+        let pan_only = main_detent::is_pan_only_excursion(
+            overview,
+            zoom,
+            departure_zoom.is_finite().then_some(departure_zoom),
+        );
+        main_detent::should_return_to_main_on_typing(
+            pan_only,
+            navigation_in_progress,
+            [
+                main_rect.position.x,
+                main_rect.position.y,
+                main_rect.size.x,
+                main_rect.size.y,
+            ],
+            [
+                pane_rect.position.x,
+                pane_rect.position.y,
+                pane_rect.size.x,
+                pane_rect.size.y,
+            ],
+        )
+    }
+}
 
 #[derive(GodotClass)]
 #[class(base=RefCounted)]

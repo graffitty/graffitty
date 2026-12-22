@@ -23,11 +23,13 @@ func test_changes_only_viewport_sleeps_through_frames_without_changes() -> void:
 	var world := SubViewport.new()
 	RenderUpdates.configure(canvas, true)
 	RenderUpdates.configure(world)
-	var now := Time.get_ticks_msec()
 	RenderUpdates.prepare(canvas)
+	var now := int(canvas.get_meta("render_updates_prepared_msec"))
 	expect(RenderUpdates.needs_render(canvas, true, now), "A changed frame renders the canvas")
 	expect(not RenderUpdates.needs_render(canvas, false, now), "An unchanged canvas sleeps through a video frame")
 	expect(RenderUpdates.needs_render(world, false, now), "Other viewports render every drawn frame")
+	expect(not RenderUpdates.needs_render(canvas, false, now + RenderUpdates.CHANGES_ONLY_REFRESH_MSEC - 1),
+		"The canvas sleeps until the refresh deadline")
 	expect(RenderUpdates.needs_render(canvas, false, now + RenderUpdates.CHANGES_ONLY_REFRESH_MSEC),
 		"A sleeping canvas still refreshes periodically")
 	var terminal := SubViewport.new()

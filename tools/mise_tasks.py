@@ -135,31 +135,29 @@ def xdg_path(name, fallback):
 
 def godot():
     launch = os.environ.get("GRAFFITTY_GODOT")
+    if not launch:
+        launch = shutil.which("godot")
     if not launch and sys.platform == "darwin":
         launch = "/Applications/Godot.app/Contents/MacOS/Godot"
     launch = launch or "godot"
     if not shutil.which(launch):
         raise RuntimeError(
-            "Godot not found. Set GRAFFITTY_GODOT to the native Godot 4.7 executable or add it to PATH."
+            "Godot not found. Set GRAFFITTY_GODOT to the native Godot 4.8 executable or add it to PATH."
         )
     return launch
 
 
 def godot_release(platform=None):
-    """The Godot release a package is exported with: Linux and Windows use
-    packaging/godot-engines.toml, everything else the mise.toml pin."""
+    """The Godot release pinned in mise.toml for development and all packages."""
     # Packaging runs on Python 3.11+; other tasks still import this module on 3.9.
     import tomllib
 
-    engines = tomllib.loads((ROOT / "packaging/godot-engines.toml").read_text())
-    if platform in engines:
-        return engines[platform]["version"]
     return tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["godot"]
 
 
 def require_godot(launch, platform=None):
-    """Fail unless `launch` is the pinned release (4.8-rc2 reports 4.8.rc2.*).
-    A GRAFFITTY_GODOT shared between platforms would otherwise export with the
+    """Fail unless `launch` is the pinned release (4.8-stable reports 4.8.stable.*).
+    A GRAFFITTY_GODOT shared between machines would otherwise export with the
     wrong engine and templates. Returns the reported version."""
     release = godot_release(platform)
     probe = subprocess.run([str(launch), "--version"], capture_output=True, text=True,

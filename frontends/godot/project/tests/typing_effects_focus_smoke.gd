@@ -28,8 +28,10 @@ func play() -> void:
 	var changed := 0
 	# Cross the old live-scale compact threshold in both directions, including
 	# small transform changes that used to perturb truncation through an inverse.
+	view._pane_zoom.pulse(second, 10.0)
 	for sample in 80:
-		view._pane_zoom.weights[second] = sin(float(sample) / 79.0 * PI)
+		if sample == 40: view._pane_zoom.cancel()
+		view._pane_zoom.advance(1.0 / 60.0, second, 0.4, 0.4)
 		view._apply_pane_zoom(second)
 		view._update_compact_headers()
 		await process_frame
@@ -46,6 +48,7 @@ func play() -> void:
 	world.fx_cfg.set_option("behavior", "leave_duration", .8)
 	world._fx_apply_scene()
 	await hold(.3)
+	host.effect_control.settle(["pane_zoom"])
 	await type("a")
 	await hold(.4)
 	var before_scale: Vector2 = pane.scale
@@ -70,3 +73,36 @@ func play() -> void:
 	await type("b")
 	await hold(.3)
 	check(pane.scale.x > 1.05 and world.fx_typing > .9, "New typing explicitly reactivates effects")
+	await ime_composition_starts_typing(first, second, pane, world)
+
+
+## The first Hangul preedit is typing, as its sparks show: pane zoom and the
+## world's typing state start with them, once, and nothing reaches the shell.
+## Desktop OS_IME_UPDATE and Android's IME both arrive through set_preedit.
+func ime_composition_starts_typing(first: String, second: String, pane: Control, world: Node) -> void:
+	host.focus_pane(first)
+	await hold(1.5)
+	host.focus_pane(second)
+	await hold(.2)
+	check(pane.scale == Vector2.ONE and world.fx_typing < .001, "Effects are at rest before composing")
+	# The terminal the user types into; the world's effects must follow it.
+	var terminal: Node = host.sessions[PaneAddress.id(second)].term
+	var text_before: Dictionary = terminal.get_text(false)
+	var counts := {"activity": 0, "sparks": 0}
+	var on_activity := func(): counts.activity += 1
+	var on_sparks := func(_uv: Vector2): counts.sparks += 1
+	# The flat world sparks through its 2D layer; 3D worlds through terminal_effects.
+	var effects: Node = world.get("effects_2d") if world.get("effects_2d") != null else world.terminal_effects
+	world.workspace_typed.connect(on_activity)
+	effects.typed.connect(on_sparks)
+	terminal.set_preedit("ㅎ", Vector2i.ZERO)
+	await hold(.3)
+	check(counts.sparks == 1 and counts.activity == 1, "The first composition key sparks and wakes typing once (%s)" % counts)
+	check(pane.scale.x > 1.05 and world.fx_typing > .9, "The first composition key zooms the pane and starts typing effects")
+	terminal.set_preedit("ㅎ", Vector2i.ZERO) # A repeated OS notification is not typing.
+	await hold(.1)
+	check(counts.sparks == 1 and counts.activity == 1, "A repeated composition update adds no effects (%s)" % counts)
+	check(terminal.get_text(false) == text_before, "Composing sends nothing to the shell")
+	terminal.set_preedit("", Vector2i.ZERO)
+	world.workspace_typed.disconnect(on_activity)
+	effects.typed.disconnect(on_sparks)

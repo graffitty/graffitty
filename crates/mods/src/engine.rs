@@ -13,7 +13,7 @@ use rquickjs::loader::{BuiltinLoader, BuiltinResolver, ImportAttributes, Resolve
 use rquickjs::{Array, CatchResultExt, Context, Ctx, Exception, Function, Module, Object, Persistent, Runtime, Value};
 use serde_json::Value as Json;
 
-use graffitty_scene_core::scroll::{ElasticConfig, ElasticGesture, ScrollGesture, Scroller};
+use graffitty_scene_core::scroll::{ElasticGesture, ScrollGesture, Scroller};
 
 use crate::host::{LiveReads, Request, SharedStore, Snapshot, Storage};
 use crate::layout::{self, Frame, Hit, Interaction, SCROLLBAR_GRAB, TextMeasure};
@@ -75,7 +75,11 @@ pub struct Options {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PointerEvent {
     Move { x: f32, y: f32 },
-    Down { x: f32, y: f32, button: Button },
+    /// `click_count` is the platform's own count for this press: 2 for the
+    /// second press of a double click. Synthesized presses (touch taps,
+    /// long presses, tests) send 1. Mouse-up and click handlers report the
+    /// count of the press they end.
+    Down { x: f32, y: f32, button: Button, click_count: u32 },
     Up { x: f32, y: f32, button: Button },
     /// `dx` scrolls sideways (a trackpad, Shift+wheel, or a finger); only
     /// `on_scroll_wheel` handlers see it, as `delta_x`.
@@ -94,6 +98,12 @@ pub enum PointerEvent {
     /// scroll): a left release that ends drags and mouse-up handlers but
     /// never clicks.
     Cancel { x: f32, y: f32 },
+}
+
+impl PointerEvent {
+    fn follows_left_press(self) -> bool {
+        matches!(self, Self::Move { .. } | Self::Up { button: Button::Left, .. } | Self::Cancel { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,11 +180,26 @@ struct Copy {
     storage: Storage,
     pressed: Option<String>,
     press_chain: Vec<String>,
+    /// The native click count of the last press, per button, for its release.
+    press_clicks: Option<(Button, u32)>,
     thumb_drag: Option<ThumbDrag>,
     /// The last wheel event reached a list.
     wheel_taken: bool,
     /// The last wheel event moved or pulled a list.
     wheel_scrolled: bool,
+}
+
+impl Copy {
+    /// Shows `keys` pressed. True, and relaid out, when an `active` style changes.
+    fn press(&mut self, keys: Vec<String>) -> bool {
+        let was = std::mem::replace(&mut self.interaction.pressed, keys);
+        let is = &self.interaction.pressed;
+        let changed = self.frame.as_ref().is_some_and(|frame| {
+            frame.hits.iter().any(|h| h.active_style && was.contains(&h.key) != is.contains(&h.key))
+        });
+        self.layout_dirty |= changed;
+        changed
+    }
 }
 
 /// A scroll thumb held by the pointer: the list, where the press began, and
@@ -194,11 +219,13 @@ struct State {
     copies: HashMap<CopyId, Copy>,
     next_copy: CopyId,
     next_timer: u32,
+    next_overlay_or_notice: u64,
     /// The copy whose script is running; reads and `props()` belong to it.
     current: Option<CopyId>,
     recording: Option<Recording>,
     snapshot: Snapshot,
-    shared: SharedStore,
+    shared: Rc<RefCell<SharedStore>>,
+    shared_revision: u64,
     requests: Vec<Request>,
     theme: Json,
     palette: HashMap<String, Color>,
@@ -257,14 +284,14 @@ fn bridge(value: &Value<'_>) -> Bridged {
     }
 }
 
-fn mouse_event_value<'js>(ctx: &Ctx<'js>, x: f32, y: f32, button: Option<Button>) -> rquickjs::Result<Value<'js>> {
+fn mouse_event_value<'js>(ctx: &Ctx<'js>, x: f32, y: f32, button: Option<Button>, click_count: u32) -> rquickjs::Result<Value<'js>> {
     let object = Object::new(ctx.clone())?;
     object.set("x", x)?;
     object.set("y", y)?;
     if let Some(button) = button {
         object.set("button", button.name())?;
     }
-    object.set("click_count", 1)?;
+    object.set("click_count", click_count.max(1))?;
     object.set("modifiers", Object::new(ctx.clone())?)?;
     Ok(object.into_value())
 }
@@ -291,6 +318,12 @@ fn json_of<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Json {
 
 impl Mods {
     pub fn new(options: Options) -> Result<Mods, String> {
+        let path = options.state_dir.as_ref().map(|d| d.join("mods").join("shared.json"));
+        Self::with_shared_store(options, Rc::new(RefCell::new(SharedStore::load(path))))
+    }
+
+    /// Windows with separate JavaScript runtimes can use the same mod preferences.
+    pub fn with_shared_store(options: Options, shared: Rc<RefCell<SharedStore>>) -> Result<Mods, String> {
         let rt = Runtime::new().map_err(|e| e.to_string())?;
         let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
         let resolver = (BuiltinResolver::default().with_module("graffitty-ui").with_module("graffitty"), ModResolver);
@@ -299,15 +332,17 @@ impl Mods {
             ScriptLoader::default().with_extension("mjs"),
         );
         rt.set_loader(resolver, loader);
-        let shared_path = options.state_dir.as_ref().map(|d| d.join("mods").join("shared.json"));
+        let shared_revision = shared.borrow().revision;
         let state = Rc::new(RefCell::new(State {
             copies: HashMap::new(),
             next_copy: 1,
             next_timer: 1,
+            next_overlay_or_notice: 1,
             current: None,
             recording: None,
             snapshot: Snapshot::default(),
-            shared: SharedStore::load(shared_path),
+            shared,
+            shared_revision,
             requests: Vec::new(),
             theme: Json::Object(Default::default()),
             palette: HashMap::new(),
@@ -440,6 +475,9 @@ impl Mods {
         globals.set("__gft_timer_every", Func::from(move |ctx: Ctx<'js>, copy: u64, ms: f64, body: Function<'js>| -> rquickjs::Result<u32> {
             let body = Persistent::save(&ctx, body);
             let mut st = s.borrow_mut();
+            if !st.copies.contains_key(&copy) {
+                return Ok(0);
+            }
             let due = st.now + ms;
             let id = st.next_timer;
             st.next_timer += 1;
@@ -491,6 +529,7 @@ impl Mods {
             let Some(value) = value else { return f64::from(current) };
             if value.is_nan() { return f64::from(current) }
             let next = (value as f32).clamp(0.0, max);
+            copy.interaction.clear_scroll_anchor(&key);
             if next != current {
                 copy.interaction.scroll.insert(key.clone(), next);
                 copy.interaction.scrolled.insert(key, copy.interaction.now);
@@ -511,12 +550,15 @@ impl Mods {
             st.requests.push(Request::Run { copy, name, args });
         }))?;
         let s = self.state.clone();
-        globals.set("__gft_shared", Func::from(move |key: String| -> String { s.borrow().shared.get(&key).map_or_else(|| "null".to_owned(), |v| v.to_string()) }))?;
+        globals.set("__gft_shared", Func::from(move |key: String| -> String { s.borrow().shared.borrow().get(&key).map_or_else(|| "null".to_owned(), |v| v.to_string()) }))?;
         let s = self.state.clone();
         globals.set("__gft_set_shared", Func::from(move |key: String, value: String| {
             let value = serde_json::from_str(&value).unwrap_or(Json::Null);
             let mut st = s.borrow_mut();
-            if st.shared.set(key, value) {
+            let changed = st.shared.borrow_mut().set(key, value);
+            if changed {
+                let revision = st.shared.borrow().revision;
+                st.shared_revision = revision;
                 // Every mod sees shared state: setting re-renders all, as in Herdr.
                 for copy in st.copies.values_mut() {
                     copy.dirty = true;
@@ -528,22 +570,20 @@ impl Mods {
             let mut st = s.borrow_mut();
             let copy = st.current.unwrap_or(0);
             let spec = serde_json::from_str(&spec).unwrap_or(Json::Null);
-            match kind.as_str() {
-                "open" => {
-                    let id = format!("o{}", st.requests.len() + 1);
-                    st.requests.push(Request::OpenOverlay { copy, id: id.clone(), spec });
-                    id
-                }
-                "close" => {
-                    let id = spec.as_str().unwrap_or_default().to_owned();
-                    st.requests.push(Request::CloseOverlay { copy, id: id.clone() });
-                    id
-                }
-                _ => {
-                    let id = format!("n{}", st.requests.len() + 1);
-                    st.requests.push(Request::Notify { copy, spec });
-                    id
-                }
+            if kind == "close" {
+                let id = spec.as_str().unwrap_or_default().to_owned();
+                st.requests.push(Request::CloseOverlay { copy, id: id.clone() });
+                return id;
+            }
+            let serial = st.next_overlay_or_notice;
+            st.next_overlay_or_notice += 1;
+            if kind == "open" {
+                let id = format!("o{serial}");
+                st.requests.push(Request::OpenOverlay { copy, id: id.clone(), spec });
+                id
+            } else {
+                st.requests.push(Request::Notify { copy, spec });
+                format!("n{serial}")
             }
         }))?;
         let s = self.state.clone();
@@ -551,6 +591,10 @@ impl Mods {
             let st = s.borrow();
             match kind.as_str() {
                 "app" => st.state_dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+                #[cfg(target_os = "android")]
+                _ => graffitty_protocol::home_env().or_else(|| std::env::var_os("USERPROFILE"))
+                    .and_then(|home| home.into_string().ok()).unwrap_or_default(),
+                #[cfg(not(target_os = "android"))]
                 _ => std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default(),
             }
         }))?;
@@ -613,14 +657,30 @@ impl Mods {
         let mut st = self.state.borrow_mut();
         let changed = st.snapshot.publish(key, value);
         if changed {
-            let State { copies, snapshot, .. } = &mut *st;
-            for copy in copies.values_mut() {
-                if copy.reads.changed(snapshot) {
-                    copy.dirty = true;
-                }
-            }
+            Self::invalidate_snapshot_readers(&mut st);
         }
         changed
+    }
+
+    /// Retire a scoped value once its last presenter is gone.
+    pub fn remove_snapshot(&mut self, key: &str) {
+        let mut st = self.state.borrow_mut();
+        if st.snapshot.remove(key) {
+            Self::invalidate_snapshot_readers(&mut st);
+        }
+    }
+
+    fn invalidate_snapshot_readers(st: &mut State) {
+        for copy in st.copies.values_mut() {
+            if copy.reads.changed(&st.snapshot) {
+                copy.dirty = true;
+            }
+        }
+    }
+
+    /// Read the same preference used by mod panels, including unsaved in-memory state.
+    pub fn shared_value(&self, key: &str) -> Option<Json> {
+        self.state.borrow().shared.borrow().get(key).cloned()
     }
 
     /// Loads `dir/main.js` and creates one copy with `props`. The constructor
@@ -725,6 +785,7 @@ impl Mods {
                         storage,
                         pressed: None,
                         press_chain: Vec::new(),
+                        press_clicks: None,
                         thumb_drag: None,
                         wheel_taken: false,
                         wheel_scrolled: false,
@@ -740,14 +801,18 @@ impl Mods {
                 }
                 None => Ok(()),
             };
-            self.state.borrow_mut().current = None;
             outcome
         });
-        self.drain_jobs();
         match result {
-            Ok(()) => Ok(id),
+            Ok(()) => {
+                self.drain_jobs();
+                self.state.borrow_mut().current = None;
+                Ok(id)
+            }
             Err(error) => {
-                self.state.borrow_mut().copies.remove(&id);
+                self.state.borrow_mut().current = None;
+                self.unload(id);
+                self.drain_jobs();
                 Err(error)
             }
         }
@@ -779,6 +844,11 @@ impl Mods {
         make.call((copy,))
     }
 
+    /// Earliest timer deadline, in the same milliseconds as `tick`.
+    pub fn next_timer_deadline(&self) -> Option<f64> {
+        self.state.borrow().timers.iter().map(|t| t.due).min_by(f64::total_cmp)
+    }
+
     /// Advances timers and tells the host whether any copy needs a new frame.
     pub fn tick(&mut self, now: f64) -> bool {
         let due: Vec<(CopyId, Persistent<Function<'static>>)> = {
@@ -805,6 +875,16 @@ impl Mods {
                         copy.layout_dirty = true;
                     }
                 }
+                let gesture_list = copy.interaction.gesture_list.clone();
+                let bands = &copy.interaction.bands;
+                copy.interaction.anchors.retain(|key, _| {
+                    gesture_list.as_deref() == Some(key.as_str())
+                        && bands.get(key).is_some_and(|band| band.elastic.scrolling())
+                });
+            }
+            {
+                let State { copies, timers, .. } = &mut *st;
+                timers.retain(|t| copies.contains_key(&t.copy));
             }
             let mut fired = Vec::new();
             for timer in &mut st.timers {
@@ -826,13 +906,13 @@ impl Mods {
                     let cx = self.cx(&ctx, copy)?;
                     body.call::<_, ()>((cx,))
                 })();
-                self.state.borrow_mut().current = None;
                 if let Err(error) = result {
                     let message = describe(&ctx, error);
                     self.state.borrow().log("error", &format!("timer: {message}"));
                 }
             });
             self.drain_jobs();
+            self.state.borrow_mut().current = None;
         }
         self.state.borrow().copies.values().any(|c| c.dirty || c.layout_dirty || c.interaction.bands.values().any(ElasticGesture::active))
     }
@@ -840,8 +920,10 @@ impl Mods {
     /// A rubber band still pulled, releasing, or waiting for its gesture's
     /// end also needs frames until it rests.
     pub fn needs_frame(&self, id: CopyId) -> bool {
-        self.state.borrow().copies.get(&id).is_some_and(|c| {
-            c.dirty || c.layout_dirty || c.frame.is_none() || c.interaction.bands.values().any(ElasticGesture::active)
+        let state = self.state.borrow();
+        let shared_changed = state.shared_revision != state.shared.borrow().revision;
+        state.copies.get(&id).is_some_and(|c| {
+            shared_changed || c.dirty || c.layout_dirty || c.frame.is_none() || c.interaction.bands.values().any(ElasticGesture::active)
         })
     }
 
@@ -860,6 +942,13 @@ impl Mods {
     fn frame_in(&mut self, id: CopyId, size: Option<(f32, f32)>, measure: &mut dyn TextMeasure) -> Result<Frame, String> {
         let (dirty, size_changed) = {
             let mut st = self.state.borrow_mut();
+            let revision = st.shared.borrow().revision;
+            if revision != st.shared_revision {
+                st.shared_revision = revision;
+                for copy in st.copies.values_mut() {
+                    copy.dirty = true;
+                }
+            }
             let copy = st.copies.get_mut(&id).ok_or_else(|| format!("no mod copy {id}"))?;
             let fit = size.is_none();
             let size = size.unwrap_or_default();
@@ -942,27 +1031,33 @@ impl Mods {
             }
             Err("render() must return an element or a string".into())
         });
-        let mut st = self.state.borrow_mut();
-        st.current = None;
-        let recording = st.recording.take();
-        let name = st.copies.get(&id).map(|c| c.name.clone()).unwrap_or_default();
-        let Some(copy) = st.copies.get_mut(&id) else { return };
-        match (result, recording) {
-            (Ok(root), Some(recording)) => {
-                copy.spec = Some(Spec { arena: recording.arena, root, callbacks: recording.callbacks });
-                copy.error = None;
-                copy.layout_dirty = true;
+        let error_log = {
+            let mut st = self.state.borrow_mut();
+            let recording = st.recording.take();
+            let name = st.copies.get(&id).map(|c| c.name.clone()).unwrap_or_default();
+            if let Some(copy) = st.copies.get_mut(&id) {
+                match (result, recording) {
+                    (Ok(root), Some(recording)) => {
+                        copy.spec = Some(Spec { arena: recording.arena, root, callbacks: recording.callbacks });
+                        copy.error = None;
+                        copy.layout_dirty = true;
+                        None
+                    }
+                    (Err(error), _) => {
+                        copy.error = Some(error.clone());
+                        Some(format!("{name}: render: {error}"))
+                    }
+                    (Ok(_), None) => None,
+                }
+            } else {
+                None
             }
-            (Err(error), _) => {
-                copy.error = Some(error.clone());
-                drop(st);
-                self.state.borrow().log("error", &format!("{name}: render: {error}"));
-                return;
-            }
-            (Ok(_), None) => {}
+        };
+        if let Some(message) = error_log {
+            self.state.borrow().log("error", &message);
         }
-        drop(st);
         self.drain_jobs();
+        self.state.borrow_mut().current = None;
     }
 
     fn invoke(&mut self, id: CopyId, callback: CallbackId, argument: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<Value<'js>>) -> bool {
@@ -981,15 +1076,16 @@ impl Mods {
             let cx = self.cx(&ctx, id)?;
             function.call::<_, ()>((argument, cx))
         });
-        self.state.borrow_mut().current = None;
         if let Err(error) = result {
             let message = self.ctx.with(|ctx| describe(&ctx, error));
             let name = self.state.borrow().copies.get(&id).map(|c| c.name.clone()).unwrap_or_default();
             self.state.borrow().log("error", &format!("{name}: handler: {message}"));
         }
         self.drain_jobs();
-        let stopped = self.state.borrow().stop;
-        self.state.borrow_mut().stop = false;
+        let mut st = self.state.borrow_mut();
+        st.current = None;
+        let stopped = st.stop;
+        st.stop = false;
         stopped
     }
 
@@ -1023,7 +1119,7 @@ impl Mods {
         if self.thumb(id, event) {
             return PointerOutcome { cursor: Cursor::Arrow, handled: true, scrolled: false };
         }
-        let captured = matches!(event, PointerEvent::Move { .. } | PointerEvent::Up { .. } | PointerEvent::Cancel { .. })
+        let captured = event.follows_left_press()
             && self.state.borrow().copies.get(&id).is_some_and(|c| !c.press_chain.is_empty());
         if let Some(copy) = self.state.borrow_mut().copies.get_mut(&id) {
             copy.wheel_taken = false;
@@ -1053,7 +1149,7 @@ impl Mods {
         let mut st = self.state.borrow_mut();
         let Some(copy) = st.copies.get_mut(&id) else { return false };
         match event {
-            PointerEvent::Down { x, y, button: Button::Left } => {
+            PointerEvent::Down { x, y, button: Button::Left, .. } => {
                 let Some(frame) = copy.frame.as_ref() else { return false };
                 let found = Self::chain(frame, x, y).into_iter().rev().find_map(|i| {
                     let hit = &frame.hits[i];
@@ -1065,6 +1161,7 @@ impl Mods {
                 let Some((key, rect, info)) = found else { return false };
                 let (track, thumb) = info.bar(rect, copy.interaction.stretch(&key));
                 copy.interaction.bands.remove(&key);
+                copy.interaction.clear_scroll_anchor(&key);
                 // Along the bar: x for a sideways bar, y for a vertical one.
                 let (at, track_start, track_length, thumb_start, thumb_length) = if info.horizontal {
                     (x, track.x, track.w, thumb.x, thumb.w)
@@ -1083,6 +1180,7 @@ impl Mods {
                 copy.thumb_drag = Some(ThumbDrag { key, at, horizontal: info.horizontal, offset, scale, max: info.max_offset() });
                 copy.pressed = None;
                 copy.press_chain.clear();
+                copy.interaction.pressed.clear();
                 copy.layout_dirty = true;
                 true
             }
@@ -1143,7 +1241,7 @@ impl Mods {
         // Drag ownership follows the press, not hover. Resolve stable keys
         // against the latest frame because a drag may have rebuilt the view.
         let captured = self.state.borrow().copies.get(&id).map(|c| c.press_chain.clone()).unwrap_or_default();
-        let drag_chain: Vec<usize> = if captured.is_empty() { chain.clone() } else {
+        let drag_chain: Vec<usize> = if !event.follows_left_press() || captured.is_empty() { chain.clone() } else {
             captured.iter().filter_map(|key| frame.hits.iter().position(|h| &h.key == key)).collect()
         };
         let cursor = drag_chain.iter().find_map(|i| {
@@ -1156,22 +1254,26 @@ impl Mods {
                 for index in &drag_chain {
                     let handlers = frame.hits[*index].handlers.clone();
                     for (name, _, callback) in handlers {
-                        if name == "on_mouse_move" && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, None)) {
+                        if name == "on_mouse_move" && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, None, 1)) {
                             return cursor;
                         }
                     }
                 }
             }
-            PointerEvent::Down { button, .. } => {
+            PointerEvent::Down { button, click_count, .. } => {
                 if let Some(copy) = self.state.borrow_mut().copies.get_mut(&id) {
-                    copy.pressed = if button == Button::Left { keys.first().cloned() } else { None };
-                    copy.press_chain = if button == Button::Left { keys.clone() } else { Vec::new() };
+                    copy.press_clicks = Some((button, click_count.max(1)));
+                }
+                if button == Button::Left && let Some(copy) = self.state.borrow_mut().copies.get_mut(&id) {
+                    copy.pressed = keys.first().cloned();
+                    copy.press_chain = keys.clone();
+                    copy.press(keys.clone());
                 }
                 for index in &chain {
                     let handlers = frame.hits[*index].handlers.clone();
                     for (name, args, callback) in handlers {
                         let wanted = args.first().and_then(Bridged::as_str) == Some(button.name());
-                        if name == "on_mouse_down" && wanted && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, Some(button))) {
+                        if name == "on_mouse_down" && wanted && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, Some(button), click_count)) {
                             return cursor;
                         }
                     }
@@ -1182,20 +1284,31 @@ impl Mods {
                     PointerEvent::Up { button, .. } => (button, false),
                     _ => (Button::Left, true),
                 };
-                let pressed = self.state.borrow_mut().copies.get_mut(&id).and_then(|c| {
+                // The release ends the press it follows, with that press's count.
+                let click_count = self.state.borrow_mut().copies.get_mut(&id)
+                    .and_then(|c| c.press_clicks.take())
+                    .filter(|(pressed, _)| *pressed == button)
+                    .map_or(1, |(_, count)| count);
+                let pressed = self.state.borrow_mut().copies.get_mut(&id).filter(|_| button == Button::Left).and_then(|c| {
                     c.press_chain.clear();
+                    c.press(Vec::new());
                     c.pressed.take()
                 });
-                // A click is a press and a release on the same element, as in GPUI.
-                let clicked = !canceled && button == Button::Left && pressed.is_some() && pressed == keys.first().cloned();
+                // A click is a press and a release inside the same element, as in
+                // GPUI: an element clicks when both lie within it, children
+                // included. A press on a button's icon that lifts in its margin
+                // (a finger rolling off) still clicks the button; the icon itself
+                // does not click unless the release is inside it too.
+                let clicked = !canceled && button == Button::Left && pressed.is_some();
                 // Bubble per element, deepest first: a child's click handler that
                 // stops propagation keeps its parent's mouse-up from running.
                 for index in &drag_chain {
                     let handlers = frame.hits[*index].handlers.clone();
+                    let released_inside = keys.contains(&frame.hits[*index].key);
                     for (name, args, callback) in handlers {
                         let wanted = args.first().and_then(Bridged::as_str) == Some(button.name());
-                        let fire = (name == "on_mouse_up" && wanted) || (name == "on_click" && clicked);
-                        if fire && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, Some(button))) {
+                        let fire = (name == "on_mouse_up" && wanted) || (name == "on_click" && clicked && released_inside);
+                        if fire && self.invoke(id, callback, |ctx| mouse_event_value(ctx, x, y, Some(button), click_count)) {
                             return cursor;
                         }
                     }
@@ -1209,6 +1322,7 @@ impl Mods {
                     copy.interaction.gesture_list = None;
                     copy.layout_dirty |= copy.interaction.bands.values().any(ElasticGesture::active);
                     copy.interaction.bands.clear();
+                    copy.interaction.anchors.clear();
                 }
                 let previous = self.state.borrow().copies.get(&id).and_then(|copy| copy.interaction.gesture_list.clone());
                 if let Some(key) = previous
@@ -1228,6 +1342,7 @@ impl Mods {
                             });
                         }
                         copy.interaction.gesture_list = None;
+                        copy.interaction.anchors.remove(&key);
                     }
                 }
                 for (position, index) in chain.iter().enumerate() {
@@ -1286,15 +1401,44 @@ impl Mods {
         let now = st.now;
         let Some(copy) = st.copies.get_mut(&id) else { return };
         let max = info.max_offset();
+        let ending = gesture.is_some_and(|g| g.ended && !g.hold_end);
+        // While a list transiently empties mid-drag or mid-glide, keep the
+        // saved row anchor moving with the gesture instead of pulling or
+        // killing momentum against the temporary zero content height.
+        if !ending
+            && gesture.is_some()
+            && max <= 0.0
+            && copy.interaction.gesture_active(key)
+            && let Some(anchor) = copy.interaction.anchors.get_mut(key).filter(|a| !a.matched)
+        {
+            anchor.offset = (anchor.offset + delta).max(0.0);
+            copy.wheel_taken = true;
+            copy.wheel_scrolled |= delta.abs() > 0.01;
+            return;
+        }
         let offset = copy.interaction.scroll.get(key).copied().unwrap_or(info.offset).clamp(0.0, max);
-        let band = copy.interaction.bands.entry(key.to_string()).or_insert_with(|| ElasticGesture::new(ElasticConfig::terminal()));
+        let band = copy.interaction.bands.entry(key.to_string()).or_default();
         let pulled = band.elastic.stretch();
         let next = band.scroll(f64::from(offset), f64::from(max), f64::from(info.viewport), f64::from(delta), gesture, now / 1000.0) as f32;
         let moved = (next - offset).abs() > 0.01 || band.elastic.stretch() != pulled;
-        if gesture.is_some_and(|g| g.ended && !g.hold_end) {
+        if ending {
             copy.interaction.gesture_list = None;
+            copy.interaction.anchors.remove(key);
         } else if gesture.is_some_and(|g| g.began) {
             copy.interaction.gesture_list = Some(key.to_string());
+        }
+        if !ending && copy.interaction.gesture_active(key) {
+            if let Some(anchor) = copy.interaction.anchors.get_mut(key) {
+                if anchor.matched {
+                    anchor.offset = next;
+                } else if max > 0.0 && (next - offset).abs() > 0.01 {
+                    copy.interaction.anchors.remove(key);
+                }
+            } else {
+                copy.interaction.seed_anchor_if_missing(key, next);
+            }
+        } else {
+            copy.interaction.anchors.remove(key);
         }
         copy.wheel_taken = true;
         copy.wheel_scrolled |= moved;
@@ -1317,6 +1461,21 @@ impl Mods {
             hit.handlers.iter().any(|h| h.0 != "on_hover" && h.0 != "on_scroll_wheel")
                 || [&hit.scroll, &hit.scroll_x].into_iter().flatten().any(|s| s.content > s.viewport)
         })
+    }
+
+    /// Shows the pressed look under a finger at `at`, or clears it with
+    /// `None`, while the frontend still waits to learn whether the touch is a
+    /// tap. Runs no handlers and leaves a dispatched press alone.
+    ///
+    /// True when an `active` style changed and the frame needs a redraw.
+    pub fn press_feedback(&mut self, id: CopyId, at: Option<(f32, f32)>) -> bool {
+        let mut st = self.state.borrow_mut();
+        let Some(copy) = st.copies.get_mut(&id).filter(|c| c.press_chain.is_empty()) else { return false };
+        let keys = match (at, copy.frame.as_ref()) {
+            (Some((x, y)), Some(frame)) => Self::chain(frame, x, y).into_iter().map(|i| frame.hits[i].key.clone()).collect(),
+            _ => Vec::new(),
+        };
+        copy.press(keys)
     }
 
     /// The current frame's hit regions, for frontends and tests.

@@ -14,6 +14,7 @@ var ssh_enabled := false
 var _password_url := ""
 
 func _init() -> void:
+	endpoint.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_URL
 	endpoint.focus_exited.connect(_discard_foreign_password)
 	token.focus_entered.connect(_discard_foreign_password)
 	token.text_changed.connect(func(_value): _password_url = _normalized_endpoint())

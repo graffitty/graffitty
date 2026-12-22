@@ -41,7 +41,7 @@ pub fn state_directory() -> Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| {
-            std::env::var_os("HOME")
+            graffitty_protocol::home_env()
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|home| PathBuf::from(home).join(".local/state"))
         })
@@ -61,8 +61,12 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn descriptor(path: &Path) -> Result<Descriptor> {
-    let meta = path.symlink_metadata()?;
+fn descriptor(path: &Path) -> Result<Option<Descriptor>> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     ensure!(
         meta.is_file() && meta.len() <= 65536,
         "Invalid remote controller descriptor"
@@ -75,12 +79,18 @@ fn descriptor(path: &Path) -> Result<Descriptor> {
             "Remote controller descriptor must be private and owned by this user"
         );
     }
-    let value: Descriptor = serde_json::from_slice(&fs::read(path)?)?;
-    ensure!(
-        value.version == VERSION && valid_alias(&value.alias),
-        "Invalid remote controller protocol or alias"
-    );
-    Ok(value)
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(value) = serde_json::from_slice::<Descriptor>(&bytes) else {
+        return Ok(None);
+    };
+    if value.version != VERSION || !valid_alias(&value.alias) {
+        return Ok(None);
+    }
+    Ok(Some(value))
 }
 
 fn read_message(stream: &mut Stream) -> Result<Value> {
@@ -139,7 +149,9 @@ pub fn find(state: &Path, alias: &str) -> Result<Descriptor> {
         if !name.starts_with(&prefix) || !name.ends_with(".json") {
             continue;
         }
-        let candidate = descriptor(&entry.path())?;
+        let Some(candidate) = descriptor(&entry.path())? else {
+            continue;
+        };
         if candidate.alias != alias {
             continue;
         }
@@ -653,6 +665,128 @@ mod tests {
         assert_eq!(
             reply["result"]["panes"][0]["position_target"],
             "build/$0:1.1"
+        );
+    }
+
+    /// Mirrors `remote_controller_smoke.gd` controller isolation: two attached
+    /// servers (`alpha`, `beta`) with identical wire pane ID (`t1`) route each
+    /// call only to the selected bridge, forward hidden-session position
+    /// targets verbatim, reject partial aliases fail-closed, isolate single-
+    /// server disconnects, and accept a reconnected bridge reusing the alias.
+    #[test]
+    fn two_servers_with_identical_pane_ids_stay_isolated_and_disconnecting_one_keeps_the_other() {
+        let state = tempfile::tempdir().unwrap();
+        let mut alpha = Bridge::new(state.path(), "alpha", "server-alpha").unwrap();
+        let mut beta = Bridge::new(state.path(), "beta", "server-beta").unwrap();
+
+        // Partial alias fails closed.
+        assert!(find(state.path(), "alph").is_err());
+
+        // Sending to `alpha/t1` reaches only `alpha`, leaving `beta` untouched.
+        let path_a = state.path().to_owned();
+        let send_a = std::thread::spawn(move || {
+            call(&path_a, "alpha", "pane.send", json!({"target":"t1","text":"ALPHA_MARKER\n"})).unwrap()
+        });
+        let req_a = next(&mut alpha);
+        assert!(beta.poll().is_empty(), "identical wire pane ID on beta must stay untouched");
+        assert_eq!(req_a["call"]["params"], json!({"target":"t1","text":"ALPHA_MARKER\n"}));
+        assert!(alpha.complete(&json!({"request":req_a["request"],"result":{"bytes":13}})));
+        assert_eq!(send_a.join().unwrap()["result"]["bytes"], 13);
+
+        // Sending to `beta/t1` reaches only `beta`, leaving `alpha` untouched.
+        let path_b = state.path().to_owned();
+        let press_b = std::thread::spawn(move || {
+            call(&path_b, "beta", "terminal.press", json!({"target":"t1","key":"Ctrl+u"})).unwrap()
+        });
+        let req_b = next(&mut beta);
+        assert!(alpha.poll().is_empty());
+        assert_eq!(req_b["call"]["params"], json!({"target":"t1","key":"Ctrl+u"}));
+        assert!(beta.complete(&json!({"request":req_b["request"],"result":{"ok":true}})));
+        assert_eq!(press_b.join().unwrap()["result"]["ok"], true);
+
+        // Hidden-session position target (`project:1.1`) forwards verbatim on `alpha`.
+        let path_hidden = state.path().to_owned();
+        let hidden = std::thread::spawn(move || {
+            call(&path_hidden, "alpha", "terminal.get_text", json!({"target":"project:1.1"})).unwrap()
+        });
+        let req_hidden = next(&mut alpha);
+        assert!(beta.poll().is_empty());
+        assert_eq!(req_hidden["call"]["params"]["target"], "project:1.1");
+        assert!(alpha.complete(&json!({"request":req_hidden["request"],"result":{"text":"PROJECT_MARKER"}})));
+        assert_eq!(hidden.join().unwrap()["result"]["text"], "PROJECT_MARKER");
+
+        // Disconnecting `alpha` fails calls to `alpha` while `beta` stays operational.
+        drop(alpha);
+        assert!(call(state.path(), "alpha", "pane.send", json!({"target":"t1","text":"denied"})).is_err());
+
+        let path_b2 = state.path().to_owned();
+        let still_ok = std::thread::spawn(move || {
+            call(&path_b2, "beta", "terminal.press", json!({"target":"t1","key":"Enter"})).unwrap()
+        });
+        let req_b2 = next(&mut beta);
+        assert!(beta.complete(&json!({"request":req_b2["request"],"result":{"ok":true}})));
+        assert_eq!(still_ok.join().unwrap()["result"]["ok"], true);
+
+        // Reconnecting `alpha` reuses its alias cleanly.
+        let mut reconnected = Bridge::new(state.path(), "alpha", "server-alpha").unwrap();
+        let path_a2 = state.path().to_owned();
+        let read_a2 = std::thread::spawn(move || {
+            call(&path_a2, "alpha", "terminal.get_text", json!({"target":"t1"})).unwrap()
+        });
+        let req_a2 = next(&mut reconnected);
+        assert!(reconnected.complete(&json!({"request":req_a2["request"],"result":{"text":"ALPHA_MARKER"}})));
+        assert_eq!(read_a2.join().unwrap()["result"]["text"], "ALPHA_MARKER");
+    }
+
+    #[test]
+    fn find_skips_vanished_corrupt_and_incompatible_descriptors_while_keeping_security_checks() {
+        let state = tempfile::tempdir().unwrap();
+        let bridge = Bridge::new(state.path(), "build", "fixture-a").unwrap();
+        let root = state.path().join("remote-controllers");
+        let write_private = |path: &Path, content: &[u8]| {
+            fs::write(path, content).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+
+        write_private(&root.join("build.0000-corrupt.json"), b"{truncated");
+        let wrong_version = serde_json::to_vec(&json!({
+            "version": VERSION + 1,
+            "alias": "build",
+            "identity": "fixture-old",
+            "endpoint": "ipc://nonexistent",
+            "token": "stale"
+        }))
+        .unwrap();
+        write_private(&root.join("build.0000-oldver.json"), &wrong_version);
+
+        assert!(
+            descriptor(&root.join("build.vanished.json"))
+                .unwrap()
+                .is_none()
+        );
+        let found = find(state.path(), "build").unwrap();
+        assert_eq!(found.identity, "fixture-a");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let insecure = root.join("build.0000-insecure.json");
+            fs::write(&insecure, &wrong_version).unwrap();
+            fs::set_permissions(&insecure, fs::Permissions::from_mode(0o644)).unwrap();
+            let err = find(state.path(), "build").err().unwrap().to_string();
+            assert!(err.contains("private and owned"), "unexpected error: {err}");
+            fs::remove_file(&insecure).unwrap();
+        }
+
+        drop(bridge);
+        let err = find(state.path(), "build").err().unwrap().to_string();
+        assert!(
+            err.contains("Unknown or disconnected"),
+            "unexpected error: {err}"
         );
     }
 }

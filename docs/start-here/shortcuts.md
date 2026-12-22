@@ -31,17 +31,21 @@ Split shortcuts use the characters shown; type them using your keyboard layout.
 | **Tab** | Toggle the filetree |
 | **Backspace** | Open and focus the filetree |
 | **R** | Settle typing effects |
-| **E** | Balance tiled splits, or resize a floating pane to the main view |
+| **E** | Balance tiled splits, or resize a floating pane to Main View |
 
 Press the prefix twice to send that key to the terminal program.
 Text fields keep their normal Select All shortcut.
 
 ## View and selection
 
+The fit shortcuts move the camera. To give a terminal more rows and columns
+at the same font size, [expand its tile](../everyday-use/workspaces.md#expand-a-tile)
+with the diagonal arrows in the title bar.
+
 | Action | macOS | Other desktop platforms |
 | --- | --- | --- |
-| Fit focused pane; press again to return | **Cmd+Enter** | **Ctrl+Shift+Enter** |
-| Return to the main area | **Cmd+Alt+Enter** | **Ctrl+Shift+Alt+Enter** |
+| Toggle fit to the focused pane | **Cmd+Enter** | **Ctrl+Shift+Enter** |
+| Toggle fit to Main View | **Cmd+Option+Enter** | **Ctrl+Shift+Alt+Enter** |
 | Toggle side panels and status bar | **Cmd+B** | **Ctrl+Shift+B** |
 | Focus the next / previous agent in the Agents panel | **Cmd+]** / **Cmd+[** | **Ctrl+Shift+]** / **Ctrl+Shift+[** |
 | Switch to the next / previous session | **Cmd+Option+]** / **Cmd+Option+[** | **Ctrl+Shift+Alt+]** / **Ctrl+Shift+Alt+[** |

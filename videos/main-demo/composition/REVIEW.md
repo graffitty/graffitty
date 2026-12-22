@@ -1,5 +1,9 @@
 # Current main demo
 
+> [!NOTE]
+> **Internal demo only. Not for public release due to the model license.**
+> This applies to the main demo, its translations and clips made from its footage.
+
 The canonical delivery is [main-demo.webm](../../artifacts/main-demo/main-demo.webm).
 It is 20,511 frames at 1920 × 1080 and 60 fps, about 5 minutes and 42 seconds,
 with VP9 video and stereo Opus audio.

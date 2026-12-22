@@ -1,3 +1,13 @@
+On macOS, open **Shell → Session Defaults** in a short window. Check that
+Apply and Cancel stay visible as you scroll through the fields. Submit an
+invalid budget and check that the error stays visible. Reopen the dialog
+and verify the form starts at the top. Repeat with a fixed UI scale of 1.5.
+
+Run `--smoke-test --test-session-environment` against an isolated server.
+Repeat with `--test-split-environment` added. The existing shell keeps
+its environment, new shells receive the applied value, and Cancel discards
+the second edit.
+
 On Windows, run the server subset with each shell against an explicitly selected build:
 
 Godot's **Shell → Session Defaults** exposes the scrollback byte budget, Kitty

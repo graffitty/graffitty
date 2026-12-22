@@ -15,8 +15,11 @@ func run() -> void:
  dialog.size += Vector2i(40, 30)
  dialog.background_blur_radius = 24.0
  await settle()
- check(backdrop.position == Vector2(dialog.position) - Vector2(0, 24), "Backdrop follows window and title position")
- check(backdrop.size == Vector2(dialog.size) + Vector2(0, 24), "Backdrop follows both resize axes")
+ # Floating panels are borderless and draw their title bar inside the window,
+ # so the blur covers exactly the window rectangle, title included.
+ check(dialog.borderless, "The floating panel draws its own title inside the window")
+ check(backdrop.position == Vector2(dialog.position), "Backdrop follows the window, title bar included")
+ check(backdrop.size == Vector2(dialog.size), "Backdrop follows both resize axes")
  check(is_equal_approx(backdrop.material.get_shader_parameter("radius"), 24.0 * root.content_scale_factor), "Embedded blur follows configured radius")
  dialog.background_blur_radius = 0.0
  await settle()

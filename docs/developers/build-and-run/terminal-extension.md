@@ -24,8 +24,8 @@ host: `../project/addons/graffitty/bin/libgraffitty.macos.dylib` on macOS, or
 `libgraffitty.linux.x86_64.so` / `libgraffitty.linux.arm64.so` on Linux. Windows
 builds through `tools/build-windows.ps1`.
 
-It needs zig 0.15.2 (`mise install zig@0.15.2`), because ghostty's VT library is built
-by zig and its `requireZig()` rejects 0.16 outright. Browser video links a pinned static
+Install the Zig version pinned in `mise.toml` with `mise install zig` from the repository root.
+Ghostty uses it to build the VT library. Browser video links a pinned static
 FFmpeg that `tools/build_chromium_video.py` builds first, so no distro codec libraries
 are needed. On Linux that build needs make, nasm, pkg-config and libva-dev
 (Debian/Ubuntu names).

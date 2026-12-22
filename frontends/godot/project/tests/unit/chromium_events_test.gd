@@ -377,7 +377,7 @@ func test_failed_chromium_chrome_shows_error_without_opening_information() -> vo
 	chrome.session = chromium
 	expect(not chrome.info.visible, "Session information starts collapsed")
 	chrome.refresh(chromium)
-	expect(chrome.info.visible and chrome.info.text == "Chromium host exited", "Worker failure is visible without clicking the information button")
+	expect(chrome.info.visible and chrome.info.text == "Chromium host exited", "Worker failure is visible without opening Session information")
 	chrome.free()
 	chromium.free()
 
@@ -478,18 +478,21 @@ func test_a_narrow_pane_keeps_the_address_field_inside_by_dropping_buttons() -> 
 	body.add_child(chrome)
 	body.size = Vector2(400, 300)
 	chrome._fit_navigation()
-	expect(chrome.back.visible and chrome.forward.visible and chrome.reload.visible and chrome.info_button.visible, "A wide pane shows every navigation button")
+	expect(chrome.back.visible and chrome.forward.visible and chrome.reload.visible and chrome.menu_button.visible, "A wide pane shows every navigation button")
 	# A phone-width browser pane: 142 logical pixels.
 	body.size = Vector2(142, 300)
 	chrome._fit_navigation()
-	expect(not chrome.info_button.visible and not chrome.forward.visible and not chrome.back.visible and not chrome.reload.visible, "A pane only wide enough for the address field keeps just that")
+	expect(not chrome.menu_button.visible and not chrome.forward.visible and not chrome.back.visible and not chrome.reload.visible, "A pane only wide enough for the address field keeps just that")
 	expect(chrome.address.visible, "The address field always stays")
 	body.size = Vector2(170, 300)
 	chrome._fit_navigation()
-	expect(chrome.reload.visible and not chrome.back.visible, "Buttons return in order as the pane widens: reload first")
+	expect(chrome.menu_button.visible and not chrome.reload.visible, "Buttons return in order as the pane widens: More options first")
+	body.size = Vector2(200, 300)
+	chrome._fit_navigation()
+	expect(chrome.reload.visible and chrome.menu_button.visible and not chrome.back.visible, "Reload returns next")
 	body.size = Vector2(400, 300)
 	chrome._fit_navigation()
-	expect(chrome.back.visible and chrome.forward.visible and chrome.info_button.visible and not chrome.native_button.visible, "Everything the session offers returns at full width")
+	expect(chrome.back.visible and chrome.forward.visible and chrome.menu_button.visible and not chrome.native_button.visible, "Everything the session offers returns at full width")
 	body.free()
 
 func _starved(refusals: int) -> Array:
@@ -599,6 +602,9 @@ func test_keyframe_recovery_retains_decoder_until_encoder_changes() -> void:
 	var dropped := {"format": "h264", "width": 1000, "height": 700, "key": false, "source_width": 1000, "source_height": 700, "epoch": 4, "sequence": 14, "frame": 22}
 	chromium.apply_video_frame(dropped, PackedByteArray([2]))
 	expect(connection.resets == [7] and decoder.packets.size() == 1, "A dropped delta frame requests a keyframe without decoding broken dependencies")
+	for _i in 10:
+		chromium.apply_video_frame(dropped, PackedByteArray([2]))
+	expect(connection.resets == [7], "Queued deltas share the outstanding keyframe request")
 	expect(not dropped.get("ack_deferred", false), "A frame that is not decoded is acknowledged on receipt")
 	chromium.apply_video_frame({"format": "h264", "width": 1000, "height": 700, "key": true, "source_width": 1000, "source_height": 700, "epoch": 4, "sequence": 15}, PackedByteArray([3]))
 	expect(chromium.video_decoder == decoder and decoder.packets == [PackedByteArray([1]), PackedByteArray([3])], "A fresh keyframe reuses the same MediaCodec lifetime")
@@ -668,12 +674,11 @@ func test_trackpad_phases_and_touch_travel_reach_chromium() -> void:
 	chromium.chromium_ready = true
 	# A 320x180 pane shows a 640x360 frame of the default 1280x720 page.
 	chromium.texture = ImageTexture.create_from_image(Image.create(640, 360, false, Image.FORMAT_RGBA8))
-	var native := 0.03 if OS.get_name() == "macOS" else 1.0
 	var steps := [["began", ""], ["changed", ""], ["ended", ""], ["", "began"], ["", "changed"], ["", "ended"]]
 	for step in steps:
 		var pan := InputEventPanGesture.new()
 		pan.position = Vector2(100, 50)
-		pan.delta = Vector2(0, -3 * native)
+		pan.delta = Vector2(0, -3.0)
 		if not step[0].is_empty(): pan.set_meta("scroll_phase", step[0])
 		if not step[1].is_empty(): pan.set_meta("momentum_phase", step[1])
 		pan.set_meta("event_time", 100.0 + steps.find(step) * 0.008)

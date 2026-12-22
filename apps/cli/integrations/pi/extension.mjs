@@ -27,14 +27,18 @@ export default function (pi, { home, Type }) {
   pi.on("message_end", recordEvent);
   pi.on("agent_settled", recordEvent);
   pi.on("session_tree", (event, ctx) => recordEvent({ type: event.type }, ctx));
-  for (const event of ["agent_start", "agent_end"]) {
+  for (const event of ["agent_start", "agent_end", "model_select"]) {
     pi.on(event, (_event, ctx) => { context = ctx; observer?.changed(); });
   }
   pi.on("ui_prompt_start", () => { waiting++; observer?.changed(); });
   pi.on("ui_prompt_end", () => { waiting = Math.max(0, waiting - 1); observer?.changed(); });
-  pi.on("before_agent_start", async () => {
+  // Pi persists before_agent_start messages even when display is false.
+  // Project one current snapshot into the model request, including on resume.
+  pi.on("context", async (event) => {
+    const messages = event.messages.filter(m => !(m.role === "custom" && m.customType === "graffitty"));
     const text = await graphContext(rpc, guide, "pi").catch(() => "");
-    if (text) return { message: { customType: "graffitty", content: text, display: false } };
+    if (text) messages.unshift({ role: "custom", customType: "graffitty", content: text, display: false, timestamp: 0 });
+    return { messages };
   });
   pi.registerTool({
     name: "graffitty", label: "Graffitty",
@@ -54,6 +58,7 @@ export default function (pi, { home, Type }) {
     const batch = events.filter(event => event.sessionID === sessionID);
     await runtime.update({ sessionID, sessionFile: manager.getSessionFile(), pid: process.pid,
       header: manager.getHeader(), entries: exported !== version ? manager.getEntries() : undefined,
+      model: context.model?.id ?? null,
       events: batch, idle: context.isIdle(), pending: context.hasPendingMessages(), waiting: waiting > 0, closing });
     exported = version;
     const sent = new Set(batch.map(event => event.id));

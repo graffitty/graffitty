@@ -273,27 +273,41 @@ class NativeTasksTests(unittest.TestCase):
 class GodotReleaseTests(unittest.TestCase):
     def test_each_package_names_its_engine(self):
         pin = tomllib.loads((tasks.ROOT / "mise.toml").read_text())["tools"]["godot"]
-        engines = tomllib.loads((tasks.ROOT / "packaging/godot-engines.toml").read_text())
-        self.assertEqual(tasks.godot_release("linux"), engines["linux"]["version"])
-        self.assertEqual(tasks.godot_release("windows"), engines["windows"]["version"])
-        for platform in (None, "macos", "ios", "android"):
+        self.assertEqual(pin, "4.8-stable")
+        for platform in (None, "linux", "windows", "macos", "ios", "android"):
             self.assertEqual(tasks.godot_release(platform), pin)
 
     def test_a_different_engine_is_rejected(self):
         def probe(stdout, returncode=0):
             return subprocess.CompletedProcess(["godot", "--version"], returncode, stdout, "")
 
-        with patch.object(tasks.subprocess, "run", return_value=probe("4.7.2.stable.official.ed1daf0bf\n")):
+        with patch.object(tasks.subprocess, "run", return_value=probe("4.8.stable.official.6b1d9928d\n")):
+            with patch.object(tasks, "godot_release", return_value="4.8-stable"):
+                self.assertEqual(tasks.require_godot("godot"), "4.8.stable.official.6b1d9928d")
             with patch.object(tasks, "godot_release", return_value="4.7.2-stable"):
-                self.assertEqual(tasks.require_godot("godot"), "4.7.2.stable.official.ed1daf0bf")
-            with patch.object(tasks, "godot_release", return_value="4.8-rc2"):
                 with self.assertRaises(SystemExit):
                     tasks.require_godot("godot", "windows")
         # A failed probe is no evidence, whatever it printed.
-        with patch.object(tasks.subprocess, "run", return_value=probe("4.8.rc2.official.5ba7e0ac4\n", 1)):
-            with patch.object(tasks, "godot_release", return_value="4.8-rc2"):
+        with patch.object(tasks.subprocess, "run", return_value=probe("4.8.stable.official.6b1d9928d\n", 1)):
+            with patch.object(tasks, "godot_release", return_value="4.8-stable"):
                 with self.assertRaises(SystemExit):
                     tasks.require_godot("godot", "windows")
+
+    def test_android_template_version_handles_two_and_three_part_releases(self):
+        import android_ime
+
+        self.assertEqual(
+            android_ime.template_version("4.8.stable.official.6b1d9928d\n"),
+            "4.8.stable",
+        )
+        self.assertEqual(
+            android_ime.template_version("4.8.1.stable.official.abcdef123\n"),
+            "4.8.1.stable",
+        )
+        self.assertEqual(
+            android_ime.template_version("Initialize godot-rust\n4.8.stable.official.6b1d9928d\n"),
+            "4.8.stable",
+        )
 
 
 if __name__ == "__main__":

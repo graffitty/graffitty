@@ -93,12 +93,12 @@ func play() -> void:
 	var requests: Array[String] = []
 	term.hyperlink_context_menu_requested.connect(func(url: String, _openable: bool, _web: bool): requests.append(url))
 	term.hyperlink_activated.connect(func(url: String): opened.append(url))
-	var uri := "http://127.0.0.1:9/graffitty-link-menu"
+	var uri := "https://example.com/Report?q=Mixed#A"
 	var view: Control = host.workspace_view
 	var source: String = host.pane_focus
 	var chromium_count: int = host.chromiums.size()
 	term.open_hyperlinks = false
-	term.send_text("printf '\\033[2J\\033[H\\033]8;;%s\\033\\\\web link\\033]8;;\\033\\\\\\n'\n" % uri)
+	term.send_text("printf '\\033[2J\\033[H\\033]8;;%s\\033\\\\리포트 열기\\033]8;;\\033\\\\\\n'\n" % uri)
 	await hold(.5)
 	var cell := link_cell(term, uri)
 	check(cell.x >= 0, "Web link arrives through the real session stream")
@@ -127,7 +127,9 @@ func play() -> void:
 	await hold(.1)
 	check(not menu.visible, "Right-drag over a link pans without opening a menu")
 	await camera_at_rest()
+	await point_at(link_point(term, cell + Vector2i(18, 0)))
 	await point_at(link_point(term, cell))
+	await hold(.15)
 	check(term.tooltip_text == uri, "Pointer returns to the web link after workspace panning")
 	await press(MOUSE_BUTTON_RIGHT)
 	await release(MOUSE_BUTTON_RIGHT)
@@ -141,7 +143,7 @@ func play() -> void:
 	check(host.chromiums.size() == chromium_count + 1, "Show in Graffitty Chromium creates a real embedded browser")
 	for chromium in host.chromiums.values():
 		if chromium.owner_id == PaneAddress.id(source):
-			while chromium.page_tabs.is_empty() and Time.get_ticks_msec() < deadline:
+			while (chromium.page_tabs.is_empty() or chromium.page_tabs[0].url != uri) and Time.get_ticks_msec() < deadline:
 				await process_frame
 			check(not chromium.page_tabs.is_empty() and chromium.page_tabs[0].url == uri, "Embedded browser navigates to the clicked terminal URL")
 	var link_menu: PopupMenu = view.panes[source].hyperlink_context_menu

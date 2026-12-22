@@ -52,8 +52,13 @@ func run() -> void:
 	panel._desktop.begin_drag(panel._desktop.position + Vector2(50, 10))
 	panel._desktop._fold_on_click = true
 	panel._desktop.drag_to(panel._desktop.position + Vector2(80, 10))
-	panel._desktop.finish(true)
-	check(not panel.folded, "A canceled title drag never folds")
+	var cancel_drag := InputEventKey.new()
+	cancel_drag.keycode = KEY_ESCAPE
+	cancel_drag.pressed = true
+	# Crossing the undock threshold transfers this gesture to the window.
+	if panel._drag_from_workspace: space._input(cancel_drag)
+	else: panel._desktop._input(cancel_drag)
+	check(not panel._title_pressed and not panel._desktop.dragging and not panel.folded, "A canceled title drag never folds")
 	other._close_panel()
 	await settle()
 	panel.float_native()
@@ -70,9 +75,12 @@ func run() -> void:
 	floating_event(panel, title, false)
 	await settle()
 	check(not panel.folded and panel.size == size_before, "Unfolding restores the floating size")
-	floating_event(panel, title, true)
-	floating_event(panel, title + Vector2(20, 0), true, true)
-	floating_event(panel, title, false)
+	# Synthetic touch carries its own drag coordinates. list_docking_smoke drives
+	# desktop mouse drags with the platform pointer and button state.
+	var drag_touch := mobile or (panel.force_native and DisplayServer.get_name() in ["macOS", "Windows", "Wayland"])
+	floating_event(panel, title, true, false, drag_touch)
+	floating_event(panel, title + Vector2(20, 0), true, true, drag_touch)
+	floating_event(panel, title, false, false, drag_touch)
 	check(not panel.folded, "A title drag returning to its origin does not count as a click")
 	if mobile:
 		var cover := Window.new()
@@ -112,19 +120,19 @@ func run() -> void:
 	floating_event(panel, title, false)
 	check(not panel.folded, "Focus loss cancels floating title folding")
 	var target: Vector2 = space.local_to_screen(Vector2(1, 200)) if panel.force_native else Vector2(1, 200)
-	floating_event(panel, title, true)
-	floating_event(panel, target, true, true)
+	floating_event(panel, title, true, false, drag_touch)
+	floating_event(panel, target, true, true, drag_touch)
 	check(space.preview.visible and space.preview.is_ancestor_of(panel._body), "A title motion moves live content into the dock preview")
 	if panel.force_native:
 		check(panel.visible and not panel._frame.visible, "Native preview keeps an invisible mapped window for the original input stream")
-	floating_event(panel, title, true, true)
+	floating_event(panel, title, true, true, drag_touch)
 	check(not space.preview.visible and panel.visible and panel._body.get_parent() == panel, "Moving out of the preview restores the floating panel immediately")
 	check(panel._body.offset_top == panel.TITLE_HEIGHT, "Restored content stays below the application title")
-	floating_event(panel, title, false)
+	floating_event(panel, title, false, false, drag_touch)
 	check(not panel.folded and not panel._native_drag, "Release after leaving preview ends movement without folding")
-	floating_event(panel, title, true)
-	floating_event(panel, target, true, true)
-	floating_event(panel, target, false)
+	floating_event(panel, title, true, false, drag_touch)
+	floating_event(panel, target, true, true, drag_touch)
+	floating_event(panel, target, false, false, drag_touch)
 	check(panel._desktop.side == "left" and not panel.visible and not space.preview.visible, "Release over preview commits docking through input events")
 	panel.float_native()
 	panel.set_folded(true)
@@ -149,6 +157,11 @@ func run() -> void:
 	check(monitor.folded and monitor._desktop.size.y == space.MIN_BAND_HEIGHT, "A band's title folds its row")
 	await click_title(monitor._desktop, mobile)
 	check(not monitor.folded and is_equal_approx(monitor._desktop.size.y, band_height), "Unfolding restores the band's height")
+	for step in 20: monitor.zoom_step(1)
+	monitor.set_folded(true)
+	await settle()
+	var inset := host.workspace_view.insets.z if monitor._desktop.side == "top" else host.workspace_view.insets.w
+	check(is_equal_approx(inset, monitor._desktop.size.y + space.gap()), "Workspace reserves the full zoomed folded band plus its gap: %s / %s" % [inset, monitor._desktop.size.y])
 	if not mobile:
 		# Viewport injection does not move the OS pointer into this native window.
 		panel._floating_close.notification(Control.NOTIFICATION_MOUSE_ENTER)

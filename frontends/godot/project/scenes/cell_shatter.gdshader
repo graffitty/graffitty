@@ -46,6 +46,10 @@ uniform vec4 panel_color : source_color;
 uniform float panel_opacity = 0.0;
 uniform float panel_radius = 18.0;
 uniform float panel_feather = 32.0;
+uniform bool border_layer = false;
+uniform vec4 border_color : source_color = vec4(1.0);
+uniform vec2 border_rect_size = vec2(1.0);
+uniform float border_width = 4.0;
 uniform float focus_depth = 1.0;
 uniform float blur_radius = 0.0;
 uniform float blur_limit = 24.0;
@@ -386,6 +390,17 @@ void fragment() {
 		float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 		ALBEDO = panel_color.rgb / max(exposure_compensation, 0.0001);
 		ALPHA = panel_opacity * (1.0 - smoothstep(-max(panel_feather, 1.5), 0.0, d)) * piece_fade;
+	} else if (border_layer) {
+		vec2 p = piece_uv * border_rect_size;
+		vec2 half_size = border_rect_size * 0.5;
+		vec2 fw = max((abs(screen_dx) + abs(screen_dy)) * border_rect_size, vec2(1e-4));
+		vec2 d_out = abs(p - half_size) - half_size;
+		vec2 d_in = abs(p - half_size) - max(half_size - vec2(border_width), vec2(0.0));
+		vec2 out_cov = clamp((0.5 * fw - d_out) / fw, vec2(0.0), vec2(1.0));
+		vec2 in_cov = clamp((0.5 * fw - d_in) / fw, vec2(0.0), vec2(1.0));
+		float cov = clamp(out_cov.x * out_cov.y - in_cov.x * in_cov.y, 0.0, 1.0);
+		ALBEDO = border_color.rgb * terminal_defocus_gain(source_ink_depth) * ink_gain / max(exposure_compensation, 0.0001);
+		ALPHA = border_color.a * cov * piece_fade * title_ink_coverage(piece_uv.y);
 	} else {
 	vec4 ink = sample_piece(piece_uv);
 	float shade = 1.0;

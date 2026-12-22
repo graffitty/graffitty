@@ -16,6 +16,8 @@ class Connection extends Node:
 
 class NavigationView extends RefCounted:
 	var revealed: Array[String] = []
+	var fitted: Array[String] = []
+	func toggle_fit_pane(key: String) -> void: fitted.append(key)
 	func reveal_navigation_target(key: String) -> void: revealed.append(key)
 
 class Host extends Node:
@@ -258,6 +260,9 @@ func test_catalog_only_agent_on_another_computer_opens_it_through_the_shared_hos
 	panel.focus(id)
 	expect(manager.opened == ["t8"] and host.revealed == "t8", "Selecting it opens its computer through the shared reveal")
 	expect(host.workspace_view.revealed == ["t8"], "The arrival uses the same Main/pan reveal as prefix navigation")
+	var before := host.workspace_view.revealed.size()
+	panel.focus(id, true)
+	expect(host.workspace_view.fitted == ["t8"] and host.workspace_view.revealed.size() == before, "Double-click fits the destination without panning again")
 	panel.free()
 	app.free()
 	manager.free()
@@ -1152,6 +1157,9 @@ func test_connected_panes_form_a_tree_under_the_first_agent() -> void:
 	expect(host.workspace_view.revealed == ["t2"], "Agent selection uses the same Main/pan reveal as prefix navigation")
 	controller.focus(subs[3].row_id)
 	expect(host.focused == "t4", "Nested agent identity reveals its pane even when it has no top-level row")
+	var before := host.workspace_view.revealed.size()
+	controller.focus(subs[3].row_id, true)
+	expect(host.workspace_view.fitted == ["t4"] and host.workspace_view.revealed.size() == before, "Double-click fits the destination without panning again")
 	controller.free()
 	connection.free()
 	host.free()

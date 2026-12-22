@@ -70,14 +70,15 @@ macOS desktop behind the window.
 
 ### Transition passes
 
-During Push/Pull, Forward+ renders each retained workspace in a separate transparent
+During Push/Pull, Forward+ renders each workspace in a separate transparent
 viewport using the same screen-space lens as live ink, then alpha composites the
 results. Independent depth buffers prevent a nearly transparent arriving pane from
 abruptly defocusing the departing text.
 
 The transition keeps at most four passes (two retiring workspaces and the current pair)
-and releases them after landing. These passes redraw retained terminal state at the
-current resolution; they do not read back or animate screenshots. Other renderers keep
+and releases them after landing. Push/Pull passes draw the live workspace views
+(retained-presentation.md); session passes redraw retained terminal state at the
+current resolution. Neither reads back or animates screenshots. Other renderers keep
 the per-pane fragment lens.
 
 A session switch holds the displayed pose, focus distance, aperture and depth

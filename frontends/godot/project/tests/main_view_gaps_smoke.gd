@@ -142,7 +142,7 @@ func run() -> void:
 		check(view.overview and view.boundary.visible, shape + ": a deliberate Overview stays one after typing, Main border shown")
 		view.fit_to_main_area()
 		await settle()
-		await check_gaps(shape + " after Fit to Main Area")
+		await check_gaps(shape + " after Fit to Main View")
 		var other := await claim_phone(transport)
 		if other != null:
 			await check_gaps(shape + " letterboxed by a phone-shaped claim", Vector2(480, 860))

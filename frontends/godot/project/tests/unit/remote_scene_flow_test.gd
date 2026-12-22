@@ -58,3 +58,22 @@ func test_scene_credit_waits_for_pending_preparation_and_delivery() -> void:
 		connection._process(0.0)
 		expect(peer.sent.size() == 1, "Credit returns when all preparation and delivery finish")
 		connection.free()
+
+class LostDatagrams extends RefCounted:
+	func take_messages() -> Array: return []
+	func message_ages() -> PackedInt32Array: return PackedInt32Array()
+	func take_abandoned() -> PackedInt64Array: return PackedInt64Array([7, 15, 7, 9, 8, 4])
+
+func test_static_video_recovers_without_a_following_delta() -> void:
+	var connection := Connection.new()
+	var peer := Peer.new()
+	connection.socket = peer
+	connection.connected = true
+	connection.subscriptions = [7]
+	connection.video_datagrams = LostDatagrams.new()
+	connection._receive_video_datagrams()
+	connection._acknowledge_chromium()
+	expect(peer.sent.size() == 3, "Both streams return credit and only the subscribed stream requests recovery")
+	expect(peer.sent.any(func(m): return m.type == "chromium_ack" and int(m.session) == 7 and int(m.frame) == 15), "Expected cumulative credit for frame 15, received %s" % [peer.sent])
+	expect(not peer.sent.is_empty() and peer.sent.back().type == "chromium_video_reset" and int(peer.sent.back().session) == 7, "Expected recovery after credit, received %s" % [peer.sent])
+	connection.free()

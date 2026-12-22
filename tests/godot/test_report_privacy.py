@@ -20,6 +20,26 @@ class ReportPrivacyTest(unittest.TestCase):
             result = json.loads(report_privacy.public_text(json.dumps({'path': r'C:\Users\demo\project\tests'})))
             self.assertEqual(result, {'path': '${REPO}\\tests'})
 
+    def test_tilde_paths_hide_private_layout(self):
+        with patch.object(report_privacy, 'ROOT', Path('/home/demo/code/app')), patch.object(Path, 'home', return_value=Path('/home/demo')):
+            # This checkout keeps its repository-relative part.
+            self.assertEqual(report_privacy.public_text('cd ~/code/app/frontends; ls'), 'cd ${REPO}/frontends; ls')
+            self.assertEqual(report_privacy.public_text('~/code/app'), '${REPO}')
+            # Another checkout or private project hides everything after the home.
+            self.assertEqual(report_privacy.public_text('~/code/app-old/x and ~/private/notes'), '${HOME}/... and ${HOME}/...')
+            # Tab titles in recorded HTML and JSON-escaped evidence.
+            self.assertEqual(
+                report_privacy.public_text('[&quot;DELTA&quot;, &quot;~/project/old/frontends/godot/project&quot;]'),
+                '[&quot;DELTA&quot;, &quot;${HOME}/...&quot;]',
+            )
+            result = json.loads(report_privacy.public_text(json.dumps({'titles': ['DELTA', '~/project/old/godot']})))
+            self.assertEqual(result, {'titles': ['DELTA', '${HOME}/...']})
+
+    def test_tilde_outside_a_path_start_is_kept(self):
+        with patch.object(report_privacy, 'ROOT', Path('/home/demo/code/app')), patch.object(Path, 'home', return_value=Path('/home/demo')):
+            for text in ['a~/b', 'x/~/y', '~user/file', 'approx ~5 s', 'https://host/a~/b']:
+                self.assertEqual(report_privacy.public_text(text), text)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -80,7 +80,8 @@ func check_release_schedule() -> void:
 		if release == 0.0:
 			counts.x += 1
 			gentle_start = gentle_start and samples[i * 4 + 3] > 0.002 and samples[i * 4 + 3] < 0.006
-			first_still_visible = first_still_visible and samples[i * 4 + 1] > 0.08 and samples[i * 4 + 1] < 0.12
+			# Its in-cohort spread leads or lags by up to 22 ms here.
+			first_still_visible = first_still_visible and samples[i * 4 + 1] > 0.07 and samples[i * 4 + 1] < 0.14
 		if release < 0.167: counts.y += 1
 		if release < 0.334: counts.z += 1
 		discrete = discrete and (release == 0.0 or is_equal_approx(release, 1.0 / 6.0) or is_equal_approx(release, 1.0 / 3.0))
@@ -145,17 +146,26 @@ func check_arrival_groups() -> void:
 		var representative := 0 if rank < 20 else (20 if rank < 80 else 80)
 		for step in 10:
 			var value := poses[rank * 10 + step]
-			grouped = grouped and absf(value - poses[representative * 10 + step]) < 0.000001
+			var first := poses[representative * 10 + step]
+			# Same start and landing instants; depth may spread in between.
+			grouped = grouped and (value < 0.999999) == (first < 0.999999) and (value < 0.000000001) == (first < 0.000000001)
 			if step < 5: moving[step] += int(value < 0.999999)
 			else: landed[step - 5] += int(value < 0.000000001)
 	check(moving == PackedInt32Array([20, 20, 80, 80, 100]), "Incoming 20/60/20 groups start at 0/167/333 ms: %s" % moving)
-	check(grouped, "Arrival uses three groups instead of a per-character wave")
+	check(grouped, "Arrival starts and lands in three groups instead of a per-character wave")
 	check(landed == moving, "Every incoming group keeps its full 1.2 second flight and settles in the same order: %s" % landed)
 	var clocks := gpu_samples("float phase=float(i%121u)/120.0;float rank=(float(i/121u)+0.5)/100.0;samples[i]=scatter_clock(phase,rank,true);", 12100)
 	var matches := true
 	for i in clocks.size():
 		matches = matches and absf(clocks[i] - Motion.clock(float(i % 121) / 120.0, (float(i / 121) + 0.5) / 100.0, true)) < 0.000001
 	check(matches, "CPU and GPU agree across arrival delays, landing, and all three groups")
+	# Half way in, the middle group is not one sheet: its depth spreads.
+	var nearest := 1.0
+	var farthest := 0.0
+	for rank in range(20, 80):
+		nearest = minf(nearest, clocks[rank * 121 + 60])
+		farthest = maxf(farthest, clocks[rank * 121 + 60])
+	check(farthest - nearest > 0.05, "Pieces inside a group spread in depth mid-flight: %.3f" % (farthest - nearest))
 	# Mirror the arc around each letter's view ray, keeping depth and vertical
 	# jitter. An incoming character must originate on the right near the eye.
 	var paths := gpu_samples("uint pose=i/6u;float flight=float(pose%121u)/120.0;uint grid=pose/121u;vec2 uv=vec2(float(grid%5u),float(grid/5u))*0.25;vec2 jitter=fract(vec2(float(grid))*vec2(0.61803398875,0.41421356237));vec2 wind=scatter_wind(uv,jitter);vec3 travel=scatter_travel(flight,(uv-0.5)*2.0,wind,scatter_drift(uv,jitter,wind),i%6u>=3u);samples[i]=travel[i%3u];", 18150)
@@ -295,10 +305,14 @@ func check_retirement() -> void:
 	var error := 0.0
 	for value in rates: error = maxf(error, value)
 	check(error < 0.01, "Interruption preserves the incoming velocity: maximum difference %.6f" % error)
-	var speeds := gpu_samples("float phase=(float(i%101u)+0.5)/102.0;float rank=(float(i/101u)+0.5)/10.0;samples[i]=abs(scatter_clock(phase-0.0001,rank,true)-scatter_clock(phase+0.0001,rank,true))/(0.0002*SCATTER_ARRIVAL);", 1010)
+	# Even lanes arrive, odd lanes depart, over the same phases and ranks.
+	var speeds := gpu_samples("uint k=i/2u;float phase=(float(k%101u)+0.5)/102.0;float rank=(float(k/101u)+0.5)/10.0;samples[i]=i%2u==0u?abs(scatter_clock(phase-0.0001,rank,true)-scatter_clock(phase+0.0001,rank,true))/(0.0002*SCATTER_ARRIVAL):abs(scatter_clock(phase+0.0001,rank,false)-scatter_clock(phase-0.0001,rank,false))/(0.0002*1.5);", 2020)
 	var peak := 0.0
-	for value in speeds: peak = maxf(peak, value)
-	check(peak < 1.1 / Motion.DISTANCE, "Arrival peak speed matches departure within 10%")
+	var departing := 0.0
+	for i in speeds.size():
+		if i % 2 == 0: peak = maxf(peak, speeds[i])
+		else: departing = maxf(departing, speeds[i])
+	check(departing > 0.0 and absf(peak / departing - 1.0) < 0.1, "Arrival peak speed matches departure within 10%%: %.3f vs %.3f" % [peak, departing])
 
 func check_frame_rates() -> void:
 	# Advance the same 167 ms at 12, 30, 60, 120 and 144 FPS. Each shader receives
@@ -384,7 +398,7 @@ func run() -> void:
 		best_sides = maxi(best_sides, shaded_pixels(volume) - shaded_pixels(face))
 	check(leaked_pixels == 0, "Moving text never samples its neighbouring red run: %d pixels" % leaked_pixels)
 	check(best_sides > 50, "Tumbling stroke has visible shaded side faces: %d pixels" % best_sides)
-	# Flight 0.82 has depth 1.23: already behind the camera, still fully opaque.
+	# Rank 0 lags its cohort here: flight 0.79, depth 1.19, behind the camera and fully opaque.
 	piece.set_fly(Vector3(0, 0, 6.2), (0.82 * Motion.DISTANCE + 0.06) / Motion.DEPARTURE)
 	var past_eye := await capture(view, "past-eye-before-fade")
 	var visible := 0

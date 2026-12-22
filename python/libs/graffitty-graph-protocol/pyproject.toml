@@ -1,6 +1,6 @@
 [project]
 name = "graffitty-graph-protocol"
-version = "0.0.1.4"
+version = "0.0.2"
 description = "Pydantic messages and a small custom-node runtime for Graffitty"
 readme = "README.md"
 requires-python = ">=3.11"

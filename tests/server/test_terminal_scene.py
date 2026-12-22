@@ -113,7 +113,8 @@ class Peer:
 
 
 class Owner:
-    def __init__(self, network=False, empty=False, checkpoint_interval=None):
+    def __init__(self, network=False, empty=False, checkpoint_interval=None, *, chromium_host=None):
+        self.chromium_host = chromium_host
         self.network = network
         self.empty = empty
         self.checkpoint_interval = checkpoint_interval
@@ -122,8 +123,23 @@ class Owner:
         evidence = os.environ.get("GRAFFITTY_SCENE_EVIDENCE")
         if evidence:
             Path(evidence).mkdir(parents=True, exist_ok=True)
-        self.tmp = None if evidence else tempfile.TemporaryDirectory(prefix="graffitty-scene-")
-        self.path = Path(tempfile.mkdtemp(prefix="scene-", dir=evidence)) if evidence else Path(self.tmp.name)
+        if os.name == "posix":
+            # The holder socket sits beside connection.json. Keep its Unix path
+            # below macOS's 103-byte limit even when the evidence path is long.
+            self.tmp = tempfile.TemporaryDirectory(
+                prefix="gfsc", dir=os.environ.get("GRAFFITTY_TEST_TMPDIR", "/tmp"))
+            self.path = Path(self.tmp.name)
+            if evidence:
+                saved = Path(tempfile.mkdtemp(prefix="scene-", dir=evidence)).resolve()
+                self.path = self.path / "s"
+                try:
+                    self.path.symlink_to(saved, target_is_directory=True)
+                except BaseException:
+                    self.tmp.cleanup()
+                    raise
+        else:
+            self.tmp = None if evidence else tempfile.TemporaryDirectory(prefix="graffitty-scene-")
+            self.path = Path(tempfile.mkdtemp(prefix="scene-", dir=evidence)) if evidence else Path(self.tmp.name)
         writer = self.path / "writer.py"
         setup = "import tty\ntty.setraw(0)\n"
         if os.name == "nt":
@@ -144,6 +160,8 @@ for number,fd in [(-10,0),(-11,1)]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_",))}
         for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
             env[f"XDG_{kind}_HOME"] = str(self.path / kind.lower())
+        if self.chromium_host:
+            env["GRAFFITTY_CHROMIUM_HOST"] = self.chromium_host
         if self.checkpoint_interval is not None:
             env["GRAFFITTY_SERVER__CHECKPOINTS__INTERVAL_SECONDS"] = str(self.checkpoint_interval)
         self.log = (self.path / "server.log").open("w")
@@ -153,19 +171,25 @@ for number,fd in [(-10,0),(-11,1)]:
             config.parent.mkdir(parents=True)
             config.write_text("[terminal]\nshell=" + json.dumps([sys._base_executable, str(writer)]) + "\nlogin_shell=false\nshell_integration=false\n", encoding="utf-8")
             shell_args = []
-        self.process = subprocess.Popen([SERVER, "server", "--connection", self.descriptor, *shell_args, "--auth-file", self.path / "auth.json"] + (["--listen", "127.0.0.1:0"] if self.network else []), env=env, stdout=self.log, stderr=self.log)
-        for _ in range(800):
-            if self.descriptor.exists():
-                break
-            if self.process.poll() is not None:
-                raise RuntimeError((self.path / "server.log").read_text())
-            time.sleep(.025)
         try:
+            self.process = subprocess.Popen([SERVER, "server", "--connection", self.descriptor, *shell_args, "--auth-file", self.path / "auth.json"] + (["--listen", "127.0.0.1:0"] if self.network else []), env=env, stdout=self.log, stderr=self.log)
+        except BaseException:
+            self.log.close()
+            if self.tmp: self.tmp.cleanup()
+            raise
+        try:
+            for _ in range(800):
+                if self.descriptor.exists():
+                    break
+                if self.process.poll() is not None:
+                    raise RuntimeError((self.path / "server.log").read_text())
+                time.sleep(.025)
             self.peer = None if self.empty else Peer(json.loads(self.descriptor.read_text()))
             if self.peer is not None:
                 self.peer.until(b"@@READY@@")
         except BaseException:
-            self.process.terminate()
+            if self.process.poll() is None:
+                self.process.terminate()
             self.process.wait(timeout=10)
             self.log.close()
             if self.tmp: self.tmp.cleanup()
@@ -206,6 +230,27 @@ for number,fd in [(-10,0),(-11,1)]:
 
 @unittest.skipUnless(SERVER.exists(), "Build native server first")
 class TerminalSceneTests(unittest.TestCase):
+    def test_late_requests_after_progress_pane_closes(self):
+        with Owner() as owner:
+            peer = owner.peer
+
+            def reply(request):
+                while True:
+                    header, _ = peer.read()
+                    if header.get("request") == request:
+                        return header
+
+            # Keep the workspace open while a busy pane disappears.
+            peer.send(type="create", kind="tab", session=peer.id, request=81)
+            self.assertEqual(reply(81)["type"], "ack")
+            owner.output(b"\rprogress 99%" * 2000)
+            peer.send(type="close", session=peer.id, request=82)
+            peer.send(type="resize", session=peer.id, columns=80, rows=24, request=83)
+            peer.send(type="rpc", session=peer.id, method="pane.list", params={}, request=84)
+            self.assertEqual(reply(82)["type"], "ack")
+            self.assertEqual(reply(83)["error"]["code"], "pane_closed")
+            self.assertEqual(reply(84)["error"]["code"], "pane_closed")
+
     def test_consumed_png_delivers_raw_local_pixels_and_compressed_network_pixels(self):
         with Owner(network=True) as owner:
             previous_key = None

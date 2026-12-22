@@ -58,7 +58,7 @@ pub struct Config {
 }
 fn default_temporary_password_length() -> usize { 6 }
 
-/// Human-readable random passwords, using the same alphabet and lengths as RustDesk.
+/// Generate a human-readable temporary password.
 pub fn temporary_password(length: usize) -> Result<String> {
     use ::rand::RngExt;
     const ALPHABET: &[u8] = b"23456789abcdefghijkmnpqrstuvwxyz";
@@ -383,6 +383,11 @@ mod tests {
         assert!(!factor.verify(&ck.code_proof("wrong")));
         assert!(factor.verify(&proof));
         assert!(!factor.verify(&proof));
+        drop(s);
+        let mut restarted = Server::new(Config::load(&path).unwrap(), "replacement fallback").unwrap();
+        assert!(login(&mut restarted, "replacement fallback").is_err());
+        assert!(login(&mut restarted, "wrong password").is_err());
+        assert!(login(&mut restarted, "correct horse battery staple").is_ok());
     }
     #[test]
     fn fallback_and_fail_closed() {
@@ -441,6 +446,41 @@ mod tests {
         let (other, _) = s.start(&m, b"main").unwrap();
         assert!(other.finish(&finish).is_err());
         assert!(pending.finish(&finish).is_ok());
+    }
+
+    /// Mirrors `remote_access_settings_smoke.gd` mode persistence round-trip:
+    /// saving a manual-only password blocks temporary passwords across reload,
+    /// and switching back to temporary mode explicitly clears the manual
+    /// password so a 6-character temporary password authenticates instead.
+    #[test]
+    fn switching_from_manual_only_to_temporary_removes_manual_password_and_restores_6_char_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+
+        let mut manual = Config::default();
+        manual.set_password("test-only manual password").unwrap();
+        manual.save(&path).unwrap();
+
+        let mut reloaded = Config::load(&path).unwrap();
+        assert!(reloaded.password.is_some());
+        let ignored_temp = temporary_password(6).unwrap();
+        let mut manual_server = Server::new(reloaded.clone(), &ignored_temp).unwrap();
+        assert!(login(&mut manual_server, "test-only manual password").is_ok());
+        assert!(login(&mut manual_server, &ignored_temp).is_err());
+
+        // Switching back to Temporary mode clears the manual verifier and restores 6-char login.
+        reloaded.password = None;
+        reloaded.temporary_password_length = 6;
+        reloaded.save(&path).unwrap();
+
+        let temporary_cfg = Config::load(&path).unwrap();
+        assert!(temporary_cfg.password.is_none());
+        assert_eq!(temporary_cfg.temporary_password_length, 6);
+        let generated = temporary_password(temporary_cfg.temporary_password_length).unwrap();
+        assert_eq!(generated.len(), 6);
+        let mut temp_server = Server::new(temporary_cfg, &generated).unwrap();
+        assert!(login(&mut temp_server, "test-only manual password").is_err());
+        assert!(login(&mut temp_server, &generated).is_ok());
     }
 }
 

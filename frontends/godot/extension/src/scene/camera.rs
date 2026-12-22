@@ -1,6 +1,6 @@
 use super::*;
 use godot::classes::{IRefCounted, RefCounted};
-use graffitty_scene_core::{camera_motion::CameraMotion, typing_camera};
+use graffitty_scene_core::{camera_motion::CameraMotion, graphics_plane, sheet_projection as sheet, typing_camera};
 #[derive(GodotClass)]
 #[class(base=RefCounted)]
 struct SceneAdaptiveProjection {
@@ -21,16 +21,24 @@ impl SceneAdaptiveProjection {
     fn take_over_navigation(&mut self) -> bool { self.filter.take_over_navigation() }
     #[func]
     fn resume(&mut self) { self.filter.resume(); }
+    /// `lead`: seconds that still ease toward the previous target first. The
+    /// step that crossed `idle_after` typed until the crossing
+    /// (`typing_camera::typing_steps`); only its idle rest, `dt`, eases
+    /// toward `fitted`. Zero on every other frame.
     #[func]
     fn project(
         &mut self,
         reference: VarDictionary,
         fitted: VarDictionary,
         focus: Vector3,
+        lead: f32,
         dt: f32,
         zoom_in: f32,
         zoom_out: f32,
     ) -> VarDictionary {
+        if lead > 0.0 {
+            self.filter.advance(lead, zoom_in, zoom_out);
+        }
         let base = frame(&reference);
         let focus = v3(focus);
         self.filter.target(base, frame(&fitted), focus);
@@ -171,6 +179,93 @@ impl IRefCounted for SceneCameraMath {
 #[godot_api]
 impl SceneCameraMath {
     #[func]
+    fn flat_wall(&self, viewport: Vector2) -> Vector3 {
+        let (extent, distance) = sheet::wall_extent(v2(viewport).max(Vec2::ONE));
+        g3(extent.extend(distance))
+    }
+
+    #[func]
+    fn sheet_camera(
+        &self, eye: Vector3, forward: Vector3, origin: Vector3, u: Vector3, v: Vector3,
+        aspect: f32, shift: Vector2,
+    ) -> VarDictionary {
+        let plane = sheet::Sheet { origin: v3(origin), u: v3(u), v: v3(v) };
+        plane.camera(v3(eye), v3(forward), aspect, v2(shift)).map(gdframe).unwrap_or_default()
+    }
+
+    #[func]
+    fn window_fraction(&self, rect: Vector4, camera: Vector3) -> Vector2 {
+        sheet::window_fraction([rect.x, rect.y, rect.z, rect.w], v3(camera), 1e-4)
+            .map(g2).unwrap_or(Vector2::INF)
+    }
+
+    #[func]
+    fn sheet_hit(
+        &self, fraction: Vector2, rect: Vector4, eye: Vector3, basis: Basis,
+        origin: Vector3, u: Vector3, v: Vector3,
+    ) -> Vector2 {
+        let t = sheet::ray_offset([rect.x, rect.y, rect.z, rect.w], v2(fraction));
+        let ray = -v3(basis.col_c()) + v3(basis.col_a()) * t.x + v3(basis.col_b()) * t.y;
+        let plane = sheet::Sheet { origin: v3(origin), u: v3(u), v: v3(v) };
+        plane.intersect(v3(eye), ray).map(g2).unwrap_or(Vector2::INF)
+    }
+
+    #[func]
+    fn saddle_uv(&self, uv: Vector2, pane: Rect2, texture: Vector2, degrees: f32, inverse: bool) -> Vector2 {
+        let texture = v2(texture);
+        let origin = v2(pane.position);
+        let size = v2(pane.size) * texture;
+        let point = (v2(uv) - origin) * texture;
+        let bend = degrees.to_radians();
+        let mapped = if inverse {
+            sheet::saddle_unproject_clamped(point, size, bend)
+        } else {
+            sheet::saddle_project(point, size, bend)
+        };
+        g2(origin + mapped / texture)
+    }
+
+    #[func]
+    fn graphics_plane_projection(
+        &self,
+        origin: Vector3,
+        pixel_u: Vector3,
+        pixel_v: Vector3,
+        size: Vector2,
+        eye: Vector3,
+        tilt: Vector2,
+        lift: f32,
+        lean_scale: f32,
+        zoom: f32,
+    ) -> Basis {
+        graphics_plane::plane_projection(
+            v3(origin),
+            v3(pixel_u),
+            v3(pixel_v),
+            v2(size),
+            v3(eye),
+            v2(tilt),
+            lift,
+            lean_scale,
+            zoom,
+        )
+        .map(gdbasis)
+        .unwrap_or(Basis::IDENTITY)
+    }
+
+    #[func]
+    fn graphics_plane_point(&self, matrix: Basis, at: Vector2) -> Vector2 {
+        g2(graphics_plane::project_point(mat3(matrix), v2(at)))
+    }
+
+    #[func]
+    fn graphics_plane_bounds(&self, matrix: Basis, rect: Rect2) -> Rect2 {
+        let (pos, size) =
+            graphics_plane::project_bounds(mat3(matrix), v2(rect.position), v2(rect.size));
+        Rect2::new(g2(pos), g2(size))
+    }
+
+    #[func]
     fn contain_canvas(&self, full: Vector2, visible: Rect2, content: Rect2, center: Vector2, zoom: f32) -> Vector3 {
         let (pan, zoom) = typing_camera::contain_canvas(v2(full),
             [visible.position.x, visible.position.y, visible.size.x, visible.size.y],
@@ -183,6 +278,71 @@ impl SceneCameraMath {
         let points: Vec<_> = points.as_slice().iter().copied().map(v3).collect();
         gdframe(typing_camera::contain_projected(frame(&value), &points,
             [visible.position.x, visible.position.y, visible.size.x, visible.size.y], near))
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn contain_adaptive_sheet(
+        &self,
+        base: VarDictionary,
+        zoom: f32,
+        pan: Vector2,
+        tilt: Vector2,
+        center: Vector3,
+        axis_u: Vector3,
+        axis_v: Vector3,
+        points: PackedVector3Array,
+        visible: Rect2,
+        near: f32,
+    ) -> VarDictionary {
+        let points: Vec<_> = points.as_slice().iter().copied().map(v3).collect();
+        let contained = typing_camera::contain_adaptive_sheet(
+            frame(&base),
+            zoom,
+            v2(pan),
+            v2(tilt),
+            v3(center),
+            v3(axis_u),
+            v3(axis_v),
+            &points,
+            [visible.position.x, visible.position.y, visible.size.x, visible.size.y],
+            near,
+        );
+        gdframe(contained.frame)
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn contain_adaptive_compose(
+        &self,
+        base: VarDictionary,
+        zoom: f32,
+        pan_tilt: Vector4,
+        center: Vector3,
+        axis_u: Vector3,
+        axis_v: Vector3,
+        cursor: Vector3,
+        points: PackedVector3Array,
+        visible: Rect2,
+        near: f32,
+        constrain: bool,
+    ) -> VarDictionary {
+        let points: Vec<_> = points.as_slice().iter().copied().map(v3).collect();
+        let contained = typing_camera::contain_adaptive_compose(
+            frame(&base),
+            zoom,
+            Vec2::new(pan_tilt.x, pan_tilt.y),
+            Vec2::new(pan_tilt.z, pan_tilt.w),
+            v3(center),
+            v3(axis_u),
+            v3(axis_v),
+            v3(cursor),
+            constrain,
+            &points,
+            [visible.position.x, visible.position.y, visible.size.x, visible.size.y],
+            near,
+        );
+        gdframe(contained.frame)
     }
 
     #[func]
@@ -202,6 +362,27 @@ impl SceneCameraMath {
             Some(u) => Rect2::new(Vector2::new(u[0], u[1]), Vector2::new(u[2], u[3])),
             None => Rect2::default(),
         }
+    }
+
+    /// `typing_camera::hold_typing_frame`: whether the typing camera keeps its
+    /// last typing frame's inputs; the adapter keeps those inputs.
+    #[func]
+    fn hold_typing_frame(
+        &self, typing: bool, same_context: bool, held: bool, sliding: bool,
+        docks_changed: bool, cursor_hidden: bool,
+    ) -> bool {
+        typing_camera::hold_typing_frame(typing, same_context, held, sliding, docks_changed, cursor_hidden)
+    }
+
+    /// The typing part of `typing_camera::typing_portions`: how much of a
+    /// `step` taken `since` seconds after the last key types before
+    /// `idle_after`; the rest idles. One float, so frames allocate nothing.
+    /// TerminalWorld._fx_step takes `typing_camera::typing_steps` from it: two
+    /// steps only when both parts have time, else one, typing while `since`
+    /// is before `idle_after` (a frame with no time included).
+    #[func]
+    fn typing_portion(&self, since: f64, step: f64, idle_after: f64) -> f64 {
+        typing_camera::typing_portions(since, step, idle_after).0
     }
 
     #[func]
@@ -329,6 +510,11 @@ impl SceneCameraMath {
             distance,
         ))
     }
+    #[func]
+    fn scenery_eye(&self, rest: Vector3, forward: Vector3, terminal: Vector3, distance: f32) -> Vector3 {
+        g3(graffitty_scene_core::world_follow::scenery_eye(v3(rest), v3(forward), v3(terminal), distance))
+    }
+
     #[func]
     fn frame_sheet(
         &self,

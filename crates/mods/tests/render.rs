@@ -47,6 +47,26 @@ fn registered_entries_resolve_siblings_and_keep_storage_by_id() {
     assert_eq!(mods.eval(other, "localStorage.getItem('saved')").unwrap(), "null");
 }
 
+#[test]
+fn a_live_mod_observes_retirement_and_reuse_of_its_pane_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, _) = host(dir.path());
+    let source = r#"import {View, div} from "graffitty-ui"; import {pane} from "graffitty";
+        export default class extends View { render() { return div().child(pane()?.label ?? "absent"); } }"#;
+    let copy = mods.load_source("reader", source, json!({"pane":"t7"})).unwrap();
+    let label = |mods: &mut Mods| {
+        mods.frame(copy, (160., 40.), &mut MonospaceMeasure).unwrap().draws.into_iter().find_map(|draw| {
+            if let Draw::Text { text, .. } = draw { Some(text) } else { None }
+        }).unwrap()
+    };
+    mods.publish("pane/t7", json!({"label":"first"}));
+    assert_eq!(label(&mut mods), "first");
+    mods.remove_snapshot("pane/t7");
+    assert_eq!(label(&mut mods), "absent");
+    mods.publish("pane/t7", json!({"label":"second"}));
+    assert_eq!(label(&mut mods), "second");
+}
+
 const STATUS: &str = r#"
 import { View, div, svg, h_flex } from "graffitty-ui";
 import { agents, effects, theme, run, props } from "graffitty";
@@ -126,9 +146,9 @@ fn renders_tracks_reads_and_dispatches_clicks() {
     assert!((fx_text.unwrap().r - 0xe4 as f32 / 255.0).abs() < 1e-3, "hover recolours the label");
 
     // Press and release on the element runs the action and notifies.
-    assert!(mods.pointer(id, PointerEvent::Down { x: cx, y: cy, button: Button::Left }).handled);
+    assert!(mods.pointer(id, PointerEvent::Down { x: cx, y: cy, button: Button::Left, click_count: 1 }).handled);
     mods.pointer(id, PointerEvent::Up { x: cx, y: cy, button: Button::Left });
-    assert!(!mods.pointer(id, PointerEvent::Down { x: 150.0, y: cy, button: Button::Left }).handled, "empty space passes through");
+    assert!(!mods.pointer(id, PointerEvent::Down { x: 150.0, y: cy, button: Button::Left, click_count: 1 }).handled, "empty space passes through");
     mods.pointer(id, PointerEvent::Up { x: 150.0, y: cy, button: Button::Left });
     let requests = mods.take_requests();
     assert_eq!(requests, vec![Request::Run { copy: id, name: "SetEffectsProfile".into(), args: json!({"profile": "off"}) }]);
@@ -228,6 +248,57 @@ export default class Ticker extends View {
 }
 
 #[test]
+fn canceling_the_left_press_before_a_context_menu_does_not_also_click() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, log) = host(dir.path());
+    let source = r#"
+        import { View, div } from "graffitty-ui";
+        import { run } from "graffitty";
+        export default class extends View {
+          render() {
+            return div().id("target").size_full()
+              .on_mouse_down("right", () => run("Menu", {}))
+              .on_mouse_down("left", () => run("Press", {}))
+              .on_click(() => run("Click", {}));
+          }
+        }
+    "#;
+    let id = mods.load_source("press-target", source, json!({})).unwrap();
+    mods.frame(id, (300., 200.), &mut MonospaceMeasure).unwrap();
+    let action = |name: &str| Request::Run { copy: id, name: name.into(), args: json!({}) };
+    let down = |button| PointerEvent::Down { x: 100., y: 80., button, click_count: 1 };
+    let up = |button, y| PointerEvent::Up { x: 100., y, button };
+    mods.pointer(id, PointerEvent::Move { x: 100., y: 80. });
+    mods.pointer(id, down(Button::Left));
+    mods.pointer(id, up(Button::Left, 80.));
+    mods.pointer(id, PointerEvent::Leave);
+    assert_eq!(mods.take_requests(), vec![action("Press"), action("Click")]);
+
+    // GPUI cancels the held left button before opening the menu on lift.
+    mods.pointer(id, PointerEvent::Move { x: 100., y: 80. });
+    mods.pointer(id, down(Button::Left));
+    assert_eq!(mods.take_requests(), vec![action("Press")]);
+    mods.pointer(id, PointerEvent::Cancel { x: 100., y: 80. });
+    assert!(mods.take_requests().is_empty());
+    mods.pointer(id, PointerEvent::Move { x: 100., y: 80. });
+    assert!(mods.take_requests().is_empty());
+    mods.pointer(id, down(Button::Right));
+    mods.pointer(id, up(Button::Right, 80.));
+    mods.pointer(id, PointerEvent::Leave);
+    assert_eq!(mods.take_requests(), vec![action("Menu")]);
+
+    // Replay only the mod-side events after GPUI has classified a drag.
+    mods.pointer(id, PointerEvent::Move { x: 100., y: 80. });
+    mods.pointer(id, down(Button::Left));
+    assert_eq!(mods.take_requests(), vec![action("Press")]);
+    mods.pointer(id, PointerEvent::Move { x: 100., y: 110. });
+    mods.pointer(id, up(Button::Left, 110.));
+    mods.pointer(id, PointerEvent::Leave);
+    assert!(!mods.take_requests().contains(&action("Menu")));
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+#[test]
 fn a_child_click_that_stops_propagation_keeps_the_parent_mouse_up_from_running() {
     let dir = tempfile::tempdir().unwrap();
     let (mut mods, log) = host(dir.path());
@@ -251,17 +322,89 @@ export default class Header extends View {
     let frame = mods.frame(id, (200.0, 28.0), &mut MonospaceMeasure).unwrap();
     let plus = frame.hits.iter().find(|h| h.key == "plus").unwrap().rect;
     let (px, py) = (plus.x + plus.w / 2.0, plus.y + plus.h / 2.0);
-    mods.pointer(id, PointerEvent::Down { x: px, y: py, button: Button::Left });
+    mods.pointer(id, PointerEvent::Down { x: px, y: py, button: Button::Left, click_count: 1 });
+    // A secondary press outside the header cannot release the primary button.
+    mods.pointer(id, PointerEvent::Down { x: -10., y: -10., button: Button::Right, click_count: 1 });
+    mods.pointer(id, PointerEvent::Up { x: -10., y: -10., button: Button::Right });
     mods.pointer(id, PointerEvent::Up { x: px, y: py, button: Button::Left });
     let names: Vec<String> = mods.take_requests().into_iter().map(|r| match r { Request::Run { name, .. } => name, _ => String::new() }).collect();
     assert_eq!(names, vec!["New"], "the + runs its own action only");
     let name = frame.hits.iter().find(|h| h.key == "name").unwrap().rect;
     let (nx, ny) = (name.x + name.w / 2.0, name.y + name.h / 2.0);
-    mods.pointer(id, PointerEvent::Down { x: nx, y: ny, button: Button::Left });
+    mods.pointer(id, PointerEvent::Down { x: nx, y: ny, button: Button::Left, click_count: 1 });
     mods.pointer(id, PointerEvent::Up { x: nx, y: ny, button: Button::Left });
     let names: Vec<String> = mods.take_requests().into_iter().map(|r| match r { Request::Run { name, .. } => name, _ => String::new() }).collect();
     assert_eq!(names, vec!["Fold"], "a release elsewhere on the header bubbles to its mouse-up");
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+#[test]
+fn click_handlers_receive_the_native_click_count_of_their_press() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, log) = host(dir.path());
+    let folder = write_mod(
+        dir.path(),
+        "rows",
+        r#"
+import { View, div } from "graffitty-ui";
+import { run } from "graffitty";
+export default class Rows extends View {
+  render() {
+    return div().id("ag-t1").size_full()
+      .on_mouse_down("left", (e) => { run("Down", { count: e.click_count }); })
+      .on_mouse_up("left", (e) => { run("Up", { count: e.click_count }); })
+      .on_click((e) => { run("Click", { count: e.click_count }); });
+  }
+}
+"#,
+    );
+    let id = mods.load(&folder, serde_json::Value::Null).unwrap();
+    mods.frame(id, (200.0, 28.0), &mut MonospaceMeasure).unwrap();
+    let press = |mods: &mut Mods, click_count| {
+        mods.pointer(id, PointerEvent::Down { x: 20.0, y: 10.0, button: Button::Left, click_count });
+        mods.pointer(id, PointerEvent::Up { x: 20.0, y: 10.0, button: Button::Left });
+        mods.take_requests().into_iter().filter_map(|r| match r {
+            Request::Run { name, args, .. } => Some((name, args["count"].as_u64().unwrap())),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let events = |count| vec![("Down".to_string(), count), ("Up".to_string(), count), ("Click".to_string(), count)];
+    assert_eq!(press(&mut mods, 1), events(1), "a single click");
+    assert_eq!(press(&mut mods, 2), events(2), "the second press of a double click");
+    assert_eq!(press(&mut mods, 3), events(3), "a triple click keeps the platform's count");
+    // A right press keeps its own count; the next left release does not inherit it.
+    mods.pointer(id, PointerEvent::Down { x: 20.0, y: 10.0, button: Button::Right, click_count: 2 });
+    mods.pointer(id, PointerEvent::Up { x: 20.0, y: 10.0, button: Button::Right });
+    mods.take_requests();
+    mods.pointer(id, PointerEvent::Up { x: 20.0, y: 10.0, button: Button::Left });
+    assert!(mods.take_requests().iter().all(|r| !matches!(r, Request::Run { name, .. } if name == "Click")), "no press, no click");
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+#[test]
+fn overlay_handles_survive_draining_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, _) = host(dir.path());
+    let source = r#"import {View, div} from 'graffitty-ui';
+        import {openOverlay, closeOverlay} from 'graffitty';
+        export default class extends View {
+            render() {
+                const id = openOverlay({mod: "help"});
+                if (this.first) closeOverlay(this.first);
+                else this.first = id;
+                return div();
+            }
+        }"#;
+    let copy = mods.load_source("overlay-test", source, json!({})).unwrap();
+    mods.frame(copy, (20., 20.), &mut MonospaceMeasure).unwrap();
+    let first_batch = mods.take_requests();
+    let [Request::OpenOverlay { id: first, .. }] = first_batch.as_slice() else { panic!("{first_batch:?}") };
+    mods.set_props(copy, json!({"page": 2}));
+    mods.frame(copy, (20., 20.), &mut MonospaceMeasure).unwrap();
+    let next = mods.take_requests();
+    let [Request::OpenOverlay { id: second, .. }, Request::CloseOverlay { id: closed, .. }] = next.as_slice() else { panic!("{next:?}") };
+    assert_eq!(first, closed);
+    assert_ne!(second, closed, "closing the first overlay would also name its replacement");
 }
 
 #[test]
@@ -276,7 +419,7 @@ import { View, div } from "graffitty-ui";
 export default class Settle extends View {
   init(_props, cx) {
     this.ticks = 0;
-    this.other = cx.timer.every(100, () => {});
+    this.other = cx.timer.every(1000, () => {});
     this.id = cx.timer.every(100, (cx) => {
       this.ticks += 1;
       if (this.ticks === 2) cx.timer.cancel(this.id);
@@ -290,11 +433,17 @@ export default class Settle extends View {
 "#,
     );
     let id = mods.load(&folder, json!({})).unwrap();
-    for now in [100.0, 200.0, 300.0, 400.0] {
+    assert_eq!(mods.next_timer_deadline(), Some(100.0));
+    mods.tick(100.0);
+    assert_eq!(mods.next_timer_deadline(), Some(200.0));
+    for now in [200.0, 300.0, 400.0] {
         mods.tick(now);
+        assert_eq!(mods.next_timer_deadline(), Some(1000.0));
     }
     mods.frame(id, (100.0, 20.0), &mut MonospaceMeasure).unwrap();
     assert_eq!(mods.texts(id), ["2:true"], "{:?}", log.borrow());
+    mods.unload(id);
+    assert_eq!(mods.next_timer_deadline(), None);
 }
 
 #[test]
@@ -327,7 +476,7 @@ export default class List extends View {
     let thumb = bar.unwrap_or_else(|| panic!("an overflowing list shows its scrollbar under the pointer {:?}", log.borrow()));
     // Drag the thumb to the bottom: the list scrolls to its end.
     let (x, y) = (thumb.x + thumb.w / 2.0, thumb.y + thumb.h / 2.0);
-    let down = mods.pointer(id, PointerEvent::Down { x, y, button: Button::Left });
+    let down = mods.pointer(id, PointerEvent::Down { x, y, button: Button::Left, click_count: 1 });
     assert!(down.handled);
     mods.pointer(id, PointerEvent::Move { x, y: y + 200.0 });
     mods.pointer(id, PointerEvent::Up { x, y: y + 200.0, button: Button::Left });
@@ -335,7 +484,7 @@ export default class List extends View {
     let info = frame.hits.iter().find(|h| h.key == "list").and_then(|h| h.scroll.clone()).unwrap();
     assert!((info.offset - (info.content - info.viewport)).abs() < 0.5, "{info:?}");
     // A press in the strip below the thumb jumps there; elsewhere the list is untouched.
-    mods.pointer(id, PointerEvent::Down { x, y: 5.0, button: Button::Left });
+    mods.pointer(id, PointerEvent::Down { x, y: 5.0, button: Button::Left, click_count: 1 });
     mods.pointer(id, PointerEvent::Up { x, y: 5.0, button: Button::Left });
     let frame = mods.frame(id, (200.0, 100.0), &mut MonospaceMeasure).unwrap();
     assert!(frame.hits.iter().find(|h| h.key == "list").and_then(|h| h.scroll.clone()).unwrap().offset < 1.0);
@@ -460,13 +609,103 @@ export default class List extends View {
     assert_eq!(alpha(&mut mods, 12_960.0), full, "leaving also fades instead of blinking");
     assert!(alpha(&mut mods, 13_100.0) < full);
     assert_eq!(alpha(&mut mods, 13_240.0), 0.0);
-    mods.pointer(id, PointerEvent::Down { x: 198.0, y: 60.0, button: Button::Left });
+    mods.pointer(id, PointerEvent::Down { x: 198.0, y: 60.0, button: Button::Left, click_count: 1 });
     alpha(&mut mods, 13_240.0);
     assert_eq!(alpha(&mut mods, 13_360.0), full);
     assert_eq!(alpha(&mut mods, 17_000.0), full, "a held thumb never fades while idle");
     mods.pointer(id, PointerEvent::Up { x: 198.0, y: 60.0, button: Button::Left });
     assert_eq!(alpha(&mut mods, 17_500.0), full, "release retains the idle grace period");
 
+}
+
+#[test]
+fn narrow_pane_status_separates_metrics_and_wraps_the_unavailable_message() {
+    let mut mods = Mods::new(Options {
+        state_dir: None, log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    }).unwrap();
+    mods.set_theme(json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let mut sample = json!({
+        "pane": "t1", "kind": "terminal", "label": "Pane t1", "status": "running",
+        "status_label": "running", "message": "", "cpu": "12%", "memory": "1M",
+        "tooltip": "Pane t1 · PID 123", "agent": {},
+        "metrics": [
+            {"id":"cpu", "icon":"cpu.svg", "value":"12.0%", "tooltip":"CPU"},
+            {"id":"memory", "icon":"ram.svg", "value":"1M", "tooltip":"Memory"},
+            {"id":"peak", "icon":"ram.svg", "value":"2M", "tooltip":"Peak"},
+            {"id":"processes", "icon":"cpu.svg", "value":"3", "tooltip":"PID 123"}
+        ]
+    });
+    mods.publish("resources", sample.clone());
+    let id = mods.load(&folder, json!({})).unwrap();
+    let size = (150., 400.);
+    let frame = mods.frame(id, size, &mut MonospaceMeasure).unwrap();
+    let mut bottom = 0.;
+    for key in ["pane", "metric-cpu", "metric-memory", "metric-peak", "metric-processes"] {
+        let rect = frame.hits.iter().find(|h| h.key == key).unwrap().rect;
+        assert!(rect.h >= 18. && rect.y >= bottom - 0.5, "{key} {rect:?} after {bottom}");
+        bottom = rect.y + rect.h;
+        if key == "metric-processes" {
+            assert_eq!(mods.tooltip(id, rect.x + rect.w / 2., rect.y + rect.h / 2.).as_deref(), Some("PID 123"));
+        }
+    }
+    assert!(!mods.texts(id).iter().any(|t| t.contains("PID")));
+    sample["status"] = json!("unavailable");
+    sample["status_label"] = json!("Unavailable");
+    sample["metrics"] = json!([]);
+    sample["message"] = json!("Resource monitoring is unavailable for this pane.");
+    mods.publish("resources", sample);
+    let frame = mods.frame(id, size, &mut MonospaceMeasure).unwrap();
+    let pane = frame.hits.iter().find(|h| h.key == "pane").unwrap().rect;
+    let message = frame.hits.iter().find(|h| h.key == "message").unwrap().rect;
+    assert!(message.h > 30. && message.y >= pane.y + pane.h - 0.5, "{pane:?} {message:?}");
+    assert!(!frame.hits.iter().any(|h| h.key.starts_with("metric-")));
+}
+
+#[test]
+fn compact_pane_status_updates_in_place_in_a_rail_and_a_band() {
+    let mut mods = Mods::new(Options {
+        state_dir: None, log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    }).unwrap();
+    mods.set_theme(json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let id = mods.load(&folder, json!({})).unwrap();
+    for (row, size) in [(false, (40., 300.)), (true, (400., 32.))] {
+        mods.set_props(id, json!({"compact": true, "row": row}));
+        for cpu in ["48%", "65%"] {
+            mods.publish("resources", json!({
+                "pane":"t1", "kind":"terminal", "label":"Pane t1", "status":"running",
+                "status_label":"running", "message":"", "cpu":cpu, "memory":"1M",
+                "metrics":[
+                    {"id":"cpu", "icon":"cpu.svg", "value":cpu, "tooltip":"CPU"},
+                    {"id":"memory", "icon":"ram.svg", "value":"1M", "tooltip":"Memory"},
+                    {"id":"peak", "icon":"ram.svg", "value":"2M", "tooltip":"Peak"}
+                ],
+                "tooltip":"Pane t1 · PID 123", "agent":{}
+            }));
+            mods.frame(id, size, &mut MonospaceMeasure).unwrap();
+            let frame = mods.frame(id, size, &mut MonospaceMeasure).unwrap();
+            let pane = frame.hits.iter().find(|h| h.key == "pane").unwrap().rect;
+            assert!(pane.x >= 6. && pane.w > 0.);
+            assert!(!frame.hits.iter().any(|h| h.key == "readout"));
+            let texts = mods.texts(id);
+            for value in ["t1", cpu, "1M"] {
+                assert!(texts.iter().any(|t| t == value), "{row} {value}");
+            }
+            assert!(!texts.iter().any(|t| t.contains("PID")));
+            assert_eq!(mods.tooltip(id, pane.x + pane.w / 2., pane.y + pane.h / 2.).as_deref(), Some("Pane t1 · PID 123"));
+        }
+        mods.set_props(id, json!({"compact": false, "row": false}));
+        let expanded = mods.frame(id, (240., 300.), &mut MonospaceMeasure).unwrap();
+        for key in ["readout", "metric-peak"] {
+            let rect = expanded.hits.iter().find(|hit| hit.key == key).unwrap().rect;
+            assert!(rect.w > 0. && rect.h > 0., "{key} after compact row={row}");
+        }
+        assert!(!expanded.hits.iter().any(|hit| hit.key == "compact"));
+        assert!(mods.texts(id).iter().any(|text| text == "65%"));
+    }
 }
 
 /// The compact readout keeps its values and drops the CPU and memory icons
@@ -694,7 +933,7 @@ fn sideways_and_nested_vertical_scrolls_keep_their_axes_through_momentum() {
     assert_eq!((h.y, h.h), (94.0, 4.0));
     let x = thumb.x + thumb.w / 2.0;
     let y = thumb.y + 2.0;
-    mods.pointer(id, PointerEvent::Down { x, y, button: Button::Left });
+    mods.pointer(id, PointerEvent::Down { x, y, button: Button::Left, click_count: 1 });
     mods.pointer(id, PointerEvent::Move { x: 300.0, y });
     mods.pointer(id, PointerEvent::Up { x: 300.0, y, button: Button::Left });
     assert_eq!(mods.eval(id, "offset('table').x").unwrap(), "320");
@@ -792,4 +1031,475 @@ fn a_sideways_fling_bounces_then_reports_pinned_and_its_bar_fades() {
     frame(&mut mods);
     mods.tick(7000.0);
     assert!(!frame(&mut mods).draws.iter().any(|d| matches!(d, Draw::Scrollbar { .. })));
+}
+
+/// A click is a press and a release inside the same element, children
+/// included, as in GPUI. A finger that presses a button's icon and lifts in the
+/// button's margin clicks the button; the icon's own handler needs the release
+/// inside the icon; a lift outside the button clicks nothing.
+#[test]
+fn a_click_counts_press_and_release_anywhere_inside_the_element() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, log) = host(dir.path());
+    let source = r#"import {View, div} from 'graffitty-ui';
+        import {run} from 'graffitty';
+        export default class extends View {
+            render() {
+                return div().size_full().child(
+                    div().id("button").w(40).h(30).pl(8).pt(3)
+                        .on_click((_e, cx) => { cx.stop_propagation(); run("Clicked", {what: "button"}); })
+                        .child(div().id("icon").size(24)
+                            .on_click((_e, cx) => { cx.stop_propagation(); run("Clicked", {what: "icon"}); })));
+            }
+        }"#;
+    let copy = mods.load_source("click-target", source, json!({})).unwrap();
+    let frame = mods.frame(copy, (100., 40.), &mut MonospaceMeasure).unwrap();
+    let rect = |key: &str| frame.hits.iter().find(|h| h.key == key).unwrap().rect;
+    let (button, icon) = (rect("button"), rect("icon"));
+    assert!(button.w > icon.w && button.h > icon.h, "the button is larger than its icon: {button:?} {icon:?}");
+    let mut tap = |press: (f32, f32), lift: (f32, f32)| -> Vec<String> {
+        mods.pointer(copy, PointerEvent::Move { x: press.0, y: press.1 });
+        mods.pointer(copy, PointerEvent::Down { x: press.0, y: press.1, button: Button::Left, click_count: 1 });
+        mods.pointer(copy, PointerEvent::Up { x: lift.0, y: lift.1, button: Button::Left });
+        mods.take_requests().into_iter().filter_map(|request| match request {
+            Request::Run { name, args, .. } if name == "Clicked" => args["what"].as_str().map(str::to_owned),
+            _ => None,
+        }).collect()
+    };
+    let on_icon = (icon.x + icon.w / 2., icon.y + icon.h / 2.);
+    let in_margin = (button.x + button.w - 2., button.y + button.h - 2.);
+    let outside = (button.x + button.w + 10., on_icon.1);
+    assert_eq!(tap(on_icon, on_icon), ["icon"], "press and release on the icon: the icon clicks (deepest first)");
+    assert_eq!(tap(on_icon, in_margin), ["button"], "press on the icon, lift in the margin: the button clicks");
+    assert_eq!(tap(in_margin, on_icon), ["button"], "press in the margin, lift on the icon: the button clicks");
+    assert!(tap(on_icon, outside).is_empty(), "lift outside the button: nothing clicks");
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+/// A button's `active` style shows while it is pressed and leaves with the
+/// release or a cancel; a finger can show it before its tap is dispatched.
+#[test]
+fn active_styles_follow_the_press_and_touch_feedback() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, log) = host(dir.path());
+    let folder = write_mod(dir.path(), "buttons", r##"
+import { View, div, v_flex } from "graffitty-ui";
+import { run } from "graffitty";
+export default class Buttons extends View {
+  render() {
+    return v_flex().id("list").size_full().children([0, 1].map((i) =>
+      div().id(`button-${i}`).h(30).flex_none().bg("#00ff00")
+        .hover((s) => s.bg("#ff0000"))
+        .active((s) => s.bg("#0000ff"))
+        .on_click(() => run("Click", { i }))
+        .child(`${i}`)));
+  }
+}
+    "##);
+    let id = mods.load(&folder, json!({})).unwrap();
+    let colour = |mods: &mut Mods, key: &str| {
+        let frame = mods.frame(id, (200.0, 120.0), &mut MonospaceMeasure).unwrap();
+        let rect = frame.hits.iter().find(|h| h.key == key).unwrap().rect;
+        frame.draws.iter().find_map(|d| match d {
+            Draw::Rect { rect: r, color, .. } if *r == rect => Some((color.r, color.g, color.b)),
+            _ => None,
+        }).unwrap()
+    };
+    const GREEN: (f32, f32, f32) = (0.0, 1.0, 0.0);
+    const RED: (f32, f32, f32) = (1.0, 0.0, 0.0);
+    const BLUE: (f32, f32, f32) = (0.0, 0.0, 1.0);
+    let runs = |mods: &mut Mods| mods.take_requests().into_iter().filter(|r| matches!(r, Request::Run { .. })).count();
+    assert_eq!(colour(&mut mods, "button-0"), GREEN, "the explicit colour stays at rest");
+
+    mods.pointer(id, PointerEvent::Move { x: 50.0, y: 15.0 });
+    assert_eq!(colour(&mut mods, "button-0"), RED);
+    mods.pointer(id, PointerEvent::Down { x: 50.0, y: 15.0, button: Button::Left, click_count: 1 });
+    assert!(mods.needs_frame(id), "pressing relays out");
+    assert_eq!(colour(&mut mods, "button-0"), BLUE, "pressed wins over hover");
+    assert_eq!(colour(&mut mods, "button-1"), GREEN, "only the pressed button changes");
+    mods.pointer(id, PointerEvent::Up { x: 50.0, y: 15.0, button: Button::Left });
+    assert_eq!(colour(&mut mods, "button-0"), RED, "the release returns to hover");
+    assert_eq!(runs(&mut mods), 1);
+
+    mods.pointer(id, PointerEvent::Down { x: 50.0, y: 15.0, button: Button::Right, click_count: 1 });
+    assert_eq!(colour(&mut mods, "button-0"), RED, "a secondary press is not a press");
+    mods.pointer(id, PointerEvent::Up { x: 50.0, y: 15.0, button: Button::Right });
+
+    mods.pointer(id, PointerEvent::Down { x: 50.0, y: 15.0, button: Button::Left, click_count: 1 });
+    mods.pointer(id, PointerEvent::Cancel { x: 50.0, y: 15.0 });
+    mods.pointer(id, PointerEvent::Leave);
+    assert_eq!(colour(&mut mods, "button-0"), GREEN, "a cancel clears the press");
+    assert_eq!(runs(&mut mods), 0);
+
+    assert!(mods.press_feedback(id, Some((50.0, 45.0))), "a finger shows its press at once");
+    assert_eq!(colour(&mut mods, "button-1"), BLUE);
+    assert_eq!(runs(&mut mods), 0, "feedback runs nothing");
+    assert!(!mods.press_feedback(id, Some((50.0, 45.0))), "an unchanged press needs no redraw");
+    assert!(mods.press_feedback(id, None), "a scroll or lift clears it");
+    assert_eq!(colour(&mut mods, "button-1"), GREEN);
+
+    mods.pointer(id, PointerEvent::Down { x: 50.0, y: 15.0, button: Button::Left, click_count: 1 });
+    assert!(!mods.press_feedback(id, None), "feedback leaves a dispatched press alone");
+    assert_eq!(colour(&mut mods, "button-0"), BLUE);
+    mods.pointer(id, PointerEvent::Up { x: 50.0, y: 15.0, button: Button::Left });
+    mods.pointer(id, PointerEvent::Leave);
+    assert_eq!(colour(&mut mods, "button-0"), GREEN);
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+/// Mirrors `embedded_mods_smoke.gd`: bundled `tab-menu` and `command-line`
+/// render without errors, expose metrics and the `panes` hit region, and keep
+/// highlighted search matches inside a single `Draw::Text` run (including
+/// Unicode prefix offsets on pane rows).
+#[test]
+fn bundled_tab_menu_and_command_line_mods_keep_metrics_hits_and_single_highlight_runs() {
+    let mut mods = Mods::new(Options {
+        state_dir: None,
+        log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    })
+    .unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods");
+
+    let tabs = mods
+        .load(
+            &root.join("tab-menu"),
+            json!({
+                "item": {
+                    "title": "Editor",
+                    "ordinal": 1,
+                    "pane_count": 2,
+                    "resources": {"cpu": "5%", "ram": "42M"},
+                    "match_indices": [0, 1]
+                },
+                "font_size": 16,
+                "foreground": "#ffffff",
+                "background": "#202126"
+            }),
+        )
+        .unwrap();
+    let tab_frame = mods.frame(tabs, (600.0, 70.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(tabs).is_none(), "tab-menu error: {:?}", mods.error(tabs));
+    let tab_texts = mods.texts(tabs);
+    assert!(tab_texts.iter().any(|t| t == "5%"), "missing CPU metric in {tab_texts:?}");
+    assert!(tab_texts.iter().any(|t| t == "42M"), "missing RAM metric in {tab_texts:?}");
+    assert!(tab_texts.iter().any(|t| t == "1: Editor"), "tab title split across runs: {tab_texts:?}");
+    assert!(
+        tab_frame.hits.iter().any(|h| h.key == "panes" && h.rect.w > 0.0 && h.rect.h > 0.0),
+        "missing panes hit rect in {:?}",
+        tab_frame.hits
+    );
+    assert!(
+        tab_frame.draws.iter().any(|d| matches!(
+            d,
+            Draw::Text { text, nowrap: true, highlight: Some((indices, colour)), .. }
+                if text == "1: Editor"
+                    && indices.as_slice() == [3, 4]
+                    && (colour.r - 1.0).abs() < 0.01
+                    && (colour.g - 0xd0 as f32 / 255.0).abs() < 0.01
+        )),
+        "expected single highlighted run for '1: Editor'"
+    );
+
+    // Pane rows use a Unicode prefix ("↳ 1.1 · ", 8 scalar values) and omit the tab metrics row.
+    mods.set_props(
+        tabs,
+        json!({
+            "item": {
+                "kind": "pane",
+                "title": "Editor",
+                "ordinal": 1,
+                "pane_ordinal": 1,
+                "match_indices": [0, 2]
+            },
+            "font_size": 16,
+            "foreground": "#ffffff",
+            "background": "#202126"
+        }),
+    );
+    let pane_frame = mods.frame(tabs, (600.0, 40.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(tabs).is_none());
+    assert!(
+        pane_frame.draws.iter().any(|d| matches!(
+            d,
+            Draw::Text { text, nowrap: true, highlight: Some((indices, _)), .. }
+                if text == "↳ 1.1 · Editor" && indices.as_slice() == [8, 10]
+        )),
+        "pane row must offset match indices by Unicode character count"
+    );
+    assert!(!pane_frame.hits.iter().any(|h| h.key == "panes"));
+
+    let cmd = mods
+        .load(
+            &root.join("command-line"),
+            json!({
+                "label": "Sessions",
+                "title": "All Sessions",
+                "detail": "",
+                "indices": [0],
+                "font_size": 16,
+                "foreground": "#ffffff",
+                "dim": "#aaaaaa",
+                "address_width": 140,
+                "detail_width": 0
+            }),
+        )
+        .unwrap();
+    let cmd_frame = mods.frame(cmd, (600.0, 30.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(cmd).is_none(), "command-line error: {:?}", mods.error(cmd));
+    let cmd_texts = mods.texts(cmd);
+    assert!(cmd_texts.iter().any(|t| t == "All Sessions"), "missing completion title in {cmd_texts:?}");
+    assert!(cmd_texts.iter().any(|t| t == "Sessions"), "command name split across runs: {cmd_texts:?}");
+    assert!(
+        cmd_frame.draws.iter().any(|d| matches!(
+            d,
+            Draw::Text { text, nowrap: true, highlight: Some((indices, colour)), .. }
+                if text == "Sessions"
+                    && indices.as_slice() == [0]
+                    && (colour.r - 1.0).abs() < 0.01
+                    && (colour.g - 0xd0 as f32 / 255.0).abs() < 0.01
+        )),
+        "expected single highlighted run for 'Sessions'"
+    );
+
+    mods.set_props(
+        cmd,
+        json!({
+            "label": "Sessions",
+            "title": "All Sessions",
+            "detail": "Cmd+K",
+            "indices": [0, 3],
+            "font_size": 16,
+            "foreground": "#ffffff",
+            "dim": "#aaaaaa",
+            "address_width": 140,
+            "detail_width": 80
+        }),
+    );
+    let detail_frame = mods.frame(cmd, (600.0, 30.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(cmd).is_none());
+    assert!(mods.texts(cmd).iter().any(|t| t == "Cmd+K"));
+    assert!(detail_frame.draws.iter().any(|d| matches!(
+        d,
+        Draw::Text { text, highlight: Some((indices, _)), .. }
+            if text == "Sessions" && indices.as_slice() == [0, 3]
+    )));
+}
+
+/// Mirrors `tab_list_summary_test.gd::test_dropdown_reuses_animated_badges_after_resources`:
+/// in the bundled `tab-menu` mod, running agent badges render after pane count, CPU, and RAM
+/// with a 2000 ms spinner, keep spinning across repeated prop updates, and leave no stale
+/// badges or spinners once `badges` becomes empty.
+#[test]
+fn tab_menu_mod_places_spinning_agent_badges_after_resources_and_clears_when_exited() {
+    let mut mods = Mods::new(Options {
+        state_dir: None,
+        log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    })
+    .unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods");
+
+    let item = json!({
+        "title": "Workspace",
+        "ordinal": 1,
+        "pane_count": 3,
+        "resources": {"cpu": "25%", "ram": "200 MiB"}
+    });
+    let running_badge = json!({
+        "provider": "codex",
+        "status": "running",
+        "name": "Codex",
+        "logo": "codex.png",
+        "symbol": "",
+        "icon": "loader-circle.svg",
+        "tint": "#8ab4f8",
+        "spinning": true,
+        "count": 2,
+        "tooltip": "Codex · Running"
+    });
+    let props_with_badge = json!({
+        "item": item,
+        "badges": [running_badge],
+        "font_size": 16,
+        "foreground": "#ffffff",
+        "background": "#202126"
+    });
+    let copy = mods.load(&root.join("tab-menu"), props_with_badge.clone()).unwrap();
+
+    let assert_badge_after_resources = |frame: &graffitty_mods::Frame, texts: &[String]| {
+        assert!(texts.iter().any(|t| t == "25%"), "missing CPU text in {texts:?}");
+        assert!(texts.iter().any(|t| t == "200 MiB"), "missing RAM text in {texts:?}");
+        assert!(texts.iter().any(|t| t == "2"), "missing badge count in {texts:?}");
+
+        let ram_text_right = frame
+            .draws
+            .iter()
+            .find_map(|d| match d {
+                Draw::Text { text, rect, .. } if text == "200 MiB" => Some(rect.x + rect.w),
+                _ => None,
+            })
+            .expect("RAM text rect");
+        let logo_x = frame
+            .draws
+            .iter()
+            .find_map(|d| match d {
+                Draw::Image { path, rect, .. } if path == "codex.png" => Some(rect.x),
+                _ => None,
+            })
+            .expect("agent logo draw");
+        let (spinner_x, spin_ms) = frame
+            .draws
+            .iter()
+            .find_map(|d| match d {
+                Draw::Svg { path, rect, spin_ms, .. } if path == "loader-circle.svg" => {
+                    Some((rect.x, *spin_ms))
+                }
+                _ => None,
+            })
+            .expect("running spinner draw");
+
+        assert!(logo_x >= ram_text_right, "badge logo ({logo_x}) must sit after RAM ({ram_text_right})");
+        assert!(spinner_x > logo_x, "spinner ({spinner_x}) must follow logo ({logo_x})");
+        assert_eq!(spin_ms, Some(2000.0), "running badge uses the shared 2000 ms spinner");
+    };
+
+    let first = mods.frame(copy, (600.0, 70.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(copy).is_none(), "tab-menu error: {:?}", mods.error(copy));
+    assert_badge_after_resources(&first, &mods.texts(copy));
+
+    // Repeated polling update with the same badge retains spinner and placement.
+    mods.set_props(copy, props_with_badge);
+    let polled = mods.frame(copy, (600.0, 70.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(copy).is_none());
+    assert_badge_after_resources(&polled, &mods.texts(copy));
+
+    // Once agents exit (`badges: []`), no stale logo, spinner, or count remains.
+    mods.set_props(
+        copy,
+        json!({
+            "item": item,
+            "badges": [],
+            "font_size": 16,
+            "foreground": "#ffffff",
+            "background": "#202126"
+        }),
+    );
+    let cleared = mods.frame(copy, (600.0, 70.0), &mut MonospaceMeasure).unwrap();
+    assert!(mods.error(copy).is_none());
+    assert!(!cleared.draws.iter().any(|d| matches!(d, Draw::Image { path, .. } if path == "codex.png")));
+    assert!(!cleared.draws.iter().any(|d| matches!(d, Draw::Svg { spin_ms: Some(_), .. })));
+    let remaining_svgs: Vec<&str> = cleared
+        .draws
+        .iter()
+        .filter_map(|d| match d {
+            Draw::Svg { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remaining_svgs, vec!["layout-template.svg", "cpu.svg", "ram.svg"]);
+}
+
+#[test]
+fn microtasks_keep_copy_scope_across_init_render_timer_and_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, log) = host(dir.path());
+    mods.publish("flag", json!("one"));
+    let source = r#"
+        import { View, div } from "graffitty-ui";
+        import { live, openOverlay, props, run } from "graffitty";
+        export default class AsyncScope extends View {
+          init(_props, cx) {
+            this.renderSpawned = false;
+            cx.spawn(async () => {
+              localStorage.setItem("init", props().tag);
+              run("FromInit", { tag: props().tag });
+            });
+            cx.timer.every(50, (cx) => {
+              cx.spawn(async () => {
+                localStorage.setItem("timer", props().tag);
+                run("FromTimer", { tag: props().tag });
+              });
+            });
+          }
+          render(cx) {
+            if (!this.renderSpawned) {
+              this.renderSpawned = true;
+              cx.spawn(async () => {
+                localStorage.setItem("render", String(live("flag")));
+                run("FromRender", { tag: props().tag });
+              });
+            }
+            return div().id("btn").size_full().on_click((_e, cx) => {
+              cx.spawn(async () => {
+                localStorage.setItem("click", props().tag);
+                openOverlay({ mod: "picker" });
+                run("FromClick", { tag: props().tag });
+              });
+            });
+          }
+        }
+    "#;
+    let id = mods.load_source("async-scope", source, json!({"tag": "alpha"})).unwrap();
+    assert_eq!(mods.eval(id, "localStorage.getItem('init')").unwrap(), "\"alpha\"");
+    assert_eq!(
+        mods.take_requests(),
+        vec![Request::Run { copy: id, name: "FromInit".into(), args: json!({"tag": "alpha"}) }]
+    );
+
+    mods.frame(id, (120.0, 40.0), &mut MonospaceMeasure).unwrap();
+    assert_eq!(mods.eval(id, "localStorage.getItem('render')").unwrap(), "\"one\"");
+    assert_eq!(
+        mods.take_requests(),
+        vec![Request::Run { copy: id, name: "FromRender".into(), args: json!({"tag": "alpha"}) }]
+    );
+    assert!(!mods.needs_frame(id));
+    mods.publish("flag", json!("two"));
+    assert!(mods.needs_frame(id), "snapshot read inside render microtask tracks invalidation");
+
+    mods.tick(60.0);
+    assert_eq!(mods.eval(id, "localStorage.getItem('timer')").unwrap(), "\"alpha\"");
+    assert_eq!(
+        mods.take_requests(),
+        vec![Request::Run { copy: id, name: "FromTimer".into(), args: json!({"tag": "alpha"}) }]
+    );
+
+    mods.pointer(id, PointerEvent::Down { x: 20.0, y: 20.0, button: Button::Left, click_count: 1 });
+    mods.pointer(id, PointerEvent::Up { x: 20.0, y: 20.0, button: Button::Left });
+    assert_eq!(mods.eval(id, "localStorage.getItem('click')").unwrap(), "\"alpha\"");
+    let requests = mods.take_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(matches!(&requests[0], Request::OpenOverlay { copy, .. } if *copy == id));
+    assert_eq!(
+        requests[1],
+        Request::Run { copy: id, name: "FromClick".into(), args: json!({"tag": "alpha"}) }
+    );
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
+#[test]
+fn failed_init_cleans_up_registered_timers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut mods, _log) = host(dir.path());
+    let source = r#"
+        import { View, div } from "graffitty-ui";
+        export default class BrokenInit extends View {
+          init(_props, cx) {
+            cx.timer.every(50, () => {});
+            cx.spawn(async (cx) => {
+              cx.timer.every(50, () => {});
+            });
+            throw new Error("boom");
+          }
+          render() {
+            return div();
+          }
+        }
+    "#;
+    let err = mods.load_source("broken-init", source, json!({})).unwrap_err();
+    assert!(err.contains("boom"), "{err}");
+    assert!(mods.copies().is_empty());
+    assert_eq!(mods.next_timer_deadline(), None);
+    assert!(!mods.tick(100.0));
+    assert_eq!(mods.next_timer_deadline(), None);
 }

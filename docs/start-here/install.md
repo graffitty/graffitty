@@ -48,8 +48,19 @@ powershell -c "irm https://graffitty.com/install.ps1 | iex"
 
 The script downloads `graffitty-windows-x64.zip` from the address in the
 release listing, verifies its SHA-256 against that listing, and unpacks it to
-`%LOCALAPPDATA%\Programs\Graffitty`. It also adds **Open in Graffitty** to File
-Explorer. There is no separate installer program to download.
+`%USERPROFILE%\.graffitty\packages\standalone\releases\<version>-<unique>`. It
+points both `%USERPROFILE%\.graffitty\packages\standalone\current` and the
+stable path `%LOCALAPPDATA%\Programs\Graffitty` to the active release via
+directory junctions, so the GUI path, Start menu shortcut, and `PATH` tools
+stay unchanged.
+
+- If an older fixed `%LOCALAPPDATA%\Programs\Graffitty` folder exists, the
+  installer migrates it into `releases` as the previous version when safe,
+  never deleting user files. If files there are locked, it stops safely with
+  guidance.
+- The installer keeps the current, previous, and any in-use versions.
+- It also adds **Open in Graffitty** to File Explorer. There is no separate
+  installer program to download.
 
 ## Graphics startup on Windows and Linux
 
@@ -61,10 +72,30 @@ version change triggers a fresh check.
 
 ## Update
 
+If you dragged Graffitty from a Mac disk image into Applications, run the
+bundled CLI from Terminal. This works without adding anything to your PATH.
+
+```sh
+/Applications/Graffitty.app/Contents/MacOS/gft self update
+```
+
 Run `gft self update` to install the latest published build. It checks the
 release listing against the SHA-256 recorded at installation. Republishing an
 archive under the same tag triggers an update. Use `gft self update --version
 <tag>` to select a specific release.
+
+`gft self update` installs the release and switches your running server to it.
+If the server needs an update, Graffitty saves a [checkpoint](../everyday-use/checkpoints.md)
+and reopens your windows on the same sessions. Programs in terminals keep running.
+If the server is stopped, it stays stopped.
+
+To install now and switch later, run `gft self update --install-only`.
+The standalone install scripts also leave running sessions alone by default.
+Run `gft server restart --relaunch` when ready.
+
+Terminals that were already open stay on the previous version's terminal
+process until you close them; new terminals use the new version. macOS and
+Linux install layouts are unchanged.
 
 Rerun the install command to download, verify and reinstall the published
 archive, even when its checksum matches. To skip an identical build on
@@ -78,15 +109,6 @@ On Windows, set `$env:GRAFFITTY_INSTALL_SKIP_IF_EXISTS = '1'` in PowerShell
 before running the install command. On all three platforms, a missing checksum
 triggers a verified install.
 
-During replacement, you can leave Graffitty open.
-
-- Terminals and the programs in them keep running.
-- Open windows close and reopen on the new version, showing the same session.
-- A [checkpoint](../everyday-use/checkpoints.md) is saved before the switch.
-
-Terminals that were already open stay on the previous version's terminal
-process until you close them; new terminals use the new version.
-
 ## Android
 
 1. Download the APK from [Releases](https://github.com/graffitty/graffitty/releases).
@@ -94,6 +116,12 @@ process until you close them; new terminals use the new version.
 3. Follow [Remote access](../remote-access/index.md) to connect to a computer running Graffitty.
 
 ## iOS
+
+1. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on your iPhone or iPad.
+2. Open the [Graffitty invitation](https://testflight.apple.com/join/bhMwkkEg) on that device. Tap **Accept**, then **Install**.
+3. If TestFlight asks for a code, skip the prompt and [open the invitation again](https://testflight.apple.com/join/bhMwkkEg).
+
+### Alternative installation with an unsigned IPA
 
 1. Download the unsigned IPA from [Releases](https://github.com/graffitty/graffitty/releases).
 2. Connect your iPhone or iPad by USB to a Mac, Linux PC or Windows PC. Trust the computer when prompted, then use [iLoader](https://iloader.app/) to sign and install the IPA with your Apple ID.

@@ -20,14 +20,31 @@ invoking MCP tools, reading bearer tokens, scraping titles, or resuming threads.
    ```
 7. Match `data[].httpOrigin` to an owned port. Require exactly one main thread.
 8. Repeat the binding check and process start identity check immediately before
-   `thread/queue/add` or `thread/queue/delete`.
+   starting or steering a turn.
 
+## Deliver to the verified owner
 
+For an idle daemon thread use `turn/start`. For an active thread use
+`turn/steer` with the running turn's ID as `expectedTurnId`. Do not submit
+while approval or user input is pending. A lost acknowledgement ends the
+attempt as unconfirmed and never triggers a duplicate submission.
+
+Only a verified embedded TUI uses `thread/queue/add`. The worker request
+includes `allow_queue`. The server counts pending submissions and reservations
+against the 1,024 records it can recover. With no slot available, an embedded
+message stays at the head of the source queue. A verified daemon can still
+start or steer a turn. Recheck ownership
+before cancelling a queued submission with `thread/queue/delete`.
 
 Reuse one inventory per Codex home per scan. Status/transcript paths come from
 metadata-only reads. Exact `CODEX_THREAD_ID` lookup goes through `agent.context`
-on the local server descriptor, using its private capability and worker scan.
-Absent/ambiguous matches fail; inherited pane tokens are not a fallback.
+on each local owner. Each private runtime advertises its PID and descriptor path
+in `agent-owner.json`. The CLI checks the endpoint against that runtime and
+reads the local capability from the private descriptor. Each worker checks live
+process evidence. Only one pane across all owners may match both the canonical
+Codex home and thread ID. Missing or ambiguous matches stop the request.
+Resuming a copied transcript in another account cannot select the original
+account through an inherited pane token or server descriptor.
 
 ## Source chain
 
@@ -69,7 +86,7 @@ configuration/managed requirements. It is not a Graffitty fallback or a claimed 
 
 | Check | Coverage |
 | --- | --- |
-| `tests/agents/codex_hooks_e2e.py daemon --graph` | Unwrapped TUI, daemon join/queue, draft preservation, resume guidance |
+| `tests/agents/codex_hooks_e2e.py daemon --graph` | Unwrapped TUI, daemon discovery and direct delivery, draft preservation, resume guidance |
 | `local`, `overrides` variants | PID/session discovery, unavailable delivery, native exit behavior |
 | Socket-pair units | Metadata-only selected-server requests, subagent exclusion |
 | Identity units | inode ownership, lsof parsing, origins, ambiguous matches |

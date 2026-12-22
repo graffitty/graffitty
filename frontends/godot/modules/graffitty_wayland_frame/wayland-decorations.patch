@@ -1,6 +1,33 @@
+diff --git a/platform/linuxbsd/wayland/display_server_wayland.cpp b/platform/linuxbsd/wayland/display_server_wayland.cpp
+index 2e7eeb8..c407793 100644
+--- a/platform/linuxbsd/wayland/display_server_wayland.cpp
++++ b/platform/linuxbsd/wayland/display_server_wayland.cpp
+@@ -889,7 +889,6 @@ void DisplayServerWayland::show_window(DisplayServerEnums::WindowID p_window_id)
+ 			wayland_thread.window_set_min_size(p_window_id, wd.min_size);
+ 			wayland_thread.window_set_max_size(p_window_id, wd.max_size);
+ 			wayland_thread.window_set_app_id(p_window_id, _get_app_id_from_context(context));
+-			wayland_thread.window_set_borderless(p_window_id, window_get_flag(DisplayServerEnums::WINDOW_FLAG_BORDERLESS, p_window_id));
+ 
+ 			// Since it can't have a position. Let's tell the window node the news by
+ 			// sending the actual rect to it.
+@@ -919,6 +918,12 @@ void DisplayServerWayland::show_window(DisplayServerEnums::WindowID p_window_id)
+ 			return;
+ 		}
+ 
++		// libdecor needs a configured content size before hiding its frame.
++		// Apply the preference before attaching the first visible buffer.
++		if (!window_get_flag(DisplayServerEnums::WINDOW_FLAG_POPUP_WM_HINT, p_window_id)) {
++			wayland_thread.window_set_borderless(p_window_id, window_get_flag(DisplayServerEnums::WINDOW_FLAG_BORDERLESS, p_window_id));
++		}
++
+ 		// NOTE: The XDG shell protocol is built in a way that causes the window to
+ 		// be immediately shown as soon as a valid buffer is assigned to it. Hence,
+ 		// the only acceptable way of implementing window showing is to move the
+diff --git a/platform/linuxbsd/wayland/wayland_thread.cpp b/platform/linuxbsd/wayland/wayland_thread.cpp
+index 242da79..ae20e26 100644
 --- a/platform/linuxbsd/wayland/wayland_thread.cpp
 +++ b/platform/linuxbsd/wayland/wayland_thread.cpp
-@@ -4382,7 +4382,9 @@
+@@ -4385,7 +4385,9 @@ void WaylandThread::window_create(DisplayServerEnums::WindowID p_window_id, cons
  	bool decorated = false;
  
  #ifdef LIBDECOR_ENABLED
@@ -11,7 +38,7 @@
  		ws.libdecor_frame = libdecor_decorate(libdecor_context, ws.wl_surface, (struct libdecor_frame_interface *)&libdecor_frame_interface, &ws);
  		libdecor_frame_map(ws.libdecor_frame);
  
-@@ -4682,7 +4684,12 @@
+@@ -4692,7 +4694,12 @@ void WaylandThread::window_start_drag(DisplayServerEnums::WindowID p_window_id)
  	WindowState &ws = windows[p_window_id];
  	SeatState *ss = wl_seat_get_seat_state(wl_seat_current);
  
@@ -25,7 +52,7 @@
  		xdg_toplevel_move(ws.xdg_toplevel, ss->wl_seat, ss->pointer_data.button_serial);
  	}
  
-@@ -4698,7 +4705,12 @@
+@@ -4708,7 +4715,12 @@ void WaylandThread::window_start_resize(DisplayServerEnums::WindowResizeEdge p_e
  	WindowState &ws = windows[p_window];
  	SeatState *ss = wl_seat_get_seat_state(wl_seat_current);
  
@@ -39,26 +66,3 @@
  		xdg_toplevel_resize_edge edge = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
  		switch (p_edge) {
  			case DisplayServerEnums::WINDOW_EDGE_TOP_LEFT: {
---- a/platform/linuxbsd/wayland/display_server_wayland.cpp
-+++ b/platform/linuxbsd/wayland/display_server_wayland.cpp
-@@ -875,7 +875,6 @@
- 			wayland_thread.window_set_min_size(p_window_id, wd.min_size);
- 			wayland_thread.window_set_max_size(p_window_id, wd.max_size);
- 			wayland_thread.window_set_app_id(p_window_id, _get_app_id_from_context(context));
--			wayland_thread.window_set_borderless(p_window_id, window_get_flag(DisplayServerEnums::WINDOW_FLAG_BORDERLESS, p_window_id));
- 
- 			// Since it can't have a position. Let's tell the window node the news by
- 			// sending the actual rect to it.
-@@ -903,6 +902,12 @@
- 			_send_window_event(DisplayServerEnums::WINDOW_EVENT_FORCE_CLOSE, p_window_id);
- 
- 			return;
-+		}
-+
-+		// libdecor needs a configured content size before hiding its frame.
-+		// Apply the preference before attaching the first visible buffer.
-+		if (!window_get_flag(DisplayServerEnums::WINDOW_FLAG_POPUP_WM_HINT, p_window_id)) {
-+			wayland_thread.window_set_borderless(p_window_id, window_get_flag(DisplayServerEnums::WINDOW_FLAG_BORDERLESS, p_window_id));
- 		}
- 
- 		// NOTE: The XDG shell protocol is built in a way that causes the window to

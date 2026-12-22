@@ -22,6 +22,15 @@ pub fn handles(method: &str) -> bool {
     )
 }
 
+pub(super) fn automatic_name<'a>(
+    panes: &[&crate::session::Session],
+    directories: impl IntoIterator<Item = &'a std::path::Path>,
+) -> Option<String> {
+    let home = panes.first().and_then(|p| p.home_directory())
+        .filter(|home| panes.iter().all(|p| p.home_directory() == Some(*home)));
+    graffitty_workspace_core::session::automatic_name(directories, home)
+}
+
 pub fn description(server: &Server, key: &str) -> Value {
     let info = server.workspaces.info(key);
     let panes: Vec<_> = server
@@ -45,14 +54,7 @@ pub fn description(server: &Server, key: &str) -> Value {
             let directories: Vec<_> = panes.iter()
                 .filter(|s| !server.filetrees.active.contains_key(&s.id))
                 .filter_map(|s| s.cwd()).collect();
-            let home = panes
-                .first()
-                .and_then(|p| p.home_directory())
-                .filter(|home| panes.iter().all(|p| p.home_directory() == Some(*home)));
-            entry.1 = graffitty_workspace_core::session::automatic_name(
-                directories.iter().map(|p| p.as_path()),
-                home,
-            );
+            entry.1 = automatic_name(&panes, directories.iter().map(|p| p.as_path()));
             entry.0 = std::time::Instant::now();
         }
         entry.1.clone()
@@ -71,7 +73,7 @@ pub fn description(server: &Server, key: &str) -> Value {
     let agents = agents(server, key);
     let tree = agent_tree(server, key, &agents);
     json!({"id":info.id.to_string(), "name":info.name, "automatic_name":automatic,
-        "windows":tabs.len(), "panes":panes.len(), "attached":server.frontend.has_owner(key),
+        "windows":tabs.len(), "panes":panes.len(), "attached":server.frontend.has_owner(key) || server.viewer_workspaces.values().any(|shown| shown == key),
         "agents":agents, "agent_tree":tree})
 }
 

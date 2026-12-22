@@ -14,34 +14,54 @@ import java.lang.reflect.Method;
 
 /**
  * OS adapter only: Android's own selection handles, Copy toolbar and clipboard
- * over Godot's read-only text.
+ * over the app's read-only text (Godot's, or GPUI's through a Sink).
  *
  * The view never scrolls or stretches by itself. A vertical finger drag is
- * reported to Godot, whose shared rubber band (Rust) answers with the offset
+ * reported to the app, whose shared rubber band (Rust) answers with the offset
  * and pull to draw, so dialog text moves exactly like every other list.
  * All methods may be called from any thread.
  */
 public final class NativeSelectableText {
+    /** Where the view reports finger drags and its text's height. */
+    public interface Sink {
+        /** A finger went "down", moved by `dy` pixels ("move"), or went "up" or "cancel". */
+        void touch(String kind, float dy);
+        void contentHeight(int height);
+    }
+
     private final Activity activity;
-    private final long receiver;
-    private final Method callback;
+    private final Sink sink;
     private Frame frame;
     private TextView label;
     private String text = "";
     private boolean disposed;
 
+    /** The Godot client: reports go to the object `receiver` through GodotLib.calldeferred. */
     public NativeSelectableText(Activity activity, long receiver, int accent) throws Exception {
+        this(activity, godot(receiver), accent);
+    }
+
+    public NativeSelectableText(Activity activity, Sink sink, int accent) {
         this.activity = activity;
-        this.receiver = receiver;
-        callback = Class.forName("org.godotengine.godot.GodotLib")
-            .getMethod("calldeferred", long.class, String.class, Object[].class);
+        this.sink = sink;
         activity.runOnUiThread(() -> create(accent));
     }
 
-    private void notifyGodot(String method, Object... args) {
-        if (disposed) return;
-        try { callback.invoke(null, receiver, method, args); }
-        catch (Exception error) { throw new IllegalStateException("Native text callback", error); }
+    private static Sink godot(long receiver) throws Exception {
+        Method callback = Class.forName("org.godotengine.godot.GodotLib")
+            .getMethod("calldeferred", long.class, String.class, Object[].class);
+        return new Sink() {
+            private void call(String method, Object... args) {
+                try { callback.invoke(null, receiver, method, args); }
+                catch (Exception error) { throw new IllegalStateException("Native text callback", error); }
+            }
+            public void touch(String kind, float dy) { call("_native_touch", kind, dy); }
+            public void contentHeight(int height) { call("_native_content_height", height); }
+        };
+    }
+
+    private void touch(String kind, float dy) {
+        if (!disposed) sink.touch(kind, dy);
     }
 
     private void create(int accent) {
@@ -59,7 +79,7 @@ public final class NativeSelectableText {
             }
         }
         label.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (bottom - top != oldBottom - oldTop) notifyGodot("_native_content_height", bottom - top);
+            if (!disposed && bottom - top != oldBottom - oldTop) sink.contentHeight(bottom - top);
         });
         frame.addView(label, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         View surface = activity.getWindow().getDecorView().findViewById(android.R.id.content);
@@ -146,11 +166,11 @@ public final class NativeSelectableText {
                     downAt = event.getDownTime();
                     dragging = false;
                     // A finger on gliding text stops it.
-                    notifyGodot("_native_touch", "down", 0.0f);
+                    touch("down", 0.0f);
                     return false;
                 case MotionEvent.ACTION_MOVE: {
                     if (dragging) {
-                        notifyGodot("_native_touch", "move", event.getY() - lastY);
+                        touch("move", event.getY() - lastY);
                         lastY = event.getY();
                         return true;
                     }
@@ -162,7 +182,7 @@ public final class NativeSelectableText {
                     dragging = true;
                     // Start from the slop edge so crossing it does not jump.
                     lastY = startY + Math.signum(dy) * slop;
-                    notifyGodot("_native_touch", "move", event.getY() - lastY);
+                    touch("move", event.getY() - lastY);
                     lastY = event.getY();
                     getParent().requestDisallowInterceptTouchEvent(true);
                     return true;
@@ -171,7 +191,7 @@ public final class NativeSelectableText {
                 case MotionEvent.ACTION_CANCEL: {
                     boolean owned = dragging;
                     dragging = false;
-                    if (downAt != -1) notifyGodot("_native_touch", event.getActionMasked() == MotionEvent.ACTION_UP ? "up" : "cancel", 0.0f);
+                    if (downAt != -1) touch(event.getActionMasked() == MotionEvent.ACTION_UP ? "up" : "cancel", 0.0f);
                     downAt = -1;
                     return owned;
                 }

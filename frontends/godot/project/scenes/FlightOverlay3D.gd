@@ -11,6 +11,7 @@ extends Node
 const Pieces := preload("res://scenes/CellShatter.gd")
 const FOV := 40.0
 const DISTANCE := 10.0
+const MOBILE_PIXEL_BUDGET := 1_500_000.0
 
 ## Holds the overlay above the workspace canvas, inside its clip.
 var clip: Control
@@ -24,11 +25,22 @@ func _init(workspace_clip: Control) -> void:
 	clip = workspace_clip
 
 
+## Cap the transient 3D overlay's backing target on mobile while preserving
+## aspect ratio so screen-space projection stays 1:1 with the 2D canvas.
+static func overlay_size(viewport_pixels: Vector2i, mobile := OS.has_feature("android") or OS.has_feature("ios")) -> Vector2i:
+	var extent := Vector2(viewport_pixels.max(Vector2i.ONE))
+	if not mobile: return Vector2i(extent)
+	var area := extent.x * extent.y
+	if area <= MOBILE_PIXEL_BUDGET: return Vector2i(extent)
+	var scale := sqrt(MOBILE_PIXEL_BUDGET / area)
+	return Vector2i((extent * scale).round()).max(Vector2i.ONE)
+
+
 ## The 3D root for a transition's pieces. Pair every call with `release`.
 func acquire() -> SubViewport:
 	_users += 1
 	if viewport == null:
-		viewport = _make_viewport(Vector2i(get_viewport().size).max(Vector2i.ONE))
+		viewport = _make_viewport(overlay_size(get_viewport().size))
 		camera = viewport.get_child(0)
 		add_child(viewport)
 		view = TextureRect.new()
@@ -56,7 +68,7 @@ func release() -> void:
 ## Follow window resizes and the workspace clip. Call once per frame.
 func sync() -> void:
 	if viewport == null: return
-	var pixels := Vector2i(get_viewport().size).max(Vector2i.ONE)
+	var pixels := overlay_size(get_viewport().size)
 	if viewport.size != pixels: viewport.size = pixels
 	view.position = -clip.position
 	view.size = get_viewport().get_visible_rect().size

@@ -174,6 +174,44 @@ mod tests {
     }
 
     #[test]
+    fn restored_empty_shell_manifest_yields_builtin_ports_once_discovered_as_codex() {
+        let mut source = Graph::default();
+        for id in 1..=3 { source.add(id, format!("Pane {id}")); }
+        source.dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","pid":2})).unwrap();
+        source.dispatch(3, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":3})).unwrap();
+        source.dispatch(3, "agent.register", &json!({"inputs":[],"outputs":[]})).unwrap();
+        let saved = source.checkpoint();
+        let saved_node = |key: &str| saved["nodes"].as_array().unwrap().iter().find(|n| n["node"] == key).unwrap().clone();
+        assert_eq!(saved_node("t1")["manifest"], json!({"inputs":[],"outputs":[]}), "An unwired shell saves no ports");
+        let mut target = Graph::default();
+        for id in [10, 20, 30] { target.add(id, "New shell".into()); }
+        let ids = HashMap::from([("t1".into(), "t10".into()), ("t2".into(), "t20".into()), ("t3".into(), "t30".into())]);
+        target.restore_checkpoint(&saved, &ids).unwrap();
+        assert_eq!(target.nodes["t10"]["manifest"], json!({"name":"","inputs":[],"outputs":[]}));
+        // Discovery changes the provider without a lifecycle hook clearing the manifest.
+        target.observe_agent(10, &json!({"provider":"codex","status":"idle"}));
+        target.observe_agent(20, &json!({"provider":"claude","status":"idle"}));
+        target.dispatch(30, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":30})).unwrap();
+        assert_eq!(target.nodes["t10"]["provider"], "codex");
+        let send = target.dispatch(10, "graph.connect", &json!({"from":"t10","to":"t20","send":true})).unwrap();
+        assert_eq!((send["from_port"].clone(), send["to_port"].clone()), (json!("send"), json!("in")));
+        let turn = target.dispatch(10, "graph.connect", &json!({"from":"t10","to":"t20","turn_completed":true})).unwrap();
+        assert_eq!(turn["from_port"], "turn_completed");
+        assert!(target.edges.contains_key("t10/send>t20/in") && target.edges.contains_key("t10/turn_completed>t20/in"));
+        let snapshot = target.snapshot();
+        let node = |key: &str| snapshot["nodes"].as_array().unwrap().iter().find(|n| n["node"] == key).unwrap().clone();
+        let ids_of = |ports: &Value| ports.as_array().unwrap().iter().map(|p| p["id"].clone()).collect::<Vec<_>>();
+        assert_eq!(ids_of(&node("t10")["manifest"]["outputs"]), ["read", "send", "turn_completed", "waiting", "error"]);
+        // The custom node's intentionally empty ports survive the same restore.
+        assert!(ids_of(&node("t30")["manifest"]["inputs"]).is_empty());
+        assert!(ids_of(&node("t30")["manifest"]["outputs"]).is_empty());
+        assert!(target.dispatch(20, "graph.connect", &json!({"from":"t20","to":"t30","send":true})).is_err());
+        let resaved = target.checkpoint();
+        let resaved_codex = resaved["nodes"].as_array().unwrap().iter().find(|n| n["node"] == "t10").unwrap();
+        assert_eq!(ids_of(&resaved_codex["manifest"]["outputs"]), ["read", "send", "turn_completed", "waiting", "error"]);
+    }
+
+    #[test]
     fn restores_ports_and_connection_options_with_new_ids_without_replaying_work() {
         let mut source = Graph::default();
         for id in [1, 2] {

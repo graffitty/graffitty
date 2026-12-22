@@ -167,6 +167,13 @@ impl AgentAttention {
         json!(self.effective(&attention))
     }
 
+    /// `project_attention` without settling receipts: a read this client
+    /// already sent counts as seen.
+    pub fn projected_attention(&self, value: &Value) -> Value {
+        let Ok(Some(attention)) = serde_json::from_value::<Option<ServerAttention>>(value.clone()) else { return Value::Null; };
+        json!(self.effective(&attention))
+    }
+
     /// Retryable receipts for current, matching, unread server events only.
     /// Reading this queue never consumes it; only server evidence settles it.
     pub fn acknowledgements(&self) -> Value {

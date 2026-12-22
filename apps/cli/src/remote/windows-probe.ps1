@@ -10,7 +10,8 @@ if (Test-Path -LiteralPath $candidate -PathType Leaf) {
 
 # A live custom binary can be outside the release installation. A lock
 # violation on the first byte also detects gft's exclusive whole-file lock.
-$state = Join-Path $env:LOCALAPPDATA 'graffitty\state'
+$base = if ($env:XDG_STATE_HOME -and ($env:XDG_STATE_HOME -match '^(?:[A-Za-z]:[\\/]|[\\/]{2})')) { $env:XDG_STATE_HOME } else { $env:LOCALAPPDATA }
+$state = Join-Path $base 'graffitty'
 $descriptor = Join-Path $state 'server.json'
 $lockFile = Join-Path $state 'server.lock'
 if ([IO.File]::Exists($descriptor) -and [IO.File]::Exists($lockFile)) {

@@ -30,6 +30,16 @@ impl IRefCounted for ScenePanePhysics {
 #[godot_api]
 impl ScenePanePhysics {
     #[func]
+    fn constrain_floating(pane: Rect2, bounds: Rect2, overview: bool, controls: f32) -> Rect2 {
+        gdrect(physics::constrain_floating(
+            rect(pane),
+            rect(bounds),
+            overview,
+            controls,
+        ))
+    }
+
+    #[func]
     fn reset(&mut self) {
         self.simulation.reset();
     }
@@ -111,7 +121,7 @@ impl ScenePanePhysics {
                             .to(),
                     )
                 } else {
-                    physics::reachable(r, area)
+                    physics::constrain_floating(r, area, false, physics::DEFAULT_CONTROLS)
                 }
             });
         let mut d = VarDictionary::new();

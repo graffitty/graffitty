@@ -197,17 +197,13 @@ func cycle(step: int) -> void:
 		text = str(rows[selected].candidate.label)
 
 
-## The row Enter runs: the explicit selection, else the top row when it
-## matched at least as a substring.
-##
-## A fuzzy-only top row needs Tab or the arrows first, so Enter never runs a
-## command the user did not spell out.
+## The row Enter runs: the explicit selection, else the top match.
 func accepted() -> Dictionary:
 	if _chosen_lost:
 		return {}
 	if selected >= 0 and selected < rows.size():
 		return rows[selected]
-	if not query.is_empty() and not rows.is_empty() and int(rows[0].tier) <= Tier.SUBSTRING:
+	if not query.is_empty() and not rows.is_empty():
 		return rows[0]
 	return {}
 
@@ -219,8 +215,6 @@ func status() -> String:
 		return ""
 	if rows.is_empty():
 		return "No matches"
-	if accepted().is_empty():
-		return "Only fuzzy matches: Tab to choose"
 	return ""
 
 
@@ -605,13 +599,14 @@ func _commands() -> Array[Dictionary]:
 			})
 	var Actions := preload("res://scenes/HostActions.gd")
 	for action in Actions.names():
+		if action == "ToggleDictation" and preload("res://scenes/input/InteractionProfile.gd").touch_controls(): continue
 		if names.has(action) or action in Actions.PARAMETERIZED:
 			continue
 		names[action] = true
 		var entry := {"label": action, "action": action}
 		# Listed once typed, like the empty line's menu commands would crowd out.
 		result.append({
-			"kind": "command", "entry": entry, "label": action, "title": Actions.title(action),
+			"kind": "command", "entry": entry, "label": action, "title": tr("Dictation") if action == "ToggleDictation" else Actions.title(action),
 			"detail": _shortcut_text(entry), "checked": false, "hidden": false, "alias": true,
 		})
 	return result

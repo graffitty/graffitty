@@ -48,7 +48,7 @@ func run() -> void:
 	await create_timer(0.2).timeout
 	check(world.navigation_camera_active and world.navigation_camera.tilt.length() > 0.001, "GUI typing activates tilt outside Main View")
 	check(not resting_basis.is_equal_approx(world.cam.global_basis), "GUI typing tilts the rendered camera")
-	check(resting_corner.distance_to(view.view_point(view.content_rect().position)) > 0.1, "Main Area corner moves with the typing camera")
+	check(resting_corner.distance_to(view.view_point(view.content_rect().position)) > 0.1, "Main View corner moves with the typing camera")
 	(await capture()).save_png(evidence.path_join("typing.png"))
 	world.set_process(false)
 	world.fx_enabled = true

@@ -4,6 +4,7 @@ extends RefCounted
 var client: Node
 var window: Window
 var parked := false
+var _retained_parent := false
 var connections: Array[Dictionary] = []
 var process_mode: int
 var disable_3d: bool
@@ -12,10 +13,16 @@ var connection_process_mode: int
 static func owner_of(host: Node) -> Node:
 	return host.get_meta("desktop_client") if host.has_meta("desktop_client") else host.get_parent()
 
+## Standalone terminal hosts can be direct children of a Window.
+static func client_of(host: Node) -> Node:
+	var owner := owner_of(host)
+	return owner if is_instance_valid(owner) and "host" in owner and "connection" in owner else null
+
 func park(source: Node, retain_parent := false) -> void:
 	if parked: return
 	client = source
 	parked = true
+	_retained_parent = retain_parent
 	var host: Node = client.host
 	window = client.get_window()
 	if is_instance_valid(host):
@@ -60,14 +67,16 @@ func park(source: Node, retain_parent := false) -> void:
 func restore(target: Window, refresh := true) -> bool:
 	if not parked or not is_instance_valid(client): return false
 	var saved: Node = client
+	var kept_parent := _retained_parent
 	parked = false
+	_retained_parent = false
 	window = target
 	var host: Node = saved.host
 	if is_instance_valid(host):
 		host.moving_window = true
 		host.world_viewport.set_block_signals(true)
 	saved.moving_presentation = true
-	if saved.get_parent() != window: saved.reparent(window)
+	if not kept_parent and saved.get_parent() != window: saved.reparent(window)
 	saved.moving_presentation = false
 	if is_instance_valid(host):
 		host.world_viewport.set_block_signals(false)
@@ -77,7 +86,7 @@ func restore(target: Window, refresh := true) -> bool:
 		if entry.callable.is_valid() and not window.is_connected(entry.signal, entry.callable):
 			window.connect(entry.signal, entry.callable, entry.flags)
 	connections.clear()
-	if not window.close_requested.is_connected(saved.request_close_window): window.close_requested.connect(saved.request_close_window)
+	if not saved.get("federated") and not window.close_requested.is_connected(saved.request_close_window): window.close_requested.connect(saved.request_close_window)
 	saved.process_mode = process_mode
 	saved.connection.process_mode = connection_process_mode
 	if window.has_meta("desktop_world"): saved.settings.startup_world = window.get_meta("desktop_world")

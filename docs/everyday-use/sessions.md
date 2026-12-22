@@ -5,7 +5,9 @@ Use separate sessions for different projects or tasks.
 
 ## Switch sessions
 
-Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → All Sessions…** to see sessions on this computer and connected servers.
+Choose **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Sessions Panel** or **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Sessions Panel** to see sessions on this computer and connected servers.
+Both menus show a checkmark while the panel is open. Choose either entry again to close it.
+
 Select a row to highlight it immediately; the panel shows a message only if the
 switch fails. The transition starts from the session you were viewing, and the
 other sessions keep running.
@@ -15,7 +17,7 @@ other sessions keep running.
 Clicking × in a connected window offers **Detach**, which closes the window
 and keeps its session and programs running. A window connected directly to
 the local server also offers **Kill Server**.
-Reopen the session from **All Sessions…** to continue where you left off.
+Select the session in the Sessions panel to continue where you left off.
 
 Detached programs still depend on the server computer staying awake and running.
 A reboot ends them.

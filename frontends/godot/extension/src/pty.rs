@@ -2,7 +2,7 @@
 //! gft; this adapter cannot start an in-process shell.
 use std::{cell::RefCell, rc::Rc};
 use godot::builtin::Callable;
-use crate::input_delivery::InputDelivery;
+use graffitty_client_core::input_delivery::InputDelivery;
 use std::time::Instant;
 
 pub enum Drained { Data, Empty, Eof }

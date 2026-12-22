@@ -24,14 +24,12 @@
 //! Recover loss in this order:
 //!
 //! 1. Rebuild missing shards from 20% parity, with at least two parity
-//!    shards per frame. This avoids a round trip, as in GameStream's Sunshine,
-//!    Wolf, and Moonshine hosts and Moonlight clients.
+//!    shards per frame. Local recovery avoids a round trip.
 //! 2. If parity is insufficient, send RTCP-style generic NACKs (RFC 4585) in
 //!    encrypted feedback for the remaining data shards or a whole frame.
 //!    The sender retransmits what it still holds.
 //! 3. Abandon an incomplete frame if recovery fails. The decoder sees a
-//!    sequence gap and requests a keyframe over the WebSocket, like a
-//!    GameStream IDR request.
+//!    sequence gap and requests a keyframe over the WebSocket.
 use graffitty_remote_auth::{DATAGRAM_OVERHEAD, Datagram};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -51,8 +49,7 @@ pub const FRAGMENT_DATA: usize = MAX_DATAGRAM - RTP_HEADER - DATAGRAM_OVERHEAD -
 /// The WebSocket's own message limit.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024 + 64 * 1024;
 const MAX_FRAGMENTS: usize = MAX_MESSAGE.div_ceil(FRAGMENT_DATA);
-/// GameStream's defaults: Sunshine, Wolf and Moonshine send 20% parity, and
-/// Moonlight asks for at least two parity packets per frame.
+/// Send 20% parity with at least two parity shards per frame.
 pub const FEC_PERCENT: usize = 20;
 pub const MIN_PARITY: usize = 2;
 

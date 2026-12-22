@@ -51,12 +51,15 @@ func run() -> void:
 	await settle()
 	check(popup.list.selected == 12 and popup.list.scroll_vertical > 0, "Wheel scrolling advances the highlight and reveals it")
 	check(popup.visible and chosen.is_empty(), "Scrolling does not activate a tab")
-	pan(at, 0.4)
-	pan(at, 0.4)
+	var raw_points := OS.get_name() == "macOS" and int(Engine.get_version_info().hex) >= 0x040800
+	var partial := 14.0 if raw_points else 0.42
+	var reverse := -34.0 if raw_points else -1.02
+	pan(at, partial)
+	pan(at, partial)
 	check(popup.list.selected == 12, "Small trackpad deltas accumulate without skipping rows")
-	pan(at, 0.4)
+	pan(at, partial)
 	check(popup.list.selected == 13, "Accumulated trackpad scrolling moves the highlight")
-	pan(at, -1.0)
+	pan(at, reverse)
 	check(popup.list.selected == 12, "Reversing the gesture responds immediately")
 	await settle()
 	var offset: int = popup.list.scroll_vertical

@@ -1,5 +1,8 @@
 # Terminal host and worlds
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](../worlds-and-plugins/authoring-a-world.md).
+
 The host keeps sessions alive while worlds control presentation.
 For app controls, see [Tabs and panes](../../everyday-use/workspaces.md).
 
@@ -14,7 +17,7 @@ mise run dev -- --plugin=bistro
 | Option | Use |
 | --- | --- |
 | `--no-plugin` | Start Flat |
-| `--plugin=WORLD` | Load an installed world by id, or a `.pck` by path |
+| `--plugin=WORLD` | Load an installed world by id, or a world folder `<id>/` holding `<id>.pck` and `<id>.json`. A `.pck` path is rejected |
 | `--config=PATH` | Select client configuration |
 | `--bg`, `--opacity` | Override backdrop color and opacity |
 | `--motion-render-scale=1` | Keep full scenery resolution during motion |
@@ -41,7 +44,7 @@ See [plugin design](../worlds-and-plugins/design-plugins.md) and [world authorin
 
 ## Pack and load a world
 
-Follow [Publishing a world](../worlds-and-plugins/publishing-a-world.md).
+Follow [Test a Godot world pack](../worlds-and-plugins/godot-world-regression.md).
 Source launches load the same installed packs as the packaged app; they never
 load world files from the checkout.
 

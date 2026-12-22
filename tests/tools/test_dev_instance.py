@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["websocket-client>=1.8,<2"]
+# ///
 """Repeated dev launches create windows behind a single remote listener."""
 
 import json
@@ -15,7 +18,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / d) for d in ("tests/support",)]
 from e2e_server import PrivateServer
-from headless_remote_e2e import Client
 GODOT = (
     os.environ.get("GRAFFITTY_TEST_GODOT")
     or shutil.which("godot")
@@ -29,6 +31,8 @@ GODOT = (
 )
 class DevInstanceTests(unittest.TestCase):
     def test_new_windows_share_listener_and_restart_releases_lock(self):
+        from headless_remote_e2e import Client
+
         with tempfile.TemporaryDirectory(prefix="graffitty-dev-") as directory:
             root = Path(directory)
             env = {
@@ -67,7 +71,7 @@ class DevInstanceTests(unittest.TestCase):
             with PrivateServer(env, root, "/bin/sh") as owner, log.open("w") as output:
                 descriptor = owner.descriptor
                 # The app publishes its socket beside the server it presents.
-                activation = descriptor.parent / "dev-app.json"
+                activation = descriptor.parent / "godot-dev-app.json"
                 first = subprocess.Popen(
                     command,
                     cwd=ROOT,
@@ -84,7 +88,7 @@ class DevInstanceTests(unittest.TestCase):
                         time.sleep(0.05)
                     original = json.loads(descriptor.read_text())["remote"]
                     def sessions():
-                        result = subprocess.run([ROOT / "target/release/gft", "session", "list", "--json"], env=env, capture_output=True, text=True, timeout=10)
+                        result = subprocess.run([owner.binary, "session", "list", "--json"], env=env, capture_output=True, text=True, timeout=10)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         return json.loads(result.stdout)
                     # The app publishes its socket before its first window attaches.
@@ -184,7 +188,7 @@ class DevInstanceTests(unittest.TestCase):
                     self.assertEqual(attached.returncode, 0, attached.stderr + log.read_text())
                     self.assertEqual(len(sessions()), 3)
                     self.assertTrue(all(s["panes"] == 1 for s in sessions()))
-                    killed = subprocess.run([ROOT / "target/release/gft", "session", "kill", "-t", initial_sessions[0]["id"]],
+                    killed = subprocess.run([owner.binary, "session", "kill", "-t", initial_sessions[0]["id"]],
                                             env=env, capture_output=True, text=True, timeout=10)
                     self.assertEqual(killed.returncode, 0, killed.stderr)
                     # Killing the root window's session promotes a surviving

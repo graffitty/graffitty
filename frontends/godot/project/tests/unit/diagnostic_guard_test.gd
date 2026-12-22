@@ -27,6 +27,13 @@ func test_dismissed_messages_do_not_return_with_new_ones() -> void:
 	panel.add_child(panel.panel)
 	panel.panel.add_child(panel.messages)
 	var previous := Diagnostics.history.duplicate(true)
+	Diagnostics.history.clear()
+	panel.refresh()
+	expect(not panel.panel.visible, "Empty history stays hidden at startup")
+	panel.show_history()
+	expect(panel.panel.visible and panel.messages.text == "", "Messages opens with empty history")
+	panel.dismiss_messages()
+	expect(not panel.panel.visible, "Empty history can be dismissed")
 	var entry := func(message: String) -> Dictionary:
 		return {"message": message, "file": "test.gd", "line": 1, "warning": false}
 	Diagnostics.history.assign([entry.call("Old failure")])
@@ -40,9 +47,15 @@ func test_dismissed_messages_do_not_return_with_new_ones() -> void:
 	var shown: String = panel.messages.text
 	expect(panel.panel.visible and "New failure" in shown, "A later error opens the panel")
 	expect("Old failure" not in shown, "A dismissed error does not return with a later one")
+	panel.dismiss_messages()
+	expect(not panel.panel.visible, "Dismiss closes the new alert")
 	panel.show_history()
 	shown = panel.messages.text
 	expect("Old failure" in shown and "New failure" in shown, "Messages still lists the whole history")
+	panel.dismiss_messages()
+	expect(not panel.panel.visible, "Dismiss closes the full history")
+	panel.show_history()
+	expect("Old failure" in panel.messages.text, "Reopening restores dismissed messages")
 	panel.dismiss_messages()
 	Diagnostics.history.assign([entry.call("After trimming")])
 	panel.refresh()

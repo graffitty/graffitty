@@ -2,6 +2,8 @@ extends Node
 ## Shared overflow, new-tab placement and searchable chooser for workspace and
 ## browser tabs. Owners supply metadata and selection actions, not layout rules.
 const ActionStyle := preload("res://scenes/TabActionStyle.gd")
+const ALL_TABS_PATH := "M4 6 8 10 12 6"
+const NEW_TAB_PATH := "M8 3v10M3 8h10"
 const ACTION_SIZE := 28.0
 const ACTION_GAP := 8.0
 var back: Button
@@ -41,8 +43,8 @@ func configure(parent: Control, strip: Control, refresh: Callable) -> void:
 	menu.visibility_changed.connect(func():
 		if menu.visible: timer.start()
 		else: timer.stop())
-	ActionStyle.apply(all_tabs, "M4 6 8 10 12 6", 8)
-	ActionStyle.apply(tabs.plus, "M8 3v10M3 8h10", 14)
+	ActionStyle.apply(all_tabs, ALL_TABS_PATH, 8)
+	ActionStyle.apply(tabs.plus, NEW_TAB_PATH, 14)
 	previous_tabs.pressed.connect(func(): tabs.scroll_horizontal -= int(tabs.size.x * 0.7))
 	next_tabs.pressed.connect(func(): tabs.scroll_horizontal += int(tabs.size.x * 0.7))
 	all_tabs.pressed.connect(toggle)
@@ -77,31 +79,33 @@ func layout(left: float, right: float, top_inset: float) -> void:
 	if back != null: left += button_width
 	group.custom_minimum_size.x = left + right + button_width * 2
 	var available := maxf(0.0, group.size.x - left - right - button_width * 2)
-	var count: int = tabs.tab_count + (1 if tabs.external_drop_hint >= 0 else 0) - (
-		1 if tabs._drag_external else 0
-	)
-	var minimum: float = maxf(
-		tabs.minimum_tab_width,
-		tabs
-		.get_theme_font("font")
-		.get_string_size(str(maxi(count, 1)), HORIZONTAL_ALIGNMENT_LEFT, -1, tabs.get_theme_font_size(
-			"font_size"
-		))
-		.x
-		+ 8,
-	)
-	if not tabs.compact_tabs: minimum = tabs.minimum_tab_width
-	var overflow := count * (minimum + 3.0) > available
+	var real_count: int = tabs.tab_count - (1 if tabs._drag_external else 0)
+	var compact_ordinal := -1.0
+	if tabs.compact_tabs:
+		var ordinal_count: int = real_count + (1 if tabs.external_drop_hint >= 0 else 0)
+		compact_ordinal = tabs.get_theme_font("font").get_string_size(
+			str(maxi(ordinal_count, 1)), HORIZONTAL_ALIGNMENT_LEFT, -1, tabs.get_theme_font_size("font_size")
+		).x
+	var touch := preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 	var navigation_width := 0.0
 	for button in [previous_tabs, next_tabs]:
-		button.visible = overflow
-		if overflow:
-			navigation_width += maxf(28.0, button.get_combined_minimum_size().x)
-	var width := minf(
-		maxf(0.0, available - navigation_width),
-		count * (tabs.maximum_tab_width + 3.0),
+		navigation_width += maxf(28.0, button.get_combined_minimum_size().x)
+	var strip_layout: Dictionary = tabs._tab_strip_core.layout(
+		available,
+		real_count,
+		tabs.external_drop_hint,
+		tabs.minimum_tab_width,
+		tabs.maximum_tab_width,
+		compact_ordinal,
+		touch,
+		navigation_width,
+		tabs._closing_available,
 	)
-	width = tabs.constrained_width(width)
+	var overflow: bool = bool(strip_layout.overflow)
+	for button in [previous_tabs, next_tabs]:
+		button.visible = overflow
+	var width: float = float(strip_layout.strip_width)
+	var strip_available: float = float(strip_layout.strip_available)
 	# Buttons can grow past 32 points to fit the theme's font and margins.
 	# Leave space above them and join their bottom edge directly to the world.
 	var tab_height := 34.0
@@ -118,7 +122,11 @@ func layout(left: float, right: float, top_inset: float) -> void:
 	tabs.position = Vector2(left + button_width, tab_y)
 	# TabContainer keeps its animated trailing edge visible during removal;
 	# reducing the viewport to the final tab count would cut off the closing tab.
-	var viewport_width := maxf(width, minf(maxf(0.0, available - navigation_width), tabs.animated_width()))
+	var viewport_width: float = tabs._tab_strip_core.animated_viewport_width(
+		width,
+		strip_available,
+		tabs.animated_width(),
+	)
 	tabs.size = Vector2(viewport_width, tab_height)
 	tabs.plus.size = Vector2.ONE * ACTION_SIZE
 	tabs.place_plus(Vector2(tabs.position.x + width + ACTION_GAP * 0.5, action_y))

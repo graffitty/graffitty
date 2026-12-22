@@ -152,17 +152,142 @@ pub(crate) fn codex_identity(paths: &[PathBuf]) -> Value {
     result
 }
 
+/// Whether a thread's rollout is already on disk, as far as a bounded walk can tell.
+#[derive(Debug, PartialEq)]
+enum OnDisk { Exists, Absent, Uncertain }
+
+/// Directory entries a single check may read before it gives up as uncertain.
+const ROLLOUT_WALK_LIMIT: usize = 50_000;
+
+/// Looks for any `*-<id>.jsonl` under `<home>/sessions` (Codex nests them as
+/// `YYYY/MM/DD`) and `<home>/archived_sessions`. Only a complete walk is
+/// `Absent`: an error, a symlink, deeper nesting or the entry limit is `Uncertain`.
+fn rollout_on_disk(home: &Path, id: &str, limit: usize) -> OnDisk {
+    if !home.is_dir() { return OnDisk::Uncertain; }
+    let suffix = format!("-{id}.jsonl");
+    let mut read = 0;
+    for top in ["sessions", "archived_sessions"] {
+        let mut dirs = vec![(home.join(top), 0)];
+        while let Some((dir, depth)) = dirs.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if depth == 0 && error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return OnDisk::Uncertain,
+            };
+            for entry in entries {
+                let Ok(entry) = entry else { return OnDisk::Uncertain };
+                read += 1;
+                if read > limit { return OnDisk::Uncertain; }
+                if entry.file_name().to_string_lossy().ends_with(&suffix) { return OnDisk::Exists; }
+                let Ok(kind) = entry.file_type() else { return OnDisk::Uncertain };
+                if kind.is_symlink() || (kind.is_dir() && depth >= 3) { return OnDisk::Uncertain; }
+                if kind.is_dir() { dirs.push((entry.path(), depth + 1)); }
+            }
+        }
+    }
+    OnDisk::Absent
+}
+
+/// The unwritten marker for a thread whose home was checked, so the rollout
+/// that appears later can be tied to that check.
+fn unwritten_embedded_turn(home: &str) -> Value {
+    let mut turn = crate::codex_discovery::unwritten_turn();
+    turn["provider_home"] = json!(home);
+    turn
+}
+
+/// Replaces a marker whose proof no longer holds: the rollout is on disk but
+/// not open, or the check was incomplete. The server keeps an absent field.
+fn retired_embedded_turn(home: &str) -> Value {
+    let mut turn = unwritten_embedded_turn(home);
+    turn[crate::codex_discovery::BEFORE_ROLLOUT] = json!(false);
+    turn
+}
+
+/// A marker proves an empty thread only for the process sampled. The same
+/// thread resumed by a new process has its history on disk.
+fn own_marker(turn: &Value, p: &crate::sessions::Process) -> bool {
+    turn["pid"] == json!(p.pid) && turn["started"] == json!(p.started)
+}
+
+/// Ties a reported marker to the sampled process (see `own_marker`).
+fn stamp_marker(discovered: &mut Value, p: &crate::sessions::Process) {
+    if crate::codex_discovery::rollout_marker(&discovered["observed_turn"]) {
+        discovered["observed_turn"]["pid"] = json!(p.pid);
+        discovered["observed_turn"]["started"] = json!(p.started);
+    }
+}
+
+/// The scan root without another process's marker or the attachment it began.
+fn process_root(root: &Value, p: &crate::sessions::Process) -> Value {
+    let mut root = root.clone();
+    if crate::codex_discovery::rollout_marker(&root["observed_turn"]) && !own_marker(&root["observed_turn"], p)
+        && let Some(fields) = root.as_object_mut() {
+        fields.remove("observed_turn");
+        fields.remove("rollout_scan");
+    }
+    root
+}
+
+/// Keeps only the read position of an attachment that follows a marker. The
+/// server compares the turn with the marker, so a turn ID would make the
+/// latest historical turn look new; its failure would be delivered.
+fn position_only(lifecycle: &mut Value) {
+    let Some(turn) = lifecycle["observed_turn"].as_object() else { return };
+    let mut cursor = json!({"rollout_offset":turn.get("rollout_offset").cloned().unwrap_or(json!(0))});
+    if turn.get("skip_record") == Some(&json!(true)) { cursor["skip_record"] = json!(true); }
+    lifecycle["observed_turn"] = cursor;
+    lifecycle["turn_outcomes"] = json!([]);
+    lifecycle.as_object_mut().unwrap().remove("completion_checkpoint");
+}
+
 fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
+    use crate::codex_discovery::{before_rollout, rollout_marker};
     let mut result = codex_identity(paths);
+    let Some(id) = result["session_id"].as_str().map(str::to_owned) else { return result };
+    let home = result["provider_home"].as_str().unwrap_or_default().to_owned();
+    let same_thread = root["session_id"] == id.as_str();
+    // A long turn can put its start outside the bounded text preview.
+    // Reconstruct lifecycle facts independently, including after restart.
+    let baseline = root.get("rollout_scan").filter(|scan| scan.is_object()).or(root.get("observed_turn"))
+        .filter(|_| same_thread);
+    let marker = root.get("observed_turn").filter(|turn| same_thread && rollout_marker(turn));
+    // A previous sample of this thread checked this home and found no rollout.
+    let unwritten = marker.is_some_and(|turn| before_rollout(turn) && turn["provider_home"] == home.as_str());
     if let Some(path) = result["transcript_path"].as_str().map(PathBuf::from) {
-        let id = &result["session_id"];
-        // A long turn can put its start outside the bounded text preview.
-        // Reconstruct lifecycle facts independently, including after restart.
-        let baseline = root.get("rollout_scan").filter(|scan| scan.is_object()).or(root.get("observed_turn"))
-            .filter(|_| &root["session_id"] == id);
-        match codex_lifecycle(&path, baseline) {
-            Ok(lifecycle) => result.as_object_mut().unwrap().extend(lifecycle.as_object().unwrap().clone()),
-            Err(error) => result["discovery_note"] = json!(error.to_string()),
+        if unwritten {
+            // Every record is new, but the server ignores outcomes in the sample
+            // whose transcript path changed. Report the path, status and a cursor
+            // at the start now; the next sample reads the turns from there.
+            match codex_lifecycle(&path, Some(&json!({"rollout_offset":0}))) {
+                Ok(lifecycle) => {
+                    for key in ["status", "status_at"] {
+                        if let Some(value) = lifecycle.get(key) { result[key] = value.clone(); }
+                    }
+                }
+                Err(error) => result["discovery_note"] = json!(error.to_string()),
+            }
+            result["observed_turn"] = json!({"rollout_offset":0});
+            result["rollout_scan"] = Value::Null;
+            result["turn_outcomes"] = json!([]);
+        } else {
+            match codex_lifecycle(&path, baseline) {
+                Ok(mut lifecycle) => {
+                    // A retired marker: the rollout predates this attachment.
+                    if marker.is_some() { position_only(&mut lifecycle); }
+                    result.as_object_mut().unwrap().extend(lifecycle.as_object().unwrap().clone());
+                }
+                Err(error) => result["discovery_note"] = json!(error.to_string()),
+            }
+        }
+    } else if unwritten || baseline.is_none() {
+        // Only the lock is open. A fresh thread writes its rollout with the
+        // first turn; a resumed one already has it on disk and must attach.
+        // Recheck while marked: a rollout written out of sight retires it.
+        match rollout_on_disk(Path::new(&home), &id, ROLLOUT_WALK_LIMIT) {
+            OnDisk::Absent => result["observed_turn"] = unwritten_embedded_turn(&home),
+            _ if unwritten => result["observed_turn"] = retired_embedded_turn(&home),
+            _ => {}
         }
     }
     result
@@ -174,7 +299,11 @@ pub fn scan(roots: &Value) -> Value {
     let mut result = serde_json::Map::new();
     let mut daemon_inventories = std::collections::HashMap::<PathBuf, std::result::Result<Vec<Value>, String>>::new();
     let baselines = roots.as_array().into_iter().flatten().filter_map(|root| {
-        Some((root["session_id"].as_str()?, root.get("observed_turn")?))
+        let turn = root.get("observed_turn")?;
+        // Another process's marker proves nothing about this one's thread.
+        if crate::codex_discovery::rollout_marker(turn) && !crate::sessions::foreground(integer(&root["pid"]).unwrap_or(-1), &table)
+            .is_some_and(|p| own_marker(turn, p)) { return None; }
+        Some((root["session_id"].as_str()?, turn))
     }).collect();
     for root in roots.as_array().into_iter().flatten() {
         let Some(p) = crate::sessions::foreground(integer(&root["pid"]).unwrap_or(-1), &table)
@@ -229,7 +358,7 @@ pub fn scan(roots: &Value) -> Value {
             }
         } else if kind == "codex" {
             let open_paths = crate::sessions::open_paths(p.pid);
-            let mut discovered = codex_files(&open_paths, root);
+            let mut discovered = codex_files(&open_paths, &process_root(root, p));
             if discovered.get("session_id").is_none() {
                 let ports = crate::codex_discovery::listener_ports(p.pid);
                 if !ports.is_empty() {
@@ -257,6 +386,7 @@ pub fn scan(roots: &Value) -> Value {
                     }
                 }
             }
+            stamp_marker(&mut discovered, p);
             state.as_object_mut().unwrap().extend(discovered.as_object().unwrap().clone());
         }
 
@@ -709,9 +839,10 @@ pub fn worker(request: &str) -> Result<Value> {
         "codex_cancel" => crate::codex_transport::cancel_queue(
             &v["target"], v["submission_id"].as_str(), v["event_id"].as_str().ok_or("Missing event ID")?,
         ),
-        "codex_queue" => crate::codex_transport::queue(
+        "codex_queue" => crate::codex_transport::deliver(
             &v["target"], v["text"].as_str().ok_or("Missing text")?,
             v["event_id"].as_str().ok_or("Missing event ID")?,
+            v["allow_queue"].as_bool().ok_or("Missing queue admission")?,
         ),
         "codex_completion" => codex_completion_response(
             Path::new(v["path"].as_str().ok_or("Missing transcript path")?), &v["target"],
@@ -809,14 +940,20 @@ mod codex_discovery_tests {
 
     #[test]
     fn claude_record_rejection_names_its_reason() {
+        // Each platform's own `procStart` form and one that is a tick later.
+        #[cfg(windows)]
+        let (started, start_ticks, own, other) = ("134421276226453209", None, "134421276226453209", "134421276226453210");
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let (started, start_ticks, own, other) = ("Wed Dec 9 06:09:37 2026", Some(43639), "43639", "43640");
+        #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+        let (started, start_ticks, own, other) = ("Wed Dec 9 06:09:37 2026", None, "Wed Dec  9 06:09:37 2026", "Wed Dec  9 06:09:38 2026");
         let p = crate::sessions::Process { pid: 7, parent: 1, group: 7, foreground: 7, tty: String::new(), state: "S".into(),
-            started: "Wed Dec 9 06:09:37 2026".into(), start_ticks: Some(43639), executable: "/opt/bin/claude".into() };
-        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"43639"}), &p), None);
-        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"Wed Dec  9 06:09:37 2026"}), &p), None);
+            started: started.into(), start_ticks, executable: "/opt/bin/claude".into() };
+        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":own}), &p), None);
         assert_eq!(claude_record_rejection(&json!({}), &p), None);
-        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":"43640"}), &p),
+        assert_eq!(claude_record_rejection(&json!({"pid":7,"procStart":other}), &p),
             Some("Claude session record rejected (procStart mismatch)"));
-        assert_eq!(claude_record_rejection(&json!({"pid":8,"procStart":"43639"}), &p),
+        assert_eq!(claude_record_rejection(&json!({"pid":8,"procStart":own}), &p),
             Some("Claude session record rejected (pid mismatch)"));
     }
 
@@ -1176,6 +1313,227 @@ mod codex_discovery_tests {
         assert!(v.get("transcript_path").is_none());
         assert_eq!(v["discovery_transport"], "codex_embedded");
     }
+    /// One discovery sample as the server stores it: the node's fields merged
+    /// with the scan, and the next scan's root built like `scan_baseline`.
+    fn embedded_sample(graph: &mut graffitty_workspace_core::graph::Graph, paths: &[PathBuf]) -> (Value, Value) {
+        let (before, state, _) = embedded_outcomes(graph, paths, &codex_process(10, "start"));
+        (before, state)
+    }
+
+    /// The same sample as `scan` takes it for process `p`, with the outcomes
+    /// the server would deliver.
+    fn embedded_outcomes(graph: &mut graffitty_workspace_core::graph::Graph, paths: &[PathBuf], p: &crate::sessions::Process)
+        -> (Value, Value, Vec<(Value, String)>) {
+        let node = &graph.nodes["t1"];
+        let mut root = json!({});
+        for field in ["observed_turn", "rollout_scan"] {
+            if let Some(value) = node.get(field) {
+                root["session_id"] = node["session_id"].clone();
+                root[field] = value.clone();
+            }
+        }
+        let before = node.clone();
+        let mut state = json!({"provider":"codex","pid":p.pid,"started":p.started,"status":"unknown"});
+        let mut found = codex_files(paths, &process_root(&root, p));
+        stamp_marker(&mut found, p);
+        state.as_object_mut().unwrap().extend(found.as_object().unwrap().clone());
+        let outcomes = graph.observe_agent_outcomes(1, &state);
+        (before, state, outcomes)
+    }
+
+    fn codex_process(pid: i64, started: &str) -> crate::sessions::Process {
+        crate::sessions::Process { pid, parent: 1, group: pid, foreground: pid, tty: String::new(), state: "S".into(),
+            started: started.into(), start_ticks: None, executable: "/opt/bin/codex".into() }
+    }
+
+    /// A rollout whose last turn failed long ago.
+    fn write_failed_rollout(path: &Path, id: &str, turn: &str) {
+        let mut text = format!("{}\n", json!({"type":"session_meta","payload":{"id":id}}));
+        text += &format!("{}\n", json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn}}));
+        text += &format!("{}\n", json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn,
+            "error":{"message":"Quota exceeded","codex_error_info":"usage_limit_exceeded"}}}));
+        fs::write(path, text).unwrap();
+    }
+
+    fn codex_home() -> (tempfile::TempDir, PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("thread-writer-locks")).unwrap();
+        fs::create_dir_all(dir.path().join("sessions/2026/12/20")).unwrap();
+        let id = "11111111-1111-4111-8111-111111111111".to_owned();
+        let lock = dir.path().join(format!("thread-writer-locks/{id}.lock"));
+        (dir, lock, id)
+    }
+
+    fn write_rollout(path: &Path, id: &str, turn: &str) {
+        let mut text = format!("{}\n", json!({"type":"session_meta","payload":{"id":id}}));
+        for event in ["task_started", "task_complete"] {
+            text += &format!("{}\n", json!({"type":"event_msg","payload":{"type":event,"turn_id":turn}}));
+        }
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_fresh_lock_only_thread_reports_its_first_turn_one_sample_after_the_rollout_appears() {
+        use graffitty_workspace_core::graph::{Graph, discovered_codex_success};
+        let (dir, lock, id) = codex_home();
+        let mut graph = Graph::default();
+        graph.add(1, "Codex".into());
+        // Only the lock is open and no rollout exists: the thread has no turns.
+        for _ in 0..2 {
+            let (_, state) = embedded_sample(&mut graph, std::slice::from_ref(&lock));
+            assert!(crate::codex_discovery::before_rollout(&state["observed_turn"]));
+            assert_eq!(state["observed_turn"]["provider_home"], json!(dir.path()));
+        }
+        // The first turn starts and finishes between samples.
+        let rollout = dir.path().join(format!("sessions/2026/12/20/rollout-test-{id}.jsonl"));
+        write_rollout(&rollout, &id, "first");
+        let paths = [lock.clone(), rollout.clone()];
+        let (before, state) = embedded_sample(&mut graph, &paths);
+        assert_eq!(state["transcript_path"], json!(rollout));
+        assert_eq!((state["observed_turn"].clone(), state["turn_outcomes"].clone()), (json!({"rollout_offset":0}), json!([])));
+        assert_eq!(state["status"], "idle");
+        assert!(!discovered_codex_success(&before, &graph.nodes["t1"]));
+        assert!(graph.nodes["t1"]["attention"].is_null());
+        // Same transcript now: the turn is reported, once.
+        let (before, state) = embedded_sample(&mut graph, &paths);
+        assert_eq!(state["turn_outcomes"][0]["id"], "first");
+        assert_eq!(state["turn_outcomes"].as_array().unwrap().len(), 1);
+        assert!(discovered_codex_success(&before, &graph.nodes["t1"]));
+        assert_eq!(graph.nodes["t1"]["attention"]["kind"], "completed");
+        let (before, state) = embedded_sample(&mut graph, &paths);
+        assert_eq!(state["turn_outcomes"], json!([]));
+        assert!(!discovered_codex_success(&before, &graph.nodes["t1"]));
+    }
+
+    #[test]
+    fn a_lock_only_thread_with_an_existing_rollout_attaches_without_replay() {
+        let (dir, lock, id) = codex_home();
+        for stored in [format!("sessions/2026/12/20/rollout-old-{id}.jsonl"), format!("archived_sessions/rollout-old-{id}.jsonl")] {
+            fs::create_dir_all(dir.path().join("archived_sessions")).unwrap();
+            let rollout = dir.path().join(&stored);
+            write_rollout(&rollout, &id, "old");
+            let mut graph = graffitty_workspace_core::graph::Graph::default();
+            graph.add(1, "Codex".into());
+            // A resumed thread: its history is on disk, so no marker.
+            let (_, state) = embedded_sample(&mut graph, std::slice::from_ref(&lock));
+            assert!(state.get("observed_turn").is_none(), "{stored}");
+            // Once open, the rollout attaches as a baseline; the old turn is not news.
+            if stored.starts_with("sessions") {
+                let (_, state) = embedded_sample(&mut graph, &[lock.clone(), rollout.clone()]);
+                assert_eq!(state["turn_outcomes"], json!([]));
+                assert_eq!(state["observed_turn"]["id"], "old");
+            }
+            fs::remove_file(&rollout).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_marker_from_another_home_or_thread_never_starts_a_rollout_at_zero() {
+        let (dir, lock, id) = codex_home();
+        let rollout = dir.path().join(format!("sessions/2026/12/20/rollout-test-{id}.jsonl"));
+        write_rollout(&rollout, &id, "old");
+        let paths = [lock, rollout];
+        // Another thread's marker: a plain attachment (the server sees a new session).
+        let other = json!({"session_id":"22222222-2222-4222-8222-222222222222","observed_turn":unwritten_embedded_turn(&dir.path().to_string_lossy())});
+        let state = codex_files(&paths, &other);
+        assert_eq!(state["turn_outcomes"], json!([]));
+        assert_eq!(state["observed_turn"]["id"], "old");
+        // This thread's marker from another home, or retired: a position only,
+        // so the server cannot take the old turn for a new one.
+        let len = fs::metadata(&paths[1]).unwrap().len();
+        for marker in [unwritten_embedded_turn("/elsewhere"), retired_embedded_turn(&dir.path().to_string_lossy())] {
+            let state = codex_files(&paths, &json!({"session_id":id,"observed_turn":marker}));
+            assert_eq!(state["turn_outcomes"], json!([]), "{marker}");
+            assert_eq!(state["observed_turn"], json!({"rollout_offset":len}), "{marker}");
+            assert_eq!(state["status"], "idle");
+            assert!(state.get("completion_checkpoint").is_none());
+        }
+    }
+
+    #[test]
+    fn a_rollout_written_out_of_sight_retires_the_marker_without_replaying_its_failure() {
+        let (dir, lock, id) = codex_home();
+        let mut graph = graffitty_workspace_core::graph::Graph::default();
+        graph.add(1, "Codex".into());
+        let p = codex_process(10, "start");
+        let home = dir.path().to_string_lossy().into_owned();
+        let (_, state, _) = embedded_outcomes(&mut graph, std::slice::from_ref(&lock), &p);
+        assert!(crate::codex_discovery::before_rollout(&state["observed_turn"]));
+        assert_eq!((state["observed_turn"]["pid"].clone(), state["observed_turn"]["started"].clone()), (json!(10), json!("start")));
+        // The rollout reaches disk while only the lock is open: the proof is gone.
+        let rollout = dir.path().join(format!("sessions/2026/12/20/rollout-old-{id}.jsonl"));
+        write_failed_rollout(&rollout, &id, "old");
+        let (_, state, outcomes) = embedded_outcomes(&mut graph, std::slice::from_ref(&lock), &p);
+        assert_eq!(state["observed_turn"]["before_rollout"], false);
+        assert_eq!(state["observed_turn"]["provider_home"], home.as_str());
+        assert!(outcomes.is_empty());
+        // Opened later: attach at the end. The old failure is not delivered.
+        let paths = [lock.clone(), rollout.clone()];
+        let (_, state, outcomes) = embedded_outcomes(&mut graph, &paths, &p);
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+        assert_eq!(state["observed_turn"], json!({"rollout_offset":fs::metadata(&rollout).unwrap().len()}));
+        assert!(graph.nodes["t1"]["attention"].is_null());
+        // A turn after the attachment is reported, once.
+        let mut file = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        for event in ["task_started", "task_complete"] {
+            writeln!(file, "{}", json!({"type":"event_msg","payload":{"type":event,"turn_id":"new"}})).unwrap();
+        }
+        let (_, state, outcomes) = embedded_outcomes(&mut graph, &paths, &p);
+        assert_eq!(state["turn_outcomes"].as_array().unwrap().len(), 1);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].0["id"], "new");
+        assert!(embedded_outcomes(&mut graph, &paths, &p).2.is_empty());
+    }
+
+    #[test]
+    fn a_rollout_marker_from_an_earlier_process_never_replays_a_resumed_thread() {
+        let (dir, lock, id) = codex_home();
+        let mut graph = graffitty_workspace_core::graph::Graph::default();
+        graph.add(1, "Codex".into());
+        let first = codex_process(10, "start");
+        embedded_outcomes(&mut graph, std::slice::from_ref(&lock), &first);
+        assert!(crate::codex_discovery::before_rollout(&graph.nodes["t1"]["observed_turn"]));
+        // That process exits after its turns; `codex resume` reopens the thread.
+        let rollout = dir.path().join(format!("sessions/2026/12/20/rollout-old-{id}.jsonl"));
+        write_failed_rollout(&rollout, &id, "old");
+        let resumed = codex_process(11, "later");
+        let root = json!({"session_id":id,"observed_turn":graph.nodes["t1"]["observed_turn"]});
+        assert!(process_root(&root, &resumed).get("observed_turn").is_none());
+        assert_eq!(process_root(&root, &first), root);
+        let paths = [lock, rollout];
+        for _ in 0..3 {
+            let (_, state, outcomes) = embedded_outcomes(&mut graph, &paths, &resumed);
+            assert!(outcomes.is_empty(), "{outcomes:?}");
+            assert_eq!(state["turn_outcomes"], json!([]));
+            assert_eq!(state["observed_turn"]["id"], "old");
+        }
+    }
+
+    #[test]
+    fn the_rollout_check_is_absent_only_after_a_complete_walk() {
+        let (dir, _, id) = codex_home();
+        let home = dir.path();
+        assert_eq!(rollout_on_disk(home, &id, ROLLOUT_WALK_LIMIT), OnDisk::Absent);
+        assert_eq!(rollout_on_disk(&home.join("missing"), &id, ROLLOUT_WALK_LIMIT), OnDisk::Uncertain);
+        fs::write(home.join("sessions/2026/12/20/rollout-a-22222222-2222-4222-8222-222222222222.jsonl"), "").unwrap();
+        fs::write(home.join("sessions/2026/12/20/notes.txt"), "").unwrap();
+        assert_eq!(rollout_on_disk(home, &id, ROLLOUT_WALK_LIMIT), OnDisk::Absent);
+        // Cut short by the entry limit: never Absent.
+        assert_eq!(rollout_on_disk(home, &id, 3), OnDisk::Uncertain);
+        // Deeper than YYYY/MM/DD: never Absent.
+        fs::create_dir_all(home.join("sessions/2026/12/20/extra")).unwrap();
+        assert_eq!(rollout_on_disk(home, &id, ROLLOUT_WALK_LIMIT), OnDisk::Uncertain);
+        fs::remove_dir(home.join("sessions/2026/12/20/extra")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("sessions/2026"), home.join("sessions/link")).unwrap();
+            assert_eq!(rollout_on_disk(home, &id, ROLLOUT_WALK_LIMIT), OnDisk::Uncertain);
+            fs::remove_file(home.join("sessions/link")).unwrap();
+        }
+        fs::write(home.join(format!("sessions/2026/12/20/rollout-b-{id}.jsonl")), "").unwrap();
+        assert_eq!(rollout_on_disk(home, &id, ROLLOUT_WALK_LIMIT), OnDisk::Exists);
+    }
+
     #[test]
     fn multiple_threads_and_missing_evidence_never_guess() {
         for paths in [vec![], vec![

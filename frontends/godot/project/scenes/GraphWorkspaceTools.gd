@@ -13,8 +13,8 @@ var remote_offsets := {}
 var remote_weight := 0.0
 var remote_tab := -1
 var local_visual := {"routes": {}}
-var undo_stack: Array = []
-var redo_stack: Array = []
+## Shared undo/redo (workspace-core graph_history).
+var history: RefCounted = ClassDB.instantiate(&"GraphHistory")
 var gesture: Dictionary = {}
 var cut := PackedVector2Array()
 var before: Dictionary = {}
@@ -29,25 +29,29 @@ enum WireAction { INSPECT, PAUSE, REMOVE }
 var inspection_click := 0
 var camera_tween: Tween
 var animate_camera := true
-const SELECTION_GLOW_WIDTH := 9.0
+## Selection glow spec (scene-core workspace_outline), read once.
+var outline: RefCounted = ClassDB.instantiate("SceneWorkspaceOutline")
+var outline_spec: Dictionary = outline.spec()
+var glow_width: float = outline_spec.glow_width
+var glow_alpha: float = outline_spec.glow_alpha
 var selection_glow := StyleBoxFlat.new()
 
 func _ready() -> void:
 	selection_glow.draw_center = false
 	selection_glow.set_border_width_all(0)
-	selection_glow.shadow_color = Color("8ecaff", 0.85)
-	selection_glow.shadow_size = int(SELECTION_GLOW_WIDTH)
+	selection_glow.shadow_color = Color(outline_spec.tint, glow_alpha)
+	selection_glow.shadow_size = int(glow_width)
 	selection_glow.shadow_offset = Vector2.ZERO
 	selection_glow.corner_detail = 12
 	overlay = get_parent()
 
 func visual() -> Dictionary:
 	if view == null:
-		Topology.normalize(local_visual)
+		Topology.ensure(local_visual)
 		return local_visual
 	var group: Dictionary = view.host.workspace_layout.tab(view.host.workspace_layout.active)
 	if not group.has("graph_visual"): group["graph_visual"] = {"routes": {}}
-	Topology.normalize(group.graph_visual)
+	Topology.ensure(group.graph_visual)
 	return group.graph_visual
 
 func sync() -> void:
@@ -68,17 +72,14 @@ func selection() -> Array:
 	if view != null and overlay.ports.has(view.host.pane_focus): return [view.host.pane_focus]
 	return []
 
-func clean_edges() -> Dictionary:
-	var result: Dictionary = overlay.graph.edges.duplicate(true)
-	# Undo compares editable wire settings. Recreating the same wire assigns
-	# fresh server revisions for its event history.
-	for edge in result.values():
-		edge.erase("revision")
-		edge.erase("created_revision")
-	return result
+func _snapshot() -> Dictionary:
+	return {"edges": overlay.graph.edges, "visual": visual(), "tab": tab_id, "items": pane_items(), "layout": _layout_snapshot()}
 
 func begin_edit() -> void:
-	before = {"edges": clean_edges(), "visual": visual().duplicate(true), "tab": tab_id, "items": pane_items(), "layout": _layout_snapshot() }
+	# The edit mutates the live wires and visual; items and layout are copies.
+	before = _snapshot()
+	before.edges = overlay.graph.edges.duplicate(true)
+	before.visual = visual().duplicate(true)
 
 func _layout_snapshot() -> Dictionary:
 	return view.host.workspace_layout.tab(tab_id).get("tree", {}).duplicate(true) if view != null else {}
@@ -86,11 +87,7 @@ func _layout_snapshot() -> Dictionary:
 func finish_edit() -> void:
 	if before.is_empty(): return
 	Topology.prune(visual(), overlay.graph.edges)
-	var after := {"edges": clean_edges(), "visual": visual().duplicate(true), "tab": tab_id, "items": pane_items(), "layout": _layout_snapshot() }
-	if before != after:
-		undo_stack.append({"before": before, "after": after})
-		if undo_stack.size() > 64: undo_stack.pop_front()
-		redo_stack.clear()
+	history.record(before, _snapshot())
 	var base: Dictionary = before.visual
 	before = {}
 	refresh()
@@ -103,69 +100,40 @@ func _publish_visual(base: Dictionary) -> void:
 	view.host.ui_changed.emit()
 	group.erase("_graph_base")
 
-func restore_edit(action: Dictionary, backwards: bool) -> bool:
-	var wanted: Dictionary = action.before if backwards else action.after
-	var expected: Dictionary = action.after if backwards else action.before
-	if wanted.tab != tab_id:
-		push_warning("Switch to the tab where this edit was made to undo it.")
+## Restore the next step through the shared planner; it refuses edits that
+## would overwrite a change made elsewhere. The server still validates the
+## published visual against its base revision.
+func restore_edit(backwards: bool) -> bool:
+	var plan: Dictionary = history.plan(backwards, _snapshot(), overlay.graph.nodes)
+	if plan.is_empty(): return false
+	if plan.has("warning"):
+		push_warning(str(plan.warning))
 		return false
-	if visual() != expected.visual:
-		push_warning("Visual graph changed elsewhere; undo would overwrite it.")
-		return false
-	if wanted.layout != expected.layout and _layout_snapshot() != expected.layout:
-		push_warning("Layout changed elsewhere; undo would overwrite it.")
-		return false
-	var current := clean_edges()
-	var changed_keys: Array = wanted.edges.keys()
-	for key in expected.edges:
-		if key not in changed_keys: changed_keys.append(key)
-	for key in changed_keys:
-		if wanted.edges.get(key) == expected.edges.get(key): continue
-		if current.get(key) != expected.edges.get(key):
-			push_warning("Connection changed elsewhere; undo would overwrite it.")
-			return false
-		if wanted.edges.has(key) and (not overlay.graph.nodes.has(wanted.edges[key].from) or not overlay.graph.nodes.has(wanted.edges[key].to)):
-			push_warning("A terminal was closed; this connection cannot be restored.")
-			return false
-		if wanted.edges.has(key):
-			var edge: Dictionary = wanted.edges[key]
-			if not Ports.has_port(overlay.graph.nodes[edge.from], true, str(edge.get("from_port", ""))) or not Ports.has_port(overlay.graph.nodes[edge.to], false, str(edge.get("to_port", ""))):
-				push_warning("A port was removed; this connection cannot be restored.")
-				return false
-	for key in wanted.get("items", {}):
-		if wanted.items[key] == expected.items.get(key): continue
-		var item := Layout.find(view.host.workspace_layout.tab(tab_id).tree, key)
-		if item.is_empty() or item != expected.items.get(key):
-			push_warning("Pane changed elsewhere; undo would overwrite it.")
-			return false
-	for key in wanted.get("items", {}):
-		if wanted.items[key] == expected.items.get(key): continue
+	for key in plan.items:
 		var item := Layout.find(view.host.workspace_layout.tab(tab_id).tree, key)
 		item.clear()
-		item.merge(wanted.items[key].duplicate(true))
-	for key in changed_keys:
-		if wanted.edges.get(key) == expected.edges.get(key): continue
-		if wanted.edges.has(key):
-			var restored: Dictionary = wanted.edges[key].duplicate()
-			# A saved snapshot is complete, while an omitted connect parameter
-			# preserves the current deadline during an ordinary connection edit.
-			restored["stop_at"] = restored.get("stop_at", 0.0)
-			overlay.graph.connect_nodes(restored)
-		elif current.has(key): overlay.graph.disconnect_edge(current[key])
-	var data := visual()
-	if wanted.layout != expected.layout:
-		view.host.workspace_layout.tab(tab_id).tree = wanted.layout.duplicate(true)
-	data.clear()
-	data.merge(wanted.visual.duplicate(true))
+		item.merge(plan.items[key].duplicate(true))
+	for edge in plan.connect: overlay.graph.connect_nodes(edge)
+	for edge in plan.disconnect: overlay.graph.disconnect_edge(edge)
+	if plan.has("layout"):
+		view.host.workspace_layout.tab(tab_id).tree = plan.layout.duplicate(true)
+	if plan.has("visual"):
+		var data := visual()
+		data.clear()
+		data.merge(plan.visual)
 	refresh()
-	_publish_visual(expected.visual)
+	_publish_visual(plan.base)
 	return true
 
 func undo() -> void:
-	if not undo_stack.is_empty() and restore_edit(undo_stack[-1], true): redo_stack.append(undo_stack.pop_back())
+	if restore_edit(true): history.commit(true)
 
 func redo() -> void:
-	if not redo_stack.is_empty() and restore_edit(redo_stack[-1], false): undo_stack.append(redo_stack.pop_back())
+	if restore_edit(false): history.commit(false)
+
+## Undo and redo steps available.
+func undo_depth() -> Vector2i:
+	return history.depth()
 
 func refresh() -> void:
 	if view != null: view.refresh()
@@ -182,37 +150,43 @@ func to_canvas(point: Vector2) -> Vector2:
 
 func to_screen(point: Vector2) -> Vector2:
 	if overlay.sheet_geometry: return point
-	if overlay._layout_project.is_valid(): return overlay._layout_project.call(point)
+	if overlay._layout_project.is_valid(): return overlay._layout_project.call(overlay.shown_point(point))
 	return view.view_point(point) if view != null else point
 
 var route_cache := {}
-var route_peers := {}
+## Edge key -> Vector3i(down, across, up) lanes for automatic return wires.
 var return_lanes := {}
 var route_builds := 0
+var lane_planner: RefCounted = ClassDB.instantiate("ReturnLanePlanner")
 
-# Build destination lane dependencies once, not once per edge. Moving a pane
-# invalidates its incident routes and peers sharing its return-wire lanes.
+# Plan return lanes once for all automatic wires, from resting sockets and
+# pane bounds, so camera and zoom effects never replan. The shared Rust
+# planner keeps runs of different wires apart and reuses its plan under jitter.
 func prepare_routes(edges: Array) -> void:
-	route_peers.clear()
 	var live := {}
+	var keys := PackedStringArray()
+	var sources := PackedVector2Array()
+	var targets := PackedVector2Array()
+	var bottoms := PackedFloat32Array()
 	for edge in edges:
 		var key := Ports.edge_key(edge)
 		live[key] = true
-		var target := Ports.endpoint(edge, false)
-		if not route_peers.has(target): route_peers[target] = []
 		var source := Ports.endpoint(edge, true)
-		if overlay.has_socket(source, true):
-			route_peers[target].append([key, _routing_output(source), visual().routes.get(key, [])])
+		if not overlay.has_socket(source, true) or not visual().routes.get(key, []).is_empty(): continue
+		var a := _routing_output(source)
+		var b: Vector2 = overlay.routing_sockets.get("in:" + Ports.endpoint(edge, false), Vector2.INF)
+		if not a.is_finite() or not b.is_finite(): continue
+		var bottom := maxf(a.y, b.y)
+		for node in [Ports.node_id(source), Ports.node_id(Ports.endpoint(edge, false))]:
+			if overlay.routing_bounds.has(node): bottom = maxf(bottom, overlay.routing_bounds[node].end.y)
+		keys.append(key)
+		sources.append(a)
+		targets.append(b)
+		bottoms.append(bottom)
+	var planned: PackedInt32Array = lane_planner.plan(keys, sources, targets, bottoms)
 	return_lanes.clear()
-	for target in route_peers:
-		var outputs := PackedVector2Array()
-		var keys := PackedStringArray()
-		for peer in route_peers[target]:
-			if peer[2].is_empty():
-				keys.append(peer[0])
-				outputs.append(peer[1])
-		var lanes := Geometry.return_lanes(outputs, keys, overlay.routing_sockets.get("in:" + target, Vector2.INF))
-		for i in keys.size(): return_lanes[keys[i]] = lanes[i]
+	for i in keys.size():
+		return_lanes[keys[i]] = Vector3i(planned[3 * i], planned[3 * i + 1], planned[3 * i + 2])
 	for key in route_cache.keys():
 		if not live.has(key): route_cache.erase(key)
 
@@ -224,11 +198,15 @@ func route_points(key: String, a: Vector2, b: Vector2, interaction := false, rou
 	var resting_b: Vector2 = overlay.routing_sockets.get("in:" + key.get_slice(">", 1), b)
 	# Return lanes must clear the displayed rectangles. Blending endpoint
 	# offsets across a resting return lane tilts it through enlarged panes.
-	var display_route := authored or resting_a.x - 20.0 > resting_b.x
+	var display_route := authored or Geometry.is_return_wire(resting_a, resting_b)
 	var route_a := a if display_route else resting_a
 	var route_b := b if display_route else resting_b
 	var bounds: Dictionary = overlay._layout_rectangles if display_route else overlay.routing_bounds
-	var signature: Array = [route_a, route_b, resting_a, resting_b, bounds.get(Ports.node_id(key.get_slice(">", 0))), bounds.get(Ports.node_id(key.get_slice(">", 1))), route_peers.get(key.get_slice(">", 1), []), visual() if authored else {}, remote_weight, compact]
+	# Peers affect an automatic route only through its assigned lane.
+	var signature: Array = [route_a, route_b, resting_a, resting_b,
+		bounds.get(Ports.node_id(key.get_slice(">", 0))),
+		bounds.get(Ports.node_id(key.get_slice(">", 1))),
+		return_lanes.get(key, Vector3i.ZERO), visual() if authored else {}, remote_weight if authored else 0.0, compact]
 	var cached: Dictionary = route_cache.get(key, {})
 	if cached.get("signature", []) != signature:
 		route_builds += 1
@@ -263,32 +241,15 @@ func _route_points(key: String, a: Vector2, b: Vector2, interaction := false, ro
 func _automatic_route(key: String, a: Vector2, b: Vector2) -> Dictionary:
 	var source: Vector2 = overlay.routing_sockets.get("out:" + key.get_slice(">", 0), a) if overlay.sheet_geometry else a
 	var target: Vector2 = overlay.routing_sockets.get("in:" + key.get_slice(">", 1), b) if overlay.sheet_geometry else b
-	if source.x - 20.0 > target.x:
-		var bottom := maxf(a.y, b.y)
+	var bottom := maxf(a.y, b.y)
+	var lanes := Vector3i.ZERO
+	if Geometry.is_return_wire(source, target):
+		var bounds: Dictionary = overlay._layout_rectangles if overlay.sheet_geometry else overlay.pane_screen_bounds
 		for node in key.split(">"):
-			var bounds: Dictionary = overlay._layout_rectangles if overlay.sheet_geometry else overlay.pane_screen_bounds
 			if bounds.has(Ports.node_id(node)):
 				bottom = maxf(bottom, bounds[Ports.node_id(node)].end.y)
-		if overlay.sheet_geometry:
-			var lane := maxi(0, int(return_lanes.get(key, 0)))
-			return Geometry.feedback_curve(a, b, bottom + 40.0 + lane * 18.0, 40.0 + lane * 18.0, true)
-		# Keep automatic return wires in stable, separate lanes. Explicit
-		# reroutes retain their user-selected shared paths.
-		var peers: Array[String] = []
-		for edge in overlay.graph.edges.values():
-			if Ports.endpoint(edge, false) == key.get_slice(">", 1) and overlay.has_socket(Ports.endpoint(edge, true), true):
-				if _routing_output(Ports.endpoint(edge, true)).x - 20.0 > b.x and visual().routes.get(Ports.edge_key(edge), []).is_empty(): peers.append(Ports.edge_key(edge))
-		peers.sort_custom(func(left, right):
-			var lp: Vector2 = _routing_output(str(left).get_slice(">", 0))
-			var rp: Vector2 = _routing_output(str(right).get_slice(">", 0))
-			if not is_equal_approx(lp.y, rp.y): return lp.y > rp.y
-			if not is_equal_approx(lp.x, rp.x): return lp.x < rp.x
-			return left < right
-		)
-		var lane := maxi(0, peers.find(key))
-		return Geometry.feedback_curve(a, b, bottom + 40.0 + lane * 18.0, 40.0 + lane * 18.0, true)
-	var plain := Geometry.arrival_controls(a, b)
-	return {"points": Geometry.sample_controls(plain), "first": plain, "last": plain}
+		lanes = return_lanes.get(key, Vector3i.ZERO)
+	return Geometry.presented_route(source, target, a, b, bottom, lanes)
 
 func _routing_output(id: String) -> Vector2:
 	return overlay.routing_sockets.get("out:" + id, overlay.port_center(id, true)) if overlay.sheet_geometry else overlay.port_center(id, true)
@@ -318,8 +279,10 @@ func hit_wire(point: Vector2, reach := 9.0) -> Dictionary:
 	var nearest := reach
 	var result := {}
 	for link in overlay.links:
-		for i in range(1, link.points.size()):
-			var hit := Geometry2D.get_closest_point_to_segment(point, link.points[i - 1], link.points[i])
+		if not link.screen_bounds.grow(nearest).has_point(point): continue
+		var path: PackedVector2Array = link.points
+		for i in range(1, path.size()):
+			var hit := Geometry2D.get_closest_point_to_segment(point, path[i - 1], path[i])
 			var distance := point.distance_to(hit)
 			if distance < nearest:
 				nearest = distance
@@ -344,17 +307,7 @@ func add_reroute(link: Dictionary, point: Vector2) -> void:
 
 func insert_reroutes(cuts: Array) -> void:
 	selected.clear()
-	var directed_cuts: Array = []
-	for hit in cuts:
-		var forward: Dictionary = hit.duplicate(true)
-		forward.segment.edges = []
-		for key in hit.segment.edges:
-			var edge: Dictionary = overlay.graph.edges[key]
-			if not visual().reroutes.has(hit.segment.from) and Ports.endpoint(edge, true) != hit.segment.from:
-				directed_cuts.append({"segment": {"from": Ports.endpoint(edge, true), "to": Ports.endpoint(edge, false), "edges": [key]}, "position": hit.position})
-			else: forward.segment.edges.append(key)
-		if not forward.segment.edges.is_empty(): directed_cuts.append(forward)
-	for id in Topology.insert_cuts(visual(), directed_cuts):
+	for id in Topology.insert_reroutes(visual(), overlay.graph.edges, cuts):
 		selected[id] = true
 
 var _segments_snapshot: Array = []
@@ -456,17 +409,13 @@ func fit_connected() -> void:
 	frame_keys(keys)
 
 func outlined_panes() -> Array:
-	var keys := selection() if overlay.editing else []
-	if view != null:
-		var focused: String = view.host.pane_focus
-		if view.pane_rects.has(focused) and view.host.is_chromium_pane(focused) and focused not in keys:
-			keys.append(focused)
-	return keys
+	if not overlay.editing: return []
+	var focus: Variant = view.host.pane_focus if view != null and view.host != null else null
+	return outline.outlined_panes(selected, focus if overlay.ports.has(focus) else null)
+
 
 func draw_selection(painter: Node2D) -> void:
-	if view != null:
-		# Main View keeps a focused page's outline; overview selection fades with Main's.
-		var kept: String = view.host.pane_focus if view.host.is_chromium_pane(view.host.pane_focus) else ""
+	if view != null and view.overview_fade > 0.0:
 		for key in outlined_panes():
 			if view.pane_rects.has(key):
 				var rect: Rect2 = view.pane_rects[key]
@@ -481,35 +430,36 @@ func draw_selection(painter: Node2D) -> void:
 				# Draw on the sheet with the pane, so perspective and curvature
 				# transform its whole outline instead of only two opposite corners.
 				selection_glow.set_corner_radius_all(roundi(radius * pane_scale))
-				selection_glow.shadow_size = maxi(1, roundi(SELECTION_GLOW_WIDTH * pane_scale))
-				selection_glow.shadow_color.a = 0.85 * (1.0 if key == kept else view.overview_fade)
+				selection_glow.shadow_size = maxi(1, roundi(glow_width * pane_scale))
+				selection_glow.shadow_color.a = glow_alpha * view.overview_fade
 				painter.sheet_style_box(selection_glow, rect)
 
+func _preview_previous_edge(edge: Dictionary) -> Dictionary:
+	return {} if gesture.get("kind") == "new_input" else edge
+
 func draw_overlay() -> void:
-	if not overlay.editing: return
+	if overlay.port_opacity <= 0.0: return
+	var tint := Color(1, 1, 1, overlay.port_opacity)
 	for id in visual().reroutes:
 		var at := to_screen(render_position(id))
-		overlay.draw_circle(at, 5, Color("14212a"))
-		overlay.draw_arc(at, 5, 0, TAU, 16, Color("ffd47a") if selected.has(id) else Color("89ddbd"), 1.5, true)
+		overlay.draw_circle(at, 5, tint * Color("14212a"))
+		overlay.draw_arc(at, 5, 0, TAU, 16, tint * (Color("ffd47a") if selected.has(id) else Color("89ddbd")), 1.5, true)
+	if not overlay.editing: return
 	if cut.size() > 1: overlay.draw_polyline(cut, Color("ff8585"), 2, true)
 	if gesture.get("kind") in ["reconnect", "new_input"]:
 		var edges: Array = gesture.get("edges", [gesture.get("edge", {})])
 		if gesture.kind == "new_input": edges = [{"from": "", "to": Ports.node_id(gesture.node), "to_port": Ports.port_id(gesture.node)}]
+		var exclude := Ports.node_id(gesture.node) if gesture.kind == "new_input" else ""
+		var snapped: String = overlay.snap_socket(gesture.at, gesture.end == "from", exclude)
+		var target: Vector2 = gesture.at if snapped.is_empty() else overlay.port_center(snapped, gesture.end == "from")
 		for edge in edges:
-			var target: Vector2 = gesture.at
-			var snapped := ""
-			for key in overlay.sockets(gesture.end == "from"):
-				if target.distance_to(overlay.port_center(key, gesture.end == "from")) < 24:
-					target = overlay.port_center(key, gesture.end == "from")
-					snapped = key
-					break
 			var a: Vector2 = target if gesture.end == "from" else overlay.port_center(Ports.endpoint(edge, true), true)
 			var b: Vector2 = target if gesture.end == "to" else overlay.port_center(Ports.endpoint(edge, false), false)
 			var source: String = snapped if gesture.end == "from" else Ports.endpoint(edge, true)
 			var destination: String = snapped if gesture.end == "to" else Ports.endpoint(edge, false)
 			var route_key: String = Ports.edge_key(edge)
 			var preview := route_points(source + ">" + destination, a, b, false, route_key)
-			overlay.draw_preview_wire(preview.points, source, edge)
+			overlay.draw_preview_wire(preview.points, source, _preview_previous_edge(edge))
 			overlay.draw_arc(target, 9, 0, TAU, 24, Color("ffd47a"), 1.5, true)
 
 func cut_links() -> void:
@@ -568,7 +518,7 @@ func reconnect(edge: Dictionary, endpoint: String, node: String, transaction := 
 					if key != old_key and key not in batch_keys and id in visual().routes[key]: shared_outside_batch = true
 				if shared_outside_batch:
 					if not route_remap.has(id):
-						var copy := Topology.allocate(visual(), "reroute")
+						var copy := Topology.allocate()
 						visual().reroutes[copy] = visual().reroutes[id].duplicate(true)
 						route_remap[id] = copy
 					route[i] = route_remap[id]
@@ -692,9 +642,11 @@ func _input(event: InputEvent) -> void:
 		elif gesture.get("kind") == "pick_input": pick_input(at)
 		else:
 			var hit := hit_wire(at)
-			hovered = "" if hit.is_empty() else overlay.link_key(hit)
-			overlay.update_edge_hover(at)
-			overlay.redraw()
+			var key: String = "" if hit.is_empty() else overlay.link_key(hit)
+			overlay.update_edge_hover(at, hit)
+			if key != hovered:
+				hovered = key
+				overlay.redraw()
 			return
 		overlay.redraw()
 		get_viewport().set_input_as_handled()
@@ -707,9 +659,7 @@ func _input(event: InputEvent) -> void:
 		elif gesture.get("kind") == "inspect_wire":
 			_inspect_wire_after_click(gesture.key)
 		elif gesture.get("kind") == "reconnect":
-			var node := ""
-			for key in overlay.sockets(gesture.end == "from"):
-				if at.distance_to(overlay.port_center(key, gesture.end == "from")) < 24: node = key
+			var node: String = overlay.snap_socket(at, gesture.end == "from")
 			var edges: Array = gesture.get("edges", [gesture.edge])
 			# Validate the complete batch before committing any endpoint changes.
 			var valid := true
@@ -730,10 +680,8 @@ func _input(event: InputEvent) -> void:
 				finish_edit()
 			else: push_warning("Cannot reconnect: a destination already exists or would connect to itself.")
 		elif gesture.get("kind") == "new_input":
-			for key in overlay.sockets(true):
-				if Ports.node_id(key) != Ports.node_id(gesture.node) and at.distance_to(overlay.port_center(key, true)) < 24:
-					overlay.connect_sockets(key, gesture.node)
-					break
+			var source: String = overlay.snap_socket(at, true, Ports.node_id(gesture.node))
+			if not source.is_empty(): overlay._connect_compact(source, gesture.node)
 		elif gesture.get("kind") == "waypoint":
 			finish_edit()
 		elif gesture.is_empty(): return
@@ -899,10 +847,4 @@ func camera_factor(a: Vector2, az: float, b: Vector2, bz: float) -> float:
 
 func segment_dim(a: Vector2, b: Vector2) -> float:
 	# node_link_dim_factor: fade links whose endpoints are both offscreen.
-	var viewport := Rect2(Vector2.ZERO, overlay.size)
-	var nearest := INF
-	for point in [a, b]:
-		var dx := maxf(maxf(-point.x, point.x - viewport.end.x), 0)
-		var dy := maxf(maxf(-point.y, point.y - viewport.end.y), 0)
-		nearest = minf(nearest, maxf(dx, dy))
-	return clampf(1.0 - nearest / maxf(viewport.size.x, 1.0) * 10.0, 0.05, 1.0)
+	return Geometry.segment_dim(a, b, overlay.size)

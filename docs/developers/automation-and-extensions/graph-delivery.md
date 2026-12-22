@@ -16,11 +16,16 @@ grant permissions, not an OS sandbox.
 Inspecting a queue does not consume or resend. Progress reports, including
 failure reports, leave input pending. Acknowledge only after handling succeeds.
 
-A message to Codex goes into Codex's own queue. Its status in the Queue
-Inspector says how far it got:
+Graffitty sends messages directly to the verified Codex daemon. An idle
+thread starts a turn and an active one receives input during that turn.
+Only embedded sessions use the native queue. Check the Queue Inspector
+for delivery status.
 
 | Status | Meaning |
 | --- | --- |
+| `delivered to Codex` | The daemon confirmed a turn ID |
+| `delivery unconfirmed` | Acceptance is uncertain. Check the conversation before retrying |
+| `already delivered to Codex; cannot recall` | The daemon accepted the message before cancellation took effect |
 | `queued in Codex` | Codex accepted it; it waits for the current turn to end |
 | `left Codex queue` | It left the queue; Graffitty has not yet seen it in the conversation |
 | `received in conversation` | It started a turn |

@@ -60,3 +60,21 @@ func test_the_bend_never_pushes_the_page_off_its_frame() -> void:
 				pane.grow(1e-5).has_point(drawn),
 				"case %d: corner %s drawn outside the page at %.1f degrees" % [n, corner, degrees],
 			)
+
+
+func test_dock_parallax_keeps_the_sheet_and_pointer_aligned() -> void:
+	var camera := preload("res://scenes/CameraMotion.gd")._core()
+	var wall: Vector3 = camera.flat_wall(Vector2(1600, 1000))
+	var u := Vector3.RIGHT * wall.x
+	var v := Vector3.DOWN * wall.y
+	var origin := -(u + v) * .5
+	var frame: Dictionary = camera.sheet_camera(
+		Vector3.BACK * wall.z, Vector3.FORWARD, origin, u, v, 1.6, Vector2(.1, -.2),
+	)
+	var pose: Transform3D = frame.transform
+	for uv: Vector2 in [Vector2.ZERO, Vector2.ONE, Vector2(.12, .75)]:
+		var local := pose.affine_inverse() * (origin + uv.x * u + uv.y * v)
+		var fraction: Vector2 = camera.window_fraction(frame.rect, Vector3(local.x, local.y, -local.z))
+		expect(fraction.distance_to(uv) < .00001, "Dock shift keeps the sheet anchored")
+		var hit: Vector2 = camera.sheet_hit(fraction, frame.rect, pose.origin, pose.basis, origin, u, v)
+		expect(hit.distance_to(uv) < .00001, "Pointer finds the drawn point")

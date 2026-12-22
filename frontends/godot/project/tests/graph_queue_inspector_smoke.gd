@@ -49,8 +49,14 @@ func run() -> void:
 	inspector._row_delete(inspector.events.get_root().get_first_child(), 1, 0, MOUSE_BUTTON_LEFT)
 	await process_frame
 	check(graph.queue_log.snapshot().events.is_empty(), "Row trash removes the selected history entry on the server")
-	for i in 64: graph.enqueue("t1", "t2", "test", "message", "", "", "out", "in")
+	for i in 63: graph.enqueue("t1", "t2", "test", "message", "", "", "out", "in")
 	inspector.pending_tab.pressed.emit()
+	inspector.bulk.pressed.emit()
+	graph.enqueue("t1", "t2", "arrived during confirmation", "message", "", "", "out", "in")
+	inspector.confirm_delete.hide()
+	inspector.confirm_delete.confirmed.emit()
+	await process_frame
+	check(graph.queues["t2"].size() == 64 and inspector.error_message.visible, "Delete All refuses a changed queue and preserves the new arrival")
 	check(inspector.rows.size() == 64 and inspector.bulk.icon != null, "Pending tab exposes its queue and bulk trash action")
 	inspector.checked[inspector.rows[0].event_id] = true
 	inspector.checked[inspector.rows[1].event_id] = true
@@ -75,6 +81,17 @@ func run() -> void:
 	inspector.confirm_delete.confirmed.emit()
 	await process_frame
 	check(graph.queues["t2"].is_empty() and graph.queue_log.snapshot().events.size() == 64, "Delete all clears pending and retains cancellation history")
+	var original: Dictionary = graph.enqueue("t1", "t2", "before", "message")
+	inspector.refresh(true)
+	inspector.bulk.pressed.emit()
+	check(inspector.delete_params.get("all_count") == 1 and not str(inspector.delete_params.get("all_token", "")).is_empty(), "Delete all captures the tab membership")
+	graph.ack("t2", original.result.event_id, "delivered")
+	var replacement: Dictionary = graph.enqueue("t1", "t2", "replacement", "message")
+	inspector.confirm_delete.hide()
+	inspector.confirm_delete.confirmed.emit()
+	await process_frame
+	check(graph.queues["t2"].size() == 1 and graph.queues["t2"][0].event_id == replacement.result.event_id and inspector.error_message.visible, "Equal queue counts cannot authorize deleting a replacement")
+	graph.ack("t2", replacement.result.event_id, "delivered")
 	inspector.hide()
 	click.button_index = MOUSE_BUTTON_RIGHT
 	click.position = (overlay.links[0].points[0] + overlay.links[0].points[-1]) * 0.5
@@ -149,12 +166,12 @@ func run() -> void:
 		overlay.tools._input(click)
 		await process_frame
 		check(preload("res://scenes/PopupChrome.gd").is_open(menu), "Touch hold on %s wire opens its menu" % ("an active" if expect_muted else "a paused"))
-		var undo_depth: int = overlay.tools.undo_stack.size()
+		var undo_depth: int = overlay.tools.undo_depth().x
 		menu.id_pressed.emit(overlay.tools.WireAction.PAUSE)
 		preload("res://scenes/PopupChrome.gd").close(menu)
 		await process_frame
 		check(graph.edges[key].get("muted", false) == expect_muted, "Wire menu %s the connection" % ("pauses" if expect_muted else "resumes"))
-		check(overlay.tools.undo_stack.size() == undo_depth + 1, "Wire menu pause/resume is one undo step")
+		check(overlay.tools.undo_depth().x == undo_depth + 1, "Wire menu pause/resume is one undo step")
 		if expect_muted:
 			overlay.tools._input(click)
 			await process_frame

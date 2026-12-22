@@ -61,6 +61,7 @@ var states: Dictionary[String, ConnectionState] = {}
 var session_passwords: Dictionary[String, String] = {}
 var pending_settings: Dictionary = {}
 var editing_key := ""
+var editing_profile := ""
 var open_when_ready := "":
 	set(value):
 		open_when_ready = value
@@ -130,6 +131,9 @@ func _ready() -> void:
 	add_child(_view_save_timer)
 	get_node("/root/TerminalApplication").configure_window_scale(get_window())
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if OS.has_feature("ios"):
+		RenderingServer.set_default_clear_color(Page.BACKGROUND)
+		preload("res://scenes/input/IosSafeArea.gd").watch(self)
 	get_tree().root.gui_embed_subwindows = preload("res://scenes/input/InteractionProfile.gd").touch_controls()
 	localization.text(get_window(), "Graffitty — Servers", [], &"title")
 	get_tree().quit_on_go_back = false
@@ -243,12 +247,24 @@ func _ready() -> void:
 	_show_chooser()
 	_load_connections()
 
+func _fit_pages() -> void:
+	var bottom := maxf(0, float(get_window().get_meta(&"keyboard_bottom_inset", 0)) + offset_bottom)
+	for page: Control in [chooser, dialog]:
+		if page.is_visible_in_tree():
+			page.position = Vector2.ZERO
+			page.size = Vector2(size.x, maxf(0, size.y - bottom))
+
 func _build_home() -> void:
+	resized.connect(_fit_pages, CONNECT_DEFERRED)
+	for page: Control in [chooser, dialog]:
+		page.resized.connect(_fit_pages, CONNECT_DEFERRED)
+		page.visibility_changed.connect(_fit_pages, CONNECT_DEFERRED)
 	chooser.add_requested.connect(_new_connection)
 	connect_all.text = "Connect all"
 	connect_all.custom_minimum_size = Vector2(112, 48)
 	Page.style_button(connect_all)
 	chooser.status_row.add_child(connect_all)
+	chooser.status_row.resized.connect(_fit_status_row)
 	connect_all.pressed.connect(_connect_all)
 	if preload("res://scenes/input/InteractionProfile.gd").touch_controls():
 		touch_start = ServerStart.new()
@@ -377,16 +393,29 @@ var _restore_any := false
 func _restore_recent_connections() -> void:
 	_restore_candidates.clear()
 	_restore_any = false
-	for key in view_state.recent_connections:
-		if entries.has(key) and not entries[key].get("transient", false): _restore_candidates.append(key)
+	var saved_keys := PackedStringArray()
+	for key in entries:
+		if not entries[key].get("transient", false): saved_keys.append(str(key))
+	saved_keys = _in_saved_order(saved_keys)
+	var connected_keys := PackedStringArray()
+	for key in transports: connected_keys.append(str(key))
+	var plan: Dictionary = ClassDB.class_call_static(
+		"RemoteClientCore",
+		"launch_connect_plan",
+		saved_keys,
+		PackedStringArray(view_state.recent_connections),
+		connected_keys,
+	)
+	for key in plan.get("candidates", PackedStringArray()):
+		_restore_candidates.append(str(key))
 	if not _restore_candidates.is_empty():
 		_restoring = true
 		open_when_ready = _restore_candidates[0]
-	for saved in entries:
-		if entries[saved].get("transient", false): continue
-		if not transports.has(saved) and open_connection(entries[saved]) == null:
-			_restore_candidates.erase(saved)
-			if open_when_ready == saved: open_when_ready = ""
+	for saved in plan.get("connect", PackedStringArray()):
+		var key := str(saved)
+		if open_connection(entries[key]) == null:
+			_restore_candidates.erase(key)
+			if open_when_ready == key: open_when_ready = ""
 	if not open_when_ready.is_empty(): _open_workspace(open_when_ready)
 	elif not _restore_candidates.is_empty(): _restore_fallback()
 	if _restore_candidates.size() > 1 and is_inside_tree():
@@ -419,8 +448,12 @@ func _connected_transition(key: String) -> void:
 	var saved := entries.keys().filter(func(id): return not entries[id].get("transient", false))
 	var all_connected := not saved.is_empty() and saved.all(func(id): return transports.has(id) and transports[id].connected)
 	if all_connected and not _all_saved_connected and key in saved and navigation.current == navigation.Space.MANAGER:
-		_open_all_when_ready = true
-		_open_after_all_connected.call_deferred()
+		# Keep an explicit pending server target (e.g. a newly added server)
+		# instead of jumping early into an already-ready previous server.
+		if open_when_ready.is_empty():
+			open_when_ready = key
+			_open_all_when_ready = true
+			_open_after_all_connected.call_deferred()
 	_all_saved_connected = all_connected
 
 
@@ -431,8 +464,8 @@ func _open_after_all_connected() -> void:
 func _try_auto_open(key: String, transport: Node) -> void:
 	_update_start_action()
 	if transports.get(key) != transport or not transport.connected: return
-	if _open_all_when_ready: _start_connected_workspace()
-	elif open_when_ready == key: _open_workspace(key)
+	if open_when_ready == key: _open_workspace(key)
+	elif _open_all_when_ready: _start_connected_workspace()
 	elif _restore_any and key in _restore_candidates and navigation.current == navigation.Space.MANAGER and not _restore_connected(open_when_ready):
 		_restoring = true
 		open_when_ready = key
@@ -468,15 +501,25 @@ func _update_restore_cover() -> void:
 			localization.text(restoring_label, "Connecting…")
 	_update_start_action()
 
+## Saved server URLs in the user's order (`remote-connections.json`).
+func _saved_order() -> PackedStringArray:
+	var order := PackedStringArray()
+	for entry in Authentication.saved_connections(): order.append(str(entry.url))
+	return order
+
+## `keys` with saved servers first in saved order; the rest keep their order.
+func _in_saved_order(keys: PackedStringArray) -> PackedStringArray:
+	var indices: PackedInt32Array = ClassDB.class_call_static("RemoteClientCore", "order_by_saved", _saved_order(), keys)
+	var ordered := PackedStringArray()
+	for index in indices: ordered.append(keys[index])
+	return ordered
+
 func saved_servers_reordered() -> void:
-	var order := Authentication.saved_connections().map(func(entry): return str(entry.url))
 	var children := rows.get_children()
-	children.sort_custom(func(a, b):
-		var ai := order.find(str(a.get_meta(&"server_url", "")))
-		var bi := order.find(str(b.get_meta(&"server_url", "")))
-		if ai != bi: return ai >= 0 and (bi < 0 or ai < bi)
-		return a.get_index() < b.get_index())
-	for i in children.size(): rows.move_child(children[i], i)
+	var present := PackedStringArray()
+	for child in children: present.append(str(child.get_meta(&"server_url", "")))
+	var indices: PackedInt32Array = ClassDB.class_call_static("RemoteClientCore", "order_by_saved", _saved_order(), present)
+	for i in indices.size(): rows.move_child(children[indices[i]], i)
 
 func _server_order_error(_error: String) -> void:
 	localization.text(landing_status, "Could not reorder servers.")
@@ -505,6 +548,12 @@ func _refresh_card(key: String) -> void:
 	card.update_state(states[key].state, transports.has(key))
 	_update_landing_status()
 
+func _fit_status_row() -> void:
+	var row := chooser.status_row
+	var font := landing_status.get_theme_font(&"font")
+	var text_width := font.get_string_size(landing_status.tr(landing_status.text), HORIZONTAL_ALIGNMENT_LEFT, -1, landing_status.get_theme_font_size(&"font_size")).x
+	row.vertical = entries.is_empty() and text_width + connect_all.get_combined_minimum_size().x + row.get_theme_constant(&"separation") > row.size.x
+
 func _update_landing_status() -> void:
 	_refresh_font_cache()
 	empty_state.visible = entries.is_empty()
@@ -512,6 +561,7 @@ func _update_landing_status() -> void:
 	connect_all.disabled = entries.is_empty()
 	_update_start_action()
 	landing_status.text = "Connect to a computer running Graffitty." if entries.is_empty() else tr("%d of %d servers connected") % [connected_count, entries.size()]
+	_fit_status_row()
 
 func _update_start_action() -> void:
 	if not is_instance_valid(touch_start): return
@@ -534,6 +584,9 @@ func _start_target(allow_empty: bool) -> String:
 	return empty
 
 func _start_connected_workspace() -> void:
+	if not open_when_ready.is_empty() and transports.has(open_when_ready) and _open_all_when_ready:
+		_open_workspace(open_when_ready)
+		return
 	var target := _start_target(_start_empty_when_ready)
 	if not target.is_empty():
 		open_when_ready = target
@@ -542,9 +595,16 @@ func _start_connected_workspace() -> void:
 func _connect_all() -> void:
 	_start_empty_when_ready = true
 	_open_all_when_ready = true
+	var keys := PackedStringArray()
+	var skip := PackedStringArray()
 	for key in entries:
-		if states[key].state not in ["connected", "connecting", "authenticating"]:
-			open_connection(entries[key])
+		var text := str(key)
+		keys.append(text)
+		if states[key].state in ["connected", "connecting", "authenticating"]:
+			skip.append(text)
+	var targets: PackedStringArray = ClassDB.class_call_static("RemoteClientCore", "connect_order", _in_saved_order(keys), skip)
+	for key in targets:
+		open_connection(entries[str(key)])
 	_start_connected_workspace()
 
 func _activate(key: String) -> void:
@@ -555,7 +615,7 @@ func _activate(key: String) -> void:
 		_edit_connection(key)
 	else:
 		var transport := open_connection(entries[key])
-		if transport == null and states[key].state == "password": _edit_connection(key)
+		if transport == null and states[key].state == "password": _edit_connection(key, false)
 
 ## Connect a saved server from outside the manager (the Sessions panel).
 func connect_server(url: String) -> void:
@@ -571,6 +631,7 @@ func connect_server(url: String) -> void:
 	_show_chooser()
 
 func open_connection(settings: Dictionary) -> Node:
+	var save_password := Authentication.should_save_password(settings)
 	settings = settings.duplicate(true)
 	var address_error := Authentication.normalize_address(settings)
 	if not address_error.is_empty():
@@ -582,6 +643,7 @@ func open_connection(settings: Dictionary) -> Node:
 	connection.preferred_session = str(settings.get("initial_session", view_state.session(address)))
 	var key := _connection_key(settings)
 	if not entries.has(key): _remember_entry(settings, "disconnected", "Ready to connect")
+	var supplied_password := not str(settings.get("token", "")).is_empty()
 	var password := str(settings.get("token", session_passwords.get(key, "")))
 	if password.is_empty() and bool(settings.get("remember", true)):
 		var saved := Authentication.password(address, str(settings.get("credential_id", "")))
@@ -607,7 +669,7 @@ func open_connection(settings: Dictionary) -> Node:
 			_connected_transition("")
 			_set_state(key, "disconnected", "Disconnected · Server is still saved")
 	)
-	Authentication.bind(self, transport, settings, bool(settings.get("remember", false)), _show_save_error)
+	Authentication.bind(self, transport, settings, save_password, _show_save_error)
 	transport.state_changed.connect(func(message):
 		if transports.get(key) != transport: return
 		if transport.connected and not transport.fonts_ready() and not transport.server_fonts.error.is_empty():
@@ -629,10 +691,13 @@ func open_connection(settings: Dictionary) -> Node:
 			settings[field] = transport.get("server_" + field)
 			entries[key][field] = settings[field]
 		_refresh_card(key)
-		if settings.has("remember") and not bool(settings.remember):
+	)
+	if supplied_password and settings.has("remember") and not bool(settings.remember):
+		transport.authenticated.connect(func():
+			if transports.get(key) != transport: return
 			var error := Authentication.clear_password(address, str(settings.get("credential_id", "")))
 			if not error.is_empty(): _show_save_error(error)
-	)
+		, CONNECT_ONE_SHOT)
 	transport.sessions_changed.connect(func():
 		if transports.get(key) != transport: return
 		if open_when_ready == key and transport.available_sessions.is_empty():
@@ -725,6 +790,9 @@ func _remove_server(key: String) -> void:
 	if not error.is_empty():
 		_show_save_error(error)
 		return
+	_forget_card(key)
+
+func _forget_card(key: String) -> void:
 	view_state.forget_connection(key)
 	_restore_candidates.erase(key)
 	_stop_transport(key)
@@ -740,6 +808,7 @@ func _remove_server(key: String) -> void:
 func _new_connection() -> void:
 	_open_all_when_ready = false
 	open_when_ready = ""
+	editing_profile = ""
 	editing_key = ""
 	pending_settings = {}
 	_load_stream_options({})
@@ -752,17 +821,18 @@ func _new_connection() -> void:
 	dialog.title = "Add server"
 	_show_password_dialog()
 
-func _edit_connection(key: String) -> void:
+func _edit_connection(key: String, lookup_password := true) -> void:
 	_open_all_when_ready = false
 	open_when_ready = ""
 	editing_key = key
 	pending_settings = entries[key].duplicate(true)
+	editing_profile = Authentication.saved_profile_url(pending_settings)
 	_load_stream_options(pending_settings.get("chromium_stream", {}))
 	label.text = str(pending_settings.get("name", ""))
 	editor.server_alias.text = str(pending_settings.get("alias", ""))
 	endpoint.text = str(pending_settings.url)
 	var password: String = session_passwords.get(key, "")
-	if password.is_empty() and bool(pending_settings.get("remember", true)):
+	if lookup_password and password.is_empty() and bool(pending_settings.get("remember", true)):
 		password = str(Authentication.password(endpoint.text, str(pending_settings.get("credential_id", ""))).get("password", ""))
 	editor.prefill_password(password)
 	remember.button_pressed = bool(pending_settings.get("remember", false))
@@ -793,22 +863,30 @@ func _submit_connection() -> void:
 	settings.chromium_stream = {}
 	for key in stream_options:
 		settings.chromium_stream[key] = stream_options[key].get_selected_id()
-	var error := Authentication.save_connection(settings)
+	if not editing_key.is_empty() and editing_key != address and entries.has(address):
+		form_status.text = tr("That connection already exists.")
+		return
+	var insert_only := editing_profile.is_empty() and not editing_key.is_empty()
+	var error := Authentication.save_connection(settings, editing_profile, insert_only)
 	if not error.is_empty():
 		form_status.text = error
 		return
 	var key := _connection_key(settings)
 	if not editing_key.is_empty() and editing_key != key:
-		_remove_server(editing_key)
+		var credential_error := Authentication.clear_password(editing_key, str(pending_settings.get("credential_id", "")))
+		_forget_card(editing_key)
+		if not credential_error.is_empty(): _show_save_error(credential_error)
 	_remember_entry(settings, "disconnected", "Ready to connect")
 	settings.token = password
 	token.clear()
 	pending_settings = {}
+	editing_profile = ""
 	editing_key = ""
 	open_when_ready = ""
 	dialog.hide()
 	_show_chooser()
-	open_connection(settings)
+	if open_connection(settings) != null:
+		open_when_ready = key
 	_hide_keyboard()
 
 func _hide_keyboard() -> void:
@@ -885,6 +963,7 @@ func _toggle_keyboard() -> void:
 func _cancel_editor() -> void:
 	token.clear()
 	pending_settings = {}
+	editing_profile = ""
 	editing_key = ""
 	dialog.hide()
 	_show_chooser()

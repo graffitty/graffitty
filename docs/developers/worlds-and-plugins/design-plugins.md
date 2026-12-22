@@ -1,7 +1,10 @@
 # World plugin design
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Use the shared world kit to present terminals in a custom scene. Start with
-[Authoring a world](authoring-a-world.md) for a working setup.
+[a Godot regression fixture](godot-world-regression.md).
 
 ## Who owns what
 
@@ -94,5 +97,5 @@ The plugin manifest uses `api: 1`; unsupported versions are rejected. Package a
 world as a PCK plus its manifest. GDScript needs no separate compiler; native
 extensions need platform-specific binaries and signing.
 
-See [Publishing a world](publishing-a-world.md) and
+See [Test a Godot world pack](godot-world-regression.md) and
 [terminal preferences](../internals/terminal-config-design.md).

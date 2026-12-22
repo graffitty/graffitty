@@ -41,7 +41,7 @@ func pan(at: Vector2, delta_y: float, phase: String) -> void:
 	var event := InputEventPanGesture.new()
 	event.position = at
 	# Content pixels, as a touch scroll reports them on every platform.
-	event.delta = Vector2(0, delta_y * (0.03 if OS.get_name() == "macOS" else 1.0))
+	event.delta = Vector2(0, delta_y)
 	event.set_meta("scroll_phase", phase)
 	event.set_meta("touch_travel", Vector2(0, -delta_y))
 	root.push_input(event, true)
@@ -184,21 +184,27 @@ func check_text_selection() -> void:
 	text.position = Vector2(20, 20)
 	text.size = Vector2(700, 300)
 	root.add_child(text)
-	text.text = "cd ~/project/godot-ghostty; echo $HOME\n  Build 42 (debug)  \nlast line"
+	text.text = "cd ~/project/graffitty-dev; echo $HOME\n  Build 42 (debug)  \nlast line"
 	await frames(3)
 	var path := at_column(text, 0, 8)
 	touch(path, true)
 	await create_timer(0.6).timeout
-	check(text.get_selected_text() == "~/project/godot-ghostty", "Holding a finger selects the word")
+	check(text.get_selected_text() == "~/project/graffitty-dev", "Holding a finger selects the word")
 	var end := at_column(text, 0, 29)
 	drag(path, end)
-	check(text.get_selected_text() == "~/project/godot-ghostty; echo", "Dragging after a hold extends the selection")
+	check(text.get_selected_text() == "~/project/graffitty-dev; echo", "Dragging after a hold extends the selection")
 	touch(end, false)
-	check(text.menu != null and not text.menu.is_item_disabled(0), "Lifting the finger offers Copy")
-	if text.menu != null:
-		var touch_menu := preload("res://scenes/PopupChrome.gd").presentation(text.menu)
-		if touch_menu != null and touch_menu.has_method("dismiss"): touch_menu.dismiss()
-		else: text.menu.hide()
+	await frames()
+	var overlay: CanvasLayer = preload("res://scenes/input/TouchTextSelection.gd").current(text)
+	check(overlay != null and overlay.is_active() and overlay.is_pill_shown() and overlay.copy_button.visible and overlay.select_all_button.visible,
+		"Lifting the finger shows touch selection handles and Copy / Select All pill")
+	check(overlay != null and overlay.handles[0].visible and overlay.handles[1].visible, "Both selection handles show on SelectableText")
+	if overlay != null:
+		overlay.select_all()
+		await frames()
+		check(text.get_selected_text() == text.text and overlay.is_active() and overlay.is_pill_shown() and overlay.copy_button.visible and not overlay.select_all_button.visible,
+			"Select All keeps the pill open with Copy available")
+		overlay.close()
 	await frames()
 	text.deselect()
 	touch(path, true)
@@ -211,13 +217,13 @@ func check_text_selection() -> void:
 	mouse(path, MOUSE_BUTTON_LEFT, false)
 	mouse(path, MOUSE_BUTTON_LEFT, true, true)
 	await frames()
-	check(text.get_selected_text() == "~/project/godot-ghostty", "Double click takes a terminal word: '%s'" % text.get_selected_text())
+	check(text.get_selected_text() == "~/project/graffitty-dev", "Double click takes a terminal word: '%s'" % text.get_selected_text())
 	move(at_column(text, 0, 29))
 	await frames()
-	check(text.get_selected_text() == "~/project/godot-ghostty; echo", "Dragging extends a whole word at a time: '%s'" % text.get_selected_text())
+	check(text.get_selected_text() == "~/project/graffitty-dev; echo", "Dragging extends a whole word at a time: '%s'" % text.get_selected_text())
 	move(at_column(text, 0, 1))
 	await frames()
-	check(text.get_selected_text() == "cd ~/project/godot-ghostty", "Dragging back keeps the first word: '%s'" % text.get_selected_text())
+	check(text.get_selected_text() == "cd ~/project/graffitty-dev", "Dragging back keeps the first word: '%s'" % text.get_selected_text())
 	mouse(at_column(text, 0, 1), MOUSE_BUTTON_LEFT, false)
 	var build := at_column(text, 1, 4)
 	mouse(build)

@@ -27,14 +27,10 @@ static func ports(node: Dictionary, output: bool) -> Array:
 		return node.manifest.outputs if output else node.manifest.inputs
 	return _core().ports(node, output)
 
-static func mode(node: Dictionary, id: String) -> String:
-	for port in ports(node, true):
-		if port.id == id:
-			return port.get("mode", "send") if not id.is_empty() else ""
-	return ""
-
 static func resolve(node: Dictionary, output: bool, id: String) -> String:
-	var declared := ports(node, output)
+	return resolve_declared(ports(node, output), id)
+
+static func resolve_declared(declared: Array, id: String) -> String:
 	return str(declared[0].id) if id.is_empty() and declared.size() == 1 else id
 
 static func has_port(node: Dictionary, output: bool, id: String) -> bool:

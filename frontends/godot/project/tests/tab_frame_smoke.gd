@@ -59,6 +59,12 @@ func run():
 			check(same(pixel(rendered, point), pixel(world, point)), 'Active tab and its curved foot reveal the underlying world at ' + str(point))
 		for point in [Vector2(rect.get_center().x, 3), rect.position + Vector2(1, 1)]:
 			check(not same(pixel(rendered, point), pixel(world, point)), 'Frame fills top inset and rounded-corner cutout at ' + str(point))
+		var clip_left := int(strip.tabs.global_position.x) - 10
+		var solid := pixel(rendered, Vector2(clip_left - 2, 3))
+		var solid_edge := true
+		for y in range(1, int(strip.size.y) - 3):
+			solid_edge = solid_edge and same(pixel(rendered, Vector2(clip_left, y)), solid)
+		check(solid_edge, "The tab viewport edge beside the selector stays solid")
 		var output := OS.get_environment('GRAFFITTY_TEST_EVIDENCE')
 		if not output.is_empty(): rendered.save_png(output.path_join('tab-frame-%d.png' % selected))
 	texture.gradient.colors = PackedColorArray([Color("ad4532"), Color("739444"), Color("27243d")])

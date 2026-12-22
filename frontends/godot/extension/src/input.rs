@@ -1,16 +1,15 @@
 use graffitty_terminal_core::vt as libghostty_vt;
+use graffitty_terminal_core::selection_extend::Extend;
 use std::time::Instant;
 
 use godot::classes::{InputEventKey, InputEventWithModifiers};
 use godot::global::Key as GKey;
 use godot::obj::Gd;
 use libghostty_vt::key::{self, Key};
-use libghostty_vt::screen::{GridRef, TrackedGridRef};
 use libghostty_vt::selection::gesture::{
-    Autoscroll, AutoscrollTickEvent, Behavior, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
+    Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
 };
-use libghostty_vt::selection::{Order, Selection, SelectLineOptions, SelectWordOptions};
-use libghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
+use libghostty_vt::terminal::{Point, PointCoordinate};
 use libghostty_vt::{Terminal, mouse};
 
 /// Pixel geometry for mapping surface positions to cells.
@@ -85,12 +84,6 @@ pub struct Input {
     /// A Shift+press resizing the selection: the end that stays, and the unit
     /// (cell, word or line) the selection was made in.
     extend: Option<Extend>,
-}
-
-struct Extend {
-    fixed: TrackedGridRef,
-    unit: Behavior,
-    rectangle: bool,
 }
 
 impl Input {
@@ -339,7 +332,7 @@ impl Input {
         let selection = self
             .press
             .set_repeat_distance(f64::from(geo.cell_width))
-            .and_then(|e| e.set_time(graffitty_terminal_core::selection::gesture_event_time(self.epoch.elapsed())))
+            .and_then(|e| e.set_time(self.epoch.elapsed()))
             .and_then(|e| e.set_position(f64::from(x), f64::from(y)))
             .and_then(|e| e.apply(&mut self.gesture, term, grid_ref));
         if let Ok(selection) = selection {
@@ -360,46 +353,9 @@ impl Input {
         y: f32,
         geo: MouseGeometry,
     ) -> bool {
-        let Ok(Some(selection)) = term.selection() else { return false };
-        let Ok(ordered) = selection.to_ordered(term, Order::Forward) else { return false };
         let Ok(at) = term.grid_ref(geo.viewport_point(term, x, y)) else { return false };
-        let (Some(first), Some(last), Some(press), Some(moved)) = (
-            screen_order(term, &ordered.start()),
-            screen_order(term, &ordered.end()),
-            screen_order(term, &at),
-            screen_order(term, &selection.end()),
-        ) else {
-            return false;
-        };
-        let fixed = match (press < first, press > last) {
-            (true, _) => ordered.end(),
-            (_, true) => ordered.start(),
-            _ if moved == last => ordered.start(),
-            _ => ordered.end(),
-        };
-        let Ok(Some(point)) = term.point_from_grid_ref(&fixed, PointSpace::Screen) else { return false };
-        let Ok(fixed) = term.track_grid_ref(Point::Screen(point)) else { return false };
-        let unit = self.gesture.behavior(term).unwrap_or(Behavior::Cell);
-        self.extend = Some(Extend { fixed, unit, rectangle: selection.is_rectangle() });
-        self.extend_to(term, at);
-        true
-    }
-
-    /// Move the extending end to `at`, keeping the other end and the unit.
-    fn extend_to(&self, term: &Terminal<'static, 'static>, at: GridRef<'_>) {
-        let Some(extend) = self.extend.as_ref() else { return };
-        let Ok(Some(fixed)) = extend.fixed.snapshot(term) else { return };
-        let after = screen_order(term, &at) >= screen_order(term, &fixed);
-        let unit = match extend.unit {
-            Behavior::Word => term.select_word(SelectWordOptions::new(at.clone())).ok().flatten(),
-            Behavior::Line => term.select_line(SelectLineOptions::new(at.clone())).ok().flatten(),
-            _ => None,
-        };
-        let moving = unit
-            .and_then(|unit| unit.to_ordered(term, Order::Forward).ok())
-            .map_or(at, |unit| if after { unit.end() } else { unit.start() });
-        // The fixed end first, so the moving one is the end a later Shift+press moves.
-        let _ = term.set_selection(Some(&Selection::new(fixed, moving, extend.rectangle)));
+        self.extend = Extend::press(term, &self.gesture, at);
+        self.extend.is_some()
     }
 
     pub fn selection_drag(
@@ -412,8 +368,8 @@ impl Input {
     ) {
         let point = geo.viewport_point(term, x, y);
         if self.extend.is_some() {
-            if let Ok(at) = term.grid_ref(point) {
-                self.extend_to(term, at);
+            if let (Some(extend), Ok(at)) = (self.extend.as_ref(), term.grid_ref(point)) {
+                extend.to(term, at);
             }
             return;
         }
@@ -714,9 +670,4 @@ mod tests {
         assert_eq!(key_text(u32::from('u'), 'u', key::Mods::SUPER, press), None);
         assert_eq!(key_text(u32::from('U'), 'u', key::Mods::CTRL | key::Mods::SHIFT, key::Action::Release), None);
     }
-}
-
-/// A grid position's reading order on the screen: row, then column.
-fn screen_order(term: &Terminal<'static, 'static>, at: &GridRef<'_>) -> Option<(u32, u16)> {
-    term.point_from_grid_ref(at, PointSpace::Screen).ok().flatten().map(|point| (point.y, point.x))
 }

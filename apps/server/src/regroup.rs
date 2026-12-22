@@ -164,6 +164,26 @@ fn validate_tabs(from: Option<u64>, to: Option<u64>) -> Result<(), Error> {
     }
 }
 
+/// A pane drag spans several requests. Recheck its exact group under the
+/// server lock before splitting, transferring or undoing a rejected drop.
+pub(crate) fn check_expected_move(
+    expected: Option<&Value>,
+    source: u64,
+    moving: impl IntoIterator<Item = String>,
+) -> Result<(), Error> {
+    let Some(expected) = expected else { return Ok(()) };
+    let panes = expected["panes"].as_array().ok_or("Expected pane addresses")?;
+    let mut actual: std::collections::HashSet<_> = moving.into_iter().collect();
+    if expected["tab"].as_u64() != Some(source)
+        || panes.is_empty()
+        || panes.len() != actual.len()
+        || !panes.iter().all(|key| key.as_str().is_some_and(|key| actual.remove(key)))
+    {
+        return Err("Drop source changed".into());
+    }
+    Ok(())
+}
+
 pub fn apply(
     server: &mut Server,
     workspace: &str,
@@ -174,6 +194,7 @@ pub fn apply(
     saved_tab: Option<u64>,
     slot: Option<usize>,
     placement: Option<&graffitty_workspace_core::state::DropPlacement>,
+    expected_move: Option<&Value>,
 ) -> Result<Value, Error> {
     if browser_only && !server.chromiums.values().any(|b| b.workspace == workspace && surface == pane_address(b.id)) {
         return Err("Moving a surface alone requires a Chromium pane".into());
@@ -233,6 +254,7 @@ pub fn apply(
         let id = graffitty_workspace_core::pane_id::parse(key);
         !terminals.iter().chain(&chromiums).any(|m| Some(m.id) == id && m.workspace == workspace && m.tab == plan.source)
     }) { return Err("Connected group spans tabs; repair its connections before moving".into()); }
+    check_expected_move(expected_move, plan.source, moving.iter().cloned())?;
     let companions: Vec<_> = terminals.iter().filter(|m| Some(m.id) != plan.terminal && moving.contains(&pane_address(m.id))).map(|m| m.id).collect();
     plan.chromiums = chromiums.iter().filter(|m| moving.contains(&pane_address(m.id))).map(|m| m.id).collect();
     let remaining: Vec<_> = terminals.iter().copied().filter(|m| !companions.contains(&m.id)).collect();

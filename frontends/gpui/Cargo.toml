@@ -1,0 +1,125 @@
+[package]
+name = "graffitty-gpui"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+zeroize = "1"
+graffitty-world-installer = { path = "../../crates/world-installer" }
+graffitty-world-bevy = { path = "world-bevy", optional = true }
+# Landscape settings parse in every build, not only world-preview.
+graffitty-world-core = { path = "../../crates/world-core" }
+graffitty-workspace-renderer = { path = "../../crates/workspace-renderer" }
+lru = "0.18"
+unicode-segmentation = "1"
+unicode-width = "0.2.2"
+base64 = "0.23.1"
+keyring = { version = "4.2.0", features = ["v1"] }
+keyring-core = "1"
+which = "6.0.3"
+rodio = { version = "0.21", default-features = false, features = ["vorbis", "mp3", "wav"] }
+graffitty-mods = { path = "../../crates/mods" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+graffitty-dictation-audio = { path = "../../crates/dictation-audio", features = ["device-capture", "attention-output"] }
+graffitty-fuzzy-rank = { path = "../../crates/fuzzy-rank" }
+graffitty-chromium-video = { path = "../../crates/transport/chromium-video" }
+anyhow = "1"
+fancy-regex = "0.20.1"
+uuid = { version = "1", features = ["v4"] }
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["font-kit"] }
+graffitty-client-core = { path = "../../crates/client-core" }
+graffitty-graph-protocol = { path = "../../crates/graph-protocol" }
+graffitty-session-transport = { path = "../../crates/transport/ipc" }
+graffitty-protocol = { path = "../../crates/protocol" }
+graffitty-scene-core = { path = "../../crates/scene-core" }
+graffitty-workspace-core = { path = "../../crates/workspace-core" }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+async-channel = "2"
+graffitty-client-config = { path = "../../crates/client-config" }
+# World tables (`[worlds.<id>]`) are TOML values (world_settings).
+toml = "1.2.1"
+# remote-views.json keys, as Godot's RemoteViewState (view_state).
+sha2 = "0.11.1"
+graffitty-terminal-core = { path = "../../crates/terminal-core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Compact graph ribbons tessellate as GPUI's PathBuilder does (same lyon).
+lyon = "1.0"
+resvg = { version = "0.45.0", default-features = false }
+# Family names of server font files (server_fonts).
+ttf-parser = "0.25.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+graffitty-platform = { path = "../../crates/platform", features = ["clipboard"] }
+metal = "0.29"
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12", optional = true }
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.12", optional = true, default-features = false }
+# gpui takes Metal textures and video frames as objc2 objects; `objc2_bridge` converts them.
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLCommandBuffer", "MTLResource", "MTLTexture"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
+block = "0.1.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSGeometry", "NSNotification", "NSProcessInfo", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow", "NSView"] }
+core-video = "0.4.3"
+core-foundation = "0.10"
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", windows))'.dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# Only to select its renderer (`windows-wgpu`); gpui_platform brings the platform.
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12", optional = true, default-features = false }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# The X11 pointer and window moves (desktop_pointer).
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
+x11rb = "0.13"
+raw-window-handle = "0.6"
+
+# Filtered layers on the wgpu renderer (session_transition's zoom).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12" }
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+# The macOS platform selects its native text renderer through this feature.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+# Checkpoint directories (checkpoints::native) and rich MIME clipboard adapters.
+graffitty-platform = { path = "../../crates/platform", features = ["clipboard-mime"] }
+
+# The iOS and Android remote clients (docs/developers/build-and-run/gpui-mobile.md).
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+gpui-mobile = { path = "../../fork/gpui-mobile", default-features = false, features = ["path_provider"] }
+log = "0.4"
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+graffitty-platform = { path = "../../crates/platform", features = ["clipboard-mime"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+android-native-keyring-store = "2"
+
+[build-dependencies]
+cc = "1"
+
+[features]
+world-preview = ["dep:graffitty-world-bevy"]
+# For comparisons, --no-default-features selects native Metal on macOS
+# and DirectX 11 on Windows.
+default = ["macos-wgpu", "windows-wgpu", "world-preview"]
+terminal-bench = ["gpui_wgpu?/render-counts"]
+# Experimental: retain terminal ink on Android while navigating. Off until
+# device benchmarks justify it.
+android-retained-ink = []
+macos-wgpu = ["dep:gpui_wgpu", "dep:gpui_macos", "gpui_macos/wgpu-renderer"]
+# Windows presents wgpu's DX12 output on a DirectComposition visual.
+windows-wgpu = ["dep:gpui_windows", "gpui_windows/wgpu-renderer"]

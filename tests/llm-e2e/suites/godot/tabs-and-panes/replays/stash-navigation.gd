@@ -141,7 +141,7 @@ func play() -> void:
 	await pinch(1.0 / 0.7)
 	check(tree == saved, "Pan, zoom, and typing preserve pane geometry and tiling")
 	await say("Main area resets the view; Right-drag can return directly")
-	await view_menu("Fit to Main Area")
+	await view_menu("Fit to Main View")
 	await camera_at_rest()
 	check(
 		not view.overview and is_equal_approx(view.navigation_zoom, view.main_frame().zoom)
@@ -191,7 +191,7 @@ func play() -> void:
 		view.pane_rects[beta].is_equal_approx(stash),
 		"Inspecting a compact title never moves or unstashes its pane",
 	)
-	await view_menu("Fit to Main Area")
+	await view_menu("Fit to Main View")
 	check(
 		not view.overview and Layout.find(tree, beta).get("stashed", false),
 		"Return home leaves the pane stashed",

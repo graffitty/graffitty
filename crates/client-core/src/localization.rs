@@ -4,7 +4,8 @@ use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 
 #[derive(Deserialize)]
 pub struct Catalog {
-    pub locales: BTreeMap<String, String>,
+    /// Languages in the catalog's order, which menus list them in.
+    pub locales: indexmap::IndexMap<String, String>,
     messages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -21,22 +22,27 @@ pub fn supported(language: &str) -> bool {
 
 pub fn resolve(language: &str, system: &str) -> &'static str {
     let requested = if language == "auto" { system } else { language };
+    let locales = &catalog().locales;
+    if let Some((key, _)) = locales.get_key_value(requested) {
+        return key;
+    }
     let normalized = requested.split('.').next().unwrap_or(requested).replace('_', "-").to_lowercase();
     let normalized = match normalized.as_str() {
         "jp" | "jp-jp" => "ja",
         value if value == "no" || value.starts_with("no-") => "nb",
         value => value,
     };
-    let locales = &catalog().locales;
-    locales.keys().find(|key| key.to_lowercase() == normalized)
+    locales.keys().find(|key| key.eq_ignore_ascii_case(normalized))
         .or_else(|| locales.keys().find(|key| key.split('-').next().unwrap().eq_ignore_ascii_case(normalized.split('-').next().unwrap())))
         .map_or("en-US", String::as_str)
 }
 
 pub fn effective(_server: Option<&str>, local: &str) -> &'static str {
-    static SYSTEM: OnceLock<String> = OnceLock::new();
-    let system = SYSTEM.get_or_init(|| sys_locale::get_locale().unwrap_or_else(|| "en-US".into()));
-    resolve(local, system)
+    if local == "auto" {
+        static SYSTEM: OnceLock<&'static str> = OnceLock::new();
+        return SYSTEM.get_or_init(|| resolve("auto", &sys_locale::get_locale().unwrap_or_default()));
+    }
+    resolve(local, "")
 }
 
 pub fn text<'a>(language: &str, source: &'a str) -> Cow<'a, str> {
@@ -95,7 +101,9 @@ mod tests {
             "Connect to a server…",
             "Could not switch session", "Could not create session", "Could not rename session",
             "Rename", "Rename Session", "Rename Session…", "Automatic name", "Server is not connected",
-            "All Sessions…", "Switch Session", "Agent sounds", "Close",
+            "Panels", "Sessions Panel", "Agents Panel", "Pane Status Panel",
+            "Resource Monitor Panel", "Messages Panel", "Notifications Panel", "Switch Session",
+            "Agent sounds", "Close", "Quit", "Unknown effect: %s",
             "The session owner did not respond.", "Drag to move or undock", "Resize sidebar",
             "Resize stacked panels", "Drag to resize width and height", "Collapse sidebar", "Expand sidebar",
         ] {
@@ -109,11 +117,150 @@ mod tests {
     }
 
     #[test]
+    fn chromium_presentation_strings_have_every_supported_translation() {
+        let catalog = catalog();
+        for source in [
+            "More options",
+            "Presentation mode",
+            "Session information",
+            "Exit presentation mode",
+            "Exit presentation mode (hold Esc)",
+        ] {
+            let messages = catalog
+                .messages
+                .get(source)
+                .unwrap_or_else(|| panic!("Missing UI message: {source}"));
+            for locale in catalog.locales.keys() {
+                let text = messages
+                    .get(locale)
+                    .unwrap_or_else(|| panic!("Missing {locale}: {source}"));
+                assert!(!text.trim().is_empty(), "Empty {locale}: {source}");
+            }
+        }
+    }
+
+    #[test]
+    fn queue_message_inspection_labels_have_every_supported_translation() {
+        let catalog = catalog();
+        for source in [
+            "Message",
+            "Payload",
+            "Message unavailable",
+            "Message truncated",
+            "Loading…",
+        ] {
+            let messages = catalog
+                .messages
+                .get(source)
+                .unwrap_or_else(|| panic!("Missing UI message: {source}"));
+            assert_eq!(messages.get("en-US").map(String::as_str), Some(source));
+            for locale in catalog.locales.keys() {
+                let translated = messages
+                    .get(locale)
+                    .unwrap_or_else(|| panic!("Missing {locale}: {source}"));
+                assert!(!translated.trim().is_empty(), "Empty {locale}: {source}");
+                assert_eq!(text(locale, source), translated.as_str());
+            }
+            assert!(
+                catalog
+                    .locales
+                    .keys()
+                    .filter(|locale| locale.as_str() != "en-US")
+                    .any(|locale| messages[locale] != source),
+                "Every non-English locale copied source: {source}"
+            );
+        }
+    }
+
+    #[test]
     fn catalog_translates_messages_without_changing_user_content() {
         assert_eq!(text("ko", "Connect"), "연결");
         let path = "/tmp/Connect/사용자";
         assert_eq!(text("ko", path), path);
         assert_eq!(text("unknown", "Connect"), "Connect");
         assert!(catalog().locales.len() >= 11);
+    }
+
+    #[test]
+    fn connection_page_actions_and_titles_have_every_supported_translation() {
+        let catalog = catalog();
+        let endpoint = "ws://host:7183 or ssh://user@host";
+        assert_eq!(text("ko", endpoint), "ws://host:7183 또는 ssh://user@host");
+        assert!(supported("auto"));
+        assert_eq!(catalog.locales.len(), 11);
+        for source in [
+            "Add server", "Edit server", "Save and connect", "Back", endpoint,
+            "Connection", "Return to This Computer", "Open in this window",
+            "Open in new window", "Saved servers", "Opening SSH tunnel…",
+        ] {
+            let messages = catalog
+                .messages
+                .get(source)
+                .unwrap_or_else(|| panic!("Missing UI message: {source}"));
+            assert_eq!(messages.get("en-US").map(String::as_str), Some(source));
+            for locale in catalog.locales.keys() {
+                let translated = messages
+                    .get(locale)
+                    .unwrap_or_else(|| panic!("Missing {locale}: {source}"));
+                assert!(!translated.trim().is_empty(), "Empty {locale}: {source}");
+                assert_eq!(text(locale, source), translated.as_str());
+            }
+            assert!(
+                catalog
+                    .locales
+                    .keys()
+                    .filter(|locale| locale.as_str() != "en-US")
+                    .any(|locale| messages[locale] != source),
+                "Every non-English locale copied source: {source}"
+            );
+        }
+        assert_eq!(text("fr", "Save and connect"), "Enregistrer et se connecter");
+        assert_eq!(text("fr", "Back"), "Retour");
+        assert_eq!(text("de", "Save and connect"), "Speichern und verbinden");
+        assert_eq!(text("de", "Back"), "Zurück");
+    }
+
+    /// Mirrors `responsive_dialogs_smoke.gd` and UI-05: every close/confirmation
+    /// dialog title, warning message and action label has a non-empty translation
+    /// across all supported locales.
+    #[test]
+    fn confirmation_dialog_labels_have_every_supported_translation() {
+        let catalog = catalog();
+        for source in [
+            "Close window?",
+            "Detach keeps the session running for later.",
+            "Detach keeps every session running for later. Kill Server ends every session on this computer, including detached sessions.",
+            "Detach",
+            "Cancel",
+            "Kill Server",
+            "Close Session",
+            "Quit Graffitty?",
+            "Detach and Quit",
+        ] {
+            let messages = catalog
+                .messages
+                .get(source)
+                .unwrap_or_else(|| panic!("Missing UI message: {source}"));
+            assert_eq!(messages.get("en-US").map(String::as_str), Some(source));
+            for locale in catalog.locales.keys() {
+                let translated = messages
+                    .get(locale)
+                    .unwrap_or_else(|| panic!("Missing {locale}: {source}"));
+                assert!(!translated.trim().is_empty(), "Empty {locale}: {source}");
+                assert_eq!(text(locale, source), translated.as_str());
+            }
+            assert!(
+                catalog
+                    .locales
+                    .keys()
+                    .filter(|locale| locale.as_str() != "en-US")
+                    .any(|locale| messages[locale] != source),
+                "Every non-English locale copied source: {source}"
+            );
+        }
+        assert_eq!(text("fr", "Cancel"), "Annuler");
+        assert_eq!(text("ko", "Detach"), "연결만 끊기");
+        assert_eq!(text("ko", "Kill Server"), "서버 강제 종료");
+        assert_eq!(text("ko", "Close Session"), "세션 종료");
     }
 }

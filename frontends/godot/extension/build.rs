@@ -16,6 +16,7 @@ fn main() {
             .file("src/desktop_blur.mm")
             .file("src/folder_services_macos.mm")
             .file("src/window_frame_macos.mm")
+            .file("../../macos/menu_hints.mm")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=11.0")
             .compile("graffitty-ime-shim");
@@ -29,16 +30,18 @@ fn main() {
         println!("cargo:rerun-if-changed=src/desktop_blur.mm");
         println!("cargo:rerun-if-changed=src/folder_services_macos.mm");
         println!("cargo:rerun-if-changed=src/window_frame_macos.mm");
+        println!("cargo:rerun-if-changed=../../macos/menu_hints.mm");
         println!("cargo:rerun-if-changed=src/chromium_gpu.rs");
         println!("cargo:rerun-if-changed=../../../crates/transport/chromium-video/include/frame_protocol.h");
         println!("cargo:rerun-if-changed=src/ime_shim.mm");
+        println!("cargo:rerun-if-changed=../../macos/sidecar.h");
         println!("cargo:rerun-if-changed=src/trackpad.mm");
         println!("cargo:rerun-if-changed=src/process_signals.cpp");
     }
     if target == "aarch64-apple-ios" || target == "aarch64-apple-ios-sim" {
         cc::Build::new()
             .file("src/ios_renderer.m")
-            .file("src/ios_password_keyboard.m")
+            .file("src/ios_text_editor.m")
             .file("src/ios_terminal_ime.m")
             .file("src/clipboard_ios.m")
             .file("src/ios_busy_spinner.m")
@@ -47,7 +50,7 @@ fn main() {
             .compile("graffitty-ios-renderer");
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rerun-if-changed=src/ios_renderer.m");
-        println!("cargo:rerun-if-changed=src/ios_password_keyboard.m");
+        println!("cargo:rerun-if-changed=src/ios_text_editor.m");
         println!("cargo:rerun-if-changed=src/ios_terminal_ime.m");
         // GCKeyboard tells whether a hardware keyboard is attached.
         println!("cargo:rustc-link-lib=framework=GameController");

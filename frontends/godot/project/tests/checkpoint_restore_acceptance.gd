@@ -69,7 +69,7 @@ func observe_restore(app: Node, snapshot: Dictionary) -> bool:
 
 
 func observe_save(app: Node) -> bool:
-	await app.checkpoints.menu_action(app.hosts.back(), {"action": "SaveCheckpoint", "tag": "desktop"})
+	await app.checkpoints.menu_action(app.hosts.back(), {"action": "SaveCheckpoint"})
 	while app.checkpoints.busy:
 		await process_frame
 	var capture := await execute_cli(["rpc", "session.capture"])

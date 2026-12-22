@@ -12,11 +12,19 @@ from android_launch import prepare_launch_template
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def template_version(reported: str) -> str:
+    """Export template folder name from `godot --version` (e.g. 4.8.stable or 4.8.1.stable)."""
+    line = reported.strip().splitlines()[-1].strip() if reported.strip() else ""
+    match = re.match(r"^(\d+\.\d+(?:\.\d+)?\.[^.]+)", line)
+    if not match:
+        raise RuntimeError(f"Unrecognized Godot version output: {reported!r}")
+    return match[1]
+
+
 def prepare_template(sdk: Path, launch: str, destination: Path, kind: str = 'release') -> Path:
     """Add the Java IME bridge to Godot's `android_<kind>.apk` export template."""
     if kind not in ('debug', 'release'): raise ValueError(f'Unknown Android template: {kind}')
-    version = subprocess.check_output([launch, '--version'], text=True).strip().split('.')
-    version = '.'.join(version[:4])
+    version = template_version(subprocess.check_output([launch, '--version'], text=True))
     if sys.platform == 'darwin':
         templates = Path.home() / 'Library/Application Support/Godot/export_templates'
     elif os.name == 'nt':

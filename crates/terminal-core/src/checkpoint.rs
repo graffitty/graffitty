@@ -93,6 +93,12 @@ fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
                 if body.get(offset + 1) != Some(&b'\n') {
                     return Err("Unexpected formatter line ending".into());
                 }
+                // A prompt can start with a newline. No cell on that row
+                // carries the OSC 133 mark, so replay it before advancing.
+                if x == 0 && point(0, y)?.row()?.semantic_prompt()? == RowSemanticPrompt::Prompt {
+                    out.extend_from_slice(b"\x1b]133;P;k=i\x07");
+                    semantic = CellSemanticContent::Prompt;
+                }
                 if point(0, y)?.row()?.is_wrapped()? {
                     // Fill erased trailing cells so the following row wraps
                     // naturally. A wide glyph wraps from its spacer head, but
@@ -467,6 +473,24 @@ fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_prompt_starts_survive_scrollback_resize_and_repeated_attach() {
+        use crate::protocol::prompt_rows;
+        let mut owner = crate::new_vt(60, 8, 1024 * 1024).unwrap();
+        for _ in 0..5 {
+            owner.vt_write(b"\x1b]133;A;cl=m;aid=2\x07\r\ndist main\r\nclock > \x1b]133;B\x07ls\r\n\x1b]133;C;\x07files\r\n\x1b]133;D;0\x07");
+        }
+        let expected = vec![0, 4, 8, 12, 16];
+        assert_eq!(prompt_rows(&owner), expected);
+        for cols in [60, 48, 80] {
+            owner.resize(cols, 8, 10, 22).unwrap();
+            let mut mirror = crate::new_vt(cols, 8, 1024 * 1024).unwrap();
+            mirror.vt_write(&capture_frontend(&mut owner).unwrap());
+            assert_eq!(prompt_rows(&mirror), expected);
+            owner = mirror;
+        }
+    }
 
     #[test]
     fn semantic_output_survives_attach_before_and_after_first_command() {

@@ -103,25 +103,89 @@ static func frame_sheet(
 ) -> Dictionary:
 	return _core().frame_sheet(base, zoom, pan, tilt, center, axis_u, axis_v)
 
+static func contain_adaptive_sheet(
+	base: Dictionary,
+	zoom: float,
+	pan: Vector2,
+	tilt: Vector2,
+	center: Vector3,
+	axis_u: Vector3,
+	axis_v: Vector3,
+	points: PackedVector3Array,
+	visible: Rect2,
+	near_distance: float,
+) -> Dictionary:
+	return _core().contain_adaptive_sheet(
+		base, zoom, pan, tilt, center, axis_u, axis_v, points, visible, near_distance)
+
+static func contain_adaptive_compose(
+	base: Dictionary,
+	zoom: float,
+	pan: Vector2,
+	tilt: Vector2,
+	center: Vector3,
+	axis_u: Vector3,
+	axis_v: Vector3,
+	cursor: Vector3,
+	near_distance: float,
+	constrain_cursor: bool,
+	points: PackedVector3Array,
+	visible: Rect2,
+) -> Dictionary:
+	return _core().contain_adaptive_compose(
+		base, zoom, Vector4(pan.x, pan.y, tilt.x, tilt.y),
+		center, axis_u, axis_v, cursor, points, visible, near_distance, constrain_cursor)
+
 static func lean(frame: Dictionary, tilt: Vector2, depth: float) -> Dictionary:
 	return _core().lean(frame, tilt, depth)
 
-static func apply(camera: Camera3D, value: Dictionary) -> void:
-	if not camera.global_transform.is_equal_approx(value.transform):
-		camera.global_transform = value.transform
+## What apply() wrote.
+const WROTE_TRANSFORM := 1
+const WROTE_SIZE := 2
+const WROTE_OFFSET := 4
+const _APPLIED_POSE := &"camera_motion_applied_pose"
+const _APPLIED_READBACK := &"camera_motion_applied_readback"
+
+## Write the pose exactly and return the WROTE_* fields it changed.
+##
+## The workspace projection takes every value, so an approximate check left
+## the drawn camera up to 1e-5 behind it and then jumped once small changes
+## added up (a Cmd+B slide under a held camera). An unchanged frame writes
+## nothing, also under a rotated or scaled parent, where a written pose reads
+## back a few ulps off.
+static func apply(camera: Camera3D, value: Dictionary) -> int:
+	var wrote := 0
+	var pose: Transform3D = value.transform
+	var shown := camera.global_transform
+	# get_meta() with a null default logs an error for a missing key.
+	if shown != pose and not (
+			camera.has_meta(_APPLIED_POSE)
+			and camera.get_meta(_APPLIED_POSE) == pose
+			and camera.get_meta(_APPLIED_READBACK) == shown):
+		camera.global_transform = pose
+		wrote |= WROTE_TRANSFORM
+		var readback := camera.global_transform
+		if readback != pose:
+			camera.set_meta(_APPLIED_POSE, pose)
+			camera.set_meta(_APPLIED_READBACK, readback)
 	var rect: Vector4 = value.rect
 	var projection_changed: bool = not camera.get_meta("frustum_vertical_aspect", false)
 	if camera.projection != Camera3D.PROJECTION_FRUSTUM:
 		camera.projection = Camera3D.PROJECTION_FRUSTUM
 		projection_changed = true
-	var size := rect.z * camera.near
-	if not is_equal_approx(camera.size, size):
+	# Camera3D stores size as real_t; Vector2 rounds to it without allocating,
+	# so an unchanged size compares equal.
+	var size := Vector2(rect.z * camera.near, 0.0).x
+	if camera.size != size:
 		camera.size = size
+		wrote |= WROTE_SIZE
 		projection_changed = true
 	var offset := Vector2(rect.x + rect.z * .5, rect.y + rect.w * .5) * camera.near
-	if not camera.frustum_offset.is_equal_approx(offset):
+	if camera.frustum_offset != offset:
 		camera.frustum_offset = offset
+		wrote |= WROTE_OFFSET
 		projection_changed = true
 	if projection_changed:
 		RenderingServer.camera_set_use_vertical_aspect(camera.get_camera_rid(), true)
 		camera.set_meta("frustum_vertical_aspect", true)
+	return wrote

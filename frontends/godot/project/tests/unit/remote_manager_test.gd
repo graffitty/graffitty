@@ -337,6 +337,53 @@ func test_auth_failure_retains_masked_password_for_editing() -> void:
 	manager.free()
 
 
+class RecordedCredentials extends "res://scenes/remote/CredentialStore.gd":
+	var calls: Array = []
+	func credential(operation: String, account: String, _password := "") -> Dictionary:
+		calls.append([operation, account])
+		return {"password": "fixture"} if operation == "get" else {"ok": true}
+
+
+class OfflineLogin extends "res://scenes/remote/RemoteConnection.gd":
+	func connect_remote(endpoint: String, secret: String) -> void:
+		url = endpoint
+		token = secret
+
+
+func test_desktop_reconnect_leaves_vault_and_chooser_alone() -> void:
+	var desktop_client := preload("res://scenes/remote/RemoteClient.gd").new()
+	var credentials := RecordedCredentials.new()
+	desktop_client.credential_store = credentials
+	var chooser_calls := []
+	desktop_client.server_chooser = func(): chooser_calls.append(true)
+	desktop_client.settings = {"url": "ws://example.test", "remember": true, "transient": true}
+	desktop_client.connection.free()
+	desktop_client.connection = OfflineLogin.new()
+	desktop_client.endpoint.text = desktop_client.settings.url
+	desktop_client._connect()
+	desktop_client.connection.authenticated.emit()
+	desktop_client.connection.authenticated.emit()
+	expect(credentials.calls == [["get", desktop_client.settings.url]], "A saved password is read once and never written back on reconnect")
+	credentials.calls.clear()
+	desktop_client.secret.text = "replacement"
+	desktop_client._connect()
+	desktop_client.connection.connected = true
+	desktop_client.connection.authenticated.emit()
+	desktop_client.connection._network_failed("test network interruption")
+	desktop_client._show_remote_unavailable()
+	desktop_client.connection.authenticated.emit()
+	expect(chooser_calls.is_empty(), "A temporary disconnect leaves the desktop server chooser closed")
+	expect(credentials.calls == [["set", desktop_client.settings.url]], "Reconnect does not save the password twice")
+	desktop_client.settings.remember = false
+	desktop_client.secret.text = "replacement"
+	desktop_client._connect()
+	desktop_client.connection.authenticated.emit()
+	desktop_client.connection.authenticated.emit()
+	expect(credentials.calls == [["set", desktop_client.settings.url], ["delete", desktop_client.settings.url]], "Disabling Remember removes the password only once")
+	desktop_client._exit_tree()
+	desktop_client.free()
+
+
 class RecordedDesktopConnection extends Node:
 	var attempted: Array[Dictionary] = []
 	func open_remote_server(_client: Node, entry: Dictionary, _new_window: bool) -> Node:
@@ -346,6 +393,8 @@ class RecordedDesktopConnection extends Node:
 
 func test_desktop_retry_and_shared_editor_bind_prefill_to_normalized_server() -> void:
 	var desktop := preload("res://scenes/remote/DesktopServers.gd").new()
+	var credentials := RecordedCredentials.new()
+	desktop.credential_store = credentials
 	var application := RecordedDesktopConnection.new()
 	desktop.application = application
 	Engine.get_main_loop().root.add_child(desktop)
@@ -362,6 +411,7 @@ func test_desktop_retry_and_shared_editor_bind_prefill_to_normalized_server() ->
 	desktop.editor.token.text = "replacement"
 	desktop.editor.token.text_changed.emit("replacement")
 	desktop._save(true)
+	expect(credentials.calls == [["delete", original.url]], "Only the old address loses its saved password")
 	expect(application.attempted.size() == 2 and application.attempted[1].url == "ws://127.0.0.1:2" and application.attempted[1].token == "replacement", "Desktop sends the newly typed password to the edited address")
 	desktop.free()
 	application.free()
@@ -370,18 +420,72 @@ func test_desktop_retry_and_shared_editor_bind_prefill_to_normalized_server() ->
 func test_mobile_changed_address_cannot_reuse_original_password() -> void:
 	var manager := remembered_manager()
 	var original := settings()
+	original.url = "ws://127.0.0.1:49876"
 	var key: String = manager._connection_key(original)
 	var first: Node = manager.open_connection(original)
 	manager._authentication_failed("rejected", key, first)
 	manager._edit_connection(key)
-	manager.endpoint.text = "127.0.0.1:2"
+	manager.endpoint.text = "127.0.0.1:49877"
 	manager._submit_connection()
 	expect(manager.token.text.is_empty() and manager.transports.is_empty(), "Mobile submission clears a foreign prefill before connecting or replacing the entry")
 	manager.token.text = "replacement"
 	manager.token.text_changed.emit("replacement")
 	manager._submit_connection()
-	var renamed := "ws://127.0.0.1:2"
+	var renamed := "ws://127.0.0.1:49877"
 	expect(manager.transports.has(renamed) and manager.transports[renamed].token == "replacement", "Mobile sends the replacement to the edited address")
+	manager.federation.free()
+	manager.free()
+
+
+func test_adding_server_opens_newly_added_server_instead_of_previous_workspace() -> void:
+	var manager := remembered_manager()
+	manager.dialog.hide()
+	manager.view = View.new()
+	manager.view.host = Host.new()
+	# Server A is already connected and was the previous workspace.
+	var first_entry := settings()
+	first_entry.url = "ws://127.0.0.1:1"
+	var key_a: String = manager._connection_key(first_entry)
+	var transport_a: Node = manager.open_connection(first_entry)
+	transport_a.connected = true
+	transport_a.workspace = "$1"
+	transport_a.server_fonts.ready = true
+	transport_a.topology = {"workspace": "$1", "tabs": [{"id": 10}], "panes": []}
+	manager._connected_transition(key_a)
+	manager._open_workspace(key_a)
+	expect(manager.view.host.workspace_layout.active == 10, "Initial workspace shows Server A")
+
+	# User returns to Server List, adds Server B, and submits.
+	manager._show_chooser()
+	manager._new_connection()
+	manager.endpoint.text = "127.0.0.1:2"
+	manager.token.text = "secret-b"
+	manager.token.text_changed.emit("secret-b")
+	manager._submit_connection()
+	var key_b := "ws://127.0.0.1:2"
+	expect(manager.open_when_ready == key_b and manager.transports.has(key_b), "Submitting a new server targets that server to open when ready")
+
+	# Server B authenticates before its session topology arrives; all saved
+	# servers are now connected, so it must NOT jump back into Server A.
+	var transport_b: Node = manager.transports[key_b]
+	transport_b.connected = true
+	manager._connected_transition(key_b)
+	manager._open_after_all_connected()
+	manager._try_auto_open(key_b, transport_b)
+	expect(manager.navigation.current == manager.navigation.Space.MANAGER and manager.open_when_ready == key_b,
+		"Must wait for newly added Server B's topology instead of reopening previous Server A")
+
+	# Once Server B's topology and fonts arrive, workspace opens on Server B.
+	transport_b.workspace = "$2"
+	transport_b.server_fonts.ready = true
+	transport_b.topology = {"workspace": "$2", "tabs": [{"id": 20}], "panes": []}
+	manager._try_auto_open(key_b, transport_b)
+	expect(manager.navigation.current == manager.navigation.Space.WORKSPACE, "Ready newly added server enters workspace")
+	expect(manager.federation.selected == transport_b and manager.view.host.workspace_layout.active == 20,
+		"Workspace opens on newly added Server B (tab 20), not previous Server A (tab 10)")
+
+	manager.view.host.free()
+	manager.view.free()
 	manager.federation.free()
 	manager.free()
 
@@ -467,6 +571,78 @@ func test_connection_error_keeps_credentials_and_ignores_replaced_transports() -
 	expect(manager.transports[key] == replacement, "A late error cannot detach a replacement connection")
 	manager.federation.free()
 	manager.free()
+
+
+func test_mobile_edit_preserves_saved_profiles_on_address_collision_and_rename() -> void:
+	var auth := preload("res://scenes/remote/ClientAuthentication.gd")
+	var first := {"url": "ws://127.0.0.1:49871", "alias": "mobile-original", "name": "First", "remember": false}
+	var other := {"url": "ws://127.0.0.1:49872", "alias": "mobile-other", "name": "Second", "remember": false}
+	expect(auth.save_connection(first).is_empty() and auth.save_connection(other).is_empty(), "Create two saved profiles")
+	var before := auth.saved_connections()
+	var manager := remembered_manager()
+	var key: String = manager._remember_entry(first, "disconnected", "")
+	manager._remember_entry(other, "disconnected", "")
+	manager._edit_connection(key)
+	manager.endpoint.text = other.url
+	manager.editor.server_alias.clear()
+	manager.token.text = "fixture"
+	manager.token.text_changed.emit("fixture")
+	manager._submit_connection()
+	expect(auth.saved_connections() == before and manager.editing_key == key and manager.transports.is_empty(),
+		"Reject an occupied address before changing profiles or opening a connection")
+	if manager.editing_key == key:
+		var replacement := "ws://127.0.0.1:49873"
+		manager.endpoint.text = replacement
+		manager.editor.server_alias.text = first.alias
+		manager.token.text = "replacement"
+		manager.token.text_changed.emit("replacement")
+		manager._submit_connection()
+		var expected := before.duplicate(true)
+		for profile in expected:
+			if profile.url == key:
+				profile.url = replacement
+		expect(auth.saved_connections() == expected, "Rename the original profile in place with its alias and order")
+		expect(not manager.entries.has(key) and manager.transports.has(replacement) and manager.open_when_ready == replacement,
+			"Remove the old card and open the renamed server after authentication")
+	manager.federation.free()
+	manager.free()
+
+func test_editing_an_unsaved_server_respects_profiles_added_by_another_window() -> void:
+	var auth := preload("res://scenes/remote/ClientAuthentication.gd")
+	var manager := remembered_manager()
+	var source := {"url": "ws://127.0.0.1:49874", "name": "Unsaved", "remember": false}
+	var key: String = manager._remember_entry(source, "disconnected", "")
+	manager._edit_connection(key)
+	var target := {"url": "ws://127.0.0.1:49875", "name": "Saved elsewhere", "remember": false}
+	expect(auth.save_connection(target).is_empty(), "Another window saved the destination while the editor was open")
+	var before := auth.saved_connections()
+	manager.endpoint.text = target.url
+	manager.token.text = "fixture"
+	manager.token.text_changed.emit("fixture")
+	manager._submit_connection()
+	expect(auth.saved_connections() == before and manager.editing_key == key and manager.transports.is_empty(),
+		"An unsaved card cannot overwrite a newly saved destination")
+	var same_address := source.duplicate()
+	same_address.name = "Saved by another window"
+	expect(auth.save_connection(same_address).is_empty(), "Another window saved the original address")
+	before = auth.saved_connections()
+	manager.endpoint.text = key
+	manager._submit_connection()
+	expect(auth.saved_connections() == before and manager.editing_key == key and manager.transports.is_empty(),
+		"Saving an unsaved card at the original address preserves the other window's profile")
+	manager._remember_entry(target, "disconnected", "")
+	manager._edit_connection(target.url)
+	var native: RefCounted = ClassDB.instantiate("RemoteAuth")
+	var removed: Dictionary = JSON.parse_string(native.remove_connection(auth.connection_path(), target.url))
+	expect(removed.get("changed", false), "Another window removed the profile during editing")
+	manager.token.text = "fixture"
+	manager.token.text_changed.emit("fixture")
+	manager._submit_connection()
+	expect(auth.saved_profile_url(target).is_empty() and manager.editing_key == target.url and manager.transports.is_empty(),
+		"Saving a stale edit leaves the forgotten profile absent")
+	manager.federation.free()
+	manager.free()
+
 
 func settings() -> Dictionary:
 	return {"name": "Test Mac", "url": "ws://127.0.0.1:1", "token": "test-password", "remember": false}

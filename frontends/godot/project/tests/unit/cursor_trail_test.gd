@@ -24,7 +24,7 @@ func test_style_settings_round_trip_and_copy() -> void:
     var restored := Config.new()
     restored.overlay(config.to_config())
     expect(restored.validate().is_empty(), "Serialized settings remain valid")
-    expect(restored.effects.typing_particles.preset == "glitter", "Particles round trip under terminal.effects")
+    expect(restored.effects.typing_particles.preset == "glitter", "Particles round trip under effects.terminal")
     expect(restored.effects.cursor_trail.style == "lightning" and restored.effects.cursor_trail.lightning.duration == 0.8, "Style lifetime round trips")
     expect(restored.effects.cursor_trail.blaze.accent_color == Color.BLUE and restored.effects.cursor_trail.lightning.glow_width == 12.0, "Inactive and active style settings both survive")
     var copied = restored.copy()
@@ -57,3 +57,28 @@ func test_both_renderers_stop_and_restart_on_movement() -> void:
             trail.update_cursor(Vector2i(2, 7), Vector2i(80, 24), .01, Vector2(10, 20), project)
             expect(trail.active, "Expired " + style + " restarts")
             trail.free()
+
+func test_both_renderers_follow_the_shared_smear_golden_trace() -> void:
+    # Same trace as scene-core effects::tests::SMEAR_GOLDEN (window pixels).
+    var golden := {
+        1: [Vector2(93.269, 50.85), Vector2(57.661, 40.068), Vector2(77.571, 68.451), Vector2(150.154, 94.802)],
+        6: [Vector2(199.782, 95.698), Vector2(166.412, 85.858), Vector2(186.4, 114.274), Vector2(209.814, 119.922)],
+        12: [Vector2(209.451, 99.769), Vector2(194.062, 97.5), Vector2(199.027, 119.59), Vector2(210, 120)],
+    }
+    var cell := Vector2(10, 20)
+    for path in ["res://scenes/CursorTrail.gd", "res://scenes/CursorTrail2D.gd"]:
+        var trail = load(path).new()
+        trail.decay = Vector2(.1, .4)
+        trail.corners = trail.rect(Vector2(1, 1))
+        trail.target = trail.rect(Vector2(20, 5))
+        trail.active = true
+        var steps := 0
+        while trail.active and steps < 100:
+            trail.advance_corners(1.0 / 60.0, cell)
+            steps += 1
+            if golden.has(steps):
+                for i in 4:
+                    var shown: Vector2 = trail.corners[i] * cell
+                    expect(shown.distance_to(golden[steps][i]) < .01, "%s step %d corner %d: %s" % [path, steps, i, shown])
+        expect(steps == 21, "%s settles on step 21, not %d" % [path, steps])
+        trail.free()

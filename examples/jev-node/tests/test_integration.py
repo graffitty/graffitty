@@ -58,6 +58,15 @@ def stop(process):
 @pytest.mark.skipif(not shutil.which("godot"), reason="Requires Godot extension")
 @pytest.mark.parametrize("provider,custom", [("codex", False), ("claude", True)])
 def test_real_host_routing(provider, custom):
+    executable = "graph_fixture.exe" if os.name == "nt" else "graph_fixture"
+    fixture = os.environ.get("GRAFFITTY_GRAPH_FIXTURE") or (
+        GODOT_PROJECT.resolve().parents[2] / "target/debug/examples" / executable
+    )
+    assert Path(fixture).is_file(), (
+        f"Missing graph fixture at {fixture}. Run "
+        "cargo build -p graffitty-workspace-core --example graph_fixture "
+        "or set GRAFFITTY_GRAPH_FIXTURE to the executable."
+    )
     with tempfile.TemporaryDirectory(prefix="jev-e2e-", dir="/tmp") as directory:
         directory = Path(directory)
         raw = event_file(directory, provider)

@@ -21,6 +21,7 @@ const HostActions := preload("res://scenes/HostActions.gd")
 const PANEL_ACTIONS := {"Agents": "agents", "ResourceMonitor": "resource-monitor", "StatusLine": "status-line"}
 var touch_keybar: Control
 var dictation_preview: Control
+var desktop_dictation: Node
 var navigator := preload("res://scenes/WorkspaceNavigator.gd").new()
 var prefix_commands := preload("res://scenes/WorkspacePrefix.gd").new()
 var effect_control := preload("res://scenes/EffectControl.gd").new()
@@ -74,7 +75,6 @@ var pane_focus := "":
 		pane_focus = value
 		refresh_app_context()
 		if application != null and application.get("mods") != null: application.mods.publish_window(self)
-var monitor_bounds := Rect2()
 var world_viewport: SubViewport
 var desktop_blur: Node
 var world_container: SubViewportContainer
@@ -290,19 +290,54 @@ func _apply_power_world() -> void:
 	)
 
 
-## A world is a pack, `<id>.pck`, with its manifest `<id>.json` beside it.
+## A world outside the built-ins is a folder `<dir>/<id>` holding its pack
+## `<id>.pck` and its manifest `<id>.json`. This is the folder path without
+## trailing separators.
+static func world_folder(value: String) -> String:
+	var folder := value
+	while folder.length() > 1 and (folder.ends_with("/") or folder.ends_with("\\")):
+		folder = folder.left(-1)
+	return folder
+
+
+## `<folder>/<id><extension>`, or "" for a value with no folder name.
+static func _world_file(value: String, extension: String) -> String:
+	var folder := world_folder(value)
+	var id := folder.get_file()
+	return "" if id.is_empty() else folder.path_join(id + extension)
+
+
+## The pack inside world folder `folder`.
+static func world_pack(folder: String) -> String:
+	return _world_file(folder, ".pck")
+
+
 func _plugin_manifest(path: String) -> String:
-	return path.get_basename() + ".json" if path.ends_with(".pck") else ""
+	return _world_file(path, ".json")
 
 
 func _plugin_entry(path: String) -> String:
+	# A failed metadata check ends any pending copy retry for this request.
+	_pack_waiting = ""
 	if path == FLAT_3D:
 		return "res://scenes/FlatTerminalSpaceWorld.gd"
 	if path == FLAT_2D:
 		return "res://scenes/Flat2DWorld.gd"
-	if not path.ends_with(".pck"):
-		push_warning("A world is a .pck file or a world id: %s; world not loaded" % path)
+	if path.get_extension().to_lower() == "pck":
+		push_warning("A world is a world id or a folder holding <id>.pck and <id>.json, not the pack itself: %s; world not loaded" % path)
 		return ""
+	var pack := world_pack(path)
+	# A mounted snapshot remains usable when the installed pack disappears.
+	if pack.is_empty() or (not mounted_packs.has(pack) and not FileAccess.file_exists(pack)):
+		push_warning("World folder has no pack: %s; world not loaded" % (pack if not pack.is_empty() else path))
+		return ""
+	# Keep the validated entry paired with the immutable mounted bytes.
+	if mounted_packs.get(pack, {}).has("entry"):
+		var error := _check_mounted_pack(pack, ProjectSettings.globalize_path(pack))
+		if not error.is_empty():
+			push_warning(error + "; world not loaded")
+			return ""
+		return mounted_packs[pack].entry
 	var manifest_path := _plugin_manifest(path)
 	if not FileAccess.file_exists(manifest_path):
 		push_warning("Plugin manifest missing: %s; world not loaded" % manifest_path)
@@ -321,7 +356,13 @@ func _plugin_entry(path: String) -> String:
 	if world.is_empty() or not entry.begins_with("res://worlds/%s/" % world):
 		push_warning("Plugin entry must be under res://worlds/<id>/ of the manifest's id; world not loaded")
 		return ""
-	var refused := _mount_world_pack(path, world)
+	if world != pack.get_file().get_basename():
+		push_warning("World folder %s holds world %s; name the folder after its id; world not loaded" % [path, world])
+		return ""
+	var refused := _mount_world_pack(pack, world)
+	# Waiting is tracked by world value, which switch_world retries.
+	if _pack_waiting == pack:
+		_pack_waiting = path
 	if not refused.is_empty():
 		# A pending background copy is a normal part of opening a world.
 		if _pack_waiting.is_empty():
@@ -338,6 +379,7 @@ func _plugin_entry(path: String) -> String:
 	if not ResourceLoader.exists(entry):
 		push_warning("Plugin entry missing: " + entry)
 		return ""
+	mounted_packs[pack].entry = entry
 	return entry
 
 
@@ -1038,8 +1080,10 @@ func session_has_running_process(index: int) -> bool:
 
 
 func request_close_terminal(index := -1) -> void:
-	if close_dialog != null and is_instance_valid(close_dialog):
-		return
+	if close_dialog != null:
+		if preload("res://scenes/DialogActionLayout.gd").recover_dialog(close_dialog):
+			return
+		close_dialog = null
 	if index < 0:
 		index = active_session_id
 	if not _tab_definitions.any(
@@ -1055,14 +1099,22 @@ func request_close_terminal(index := -1) -> void:
 	):
 		_close_terminal_pane(index)
 		return
-	close_dialog = ConfirmationDialog.new()
-	close_dialog.title = "Close terminal pane?"
-	close_dialog.dialog_text = tr("Close this terminal pane and its attached chromiums? Running processes and unsaved chromium state will be lost.") + warning
-	close_dialog.ok_button_text = "Close Pane"
-	_name_largest_close(close_dialog, [index])
-	add_child(close_dialog)
-	_style_close_button(close_dialog)
-	close_dialog.confirmed.connect(
+	var dialog := ConfirmationDialog.new()
+	close_dialog = dialog
+	var filetree := sessions.has(index) and bool(sessions[index].term.get_meta("is_filetree", false))
+	# A Filetree viewer detaches when its tree closes.
+	dialog.title = "Close Filetree?" if filetree else "Close terminal pane?"
+	if filetree:
+		dialog.dialog_text = tr("The process running in this Filetree pane will stop.") + warning
+	elif workspaces.get(index, {}).get("chromiums", []).is_empty():
+		dialog.dialog_text = tr("Running processes in this terminal pane will stop.") + warning
+	else:
+		dialog.dialog_text = tr("Close this terminal pane and its attached chromiums? Running processes and unsaved chromium state will be lost.") + warning
+	dialog.ok_button_text = "Close Pane"
+	_name_largest_close(dialog, [index])
+	add_child(dialog)
+	_style_close_button(dialog)
+	dialog.confirmed.connect(
 		func():
 			if _tab_definitions.any(
 				func(item):
@@ -1070,14 +1122,18 @@ func request_close_terminal(index := -1) -> void:
 			):
 				_close_terminal_pane(index),
 	)
-	close_dialog.visibility_changed.connect(
-		func():
-			if is_instance_valid(close_dialog) and not close_dialog.visible:
-				close_dialog.queue_free()
-				close_dialog = null,
-	)
-	close_dialog.popup_centered(Vector2i(460, 150))
-	close_dialog.get_cancel_button().grab_focus()
+	dialog.visibility_changed.connect(_close_dialog_hidden.bind(dialog))
+	preload("res://scenes/DialogActionLayout.gd").popup_centered(dialog, Vector2i(460, 150))
+	if dialog.is_inside_tree():
+		dialog.get_ok_button().grab_focus()
+
+
+func _close_dialog_hidden(dialog: ConfirmationDialog) -> void:
+	if not is_instance_valid(dialog) or dialog.visible:
+		return
+	if close_dialog == dialog:
+		close_dialog = null
+	dialog.queue_free()
 
 
 ## Close Pane, Close Tab and Close Window confirm alike, as the chromium and Kill Session
@@ -1212,7 +1268,7 @@ func _finish_pane_close(origin: Dictionary) -> void:
 	focus_pane(nearest)
 	# Settle typing effects on ordinary focus changes.
 	#
-	# When the focused pane closes, keep the Main View camera animation
+	# When the focused pane closes, keep Main View camera animation
 	# running while selecting a survivor. That selection is not a typing event.
 	if not origin.overview:
 		world.fx_last_key = origin.typing_time
@@ -1414,10 +1470,7 @@ func _fit_world_viewport() -> void:
 	# even when the glyph and canvas textures are sharp.
 	var density := get_viewport().get_final_transform().get_scale().abs()
 	density = density.max(Vector2.ONE)
-	var extent := monitor_bounds.size if monitor_bounds.has_area() else layout_root.size
-	if monitor_bounds.has_area():
-		var density_limit := preload("res://scenes/TerminalViewportUpdates.gd").bounded_scale(extent, density.x, 20_000_000)
-		density = Vector2.ONE * density_limit
+	var extent := layout_root.size
 	world_container.scale = Vector2.ONE / density
 	world_viewport.size_2d_override = Vector2i(extent.round())
 	world_viewport.size_2d_override_stretch = true
@@ -1445,7 +1498,7 @@ func _sync_world_chrome_clip() -> void:
 	# The backdrop still fills the window, including gaps between tabs. Worlds
 	# clip their foreground after projection without changing input coordinates.
 	if is_instance_valid(world) and world.has_method("set_workspace_clip_top"):
-		world.set_workspace_clip_top(0.0 if monitor_bounds.has_area() else top)
+		world.set_workspace_clip_top(top)
 
 
 func _install_world_chromium_presenter() -> void:
@@ -1459,7 +1512,16 @@ func _build_workspace_layout() -> void:
 	layout_root = Control.new()
 	layout_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	layout_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(layout_root)
+	if OS.has_feature("ios"):
+		# This Node3D starts a new canvas hierarchy, outside the connection page.
+		var safe_area := Control.new()
+		safe_area.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(safe_area)
+		safe_area.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		preload("res://scenes/input/IosSafeArea.gd").watch(safe_area)
+		safe_area.add_child(layout_root)
+	else:
+		add_child(layout_root)
 	world_container = SubViewportContainer.new()
 	world_container.stretch = true
 	world_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1555,7 +1617,6 @@ func _sync_presentation_activity() -> void:
 	var active := not _presentation_suspended and layout_root.is_visible_in_tree() and window.visible and not minimized
 	if active == presentation_active: return
 	presentation_active = active
-	if window.has_meta(&"monitor_extension"): window.get_meta(&"monitor_extension")._check_outputs.call_deferred()
 	# World/effects/chrome are presentation-only. The host and transport stay
 	# alive for session topology, status and lifecycle notifications.
 	layout_root.process_mode = Node.PROCESS_MODE_INHERIT if active else Node.PROCESS_MODE_DISABLED
@@ -1659,16 +1720,20 @@ static func default_world() -> String:
 
 
 ## A world value without a path separator or `.pck` suffix is a world id:
-## a built-in world, or the manifest `id` of a discovered world.
+## a built-in world, or the manifest `id` of a discovered world. Anything
+## else is a world folder path; a `.pck` value is refused when loaded.
 static func is_world_id(value: String) -> bool:
-	return not value.is_empty() and not ("/" in value or "\\" in value or value.ends_with(".pck"))
+	return not value.is_empty() and not ("/" in value or "\\" in value or value.to_lower().ends_with(".pck"))
 
 
 ## The path to load for a configured world value, or "" for an id that no
-## discovered world has. Paths and built-in ids are returned unchanged.
+## discovered world has. Built-in ids are returned unchanged; folder paths
+## lose trailing separators.
 func resolve_world(value: String) -> String:
-	if value in [FLAT_3D, FLAT_2D] or not is_world_id(value):
+	if value in [FLAT_3D, FLAT_2D]:
 		return value
+	if not is_world_id(value):
+		return world_folder(value)
 	for available in available_worlds():
 		if available.id == value:
 			return available.path
@@ -1683,6 +1748,9 @@ var _world_id_cache := ["", ""]
 func current_world_id() -> String:
 	if current_plugin in [FLAT_3D, FLAT_2D]:
 		return current_plugin
+	var pack := world_pack(current_plugin)
+	if mounted_packs.has(pack):
+		return mounted_packs[pack].world
 	if _world_id_cache[0] != current_plugin:
 		var manifest = JSON.parse_string(FileAccess.get_file_as_string(_plugin_manifest(current_plugin)))
 		_world_id_cache = [current_plugin, str(manifest.get("id", "")) if manifest is Dictionary else ""]
@@ -1760,6 +1828,7 @@ func _await_world(path: String) -> void:
 	while not _awaited_world.is_empty():
 		await get_tree().create_timer(0.1).timeout
 		if not is_instance_valid(self): return
+		if _awaited_world.is_empty(): break
 		var awaited := _awaited_world
 		# Loaded, or refused for another reason than the copy: stop waiting.
 		if not switch_world(awaited) and _pack_waiting != awaited and _awaited_world == awaited:
@@ -1774,43 +1843,34 @@ func available_worlds() -> Array[Dictionary]:
 	]
 	if OS.has_feature("mobile"):
 		return result
-	# Installed worlds: <data>/worlds/<id>/<id>.pck. Any other pack is
-	# selected by its path in the configuration or with --plugin.
-	var directory := UserConfig.stdpath("data").path_join("worlds")
-	var candidates: Array[String] = []
-	if DirAccess.dir_exists_absolute(directory):
-		for subdir in DirAccess.get_directories_at(directory):
-			var pack := directory.path_join(subdir).path_join(subdir + ".pck")
-			if FileAccess.file_exists(pack):
-				candidates.append(pack)
-	var installed: Array[Dictionary] = []
-	var seen := { FLAT_3D: true, FLAT_2D: true }
-	for candidate in candidates:
-		var manifest_path := _plugin_manifest(candidate)
-		if not FileAccess.file_exists(manifest_path):
-			continue
-		var parser := JSON.new()
-		if (
-			parser.parse(FileAccess.get_file_as_string(manifest_path)) != OK
-			or not parser.data is Dictionary
-		):
-			continue
-		var manifest: Dictionary = parser.data
-		var id := str(manifest.get("id", ""))
-		if manifest.get("api", 0) != API_VERSION or id.is_empty() or seen.has(id):
-			continue
-		seen[id] = true
-		installed.append(
-			{
-				"name": str(manifest.get("name", id.capitalize())),
-				"path": candidate,
-				"id": id,
-				"menu": str(manifest.get("menu", "")),
-			}
-		)
-	installed.sort_custom(func(a, b): return str(a.name).naturalnocasecmp_to(str(b.name)) < 0)
-	result.append_array(installed)
+	var args := OS.get_cmdline_user_args()
+	result.append_array(discover_worlds(world_roots(args), PackedStringArray(UserConfig.resolved(args).world_folders)))
 	return result
+
+
+## Where installed worlds are found, in order: `[world] runtime_dirs` as
+## configured, then `<data>/worlds`. client.toml paths arrive expanded.
+static func world_roots(args: PackedStringArray) -> PackedStringArray:
+	var roots := UserConfig.world_runtime_dirs(args)
+	roots.append(UserConfig.stdpath("data").path_join("worlds"))
+	return roots
+
+
+## The worlds in `roots`: each immediate child folder `<id>` holding
+## `<id>.pck` and a valid `<id>.json` whose id is `<id>`. The first valid
+## world with an id wins; built-in ids cannot be replaced. Sorted by name.
+## Any other world folder is selected by its path in the configuration or
+## with --plugin.
+static func discover_worlds(roots: PackedStringArray, explicit := PackedStringArray()) -> Array[Dictionary]:
+	var directories := PackedStringArray()
+	for root in roots:
+		directories.append(ProjectSettings.globalize_path(root))
+	var installed: Array[Dictionary] = ClassDB.class_call_static("ClientConfig", "discover_worlds", directories, explicit, API_VERSION)
+	for world in installed:
+		if not world.has("name"): world.name = str(world.id).capitalize()
+		if not world.has("menu"): world.menu = ""
+	installed.sort_custom(func(a, b): return str(a.name).naturalnocasecmp_to(str(b.name)) < 0)
+	return installed
 
 
 func terminal_menu_action(action: String) -> void:
@@ -1869,37 +1929,51 @@ func close_focused_pane() -> void:
 		workspace_view.panes[pane_focus]._confirm_chromium_close()
 
 
+## Built-in workspace menu commands: [label, action] rows, plus
+## ["Menu::", "Separator", heading] rows: a separator's label names only its
+## menu, and its optional heading names the group on touch menus.
+const WORKSPACE_MENU_SPECS := [
+	["Shell::New Tab", "NewTab"],
+	["Shell::New Chromium", "NewChromium"],
+	["Shell::New Pane Right", "NewPaneRight"],
+	["Shell::New Pane Left", "NewPaneLeft"],
+	["Shell::New Pane Below", "NewPaneBelow"],
+	["Shell::New Pane Above", "NewPaneAbove"],
+	["Shell::Rename Pane…", "RenamePane"],
+	["Shell::Close Pane", "ClosePane"],
+	["Shell::New Window", "NewWindow"],
+	["Edit::Copy", "Copy"],
+	["Edit::Paste", "Paste"],
+	["Edit::Find…", "Find"],
+	["Edit::Copy Mode", "CopyMode"],
+	["View::Overview", "Overview"],
+	["View::Show All Tabs", "ShowAllTabs"],
+	# The panel toggles form one group; touch menus label it `── Panels ──`.
+	["View::", "Separator", "Panels"],
+	# GPUI order (`main_menu.rs`): Sessions Panel is inserted after Agents Panel.
+	["View::Agents Panel", "Agents"],
+	["View::Pane Status Panel", "PaneStatus"],
+	["View::Resource Monitor Panel", "ResourceMonitor"],
+	["View::Messages Panel", "Messages"],
+	["View::Notifications Panel", "Notifications"],
+	["View::Status Line", "StatusLine"],
+	["View::", "Separator"],
+	["View::Fit to Pane", "FitToPane"],
+	["View::Fit to Main View", "FitToMainView"],
+	["View::Balance tile sizes", "BalanceTileSizes"],
+	["View::Fit to All Panes", "FitToAllPanes"],
+]
+
+
 func _workspace_menu_entries() -> Array[Dictionary]:
 	var available := func(h):
 		return is_instance_valid(h.workspace_view)
 	var entries: Array[Dictionary] = []
 	# Shortcuts and enabled states come from the shared bindings and actions.
-	for spec in [
-		["Shell::New Tab", "NewTab"],
-		["Shell::New Chromium", "NewChromium"],
-		["Shell::New Pane Right", "NewPaneRight"],
-		["Shell::New Pane Left", "NewPaneLeft"],
-		["Shell::New Pane Below", "NewPaneBelow"],
-		["Shell::New Pane Above", "NewPaneAbove"],
-		["Shell::Rename Pane…", "RenamePane"],
-		["Shell::Close Pane", "ClosePane"],
-		["Shell::New Window", "NewWindow"],
-		["Edit::Copy", "Copy"],
-		["Edit::Paste", "Paste"],
-		["Edit::Find…", "Find"],
-		["Edit::Copy Mode", "CopyMode"],
-		["View::Overview", "Overview"],
-		["View::Show All Tabs", "ShowAllTabs"],
-		["View::Agents", "Agents"],
-		["View::Pane Status", "PaneStatus"],
-		["View::Resource Monitor", "ResourceMonitor"],
-		["View::Status Line", "StatusLine"],
-		["View::Messages", "Messages"],
-		["View::Notifications", "Notifications"],
-		["View::Fit to Pane", "FitToPane"],
-		["View::Fit to Main Area", "FitToMainArea"],
-		["View::Fit to All Panes", "FitToAllPanes"],
-	]:
+	for spec in WORKSPACE_MENU_SPECS:
+		if spec[1] == "Separator":
+			entries.append({"label": spec[0], "action": "Separator", "heading": spec[2] if spec.size() > 2 else ""})
+			continue
 		var entry := {"label": spec[0], "action": spec[1], "enabled": available}
 		if spec[1] == "Notifications":
 			entry.erase("enabled")
@@ -1916,6 +1990,8 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		elif spec[1] == "Messages":
 			entry.checked = func(h): return h.diagnostic_panel != null and is_instance_valid(h.diagnostic_panel.window)
 		entries.append(entry)
+		if spec[1] == "Agents":
+			entries.append(preload("res://scenes/session/LiveSessionMenu.gd").panel_entry("View"))
 	entries.append({
 		"label": "View::Toggle Side Panels",
 		"action": "ToggleSidePanels",
@@ -1927,11 +2003,6 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 		"checked": func(h): return h.application.agents.sounds_enabled(),
 	})
 	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
-		entries.append({
-			"label": "View::Monitor Extension",
-			"enabled": func(h): return DisplayServer.get_screen_count() > 1 and is_instance_valid(h.workspace_view),
-			"action": func(h): preload("res://scenes/MonitorExtension.gd").open(h),
-		})
 		entries.append({
 			"label": "View::Multi-Monitor",
 			"enabled": func(h): return preload("res://scenes/MonitorSubtabs.gd").available(h),
@@ -2014,6 +2085,12 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 				settings.host = h
 				h.add_child(settings),
 		},
+	])
+	# Desktop: client-side dictation settings sit with the other input settings.
+	# Touch menus reach the same dialog from the Servers page Settings tab.
+	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
+		entries.append({"label": "Edit::Client-side Dictation…", "action": func(h): open_client_dictation_settings(h)})
+	entries.append_array([
 		{
 			"label": "View::Floating Pane Physics",
 			"action": func(h):
@@ -2023,7 +2100,7 @@ func _workspace_menu_entries() -> Array[Dictionary]:
 			"checked": func(h):
 				return is_instance_valid(h.workspace_view) and h.workspace_view.physics_enabled(),
 		},
-		# Shared sessions: this device's windows either size the main area
+		# Shared sessions: this device's windows either size Main View
 		# whenever they are used last, or letterbox the size the server keeps.
 		{
 			"label": "View::Main View Size::Fit to This Window",
@@ -2070,7 +2147,7 @@ func set_cursor_trail_style(style: String) -> void:
 			world.terminal_config.effects.cursor_trail.style = style
 	var remembered := {"delay_ms": delay}
 	if style != "off": remembered.style = style
-	UserConfig.remember(OS.get_cmdline_user_args(), {"terminal": {"effects": {"cursor_trail": remembered}}})
+	UserConfig.remember(OS.get_cmdline_user_args(), {"effects": {"terminal": {"cursor_trail": remembered}}})
 	for property in ["terminal_effects", "effects_2d"]:
 		var renderer = world.get(property)
 		if renderer != null:
@@ -2191,17 +2268,33 @@ func menu_entry_specs() -> Array[Dictionary]:
 	return preload("res://scenes/session/LiveSessionMenu.gd").order(entries)
 
 
+## Keep built-in menus and submenus in one canonical order across machines.
+## Configured entries replace matching built-ins in place; new entries append
+## after built-ins in their configured order.
+## A menu separator's label: touch menus name a labelled group (TouchMenu's
+## `── Panels ──`); desktop and native menus keep a plain line.
+static func separator_label(entry: Dictionary, touch: bool) -> String:
+	return str(entry.get("heading", "")) if touch else ""
+
+
 static func merge_menu_entries(configured: Array[Dictionary], builtins: Array[Dictionary]) -> Array[Dictionary]:
-	var entries := configured.duplicate()
-	for entry in builtins:
-		if entries.any(func(existing):
-			return existing.label == entry.label or (
+	var entries: Array[Dictionary] = builtins.duplicate()
+	var appended: Array[Dictionary] = []
+	for entry in configured:
+		var replaced := false
+		for i in entries.size():
+			var existing: Dictionary = entries[i]
+			if existing.label == entry.label or (
 				entry.action is String and entry.action == "SwitchWorld"
 				and existing.action is String and existing.action == "SwitchWorld"
-				and existing.path == entry.path
-			)):
-			continue
-		entries.append(entry)
+				and world_folder(str(existing.path)) == world_folder(str(entry.path))
+			):
+				entries[i] = entry
+				replaced = true
+				break
+		if not replaced:
+			appended.append(entry)
+	entries.append_array(appended)
 	for entry in entries:
 		if entry.action is String and entry.action == "SwitchWorld": entry.literal_label = true
 	return entries
@@ -2267,8 +2360,13 @@ func _retry_menu_rebuild() -> void:
 
 func _native_menu_open() -> bool:
 	if not NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU): return false
-	var main := NativeMenu.get_system_menu(NativeMenu.MAIN_MENU_ID)
-	if NativeMenu.has_menu(main) and NativeMenu.is_opened(main): return true
+	if application != null and application.has_method(&"any_native_menu_open"):
+		return application.any_native_menu_open(owned_menus)
+	for sys_id in [NativeMenu.MAIN_MENU_ID, NativeMenu.APPLICATION_MENU_ID, NativeMenu.WINDOW_MENU_ID, NativeMenu.HELP_MENU_ID]:
+		if NativeMenu.has_system_menu(sys_id):
+			var rid := NativeMenu.get_system_menu(sys_id)
+			if rid.is_valid() and NativeMenu.has_menu(rid) and NativeMenu.is_opened(rid):
+				return true
 	for menu in owned_menus:
 		if NativeMenu.has_menu(menu) and NativeMenu.is_opened(menu): return true
 	for item in native_menu_items:
@@ -2295,20 +2393,32 @@ func _build_menu() -> void:
 			return
 		_remove_menu()
 	if NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU):
-		for other in application.hosts:
-			if other == self or other.native_menus.is_empty(): continue
-			if not get_window().has_focus(): return
-			if other._native_menu_open():
+		if _native_menu_open():
+			if not menu_rebuild_pending:
+				menu_rebuild_pending = true
 				get_tree().create_timer(0.2).timeout.connect(_build_menu)
-				return
+			return
+		var other_visible: bool = application.hosts.any(func(other: Node) -> bool:
+			return other != self and is_instance_valid(other) and not other.is_queued_for_deletion() and other.is_inside_tree() and other.get_window().visible)
+		if other_visible and not get_window().has_focus():
+			return
 		for other in application.hosts:
 			if other != self: other._remove_menu()
+		if application != null and application.has_method(&"_flush_retired_native_menus"):
+			application._flush_retired_native_menus()
+			if not application._pending_native_menu_removals.is_empty():
+				if not menu_rebuild_pending:
+					menu_rebuild_pending = true
+					get_tree().create_timer(0.2).timeout.connect(_build_menu)
+				return
+		menu_rebuild_pending = false
 	menu_entries = menu_entry_specs()
 	live_sessions_menu_signature = preload("res://scenes/session/LiveSessionMenu.gd").signature(self)
 	if preload("res://scenes/input/InteractionProfile.gd").touch_controls() or not NativeMenu.has_feature(NativeMenu.FEATURE_GLOBAL_MENU):
 		_build_window_menu()
 		return
 	var main := NativeMenu.get_system_menu(NativeMenu.MAIN_MENU_ID)
+	var hints := {}
 	for entry in menu_entries:
 		var parts: PackedStringArray = entry.label.split("::")
 		var parent := main
@@ -2317,10 +2427,15 @@ func _build_menu() -> void:
 			prefix += ("::" if depth > 0 else "") + parts[depth]
 			if not native_menus.has(prefix):
 				var submenu := RID()
-				for index in NativeMenu.get_item_count(parent):
-					if NativeMenu.get_item_text(parent, index) == tr(parts[depth]):
-						submenu = NativeMenu.get_item_submenu(parent, index)
-						break
+				if depth == 0 and parts[0] == "Help" and NativeMenu.has_system_menu(NativeMenu.HELP_MENU_ID):
+					submenu = NativeMenu.get_system_menu(NativeMenu.HELP_MENU_ID)
+				elif depth == 0 and parts[0] == "Window" and NativeMenu.has_system_menu(NativeMenu.WINDOW_MENU_ID):
+					submenu = NativeMenu.get_system_menu(NativeMenu.WINDOW_MENU_ID)
+				else:
+					for index in NativeMenu.get_item_count(parent):
+						if NativeMenu.get_item_text(parent, index) == tr(parts[depth]):
+							submenu = NativeMenu.get_item_submenu(parent, index)
+							break
 				if not submenu.is_valid() or not NativeMenu.has_menu(submenu):
 					submenu = NativeMenu.create_menu()
 					owned_menus.append(submenu)
@@ -2341,7 +2456,10 @@ func _build_menu() -> void:
 					entry,
 				)
 			"Separator":
-				index = NativeMenu.add_separator(parent)
+				# AppKit separators have no Godot tag. Retire them with their owned menu.
+				if parent in owned_menus:
+					NativeMenu.add_separator(parent)
+				continue
 			_:
 				if entry.get("checked", Callable()).is_valid():
 					index = NativeMenu.add_check_item(
@@ -2362,9 +2480,15 @@ func _build_menu() -> void:
 		var key: InputEventKey = entry.get("shortcut")
 		if key != null:
 			NativeMenu.set_item_accelerator(parent, index, key.get_keycode_with_modifiers())
+		elif parts.size() == 2 and entry.action is String:
+			var hint: String = prefix_commands.shortcut_label(entry.action)
+			if not hint.is_empty():
+				hints.get_or_add(tr(parts[0]), {})[_menu_leaf(entry)] = hint
 		entry["menu"] = parent
 		entry["index"] = index
 		native_menu_items.append({ "menu": parent, "tag": entry })
+	if OS.get_name() == "macOS" and not hints.is_empty():
+		ClassDB.class_call_static(&"NativeWindowFrame", &"set_menu_hints", JSON.stringify(hints))
 	_update_menu()
 
 
@@ -2426,7 +2550,7 @@ func _build_window_menu() -> void:
 		var index := parent.item_count
 		var action: String = "callback" if entry.action is Callable else entry.action
 		if action == "Separator":
-			parent.add_separator()
+			parent.add_separator(separator_label(entry, preload("res://scenes/input/InteractionProfile.gd").touch_controls()))
 		elif action in ["SwitchWorld", "SetWorldSetting"]:
 			parent.add_radio_check_item(_menu_leaf(entry), index)
 		elif entry.get("checked", Callable()).is_valid():
@@ -2515,6 +2639,24 @@ func _run_menu_action(entry: Dictionary) -> void:
 		_update_menu()
 
 
+## Open the client-side dictation dialog under `parent`, or focus the one
+## already open there.
+static func open_client_dictation_settings(parent: Node) -> AcceptDialog:
+	var open := parent.get_node_or_null(^"ClientDictationSettings") as AcceptDialog
+	if open != null and not open.is_queued_for_deletion():
+		open.grab_focus()
+		return open
+	var dialog: AcceptDialog = preload("res://scenes/input/ClientDictationSettings.gd").new()
+	dialog.name = "ClientDictationSettings"
+	parent.add_child(dialog)
+	dialog.popup_centered()
+	dialog.close_requested.connect(dialog.hide)
+	# Save, Cancel and Use server all hide the dialog.
+	dialog.visibility_changed.connect(func():
+		if is_instance_valid(dialog) and not dialog.visible: dialog.queue_free())
+	return dialog
+
+
 func show_info() -> void:
 	if info_dialog == null:
 		info_dialog = AboutDialog.new()
@@ -2544,7 +2686,8 @@ func menu_entry_state(entry: Dictionary) -> Dictionary:
 		pass
 	elif entry.action == "SwitchWorld":
 		var path: String = entry.path if not entry.path.is_empty() else default_world()
-		checked = path == current_plugin or (is_world_id(path) and path == current_world_id())
+		# current_plugin holds a folder without trailing separators.
+		checked = world_folder(path) == current_plugin or (is_world_id(path) and path == current_world_id())
 	elif entry.action == "SetWorldSetting":
 		enabled = str(entry.world) == current_world_id()
 		checked = enabled and WorldConfig.setting_is(world, str(entry.setting), entry.value)
@@ -2571,29 +2714,20 @@ func _update_menu() -> void:
 		var checked: bool = state.checked
 		var enabled: bool = state.enabled
 		if entry.has("popup"):
-			if _has_sequence_hint(entry):
-				entry.popup.set_item_text(entry.index, _hinted_menu_label(entry))
+			if entry.action is String and not entry.has("shortcut"):
+				preload("res://scenes/PopupChrome.gd").set_hint(entry.popup, entry.index, prefix_commands.shortcut_label(entry.action))
 			entry.popup.set_item_checked(entry.index, checked)
 			entry.popup.set_item_disabled(entry.index, not enabled)
 		else:
 			if not NativeMenu.has_menu(entry.menu):
 				continue
-			if _has_sequence_hint(entry):
-				NativeMenu.set_item_text(entry.menu, entry.index, _hinted_menu_label(entry))
-			NativeMenu.set_item_checked(entry.menu, entry.index, checked)
-			NativeMenu.set_item_disabled(entry.menu, entry.index, not enabled)
-
-
-## Actions without a direct shortcut show their prefix sequence in the label,
-## which a menu cannot show as an accelerator.
-func _has_sequence_hint(entry: Dictionary) -> bool:
-	return entry.action is String and not entry.has("shortcut") and not prefix_commands.shortcut_label(entry.action).is_empty()
-
-
-func _hinted_menu_label(entry: Dictionary) -> String:
-	var label: String = _menu_leaf(entry)
-	var shortcut: String = prefix_commands.shortcut_label(entry.action) if entry.action is String else ""
-	return label if shortcut.is_empty() else "%s (%s)" % [label, shortcut]
+			var index := int(entry.index)
+			if index < 0 or index >= NativeMenu.get_item_count(entry.menu) or not is_same(NativeMenu.get_item_tag(entry.menu, index), entry):
+				index = NativeMenu.find_item_index_with_tag(entry.menu, entry)
+				if index < 0: continue
+				entry.index = index
+			NativeMenu.set_item_checked(entry.menu, index, checked)
+			NativeMenu.set_item_disabled(entry.menu, index, not enabled)
 
 
 func _exit_tree() -> void:
@@ -2634,17 +2768,21 @@ func _remove_menu() -> void:
 		window_menu = null
 		popup_menus.clear()
 		_resize_menu_content()
-	# Remove only our entries, including when appended to an existing OS menu.
-	for i in range(native_menu_items.size() - 1, -1, -1):
-		var item := native_menu_items[i]
-		if not NativeMenu.has_menu(item.menu):
-			continue
-		var index := NativeMenu.find_item_index_with_tag(item.menu, item.tag)
-		if index >= 0:
-			NativeMenu.remove_item(item.menu, index)
-	for i in range(owned_menus.size() - 1, -1, -1):
-		if NativeMenu.has_menu(owned_menus[i]):
-			NativeMenu.free_menu(owned_menus[i])
+	# Hand native menu teardown to the application so retiring a host never
+	# removes or frees an open macOS NSMenu while AppKit is tracking it.
+	if application != null and application.has_method(&"retire_native_menu"):
+		application.retire_native_menu(native_menu_items, owned_menus)
+	else:
+		for i in range(native_menu_items.size() - 1, -1, -1):
+			var item := native_menu_items[i]
+			if not NativeMenu.has_menu(item.menu):
+				continue
+			var index := NativeMenu.find_item_index_with_tag(item.menu, item.tag)
+			if index >= 0:
+				NativeMenu.remove_item(item.menu, index)
+		for i in range(owned_menus.size() - 1, -1, -1):
+			if NativeMenu.has_menu(owned_menus[i]):
+				NativeMenu.free_menu(owned_menus[i])
 	native_menu_items.clear()
 	owned_menus.clear()
 	native_menus.clear()
@@ -2745,11 +2883,15 @@ func detach_session(id := -1) -> void:
 
 
 func request_close_window() -> void:
+	if application != null and application.is_native_quit_dispatching():
+		return
 	if session_backend.is_remote:
 		preload("res://scenes/remote/DesktopPresentation.gd").owner_of(self).request_close_window()
 		return
 	if close_dialog != null:
-		return
+		if preload("res://scenes/DialogActionLayout.gd").recover_dialog(close_dialog):
+			return
+		close_dialog = null
 	var confirm := not chromiums.is_empty()
 	for id in sessions:
 		if session_has_running_process(id):
@@ -2757,21 +2899,17 @@ func request_close_window() -> void:
 	if not confirm:
 		close_window()
 		return
-	close_dialog = ConfirmationDialog.new()
-	close_dialog.title = "Close window?"
-	close_dialog.dialog_text = "Close all workspaces in this window? Running processes and unsaved chromium state will be lost."
-	close_dialog.ok_button_text = "Close Window"
-	add_child(close_dialog)
-	_style_close_button(close_dialog)
-	close_dialog.confirmed.connect(close_window)
-	close_dialog.visibility_changed.connect(
-		func():
-			if is_instance_valid(close_dialog) and not close_dialog.visible:
-				close_dialog.queue_free()
-				close_dialog = null,
-	)
-	close_dialog.popup_centered(Vector2i(460, 150))
-	close_dialog.get_cancel_button().grab_focus()
+	var dialog := ConfirmationDialog.new()
+	close_dialog = dialog
+	dialog.title = "Close window?"
+	dialog.dialog_text = "Close all workspaces in this window? Running processes and unsaved chromium state will be lost."
+	dialog.ok_button_text = "Close Window"
+	add_child(dialog)
+	_style_close_button(dialog)
+	dialog.confirmed.connect(close_window)
+	dialog.visibility_changed.connect(_close_dialog_hidden.bind(dialog))
+	preload("res://scenes/DialogActionLayout.gd").popup_centered(dialog, Vector2i(460, 150))
+	dialog.get_cancel_button().grab_focus()
 
 
 func close_window() -> void:
@@ -2889,6 +3027,9 @@ func focus_pane(key: String) -> void:
 	if group < 0:
 		return
 	workspace_layout.active = group
+	var tree: Dictionary = workspace_layout.tab(group).tree
+	var restore: bool = tree.has("expanded") and tree.expanded != key
+	if restore: tree.erase("expanded")
 	workspace_layout.tab(group).focused = key
 	pane_focus = key
 	if workspace_view != null:
@@ -2901,6 +3042,7 @@ func focus_pane(key: String) -> void:
 	elif self.is_chromium_pane(key):
 		_bind_sheet_carrier()
 	_refresh_workspace_layout()
+	if restore and session_backend.is_remote: session_backend.commit_workspace(self)
 	ui_changed.emit()
 
 
@@ -2910,20 +3052,28 @@ func toggle_pane_status() -> void:
 
 
 func request_close_session() -> void:
-	if close_dialog != null: return
+	if close_dialog != null:
+		if preload("res://scenes/DialogActionLayout.gd").recover_dialog(close_dialog):
+			return
+		close_dialog = null
 	var peer := preload("res://scenes/session/LiveSessionMenu.gd").transport(self)
 	if peer == null: return
 	var dialog := preload("res://scenes/session/KillSessionDialog.gd").open(get_window(), peer, peer.workspace)
 	if dialog == null: return
 	close_dialog = dialog
-	dialog.tree_exited.connect(func(): close_dialog = null)
+	dialog.tree_exited.connect(func():
+		if close_dialog == dialog: close_dialog = null)
 
 
 func request_close_tab(index := -1) -> void:
 	var id: int = workspace_layout.active if index == -1 else index
 	var group: Dictionary = workspace_layout.tab(id)
-	if group.has("slot_anchor") or group.is_empty() or close_dialog != null:
+	if group.has("slot_anchor") or group.is_empty():
 		return
+	if close_dialog != null:
+		if preload("res://scenes/DialogActionLayout.gd").recover_dialog(close_dialog):
+			return
+		close_dialog = null
 	var keys := WorkspaceLayout.keys(group.tree)
 	var needs_confirmation := false
 	for key in keys:
@@ -2935,22 +3085,18 @@ func request_close_tab(index := -1) -> void:
 	if not needs_confirmation and warning.is_empty():
 		_close_group(id)
 		return
-	close_dialog = ConfirmationDialog.new()
-	close_dialog.title = 'Close tab?'
-	close_dialog.dialog_text = tr('Close all terminals and chromiums in this tab? Running processes and unsaved chromium state will be lost.') + warning
-	close_dialog.ok_button_text = 'Close Tab'
-	_name_largest_close(close_dialog, keys.map(func(key): return PaneAddress.id(str(key))))
-	add_child(close_dialog)
-	_style_close_button(close_dialog)
-	close_dialog.confirmed.connect(_close_group.bind(id))
-	close_dialog.visibility_changed.connect(
-		func():
-			if is_instance_valid(close_dialog) and not close_dialog.visible:
-				close_dialog.queue_free()
-				close_dialog = null,
-	)
-	close_dialog.popup_centered(Vector2i(480, 160))
-	close_dialog.get_cancel_button().grab_focus()
+	var dialog := ConfirmationDialog.new()
+	close_dialog = dialog
+	dialog.title = 'Close tab?'
+	dialog.dialog_text = tr('Close all terminals and chromiums in this tab? Running processes and unsaved chromium state will be lost.') + warning
+	dialog.ok_button_text = 'Close Tab'
+	_name_largest_close(dialog, keys.map(func(key): return PaneAddress.id(str(key))))
+	add_child(dialog)
+	_style_close_button(dialog)
+	dialog.confirmed.connect(_close_group.bind(id))
+	dialog.visibility_changed.connect(_close_dialog_hidden.bind(dialog))
+	preload("res://scenes/DialogActionLayout.gd").popup_centered(dialog, Vector2i(480, 160))
+	dialog.get_ok_button().grab_focus()
 
 
 func _close_group(id: int) -> void:
@@ -2979,12 +3125,9 @@ func select_numbered_tab(key: int) -> void:
 		select_workspace(items[index].id)
 
 
-## Public configuration callbacks; all windows in this application are captured.
-func save_checkpoint(tag := "manual", quit_after_save := false) -> void:
-	application.checkpoints.menu_action(
-		self,
-		{ "action": "SaveCheckpointAndQuit" if quit_after_save else "SaveCheckpoint", "tag": tag },
-	)
+## Public configuration callback; this window's server saves its manual checkpoint.
+func save_checkpoint() -> void:
+	application.checkpoints.menu_action(self, { "action": "SaveCheckpoint" })
 
 
 ## Restore one saved checkpoint file into new windows.

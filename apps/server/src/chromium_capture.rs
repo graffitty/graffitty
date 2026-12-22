@@ -9,51 +9,13 @@ use std::{
         net::UnixListener,
     },
     path::{Path, PathBuf},
-    process::Child,
-    thread,
-    time::{Duration, Instant},
 };
+#[cfg(not(target_os = "macos"))]
+use std::{process::Child, thread, time::{Duration, Instant}};
 pub use crate::chromium_control::Control;
 
-pub fn executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    if let Some(path) = std::env::var_os("GRAFFITTY_CHROMIUM_HOST") {
-        let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err("GRAFFITTY_CHROMIUM_HOST does not point to a chromium host".into());
-    }
-    let current = std::env::current_dir()?;
-    let mut roots: Vec<PathBuf> = current.ancestors().take(5).map(Path::to_path_buf).collect();
-    if let Ok(exe) = std::env::current_exe() {
-        for parent in exe.ancestors().skip(1).take(5) {
-            roots.push(parent.into());
-        }
-    }
-    // A source build can be frozen outside the checkout for isolated tests.
-    // Installed bundles above remain the first choice; the build-time checkout
-    // is only a development fallback when its explicit host pointer exists.
-    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    for root in roots {
-        for directory in [root.join("dist"), root.clone()] {
-            if let Ok(relative) = fs::read_to_string(directory.join("chromium-host-path.txt")) {
-                let path = directory.join(relative.trim());
-                if path.is_file() {
-                    return Ok(path);
-                }
-            }
-            let path = directory.join("Chromium GPU Host.app/Contents/MacOS/probe");
-            if cfg!(target_os = "macos") && path.is_file() {
-                return Ok(path);
-            }
-        }
-    }
-    let script = if cfg!(target_os = "macos") { "build.sh" } else { "build-linux.sh" };
-    Err(format!(
-        "GPU chromium host missing: build apps/server/chromium/{script} or set GRAFFITTY_CHROMIUM_HOST"
-    )
-    .into())
-}
+pub use graffitty_platform::chromium_host::executable;
+
 pub struct Capture {
     pub(crate) listener: UnixListener,
     pub receiver: Receiver,
@@ -86,6 +48,7 @@ impl Capture {
             keep_control_directory: false,
         })
     }
+    #[cfg(not(target_os = "macos"))]
     pub fn accept(&self, child: &mut Child) -> Result<Control, Box<dyn std::error::Error>> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {

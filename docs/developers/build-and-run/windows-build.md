@@ -4,8 +4,7 @@
 
 - x64 Windows.
 - MSVC C++ build tools and a Windows SDK.
-- Rust 1.96.0 or later, Zig 0.17.1 on PATH, Godot 4.7.2 for development.
-- For release packages: the Godot engine pinned in `packaging/godot-engines.toml` (4.8-rc2) with its export templates. `prepare_bundle.py` refuses another engine; pass `--godot` or set `GRAFFITTY_GODOT`.
+- Rust 1.96.0 or later, Zig 0.17.1 on PATH, and the Godot release pinned in `mise.toml` (`4.8-stable`) with its export templates. `prepare_bundle.py` refuses another engine; pass `--godot` or set `GRAFFITTY_GODOT`.
 - A normal, **non-elevated desktop terminal launched by Explorer** for GUI and live-agent tests.
 
 SSH service launches do not reproduce desktop input or GPU behavior. A working terminal or agent badge alone does not verify Ctrl+C or graph delivery.
@@ -48,7 +47,7 @@ uv run packaging/windows/build_archive.py --bundle dist/windows
 ```
 
 - Output: `dist/installers/graffitty-windows-x64.zip` and its `SHA256SUMS` line.
-- `packaging/install.ps1` installs it to `%LOCALAPPDATA%\Programs\Graffitty`.
+- `packaging/install.ps1` installs versioned releases under `%USERPROFILE%\.graffitty\packages\standalone\releases\<version>-<unique>` and points both `standalone\current` and the stable path `%LOCALAPPDATA%\Programs\Graffitty` to the active release.
 - Signing is not configured; the executables are unsigned.
 - See [Windows packaging](packaging-windows.md) for checksums and publication.
 

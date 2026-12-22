@@ -50,6 +50,11 @@ drag it to move or dock. Desktop floating panels use native windows; Android emb
 | Animation | `.spin(900)`, `.frames(["⠋", "⠙"], 90)` |
 | Highlight | `text(label).highlight([0, 3], "#ffd078")` colours those characters (Unicode positions) without reshaping or moving the line. Use it for search matches instead of splitting text into separate children. |
 
+Pointer handlers receive `{ x, y, button, click_count, modifiers }`.
+`click_count` is the platform's count for the press: `2` on the second press of
+a double click. Mouse-up and click handlers get the count of the press they
+end. Touch taps report `1`.
+
 Give the container a bounded size and its scrolling children a width or height
 they keep, for example with `.flex_none()`. The dominant axis of a swipe selects
 the scroller. Trackpad and touch gestures stretch past either end and spring
@@ -102,12 +107,15 @@ helpers are not routed yet.
 ```toml
 [mods.agents]
 background_opacity = 0.8
+docked_background_opacity = 0.6
 background_blur = true
 background_blur_radius = 12
 ```
 
-Leave the root background unpainted to show the panel surface. Opacity is 0–1;
-blur radius is 0–64 logical pixels. Embedded panels cannot blur other embedded windows.
+Leave the root background unpainted to show the panel surface. Set `background_opacity`
+for both placements and `docked_background_opacity` to override it while docked.
+Built-in tool panels default to 0.7 in both placements; the status line keeps its own tint.
+Opacity ranges from 0 to 1. Blur radius ranges from 0 to 64 logical pixels. Embedded panels cannot blur other embedded windows.
 Native floating blur also depends on the user's window settings and compositor support.
 
 The UI model uses Apache-2.0 work from herdr-app and gpui-kit;

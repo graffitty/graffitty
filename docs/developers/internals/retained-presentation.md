@@ -8,11 +8,36 @@ flattening terminal text into a screenshot.
 
 | Transition | Source | Arrival |
 | --- | --- | --- |
-| Push/Pull | Live until retirement; freeze on close/interruption | Live texture |
+| Push/Pull | Live workspace view; freeze on interruption | Live workspace view |
 | Fly away | Frozen glyph state | Live zooming terminal texture |
 | Fly away and in | Frozen glyph state | Frozen glyph state |
 
 Normal live content resumes at landing. Hidden panes then stop rendering/streaming.
+
+Tab switches leave Main View's outline out of both tabs' pieces, including
+interrupted ones; the settled tab draws it again. Selection glows still travel.
+Session switches keep both.
+
+### Live Push/Pull
+
+Push/Pull draws each tab through a `LiveWorkspaceView`: a viewport that
+shares the workspace canvas's `World2D` and draws its own items every frame.
+Terminals, pages, headers, status strips and the arriving graph stay live.
+Nothing is copied, so focus, scroll and hit testing stay with the real widgets.
+
+- Canvas visibility layers pick the tab: `ARRIVING_LAYER` and `DEPARTING_LAYER`
+  (`WorkspaceView.begin_live_switch`). Main View's outline is on
+  `MAIN_OUTLINE_LAYER`, which neither view draws.
+- The departing tab's panes stay hidden to input. Their canvas items, and
+  every shown descendant's, keep drawing for the departing view only; the
+  canvas itself skips that layer. Their headers hold their layout.
+- Arriving titles and status strips stay laid out in flight. A camera flight
+  still holds them.
+- The departing graph keeps its route at the switch: the overlay routes only
+  the shown tab.
+- An interrupted switch freezes its views at their last drawn frame.
+  The next switch takes over the panes.
+- Session switches keep the retained snapshots below.
 
 ### Prepare and release
 
@@ -43,9 +68,9 @@ Stable targets do no extra rendering; sources may be destroyed.
 
 | Area | Current use | Follow-up |
 | --- | --- | --- |
-| Push/Pull terminal tab transitions | Live outgoing and incoming textures; retained state on close or interrupted retirement | Live rendering and subscriptions end with the moving layer. |
+| Push/Pull tab transitions | Live workspace views of the canvas for both tabs; last frame on interrupted retirement | Live rendering, subscriptions and held panes end with the moving layer. |
 | Scatter terminal transitions | Native drawing state with independent ownership and adaptive raster density | Implemented; `CellShatter.build_cells()` also uses semantic cell occupancy instead of reading pixels. |
-| Pane headers, frames, borders, monitor and graph decorations | Copied UI/drawing state in retained viewports | Implemented; resized targets redraw the copied state. |
+| Pane headers, frames, borders, monitor and graph decorations | Session switches: copied UI/drawing state in retained viewports. Push/Pull: drawn live | Implemented; resized targets redraw the copied state. |
 | `TabDragPreview.retain_presentation()` | Independent scene nodes, terminal drawing commands, camera/lens state and copied UI | Implemented; viewport samplers are rebound to retained targets, and the preview owns them until handoff or cancellation. |
 | `ChromiumPanel._retire_panel()` | Twelve normalized toolbar slices sample one retained control view | Implemented; no window readback or image crop, and resizing redraws native toolbar text. |
 | `ChromiumSurface3D._retire_surface()` | Each outgoing surface owns a retained toolbar view | Implemented; its raster density follows projected size and its targets are freed with the outgoing surface. |

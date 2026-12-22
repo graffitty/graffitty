@@ -116,6 +116,36 @@ fn software_renderer() -> bool {
 #[godot_api]
 impl ClientConfig {
     #[func]
+    fn discover_worlds(roots: PackedStringArray, explicit: PackedStringArray, api: i64) -> Array<VarDictionary> {
+        let roots: Vec<_> = roots.as_slice().iter()
+            .map(|root| PathBuf::from(root.to_string())).collect();
+        let explicit: Vec<_> = explicit.as_slice().iter()
+            .map(|path| PathBuf::from(path.to_string())).collect();
+        graffitty_client_config::discover_worlds_with(&roots, &explicit, |id, folder| {
+            if !folder.join(format!("{id}.pck")).is_file() {
+                return None;
+            }
+            let bytes = std::fs::read(folder.join(format!("{id}.json"))).ok()?;
+            let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            if manifest.get("id")?.as_str()? != id || manifest.get("api")?.as_f64()? != api as f64 {
+                return None;
+            }
+            let mut entry = VarDictionary::new();
+            entry.set("id", id);
+            let path = folder.to_str()?;
+            #[cfg(windows)]
+            let path = path.replace('\\', "/");
+            entry.set("path", path);
+            for field in ["name", "menu"] {
+                if let Some(value) = manifest.get(field).and_then(|v| v.as_str()) {
+                    entry.set(field, value);
+                }
+            }
+            Some(entry)
+        }, |_| {}).into_iter().map(|(_, _, entry)| entry).collect()
+    }
+
+    #[func]
     fn linux_text_scale() -> f64 {
         #[cfg(target_os = "linux")]
         { crate::x11_scale::text_scale() }
@@ -207,6 +237,9 @@ impl ClientConfig {
                 result.set("mods", &crate::graph_client::to_variant(&mods));
                 result.set("mod_order", &json_variant(&resolved.mod_order));
                 result.set("settings", &json_variant(&resolved.settings));
+                let folders = graffitty_client_config::explicit_world_folders(&resolved)
+                    .unwrap_or_default();
+                result.set("world_folders", &json_variant(&folders));
                 let effects = resolved.settings.effects.clone().unwrap_or_default();
                 result.set("effect_options", &json_variant(&effects.tuning().options()));
                 result.set("effect_profiles", &json_variant(&effects.profile_options()));

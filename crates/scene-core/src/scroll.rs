@@ -22,6 +22,8 @@ pub struct ElasticConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Curve {
+    /// A viewport-relative pull as measured on an iOS WKWebView.
+    DirectTouch,
     /// A linear pull released on a critically damped spring.
     Exponential { amplitude: f64, period: f64 },
     /// Windows: a saturating pull released on cubic bezier bounces.
@@ -41,6 +43,9 @@ impl ElasticConfig {
     };
     pub const WINDOWS: Self = Self { curve: Curve::Bezier, pulls_unscrollable: true, scales: false };
 
+    /// Follow a finger beyond a pinned edge with gradually increasing resistance.
+    pub const DIRECT_TOUCH: Self = Self { curve: Curve::DirectTouch, ..Self::APPLE };
+
     /// What Chromium itself uses on the platform this was built for.
     pub const fn native() -> Self {
         if cfg!(target_os = "android") {
@@ -50,14 +55,6 @@ impl ElasticConfig {
         } else {
             Self::APPLE
         }
-    }
-
-    /// What terminals use: the Apple rubber band on every platform, so the
-    /// content shifts the same way everywhere and even a screen with nothing
-    /// to scroll can be pulled both ways. Switch to `native()` to follow each
-    /// platform instead.
-    pub const fn terminal() -> Self {
-        Self::APPLE
     }
 }
 
@@ -78,8 +75,15 @@ enum State {
     MomentumAnimated,
 }
 
+const FINGER_PULL_RATIO: f64 = 0.55;
 const STIFFNESS: f64 = 20.0;
 const VELOCITY_ZEROING_SECS: f64 = 0.1;
+/// Shortest interval over which to estimate elastic release velocity: prevents
+/// batched touch moves drained microseconds apart from dividing by ~0 and
+/// launching overscroll thousands of pixels off-screen.
+const MIN_VELOCITY_ELAPSED: f64 = 0.004;
+/// Upper bound on elastic release velocity (matches `fling::MAX_FLING_VELOCITY`).
+const MAX_ELASTIC_VELOCITY: f64 = 8000.0;
 const MINIMUM_DELTA_BEFORE_STRETCH: f64 = 10.0;
 const BEZIER_BOUNDARY: f64 = 0.1;
 const BEZIER_IGNORE_VELOCITY: f64 = 200.0;
@@ -97,8 +101,10 @@ pub struct Elastic {
     force: f64,
     pending: f64,
     velocity: f64,
+    velocity_delta: f64,
     last_event: Option<f64>,
     in_momentum: bool,
+    last_move: Option<f64>,
     start: f64,
     initial_stretch: f64,
     initial_velocity: f64,
@@ -119,8 +125,10 @@ impl Elastic {
             force: 0.0,
             pending: 0.0,
             velocity: 0.0,
+            velocity_delta: 0.0,
             last_event: None,
             in_momentum: false,
+            last_move: None,
             start: 0.0,
             initial_stretch: 0.0,
             initial_velocity: 0.0,
@@ -162,7 +170,9 @@ impl Elastic {
             }
         } else {
             self.velocity = 0.0;
+            self.velocity_delta = 0.0;
             self.last_event = None;
+            self.last_move = None;
             self.state = State::ActiveScroll;
             self.pending = 0.0;
         }
@@ -178,9 +188,20 @@ impl Elastic {
         // finger event to give a true velocity.
         if !momentum || self.in_momentum {
             let elapsed = self.last_event.map_or(f64::INFINITY, |last| event_time - last);
-            self.velocity = if elapsed > 0.0 && elapsed < VELOCITY_ZEROING_SECS { delta / elapsed } else { 0.0 };
-            self.last_event = Some(event_time);
+            if elapsed >= VELOCITY_ZEROING_SECS {
+                self.velocity = 0.0;
+                self.velocity_delta = 0.0;
+                self.last_event = Some(event_time);
+            } else if elapsed >= MIN_VELOCITY_ELAPSED {
+                let sample = (self.velocity_delta + delta) / elapsed;
+                self.velocity = sample.clamp(-MAX_ELASTIC_VELOCITY, MAX_ELASTIC_VELOCITY);
+                self.velocity_delta = 0.0;
+                self.last_event = Some(event_time);
+            } else if elapsed >= 0.0 {
+                self.velocity_delta += delta;
+            }
         }
+        self.last_move = Some(now);
         self.in_momentum = momentum;
         self.overscroll(unused, scroller);
         if momentum && self.stretch != 0.0 {
@@ -204,8 +225,11 @@ impl Elastic {
         if self.state != State::MomentumAnimated {
             return false;
         }
-        let stretch = self.stretch_at((now - self.start).max(0.0));
-        if stretch.abs() < 1.0 {
+        let elapsed = (now - self.start).max(0.0);
+        let stretch = self.stretch_at(elapsed);
+        // A fling can cross the edge by a fraction of a pixel with plenty
+        // of outward speed. Only settle a subpixel spring on its way back.
+        if stretch.abs() < 1.0 && self.stretch_at(elapsed + 0.001).abs() <= stretch.abs() {
             self.stretch = 0.0;
             self.enter_inactive();
         } else {
@@ -251,7 +275,7 @@ impl Elastic {
             delta = 0.0;
         }
         // Stray motion at an edge must not start a stretch.
-        if self.stretch == 0.0 && delta.abs() < MINIMUM_DELTA_BEFORE_STRETCH {
+        if self.config.curve != Curve::DirectTouch && self.stretch == 0.0 && delta.abs() < MINIMUM_DELTA_BEFORE_STRETCH {
             self.pending = delta;
             return;
         }
@@ -272,7 +296,20 @@ impl Elastic {
         self.state = State::MomentumAnimated;
         self.start = now;
         self.initial_stretch = self.stretch;
-        self.initial_velocity = if scroller.max > 0.0 { self.velocity } else { 0.0 };
+        self.initial_velocity = if self.config.curve == Curve::DirectTouch {
+            // Convert finger speed to visible speed using the slope at the release point.
+            let slope = FINGER_PULL_RATIO * (1.0 - self.stretch.abs() / self.bounds.max(1.0)).clamp(0.0, 1.0).powi(2);
+            if self.last_move.is_some_and(|last| now - last < VELOCITY_ZEROING_SECS) { self.velocity * slope } else { 0.0 }
+        } else if scroller.max > 0.0
+            && self.last_move.is_some_and(|last| now - last < VELOCITY_ZEROING_SECS)
+        {
+            self.velocity.clamp(-MAX_ELASTIC_VELOCITY, MAX_ELASTIC_VELOCITY)
+        } else {
+            0.0
+        };
+        if scroller.bounds > 0.0 {
+            self.bounds = scroller.bounds;
+        }
         if self.config.curve == Curve::Bezier {
             // Pixels per millisecond; a slow lift plays no forward bounce.
             let velocity = if self.velocity.abs() > BEZIER_IGNORE_VELOCITY { self.velocity / 1000.0 } else { 0.0 };
@@ -288,6 +325,10 @@ impl Elastic {
 
     fn stretch_for(&self, overscroll: f64, bounds: f64) -> f64 {
         match self.config.curve {
+            Curve::DirectTouch => {
+                let travel = overscroll.abs() * FINGER_PULL_RATIO;
+                if bounds > 0.0 { (bounds * travel / (bounds + travel)).copysign(overscroll) } else { 0.0 }
+            }
             Curve::Exponential { .. } => overscroll / STIFFNESS,
             Curve::Bezier if bounds > 0.0 => (2.0 * overscroll / bounds).tanh() * bounds * BEZIER_BOUNDARY,
             Curve::Bezier => 0.0,
@@ -296,6 +337,13 @@ impl Elastic {
 
     fn overscroll_for(&self, stretch: f64) -> f64 {
         match self.config.curve {
+            Curve::DirectTouch => {
+                if self.bounds <= 0.0 {
+                    return 0.0;
+                }
+                let fraction = (stretch.abs() / self.bounds).min(0.999_999);
+                (self.bounds * fraction / ((1.0 - fraction) * FINGER_PULL_RATIO)).copysign(stretch)
+            }
             Curve::Exponential { .. } => stretch * STIFFNESS,
             Curve::Bezier if self.bounds > 0.0 => {
                 // The forward bounce may reach the boundary, where atanh diverges.
@@ -308,9 +356,28 @@ impl Elastic {
 
     fn stretch_at(&self, elapsed: f64) -> f64 {
         match self.config.curve {
+            Curve::DirectTouch => {
+                // A stationary WKWebView release retains exp(-10t) of its displacement.
+                // During a flick the spring starts at the displayed position and velocity.
+                let released = if self.initial_velocity == 0.0 {
+                    self.initial_stretch * (-10.0 * elapsed).exp()
+                } else {
+                    let decay = 12.0;
+                    let drift = self.initial_velocity + decay * self.initial_stretch;
+                    (self.initial_stretch + drift * elapsed) * (-decay * elapsed).exp()
+                };
+                let limit = self.bounds.max(self.initial_stretch.abs());
+                (released * self.initial_stretch.signum()).clamp(0.0, limit) * self.initial_stretch.signum()
+            }
             Curve::Exponential { amplitude, period } => {
-                (self.initial_stretch + self.initial_velocity * elapsed * amplitude)
-                    * (-elapsed * STIFFNESS / period).exp()
+                let stretch = (self.initial_stretch + self.initial_velocity * elapsed * amplitude)
+                    * (-elapsed * STIFFNESS / period).exp();
+                if self.bounds > 0.0 {
+                    let limit = (self.bounds * 0.5).max(self.initial_stretch.abs());
+                    stretch.clamp(-limit, limit)
+                } else {
+                    stretch
+                }
             }
             Curve::Bezier => {
                 if elapsed < self.forward_secs {
@@ -399,6 +466,17 @@ pub struct ElasticGesture {
     end_at: Option<f64>,
 }
 
+impl Default for ElasticGesture {
+    fn default() -> Self {
+        let config = if cfg!(any(target_os = "android", target_os = "ios")) {
+            ElasticConfig::DIRECT_TOUCH
+        } else {
+            ElasticConfig::APPLE
+        };
+        Self::new(config)
+    }
+}
+
 impl ElasticGesture {
     pub fn new(config: ElasticConfig) -> Self {
         Self { elastic: Elastic::new(config), end_at: None }
@@ -421,6 +499,13 @@ impl ElasticGesture {
             self.elastic.begin(false);
         } else if self.end_at.take().is_none() && !self.elastic.scrolling() {
             self.elastic.begin(true);
+            // Mobile sends a zero-distance momentum start. Use its timestamp
+            // so even the very first moving sample has an impact velocity.
+            if self.elastic.config.curve == Curve::DirectTouch && self.elastic.state == State::MomentumScroll {
+                self.elastic.in_momentum = true;
+                self.elastic.last_event = gesture.time;
+                self.elastic.velocity_delta = 0.;
+            }
         }
     }
 
@@ -428,7 +513,9 @@ impl ElasticGesture {
         if !gesture.ended {
             return;
         }
-        if gesture.hold_end {
+        // A stretched trackpad gesture already has its release velocity.
+        // Wait for AppKit momentum only while still scrolling in bounds.
+        if gesture.hold_end && self.elastic.stretch() == 0.0 {
             self.end_at = Some(now + 0.1);
         } else {
             self.end_at = None;
@@ -441,6 +528,11 @@ impl ElasticGesture {
     pub fn end(&mut self, now: f64, scroller: Scroller) {
         self.end_at = None;
         self.elastic.end(now, scroller);
+    }
+
+    /// A delayed finger release or a running spring needs another frame.
+    pub fn needs_tick(&self) -> bool {
+        self.end_at.is_some() || self.elastic.animating()
     }
 
     /// Advance the rubber band. Returns whether the pull changed.
@@ -464,7 +556,28 @@ impl ElasticGesture {
         if let Some(gesture) = gesture {
             self.began(gesture, true);
         }
-        let wanted = offset + delta;
+        // A finger retracing its path must unwind the original finger travel.
+        // Only the remainder after it crosses the edge scrolls the content.
+        let mut content_delta = delta;
+        let band = &mut self.elastic;
+        // Once the spring owns the edge, inertia must not move the underlying list.
+        if band.animating() && gesture.is_some_and(|g| g.momentum) {
+            return offset.clamp(0.0, max);
+        }
+        if band.pending * delta < 0.0 {
+            band.pending = 0.0;
+        }
+        if (band.config.curve == Curve::DirectTouch || band.config == ElasticConfig::APPLE)
+            && band.state == State::ActiveScroll
+            && gesture.is_some_and(|g| !g.momentum) && band.force * delta < 0.0
+        {
+            let unwind = delta.abs().min(band.force.abs()).copysign(delta);
+            band.force += unwind;
+            band.bounds = bounds;
+            band.stretch = band.stretch_for(band.force, bounds);
+            content_delta -= unwind;
+        }
+        let wanted = offset + content_delta;
         let mut position = wanted.clamp(0.0, max);
         if let Some(gesture) = gesture {
             if delta != 0.0 {
@@ -528,6 +641,80 @@ mod tests {
 
     const TOP: Scroller = Scroller { offset: 0.0, max: 1500.0, bounds: 600.0 };
     const BOTTOM: Scroller = Scroller { offset: 1500.0, max: 1500.0, bounds: 600.0 };
+
+    #[test]
+    fn continued_touch_pulls_farther_at_either_edge_and_after_regrabbing() {
+        for edge in [TOP, BOTTOM, Scroller { max: 0.0, ..TOP }] {
+            for direction in [-1.0, 1.0] {
+                if edge.max > 0.0 && (edge.offset == 0.0) != (direction < 0.0) {
+                    continue;
+                }
+                let mut motion = ElasticGesture::new(ElasticConfig::DIRECT_TOUCH);
+                let pan = |motion: &mut ElasticGesture, distance, began, now| {
+                    let gesture = ScrollGesture { began, ..Default::default() };
+                    assert_eq!(motion.scroll(edge.offset, edge.max, edge.bounds, distance * direction, Some(gesture), now), edge.offset);
+                    motion.elastic.stretch() * direction
+                };
+                let first = pan(&mut motion, 2.0, true, 0.0);
+                assert!(first > 0.0);
+                let second = pan(&mut motion, 100.0, false, 0.03);
+                let third = pan(&mut motion, 100.0, false, 0.06);
+                assert!(second - first > third - second && third - second > 30.0);
+                motion.end(0.07, edge);
+                motion.tick(0.12, edge, true);
+                let visible = motion.elastic.stretch() * direction;
+                assert!((pan(&mut motion, 0.0, true, 0.13) - visible).abs() < 1e-8);
+                let extended = pan(&mut motion, 80.0, false, 0.15);
+                assert!(extended > visible + 15.0);
+                motion.end(0.16, edge);
+                motion.tick(2.0, edge, true);
+                assert_eq!(motion.elastic.stretch(), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn touch_retraces_webview_pull_then_scrolls_the_remaining_distance() {
+        for sign in [-1.0, 1.0] {
+            let edge = if sign < 0.0 { 0.0 } else { 100.0 };
+            let mut band = ElasticGesture::new(ElasticConfig::DIRECT_TOUCH);
+            for (i, (delta, stretch)) in [(105.0, 51.67), (105.0, 93.67), (-105.0, 51.67)].into_iter().enumerate() {
+                let gesture = ScrollGesture { began: i == 0, ..Default::default() };
+                assert_eq!(band.scroll(edge, 100.0, 500.0, sign * delta, Some(gesture), i as f64 * 0.03), edge);
+                assert!((band.elastic.stretch() * sign - stretch).abs() < 0.5);
+            }
+            let scroller = Scroller { offset: edge, max: 100.0, bounds: 500.0 };
+            band.end(1.0, scroller);
+            band.tick(1.1, scroller, true);
+            assert!((band.elastic.stretch() * sign - 51.67 * (-1.0_f64).exp()).abs() < 0.5);
+            let mut fresh = ElasticGesture::new(ElasticConfig::DIRECT_TOUCH);
+            fresh.scroll(edge, 100.0, 500.0, sign * 210.0, Some(ScrollGesture { began: true, ..Default::default() }), 0.0);
+            let position = fresh.scroll(edge, 100.0, 500.0, -sign * 225.0, Some(ScrollGesture::default()), 0.05);
+            assert_eq!(position, edge - sign * 15.0);
+            assert_eq!(fresh.elastic.stretch(), 0.0);
+        }
+    }
+
+    #[test]
+    fn moving_webview_release_keeps_visible_speed_at_both_edges() {
+        for sign in [-1.0, 1.0] {
+            let edge = if sign < 0.0 { TOP } else { BOTTOM };
+            let mut band = Elastic::new(ElasticConfig::DIRECT_TOUCH);
+            let edge = Scroller { bounds: 500.0, ..edge };
+            band.begin(false);
+            for i in 1..=10 {
+                let t = i as f64 / 60.0;
+                band.update(sign * 20.0, sign * 20.0, t, t, false, edge);
+            }
+            let t = 10.0 / 60.0;
+            band.end(t, edge);
+            let at_lift = band.stretch() * sign;
+            band.animate(t + 0.001);
+            assert!(band.stretch() * sign > at_lift);
+            band.animate(t + 0.1);
+            assert!((band.stretch() * sign - 74.0).abs() < 5.0);
+        }
+    }
 
     /// Drag `count` events of `delta` past an edge, 8 ms apart from `time`.
     fn drag(elastic: &mut Elastic, scroller: Scroller, delta: f64, count: usize, time: f64) -> f64 {
@@ -597,6 +784,44 @@ mod tests {
         // Scrolling during the release is ignored until a new gesture begins.
         elastic.update(40.0, 40.0, time + 3.0, time + 3.0, false, BOTTOM);
         assert_eq!(elastic.stretch(), 0.0);
+    }
+
+    #[test]
+    fn a_fling_crossing_by_less_than_one_pixel_still_bounces() {
+        for sign in [-1., 1.] {
+            let edge = if sign < 0. { TOP } else { BOTTOM };
+            for steps in [1, 5, 20] {
+                let mut band = ElasticGesture::new(ElasticConfig::DIRECT_TOUCH);
+                let mut offset = edge.offset - sign * (steps as f64 * 30. - 0.25);
+                for i in 0..=steps {
+                    let now = i as f64 * 0.016;
+                    let event = ScrollGesture { began: i == 0, momentum: true, time: Some(now), ..Default::default() };
+                    let delta = if i == 0 { 0. } else { sign * 30. };
+                    offset = band.scroll(offset, edge.max, edge.bounds, delta, Some(event), now);
+                }
+                assert_eq!(offset, edge.offset);
+                let impact = steps as f64 * 0.016;
+                band.tick(impact, edge, true);
+                assert!(band.needs_tick(), "spring stopped at impact after {steps} steps");
+                band.tick(impact + 0.05, edge, true);
+                assert!(band.elastic.stretch() * sign > 10., "no visible bounce");
+                band.tick(impact + 2., edge, true);
+                assert!(!band.needs_tick());
+            }
+        }
+    }
+
+    #[test]
+    fn trackpad_momentum_keeps_a_small_outward_stretch_alive() {
+        let mut band = Elastic::new(ElasticConfig::APPLE);
+        band.begin(true);
+        band.update(12., 0., -0.016, -0.016, true, Scroller { offset: 1495., ..BOTTOM });
+        band.update(12., 7., 0., 0., true, BOTTOM);
+        band.update(11., 11., 0.016, 0.016, true, BOTTOM);
+        band.animate(0.016);
+        assert!(band.animating());
+        band.animate(0.066);
+        assert!(band.stretch() > 1.);
     }
 
     #[test]
@@ -721,6 +946,35 @@ mod tests {
     }
 
     #[test]
+    fn trackpad_retraces_the_drag_before_scrolling_inward() {
+        for (edge, sign) in [(TOP, -1.), (BOTTOM, 1.), (Scroller { max: 0., ..TOP }, -1.)] {
+            let mut band = ElasticGesture::new(ElasticConfig::APPLE);
+            let mut pan = |delta: f64, t| {
+                let pos = band.scroll(edge.offset, edge.max, edge.bounds, delta * sign, phase(t == 0., false, t), t);
+                (pos, band.elastic.stretch() * sign)
+            };
+            assert_eq!(pan(200., 0.), (edge.offset, 10.));
+            assert_eq!(pan(-10., 0.01), (edge.offset, 9.5));
+            assert_eq!(pan(-90., 0.02), (edge.offset, 5.));
+            assert_eq!(pan(-107., 0.03), ((edge.offset - sign * 7.).clamp(0., edge.max), 0.));
+        }
+    }
+
+    #[test]
+    fn trackpad_lift_after_a_pause_releases_immediately_without_a_second_fling() {
+        let mut band = ElasticGesture::new(ElasticConfig::APPLE);
+        for t in [0., 0.01] {
+            band.scroll(0., TOP.max, TOP.bounds, -100., phase(t == 0., false, t), t);
+        }
+        band.ended(ScrollGesture { ended: true, hold_end: true, ..Default::default() }, 0.5, TOP);
+        assert!(band.tick(0.58, TOP, true));
+        assert!((band.elastic.stretch() + 3.67879441).abs() < 1e-7);
+        let inertia = ScrollGesture { began: true, momentum: true, ..Default::default() };
+        assert_eq!(band.scroll(0., TOP.max, TOP.bounds, 90., Some(inertia), 0.59), 0.);
+        assert!((band.elastic.stretch() + 3.67879441).abs() < 1e-7);
+    }
+
+    #[test]
     fn wheel_scrolling_never_stretches() {
         let mut band = ElasticGesture::new(ElasticConfig::APPLE);
         assert_eq!(band.scroll(5.0, 100.0, 50.0, -50.0, None, 0.0), 0.0);
@@ -742,5 +996,32 @@ mod tests {
         assert!((bottom + shorter - 200.0).abs() < 1e-9, "a pull at the bottom keeps it on the bottom");
         assert_eq!(scroll_thumb(200.0, 0.0, 600.0, 200.0, -1000.0, 20.0).1, 10.0, "it never vanishes");
         assert_eq!(scroll_thumb(200.0, 0.0, 0.0, 200.0, 40.0, 20.0).0 + scroll_thumb(200.0, 0.0, 0.0, 200.0, 40.0, 20.0).1, 200.0, "content that fits still shows the pull");
+    }
+
+    #[test]
+    fn batched_microsecond_moves_do_not_explode_elastic_stretch() {
+        let mut band = ElasticGesture::new(ElasticConfig::APPLE);
+        let bounds = 390.0;
+        let max = 400.0;
+        let mut offset = 0.0;
+        // Simulate 4 Android MotionEvent::Move events drained 20 microseconds apart at the edge.
+        let mut t = 1.0;
+        offset = band.scroll(offset, max, bounds, -15.0, phase(true, false, t), t);
+        for _ in 0..4 {
+            t += 0.000_020;
+            offset = band.scroll(offset, max, bounds, -15.0, phase(false, false, t), t);
+        }
+        t += 0.000_020;
+        band.scroll(offset, max, bounds, 0.0, phase(false, true, t), t);
+        let mut max_stretch = band.elastic.stretch().abs();
+        for _ in 0..40 {
+            t += 0.008;
+            band.tick(t, Scroller { offset, max, bounds }, true);
+            max_stretch = max_stretch.max(band.elastic.stretch().abs());
+        }
+        assert!(
+            max_stretch <= bounds * 0.5 + 1e-6,
+            "batched touch moves must not launch stretch off-screen: got {max_stretch}"
+        );
     }
 }

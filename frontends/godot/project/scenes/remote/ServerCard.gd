@@ -19,6 +19,8 @@ var os_icon := TextureRect.new()
 var select := Button.new()
 var more := Button.new()
 var actions := PopupPanel.new()
+var _dismiss_on_release := false
+var _actions_hidden_frame := -1
 var action := Button.new()
 var edit := Button.new()
 var disconnect_button := Button.new()
@@ -86,7 +88,13 @@ func _init() -> void:
 	more.custom_minimum_size = Vector2(44, 48)
 	more.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_style_action(more)
-	more.pressed.connect(show_actions)
+	# An outside press may dismiss the popup before the button receives its release.
+	more.button_down.connect(func():
+		_dismiss_on_release = actions.visible or _actions_hidden_frame == Engine.get_process_frames())
+	more.pressed.connect(func():
+		if _dismiss_on_release or actions.visible: actions.hide()
+		else: show_actions()
+		_dismiss_on_release = false)
 	row.add_child(more)
 	# A real Button preserves keyboard activation and lets ScrollContainer
 	# cancel touch presses when a drag becomes scrolling. Artwork is inert.
@@ -123,6 +131,7 @@ func _ready() -> void:
 		if actions.is_inside_tree() and actions.visible and not is_visible_in_tree(): actions.hide())
 	get_viewport().size_changed.connect(actions.hide)
 	actions.popup_hide.connect(func():
+		_actions_hidden_frame = Engine.get_process_frames()
 		if is_visible_in_tree(): more.grab_focus())
 
 func update_identity(settings: Dictionary) -> void:

@@ -153,6 +153,13 @@ func test_saved_ssh_password_identity_survives_tunnel_port_changes() -> void:
 	expect(authentication.account("ws://127.0.0.1:10001", "ssh:work") == authentication.account("ws://127.0.0.1:29999", "ssh:work"), "SSH host credentials do not depend on tunnel port")
 	expect(authentication.account("ws://127.0.0.1:10001", "ssh:work") != authentication.account("ws://127.0.0.1:10001", "ssh:home"), "Different SSH hosts never share saved credentials")
 
+func test_only_submitted_passwords_are_written_to_the_vault() -> void:
+	var authentication := preload("res://scenes/remote/ClientAuthentication.gd")
+	expect(authentication.should_save_password({"remember": true, "token": "typed secret"}), "A submitted password is saved when Remember is on")
+	expect(not authentication.should_save_password({"remember": true}), "Automatic sign-in reads the vault without rewriting it")
+	expect(not authentication.should_save_password({"remember": true, "token": ""}), "An in-memory password does not become a new submission")
+	expect(not authentication.should_save_password({"remember": false, "token": "typed secret"}), "Remember off never saves a password")
+
 func test_storage_warning_is_per_connection_deduplicated_and_cleared() -> void:
 	var source := preload("res://scenes/remote/RemoteConnection.gd").new()
 	var other := preload("res://scenes/remote/RemoteConnection.gd").new()

@@ -13,6 +13,9 @@ pub struct TerminalLimits {
 }
 pub const MAX_SCROLLBACK_BYTES: u32 = 128 * 1024 * 1024;
 
+pub const MAX_KITTY_IMAGE_STORAGE_MB: u32 = 2048;
+pub const MAX_KITTY_IMAGE_TRANSMISSION_MIB: u32 = 512;
+
 impl Default for TerminalLimits {
     fn default() -> Self {
         Self {
@@ -27,10 +30,10 @@ impl TerminalLimits {
         if self.scrollback_bytes > MAX_SCROLLBACK_BYTES {
             return Err("Scrollback budget must be between 0 and 134217728 bytes".into());
         }
-        if self.kitty_image_storage_mb > 2048 {
+        if self.kitty_image_storage_mb > MAX_KITTY_IMAGE_STORAGE_MB {
             return Err("Kitty image storage must be between 0 and 2048 MB".into());
         }
-        if !(1..=512).contains(&self.kitty_image_transmission_mib) {
+        if !(1..=MAX_KITTY_IMAGE_TRANSMISSION_MIB).contains(&self.kitty_image_transmission_mib) {
             return Err("Kitty image transmission must be between 1 and 512 MiB".into());
         }
         Ok(())

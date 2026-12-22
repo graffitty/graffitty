@@ -15,8 +15,8 @@
 # tools/build_godot.py reads this pin.
 [tools]
 zig = "0.17.1"
-# Match the extension's Godot 4.7 API and expose the native executable to tasks.
-godot = "4.7.2-stable"
+# Match the Godot 4.8 release across development and all platform packages.
+godot = "4.8-stable"
 "pipx:zensical" = "0.1.0"
 "github:GDQuest/GDScript-formatter" = { version = "0.28.0", rename_exe = "gdscript-formatter" }
 ruff = "0.17.4"
@@ -132,6 +132,26 @@ description = "Build the iOS 16 remote client (requires Xcode, Godot templates, 
 dir = "{{ config_root }}"
 run = "uv run --no-project tools/build_ios.py"
 
+[tasks."gpui:ios:build"]
+description = "Build the experimental GPUI iOS Simulator app (--device for devices; requires Xcode)"
+dir = "{{ config_root }}"
+run = "uv run --no-project tools/build_gpui_mobile.py ios"
+
+[tasks."gpui:android:build"]
+description = "Build the experimental GPUI Android APK (requires Android SDK/NDK and Java)"
+dir = "{{ config_root }}"
+run = "uv run --no-project tools/build_gpui_mobile.py android"
+
+[tasks."gpui:world:check"]
+description = "Check LuaJIT world scripts with emmylua_check"
+dir = "{{ config_root }}"
+run = "emmylua_check --warnings-as-errors -c crates/world-script/.emmyrc.json crates/world-script/src frontends/gpui/world-bevy/examples"
+
+[tasks."gpui:renderer:test"]
+description = "Run headless wgpu tests and Windows renderer tests on Windows"
+dir = "{{ config_root }}"
+run = "uv run --no-project tools/test_gpui_renderers.py"
+
 [tasks."android:vm"]
 description = "Start the isolated ARM64 Android E2E emulator (see tests/llm-e2e/ANDROID.md)"
 dir = "{{ config_root }}"
@@ -142,9 +162,15 @@ description = "Run Android runtime checks; requires a built APK staging project 
 dir = "{{ config_root }}"
 run = "uv run tests/android/test_android_runtime.py"
 
+[tasks."windows:build"]
+description = "Build the Windows GPUI release app, CLI/server, hardware video libraries, and filetree runtime"
+dir = "{{ config_root }}"
+shell = "powershell -NoProfile -ExecutionPolicy Bypass -Command"
+run = "$ErrorActionPreference = 'Stop'; uv run tools/build_info.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; . ./tools/prepare-windows-video.ps1; cargo build --locked --release -p graffitty-gpui --bin graffitty-gpui; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ./tools/build-cli.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; uv run --no-project tools/build_filetree_runtime.py; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+
 [tasks."windows:bundle"]
 description = "Export the Windows desktop and collect its runtime dependencies"
-depends = ["cli:build", "godot:build"]
+depends = ["windows:build"]
 dir = "{{ config_root }}"
 run = "uv run --no-project packaging/windows/prepare_bundle.py"
 

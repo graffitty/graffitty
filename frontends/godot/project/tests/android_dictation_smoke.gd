@@ -39,14 +39,22 @@ func run() -> void:
 			check(last.get("delivered_frames", 0) >= last.get("target_frames", 1), "All audio through Stop was delivered")
 			check(last.get("drain_ms", 9999) < 500, "Capture drains promptly")
 		if not frames.is_empty():
-			var encoded := DictationAudio.encode_opus(frames, 48000)
-			check(not encoded.has("error"), "Opus encoder works on Android")
-			if encoded.has("audio"):
-				var decoded := DictationAudio.provider_wave(encoded.audio)
-				check(not decoded.has("error"), "Opus decoder works on Android")
-				if decoded.has("audio"):
-					check(decoded.audio.decode_u32(40) == frames.size() * 2, "Opus preserves final partial frame duration")
-				last["opus_bytes"] = encoded.audio.size()
+			var decoded_bytes := 0
+			last["opus_bytes"] = 0
+			for offset in range(0, frames.size(), 4800):
+				var chunk := frames.slice(offset, offset + 4800)
+				var pcm := PackedByteArray()
+				pcm.resize(chunk.size() * 2)
+				for i in chunk.size(): pcm.encode_s16(2 * i, clampi(roundi(chunk[i].x * 32768), -32768, 32767))
+				var encoded := audio.encode_live(pcm, offset + chunk.size() == frames.size())
+				check(not encoded.has("error"), "Live Opus encoder works on Android")
+				if encoded.has("error"): break
+				last["opus_bytes"] += encoded.audio.size()
+				var decoded: Dictionary = audio.decode_live(encoded.audio)
+				check(not decoded.has("error"), "Live Opus decoder works on Android")
+				if decoded.has("error"): break
+				decoded_bytes += decoded.audio.size()
+			check(decoded_bytes == frames.size() * 2, "Live Opus preserves final partial frame duration")
 		last.erase("frames")
 		last["requested_seconds"] = seconds
 		reports.append(last)

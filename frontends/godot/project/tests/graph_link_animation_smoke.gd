@@ -180,6 +180,35 @@ func test_same_ports_reconnected() -> void:
 	var project := func(point): return point
 	graph.import_remote(owner, snapshot)
 	overlay.sync(rects, graph.edges.values(), project, true)
+	snapshot.journal.events = [journal_row("direct", 1, "delivered to Codex")]
+	graph.import_remote(owner, snapshot)
+	overlay._process(0.25)
+	graph.import_remote(owner, snapshot)
+	check(overlay.waiting.is_empty() and overlay.pulses.size() == 1
+		and overlay.pulses[0].distance > 0 and not overlay.pulses[0].confirmed,
+		"Direct Codex delivery travels once without a queue marker or receipt check")
+	overlay._process(10.0)
+	check(overlay.pulses.is_empty(), "The direct flight finished")
+	snapshot.journal.events = [journal_row("direct", 1, "received in conversation")]
+	graph.import_remote(owner, snapshot)
+	var late: Array = overlay.pulses.filter(func(p): return p.event_id == "direct")
+	check(late.size() == 1 and late[0].confirmed and late[0].duration == 0.0
+		and graph.pulse_frame(late[0], 600.0).z > 0.0 and graph.arrived_receipts.is_empty(),
+		"A late receipt after the finished flight shows only the checkmark")
+	overlay._process(10.0)
+	var queued := journal_row("queued", 1, "queued")
+	overlay._add_waiting(queued)
+	queued.progress = {"status":"pending"}
+	queued.event_id = "admitted"
+	overlay._add_waiting(queued)
+	queued.progress.status = "failed"
+	queued.event_id = "rejected"
+	overlay._add_waiting(queued)
+	check(overlay.waiting.size() == 3 and overlay.waiting.get(queued.edge, {}).get("ids", {}).has("queued")
+		and overlay.waiting.get(queued.edge + ":received", {}).get("ids", {}).has("admitted")
+		and overlay.waiting.get(queued.edge + ":failed", {}).get("ids", {}).has("rejected"),
+		"Waiting, pending and failed events have separate markers on one wire")
+	overlay._refresh_waiting()
 	var old_path: PackedVector2Array = overlay.sheet_links[0].points
 	var pending := journal_row("old-pending", 1, "queued in Codex", true)
 	snapshot.journal.events = [pending, journal_row("in-flight", 1, "delivered")]
@@ -223,6 +252,10 @@ func test_same_ports_reconnected() -> void:
 		painter.frozen = true
 		overlay.draw_markers(painter)
 		check(handoff_distance > 0 and is_equal_approx(successes_on_new[0].distance, handoff_distance), "An early receipt preserves the moving handoff")
+		var travelling: Dictionary = successes_on_new[0]
+		var zoomed: Vector4 = graph.pulse_frame(travelling, route.link.lengths[-1] * 3.0)
+		check(is_equal_approx(zoomed.x, handoff_distance * 3.0) and zoomed.z == 0.0,
+			"Zoom preserves the handoff fraction before the receipt appears")
 		var early_ticks := painter.commands.filter(func(cmd): return cmd[0] == "draw_polyline" and cmd[1][0].size() == 3)
 		check(early_ticks.is_empty(), "The receipt waits for the pulse to traverse the wire")
 		overlay._process(successes_on_new[0].duration - successes_on_new[0].age + 0.01)

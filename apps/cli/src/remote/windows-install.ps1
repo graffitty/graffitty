@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $env:GRAFFITTY_NO_DESKTOP = '1'
 # Isolate the installer's desktop update handoff from the live daemon.
+$env:GRAFFITTY_HANDOFF = '0'
 $env:XDG_STATE_HOME = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 $env:GRAFFITTY_SERVER_DESCRIPTOR = Join-Path $env:XDG_STATE_HOME 'server.json'
 

@@ -1,7 +1,7 @@
 """Keep development windows in one application (and one remote listener).
 
 The app itself elects one process per session server: it holds
-`dev-app.lock` and publishes `dev-app.json` beside the server's
+`godot-dev-app.lock` and publishes `godot-dev-app.json` beside the server's
 `server.json` (crates/graph-protocol/src/application.rs). This launcher only
 checks startup options and opens the window itself, so a second launch never
 starts Godot or rewrites the running app's log.
@@ -75,8 +75,8 @@ def open_window(descriptor: Path, args: list[str], timeout: float = 10) -> None:
 
 def run(command: list[str], directory: Path, logs: Path) -> int:
     directory.mkdir(parents=True, exist_ok=True)
-    descriptor = directory / "dev-app.json"
-    with (directory / "dev-app.lock").open("a") as lock:
+    descriptor = directory / "godot-dev-app.json"
+    with (directory / "godot-dev-app.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             running = False
@@ -111,7 +111,7 @@ def run(command: list[str], directory: Path, logs: Path) -> int:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
         # An app stopped by a signal cannot withdraw its own descriptor.
-        with (directory / "dev-app.lock").open("a") as lock:
+        with (directory / "godot-dev-app.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 descriptor.unlink(missing_ok=True)

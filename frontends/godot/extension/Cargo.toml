@@ -31,8 +31,9 @@ lto = "thin"
 default = []
 
 [dependencies]
+graffitty-workspace-renderer = { path = "../../../crates/workspace-renderer" }
 graffitty-scene-core = { path = "../../../crates/scene-core" }
-graffitty-dictation-audio = { path = "../../../crates/dictation-audio", features = ["device-capture"] }
+graffitty-dictation-audio = { path = "../../../crates/dictation-audio", features = ["device-capture", "attention-output"] }
 anyhow = "1"
 graffitty-terminal-core = { path = "../../../crates/terminal-core" }
 graffitty-workspace-core = { path = "../../../crates/workspace-core" }
@@ -61,9 +62,6 @@ png = "0.18.1"
 notify = "8.2.0"
 terminal-resource-monitor = { path = "../../../crates/platform/resource-monitor" }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-cpal = "0.18.2"
-
 # Desktop apps keep one process per session server (see app_instance.rs).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 graffitty-graph-protocol = { path = "../../../crates/graph-protocol" }
@@ -79,7 +77,6 @@ godot = { version = "0.5.6", features = ["experimental-threads"] }
 x11-dl = "2.21.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
-libloading = "0.9.0"
 # The video decoder prepares immutable packed bytes on its worker. No scene,
 # resource or rendering objects are accessed from that thread.
 godot = { version = "0.5.6", features = ["experimental-threads"] }

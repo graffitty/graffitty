@@ -17,6 +17,7 @@ static func decode_tab(id: int, value: Dictionary) -> Dictionary:
 		# Local gestures must not mutate the owner snapshot used as the CAS base.
 		"tiles": value.tiles.duplicate(true) if value.get("tiles") is Dictionary else {}}
 	if value.get("gap") != null: tree.tiling_gap = float(value.gap)
+	if value.get("expanded") != null: tree.expanded = str(value.expanded)
 	if value.get("physics_anchor") != null: tree.physics_anchor = str(value.physics_anchor)
 	return {"id": id, "focused": str(value.get("focused", "")), "tree": tree, "graph_visual": decode_graph(value.get("graph_visual", {}))}
 
@@ -30,6 +31,7 @@ static func encode_tab(group: Dictionary) -> Dictionary:
 			"rect": [rect.position.x, rect.position.y, rect.size.x, rect.size.y]})
 	var tiles: Dictionary = tree.get("tiles", {})
 	return {"enabled": bool(tree.get("tiling", false)), "physics": bool(tree.get("physics", true)),
+		"expanded": tree.get("expanded"),
 		"physics_anchor": tree.get("physics_anchor"), "axis": str(tree.get("tiling_axis", "h")),
 		"gap": tree.get("tiling_gap"), "focused": str(group.get("focused", "")),
 		"windows": windows, "tiles": tiles if not tiles.is_empty() else null,

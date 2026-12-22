@@ -111,6 +111,22 @@ func run() -> void:
 	check(state().modal == "" and "KEYBAR_LATER" in screen(), "Direct key routes reach copy mode")
 	check(terminal.remote_take_input().is_empty(), "Direct copy-mode keys never reach the program")
 
+	# An inactive pane receives owner updates but its process callback is disabled.
+	check(terminal.perform_action("copy_mode"), "Copy mode opens before hiding the pane")
+	terminal.set_render_active(false)
+	terminal.remote_feed_stream("HIDDEN_LIMIT".to_utf8_buffer(), 80, 20, false, false)
+	check("HIDDEN_LIMIT" not in screen(), "An inactive pane still holds small updates")
+	var padding := PackedByteArray()
+	padding.resize(64 * 1024 * 1024)
+	terminal.remote_feed_stream(padding, 80, 20, false, false)
+	check("HIDDEN_LIMIT" in screen() and not state().held_output, "An inactive pane drains at the held-output limit")
+
+	terminal.set_render_active(true)
+	terminal.remote_feed_stream("HIDE_BEFORE_FRAME".to_utf8_buffer(), 80, 20, false, false)
+	terminal.remote_feed_stream(padding, 80, 20, false, false)
+	terminal.set_render_active(false)
+	check("HIDE_BEFORE_FRAME" in screen() and not state().held_output, "Deactivation completes an already scheduled refresh")
+
 	terminal.queue_free()
 	await settle()
 	quit(1 if failures else 0)

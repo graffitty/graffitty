@@ -110,3 +110,12 @@ static func trash() -> Texture2D:
 
 static func close() -> Texture2D:
 	return _texture("close", "res://scenes/icons/x.svg", 1.0)
+
+static func enter() -> Texture2D:
+	return _texture("enter", "res://scenes/icons/enter.svg", 1.0)
+
+static func eye() -> Texture2D:
+	return _texture("eye", "res://scenes/icons/eye.svg", 1.0)
+
+static func eye_off() -> Texture2D:
+	return _texture("eye-off", "res://scenes/icons/eye-off.svg", 1.0)

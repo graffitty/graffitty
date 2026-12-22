@@ -34,18 +34,23 @@ and using the app, start with the [user guide](../index.md).
 
 ## Worlds and rendering
 
-- [Author a world](worlds-and-plugins/authoring-a-world.md)
-- [Plugin design](worlds-and-plugins/design-plugins.md)
+- [Author a world in Lua](worlds-and-plugins/authoring-a-world.md)
 - [Publish a world](worlds-and-plugins/publishing-a-world.md)
-- [World UI API](worlds-and-plugins/world-ui-api.md)
-- [Terminal effects API](worlds-and-plugins/terminal-effects-api.md)
-- [Texture import](worlds-and-plugins/texture-import.md)
 - [Render cost](internals/render-cost.md)
-- [Terminal host](internals/terminal-host.md)
 - [Workspace implementation](internals/workspace-reference.md)
-- [Effects recording](internals/effects-recording.md)
 - [Resource monitor API](internals/resource-monitor-api.md)
 - [Resource monitor design](internals/terminal-resource-monitor-design.md)
 - [Chromium architecture](internals/chromium-prototype.md)
 - [Hidden browser capture](internals/chromium-hidden-capture.md)
 - [Korean input](internals/korean-input.md)
+
+## Godot regression reference
+
+- [Record a video](../everyday-use/recording-videos.md)
+- [Effects recording](internals/effects-recording.md)
+- [Test a Godot world pack](worlds-and-plugins/godot-world-regression.md)
+- [Plugin design](worlds-and-plugins/design-plugins.md)
+- [World UI API](worlds-and-plugins/world-ui-api.md)
+- [Terminal effects API](worlds-and-plugins/terminal-effects-api.md)
+- [Texture import](worlds-and-plugins/texture-import.md)
+- [Terminal host](internals/terminal-host.md)

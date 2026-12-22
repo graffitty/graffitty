@@ -5,7 +5,7 @@
 //! script runs in the Rust host. GPUI inspired the layout pipeline.
 use std::collections::HashMap;
 
-use graffitty_scene_core::scroll::ElasticGesture;
+use graffitty_scene_core::scroll::{ElasticGesture, Scroller};
 
 use taffy::prelude::*;
 
@@ -23,14 +23,14 @@ pub struct FontSpec {
 /// The frontend's text metrics: the only thing layout cannot know by itself.
 pub trait TextMeasure {
     /// Width and height of `text` at `font`; wrapped at `max_width` when given.
-    fn measure(&mut self, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32);
+    fn measure(&mut self, key: &str, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32);
 }
 
 /// Fixed-advance metrics for tests and `check`: 0.6 em per character, 1.3 em lines.
 pub struct MonospaceMeasure;
 
 impl TextMeasure for MonospaceMeasure {
-    fn measure(&mut self, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
+    fn measure(&mut self, _key: &str, text: &str, font: &FontSpec, max_width: Option<f32>) -> (f32, f32) {
         let advance = font.size * 0.6;
         let width = text.chars().count() as f32 * advance;
         let line = font.size * 1.3;
@@ -89,6 +89,7 @@ pub enum Draw {
         radius: [f32; 4],
     },
     Text {
+        key: String,
         rect: Rect,
         text: String,
         font: FontSpec,
@@ -190,6 +191,8 @@ pub struct Hit {
     pub tooltip: Option<String>,
     pub handlers: Vec<(&'static str, Vec<Bridged>, CallbackId)>,
     pub hover_style: bool,
+    /// Has an `active` style: pressing or releasing it relays out.
+    pub active_style: bool,
     pub scroll: Option<ScrollInfo>,
     pub scroll_x: Option<ScrollInfo>,
     pub size: (f32, f32),
@@ -258,11 +261,23 @@ impl Frame {
     }
 }
 
+/// Visible keyed children captured during an active drag or glide so content
+/// updates keep the same rows under the pointer or finger.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScrollAnchor {
+    pub offset: f32,
+    pub items: Vec<(String, f32)>,
+    pub matched: bool,
+}
+
 /// Pointer state that changes what layout produces without a new render.
 #[derive(Clone, Debug, Default)]
 pub struct Interaction {
     /// The hovered element and its ancestors, deepest first.
     pub hovered: Vec<String>,
+    /// The pressed element and its ancestors, deepest first, until the press
+    /// ends: their `active` styles apply over hover, as in GPUI.
+    pub pressed: Vec<String>,
     pub scroll: HashMap<String, f32>,
     /// The list whose scroll thumb is being dragged.
     pub thumb: Option<String>,
@@ -277,6 +292,11 @@ pub struct Interaction {
     /// The list a phased scroll gesture began on: it keeps the gesture until
     /// the next one begins, wherever the pointer or finger goes.
     pub gesture_list: Option<String>,
+    /// Active drag/glide row anchors, keyed by `axis_key`.
+    pub(crate) anchors: HashMap<String, ScrollAnchor>,
+    /// Visible explicit-id children from the last layout, used to seed an
+    /// anchor if a rerender races with the first drag event.
+    pub(crate) last_visible: HashMap<String, Vec<(String, f32)>>,
 }
 
 impl Interaction {
@@ -284,6 +304,25 @@ impl Interaction {
         let Some(offset) = self.scroll.get_mut(key) else { return 0.0 };
         *offset = offset.clamp(0.0, max);
         *offset
+    }
+
+    pub(crate) fn gesture_active(&self, key: &str) -> bool {
+        self.gesture_list.as_deref() == Some(key)
+            && self.bands.get(key).is_some_and(|band| band.elastic.scrolling())
+    }
+
+    pub(crate) fn clear_scroll_anchor(&mut self, key: &str) {
+        self.anchors.remove(key);
+        self.last_visible.remove(key);
+    }
+
+    pub(crate) fn seed_anchor_if_missing(&mut self, key: &str, offset: f32) {
+        if self.anchors.contains_key(key) {
+            return;
+        }
+        if let Some(items) = self.last_visible.get(key).filter(|items| !items.is_empty()) {
+            self.anchors.insert(key.to_owned(), ScrollAnchor { offset, items: items.clone(), matched: true });
+        }
     }
 
     /// How far a list's content is pulled past an end: negative past the top.
@@ -328,17 +367,19 @@ impl ScrollbarFade {
 struct Resolved {
     style: Style,
     key: String,
+    explicit_key: bool,
     tooltip: Option<String>,
     handlers: Vec<(&'static str, Vec<Bridged>, CallbackId)>,
     size_change: Option<CallbackId>,
     hover_style: bool,
+    active_style: bool,
     spin_ms: Option<f32>,
     frames: Option<(Vec<String>, f32)>,
     highlight: Option<(Vec<usize>, Color)>,
 }
 
 enum Leaf {
-    Text { text: String, font: FontSpec, nowrap: bool },
+    Text { key: String, text: String, font: FontSpec, nowrap: bool },
     Fixed,
 }
 
@@ -391,12 +432,12 @@ pub fn compute(
             None => Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent },
         }, |inputs, _node, context, taffy_style| {
             match context {
-                Some(Leaf::Text { text, font, nowrap }) => taffy::compute_leaf_layout(inputs, taffy_style, |_, _| 0.0, |known, available| {
+                Some(Leaf::Text { key, text, font, nowrap }) => taffy::compute_leaf_layout(inputs, taffy_style, |_, _| 0.0, |known, available| {
                     let limit = known.width.or(match available.width {
                         AvailableSpace::Definite(w) => Some(w),
                         _ => None,
                     });
-                    let (w, h) = measure.measure(text, font, if *nowrap { None } else { limit });
+                    let (w, h) = measure.measure(key, text, font, if *nowrap { None } else { limit });
                     Size { width: known.width.unwrap_or(w), height: known.height.unwrap_or(h) }
                 }),
                 Some(Leaf::Fixed) => taffy::compute_leaf_layout(inputs, taffy_style, |_, _| 0.0, |known, _| Size {
@@ -425,6 +466,14 @@ pub fn compute(
     if build.interaction.gesture_list.as_ref().is_some_and(|key| !build.interaction.bands.contains_key(key) && !frame.hits.iter().any(|hit| hit.scroll_for(key).is_some())) {
         build.interaction.gesture_list = None;
     }
+    let gesture_list = build.interaction.gesture_list.clone();
+    let bands = &build.interaction.bands;
+    build.interaction.anchors.retain(|key, _| {
+        gesture_list.as_deref() == Some(key.as_str())
+            && bands.get(key).is_some_and(|band| band.elastic.scrolling())
+            && frame.hits.iter().any(|hit| hit.scroll_for(key).is_some())
+    });
+    build.interaction.last_visible.retain(|key, _| frame.hits.iter().any(|hit| hit.scroll_for(key).is_some()));
     Ok(frame)
 }
 
@@ -437,10 +486,12 @@ impl<'a> Build<'a> {
         let mut handlers = Vec::new();
         let mut size_change = None;
         let mut hover_style = false;
+        let mut active_style = false;
         let mut spin_ms = None;
         let mut frames = None;
         let mut highlight = None;
         let mut hover_ops: Vec<SpecId> = Vec::new();
+        let mut active_ops: Vec<SpecId> = Vec::new();
         for op in &node.ops {
             match op {
                 SpecOp::NullaryStyle(index) => style::apply_nullary(*index, &mut style, self.palette),
@@ -487,27 +538,34 @@ impl<'a> Build<'a> {
                     "on_size_change" => size_change = Some(*callback),
                     _ => handlers.push((*name, args.clone(), *callback)),
                 },
-                SpecOp::StateStyle(name, detached) => {
-                    if *name == "hover" {
+                SpecOp::StateStyle(name, detached) => match *name {
+                    "hover" => {
                         hover_style = true;
                         hover_ops.push(*detached);
                     }
-                }
-            }
-        }
-        let key = key.unwrap_or_else(|| format!("{parent_key}/{index}"));
-        if self.interaction.hovered.iter().any(|k| *k == key) {
-            for detached in hover_ops {
-                for op in &self.arena.node(detached)?.ops {
-                    match op {
-                        SpecOp::NullaryStyle(index) => style::apply_nullary(*index, &mut style, self.palette),
-                        SpecOp::ParamStyle(name, value) => style::apply_param(name, value, &mut style, self.palette)?,
-                        _ => {}
+                    "active" => {
+                        active_style = true;
+                        active_ops.push(*detached);
                     }
+                    _ => {}
+                },
+            }
+        }
+        let explicit_key = key.is_some();
+        let key = key.unwrap_or_else(|| format!("{parent_key}/{index}"));
+        let hovered = self.interaction.hovered.iter().any(|k| *k == key);
+        let pressed = self.interaction.pressed.iter().any(|k| *k == key);
+        let states = [(hovered, hover_ops), (pressed, active_ops)];
+        for detached in states.into_iter().filter(|(on, _)| *on).flat_map(|(_, ops)| ops) {
+            for op in &self.arena.node(detached)?.ops {
+                match op {
+                    SpecOp::NullaryStyle(index) => style::apply_nullary(*index, &mut style, self.palette),
+                    SpecOp::ParamStyle(name, value) => style::apply_param(name, value, &mut style, self.palette)?,
+                    _ => {}
                 }
             }
         }
-        Ok(Resolved { style, key, tooltip, handlers, size_change, hover_style, spin_ms, frames, highlight })
+        Ok(Resolved { style, key, explicit_key, tooltip, handlers, size_change, hover_style, active_style, spin_ms, frames, highlight })
     }
 
     fn add(&mut self, id: SpecId, parent_key: &str, index: usize, inherited: Inherited) -> Result<NodeId, String> {
@@ -520,7 +578,7 @@ impl<'a> Build<'a> {
             Some(Component::Text(text)) => {
                 let font = FontSpec { size: next.size, weight: next.weight, italic: next.italic };
                 let nowrap = next.nowrap;
-                self.tree.new_leaf_with_context(taffy_style, Leaf::Text { text: text.clone(), font, nowrap }).map_err(|e| e.to_string())?
+                self.tree.new_leaf_with_context(taffy_style, Leaf::Text { key, text: text.clone(), font, nowrap }).map_err(|e| e.to_string())?
             }
             Some(Component::Svg(_)) | Some(Component::Image(_)) => self.tree.new_leaf_with_context(taffy_style, Leaf::Fixed).map_err(|e| e.to_string())?,
             Some(Component::Div) | None => {
@@ -578,6 +636,7 @@ impl<'a> Build<'a> {
         let mut scroll_x = None;
         if paint.scroll_y || paint.scroll_x {
             let (mut content_right, mut content_bottom): (f32, f32) = (0.0, 0.0);
+            let mut keyed_children: Vec<(String, f32, f32, f32, f32)> = Vec::new();
             for child in &node.children {
                 if let (Some(child_node), Some(child_resolved)) = (self.nodes.get(child), self.resolved.get(child)) {
                     if child_resolved.style.layout.display == Display::None || child_resolved.style.layout.position == Position::Absolute {
@@ -586,19 +645,31 @@ impl<'a> Build<'a> {
                     let child_layout = self.tree.layout(*child_node).map_err(|e| e.to_string())?;
                     content_bottom = content_bottom.max(child_layout.location.y + child_layout.size.height + child_layout.margin.bottom);
                     content_right = content_right.max(child_layout.location.x + child_layout.size.width + child_layout.margin.right);
+                    if child_resolved.explicit_key {
+                        keyed_children.push((
+                            child_resolved.key.clone(),
+                            child_layout.location.x,
+                            child_layout.location.x + child_layout.size.width,
+                            child_layout.location.y,
+                            child_layout.location.y + child_layout.size.height,
+                        ));
+                    }
                 }
             }
             if paint.scroll_y {
                 let content = content_bottom + layout.padding.bottom + layout.border.bottom;
                 let max_offset = (content - layout.size.height).max(0.0);
-                scroll_offset = self.interaction.clamp_offset(&axis_key(&resolved.key, false), max_offset);
+                let key = axis_key(&resolved.key, false);
+                let children = unique_children(keyed_children.iter().map(|(k, _, _, y, y2)| (k.as_str(), *y, *y2)));
+                scroll_offset = self.stabilize_scroll(key, layout.size.height, max_offset, &children);
                 scroll = Some(ScrollInfo { content, viewport: layout.size.height, offset: scroll_offset, horizontal: false });
             }
             if paint.scroll_x {
                 let content = content_right + layout.padding.right + layout.border.right;
                 let max_offset = (content - layout.size.width).max(0.0);
                 let key = axis_key(&resolved.key, true);
-                scroll_offset_x = self.interaction.clamp_offset(&key, max_offset);
+                let children = unique_children(keyed_children.iter().map(|(k, x, x2, _, _)| (k.as_str(), *x, *x2)));
+                scroll_offset_x = self.stabilize_scroll(key, layout.size.width, max_offset, &children);
                 scroll_x = Some(ScrollInfo { content, viewport: layout.size.width, offset: scroll_offset_x, horizontal: true });
             }
         }
@@ -612,6 +683,7 @@ impl<'a> Build<'a> {
             tooltip: resolved.tooltip.clone(),
             handlers: resolved.handlers.clone(),
             hover_style: resolved.hover_style,
+            active_style: resolved.active_style,
             scroll: scroll.clone(),
             scroll_x: scroll_x.clone(),
             size: (layout.size.width, layout.size.height),
@@ -627,10 +699,11 @@ impl<'a> Build<'a> {
                     frame.animated_text = true;
                 }
                 let font = FontSpec { size: next.size, weight: next.weight, italic: next.italic };
-                if next.tooltip_on_truncate && next.truncate && measure.measure(text, &font, None).0 > content.w {
+                if next.tooltip_on_truncate && next.truncate && measure.measure(&resolved.key, text, &font, None).0 > content.w {
                     frame.hits[hit_index].tooltip = Some(text.clone());
                 }
                 frame.draws.push(Draw::Text {
+                    key: resolved.key.clone(),
                     rect: content,
                     text: text.clone(),
                     font,
@@ -694,6 +767,117 @@ impl<'a> Build<'a> {
             }
         }
         Ok(())
+    }
+
+    fn stabilize_scroll(&mut self, key: String, viewport: f32, max_offset: f32, children: &[(String, f32, f32)]) -> f32 {
+        if !self.interaction.gesture_active(&key) {
+            self.interaction.anchors.remove(&key);
+            let offset = self.interaction.clamp_offset(&key, max_offset);
+            let visible = visible_items(children, offset, viewport);
+            if visible.is_empty() {
+                self.interaction.last_visible.remove(&key);
+            } else {
+                self.interaction.last_visible.insert(key, visible);
+            }
+            return offset;
+        }
+        let offset = match self.interaction.anchors.get(&key).cloned() {
+            Some(prev) => match anchor_shift(&prev.items, children) {
+                Some(shift) => {
+                    let mut offset = (prev.offset + shift).clamp(0.0, max_offset);
+                    if let Some(band) = self.interaction.bands.get_mut(&key) {
+                        let stretch = band.elastic.stretch();
+                        if (stretch < 0.0 && offset > 0.0) || (stretch > 0.0 && offset < max_offset) {
+                            let adjustment = band.elastic.reconcile(Scroller {
+                                offset: f64::from(offset),
+                                max: f64::from(max_offset),
+                                bounds: f64::from(viewport),
+                            });
+                            if prev.matched {
+                                offset = (offset - adjustment as f32).clamp(0.0, max_offset);
+                            }
+                        }
+                    }
+                    if offset != 0.0 || self.interaction.scroll.contains_key(&key) {
+                        self.interaction.scroll.insert(key.clone(), offset);
+                    }
+                    let visible = visible_items(children, offset, viewport);
+                    if visible.is_empty() {
+                        self.interaction.last_visible.remove(&key);
+                    } else {
+                        self.interaction.last_visible.insert(key.clone(), visible.clone());
+                        self.interaction.anchors.insert(key, ScrollAnchor { offset, items: visible, matched: true });
+                    }
+                    offset
+                }
+                None => {
+                    let offset = self.interaction.clamp_offset(&key, max_offset);
+                    if let Some(anchor) = self.interaction.anchors.get_mut(&key) {
+                        anchor.matched = false;
+                    }
+                    let visible = visible_items(children, offset, viewport);
+                    if visible.is_empty() {
+                        self.interaction.last_visible.remove(&key);
+                    } else {
+                        self.interaction.last_visible.insert(key, visible);
+                    }
+                    offset
+                }
+            },
+            None => {
+                let offset = self.interaction.clamp_offset(&key, max_offset);
+                let visible = visible_items(children, offset, viewport);
+                if visible.is_empty() {
+                    self.interaction.last_visible.remove(&key);
+                } else {
+                    self.interaction.last_visible.insert(key.clone(), visible.clone());
+                    self.interaction.anchors.insert(key, ScrollAnchor { offset, items: visible, matched: true });
+                }
+                offset
+            }
+        };
+        offset
+    }
+}
+
+fn unique_children<'a>(raw: impl Iterator<Item = (&'a str, f32, f32)>) -> Vec<(String, f32, f32)> {
+    let items: Vec<(&str, f32, f32)> = raw.collect();
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(items.len());
+    for &(key, _, _) in &items {
+        *counts.entry(key).or_default() += 1;
+    }
+    items
+        .into_iter()
+        .filter(|(key, _, _)| counts.get(key) == Some(&1))
+        .map(|(key, start, end)| (key.to_owned(), start, end))
+        .collect()
+}
+
+fn visible_items(children: &[(String, f32, f32)], offset: f32, viewport: f32) -> Vec<(String, f32)> {
+    let end = offset + viewport;
+    children
+        .iter()
+        .filter(|(_, child_start, child_end)| *child_end > offset && *child_start < end)
+        .map(|(key, child_start, _)| (key.clone(), *child_start))
+        .collect()
+}
+
+fn anchor_shift(anchor: &[(String, f32)], children: &[(String, f32, f32)]) -> Option<f32> {
+    let positions: HashMap<&str, f32> = children.iter().map(|(k, start, _)| (k.as_str(), *start)).collect();
+    let mut shifts: Vec<f32> = anchor
+        .iter()
+        .filter_map(|(key, prev)| positions.get(key.as_str()).map(|now| now - prev))
+        .collect();
+    if shifts.is_empty() {
+        return None;
+    }
+    shifts.sort_by(f32::total_cmp);
+    let mid = shifts.len() / 2;
+    if shifts.len() % 2 == 1 {
+        Some(shifts[mid])
+    } else {
+        let (a, b) = (shifts[mid - 1], shifts[mid]);
+        Some(if b.abs() < a.abs() { b } else { a })
     }
 }
 
@@ -807,6 +991,30 @@ mod tests {
         let hovered = compute(&arena, root, Some((10.0, 10.0)), &mut interaction, &mut MonospaceMeasure, &HashMap::new()).unwrap();
         assert!(matches!(hovered.draws[0], Draw::Rect { color, .. } if color.r == 1.0));
         assert!(hovered.hits[0].hover_style);
+    }
+
+    #[test]
+    fn active_styles_apply_only_while_pressed_and_win_over_hover() {
+        let mut arena = SpecArena::default();
+        let root = arena.push(Component::Div);
+        arena.record(root, SpecOp::Method("id", vec![Bridged::Str("row".into())])).unwrap();
+        let hover = arena.detached();
+        arena.record(hover, SpecOp::ParamStyle("bg", Bridged::Str("#ff0000".into()))).unwrap();
+        arena.record(root, SpecOp::StateStyle("hover", hover)).unwrap();
+        let active = arena.detached();
+        arena.record(active, SpecOp::ParamStyle("bg", Bridged::Str("#0000ff".into()))).unwrap();
+        arena.record(root, SpecOp::StateStyle("active", active)).unwrap();
+        let mut interaction = Interaction { hovered: vec!["row".into()], ..Default::default() };
+        let hovered = compute(&arena, root, Some((10.0, 10.0)), &mut interaction, &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        assert!(matches!(hovered.draws[0], Draw::Rect { color, .. } if color.r == 1.0 && color.b == 0.0));
+        assert!(hovered.hits[0].active_style);
+        interaction.pressed = vec!["row".into()];
+        let pressed = compute(&arena, root, Some((10.0, 10.0)), &mut interaction, &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        assert!(matches!(pressed.draws[0], Draw::Rect { color, .. } if color.b == 1.0 && color.r == 0.0), "pressed paints over hover");
+        let touch = compute(&arena, root, Some((10.0, 10.0)), &mut Interaction { pressed: vec!["row".into()], ..Default::default() }, &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        assert!(matches!(touch.draws[0], Draw::Rect { color, .. } if color.b == 1.0), "a press needs no hover, as on touch");
+        let plain = compute(&arena, root, Some((10.0, 10.0)), &mut Interaction::default(), &mut MonospaceMeasure, &HashMap::new()).unwrap();
+        assert!(plain.draws.is_empty());
     }
 
     #[test]

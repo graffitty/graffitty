@@ -1,5 +1,6 @@
 extends Node
 
+const RemoteBackend := preload("res://scenes/session/RemoteSessionBackend.gd")
 const DesktopView := preload("res://scenes/remote/DesktopPresentation.gd")
 
 const PaneAddress := preload("res://scenes/PaneAddress.gd")
@@ -9,12 +10,26 @@ signal history_changed
 const Layout := preload("res://scenes/WorkspaceLayout.gd")
 const Badge := preload("res://scenes/AgentStatusBadge.gd")
 const HISTORY_REFRESH_SECONDS := 60.0
+## How often the selected server is compared with the one `history` lists.
+const SELECTION_CHECK_SECONDS := 0.5
+## The server runs its CLI for at most 120 s per checkpoint request.
+const SERVER_TIMEOUT_MSEC := 130000
 var application: Node
-## Saved checkpoints per tag, newest first: {path, saved_at, windows, tabs, panes}.
+## Saved checkpoints per tag, newest first: {path, saved_at, windows, tabs, panes},
+## as listed by the selected server (`history_connection`).
 var history: Dictionary = {"manual": [], "auto": []}
-var _history_worker: Thread
+## The connection whose server `history` came from; command-line restores go to it.
+var history_connection: Node
+## Every connected server's history, in window order, for the Resume menus:
+## `{connection, local, label, history: {manual, auto}}`. Mobile lists only
+## remote servers. A menu restore goes to the entry's own `connection`.
+var machines: Array[Dictionary] = []
+signal _machine_listed
+var _history_loading := false
 var _history_labels := ""
 var _history_clock := Timer.new()
+var _selection_clock := Timer.new()
+var worker: Thread
 var document: Dictionary = { }
 var importing := false
 var restored_ids: Dictionary = {}
@@ -23,7 +38,6 @@ var restored_tabs: Dictionary = {}
 ## first has a window.
 var restored_sessions: Array = []
 var startup_loaded := false
-var worker: Thread
 var busy := false
 var capturing := false
 ## The last reason an import step failed, for the restore receipt.
@@ -138,18 +152,27 @@ func _capture_windows() -> Dictionary:
 ## would leave a save or restore waiting forever.
 ##
 ## So this long-lived node runs the call apart and stops waiting on a freed
-## connection, answering `closed` instead.
+## connection, answering `closed` instead. It resumes as soon as the reply
+## lands; each frame in the tree it also checks the connection still exists.
 func _guarded(connection: Node, call: Callable, closed: Dictionary) -> Dictionary:
 	var state := {"done": false, "value": closed}
+	var waker := RefCounted.new()
+	waker.add_user_signal("settled")
 	var run := func():
 		state.value = await call.call()
 		state.done = true
+		waker.emit_signal("settled")
 	run.call()
-	while not state.done:
-		if not is_instance_valid(connection):
-			return closed
-		await get_tree().process_frame
-	return state.value
+	if state.done: return state.value
+	if not is_instance_valid(connection): return closed
+	var pending_connection := weakref(connection) as WeakRef
+	var check := func():
+		if pending_connection.get_ref() == null: waker.emit_signal("settled")
+	var tree := get_tree() if is_inside_tree() else null
+	if tree != null: tree.process_frame.connect(check)
+	await Signal(waker, "settled")
+	if tree != null and tree.process_frame.is_connected(check): tree.process_frame.disconnect(check)
+	return state.value if state.done else closed
 
 
 func _remote(connection: Node, id: int, method: String, params: Dictionary) -> Dictionary:
@@ -165,12 +188,37 @@ func _ask_owner(host: Node, id: int, owned: Dictionary, browsers: Dictionary) ->
 		return checkpoint
 	if not is_instance_valid(host):
 		return {"error": {"message": "Window closed while saving the checkpoint"}}
+	var transport := _transport(host.session_backend.connection, id)
 	for window in checkpoint.result.windows:
 		for pane in window.panes:
+			_local_ids(pane, transport)
 			owned[int(pane.id)] = pane
 		for chromium in window.chromiums:
+			_local_ids(chromium, transport)
 			browsers[int(chromium.id)] = chromium
 	return checkpoint
+
+
+## The transport that answered for `id`: a federated connection's owner of it.
+static func _transport(connection: Object, id: int) -> Object:
+	var owners: Variant = connection.get("owners")
+	if owners is Dictionary:
+		return owners.get(id, connection.get("selected"))
+	return connection
+
+
+## A capture names panes by the server's numeric IDs, which the reply mapping
+## leaves alone. A namespaced transport (several servers, or a managed remote)
+## shows them under local IDs, as its topology does. Map them, or every pane of
+## the window would read as closed.
+static func _local_ids(entry: Dictionary, transport: Object) -> void:
+	if transport == null or not transport.has_method("local_id"):
+		return
+	for field in ["id", "spawned_by", "owner"]:
+		if entry.get(field) != null:
+			entry[field] = transport.local_id(int(entry[field]))
+	if entry.get("filetree") is Dictionary and entry.filetree.get("owner") != null:
+		entry.filetree.owner = transport.local_id(int(entry.filetree.owner))
 
 
 static func graph_checkpoint(graph: Dictionary, panes: Array) -> Dictionary:
@@ -208,7 +256,8 @@ func prepare_startup(host: Node) -> void:
 		client.launch_args = PackedStringArray(Array(args).filter(func(arg): return not str(arg).begins_with("--restore-checkpoint=")))
 	for arg in args:
 		if arg.begins_with("--restore-checkpoint="):
-			var parsed = JSON.parse_string(FileAccess.get_file_as_string(arg.trim_prefix("--restore-checkpoint=")))
+			var path: String = arg.trim_prefix("--restore-checkpoint=")
+			var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
 			if (
 				not parsed is Dictionary or parsed.get("version") != 1
 				or not parsed.get("windows") is Array or parsed.windows.is_empty()
@@ -227,7 +276,13 @@ func prepare_startup(host: Node) -> void:
 static func spawn_options(pane: Dictionary) -> Dictionary:
 	var options := {}
 	if not str(pane.get("cwd", "")).is_empty(): options.cwd = str(pane.cwd)
+	if pane.get("shell") is Dictionary:
+		options.shell = pane.shell.program
+		options.args = pane.shell.args
+		options.login = pane.shell.login
 	if pane.has("restore_shell"):
+		if pane.get("shell") is Dictionary: options.checkpoint_shell = pane.shell
+		options.erase("args")
 		options.shell = str(pane.restore_shell)
 		# Windows panes run PowerShell on their prepared script.
 		if pane.get("restore_args") is Array:
@@ -301,7 +356,25 @@ func _receipt(result: Dictionary) -> void:
 
 func _import_shared(first: Node) -> void:
 	var connection: Node = first.session_backend.connection
-	var seed: int = first.active_session_id
+	var client: Node = DesktopView.owner_of(first)
+	var seed: int = first.active_session_id if client.settings.get("restore_seed", false) else -1
+	if not await _import_sessions(connection, seed, func(tabs): return await _split_session(first, tabs), client.settings):
+		return
+	_present_window(first, document.windows[0], func(id): return id)
+	importing = false
+	# Claim the shared main area after the restored window finishes layout.
+	# Import suppresses resize claims. An existing client may also have
+	# used its initial attach claim before the restore began.
+	first.session_backend.claim_area(first)
+	_receipt({"ok": true, "panes": restored_ids, "tabs": restored_tabs, "sessions": restored_sessions})
+	document.clear()
+
+
+## Recreate `document`'s panes, tabs, sessions, browsers and graph wiring on
+## `connection`'s server. `seed`, when not -1, is the session's existing pane
+## that becomes the first restored one. `split` moves tabs into a new session
+## and returns its ID; `link_options` attaches to it. False after an abort.
+func _import_sessions(connection: Node, seed: int, split: Callable, link_options: Dictionary) -> bool:
 	var initial := true
 	var homes := saved_tabs(document)
 	# The first restored pane of each saved tab; later ones open beside it.
@@ -311,7 +384,7 @@ func _import_shared(first: Node) -> void:
 			if pane.has("filetree"): continue
 			var id: int
 			var home: Variant = homes.get(int(pane.id))
-			if initial and DesktopView.owner_of(first).settings.get("restore_seed", false):
+			if initial and seed >= 0:
 				id = seed
 				if home != null: restored_tabs[home] = _tab_of(connection, seed)
 			else:
@@ -322,7 +395,7 @@ func _import_shared(first: Node) -> void:
 				if joins: request.session = openers[home]
 				request.merge(saved_identity(document, pane, not joins))
 				var created := await _checked(connection, "create", request)
-				if created.get("type") == "error": _abort_import(); return
+				if created.get("type") == "error": _abort_import(); return false
 				id = int(created.created)
 				if not joins and home != null: restored_tabs[home] = int(created.tab)
 			if home != null and not openers.has(home): openers[home] = id
@@ -341,7 +414,7 @@ func _import_shared(first: Node) -> void:
 			var reply: Dictionary = await _remote(connection, owner, "filetree.toggle", toggle)
 			if reply.has("error"):
 				_abort_import(str(reply.error.get("message", "Filetree failed to open")))
-				return
+				return false
 			var id := PaneAddress.id(str(reply.result.pane))
 			restored_ids[int(pane.id)] = id
 			await _remote(connection, id, "window.set_title", {"title": str(pane.get("title", ""))})
@@ -364,10 +437,10 @@ func _import_shared(first: Node) -> void:
 				var target := int(restored_ids[PaneAddress.id(str(key))])
 				if _tab_of(connection, target) == id: continue
 				var reply := await _checked(connection, "regroup", {"pane": PaneAddress.key(target), "tab": id})
-				if reply.get("type") == "error": _abort_import(); return
+				if reply.get("type") == "error": _abort_import(); return false
 			await _checked(connection, "sync", {})
 			if saved.chromiums.is_empty() and not await _complete_tab(connection, first_id, saved, original):
-				_abort_import(); return
+				_abort_import(); return false
 	await _checked(connection, "sync", {})
 	var order: Array = []
 	for saved in document.windows:
@@ -375,7 +448,7 @@ func _import_shared(first: Node) -> void:
 			if restored_tabs.has(int(tab.id)): order.append(int(restored_tabs[int(tab.id)]))
 	var reordered := await _checked(connection, "workspace_edit", {"expected_revision": int(connection.topology.workspace_revision),
 		"edit": {"op": "reorder", "tabs": order}})
-	if reordered.get("type") == "error": _abort_import(); return
+	if reordered.get("type") == "error": _abort_import(); return false
 	await _checked(connection, "sync", {})
 	# Only the first saved session gets a window. Every later one becomes a
 	# running session without a window, reachable from the Sessions menu: its
@@ -388,19 +461,19 @@ func _import_shared(first: Node) -> void:
 		var tabs: Array = []
 		for tab in saved.tabs:
 			if restored_tabs.has(int(tab.id)): tabs.append(int(restored_tabs[int(tab.id)]))
-		var session := await _split_session(first, tabs)
-		var link: Node = null if session.is_empty() else await _session_link(DesktopView.owner_of(first), session)
+		var session: String = await split.call(tabs)
+		var link: Node = null if session.is_empty() else await _session_link(link_options, session)
 		if link == null:
 			_close_links(hidden)
 			_abort_import("could not restore a saved session")
-			return
+			return false
 		hidden.append(link)
 		links.append(link)
 		restored_sessions.append(session)
 	for i in links.size():
 		if not await _open_chromiums(links[i], document.windows[i]):
 			_close_links(hidden)
-			_abort_import(); return
+			_abort_import(); return false
 	var ids := {}
 	for old in restored_ids: ids[PaneAddress.key(int(old))] = PaneAddress.key(int(restored_ids[old]))
 	for i in links.size():
@@ -415,46 +488,55 @@ func _import_shared(first: Node) -> void:
 			var reply := await _checked(links[i], "restore_graph", {"graph": graph, "ids": ids, "spawned": spawned})
 			if reply.get("type") == "error":
 				_close_links(hidden)
-				_abort_import(); return
-		if i > 0:
+				_abort_import(); return false
+		if i > 0 or not link_options.get("shared_local", false):
 			# The owner remembers which tab a windowless session shows first.
 			await _checked(links[i], "sync", {})
 			var shown := await _checked(links[i], "workspace_edit", {"expected_revision": int(links[i].topology.workspace_revision),
 				"edit": {"op": "activate", "tab": int(restored_tabs[int(saved.active)])}})
 			if shown.get("type") == "error":
 				_close_links(hidden)
-				_abort_import(); return
+				_abort_import(); return false
 	_close_links(hidden)
-	var saved: Dictionary = document.windows[0]
+	return true
+
+
+## Show restored `saved` in `first`: its world, navigation, active tab and
+## window frame. `local_tab` maps a server tab ID to `first`'s own.
+func _present_window(first: Node, saved: Dictionary, local_tab: Callable) -> void:
 	first.switch_world(str(saved.get("plugin", "")))
 	# Navigation belongs to this frontend, not the owner's tiling schema.
 	for tab in saved.tabs:
 		if tab.has("navigation"):
-			first.workspace_layout.tab(int(restored_tabs[int(tab.id)]))["navigation"] = tab.navigation.duplicate(true)
-	first.select_workspace(int(restored_tabs[int(saved.active)]), true)
+			first.workspace_layout.tab(int(local_tab.call(int(restored_tabs[int(tab.id)]))))["navigation"] = tab.navigation.duplicate(true)
+	var active := int(local_tab.call(int(restored_tabs[int(saved.active)])))
+	first.select_workspace(active, true)
 	var window: Window = first.get_window()
 	preload("res://scenes/NativeWindowFrame.gd").resize_window(window, Vector2i(int(saved.size[0]), int(saved.size[1])))
 	preload("res://scenes/NativeWindowFrame.gd").move_window(window, Vector2i(int(saved.position[0]), int(saved.position[1])))
 	window.mode = int(saved.get("mode", Window.MODE_WINDOWED))
 	first._refresh_workspace_layout()
-	first.workspace_view.restore_navigation(int(restored_tabs[int(saved.active)]))
+	first.workspace_view.restore_navigation(active)
 	first.workspace_view._apply_navigation()
-	importing = false
-	# Claim the shared main area after the restored window finishes layout.
-	# Import suppresses resize claims. An existing client may also have
-	# used its initial attach claim before the restore began.
-	first.session_backend.claim_area(first)
-	_receipt({"ok": true, "panes": restored_ids, "tabs": restored_tabs, "sessions": restored_sessions})
-	document.clear()
 
 
 ## Move a saved session's restored tabs out of the restore window into one
 ## new session that no window shows. Returns its ID, or "" on failure.
 func _split_session(first: Node, tabs: Array) -> String:
+	if not is_instance_valid(first) or not is_instance_valid(first.session_backend):
+		return ""
 	var client: Node = DesktopView.owner_of(first)
-	var connection: Node = first.session_backend.connection
+	var backend := first.session_backend as RemoteBackend
+	if backend == null: return ""
+	var connection: Node = backend.connection
+	var still_attached := func() -> bool:
+		return is_instance_valid(first) and is_instance_valid(client) and is_instance_valid(connection) \
+			and first.session_backend == backend and backend.connection == connection and DesktopView.owner_of(first) == client
 	var deadline := Time.get_ticks_msec() + 10000
-	while first.session_backend.work_pending() and Time.get_ticks_msec() < deadline:
+	while true:
+		if not still_attached.call(): return ""
+		if not backend.work_pending(): break
+		if Time.get_ticks_msec() >= deadline: return ""
 		await get_tree().process_frame
 	# The window drops the moved tabs once, from the topology after the last move.
 	client.transferring = true
@@ -464,7 +546,7 @@ func _split_session(first: Node, tabs: Array) -> String:
 		var request := {"tab": int(tab)}
 		if not session.is_empty(): request.destination = session
 		var moved := await _checked(connection, "session_transfer", request)
-		if moved.get("type") == "error":
+		if moved.get("type") == "error" or not still_attached.call():
 			session = ""
 			break
 		session = str(moved.workspace)
@@ -473,20 +555,28 @@ func _split_session(first: Node, tabs: Array) -> String:
 
 
 ## A connection to `session` that presents nothing, for finishing its restore.
-func _session_link(source: Node, session: String) -> Node:
+## `options` are a local window's settings, or a remote server's
+## {"url", "token"}: the server the restore runs on.
+func _session_link(options: Dictionary, session: String) -> Node:
 	var link: Node = preload("res://scenes/remote/RemoteConnection.gd").new()
 	link.presents = false
 	add_child(link)
-	var options: Dictionary = source.settings.duplicate(true)
-	options.workspace = session
-	var capabilities: Dictionary = options.get_or_add("capabilities", {})
-	for field in ["new_session", "workspace_fallback", "saved"]: capabilities.erase(field)
-	capabilities.require_workspace = true
-	link.connect_shared(options)
+	if options.get("shared_local", false):
+		var shared: Dictionary = options.duplicate(true)
+		shared.workspace = session
+		var capabilities: Dictionary = shared.get_or_add("capabilities", {})
+		for field in ["new_session", "workspace_fallback", "saved"]: capabilities.erase(field)
+		capabilities.require_workspace = true
+		link.connect_shared(shared)
+	else:
+		# A network connection selects its session after authenticating.
+		link.preferred_session = session
+		link.connect_remote(str(options.get("url", "")), str(options.get("token", "")))
+	var attached := func() -> bool: return link.connected and str(link.workspace) == session
 	var deadline := Time.get_ticks_msec() + 10000
-	while not link.connected and link.enabled and Time.get_ticks_msec() < deadline:
+	while not attached.call() and link.enabled and Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
-	if not link.connected:
+	if not attached.call():
 		failure = "could not attach to a restored session"
 		_close_links([link])
 		return null
@@ -610,46 +700,97 @@ func finish_host(host: Node, saved: Dictionary) -> void:
 	host.session_backend.commit_workspace(host)
 
 
-## Checkpoint commands use the bundled desktop CLI, which mobile does not ship.
+## Mobile lists remote servers' histories too; it has no local one.
 func _ready() -> void:
-	if OS.has_feature("mobile"): return
 	_history_clock.wait_time = HISTORY_REFRESH_SECONDS
 	_history_clock.autostart = true
 	_history_clock.timeout.connect(refresh_history)
 	add_child(_history_clock)
+	_selection_clock.wait_time = SELECTION_CHECK_SECONDS
+	_selection_clock.autostart = true
+	_selection_clock.timeout.connect(_check_selection)
+	add_child(_selection_clock)
 	refresh_history()
 
 
-## Directly under Sessions: Save checkpoint, Save checkpoint and quit, then
+## Directly under Sessions: Save checkpoint, then
 ## one submenu per tag listing every saved checkpoint as "<age> ago, N
 ## sessions, N tabs, N panes".
 ##
-## Choosing one restores it into one new window; no dialog. Its other saved
-## sessions keep running without a window, listed under Sessions.
+## Restored sessions appear in Sessions without changing the current window.
 func menu_entries() -> Array[Dictionary]:
-	if OS.has_feature("mobile"):
-		return []
 	var entries: Array[Dictionary] = [
 		{ "label": "Sessions::Save checkpoint", "action": "SaveCheckpoint" },
-		{ "label": "Sessions::Save checkpoint and quit", "action": "SaveCheckpointAndQuit" },
 	]
 	var now := Time.get_unix_time_from_system()
+	# A session transfer or a closed window frees its connection before the
+	# next listing; list a machine only while some window still reaches it.
+	var shown: Array[Dictionary] = []
+	for machine in machines:
+		if _machine_connection(machine) != null: shown.append(machine)
+	var names := machine_menu_names(shown)
 	for item in [["manual", "Resume manual checkpoint"], ["auto", "Resume auto checkpoint"]]:
 		var tag: String = item[0]
 		var prefix: String = "Sessions::" + item[1] + "::"
-		var saved: Array = history.get(tag, [])
-		if saved.is_empty():
+		if shown.is_empty():
 			entries.append({ "label": prefix + "No checkpoints", "command_line": false, "action": Callable(), "enabled": func(_h): return false })
 			continue
-		for checkpoint in saved:
-			var path := str(checkpoint.path)
-			entries.append({
-				"label": prefix + describe_checkpoint(checkpoint, now),
-				"literal_label": true,
-				"command_line": false,
-				"action": func(h): h.restore_checkpoint(tag, path),
-			})
+		for index in shown.size():
+			var machine: Dictionary = shown[index]
+			var under: String = prefix + names[index] + "::"
+			var saved: Array = machine.history.get(tag, [])
+			if saved.is_empty():
+				entries.append({ "label": under + "No checkpoints", "command_line": false, "action": Callable(), "enabled": func(_h): return false })
+				continue
+			for checkpoint in saved:
+				var path := str(checkpoint.path)
+				entries.append({
+					"label": under + describe_checkpoint(checkpoint, now),
+					"literal_label": true,
+					"command_line": false,
+					# Resolved on click: the menu can outlive the connection it listed.
+					"action": func(h): restore_on(h, _machine_connection(machine), tag, path),
+				})
 	return entries
+
+
+## The connection that listed `machine`, else another window's connection to
+## the same running server (url, token and epoch). Null once none is left.
+func _machine_connection(machine: Dictionary) -> Node:
+	var listed: Variant = machine.get("connection")
+	if is_instance_valid(listed): return listed
+	var server: Variant = machine.get("server")
+	if not server is Dictionary or str(server.get("epoch", "")) == "": return null
+	for target in save_targets():
+		if server_identity(target.connection) == server: return target.connection
+	return null
+
+
+## What `same_server` compares, kept with a listing that can outlive its connection.
+static func server_identity(connection: Node) -> Dictionary:
+	var epoch: Variant = connection.get("epoch")
+	return {"url": str(connection.url), "token": str(connection.get("token")), "epoch": "" if epoch == null else str(epoch)}
+
+
+## One submenu name per machine: "This Computer" (translated by the menu),
+## else the server's name. A repeated name gets " (2)", " (3)", …
+func machine_menu_names(listed: Array[Dictionary]) -> Array[String]:
+	var names: Array[String] = []
+	for machine in listed:
+		var base: String = "This Computer" if machine.get("local", false) else str(machine.get("label", "?")).replace("::", ":")
+		var name := base
+		var copy := 1
+		while name in names:
+			copy += 1
+			name = "%s (%d)" % [base, copy]
+		names.append(name)
+	return names
+
+
+## Restore `path` from the machine the user chose in the menu. A missing or
+## disconnected machine restores nothing; it never falls back to another server.
+func restore_on(host: Node, connection: Node, tag: String, path: String) -> void:
+	await menu_action(host, {"action": "RestoreCheckpoint", "tag": tag, "checkpoint": path, "connection": connection})
 
 
 ## Saved checkpoints newest first across `tag` ("manual", "auto", or "" for both).
@@ -672,115 +813,490 @@ func ordered_history(tag := "") -> Array[Dictionary]:
 	return items
 
 
+## "4 sessions, 20 tabs, 20 panes": summary without elapsed time, for save confirmation.
+func describe_checkpoint_counts(checkpoint: Dictionary) -> String:
+	return tr("%d sessions, %d tabs, %d panes, %d agents") % [
+		int(checkpoint.get("windows", 0)),
+		int(checkpoint.get("tabs", 0)),
+		int(checkpoint.get("panes", 0)),
+		int(checkpoint.get("agents", 0)),
+	]
+
+
 ## "52d ago, 4 sessions, 20 tabs, 20 panes": a Graffitty window is a session.
 func describe_checkpoint(checkpoint: Dictionary, now: float) -> String:
 	# A checkpoint file written by hand can have no save time.
 	var saved_at: Variant = checkpoint.get("saved_at")
-	return tr("%s ago, %d sessions, %d tabs, %d panes") % [
+	return tr("%s ago, %d sessions, %d tabs, %d panes, %d agents") % [
 		Badge.elapsed(now - float(saved_at if saved_at != null else now)),
 		int(checkpoint.get("windows", 0)), int(checkpoint.get("tabs", 0)), int(checkpoint.get("panes", 0)),
+		int(checkpoint.get("agents", 0)),
 	]
 
 
-## Re-read both histories off the main thread; rebuild menus only when the
-## visible labels change (a minute passing, a save, or a trimmed history).
+## The window whose server checkpoints are saved on, listed from and
+## restored from: the focused window, else the newest one.
+func selected_host() -> Node:
+	var chosen: Node = null
+	if application == null: return chosen
+	for host in application.hosts:
+		if not is_instance_valid(host) or host.is_queued_for_deletion(): continue
+		chosen = host
+		if host.is_inside_tree() and host.get_window().has_focus(): break
+	return chosen
+
+
+## Re-read both histories from the selected server; rebuild menus only when
+## the visible labels change (a minute passing, a save, a trimmed history, or
+## another server selected).
 func refresh_history() -> void:
-	if OS.has_feature("mobile") or _history_worker != null: return
-	_history_worker = Thread.new()
-	_history_worker.start(func():
-		var found := {}
-		for tag in ["manual", "auto"]:
-			var result: Dictionary = preload("res://graffitty/executables.gd").run_cli(PackedStringArray(["checkpoint", "list", "--tag", tag]))
-			var parsed: Variant = JSON.parse_string(str(result.output)) if int(result.code) == 0 else null
-			found[tag] = parsed if parsed is Array else []
-		_history_loaded.call_deferred(found))
+	if _history_loading: return
+	_history_loading = true
+	var listed: Array[Dictionary] = []
+	var pending := [0]
+	for target in save_targets():
+		var machine := {"connection": target.connection, "server": server_identity(target.connection), "local": target.local, "label": target.label, "history": {"manual": [], "auto": []}}
+		listed.append(machine)
+		pending[0] += 1
+		_list_machine(machine, pending)
+	while pending[0] > 0: await _machine_listed
+	_history_loading = false
+	var live: Array[Dictionary] = []
+	for machine in listed:
+		if is_instance_valid(machine.connection): live.append(machine)
+	_history_loaded(live)
 
 
-func _history_loaded(found: Dictionary) -> void:
-	_history_worker.wait_to_finish()
-	_history_worker = null
-	for tag in found:
-		history[tag] = found[tag].filter(func(item): return item is Dictionary and item.has("path"))
-	var now := Time.get_unix_time_from_system()
-	var labels := ""
+## Ask one machine for its history; an error or a lost server lists nothing.
+func _list_machine(machine: Dictionary, pending: Array) -> void:
+	var connection: Node = machine.connection
+	var reply: Dictionary = await _guarded(connection, func(): return await connection.request_action("checkpoint_info", {"history_only": true}, SERVER_TIMEOUT_MSEC), {})
+	machine.history = listed_history(reply)
+	pending[0] -= 1
+	_machine_listed.emit()
+
+
+## `checkpoint_info`'s lists; an error lists nothing.
+static func listed_history(reply: Dictionary) -> Dictionary:
+	var result := {}
 	for tag in ["manual", "auto"]:
-		for checkpoint in history[tag]:
-			labels += tag + ":" + str(checkpoint.path) + ":" + describe_checkpoint(checkpoint, now) + "\n"
+		var listed: Variant = reply.get(tag) if reply.get("type") != "error" else null
+		result[tag] = (listed if listed is Array else []).filter(func(item): return item is Dictionary and item.get("path") is String)
+	return result
+
+
+## `listed` holds every machine's history. `history` is the selected
+## window's server, for the command line.
+func _history_loaded(listed: Array[Dictionary]) -> void:
+	machines = listed
+	var selected := server_connection(selected_host())
+	var chosen: Variant = null
+	for machine in machines:
+		if same_server(machine.connection, selected): chosen = machine
+	history_connection = chosen.connection if chosen != null else null
+	history = (chosen.history if chosen != null else {"manual": [], "auto": []}).duplicate()
+	var now := Time.get_unix_time_from_system()
+	var labels := str(history_connection.get_instance_id() if history_connection != null else 0) + "\n"
+	var names := machine_menu_names(machines)
+	for index in machines.size():
+		labels += "@" + names[index] + "\n"
+		for tag in ["manual", "auto"]:
+			for checkpoint in machines[index].history[tag]:
+				labels += tag + ":" + str(checkpoint.path) + ":" + describe_checkpoint(checkpoint, now) + "\n"
 	if labels == _history_labels: return
 	_history_labels = labels
 	history_changed.emit()
 
 
+## Another window took focus, or a server connected or left: list again.
+func _check_selection() -> void:
+	if _history_loading: return
+	var listed := machines.map(func(machine): return machine.connection)
+	var connected := save_targets().map(func(target): return target.connection)
+	var selected := server_connection(selected_host())
+	# A closed window can free the previous connection between refreshes.
+	var moved := is_instance_valid(selected) != is_instance_valid(history_connection)
+	if is_instance_valid(selected) and is_instance_valid(history_connection):
+		moved = not same_server(selected, history_connection)
+	if moved or listed != connected:
+		refresh_history()
+
+
+## Whether `a` and `b` reach the same running server with the same
+## credentials: one address, one server epoch (a restarted server has a new
+## one) and one token.
+static func same_server(a: Node, b: Node) -> bool:
+	return (
+		is_instance_valid(a) and is_instance_valid(b)
+		and (a == b or (a.get("epoch") != null and str(a.get("epoch")) != ""))
+		and str(a.url) == str(b.url) and str(a.get("token")) == str(b.get("token"))
+		and str(a.get("epoch")) == str(b.get("epoch"))
+	)
+
+
+## A world name the server keeps: at most 100 bytes, no control characters
+## (Rust `char::is_control`: U+0000-U+001F and U+007F-U+009F).
+static func shown_plugin(plugin: String) -> bool:
+	if plugin.to_utf8_buffer().size() > 100: return false
+	for i in plugin.length():
+		var code := plugin.unicode_at(i)
+		if code < 0x20 or (code >= 0x7f and code <= 0x9f): return false
+	return true
+
+
+## A save target: a connected server, once, in window order. Mobile has no
+## local server or CLI, so it lists remote servers only.
+func save_targets() -> Array[Dictionary]:
+	var targets: Array[Dictionary] = []
+	for host in _presentation_hosts():
+		var connection := server_connection(host)
+		if connection == null or targets.any(func(target): return same_server(target.connection, connection)): continue
+		var local := _is_local(connection)
+		if local and OS.has_feature("mobile"): continue
+		targets.append({"connection": connection, "local": local, "label": tr("This Computer") if local else server_label(connection)})
+	return targets
+
+
+static func server_label(connection: Node) -> String:
+	for name in [connection.get("display_name"), connection.get("server_alias"), connection.get("server_hostname"), connection.get("url")]:
+		if name is String and not name.is_empty(): return name
+	return "?"
+
+
+static func _is_local(connection: Node) -> bool:
+	return str(connection.get("url")).begins_with("shared://")
+
+
+static func server_connection(host: Node) -> Node:
+	if not is_instance_valid(host) or not "session_backend" in host or host.session_backend == null: return null
+	var connection: Variant = host.session_backend.get("connection")
+	if not (connection is Node and is_instance_valid(connection) and connection.get("connected") == true): return null
+	return connection
+
+
+## Every window's host, including parked desktop views.
+func _presentation_hosts() -> Array:
+	var result: Array = []
+	if application == null: return result
+	for host in application.hosts:
+		if is_instance_valid(host): result.append(host)
+	var views: Variant = application.get("desktop_presentations")
+	for view in views if views is Array else []:
+		if not view.parked or not is_instance_valid(view.client): continue
+		var host: Node = view.client.get("host")
+		if is_instance_valid(host) and host not in result: result.append(host)
+	return result
+
+
+func _presentation_window(host: Node) -> Window:
+	var client: Node = DesktopView.owner_of(host)
+	var view: RefCounted = application.desktop_presentation(client) if is_instance_valid(client) and application.has_method("desktop_presentation") else null
+	var window: Window = view.window if view != null and view.parked and is_instance_valid(view.window) else host.get_window()
+	return window if is_instance_valid(window) else null
+
+
+## `checkpoint_save`'s `shown`: how this client shows `connection`'s
+## sessions. Tab ids are the server's; the server fits them to its capture.
+static func shown_windows(hosts: Array, connection: Node, window_of: Callable) -> Array:
+	var windows := []
+	for host in hosts:
+		var own := server_connection(host)
+		if not same_server(own, connection): continue
+		var window: Window = window_of.call(host)
+		if window == null: continue
+		var tabs := []
+		var navigation := {}
+		for tab in host.workspace_layout.tabs:
+			var wire := int(own.wire_id(int(tab.id)))
+			if wire < 0: continue
+			tabs.append(wire)
+			if tab.get("navigation") is Dictionary:
+				navigation[str(wire)] = encode(tab.navigation)
+		if tabs.is_empty(): continue
+		var shown := {"tabs": tabs, "position": [window.position.x, window.position.y],
+			"size": [window.size.x, window.size.y], "mode": clampi(int(window.mode), 0, 4), "navigation": navigation}
+		var active := int(host.workspace_layout.active)
+		if active >= 0 and host.workspace_layout.tabs.any(func(tab): return int(tab.id) == active):
+			shown.active = int(own.wire_id(active))
+		# A world folder path can exceed what the server keeps.
+		var plugin := str(host.get("current_plugin"))
+		if not plugin.is_empty() and shown_plugin(plugin): shown.plugin = plugin
+		windows.append(shown)
+		if windows.size() >= 64: break
+	return windows
+
+
+## Save on `connection`: the server captures its sessions and replies with
+## the file it wrote, `{receipt: {path, windows, tabs, panes, agents}}`.
+func request_save(connection: Node) -> Dictionary:
+	if busy or capturing: return {"type": "error", "message": "Checkpoint failed"}
+	capturing = true
+	var hosts := _presentation_hosts().filter(func(candidate): return same_server(server_connection(candidate), connection))
+	var deadline := Time.get_ticks_msec() + 5000
+	for candidate in hosts:
+		while is_instance_valid(candidate) and candidate.session_backend != null and candidate.session_backend.work_pending() and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+	capturing = false
+	if not is_instance_valid(connection) or not connection.connected:
+		return {"type": "error", "message": "Server is not connected"}
+	busy = true
+	var shown := shown_windows(hosts.filter(is_instance_valid), connection, _presentation_window)
+	var reply: Dictionary = await _guarded(connection, func(): return await connection.request_action("checkpoint_save", {"shown": shown}, SERVER_TIMEOUT_MSEC),
+		{"type": "error", "message": "Session owner disconnected or timed out"})
+	busy = false
+	# A listed server's history gained a file: list again.
+	var listed := (is_instance_valid(history_connection) and same_server(connection, history_connection)) \
+		or machines.any(func(machine): return same_server(_machine_connection(machine), connection))
+	if saved_receipt(reply) != null and listed: refresh_history()
+	return reply
+
+
+## The receipt of a successful `checkpoint_save` reply, else null.
+static func saved_receipt(reply: Dictionary) -> Variant:
+	var receipt: Variant = reply.get("receipt")
+	return receipt if reply.get("type") == "ack" and receipt is Dictionary and receipt.get("path") is String else null
+
+
+func save_on_server(host: Node, connection: Node) -> void:
+	var reply := await request_save(connection)
+	if not is_instance_valid(host): return
+	var receipt: Variant = saved_receipt(reply)
+	if receipt != null: show_saved_result(host, receipt)
+	else: show_result(host, reply_error(reply))
+
+
+static func reply_error(reply: Dictionary) -> String:
+	var error: Variant = reply.get("error")
+	if error is Dictionary and str(error.get("message", "")) != "": return str(error.message)
+	return str(reply.get("message", "Checkpoint failed"))
+
+
+## Save checkpoint: choose a connected server, see what its save would hold,
+## then save there. One server still shows its preview.
+func open_save_dialog(host: Node) -> void:
+	if busy or capturing: return
+	var targets := save_targets()
+	if targets.is_empty():
+		show_result(host, "Server is not connected")
+		return
+	save_form(host, targets).popup_centered()
+
+
+## The Save form on `host`, counting the first of `targets`; not yet shown.
+func save_form(host: Node, targets: Array[Dictionary]) -> ConfirmationDialog:
+	var dialog := ConfirmationDialog.new()
+	dialog.min_size = Vector2i(380, 0)
+	host.localization.text(dialog, "Save checkpoint", [], "title")
+	dialog.ok_button_text = tr("Save")
+	dialog.cancel_button_text = tr("Cancel")
+	var column := VBoxContainer.new()
+	var heading := Label.new()
+	host.localization.text(heading, "Server", [], "text")
+	var servers := OptionButton.new()
+	servers.name = "Servers"
+	for target in targets: servers.add_item(target.label)
+	var preview := Label.new()
+	preview.name = "Preview"
+	preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var result := Label.new()
+	result.name = "Result"
+	result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	for node in [heading, servers, preview, result]: column.add_child(node)
+	dialog.add_child(column)
+	# The receipt stays in the form; Cancel closes it.
+	dialog.dialog_hide_on_ok = false
+	host.add_child(dialog)
+	# Every switch or save bumps this; replies for an older one are dropped.
+	var generation := [0]
+	var count := func(index: int):
+		generation[0] += 1
+		var asked: int = generation[0]
+		result.text = ""
+		preview.text = tr("Counting…")
+		var reply: Dictionary = await targets[index].connection.request_action("checkpoint_info", {}, SERVER_TIMEOUT_MSEC)
+		if not is_instance_valid(preview) or asked != generation[0]: return
+		preview.text = preview_text(reply)
+	servers.item_selected.connect(count)
+	dialog.confirmed.connect(func():
+		var target: Dictionary = targets[servers.selected]
+		generation[0] += 1
+		var asked: int = generation[0]
+		dialog.get_ok_button().disabled = true
+		servers.disabled = true
+		result.text = tr("Saving…")
+		var reply := await request_save(target.connection)
+		if not is_instance_valid(result): return
+		dialog.get_ok_button().disabled = false
+		servers.disabled = false
+		if asked == generation[0]: result.text = saved_text(target.label, reply))
+	dialog.canceled.connect(dialog.queue_free)
+	count.call(0)
+	return dialog
+
+
+## The Save form's receipt: the chosen server, then the file it wrote there.
+func saved_text(server: String, reply: Dictionary) -> String:
+	var receipt: Variant = saved_receipt(reply)
+	if receipt == null: return "%s\n%s" % [server, tr(reply_error(reply))]
+	return "\n".join([tr("Checkpoint saved"), server, describe_checkpoint_counts(receipt), str(receipt.path)])
+
+
+## The Save form's preview from a `checkpoint_info` reply.
+func preview_text(reply: Dictionary) -> String:
+	if reply.get("type") != "ack": return tr(reply_error(reply))
+	var preview: Variant = reply.get("preview")
+	return describe_checkpoint_counts(preview) if preview is Dictionary else tr("unavailable")
+
+
 func menu_action(host: Node, entry: Dictionary) -> void:
-	if busy or capturing:
+	if busy or capturing or importing:
+		return
+	if entry.action == "SaveCheckpoint":
+		if entry.get("choose", false):
+			open_save_dialog(host)
+			return
+		# The window's own server saves, local or remote.
+		var own := server_connection(host)
+		if own == null:
+			show_result(host, "Server is not connected")
+			return
+		await save_on_server(host, own)
+		return
+	# A menu entry names its machine; the command line uses the selected one.
+	var chosen: Variant = entry.get("connection") if entry.has("connection") else history_connection
+	if not is_instance_valid(chosen) or not chosen.connected:
+		show_result(host, "Server is not connected")
+		return
+	var connection: Node = chosen
+	if not _is_local(connection):
+		await _restore(host, connection, str(entry.get("tag", "manual")), str(entry.get("checkpoint", "")))
 		return
 	var args := PackedStringArray(["checkpoint"])
-	var input := ""
-	if entry.action in ["SaveCheckpoint", "SaveCheckpointAndQuit"]:
-		var response := await capture()
-		if response.has("error"):
-			show_result(host, str(response.error.message))
-			return
-		input = OS.get_cache_dir().path_join(
-			"graffitty-layout-%s.json" % Crypto.new().generate_random_bytes(12).hex_encode()
-		)
-		var file := FileAccess.open(input, FileAccess.WRITE)
-		if file == null:
-			show_result(host, "Cannot write the checkpoint file")
-			return
-		FileAccess.set_unix_permissions(input, 384) # 0600
-		file.store_string(JSON.stringify(response.result))
-		file.close()
-		args.append_array(["save", "--input", input])
-	else:
-		# The CLI only prepares the restore; this app opens its one window.
-		args.append_array(["restore", "--checkpoint", str(entry.get("checkpoint", "0")), "--prepare-only"])
+	# Restore on the owner without changing any open window's session.
+	args.append_array(["restore", "--checkpoint", str(entry.get("checkpoint", "0"))])
 	args.append_array(["--tag", str(entry.get("tag", "manual"))])
 	busy = true
 	worker = Thread.new()
 	worker.start(
 		func():
 			var result: Dictionary = preload("res://graffitty/executables.gd").run_cli(args)
-			_complete.call_deferred(host, entry, input, int(result.code), str(result.output), str(result.errors)),
+			_complete.call_deferred(host, int(result.code), str(result.output), str(result.errors)),
 	)
 
 
-func _complete(host: Node, entry: Dictionary, input: String, code: int, output: String, errors: String) -> void:
+func _complete(host: Node, code: int, output: String, errors: String) -> void:
 	worker.wait_to_finish()
 	worker = null
 	busy = false
-	var saved: Variant = null
-	if not input.is_empty():
-		saved = JSON.parse_string(FileAccess.get_file_as_string(input))
-		DirAccess.remove_absolute(input)
-	if code == 0 and entry.action == "SaveCheckpointAndQuit":
-		var current := await capture()
-		if (
-			saved is Dictionary and current.has("result")
-			and layout_signature(saved) == layout_signature(current.result)
-		):
-			application.get_tree().quit()
-		elif is_instance_valid(host):
-			show_result(
-				host,
-				"Checkpoint saved, but the layout changed during save. Save again before quitting.",
-			)
-	elif code != 0:
-		if is_instance_valid(host): show_result(host, errors if not errors.strip_edges().is_empty() else output)
-	elif entry.action == "SaveCheckpoint":
-		if is_instance_valid(host): show_result(host, "Checkpoint saved")
-	else:
-		# The restored window is the feedback; only a failure needs a dialog.
-		var prepared: Variant = JSON.parse_string(output)
-		var started: Dictionary = application.restore_checkpoint(str(prepared.get("prepared", "")) if prepared is Dictionary else "")
-		if started.has("error") and is_instance_valid(host): show_result(host, str(started.error.message))
-	if code == 0 and entry.action in ["SaveCheckpoint", "SaveCheckpointAndQuit"]:
-		refresh_history()
+	if code != 0 and is_instance_valid(host):
+		show_result(host, errors if not errors.strip_edges().is_empty() else output)
+
+
+## Restore a checkpoint the selected server listed, on that server: its
+## history holds `path`, and the server prepares it for its own processes.
+func _restore(host: Node, connection: Node, tag: String, path: String) -> void:
+	busy = true
+	var reply: Dictionary = await _guarded(connection, func(): return await connection.request_action("checkpoint_restore", {"tag": tag, "path": path}, SERVER_TIMEOUT_MSEC),
+		{"type": "error", "message": "Session owner disconnected or timed out"})
+	busy = false
+	var prepared: Variant = reply.get("document")
+	if reply.get("type") == "error" or not prepared is Dictionary:
+		if is_instance_valid(host): show_result(host, str(reply.get("message", "Could not restore the checkpoint")))
+		return
+	if not is_instance_valid(connection) or not is_instance_valid(host): return
+	await restore_remote(host, connection, prepared)
+
+
+## Import on a separate connection so the current selection stays put.
+func restore_remote(source: Node, connection: Node, prepared: Dictionary) -> void:
+	if (
+		prepared.get("version") != 1 or not prepared.get("windows") is Array or prepared.windows.is_empty()
+		or not prepared.windows.all(func(window): return window is Dictionary and window.get("chromiums") is Array and window.get("panes") is Array)
+	):
+		show_result(source, "Could not restore the checkpoint")
+		return
+	document = prepared.duplicate(true)
+	# The receipt is a file on the server for its own CLI, not for this app.
+	document.erase("receipt")
+	restored_ids.clear()
+	restored_tabs.clear()
+	restored_sessions.clear()
+	failure = ""
+	importing = true
+	var options := {"url": str(connection.url), "token": str(connection.token)}
+	var link: Node = await _session_link(options, str(connection.workspace))
+	var created := {}
+	var owners: Array = document.windows[0].panes.filter(func(pane): return not pane.has("filetree"))
+	if link != null:
+		var request := {"name": "restore-" + Crypto.new().generate_random_bytes(12).hex_encode()}
+		if not owners.is_empty():
+			request.spawn = spawn_options(owners[0])
+			var identity := saved_identity(document, owners[0], true)
+			if not identity.is_empty(): request.saved = identity
+		created = await _checked(link, "session_new", request)
+	var session := str(created.get("id", ""))
+	var seeded := func() -> bool:
+		return is_instance_valid(link) and not session.is_empty() and str(link.workspace) == session and not link.topology.panes.is_empty()
+	var deadline := Time.get_ticks_msec() + 10000
+	while link != null and created.get("type") != "error" and not seeded.call() and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	if not seeded.call():
+		_fail_remote(source, [link])
+		return
+	var seed := int(link.topology.panes[0].id) if not owners.is_empty() else -1
+	if not await _import_sessions(link, seed, func(tabs): return await _split_link(link, tabs), options):
+		_fail_remote(source, [link])
+		return
+	_close_links([link])
+	importing = false
+	document.clear()
+
+
+func _fail_remote(source: Node, links: Array) -> void:
+	_close_links(links)
+	importing = false
+	document.clear()
+	if is_instance_valid(source): show_result(source, "Could not restore the checkpoint")
+
+
+## Move restored tabs on `connection` into one new session that no window
+## shows. Returns its ID, or "" on failure.
+func _split_link(connection: Node, tabs: Array) -> String:
+	var session := ""
+	for tab in tabs:
+		var request := {"tab": int(tab)}
+		if not session.is_empty(): request.destination = session
+		var moved := await _checked(connection, "session_transfer", request)
+		if moved.get("type") == "error" or not is_instance_valid(connection): return ""
+		session = str(moved.workspace)
+	return session
+
+
+func format_saved_message(saved: Dictionary) -> String:
+	var lines := PackedStringArray([tr("Checkpoint saved")])
+	if saved.has("windows") or saved.has("tabs") or saved.has("panes"):
+		lines.append(describe_checkpoint_counts(saved))
+	var path := str(saved.get("path", ""))
+	if not path.is_empty():
+		lines.append(path)
+	return "\n".join(lines)
+
+
+func show_saved_result(host: Node, saved: Dictionary) -> void:
+	var dialog := AcceptDialog.new()
+	dialog.min_size = Vector2i(360, 0)
+	host.localization.text(dialog, "Checkpoints", [], "title")
+	dialog.dialog_text = format_saved_message(saved)
+	host.add_child(dialog)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
 
 
 func show_result(host: Node, message: String, args: Array = []) -> void:
 	var dialog := AcceptDialog.new()
-	dialog.title = "Checkpoints"
+	dialog.min_size = Vector2i(360, 0)
+	host.localization.text(dialog, "Checkpoints", [], "title")
 	host.localization.text(dialog, message, args, "dialog_text")
 	host.add_child(dialog)
 	dialog.confirmed.connect(dialog.queue_free)
@@ -791,26 +1307,3 @@ func show_result(host: Node, message: String, args: Array = []) -> void:
 func _exit_tree() -> void:
 	if worker != null:
 		worker.wait_to_finish()
-	if _history_worker != null:
-		_history_worker.wait_to_finish()
-
-
-static func layout_signature(checkpoint: Dictionary) -> String:
-	var windows: Array = []
-	for window in checkpoint.windows:
-		var panes: Array = []
-		for pane in window.panes:
-			panes.append({ "id": pane.id, "pid": pane.pid, "filetree": pane.get("filetree") })
-		windows.append(
-			{
-				"tabs": window.tabs,
-				"active": window.active,
-				"panes": panes,
-				# Pages can change while saving; the layout cannot.
-				"chromiums": window.chromiums.map(func(chromium): return chromium.id),
-				"position": window.position,
-				"size": window.size,
-				"graph": window.get("graph", {}),
-			}
-		)
-	return JSON.stringify(windows)

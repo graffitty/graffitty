@@ -61,7 +61,10 @@ const TAB_FX_THICKNESS := 0.16
 const TAB_FX_EASE := 2.4
 ## Render priority of the lowest window's frame in a switch. Each window takes
 ## three above the one below it: frame, background, text.
-const TAB_FX_WINDOW_PRIORITY := CoreTerminalEffects.SHEET_RENDER_PRIORITY
+const TAB_FX_MAIN_BORDER_PRIORITY := 0
+const TAB_FX_SELECTION_BORDER_PRIORITY := 1
+const TAB_FX_WIRE_PRIORITY := 2
+const TAB_FX_WINDOW_PRIORITY := CoreTerminalEffects.SHEET_RENDER_PRIORITY + 2
 
 # Exposure values used by the world camera: the authored-world lighting calibration.
 # They do not set depth of field; update_lens() sets the blur directly.
@@ -136,6 +139,7 @@ var tab_fx := true ## --no-tabfx turns the transition off
 var tab_fx_t := -1.0 ## < 0 when no transition is running
 const TRANSITION_WAIT_SECONDS := 2.0
 var _tab_fx_generation := 0
+var _goto_transition_camera: Dictionary = {}
 var tab_fx_preparing := false
 var _tab_fx_capture_pending := false
 var _tab_fx_just_prepared := false
@@ -162,11 +166,9 @@ var probe_freeze := false ## --rt=noprocess: is the frame CPU or GPU?
 ## can draw it alone. Layer 1 contains everything else.
 const INK_LAYER := 2
 const INK_MASK := 1 << (INK_LAYER - 1)
-## At rest the terminal is drawn through a viewport of its own: native
-## resolution, no post-processing, no antialiasing.
-##
-## During a flight it goes back into the 3D view, because that is where it is
-## occluded correctly by the scenery it is passing.
+## Terminal and workspace surfaces render in a dedicated viewport: native
+## resolution, no post-processing, no antialiasing, and composited over the
+## 3D scenery pass both at rest and throughout 3D camera flights.
 var ink_vp: SubViewport = null
 var ink_cam: Camera3D = null
 var ink_overlay: TextureRect = null
@@ -277,10 +279,14 @@ var ime_anchor_last := Vector2i(-1, -1)
 const Effects := preload("res://scenes/Effects.gd")
 const TerminalCameraControllerScript := preload("res://scenes/TerminalCameraController.gd")
 const CellShatterScript := preload("res://scenes/CellShatter.gd")
+const LiveWorkspaceView := preload("res://scenes/LiveWorkspaceView.gd")
 var fx_camera: TerminalCameraController = TerminalCameraControllerScript.new()
 var navigation_camera: TerminalCameraController
 var navigation_camera_active := false
 var _adaptive_content_rect := Rect2()
+## A dock toggle while typing keeps each typing camera's inputs; see TypingFrameHold.
+var _typing_frame_hold := preload("res://scenes/TypingFrameHold.gd").new()
+var _navigation_frame_hold := preload("res://scenes/TypingFrameHold.gd").new()
 ## Rust FramingSettle state for the tracked terminal; see typing_camera.rs.
 var _adaptive_settle := {}
 var _adaptive_settle_owner := []
@@ -604,6 +610,8 @@ func _ready() -> void:
 
 	_build_scenery_view()
 	_goto(clampi(start_at, 0, surfaces.size() - 1), true)
+	if active < 0 and _floating():
+		_present_empty_surface()
 	_build_ink_view()
 	_update_ink_view()
 	if host != null: host._sync_world_chrome_clip.call_deferred()
@@ -658,10 +666,9 @@ func _build_flat_world() -> void:
 	if host != null:
 		flat_tab_count = maxi(flat_tab_count, host.session_count())
 	_relax_renderer_for_flat_world()
-	var canvas := Vector2(16.0, 10.0)
-	# The eye sits two larger sides from the paper: a narrow lens, in which a
-	# lean is a gentle change of perspective rather than a wide-angle swing.
-	var distance := 2.0 * maxf(canvas.x, canvas.y)
+	var wall: Vector3 = CameraMotionScript._core().flat_wall(Vector2(16, 10))
+	var canvas := Vector2(wall.x, wall.y)
+	var distance := wall.z
 	surfaces = []
 	for i in flat_tab_count:
 		surfaces.append(
@@ -690,10 +697,11 @@ func _build_flat_world() -> void:
 func _fit_flat_sheets() -> void:
 	if not flat_sheets or not _floating():
 		return
-	var canvas := Vector2(10.0 * _frame_aspect(), 10.0)
-	var distance := 2.0 * maxf(canvas.x, canvas.y)
+	var wall: Vector3 = CameraMotionScript._core().flat_wall(_window_render_size())
+	var canvas := Vector2(wall.x, wall.y)
+	var distance := wall.z
 	var changed := false
-	for s in surfaces:
+	for s in surfaces + spare_places:
 		if s.canvas.is_equal_approx(canvas):
 			continue
 		changed = true
@@ -706,12 +714,12 @@ func _fit_flat_sheets() -> void:
 			view.fov = clampf(rad_to_deg(2.0 * atan(0.5 * canvas.x / distance)), 1.0, 179.0)
 		if walls.has(s.id):
 			focus_points[s.id] = s.focus_point()
-	if not changed or active < 0 or active >= surfaces.size():
+	var display := _display_surface()
+	if not changed or display == null:
 		return
 	_fit_uv_basis()
 	if not camera_motion.moving:
-		var s: TerminalSurface3D = surfaces[active]
-		_apply_pose(s.eye, s.forward, s.up, s.half_x)
+		_apply_pose(display.eye, display.forward, display.up, display.half_x)
 
 
 func _build_backdrop() -> void:
@@ -1053,10 +1061,9 @@ func _terminal_material() -> ShaderMaterial:
 func _canvas_aspect() -> float:
 	## The active wall's authored canvas. The texture and the camera frame the
 	## same rectangle, so both read it from here.
-	if active >= 0 and active < surfaces.size():
-		var canvas: Vector2 = surfaces[active].canvas
-		if canvas.y > 0.0:
-			return canvas.x / canvas.y
+	var s := _display_surface()
+	if s != null and s.canvas.y > 0.0:
+		return s.canvas.x / s.canvas.y
 	return 1.6
 
 
@@ -1166,12 +1173,29 @@ func _scenery_has_animation() -> bool:
 	return Time.get_ticks_msec() < _scenery_particles_until
 
 
+func _scenery_pass_camera() -> Camera3D:
+	return cam
+
+
+func _start_scenery_flight(_surface: TerminalSurface3D, _destination: Dictionary, _route: PackedVector3Array, _resumed: bool) -> void:
+	pass
+
+
+func _retarget_scenery_flight(_surface: TerminalSurface3D, _destination: Dictionary) -> void:
+	pass
+
+
+func _advance_scenery_flight(_dt: float) -> void:
+	pass
+
+
 func _update_scenery_view() -> void:
 	if scenery_vp == null:
 		return
-	# Finish an in-progress flight with real depth testing before sleeping.
-	# The final background-only frame removes any baked-in terminal glyphs.
-	var camera_snapshot: Array = [cam.global_transform, cam.projection, cam.fov, cam.size, cam.frustum_offset, cam.near, cam.far, cam.cull_mask]
+	# Keep scenery live while the camera flies or ink is disabled; flush one
+	# final background frame after motion or pass changes before sleeping.
+	var view := _scenery_pass_camera()
+	var camera_snapshot: Array = [view.global_transform, view.projection, view.fov, view.size, view.frustum_offset, view.near, view.far, view.cull_mask]
 	var camera_changed := camera_snapshot != _scenery_camera_snapshot
 	# A pass change alone (cull_mask) is not motion.
 	var camera_moved := fly_dur > 0.0 or camera_snapshot.slice(0, 7) != _scenery_camera_snapshot.slice(0, 7)
@@ -1299,16 +1323,11 @@ func _build_ink_view() -> void:
 
 
 func _ink_should_be_active() -> bool:
-	# A tab's captured pieces and live terminal must use the same composition.
-	#
-	# Moving them into the scenery depth buffer hides parts of the fade behind
-	# buildings, then reveals those parts in one frame at the live handoff.
-	#
-	# Keep the native ink pass throughout tab effects, including interruptions.
-	return (
-		ink_vp != null and (fly_dur <= 0.0 or flat_sheets or tab_fx_t >= 0.0 or not tab_fx_stale.is_empty())
-		and active >= 0 and walls.has(surfaces[active].id)
-	)
+	# Always render 3D scenery in its own pass first and composite the projected
+	# workspace (terminal, graph, status strips and transition layers) on top,
+	# including throughout 3D camera flights so scenery never occludes and pops it.
+	var s := _display_surface()
+	return ink_vp != null and s != null and walls.has(s.id)
 
 
 func _update_ink_view() -> void:
@@ -1369,7 +1388,7 @@ func _update_ink_view() -> void:
 
 
 func _prepare_ink_frame() -> void:
-	if ink_active and not session_transition_capture.is_empty():
+	if ink_active and _session_capture_held():
 		# Binding can repaint the live canvas at the destination's density.
 		# Keep the last rendered ink (including any interrupted passes) until
 		# the retained departure takes its place. No GPU readback is needed.
@@ -1384,13 +1403,14 @@ func _prepare_ink_frame() -> void:
 	_update_scenery_view()
 	if ink_active and ink_vp != null:
 		# This hook runs after the scene's usual transform-notification flush.
-		ink_cam.force_update_transform()
+		if ink_cam != null and ink_cam.is_inside_tree():
+			ink_cam.force_update_transform()
 		ink_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	if transition_ink != null: transition_ink.synchronize(self)
 
 
 ## Keep scenery/alpha behind the tabs while excluding projected workspace ink.
-## Spatial clipping also covers flights rendered in the scenery depth buffer.
+## Spatial clipping also covers fallback renders when the ink pass is disabled.
 func set_workspace_clip_top(top: float) -> void:
 	_workspace_clip_top = top
 	if ink_overlay != null:
@@ -1410,21 +1430,25 @@ func set_workspace_clip_top(top: float) -> void:
 
 
 func _set_ink_active(on: bool) -> void:
-	if active < 0 or not walls.has(surfaces[active].id):
+	var s := _display_surface()
+	if s == null or not walls.has(s.id):
 		on = false
 	var mask := INK_MASK if on else 1
+	var transition_mask: int = preload("res://scenes/TransitionInk.gd").MASK
 	for wall in walls.values():
 		if wall.layers != mask: wall.layers = mask
 	for layer in tab_fx_out + tab_fx_in:
-		if layer.layers != mask: layer.layers = mask
+		if not on or transition_ink == null or (layer.layers & transition_mask) == 0:
+			if layer.layers != mask: layer.layers = mask
 	for entry in tab_fx_stale:
-		if entry.layer.layers != mask: entry.layer.layers = mask
+		if not on or transition_ink == null or (entry.layer.layers & transition_mask) == 0:
+			if entry.layer.layers != mask: entry.layer.layers = mask
 	if fx_parts != null:
 		if fx_parts.emitter.layers != mask: fx_parts.emitter.layers = mask
 		if fx_parts.mesh.layers != mask: fx_parts.mesh.layers = mask
 	if fx_trail != null:
 		if fx_trail._node.layers != mask: fx_trail._node.layers = mask
-	var camera_mask := (0xFFFFF & ~(INK_MASK | preload("res://scenes/TransitionInk.gd").MASK)) if on else 0xFFFFF
+	var camera_mask := (0xFFFFF & ~(INK_MASK | transition_mask)) if on else 0xFFFFF
 	if cam.cull_mask != camera_mask: cam.cull_mask = camera_mask
 	if ink_overlay != null:
 		ink_overlay.visible = on
@@ -1436,7 +1460,7 @@ func _set_ink_active(on: bool) -> void:
 
 
 func _sync_ink_viewport_size() -> void:
-	if ink_vp == null:
+	if ink_vp == null or not is_inside_tree():
 		return
 	# Native: the whole point is that this one is not scaled.
 	var size := Vector2i(get_viewport().get_texture().get_size())
@@ -1596,16 +1620,13 @@ func _project_to_window(point: Vector3) -> Vector2:
 	## `Camera3D.unproject_position()` uses a height-based projection here.
 	## The renderer uses width, so its result differs by the aspect ratio.
 	## See `_apply_camera_fx()`.
-	var delta := point - proj_eye
-	var depth := delta.dot(proj_forward)
-	if depth <= 1e-4:
-		return Vector2(-1.0, -1.0)
-	var x := delta.dot(proj_right) / depth
-	var y := delta.dot(proj_up) / depth
-	var win := _window_render_size()
-	return Vector2(
-		(x - proj_rect.x) / maxf(proj_rect.z, 1e-6) * win.x,
-		(1.0 - (y - proj_rect.y) / maxf(proj_rect.w, 1e-6)) * win.y,
+	var fraction := _window_fraction(point - proj_eye)
+	return fraction * _window_render_size() if fraction.is_finite() else Vector2(-1, -1)
+
+
+func _window_fraction(delta: Vector3) -> Vector2:
+	return CameraMotionScript._core().window_fraction(
+		proj_rect, Vector3(delta.dot(proj_right), delta.dot(proj_up), delta.dot(proj_forward)),
 	)
 
 
@@ -1620,11 +1641,7 @@ func _fit_uv_basis() -> void:
 	uv_dv = Vector3.ZERO
 	_sheet_window_applied = Rect2()
 	_sheet_basis_applied = {}
-	if active < 0 or active >= surfaces.size():
-		return
-	# Flat2D shares viewport/session synchronization but has no world-space
-	# sheet basis. Android's TerminalSurface2D must not enter the 3D projection.
-	var surface := surfaces[active] as TerminalSurface3D
+	var surface := _display_surface()
 	if surface == null:
 		return
 	_watch_plane(surface)
@@ -1652,9 +1669,10 @@ func _fit_uv_basis() -> void:
 ## must use one window and one plane, or they part.
 func sync_sheet_window() -> bool:
 	# Only a 3D surface has a sheet window; 2D surfaces lay out directly.
-	if active < 0 or active >= surfaces.size() or not surfaces[active] is TerminalSurface3D:
+	var surface := _display_surface()
+	if surface == null:
 		return false
-	if _sheet_window().is_equal_approx(_sheet_window_applied) and _same_basis(surfaces[active].uv_basis(), _sheet_basis_applied):
+	if _sheet_window().is_equal_approx(_sheet_window_applied) and _same_basis(surface.uv_basis(), _sheet_basis_applied):
 		return false
 	_fit_uv_basis()
 	return true
@@ -1691,7 +1709,9 @@ func _sheet_window() -> Rect2:
 	if not _floating():
 		return Rect2(0.0, 0.0, 1.0, 1.0)
 	var view: Control = host.workspace_view
-	var visible: Rect2 = view.viewport_content_rect()
+	# Another owner's fixed area: measured without the docks, so that they
+	# never resize the page (WorkspaceView.sheet_page_region).
+	var visible: Rect2 = view.sheet_page_region() if view.has_method("sheet_page_region") else view.viewport_content_rect()
 	var retained: Rect2 = view.content_rect()
 	# Owner coordinates must keep the same physical attachment when a smaller
 	# client reconnects. The client canvas is a render window onto that page,
@@ -1765,7 +1785,9 @@ func _window_render_size() -> Vector2:
 		return Vector2((get_viewport() as SubViewport).size)
 	## On macOS, get_visible_rect() can remain at the launch resolution after a
 	## native resize. The camera and terminal must follow the actual window.
-	var native_size := DisplayServer.window_get_size()
+	var win := get_window()
+	var win_id := win.get_window_id() if win != null else DisplayServer.MAIN_WINDOW_ID
+	var native_size := DisplayServer.window_get_size(win_id) if win_id >= 0 else Vector2i.ZERO
 	if native_size.x > 0 and native_size.y > 0:
 		return Vector2(native_size)
 	return get_viewport().get_visible_rect().size
@@ -1830,6 +1852,7 @@ func _append_terminal_surface(source_index: int, spare := true) -> int:
 	if surfaces.is_empty():
 		var initial := TerminalSurface3D.new()
 		initial.surface_id = "terminal_1"
+		initial.layers = INK_MASK if ink_active else 1
 		var view := Camera3D.new()
 		view.name = "ViewPose"
 		view.position.z = 12.0
@@ -1939,7 +1962,9 @@ func remove_terminal_tab(index: int) -> void:
 	if removing_active:
 		_clear_active_terminal()
 		# The destination session selects its own surface after its tabs exist.
-		if not host.session_switch_in_progress: _goto(next_active, true)
+		if not host.session_switch_in_progress:
+			if next_active >= 0: _goto(next_active, true)
+			elif _floating(): _present_empty_surface()
 	else:
 		active = next_active
 
@@ -2134,8 +2159,50 @@ func cancel_typing_effects() -> void:
 	if is_instance_valid(terminal_effects): terminal_effects.cancel_typing()
 
 
+## The surface currently framed by the camera: the active tab's surface, or a
+## resting wall when showing an empty workspace (e.g. an empty multi-monitor
+## subtab slot) so the 3D camera, UV projection, ink pass, and drop previews
+## all work before the first pane arrives.
+func _display_surface() -> TerminalSurface3D:
+	if active >= 0 and active < surfaces.size():
+		return surfaces[active] as TerminalSurface3D
+	if _floating():
+		var seated := _session_place()
+		if seated != null:
+			return seated
+		if not surfaces.is_empty():
+			return surfaces[0] as TerminalSurface3D
+		if not spare_places.is_empty():
+			return spare_places[0] as TerminalSurface3D
+	return null
+
+
+func _present_empty_surface() -> void:
+	if not _floating():
+		return
+	var s := _display_surface()
+	if s == null:
+		return
+	for wall in walls.values():
+		wall.visible = false
+	_fit_uv_basis()
+	if walls.has(s.id):
+		_sync_terminal_viewport_size()
+		var wall: MeshInstance3D = walls[s.id]
+		wall.layers = INK_MASK if ink_active else 1
+		wall.material_override = _terminal_material()
+		wall.set_instance_shader_parameter("workspace_clip_top", _workspace_clip_top)
+		wall.visible = true
+	if cam != null:
+		_apply_pose(s.eye, s.forward, s.up, s.half_x)
+		_update_ink_view()
+		_update_scenery_view()
+
+
 func enter_empty_workspace() -> void:
-	_clear_switch_visuals()
+	var switching: bool = host != null and host.session_switch_in_progress
+	if not switching:
+		_clear_switch_visuals()
 	camera_motion.stop()
 	_camera_observed = false
 	fly_dur = 0.0
@@ -2145,6 +2212,7 @@ func enter_empty_workspace() -> void:
 	for pair in host.sessions.values():
 		preload("res://scenes/TerminalViewportInput.gd").set_disabled(pair.vp, true)
 	_clear_active_terminal()
+	_present_empty_surface()
 
 func _clear_active_terminal() -> void:
 	active = -1
@@ -2242,24 +2310,29 @@ var _building_switch_arrival := false
 var session_transition_capture: Dictionary = {}
 var _session_places: Dictionary = {}
 
-## Session identity survives replacing its terminal mirrors. Reserve authored
-## destinations for server sessions, so revisiting one returns to its location.
-## Tabs still exchange content on the current surface without travelling.
-func _seat_session(index: int) -> void:
-	if not host.session_backend.is_remote: return
+func _session_place(session_id := -1) -> TerminalSurface3D:
+	if host == null or not host.session_backend.is_remote: return null
 	var connection: Node = host.session_backend.connection
-	var peer: Node = connection.owners.get(int(surfaces[index].session_id), connection.selected) if "owners" in connection else connection
-	if peer == null: return
+	if not is_instance_valid(connection): return null
+	var peer: Node = connection.owners.get(session_id, connection.selected) if "owners" in connection else connection
+	if peer == null: return null
 	var places: Array = (surfaces + spare_places).filter(func(surface): return surface.has_meta("place"))
-	if places.size() < 2: return
+	if places.is_empty(): return null
 	places.sort_custom(func(a, b): return int(a.get_meta("place")) < int(b.get_meta("place")))
 	for session in peer.available_sessions:
 		var key := JSON.stringify([peer.url, session.id])
 		if not _session_places.has(key): _session_places[key] = _session_places.size() % places.size()
 	var key := JSON.stringify([peer.url, peer.workspace])
-	if not _session_places.has(key): return
-	var place: TerminalSurface3D = places[_session_places[key]]
-	if surfaces[index] == place: return
+	if not _session_places.has(key): return null
+	return places[_session_places[key]] as TerminalSurface3D
+
+
+## Session identity survives replacing its terminal mirrors. Reserve authored
+## destinations for server sessions, so revisiting one returns to its location.
+## Tabs still exchange content on the current surface without travelling.
+func _seat_session(index: int) -> void:
+	var place := _session_place(int(surfaces[index].session_id))
+	if place == null or surfaces[index] == place: return
 	var shown: Node = surfaces[active] if active >= 0 else null
 	var occupied := surfaces.find(place)
 	if occupied >= 0:
@@ -2314,7 +2387,7 @@ func begin_session_transition(animate := true, side := 1.0) -> void:
 	for entry in session_transition_capture.get("retiring", []): entry.layer.queue_free()
 	session_transition_capture.clear()
 	_set_session_transition_active(animate and session_flight_allowed())
-	if not session_transition_active or not _floating() or active < 0:
+	if not session_transition_active or not _floating() or _display_surface() == null:
 		for entry in retiring: entry.layer.queue_free()
 		return
 	var origin := _effect_surface_frame(Vector2.ZERO).origin
@@ -2333,7 +2406,7 @@ func begin_session_transition(animate := true, side := 1.0) -> void:
 	cancel_typing_effects()
 	if not interrupted:
 		var layers := _workspace_transition_layers(origin, uv_du, uv_dv, shape)
-		var windows := _shown_panes()
+		var windows := _transition_panes(Rect2(), depth_effect())
 		for i in windows.size():
 			layers.append_array(_window_layers(windows[i], origin, uv_du, uv_dv, shape, i))
 		for layer in layers:
@@ -2347,14 +2420,17 @@ func finish_session_transition() -> void:
 	if session_transition_capture.is_empty(): return
 	var captured := session_transition_capture
 	session_transition_capture = {}
-	if active < 0 or active >= surfaces.size():
+	var surface := _display_surface()
+	if surface == null or not walls.has(surface.id):
 		for layer in captured.layers: layer.queue_free()
 		for entry in captured.retiring: entry.layer.queue_free()
+		# No flight starts, so the session effect must not stay selected for
+		# the next tab switch or a later interruption.
+		_set_session_transition_active(false)
 		return
 	session_transition_active = true
 	tab_fx_stale.append_array(captured.retiring)
 	for layer in captured.layers: layer.show()
-	var surface: TerminalSurface3D = surfaces[active]
 	# Replacing every pane can bind the new surface instantly. Restore the
 	# departing view before starting the session's actual world-space flight.
 	camera_motion.reset(captured.camera)
@@ -2373,6 +2449,25 @@ func finish_session_transition() -> void:
 	_start_tab_transition(captured.origin, captured.du, captured.dv,
 		walls[surface.id], surface.eye, term, term_vp, [], {}, [], captured.layers)
 	_sync_tab_transition_deadline()
+
+
+## Whether a departure capture still holds the ink pass and camera.
+##
+## A capture lasts only while its host is switching sessions. A switch that
+## lands on an empty session ends without finish_session_transition. Held,
+## its capture would keep the ink pass disabled and the departing camera on
+## screen for good: terminal text stays frozen or blank, and dragged panes
+## leave their glyphs behind. Hosts without the flag (fixtures) keep it.
+func _session_capture_held() -> bool:
+	if session_transition_capture.is_empty(): return false
+	if host == null or host.get("session_switch_in_progress") != false: return true
+	var stale := session_transition_capture
+	session_transition_capture = {}
+	if stale.has("layer"): stale.layer.queue_free()
+	for layer in stale.get("layers", []): layer.queue_free()
+	for entry in stale.get("retiring", []): entry.layer.queue_free()
+	_set_session_transition_active(false)
+	return false
 
 
 func _swap_tab_places(previous: int, destination: int) -> void:
@@ -2410,13 +2505,14 @@ func _goto(idx: int, instant: bool) -> void:
 	if host == null or not host.session_switch_in_progress:
 		_set_session_transition_active(false)
 	tab_fx_direction = _tab_direction(prev, idx)
+	var from_camera := {}
 	if cam != null:
-		var displayed := { "transform": cam.global_transform, "rect": proj_rect }
+		from_camera = { "transform": cam.global_transform, "rect": proj_rect }
 		if not _camera_observed:
-			camera_motion.reset(displayed)
+			camera_motion.reset(from_camera)
 			_camera_observed = true
 		else:
-			camera_motion.frame = displayed
+			camera_motion.frame = from_camera
 	# The map of the wall we are leaving, before _fit_uv_basis() replaces it with
 	# the one we are going to. The departing pieces live on the old plane.
 	#
@@ -2433,14 +2529,26 @@ func _goto(idx: int, instant: bool) -> void:
 	var out_shape := _piece_sheet_shape()
 	var out_graph: Array = []
 	var out_layers: Array = []
-	if _floating() and tab_fx and effect_control.allows("tab_switch") and not host.session_switch_in_progress and not instant and prev >= 0 and walls.has(surfaces[idx].id) and tab_fx_wall == null:
+	var will_animate: bool = tab_fx and effect_control.allows("tab_switch") and (host == null or not host.session_switch_in_progress) and not instant and prev >= 0
+	if _floating() and will_animate and walls.has(surfaces[idx].id) and tab_fx_wall == null:
 		# During a transition the live sheet is hidden. Its retained pieces are
 		# the displayed content; capturing that sheet again creates a second copy.
-		out_graph = _workspace_transition_layers(from_origin, from_du, from_dv, out_shape)
-		# Capture the displayed chrome before activating the destination changes
-		# navigation compensation and the outgoing pane's title geometry.
-		for i in out_windows.size():
-			out_layers.append_array(_window_layers(out_windows[i], from_origin, from_du, from_dv, out_shape, i))
+		if live_tab_switch():
+			# Push/Pull: the departing tab keeps drawing live, held before the
+			# destination installs (LiveWorkspaceView).
+			var departing := _live_workspace_layer(from_origin, from_du, from_dv, out_shape, true)
+			if departing != null: out_layers.append(departing)
+		else:
+			out_graph = _workspace_transition_layers(from_origin, from_du, from_dv, out_shape)
+			# Capture the displayed chrome before activating the destination changes
+			# navigation compensation and the outgoing pane's title geometry.
+			for i in out_windows.size():
+				out_layers.append_array(_window_layers(out_windows[i], from_origin, from_du, from_dv, out_shape, i))
+	# Hold the departing camera while activating the destination tab so layout
+	# refreshes cannot jump-cut the camera to the destination's full-pane view
+	# before the transition binds and starts its flight.
+	if will_animate and not from_camera.is_empty():
+		_goto_transition_camera = from_camera
 	if _floating():
 		host.workspace_view.restore_navigation(
 			host.workspace_layout.containing(PaneAddress.key(surfaces[idx].session_id))
@@ -2476,6 +2584,9 @@ func _goto(idx: int, instant: bool) -> void:
 
 	if prev >= 0 and walls.has(surfaces[prev].id):
 		walls[surfaces[prev].id].visible = false
+	elif prev < 0:
+		for wall in walls.values():
+			wall.visible = false
 	_fit_uv_basis()
 	# The first terminal exists before any wall is active, so the first visit
 	# adopts it instead of making a second one.
@@ -2489,20 +2600,36 @@ func _goto(idx: int, instant: bool) -> void:
 			host.activate_session(pair)
 		_apply_terminal_config()
 		term.call_deferred("grab_focus")
+	var start_fx: bool = will_animate and walls.has(s.id)
 	if (term != null or _floating()) and walls.has(s.id):
 		_sync_terminal_viewport_size()
 		var wall: MeshInstance3D = walls[s.id]
+		wall.layers = INK_MASK if ink_active else 1
 		wall.material_override = _terminal_material()
 		wall.set_instance_shader_parameter("workspace_clip_top", _workspace_clip_top)
 		# Use `TerminalSurface3D.surface_lift` to offset the mesh.
 		# Keep the node position at its authored placement.
-		wall.visible = true
+		wall.visible = not start_fx
 
 	_bind_terminal_effects()
 	if host == null and tabs != null and tabs.current_tab != idx:
 		tabs.current_tab = idx
 
-	if tab_fx and effect_control.allows("tab_switch") and (host == null or not host.session_switch_in_progress) and not instant and prev >= 0 and walls.has(s.id):
+	_goto_transition_camera = {}
+	if instant or prev < 0:
+		camera_motion.stop()
+		_camera_observed = false
+		fly_dur = 0.0
+		fly_carry = 0.0
+		_apply_pose(s.eye, s.forward, s.up, s.half_x)
+		return
+
+	if not from_camera.is_empty():
+		camera_motion.frame = from_camera
+		_display_camera_frame(from_camera)
+	_settle_camera_at_rest()
+	_begin_navigation(prev, idx, out_speed)
+	if start_fx:
 		_start_tab_transition(
 			from_origin,
 			from_du,
@@ -2515,18 +2642,8 @@ func _goto(idx: int, instant: bool) -> void:
 			out_shape,
 			out_graph,
 			out_layers,
+			from_camera,
 		)
-
-	if instant or prev < 0:
-		camera_motion.stop()
-		_camera_observed = false
-		fly_dur = 0.0
-		fly_carry = 0.0
-		_apply_pose(s.eye, s.forward, s.up, s.half_x)
-		return
-
-	_settle_camera_at_rest()
-	_begin_navigation(prev, idx, out_speed)
 	_sync_tab_transition_deadline()
 
 
@@ -2537,7 +2654,7 @@ func _process(dt: float) -> void:
 
 
 func _process_body(dt: float) -> void:
-	if term == null or term_vp == null:
+	if (term == null or term_vp == null) and not _floating():
 		return
 	if probe_freeze:
 		return
@@ -2552,7 +2669,8 @@ func _process_body(dt: float) -> void:
 	var elapsed := _transition_elapsed(dt)
 	dt = minf(dt, 0.05)
 	dt_last = dt
-	_update_ime_anchor()
+	if term != null and term_vp != null:
+		_update_ime_anchor()
 	if debug_render and Engine.get_process_frames() % 45 == 30:
 		print(
 			"[focus] term=%s vp_focus_owner=%s main_focus_owner=%s vp_size=%s"
@@ -2580,7 +2698,8 @@ func _process_body(dt: float) -> void:
 	#
 	# It used to be an 18 ms get_image() readback, which is why it was once gated
 	# on being idle.
-	fx_cursor_live = _read_cursor()
+	if term != null and term_vp != null:
+		fx_cursor_live = _read_cursor()
 	# Anything that releases GUI focus — a click on the bare 3D view, a future
 	# control — can leave the terminal unfocused.
 	#
@@ -2606,7 +2725,8 @@ func _process_body(dt: float) -> void:
 	if world_awake or Time.get_ticks_msec() < pointer_active_until or fly_dur > 0.0:
 		_fx_step(minf(dt, elapsed))
 	_update_tab_transition(elapsed)
-	terminal_effects.advance_cursor(dt)
+	if term != null:
+		terminal_effects.advance_cursor(dt)
 	_update_stale_pieces(elapsed)
 	if cam != null and not camera_motion.moving:
 		var displayed := { "transform": cam.global_transform, "rect": proj_rect }
@@ -2694,9 +2814,30 @@ func _fx_step(dt: float) -> void:
 	## effects.Behavior(enter_duration=, idle_after=, leave_duration=) describes.
 	if fx_mat == null:
 		return
+	# The camera steps of typing_camera::typing_steps. The step that crosses
+	# idle_after eases toward the typing frame until the crossing and toward
+	# rest after it; easing all of a late 50 ms frame toward rest moved the
+	# camera like 50 ms of rest, not 10. Any other step, a step with no time
+	# included, is one step, typing while before idle_after.
+	var since := fx_time - fx_last_key
+	var typed: float = CameraMotionScript._core().typing_portion(since, dt, fx_idle_after)
 	fx_time += dt
 	effect_control.advance(dt, fx_enter_duration, fx_leave_duration)
-	var target := 1.0 if (fx_time - fx_last_key) < fx_idle_after else 0.0
+	var pane_px := _sheet_size()
+	if typed > 0.0 and typed < dt:
+		_fx_ease(typed, true, pane_px)
+		_fx_ease(dt - typed, false, pane_px)
+	else:
+		_fx_ease(dt, since < fx_idle_after, pane_px)
+	_fx_present(dt, pane_px)
+
+
+## One camera step of `dt` seconds toward the typing frame or rest: the
+## typing factor, the frame it resolves and both cameras. `_fx_step` takes
+## two on the frame that crosses idle_after, so nothing here may count once
+## per frame (see _fx_present).
+func _fx_ease(dt: float, typing: bool, pane_px: Vector2) -> void:
+	var target := 1.0 if typing else 0.0
 	var ramp: float = fx_enter_duration if target > fx_typing else fx_leave_duration
 	# Move toward the target by `1 - 2^(-10*dt/td)` each step, where `td`
 	# is the transition duration. This moves quickly at first and slows
@@ -2728,7 +2869,6 @@ func _fx_step(dt: float) -> void:
 	# The terminal-camera controller owns pixel-space zoom,
 	# follow pan, cursor anchoring, drift, shake and tilt. Godot receives only
 	# its resolved pose and applies it to Camera3D in _apply_camera_fx().
-	var pane_px := _sheet_size()
 	_update_camera_follow_bounds()
 	# Follow the same rendered, bent-sheet anchor used by final containment.
 	#
@@ -2741,6 +2881,7 @@ func _fx_step(dt: float) -> void:
 	)
 	destination = _controlled_frame(destination, true)
 	_prepare_adaptive_camera(fx_camera, camera_typing)
+	cursor_px = _hold_typing_frame(_typing_frame_hold, fx_camera, cursor_px, camera_typing, fx_cell_px)
 	fx_camera.advance(
 		dt,
 		cursor_px,
@@ -2755,6 +2896,12 @@ func _fx_step(dt: float) -> void:
 		tab_fx_t < 0.0,
 	)
 	_advance_navigation_camera(dt, destination, camera_typing, ramp)
+
+
+## Once per frame, after its camera steps: the pose, the uniforms and the
+## effects that advance by the whole frame (particles, splash, lens).
+func _fx_present(dt: float, pane_px: Vector2) -> void:
+	var fr := fx_prev_frame
 	fx_cam_zoom = fx_camera.zoom
 	fx_cam_tilt = fx_camera.tilt
 	fx_follow_pan = (fx_camera.pan / pane_px - Vector2(0.5, 0.5)) * 2.0
@@ -2815,10 +2962,10 @@ func _fx_step(dt: float) -> void:
 
 
 func _update_terminal_lens() -> void:
-	if not session_transition_capture.is_empty(): return
+	if _session_capture_held(): return
 	# Focus on the cursor. update_lens() hands Godot's bokeh pass the focus and
 	# dof_blur_amount directly; the physical attributes only carry exposure.
-	if fx_attr != null and active >= 0:
+	if fx_attr != null and _display_surface() != null:
 		# Grid coordinates are not sheet UVs: padding and the inset terminal
 		# rectangle matter, particularly on tall world surfaces.
 		var focus_world: Vector3 = _effect_surface_frame(terminal_effects.to_sheet_uv(fx_cursor)).origin
@@ -2895,8 +3042,8 @@ func _sync_graphics_planes() -> void:
 			pair.term.set_image_plane_material(material)
 			pair.term.set_meta("graphics_plane_binding", binding)
 			ViewportUpdates.request(pair.vp)
-		var pane_scale: float = host.workspace_view.terminal_scale(key)
-		var at: Vector2 = host.workspace_view.terminal_origin(key) + Vector2(pair.term.position) * pane_scale
+		var pane_scale: float = host.workspace_view.terminal_scale(key) * _content_scale()
+		var at: Vector2 = _layout_on_sheet(host.workspace_view.terminal_origin(key)) + Vector2(pair.term.position) * pane_scale
 		var projection := preload("res://scenes/GraphicsPlane.gd").projection(
 			_effect_surface_frame(at / sheet).origin,
 			uv_du * pane_scale / sheet.x,
@@ -2944,6 +3091,15 @@ func _terminal_presentation_frame(point: Vector2) -> Variant:
 		for layer in tab_fx_in + tab_fx_out:
 			if layer.live_source != null and layer.live_source.get_ref() == term_vp and float(layer._material().get_shader_parameter("fly")) < 1.0:
 				return layer.presentation_frame(point)
+		# Push/Pull's arriving workspace shows the focused terminal in place.
+		var key := PaneAddress.key(surfaces[active].session_id) if active >= 0 and active < surfaces.size() else ""
+		for layer in tab_fx_in:
+			if not layer.has_meta("live_workspace"): continue
+			var live: Variant = layer.get_meta("live_workspace")
+			if not is_instance_valid(live) or live.frozen or key not in live.keys or float(layer._material().get_shader_parameter("fly")) >= 1.0: continue
+			var view: Control = host.workspace_view
+			var at: Vector2 = view.terminal_origin(key) + point * view.terminal_scale(key) * _content_scale() - live.area.position
+			return layer.presentation_frame_at(at, live.area.size)
 		return null
 	var uv := (_terminal_sheet_origin() + point * _terminal_sheet_scale()) / _sheet_size()
 	return _effect_surface_frame(uv)
@@ -3086,9 +3242,9 @@ func _wall_distance() -> float:
 	## The mean depth of the wall's own geometry, which
 	## is what the focus point is built from. Mixed across a flight, as
 	## background.inc mixes flightFromDistance into it on the same quintic.
-	if active < 0 or surfaces.is_empty():
+	var s := _display_surface()
+	if s == null:
 		return 1.0
-	var s: TerminalSurface3D = surfaces[active]
 	var d: float = maxf(s.eye.distance_to(focus_points[s.id]), 0.1)
 	if fly_dur > 0.0:
 		var t := fly_t
@@ -3116,11 +3272,31 @@ func _sheet_size() -> Vector2:
 func _terminal_sheet_origin() -> Vector2:
 	if not _floating() or host.active_session_id < 0:
 		return Vector2.ZERO
-	return host.workspace_view.terminal_origin(PaneAddress.key(host.active_session_id))
+	return _layout_on_sheet(host.workspace_view.terminal_origin(PaneAddress.key(host.active_session_id)))
 
 
 func _terminal_sheet_scale() -> float:
-	return host.workspace_view.terminal_scale(PaneAddress.key(host.active_session_id)) if _floating() else 1.0
+	if not _floating() or host.active_session_id < 0:
+		return 1.0
+	return host.workspace_view.terminal_scale(PaneAddress.key(host.active_session_id)) * _content_scale()
+
+
+## A layout rect of the workspace view where the sheet draws it (sheet
+## pixels): WorkspaceView.sheet_from_layout.
+func _sheet_rect(rect: Rect2) -> Rect2:
+	return Rect2(_layout_on_sheet(rect.position), rect.size * _content_scale())
+
+
+## Where the sheet draws a layout point of the workspace view.
+func _layout_on_sheet(point: Vector2) -> Vector2:
+	var view: Control = host.workspace_view
+	return view.sheet_from_layout(point) if view.has_method("sheet_from_layout") else point
+
+
+## The scale the sheet draws the workspace view's layout at.
+func _content_scale() -> float:
+	var view: Control = host.workspace_view
+	return view.drawn_sheet_scale() if view.has_method("drawn_sheet_scale") else 1.0
 
 
 ## Follow the pane frame, not just the terminal texture below its title.
@@ -3135,9 +3311,34 @@ func _update_camera_follow_bounds() -> void:
 	if not view.panes.has(key): return
 	fx_camera.follow_pane(key)
 	var pane: Control = view.panes[key]
-	fx_camera.follow_rect = pane.get_transform() * Rect2(Vector2.ZERO, pane.size)
+	fx_camera.follow_rect = _sheet_rect(pane.get_transform() * Rect2(Vector2.ZERO, pane.size))
 	# Small breathing room also covers the Flat surface's projection lift.
 	fx_camera.follow_top_inset = 4.0
+
+
+## The cursor `controller` follows this frame. A dock toggle while typing
+## keeps its cursor, pane bounds, visible area, content and fit as they were
+## before it (TypingFrameHold, one per camera); the live ones return at the
+## next key. Zoomed out, the user's navigation is part of the held frame.
+func _hold_typing_frame(hold: RefCounted, controller: Node, cursor: Vector2, typing: bool, cell: Vector2) -> Vector2:
+	var view: Control = host.workspace_view if _floating() else null
+	var live := {
+		"cursor": cursor, "follow_rect": controller.follow_rect, "follow_top_inset": controller.follow_top_inset,
+		"visible_rect": controller.visible_rect, "content": _adaptive_content_rect, "adaptive_target": controller.adaptive_target,
+	}
+	# A view without docks (a navigation-only view) never holds.
+	var docks: Variant = view.get("dock_insets") if view != null else null
+	var sliding: bool = view != null and view.has_method("holds_area_claim") and view.holds_area_claim()
+	var navigated: bool = docks != null and view.uses_navigation_camera()
+	var navigation: Variant = [view.navigation_center, float(view.navigation_zoom)] if navigated else null
+	var used: Dictionary = hold.inputs(
+		live, docks, sliding, typing and view != null, fx_last_key, fx_camera.follow_owner, _sheet_size(), cell, navigation)
+	controller.follow_rect = used.follow_rect
+	controller.follow_top_inset = used.follow_top_inset
+	controller.visible_rect = used.visible_rect
+	_adaptive_content_rect = used.content
+	controller.adaptive_target = used.adaptive_target
+	return used.cursor
 
 
 ## Compose typing effects in pixels of the user's current view. This keeps the
@@ -3146,6 +3347,7 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	var enabled: bool = _floating() and host.workspace_view.uses_navigation_camera() and fx_enabled
 	if not enabled:
 		navigation_camera_active = false
+		_navigation_frame_hold.reset()
 		return
 	if navigation_camera == null:
 		navigation_camera = TerminalCameraControllerScript.new()
@@ -3155,15 +3357,18 @@ func _advance_navigation_camera(dt: float, destination: Dictionary, typing: bool
 	navigation_camera_active = true
 	navigation_camera.unbounded_pan = true
 	var view: Control = host.workspace_view
-	var scale: float = maxf(view.navigation_zoom, 0.01)
-	var origin: Vector2 = view.navigation_center
+	var scale: float = maxf(_view_camera_zoom(), 0.01)
+	var origin: Vector2 = _view_camera_center()
 	var bounds := fx_camera.follow_rect
 	navigation_camera.follow_rect = Rect2((bounds.position - origin) * scale + sheet * .5, bounds.size * scale)
 	navigation_camera.follow_top_inset = fx_camera.follow_top_inset
-	navigation_camera.visible_rect = view.workspace_region().in_projection(sheet)
+	# A side panel toggle while navigated leaves the camera where it is.
+	var region: RefCounted = view.camera_region(typing) if view.has_method("camera_region") else view.workspace_region()
+	navigation_camera.visible_rect = region.in_projection(sheet)
 	var cursor := (_camera_cursor_center() - origin) * scale + sheet * .5
 	var rest_zoom := maxf(float(fx_cfg.frame(str(fx_cfg.behavior.rest_state))["camera.zoom"]), .01)
 	_prepare_adaptive_camera(navigation_camera, typing, scale, origin)
+	cursor = _hold_typing_frame(_navigation_frame_hold, navigation_camera, cursor, typing, fx_cell_px * scale)
 	navigation_camera.advance(dt, cursor, sheet, fx_cell_px * scale,
 		float(destination["camera.zoom"]) / rest_zoom, deg_to_rad(float(destination["camera.tilt_limit_deg"])),
 		float(destination["camera.drift_px"]), float(destination["camera.drift_speed"]),
@@ -3223,7 +3428,7 @@ func _adaptive_main_rect() -> Rect2:
 	for main_key in main_keys:
 		var drawn: Rect2 = view.typing_zoom_rect(main_key)
 		if drawn.has_area(): main = main.merge(drawn)
-	return main
+	return _sheet_rect(main)
 
 
 ## Include nearby related panes when framing the focused terminal.
@@ -3293,25 +3498,35 @@ func _adaptive_companions() -> Array:
 	var result := []
 	for other in related:
 		if not view.pane_rects.has(other): continue
-		var rect: Rect2 = view.pane_rects[other]
+		var rect: Rect2 = _sheet_rect(view.pane_rects[other])
 		if rect.has_area(): result.append({"rect": rect, "max_gap": related[other]})
 	return result
 
 
 func _navigation_camera_zoom() -> float:
-	var view: Control = host.workspace_view
-	if not navigation_camera_active or not fx_enabled: return view.navigation_zoom
+	if not navigation_camera_active or not fx_enabled: return _view_camera_zoom()
 	var zoom := navigation_camera.target_zoom if _adaptive_framing_enabled() else navigation_camera.zoom
-	return view.navigation_zoom * zoom
+	return _view_camera_zoom() * zoom
 
 
 func _navigation_camera_center() -> Vector2:
-	var view: Control = host.workspace_view
 	var offset := Vector2.ZERO
 	if navigation_camera_active and fx_enabled:
 		var pan := navigation_camera.framing_pan if _adaptive_framing_enabled() else navigation_camera.render_pan
-		offset = (pan - _sheet_size() * .5) / maxf(view.navigation_zoom, .01)
-	return view.navigation_center + offset
+		offset = (pan - _sheet_size() * .5) / maxf(_view_camera_zoom(), .01)
+	return _view_camera_center() + offset
+
+
+## Navigation's camera on the sheet: WorkspaceView.world_camera_center/zoom
+## (a held camera's content transform carried into navigation).
+func _view_camera_center() -> Vector2:
+	var view: Control = host.workspace_view
+	return view.world_camera_center() if view.has_method("world_camera_center") else view.navigation_center
+
+
+func _view_camera_zoom() -> float:
+	var view: Control = host.workspace_view
+	return view.world_camera_zoom() if view.has_method("world_camera_zoom") else view.navigation_zoom
 
 
 func _camera_cursor_center() -> Vector2:
@@ -3334,6 +3549,13 @@ func _camera_cursor_uv() -> Vector2:
 	)
 
 
+## A Zoom To Main landing on an area the panes do not hold yet moves the
+## sheet's content (WorkspaceView.sheet_offset) and keeps the camera at rest:
+## scenery, pane glass and the typing camera do not move with it.
+func slides_sheet_content() -> bool:
+	return true
+
+
 func set_dock_camera_shift(shift: Vector2) -> void:
 	if dock_camera_shift.is_equal_approx(shift): return
 	dock_camera_shift = shift
@@ -3342,32 +3564,10 @@ func set_dock_camera_shift(shift: Vector2) -> void:
 
 func _camera_base_frame(eye: Vector3, forward: Vector3, up: Vector3, half_x: float) -> Dictionary:
 	if _floating() and uv_du != Vector3.ZERO and uv_dv != Vector3.ZERO:
-		# At rest, the frame acts as the page that holds the windows. The authored
-		# camera sees an image plane parallel to the wall. Shifting the lens onto
-		# that page draws the frame as the rectangle used for layout.
-		var face := uv_du.cross(uv_dv).normalized()
-		if face.dot(forward) < 0.0:
-			face = -face
-		var wall_up := -uv_dv.normalized()
-		var right := face.cross(wall_up).normalized()
-		var depth := (uv_origin - eye).dot(face)
-		if depth > 0.0001:
-			var width := uv_du.length() / depth
-			var sheet_height := uv_dv.length() / depth
-			# Camera3D derives vertical extent from its viewport aspect. The sheet
-			# may exclude chrome, so retain its center but use the rendered extent
-			# for input projection and screen-space sockets as well.
-			var height := width / _frame_aspect()
-			# Follow half the usable area's center shift. Recenter the lens on
-			# the sheet so only objects at other depths show parallax.
-			eye += (right * width * dock_camera_shift.x + wall_up * height * dock_camera_shift.y) * depth * 0.5
-			var top := (uv_origin - eye).dot(wall_up) / depth
-			return CameraMotionScript.pose(
-				eye,
-				face,
-				wall_up,
-				Vector4((uv_origin - eye).dot(right) / depth, top - sheet_height * .5 - height * .5, width, height),
-			)
+		var frame: Dictionary = CameraMotionScript._core().sheet_camera(
+			eye, forward, uv_origin, uv_du, uv_dv, _frame_aspect(), dock_camera_shift,
+		)
+		if not frame.is_empty(): return frame
 	var aspect := _frame_aspect()
 	var width := 2.0 * half_x * minf(1.0, aspect / _canvas_aspect()) * CANVAS_COVER_MARGIN
 	var height := width / maxf(aspect, 0.05)
@@ -3405,7 +3605,7 @@ func _notify_workspace_projection_changed() -> void:
 		uv_origin, uv_du, uv_dv, fx_curvature_deg, _sheet_size(),
 		fx_cam_zoom * gesture_zoom, fly_dur > 0.0, tab_fx_t >= 0.0,
 		pose_eye, pose_forward, pose_up, pose_half_x,
-		view.overview, view.navigation_center, view.navigation_zoom,
+		view.overview, _view_camera_center(), _view_camera_zoom(),
 	]
 	if next.size() == _workspace_projection.size():
 		var same := true
@@ -3429,8 +3629,11 @@ func _apply_camera_fx(cursor_uv := Vector2.INF) -> void:
 		return
 	# Binding the next session may reset its camera before the flight is ready.
 	# Keep displaying the departure through every intervening rendered frame.
-	if not session_transition_capture.is_empty():
+	if _session_capture_held():
 		_display_camera_frame(session_transition_capture.camera)
+		return
+	if not _goto_transition_camera.is_empty():
+		_display_camera_frame(_goto_transition_camera)
 		return
 	if camera_motion.moving:
 		_display_camera_frame(_flight_frame())
@@ -3450,11 +3653,14 @@ func _flight_frame() -> Dictionary:
 
 
 ## Fit the retained Main area without moving the authored camera eye.
-func _navigation_frame(value: Dictionary, zoom: float, center: Vector2, tilt := Vector2.ZERO) -> Dictionary:
+func _navigation_frame_inputs(value: Dictionary, zoom: float, center: Vector2) -> Dictionary:
 	# Adjust the lens to fit the owner's page in this client window.
 	# Keep the camera at the authored eye until inspection or typing moves it.
 	# Moving it just to fit the page can shift nearby landmarks to the other side.
-	var main: Dictionary = host.workspace_view.main_frame()
+	var view: Control = host.workspace_view
+	# Under a held camera, also carried into navigation, the held one: the docks
+	# never refit the lens (WorkspaceView.world_main_frame).
+	var main: Dictionary = view.world_main_frame() if view.has_method("world_main_frame") else view.main_frame()
 	var sheet := _sheet_size()
 	var main_zoom: float = maxf(main.zoom, .01)
 	var main_uv: Vector2 = main.center / sheet
@@ -3465,27 +3671,34 @@ func _navigation_frame(value: Dictionary, zoom: float, center: Vector2, tilt := 
 			rect.y + rect.w * (1.0 - main_uv.y - .5 / main_zoom),
 			rect.z / main_zoom, rect.w / main_zoom),
 	)
-	return CameraMotionScript.frame_sheet(fitted, zoom / main_zoom,
-		(center - Vector2(main.center)) / sheet * 2.0, tilt,
-		uv_origin + uv_du * main_uv.x + uv_dv * main_uv.y, uv_du, uv_dv)
+	return {
+		"base": fitted,
+		"zoom": zoom / main_zoom,
+		"pan": (center - Vector2(main.center)) / sheet * 2.0,
+		"center": uv_origin + uv_du * main_uv.x + uv_dv * main_uv.y,
+	}
+
+
+func _navigation_frame(value: Dictionary, zoom: float, center: Vector2, tilt := Vector2.ZERO) -> Dictionary:
+	var inputs := _navigation_frame_inputs(value, zoom, center)
+	return CameraMotionScript.frame_sheet(inputs.base, inputs.zoom, inputs.pan, tilt, inputs.center, uv_du, uv_dv)
 
 
 ## A resting frame with the typing camera's zoom, pan and lean applied.
 func _camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF) -> Dictionary:
-	var candidate := _unfitted_camera_fx_frame(value, cursor_uv)
-	var fitted := _contain_adaptive_camera_frame(value, cursor_uv, candidate) if _adaptive_containment_active() else candidate
-	if not _adaptive_framing_enabled(): return candidate
+	if not _adaptive_framing_enabled():
+		return _unfitted_camera_fx_frame(value, cursor_uv)
+	var fitted := _contain_adaptive_camera_frame(value, cursor_uv) if _adaptive_containment_active() else _unfitted_camera_fx_frame(value, cursor_uv)
 	# Interpolate the complete destination relative to manual navigation, never
 	# relative to an independently easing typing camera. Moving that baseline
 	# made the two filters chase each other and reverse after typing stopped.
 	var reference := value
 	if _floating() and host.workspace_view.uses_navigation_camera():
-		var view: Control = host.workspace_view
-		reference = _navigation_frame(value, view.navigation_zoom, view.navigation_center)
+		reference = _navigation_frame(value, _view_camera_zoom(), _view_camera_center())
 	return fx_camera.project(reference, fitted, uv_origin + (uv_du + uv_dv) * .5)
 
 
-func _contain_adaptive_camera_frame(value: Dictionary, cursor_uv: Vector2, candidate: Dictionary) -> Dictionary:
+func _contain_adaptive_camera_frame(value: Dictionary, cursor_uv: Vector2) -> Dictionary:
 	var points := PackedVector3Array()
 	# Sample the surface, not just corners: saddle extrema can lie on edges.
 	for y in 9:
@@ -3493,26 +3706,29 @@ func _contain_adaptive_camera_frame(value: Dictionary, cursor_uv: Vector2, candi
 			var point := _adaptive_content_rect.position + _adaptive_content_rect.size * Vector2(x / 8.0, y / 8.0)
 			points.append(_effect_surface_frame(point / _sheet_size()).origin)
 	var visible := _adaptive_visible_fraction()
-	var core := CameraMotionScript._core()
-	var fitted: Dictionary = core.contain_projected(candidate, points, visible, cam.near)
-	if fitted.rect.z <= candidate.rect.z * 1.00001: return fitted
-	# Preserve magnification by reducing automatic tilt first. Search for the
-	# largest combined tilt that fits; all other geometry remains live.
-	var flat := _unfitted_camera_fx_frame(value, cursor_uv, 0.0)
-	var safe: Dictionary = core.contain_projected(flat, points, visible, cam.near)
-	if safe.rect.z > flat.rect.z * 1.00001: return safe
-	var low := 0.0
-	var high := 1.0
-	for iteration in 8:
-		var weight := (low + high) * .5
-		var trial := _unfitted_camera_fx_frame(value, cursor_uv, weight)
-		var adjusted: Dictionary = core.contain_projected(trial, points, visible, cam.near)
-		if adjusted.rect.z <= trial.rect.z * 1.00001:
-			low = weight
-			safe = adjusted
-		else:
-			high = weight
-	return safe
+	var adaptive := _adaptive_framing_enabled()
+	if _floating() and host.workspace_view.uses_navigation_camera():
+		var inputs := _navigation_frame_inputs(value, _navigation_camera_zoom(), _navigation_camera_center())
+		var nav_tilt := (navigation_camera.framing_tilt if adaptive else navigation_camera.tilt) if navigation_camera_active and fx_enabled else Vector2.ZERO
+		return CameraMotionScript.contain_adaptive_sheet(
+			inputs.base, inputs.zoom, inputs.pan, nav_tilt, inputs.center, uv_du, uv_dv, points, visible, cam.near)
+	if not fx_enabled:
+		return CameraMotionScript._core().contain_projected(value, points, visible, cam.near)
+	var center := uv_origin + (uv_du + uv_dv) * .5
+	var zoom := (fx_camera.target_zoom if adaptive else fx_cam_zoom) * gesture_zoom
+	var pan := (fx_camera.framing_pan / _sheet_size() - Vector2.ONE * .5) * 2.0 if adaptive else fx_cam_pan
+	var tilt := fx_camera.framing_tilt if adaptive else fx_cam_tilt
+	if _floating():
+		return CameraMotionScript.contain_adaptive_sheet(
+			value, zoom, pan, tilt, center, uv_du, uv_dv, points, visible, cam.near)
+	if cursor_uv == Vector2.INF:
+		cursor_uv = _camera_cursor_uv()
+	var constrain := (fly_dur <= 0 and tab_fx_t < 0 and terminal_effects != null
+		and not fx_camera.adaptive_enabled
+		and (fx_cam_zoom * gesture_zoom > 1.001 or fx_typing > .01))
+	return CameraMotionScript.contain_adaptive_compose(
+		value, zoom, pan, tilt, center, uv_du, uv_dv,
+		_effect_surface_frame(cursor_uv).origin, cam.near, constrain, points, visible)
 
 func _adaptive_framing_enabled() -> bool:
 	# Gates stop new fitting destinations, not the displayed projection filter.
@@ -3534,7 +3750,7 @@ func _adaptive_visible_fraction() -> Rect2:
 	if not visible.has_area(): return Rect2(0, 0, 1, 1)
 	return Rect2(visible.position / sheet, visible.size / sheet)
 
-func _unfitted_camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF, tilt_weight := 1.0) -> Dictionary:
+func _unfitted_camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF) -> Dictionary:
 	var center := uv_origin + (uv_du + uv_dv) * .5
 	if cursor_uv == Vector2.INF:
 		cursor_uv = _camera_cursor_uv()
@@ -3543,7 +3759,7 @@ func _unfitted_camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF, tilt
 			value,
 			_navigation_camera_zoom(),
 			_navigation_camera_center(),
-			(navigation_camera.framing_tilt if _adaptive_framing_enabled() else navigation_camera.tilt) * tilt_weight if navigation_camera_active and fx_enabled else Vector2.ZERO,
+			(navigation_camera.framing_tilt if _adaptive_framing_enabled() else navigation_camera.tilt) if navigation_camera_active and fx_enabled else Vector2.ZERO,
 		)
 	if not fx_enabled:
 		return value
@@ -3555,7 +3771,7 @@ func _unfitted_camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF, tilt
 			value,
 			zoom * gesture_zoom,
 			pan,
-			tilt * tilt_weight,
+			tilt,
 			center,
 			uv_du,
 			uv_dv,
@@ -3564,7 +3780,7 @@ func _unfitted_camera_fx_frame(value: Dictionary, cursor_uv := Vector2.INF, tilt
 		value,
 		zoom * gesture_zoom,
 		pan,
-		tilt * tilt_weight,
+		tilt,
 		center,
 		uv_du,
 		uv_dv,
@@ -3690,15 +3906,11 @@ func _window_to_terminal(point: Vector2) -> Vector2:
 ## Points off the sheet extend its plane; a ray parallel to it has no answer
 ## (INF).
 func sheet_point_at(fraction: Vector2) -> Vector2:
-	var ray := proj_forward + proj_right * (proj_rect.x + fraction.x * proj_rect.z) \
-			+ proj_up * (proj_rect.y + (1.0 - fraction.y) * proj_rect.w)
-	var normal := uv_du.cross(uv_dv).normalized()
-	var denom := ray.dot(normal)
-	if normal == Vector3.ZERO or absf(denom) < 0.00001:
-		return Vector2.INF
-	var hit := proj_eye + ray * ((uv_origin - proj_eye).dot(normal) / denom) - uv_origin
-	var uv := Basis(uv_du, uv_dv, normal).inverse() * hit
-	return _saddle_uv(Vector2(uv.x, uv.y), true) * _sheet_size()
+	var uv: Vector2 = CameraMotionScript._core().sheet_hit(
+		fraction, proj_rect, proj_eye, Basis(proj_right, proj_up, -proj_forward),
+		uv_origin, uv_du, uv_dv,
+	)
+	return _saddle_uv(uv, true) * _sheet_size() if uv.is_finite() else Vector2.INF
 
 
 ## Title compensation follows deliberate navigation, never the typing camera.
@@ -3706,12 +3918,12 @@ func title_navigation_scale(point: Vector2) -> float:
 	# pose_* remains the departure pose until the flight finishes. The pane
 	# already belongs to the destination, including its captured arrival title.
 	var value := _camera_base_frame(pose_eye, pose_forward, pose_up, pose_half_x)
-	if active >= 0 and active < surfaces.size():
-		var surface: TerminalSurface3D = surfaces[active]
+	var surface := _display_surface()
+	if surface != null:
 		value = _camera_base_frame(surface.eye, surface.forward, surface.up, surface.half_x)
 	var view: Control = host.workspace_view
 	if view.uses_navigation_camera():
-		value = _navigation_frame(value, view.navigation_zoom, view.navigation_center)
+		value = _navigation_frame(value, _view_camera_zoom(), _view_camera_center())
 	# Titles are drawn on the terminal mesh, the plane uv_origin describes.
 	var projected: Array[Vector2] = []
 	for offset in [Vector2.ZERO, Vector2(0, 20)]:
@@ -3727,14 +3939,25 @@ func title_navigation_scale(point: Vector2) -> float:
 ## Where a sheet point is drawn, as a fraction of the frame; INF behind the eye.
 func sheet_window_fraction(point: Vector2) -> Vector2:
 	var uv := _saddle_uv(point / _sheet_size())
-	var delta := uv_origin + uv_du * uv.x + uv_dv * uv.y - proj_eye
-	var depth := delta.dot(proj_forward)
-	if depth <= 1e-4:
-		return Vector2.INF
-	return Vector2(
-		(delta.dot(proj_right) / depth - proj_rect.x) / maxf(proj_rect.z, 1e-6),
-		1.0 - (delta.dot(proj_up) / depth - proj_rect.y) / maxf(proj_rect.w, 1e-6),
-	)
+	return _window_fraction(uv_origin + uv_du * uv.x + uv_dv * uv.y - proj_eye)
+
+
+## Scripts whose sheet_window_fraction() is exactly the one above: none of
+## them overrides it or the helpers it reads.
+const PROJECTION_KEY_SCRIPTS := ["res://scenes/TerminalWorld.gd", "res://scenes/FlatTerminalSpaceWorld.gd", "res://scenes/SpatialTerminalWorld.gd"]
+
+## Every input of sheet_window_fraction(): equal keys, equal projection. The
+## workspace skips graph syncs whose camera notice left it unchanged. null for
+## any other script, which may project differently.
+func projection_key() -> Variant:
+	if get_script() == null or get_script().resource_path not in PROJECTION_KEY_SCRIPTS: return null
+	var key: Array = [proj_eye, proj_rect, proj_right, proj_up, proj_forward, uv_origin, uv_du, uv_dv, _sheet_size()]
+	# _saddle_uv()'s inputs, as it reads them.
+	var flat := is_zero_approx(fx_curvature_deg) or fx_mat == null or _sheet_viewport() == null
+	key.append(0.0 if flat else fx_curvature_deg)
+	if not flat and not _floating():
+		key.append([term.position, term.size] if is_instance_valid(term) else fx_mat.get_shader_parameter("panel_rect"))
+	return key
 
 
 func _terminal_tab_shortcut(ev: InputEventKey) -> bool:
@@ -4399,6 +4622,7 @@ func _start_tab_transition(
 	out_shape: Dictionary = { },
 	out_graph: Array = [],
 	out_layers: Array = [],
+	from_camera: Dictionary = { },
 ) -> void:
 	## Build two sets of flight pieces.
 	##
@@ -4409,7 +4633,8 @@ func _start_tab_transition(
 	var interrupted := tab_fx_wall != null
 	_hand_over_flying_pieces()
 	_end_tab_transition()
-	if out_term == null or out_vp == null:
+	if not _floating() and (out_term == null or out_vp == null):
+		wall.visible = true
 		for layer in out_graph + out_layers: layer.queue_free()
 		return
 	# A point a little past the eye: the pieces have to go by the camera, not
@@ -4420,9 +4645,10 @@ func _start_tab_transition(
 	var to_centre := uv_origin + uv_du * 0.5 + uv_dv * 0.5
 	tab_fx_in_target = to_eye + (to_eye - to_centre).normalized() * TAB_FX_PAST
 	if interrupted:
+		for layer in out_graph + out_layers: layer.queue_free()
 		# Reuse the visible pieces handed to the stale list. This also covers
 		# switches before the previous destination had begun arriving.
-		_await_arrival(wall)
+		_await_arrival(wall, from_camera)
 		return
 	if _floating():
 		# The canvas already holds the next tab's windows. Each leaving window
@@ -4433,7 +4659,7 @@ func _start_tab_transition(
 		for layer in out_graph:
 			layer.set_fly(tab_fx_out_target, 0.0)
 			tab_fx_out.append(layer)
-		_await_arrival(wall)
+		_await_arrival(wall, from_camera)
 		return
 	var out_ratio := dust_flying_ratio(out_term) if dust_effect() else -1.0
 	var out_cells: Array = _transition_cells(out_term, out_ratio)
@@ -4481,15 +4707,17 @@ func _start_tab_transition(
 	for layer in _build_image_pieces(out_term, out_vp, out_rect, from_origin, from_du, from_dv):
 		layer.set_fly(tab_fx_out_target, 0.0)
 		tab_fx_out.append(layer)
-	_await_arrival(wall)
+	_await_arrival(wall, from_camera)
 
 
-func _await_arrival(wall: MeshInstance3D) -> void:
+func _await_arrival(wall: MeshInstance3D, from_camera: Dictionary = {}) -> void:
 	for layer in tab_fx_out: layer.flight_side = _flight_side()
 	CellShatterScript.assign_release_ranks(tab_fx_out.filter(func(layer): return layer.get_meta("glyph_layer", false)), _flight_side())
 	if camera_relative_tab_fx or depth_effect() or screen_space_session_flight():
+		var ref_transform: Transform3D = from_camera.get("transform", cam.global_transform)
+		var ref_rect: Vector4 = from_camera.get("rect", proj_rect)
 		for layer in tab_fx_out:
-			if not layer.has_meta("transition_camera"): _bind_transition_camera(layer, cam.global_transform)
+			if not layer.has_meta("transition_camera"): _bind_transition_camera(layer, ref_transform, false, ref_rect)
 	# Build the destination pieces after repainting its owner snapshot.
 	# Restored render resources or a new shell can take longer than a fixed delay.
 	#
@@ -4500,7 +4728,7 @@ func _await_arrival(wall: MeshInstance3D) -> void:
 	tab_fx_dur = _transition_duration()
 	tab_fx_t = 0.0
 	_begin_transition_preparation()
-	host.workspace_view.set_connection_transition(true)
+	if _floating(): host.workspace_view.set_connection_transition(true)
 	_prepare_ink_frame()
 
 
@@ -4545,6 +4773,9 @@ func _cancel_transition_preparation() -> void:
 
 
 func _transition_sources_ready(check_painted := true) -> bool:
+	if is_instance_valid(host) and not is_instance_valid(host.session_backend):
+		_tab_fx_layout_frame.clear()
+		return false
 	if not _tab_fx_layout_started and is_instance_valid(host):
 		_tab_fx_layout_started = true
 		# _goto can start preparation before activating the destination (2D).
@@ -4555,8 +4786,11 @@ func _transition_sources_ready(check_painted := true) -> bool:
 	var pairs: Array = []
 	var ready := true
 	var layout_frame: Array = [_sheet_size(), camera_motion._target.duplicate(true)]
+	var shown_count := 0
 	if _floating():
-		for key in _shown_panes():
+		var all_shown := _shown_panes()
+		shown_count = all_shown.size()
+		for key in _transition_panes(_destination_transition_rect(), live_arrival()):
 			var pane: Control = host.workspace_view.panes[key]
 			layout_frame.append([key, pane.position, pane.size, pane.scale])
 			if host.is_terminal_pane(key):
@@ -4566,6 +4800,9 @@ func _transition_sources_ready(check_painted := true) -> bool:
 	else:
 		pairs.append({"term": term, "vp": term_vp})
 	for pair in pairs:
+		if not is_instance_valid(pair.get("term")) or not is_instance_valid(pair.get("vp")):
+			_tab_fx_layout_frame.clear()
+			return false
 		if pair.vp not in _tab_fx_prepared_viewports:
 			_tab_fx_prepared_viewports.append(pair.vp)
 			pair.vp.set_meta("terminal_transition_live", live_arrival())
@@ -4573,13 +4810,13 @@ func _transition_sources_ready(check_painted := true) -> bool:
 			pair.vp.emit_signal("render_budget_changed")
 		ready = ready and (not check_painted or pair.term.is_render_snapshot_ready())
 		layout_frame.append([pair.term.get_instance_id(), pair.term.position, pair.term.size, pair.term.get_grid_size()])
-	var layout_ready: bool = host.session_backend.transition_layout_ready(host)
+	var layout_ready: bool = not is_instance_valid(host) or host.session_backend.transition_layout_ready(host)
 	# Require the same acknowledged geometry across preparation frames. The
 	# post-draw check below catches deferred sizing without a fixed idle delay.
 	if not layout_ready or layout_frame != _tab_fx_layout_frame:
 		_tab_fx_layout_frame = layout_frame
 		return false
-	return ready and not pairs.is_empty()
+	return ready and (not pairs.is_empty() or (_floating() and shown_count > 0))
 
 
 ## Preparation time never consumes the camera/arrival interval. Keep the last
@@ -4628,7 +4865,9 @@ func _build_transition_arrival() -> void:
 	_build_arriving_layers()
 	if camera_relative_tab_fx or depth_effect() or screen_space_session_flight():
 		var reference: Transform3D = camera_motion._target.get("transform", cam.global_transform)
-		for layer in tab_fx_in: _bind_transition_camera(layer, reference, true, camera_motion._target.get("rect", proj_rect))
+		for layer in tab_fx_in:
+			layer._material().set_shader_parameter("arrival_flight", true)
+			_bind_transition_camera(layer, reference, true, camera_motion._target.get("rect", proj_rect))
 	_building_switch_arrival = false
 
 
@@ -4651,6 +4890,98 @@ func _shown_panes() -> Array:
 	return keys
 
 
+## Filter shown panes to those overlapping the transition viewport, padded for
+## dolly magnification (2x in Push/Pull and Fly Away arrival) or scatter travel.
+static func filter_transition_panes(pane_rects: Dictionary, shown: Array, view_rect: Rect2, include_dolly := false) -> Array:
+	if not view_rect.has_area() or not view_rect.position.is_finite() or not view_rect.size.is_finite():
+		return shown
+	var factor := 0.6 if include_dolly else 0.25
+	var pad := Vector2(maxf(view_rect.size.x * factor, 128.0), maxf(view_rect.size.y * factor, 128.0))
+	var expanded := view_rect.grow_individual(pad.x, pad.y, pad.x, pad.y)
+	var visible: Array = []
+	for key in shown:
+		var rect: Variant = pane_rects.get(key)
+		if not (rect is Rect2) or expanded.intersects(rect):
+			visible.append(key)
+	return visible
+
+
+func _destination_transition_rect() -> Rect2:
+	if not _floating() or not camera_motion._target.has("transform") or uv_du == Vector3.ZERO or uv_dv == Vector3.ZERO:
+		return Rect2()
+	var frame: Dictionary = camera_motion._target
+	var transform: Transform3D = frame.transform
+	var frustum: Vector4 = frame.rect
+	var sheet := _sheet_size()
+	var points: Array = []
+	for corner in [Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]:
+		var uv: Vector2 = CameraMotionScript._core().sheet_hit(
+			corner, frustum, transform.origin, transform.basis, uv_origin, uv_du, uv_dv)
+		points.append(uv * sheet if uv.is_finite() else Vector2.INF)
+	return sheet_corner_bounds(points)
+
+
+## Sheet bounds under a view's four corners. Empty when any corner misses the
+## sheet: a tilted sheet then reaches its horizon, beyond any finite rect, and
+## culling by the hits alone would drop panes still shown near that horizon.
+static func sheet_corner_bounds(points: Array) -> Rect2:
+	if points.is_empty(): return Rect2()
+	var bounds := Rect2()
+	for i in points.size():
+		var point: Vector2 = points[i]
+		if not point.is_finite(): return Rect2()
+		bounds = Rect2(point, Vector2.ZERO) if i == 0 else bounds.expand(point)
+	return bounds
+
+
+## The sheet under the displayed view, through the same camera that draws it.
+## Unlike WorkspaceView.visible_canvas_rect(), a missed corner is not replaced
+## by its screen-local position.
+func _displayed_transition_rect(view: Control) -> Rect2:
+	if not view.has_method("viewport_content_rect"): return view.visible_canvas_rect()
+	var visible: Rect2 = view.viewport_content_rect()
+	var extent: Vector2 = view.size.max(Vector2.ONE)
+	var points: Array = []
+	for corner in [visible.position, Vector2(visible.end.x, visible.position.y), visible.end, Vector2(visible.position.x, visible.end.y)]:
+		points.append(sheet_point_at(corner / extent))
+	return sheet_corner_bounds(points)
+
+
+func _transition_panes(view_rect: Rect2 = Rect2(), include_dolly := false) -> Array:
+	var shown := _shown_panes()
+	if shown.is_empty() or not _floating(): return shown
+	var view: Control = host.workspace_view
+	var region := view_rect
+	if not region.has_area():
+		if view.is_inside_tree() and view.has_method("visible_canvas_rect"):
+			region = _displayed_transition_rect(view)
+		else:
+			region = _destination_transition_rect()
+	var rects := {}
+	for key in shown:
+		var pane: Control = view.panes[key]
+		rects[key] = Rect2(pane.position, pane.size * pane.scale.abs())
+	return filter_transition_panes(rects, shown, region, include_dolly)
+
+
+## Screen-pixel density of the captured workspace at the active camera, avoiding
+## Main View over-allocation when zoomed out in a graph Overview.
+static func displayed_capture_density(view_size: Vector2, visible_rect: Rect2, screen_density: float, fallback_scale: float, pane_scale := 1.0) -> float:
+	var density := maxf(fallback_scale, 1.0)
+	if view_size.x > 0.0 and view_size.y > 0.0 and visible_rect.has_area() and visible_rect.size.is_finite():
+		var zoom := maxf(view_size.x / visible_rect.size.x, view_size.y / visible_rect.size.y)
+		if is_finite(zoom) and zoom > 0.0:
+			density = clampf(zoom * maxf(screen_density, 1.0), 0.5, maxf(fallback_scale, maxf(screen_density, 1.0)))
+	return maxf(density * maxf(pane_scale, 0.01), 0.25)
+
+
+func _capture_density(view: Control, pane_scale := 1.0) -> float:
+	var visible: Rect2 = view.visible_canvas_rect() if view.is_inside_tree() and view.has_method("visible_canvas_rect") else Rect2()
+	var screen: float = view.screen_density() if view.has_method("screen_density") else 1.0
+	var fallback: float = view.canvas_scale() if view.has_method("canvas_scale") else 1.0
+	return displayed_capture_density(view.size, visible, screen, fallback, pane_scale)
+
+
 ## Build the pieces for one window's flight in its place on the sheet.
 ## The caller supplies the sheet's UV origin and edges.
 ##
@@ -4668,36 +4999,44 @@ func _window_layers(
 	var layers: Array = []
 	var pane: Control = host.workspace_view.panes.get(key)
 	if pane == null or not pane.is_inside_tree(): return layers
-	var drawing: Control = pane.still_copy()
+	var covered: bool = host.workspace_view.covered_tile(key)
+	var drawing: Control = pane.still_copy(covered and host.is_terminal_pane(key))
 	var pair: Dictionary = (
 		host.sessions.get(PaneAddress.id(key), { })
 		if host.is_terminal_pane(key)
 		else { }
 	)
+	if covered: pair = {}
 	var foreground: Node
 	var header: Control = pane.take_transition_header(drawing) if not pair.is_empty() else null
-	var frame := _build_frame_pieces(pane, drawing, origin, du, dv)
+	var frame := _build_frame_pieces(pane, drawing, origin, du, dv, not pair.is_empty())
 	layers.append(frame)
 	if not pair.is_empty():
+		var live_layer: Node
+		if depth_effect():
+			live_layer = CellShatterScript.new()
+			add_child(live_layer)
+			live_layer.bind_live_source(pair.vp)
+			# Expand a zoomed/off-screen crop before reading layout_size().
+			host.workspace_view.panes[key]._resize_terminal_preview()
 		var sheet := _sheet_size()
-		var at: Vector2 = host.workspace_view.terminal_origin(key) / sheet
-		var extent: Vector2 = Vector2(CoreTerminalEffects.layout_size(pair.vp)) * host.workspace_view.terminal_scale(key) / sheet
+		var at: Vector2 = _layout_on_sheet(host.workspace_view.terminal_origin(key)) / sheet
+		var vp_layout := Vector2(CoreTerminalEffects.layout_size(pair.vp))
+		if vp_layout.x <= 2.0 or vp_layout.y <= 2.0:
+			vp_layout = pane.body.size.max(Vector2.ONE)
+		var extent: Vector2 = vp_layout * host.workspace_view.terminal_scale(key) * _content_scale() / sheet
 		var window_origin: Vector3 = origin + du * at.x + dv * at.y
 		var window_du := du * extent.x
 		var window_dv := dv * extent.y
 		var rect := Rect2(pair.term.position, pair.term.size)
 		var terminal: Array = []
 		if depth_effect():
-			var layer := CellShatterScript.new()
-			add_child(layer)
-			var full := Rect2(Vector2.ZERO, Vector2(CoreTerminalEffects.layout_size(pair.vp)))
-			layer.bind_live_source(pair.vp)
-			host.workspace_view.panes[key]._resize_terminal_preview()
-			layer.build_regions(pair.vp, [full], full, window_origin, window_du, window_dv, Vector2.ZERO, 0)
-			layer.set_progress(1.0)
-			layer.set_appearance(ink_gain, tonemap_exposure)
-			_prepare_transition_layer(layer)
-			terminal.append(layer)
+			var full := Rect2(Vector2.ZERO, vp_layout)
+			live_layer.build_regions(pair.vp, [full], full, window_origin, window_du, window_dv, Vector2.ZERO, 0)
+			live_layer.set_progress(1.0)
+			live_layer.set_appearance(ink_gain, tonemap_exposure)
+			_prepare_transition_layer(live_layer)
+			terminal.append(live_layer)
 		else:
 			terminal = [
 				_build_background_pieces(pair.vp, rect, window_origin, window_du, window_dv)
@@ -4760,11 +5099,15 @@ func _window_layers(
 
 
 ## Rasterize the pane backing or its foreground header at its sheet position.
-func _build_frame_pieces(pane: Control, drawing: Control, origin: Vector3, du: Vector3, dv: Vector3) -> Node:
+func _build_frame_pieces(pane: Control, drawing: Control, origin: Vector3, du: Vector3, dv: Vector3, frame_only := false) -> Node:
 	var view: Control = host.workspace_view
 	var layout := Vector2i(drawing.size.ceil()).max(Vector2i.ONE)
-	# The canvas's texel density, so the still is as sharp as the window was.
-	var scale := minf(maxf(view.canvas_scale() * pane.scale.x, 1.0), 8192.0 / maxf(layout.x, layout.y))
+	# Match displayed screen density; on mobile an empty terminal backing frame
+	# (text and header captured separately) needs no supersampling.
+	var scale := _capture_density(view, pane.scale.x)
+	if frame_only and (OS.has_feature("android") or OS.has_feature("ios")):
+		scale = minf(scale, 1.0)
+	scale = minf(scale, 8192.0 / maxf(layout.x, layout.y))
 	var still := preload("res://scenes/RetainedViewport.gd").new()
 	# Linear premultiplied, like the canvas it stands in for.
 	still.transparent_bg = true
@@ -4775,7 +5118,7 @@ func _build_frame_pieces(pane: Control, drawing: Control, origin: Vector3, du: V
 	still.oversampling = true
 	# The cropped live canvas can rasterize fonts at a different density than this strip.
 	still.oversampling_override = view.canvas.get_oversampling()
-	still.size = Vector2i((Vector2(layout) * scale).round()).max(Vector2i.ONE)
+	preload("res://scenes/EffectCaptureBudget.gd").fit(still, Vector2i((Vector2(layout) * scale).round()).max(Vector2i.ONE))
 	still.render_target_update_mode = SubViewport.UPDATE_ONCE
 	still.add_child(drawing)
 	# Beside the terminals' viewports, which Godot draws before the views that
@@ -4893,6 +5236,12 @@ func live_arrival() -> bool:
 	return fly_away_effect() or (not session_transition_active and depth_effect())
 
 
+## Push/Pull tab switches show both workspaces live (LiveWorkspaceView); only
+## session switches fly retained snapshots.
+func live_tab_switch() -> bool:
+	return not session_transition_active and depth_effect()
+
+
 ## The current effect's two clocks. Every world and effect hands over to the
 ## live surface when this timeline's arrival (and the camera) has landed.
 func _switch_timeline() -> RefCounted:
@@ -4964,10 +5313,16 @@ func _build_arriving_layers_at_destination() -> void:
 		var sheet_origin := _effect_surface_frame(Vector2.ZERO).origin
 		host.workspace_view._update_compact_headers(true)
 		host.workspace_view._sync_chromium_links()
+		if live_tab_switch():
+			var arriving := _live_workspace_layer(sheet_origin, uv_du, uv_dv, {}, false)
+			if arriving != null:
+				arriving.set_fly(tab_fx_in_target, 1.0)
+				tab_fx_in.append(arriving)
+			return
 		for layer in _workspace_transition_layers(sheet_origin, uv_du, uv_dv, {}, true):
 			layer.set_fly(tab_fx_in_target, 1.0)
 			tab_fx_in.append(layer)
-		var shown := _shown_panes()
+		var shown := _transition_panes(Rect2(), depth_effect())
 		for i in shown.size():
 			for layer in _window_layers(shown[i], sheet_origin, uv_du, uv_dv, { }, i):
 				layer.set_fly(tab_fx_in_target, 1.0)
@@ -5034,7 +5389,7 @@ func _retire_departing_pieces(leaving: float, interrupted := false) -> void:
 		if fly >= 1.0:
 			layer.queue_free()
 			continue
-		if interrupted or not layer.get_meta("depth_mode", false): layer.freeze_live_source()
+		if interrupted or not layer.get_meta("depth_mode", false): _freeze_transition_layer(layer)
 		layer.yield_captures()
 		tab_fx_stale.append(
 			{
@@ -5068,7 +5423,7 @@ func _hand_over_flying_pieces() -> void:
 	var landing: float = 1.0 - clampf((transition_time - arrive_at) / maxf(arrival_duration, 0.001), 0.0, 1.0)
 	for layer in tab_fx_in:
 		# Retain the interrupted arrival's last view before its source is hidden.
-		layer.freeze_live_source()
+		_freeze_transition_layer(layer)
 		layer.yield_captures()
 		layer._material().set_shader_parameter("retirement_phase", landing)
 		layer._material().set_shader_parameter("retirement_time", 0.0)
@@ -5104,17 +5459,85 @@ func _hand_over_flying_pieces() -> void:
 		tab_fx_stale = tab_fx_stale.filter(func(entry): return entry.capture_group != discard_group)
 
 
+## Retains a layer's last view: its live terminal (CellShatter.freeze_live_source)
+## or a live workspace's last drawn frame (LiveWorkspaceView.freeze).
+func _freeze_transition_layer(layer: Node) -> void:
+	layer.freeze_live_source()
+	if not layer.has_meta("live_workspace"): return
+	var live: Variant = layer.get_meta("live_workspace")
+	if is_instance_valid(live): live.freeze()
+
+
+## Canvas pixels a live Push/Pull view draws: the panes (`pane_rects`) with a margin
+## for their sockets, status strips and wire bends, within the displayed
+## canvas grown for the dolly's 0.5x magnification (2x the visible span).
+## Empty without panes.
+const LIVE_TRANSITION_MARGIN := 64.0
+
+static func live_transition_rect(visible: Rect2, pane_rects: Array) -> Rect2:
+	var bounds := Rect2()
+	for rect: Rect2 in pane_rects:
+		bounds = rect if not bounds.has_area() else bounds.merge(rect)
+	if not bounds.has_area() or not visible.has_area(): return Rect2()
+	var reach := visible.grow_individual(visible.size.x * .5, visible.size.y * .5, visible.size.x * .5, visible.size.y * .5)
+	bounds = bounds.grow(LIVE_TRANSITION_MARGIN).intersection(reach)
+	if not bounds.has_area(): return Rect2()
+	return Rect2(bounds.position.floor(), bounds.end.ceil() - bounds.position.floor())
+
+
+## One live layer of the whole workspace for Push/Pull (LiveWorkspaceView):
+## the tab shown now, through the displayed camera. `departing`: the panes on
+## screen are leaving; the view holds them drawing until the layer retires.
+func _live_workspace_layer(origin: Vector3, du: Vector3, dv: Vector3, shape: Dictionary, departing: bool) -> Node:
+	var view: Control = host.workspace_view
+	var keys := _transition_panes(Rect2(), true)
+	var rects: Array = []
+	for key in keys:
+		var pane: Control = view.panes[key]
+		rects.append(Rect2(pane.position, pane.size * pane.scale.abs()))
+	var rect := live_transition_rect(view.visible_canvas_rect(), rects)
+	if not rect.has_area(): return null
+	var live = LiveWorkspaceView.create(view, rect, _capture_density(view), view.DEPARTING_LAYER if departing else view.ARRIVING_LAYER)
+	live.keys = keys
+	view.canvas.add_child(live)
+	if departing: live.hold_departing(view, keys)
+	else:
+		# Preparation renders these terminals whole; expand their crops to match.
+		for key in keys: view.panes[key]._resize_terminal_preview()
+	var layer := CellShatterScript.new()
+	add_child(layer)
+	layer.tree_exiting.connect(live.queue_free)
+	var sheet := _sheet_size()
+	var whole := Rect2(Vector2.ZERO, Vector2(CoreTerminalEffects.layout_size(live)))
+	var at := rect.position / sheet
+	var extent := rect.size / sheet
+	layer.build_regions(live, [whole], whole, origin + du * at.x + dv * at.y, du * extent.x, dv * extent.y, Vector2.ZERO, 0)
+	layer._material().set_shader_parameter("source_sheet_rect", Vector4(at.x, at.y, extent.x, extent.y))
+	layer.set_progress(1.0)
+	layer.set_appearance(ink_gain, tonemap_exposure)
+	_prepare_transition_layer(layer)
+	layer.set_meta("live_workspace", live)
+	_set_transition_priority(layer, TAB_FX_WINDOW_PRIORITY)
+	_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
+	return layer
+
+
 # Connections sit below panes; sockets sit above them. Freeze their geometry
 # independently so a tab switch cannot redraw the old snapshot with new edges.
 func _workspace_border_captures(displayed := true) -> Array:
 	var view: Control = host.workspace_view
 	var result: Array = []
-	if view.boundary.visible:
+	# A tab switch moves whole tabs, so Main View's outline leaves both its
+	# departing and arriving pieces; the settled tab draws its own again.
+	# Session switches keep it in their captured views.
+	if view.boundary.visible and session_transition_active:
 		var copy: Control = view.boundary.duplicate(0)
 		copy.position = Vector2.ZERO
 		result.append({"drawing": copy, "rect": Rect2(view.boundary.position, view.boundary.size), "kind": "main"})
 	# Tab focus can change before _goto captures the outgoing view. Preserve
 	# the last painted outline rather than asking the new focus what to draw.
+	if view.agent_links == null or view.agent_links.wire_layer == null:
+		return result
 	var selection: Array = view.agent_links.wire_layer.selection_commands
 	if not displayed:
 		var painter: Node2D = view.agent_links.wire_layer.get_script().new()
@@ -5138,25 +5561,54 @@ func _workspace_border_captures(displayed := true) -> Array:
 func _workspace_transition_layers(origin: Vector3, du: Vector3, dv: Vector3, shape: Dictionary = {}, arriving := false) -> Array:
 	var view: Control = host.workspace_view
 	var result: Array = []
-	# Outlines are intact pane decorations. Give each its own backing capture,
-	# so the selected pane and Main View keep their own zoom/fade pivot.
+	# Outlines are intact pane decorations. Main View's thin outline renders
+	# analytically in the shader so zoom and perspective never shimmer or spend
+	# capture-budget pixels; selection glows rasterize at canvas density.
 	for border in _workspace_border_captures(not arriving):
 		var rect: Rect2 = border.rect
+		var at := rect.position / _sheet_size()
+		var extent := rect.size / _sheet_size()
+		var layer := CellShatterScript.new()
+		add_child(layer)
+		if border.kind == "main":
+			var style := view.boundary.get_theme_stylebox("panel") as StyleBoxFlat
+			var color: Color = style.border_color if style != null else view.outline_spec.tint
+			color.a *= view.boundary.modulate.a
+			var width := float(style.border_width_top) if style != null else float(view.outline_spec.main_view_width)
+			border.drawing.free()
+			layer.build_analytic_region(origin + du * at.x + dv * at.y, du * extent.x, dv * extent.y)
+			layer.set_progress(1.0)
+			layer.set_meta("panel", true)
+			layer.set_meta("border_layer", border.kind)
+			layer.set_appearance(ink_gain, tonemap_exposure)
+			_prepare_transition_layer(layer)
+			var material: ShaderMaterial = layer._material()
+			_set_transition_priority(layer, TAB_FX_MAIN_BORDER_PRIORITY)
+			material.set_shader_parameter("background_layer", true)
+			material.set_shader_parameter("border_layer", true)
+			material.set_shader_parameter("border_color", color)
+			material.set_shader_parameter("border_rect_size", rect.size.max(Vector2.ONE))
+			material.set_shader_parameter("border_width", width)
+			material.set_shader_parameter("panel_rect", Vector4(0, 0, 1, 1))
+			material.set_shader_parameter("source_sheet_rect", Vector4(at.x, at.y, extent.x, extent.y))
+			_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
+			result.append(layer)
+			continue
+		var logical := Vector2i(rect.size.ceil()).max(Vector2i.ONE)
+		var density := minf(maxf(view.canvas_scale(), 1.0), 8192.0 / maxf(logical.x, logical.y)) if view.has_method("canvas_scale") else 1.0
 		var still := preload("res://scenes/RetainedViewport.gd").new()
 		still.transparent_bg = true
 		still.use_hdr_2d = true
 		still.disable_3d = true
-		still.size_2d_override = Vector2i(rect.size.ceil()).max(Vector2i.ONE)
+		still.size_2d_override = logical
 		still.size_2d_override_stretch = true
-		preload("res://scenes/EffectCaptureBudget.gd").fit(still, still.size_2d_override)
+		still.oversampling = true
+		still.oversampling_override = view.canvas.get_oversampling()
+		preload("res://scenes/EffectCaptureBudget.gd").fit(still, Vector2i((Vector2(logical) * density).round()).max(Vector2i.ONE))
 		still.render_target_update_mode = SubViewport.UPDATE_ONCE
 		still.add_child(border.drawing)
 		view.canvas.add_child(still)
-		var layer := CellShatterScript.new()
-		add_child(layer)
 		layer.tree_exiting.connect(still.queue_free)
-		var at := rect.position / _sheet_size()
-		var extent := rect.size / _sheet_size()
 		var whole := Rect2(Vector2.ZERO, Vector2(still.size_2d_override))
 		layer.build_regions(still, [whole], whole, origin + du * at.x + dv * at.y, du * extent.x, dv * extent.y, Vector2.ZERO, 0)
 		layer.set_progress(1.0)
@@ -5165,12 +5617,14 @@ func _workspace_transition_layers(origin: Vector3, du: Vector3, dv: Vector3, sha
 		layer.set_appearance(ink_gain, tonemap_exposure)
 		_prepare_transition_layer(layer)
 		var material: ShaderMaterial = layer._material()
-		_set_transition_priority(layer, TAB_FX_WINDOW_PRIORITY - 1)
+		_set_transition_priority(layer, TAB_FX_SELECTION_BORDER_PRIORITY)
 		material.set_shader_parameter("background_layer", true)
 		material.set_shader_parameter("panel_rect", Vector4(0, 0, 1, 1))
 		material.set_shader_parameter("source_sheet_rect", Vector4(at.x, at.y, extent.x, extent.y))
 		_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
 		result.append(layer)
+	if view.agent_links == null or view.agent_links.wire_layer == null or view.chromium_links == null or view.chromium_links.wire_layer == null:
+		return result
 	var wires := view.agent_links.wire_layer.still_copy(false, true) as Node2D
 	var owners := view.chromium_links.wire_layer.still_copy() as Node2D
 	wires.commands.append_array(owners.commands)
@@ -5178,12 +5632,9 @@ func _workspace_transition_layers(origin: Vector3, du: Vector3, dv: Vector3, sha
 	var sockets := view.agent_links.wire_layer.get_script().new() as Node2D
 	sockets.frozen = true
 	sockets.unproject = view.agent_links.wire_layer.unproject
-	for output in [false, true]:
-		for button in view.agent_links.sockets(output).values():
-			if button.visible:
-				sockets.circle(button.position + button.size * 0.5, 4.0, button.get_meta("port_color"))
+	view.agent_links.draw_sockets(sockets)
 	for drawing in [wires, sockets]:
-		if drawing.commands.is_empty():
+		if drawing.commands.is_empty() and drawing.get_child_count() == 0:
 			drawing.free()
 			continue
 		var still := preload("res://scenes/RetainedViewport.gd").new()
@@ -5196,10 +5647,14 @@ func _workspace_transition_layers(origin: Vector3, du: Vector3, dv: Vector3, sha
 		var sheet := _sheet_size()
 		var padding := Vector2.ONE * maxf(32.0, drawing.local_width(view.size * 0.5, 32.0))
 		var rect: Rect2 = view.visible_canvas_rect().grow(padding.x)
+		# Depth transitions dolly out to 0.5x magnification (2x visible span).
+		if depth_effect():
+			rect = rect.grow_individual(rect.size.x * 0.5, rect.size.y * 0.5, rect.size.x * 0.5, rect.size.y * 0.5)
 		rect = Rect2(rect.position.floor(), rect.end.ceil() - rect.position.floor())
 		still.size_2d_override = Vector2i(rect.size).max(Vector2i.ONE)
 		still.size_2d_override_stretch = true
-		preload("res://scenes/EffectCaptureBudget.gd").fit(still, still.size_2d_override)
+		var capture_scale := _capture_density(view)
+		preload("res://scenes/EffectCaptureBudget.gd").fit(still, Vector2i((rect.size * capture_scale).ceil()).max(Vector2i.ONE))
 		drawing.position = -rect.position
 		still.render_target_update_mode = SubViewport.UPDATE_ONCE
 		still.add_child(drawing)
@@ -5216,11 +5671,12 @@ func _workspace_transition_layers(origin: Vector3, du: Vector3, dv: Vector3, sha
 		layer.set_appearance(ink_gain, tonemap_exposure)
 		_prepare_transition_layer(layer)
 		layer.set_meta("graph_layer", "wires" if drawing == wires else "sockets")
+		if drawing == wires: layer.set_meta("wire_capture", drawing)
 		# Connections belong to the pane backing, not independently flying ink.
 		layer.set_meta("panel", true)
 		layer._material().set_shader_parameter("background_layer", true)
 		layer._material().set_shader_parameter("panel_rect", Vector4(0, 0, 1, 1))
-		_set_transition_priority(layer, TAB_FX_WINDOW_PRIORITY - 1 if drawing == wires else 121)
+		_set_transition_priority(layer, TAB_FX_WIRE_PRIORITY)
 		_apply_piece_sheet_shape(layer, _piece_sheet_shape() if shape.is_empty() else shape)
 		result.append(layer)
 	# Sheet-anchored overview captions transition with the workspace.
@@ -5264,8 +5720,9 @@ func _bind_transition_camera(layer: Node3D, reference: Transform3D, arriving := 
 
 
 func _update_transition_camera(layer: Node3D) -> void:
+	var allow_raster: bool = bool(layer.get_meta("transition_arriving", false)) and not (OS.has_feature("android") or OS.has_feature("ios"))
 	if not layer.has_meta("transition_camera"):
-		layer.update_raster(cam)
+		if allow_raster: layer.update_raster(cam)
 		return
 	var reference: Transform3D = layer.get_meta("transition_camera")
 	var transform := cam.global_transform * reference.affine_inverse()
@@ -5299,7 +5756,7 @@ func _update_transition_camera(layer: Node3D) -> void:
 	# is not an inverse rotation and would distort the scatter's wind vectors.
 	var axes := reference.basis if layer.get_meta("transition_screen_space", false) else transform.basis.inverse() * cam.global_transform.basis
 	layer._material().set_shader_parameter("flight_camera_axes", axes)
-	layer.update_raster(cam)
+	if allow_raster: layer.update_raster(cam)
 
 
 func _group_transition_layer(layer: Node, index: int, glyphs := false) -> void:
@@ -5337,9 +5794,10 @@ func _group_transition_layer(layer: Node, index: int, glyphs := false) -> void:
 func _set_transition_priority(layer: Node, priority: int) -> void:
 	var material: ShaderMaterial = layer._material()
 	material.render_priority = priority
-	# Reverse-Z: bring later canvas layers slightly forward. This preserves
-	# pane/chrome stacking without disabling the depth writes needed by DOF.
-	material.set_shader_parameter("stack_depth_bias", float(priority - TAB_FX_WINDOW_PRIORITY + 1) * 0.0000001)
+	# Reverse-Z: bring later canvas layers slightly forward. Keep every distinct
+	# bias on its own strictly increasing render_priority so a translucent layer
+	# drawn first never Z-culls a background layer behind it.
+	material.set_shader_parameter("stack_depth_bias", float(priority) * 0.0000001)
 
 
 func _prepare_transition_layer(layer: Node) -> void:
@@ -5477,7 +5935,7 @@ func _update_stale_pieces(dt: float) -> void:
 			if arrival >= 1.0:
 				layer.queue_free()
 				continue
-			layer._material().set_shader_parameter("depth_opacity", e.depth_opacity * depth_fade)
+			layer.set_depth_opacity(e.depth_opacity * depth_fade)
 			_update_transition_lens(layer)
 			_update_transition_camera(layer)
 			still.append(e)
@@ -5515,6 +5973,12 @@ func _finish_tab_transition() -> void:
 	# The arrival has landed; a slower departure (fly away) continues over the
 	# live surface instead of delaying it.
 	_retire_departing_pieces(clampf(tab_fx_t / maxf(_tab_departure_duration(), 0.001), 0.0, 1.0))
+	if flat_sheets and (camera_motion.moving or fly_dur > 0.0):
+		var target := camera_motion._target if camera_motion._target.has("transform") else camera_motion.frame
+		camera_motion.reset(target)
+		fly_dur = 0.0
+		fly_t = 0.0
+		_display_camera_frame(camera_motion.frame)
 	tab_fx_t = -1.0
 	if _floating():
 		_release_prepared_viewports()
@@ -5577,7 +6041,8 @@ func _end_tab_transition() -> void:
 	tab_fx_out.clear()
 	tab_fx_in.clear()
 	if tab_fx_wall != null:
-		tab_fx_wall.visible = active >= 0 and walls.get(surfaces[active].id) == tab_fx_wall
+		var display := _display_surface()
+		tab_fx_wall.visible = display != null and walls.get(display.id) == tab_fx_wall
 		tab_fx_wall = null
 	tab_fx_t = -1.0
 	if is_instance_valid(host) and is_instance_valid(host.workspace_view):
@@ -5588,9 +6053,21 @@ func dust_effect() -> bool:
 	return session_transition_active and (fx_cfg.scene.session_switch.effect == "fly_away_and_in" or (fly_away_effect() and not _building_switch_arrival))
 
 
+const MOBILE_DUST_PARTICLES := 4096
+
 func dust_particle_budget() -> int:
-	# Outgoing and incoming captures overlap. Split the configured total.
-	return maxi(1, int(fx_cfg.scene.session_switch.dust_particles) / (2 * maxi(_shown_windows().size() if _floating() else 1, 1)))
+	# Outgoing and incoming captures overlap. Split the configured total across
+	# visible terminal panes; cap on mobile so build loops and fillrate stay smooth.
+	var total := int(fx_cfg.scene.session_switch.dust_particles)
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		total = mini(total, MOBILE_DUST_PARTICLES)
+	var panes := 1
+	if _floating():
+		var visible_terminals := 0
+		for key in _transition_panes(Rect2(), depth_effect()):
+			if host.is_terminal_pane(key): visible_terminals += 1
+		panes = maxi(visible_terminals, 1)
+	return maxi(1, total / (2 * panes))
 
 
 func dust_flying_ratio(source: Node = null) -> float:
@@ -5806,7 +6283,8 @@ func _resume_navigation_route(_idx: int, _destination: Dictionary, _seconds: flo
 
 
 func _begin_navigation(prev: int, idx: int, _speed: float) -> void:
-	var surface: TerminalSurface3D = surfaces[idx]
+	var surface: TerminalSurface3D = surfaces[idx] if idx >= 0 and idx < surfaces.size() else _display_surface()
+	if surface == null: return
 	var destination := _camera_base_frame(surface.eye, surface.forward, surface.up, surface.half_x)
 	if _floating():
 		destination = _camera_fx_frame(destination)
@@ -5827,14 +6305,15 @@ func _begin_navigation(prev: int, idx: int, _speed: float) -> void:
 	fly_carry = camera_motion.velocity.length() * seconds / maxf(distance, .001)
 	fly_t = 0.0
 	if not resumed: camera_motion.retarget(destination, seconds, route)
+	_start_scenery_flight(surface, destination, route, resumed)
 	fly_dur = camera_motion.duration
 	_display_camera_frame(_flight_frame())
 
 
 func _refresh_navigation_destination() -> void:
-	if not camera_motion.moving or active < 0 or active >= surfaces.size():
+	var surface := _display_surface()
+	if not camera_motion.moving or surface == null:
 		return
-	var surface: TerminalSurface3D = surfaces[active]
 	var destination := _camera_base_frame(surface.eye, surface.forward, surface.up, surface.half_x)
 	if _floating():
 		destination = _camera_fx_frame(destination)
@@ -5843,6 +6322,7 @@ func _refresh_navigation_destination() -> void:
 		return
 	fly_from_distance = _wall_distance()
 	camera_motion.retarget_remaining(destination)
+	_retarget_scenery_flight(surface, destination)
 	fly_t = 0.0
 	fly_dur = camera_motion.duration
 
@@ -5857,16 +6337,18 @@ func _step_navigation(dt: float) -> void:
 	_refresh_navigation_destination()
 	_sync_tab_transition_deadline()
 	camera_motion.advance(dt)
+	_advance_scenery_flight(dt)
 	fly_t = camera_motion.elapsed / camera_motion.duration
 	if not camera_motion.moving:
 		fly_t = 0.0
 		fly_dur = 0.0
 		fly_carry = 0.0
-		var surface: TerminalSurface3D = surfaces[active]
-		pose_eye = surface.eye
-		pose_forward = surface.forward
-		pose_up = surface.up
-		pose_half_x = surface.half_x
+		var surface := _display_surface()
+		if surface != null:
+			pose_eye = surface.eye
+			pose_forward = surface.forward
+			pose_up = surface.up
+			pose_half_x = surface.half_x
 	if camera_motion.moving:
 		_display_camera_frame(_flight_frame())
 	else:
@@ -5913,10 +6395,11 @@ func set_video_layers(layers: Array) -> int:
 
 
 func set_workspace_render_region(region: Rect2) -> void:
-	if active < 0 or active >= surfaces.size():
+	var surface := _display_surface()
+	if surface == null:
 		return
 	var window := _sheet_window()
-	surfaces[active].set_render_region(
+	surface.set_render_region(
 		Rect2(window.position + region.position * window.size, region.size * window.size)
 	)
 	RenderUpdates.uniform(fx_mat, "workspace_canvas", true)

@@ -30,6 +30,10 @@ class View extends Control:
 	var panes := {}
 	var pane_rects := {}
 	var overview := false
+	## Whether a Cmd+B slide holds this window's area claims until the docks
+	## land (WorkspaceView.holds_area_claim); false at rest.
+	var holds_claim := false
+	func holds_area_claim() -> bool: return holds_claim
 	func window_fit_rect() -> Rect2: return fit
 	func viewport_content_rect() -> Rect2: return visible_area
 
@@ -182,6 +186,49 @@ func test_attaching_with_fit_claims_the_main_area_for_this_window() -> void:
 	release(f)
 
 
+## Mid-slide the tiles show the final layout over the old grids: a claim
+## then would reflow the terminals mid-flight. The landing refresh claims
+## the area once.
+func test_a_cmd_b_slide_claims_once_on_landing() -> void:
+	var f := fixture("none")
+	f.host.workspace_view.holds_claim = true
+	f.backend.sync_window_area(f.host)
+	f.backend.sync_window_area(f.host)
+	expect(claims(f).is_empty(), "Nothing is claimed while the tiles slide")
+	f.host.workspace_view.holds_claim = false
+	f.backend.sync_window_area(f.host)
+	expect(claims(f).size() == 1, "The landing claims the main area once")
+	if claims(f).size() == 1:
+		expect(rect_of(claims(f)[0].edit.settings.area) == FIT, "The claim carries this window's main area")
+	release(f)
+
+
+## Another layout edit mid-slide (a focus change, physics) must not carry the
+## landing area: the owner would reflow the PTYs mid-slide. The landing claim
+## is the one server layout that does.
+func test_an_edit_mid_slide_keeps_the_area_for_the_landing_claim() -> void:
+	var f := fixture("self")
+	topology(f, "self", FIT)
+	f.backend.follow.claimed()
+	f.backend.sync_window_area(f.host)
+	var landing := Rect2(0, 34, 1440, 866)
+	var landing_area := [landing.position.x, landing.position.y, landing.size.x, landing.size.y]
+	var carries_landing := func(message: Dictionary) -> bool:
+		return message.get("edit", {}).get("settings", {}).get("area", []) == landing_area
+	f.host.workspace_view.holds_claim = true
+	f.host.workspace_view.fit = landing
+	f.host.workspace_layout.tabs[0].focused = "t2"
+	f.backend.commit_workspace(f.host)
+	f.backend.sync_window_area(f.host)
+	expect(f.transport.sent.filter(carries_landing).is_empty(), "Mid-slide no edit carries the landing area (%s)" % [f.transport.sent])
+	# The owner applies the focus edit before the docks land.
+	if f.backend.pending_edit >= 0: accept(f)
+	f.host.workspace_view.holds_claim = false
+	f.backend.sync_window_area(f.host)
+	expect(f.transport.sent.filter(carries_landing).size() == 1, "The landing sends it once (%s)" % [f.transport.sent])
+	release(f)
+
+
 func test_a_claim_stays_provisional_until_the_topology_names_its_owner() -> void:
 	var f := fixture("other")
 	f.backend.note_activity(f.host)
@@ -219,7 +266,7 @@ func test_following_clients_letterbox_and_never_claim() -> void:
 
 func test_input_on_this_client_takes_the_area_back() -> void:
 	var f := fixture("other")
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.sync_window_area(f.host)
 	expect(f.transport.sent.is_empty(), "A refresh never takes the area from the client used last")
 	expect(f.backend.content_rect(f.host, FIT) == SERVER, "Until then this window letterboxes the other client's area")
@@ -260,7 +307,7 @@ func test_attaching_or_resizing_never_takes_another_clients_area() -> void:
 func test_resizing_the_owner_refits_its_area() -> void:
 	var f := fixture("self")
 	topology(f, "self", FIT)
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.sync_window_area(f.host)
 	f.host.workspace_view.fit = Rect2(0, 34, 1440, 866)
 	f.backend.sync_window_area(f.host)
@@ -273,7 +320,7 @@ func test_resizing_the_owner_refits_its_area() -> void:
 func test_the_soft_keyboard_reclaims_the_available_area() -> void:
 	var f := fixture("self")
 	topology(f, "self", FIT)
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.sync_window_area(f.host)
 	f.host.workspace_view.visible_area = Rect2(0, 34, 1280, 400)
 	f.host.workspace_view.fit = f.host.workspace_view.visible_area
@@ -348,7 +395,9 @@ func test_a_claim_vacated_by_reconnecting_is_resumed_but_a_taken_one_is_not() ->
 	# The connection dropped; the owner released the claim but kept the area.
 	topology(f, "none", FIT)
 	f.host.workspace_view.fit = Rect2(0, 34, 1280, 700)
-	f.backend.observed_fit = f.host.workspace_view.fit
+	f.backend.fit_main_view = false
+	f.backend.sync_window_area(f.host)
+	f.backend.fit_main_view = true
 	f.backend.sync_window_area(f.host)
 	expect(claims(f).size() == 2, "A claim only this client's disconnection vacated is taken back")
 	var other := fixture("none")
@@ -366,7 +415,7 @@ func test_a_claim_vacated_by_reconnecting_is_resumed_but_a_taken_one_is_not() ->
 
 func test_a_claim_overrides_an_area_set_meanwhile_instead_of_conflicting() -> void:
 	var f := fixture("other")
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.pending_edit = 40
 	f.backend.note_activity(f.host)
 	# Another client's claim lands first and advances the owner revision.
@@ -385,7 +434,7 @@ func test_a_claim_overrides_an_area_set_meanwhile_instead_of_conflicting() -> vo
 
 func test_switching_to_fit_takes_the_area_immediately() -> void:
 	var f := fixture("other", false)
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.set_fit_main_view(f.host, true)
 	expect(claims(f).size() == 1, "Choosing Fit to This Window claims at once")
 	f.backend.set_fit_main_view(f.host, false)
@@ -407,7 +456,7 @@ func test_newer_owner_settles_claim_without_a_geometry_refresh() -> void:
 
 func test_an_unconfirmed_claim_never_resizes_the_owners_terminals() -> void:
 	var f := fixture("other")
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	var pane := PaneStub.new()
 	f.host.workspace_view.panes["t1"] = pane
 	f.host.workspace_view.pane_rects["t1"] = Rect2(8, 42, 1000, 700)
@@ -429,11 +478,11 @@ func test_an_unconfirmed_claim_never_resizes_the_owners_terminals() -> void:
 
 func test_input_on_the_owner_holds_the_area_and_never_claims_again() -> void:
 	var f := fixture("self")
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.backend.note_activity(f.host)
 	expect(f.transport.activity == 1 and claims(f).is_empty(), "The owner reports its input instead of claiming")
 	var other := fixture("other")
-	other.backend.attach_claim = false
+	other.backend.follow.claimed()
 	other.backend.note_activity(other.host)
 	expect(other.transport.activity == 0 and claims(other).size() == 1, "A non-owner claims and reports no hold")
 	release(f)
@@ -459,11 +508,11 @@ func test_only_discrete_input_claims_main_view() -> void:
 
 func test_a_drag_keeps_the_owners_hold_but_never_claims() -> void:
 	var owner := fixture("self")
-	owner.backend.attach_claim = false
+	owner.backend.follow.claimed()
 	owner.backend.note_activity(owner.host, false)
 	expect(owner.transport.activity == 1 and claims(owner).is_empty(), "A drag on the owner keeps its hold")
 	var other := fixture("other")
-	other.backend.attach_claim = false
+	other.backend.follow.claimed()
 	for i in 5: other.backend.note_activity(other.host, false)
 	expect(claims(other).is_empty(), "A drag on another client never takes the area mid-gesture")
 	other.backend.note_activity(other.host)
@@ -474,7 +523,7 @@ func test_a_drag_keeps_the_owners_hold_but_never_claims() -> void:
 
 func test_overview_blocks_fit_until_a_pane_is_back_in_main() -> void:
 	var f := fixture("other")
-	f.backend.attach_claim = false
+	f.backend.follow.claimed()
 	f.host.workspace_layout.tabs[0].focused = ""
 	f.backend.sync_window_area(f.host)
 	f.backend.note_activity(f.host)

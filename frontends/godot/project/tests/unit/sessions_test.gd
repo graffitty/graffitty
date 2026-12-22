@@ -187,3 +187,29 @@ func test_one_window_with_several_servers_views_only_its_active_tabs_session() -
 		attached += group.sessions.filter(func(row): return row.attached).size()
 	expect(attached == 2, "Both servers still hold an attached session")
 	host.free(); federation.free(); mac.free(); windows.free()
+
+
+class MenuHost extends Node:
+	var session_backend := Backend.new()
+	var server_chooser: Callable = Callable()
+
+
+func test_sessions_panel_menu_entries_share_a_toggle_and_one_command() -> void:
+	var host := MenuHost.new()
+	var terminal := preload("res://scenes/TerminalHost.gd").new()
+	var view_entries := terminal._workspace_menu_entries()
+	for title in ["Agents Panel", "Sessions Panel", "Pane Status Panel", "Resource Monitor Panel", "Messages Panel", "Notifications Panel"]:
+		var items := view_entries.filter(func(entry): return entry.label == "View::" + title)
+		expect(items.size() == 1 and items[0].checked.is_valid(), title + " appears once as a checked View toggle")
+	var panels := view_entries.map(func(entry): return entry.label).filter(func(label): return label.ends_with(" Panel") or label == "View::Status Line")
+	expect(panels == ["View::Agents Panel", "View::Sessions Panel", "View::Pane Status Panel", "View::Resource Monitor Panel",
+		"View::Messages Panel", "View::Notifications Panel", "View::Status Line"], "View panels follow GPUI's menu order: %s" % [panels])
+	var view: Dictionary = view_entries.filter(func(entry): return entry.label == "View::Sessions Panel")[0]
+	var sessions: Dictionary = preload("res://scenes/session/LiveSessionMenu.gd").entries(host)[0]
+	expect(sessions.label == "Sessions::Sessions Panel", "Sessions keeps its own panel toggle")
+	expect(sessions.action == "AllSessions" and view.action == sessions.action, "Both entries use the same binding")
+	expect(not view.command_line and sessions.command_line, "Only one Sessions Panel command is listed")
+	expect(not view.checked.call(host) and not sessions.checked.call(host), "Both entries are unchecked when closed")
+	expect(Callable(preload("res://scenes/session/SessionsDialog.gd"), "toggle").is_valid(), "SessionsDialog exposes toggle()")
+	terminal.free()
+	host.free()

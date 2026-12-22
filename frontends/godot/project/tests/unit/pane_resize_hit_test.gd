@@ -28,8 +28,8 @@ class ProjectedView extends View:
 		pane_rects.clear()
 		Layout.arrange(host.workspace_layout.tab(1).tree, content_rect(), pane_rects)
 
-func fixture() -> ProjectedView:
-	var view := ProjectedView.new()
+func fixture(view: ProjectedView = null) -> ProjectedView:
+	if view == null: view = ProjectedView.new()
 	var host := Host.new()
 	host.workspace_view = view
 	view.host = host
@@ -104,6 +104,72 @@ func test_real_pane_hit_testing_uses_projected_screen_size_and_preserves_mouse_g
 			expect(pane._edge_at(local) == Vector2.ZERO, "Mouse hits do not acquire the touch-only exterior zone")
 		expect(pane._edge_at(Vector2(3, 100)) == Vector2.LEFT, "Existing mouse edge width is preserved")
 		expect(pane._edge_at(pane.size - Vector2(10, 10)) == Vector2.ONE, "Existing mouse corner grip is preserved")
+
+class ZoomedView extends ProjectedView:
+	func view_point(point: Vector2) -> Vector2: return point * projection
+
+func test_presentation_reserves_the_whole_top_strip_for_the_exit_pull_down() -> void:
+	var view := ZoomedView.new()
+	var host := Host.new()
+	host.workspace_view = view
+	view.host = host
+	host.workspace_layout.add(1, {"windows": [{"pane": "t1"}]})
+	var pane := Pane.new()
+	pane.host = host
+	pane.key = "t1"
+	pane.position = Vector2(100, 100)
+	pane.size = Vector2(400, 300)
+	view.panes["t1"] = pane
+	view.canvas_root.add_child(pane)
+	expect(ChromiumPresentationPolicy.touch_top_height(640.0) == 56.0, "The shared touch band is 56 points on a normal pane")
+	var grips := {
+		Vector2(200, -10): Vector2.UP,
+		Vector2(-10, -10): Vector2(-1, -1),
+		Vector2(410, -10): Vector2(1, -1),
+		Vector2(-10, 40): Vector2.LEFT,
+		Vector2(410, 50): Vector2.RIGHT,
+	}
+	for point in grips:
+		expect(pane._edge_at(point, true) == grips[point], "Outside presentation the top strip resizes: %s" % point)
+	pane.presentation_mode = true
+	for point in grips:
+		expect(pane._edge_at(point, true) == Vector2.ZERO, "Presentation keeps top, upper corner and side grips inside 56 points for the pull-down: %s" % point)
+	expect(pane._edge_at(Vector2(-10, 100), true) == Vector2.LEFT, "Side grips below the band still resize")
+	expect(pane._edge_at(Vector2(200, 310), true) == Vector2.DOWN and pane._edge_at(Vector2(410, 310), true) == Vector2.ONE, "Bottom edge and corners still resize")
+	expect(pane._edge_at(Vector2(3, 2)) == Vector2.ZERO and pane._edge_at(Vector2(3, 40)) == Vector2.ZERO, "Mouse top and upper side grips are reserved too")
+	expect(pane._edge_at(Vector2(3, 100)) == Vector2.LEFT, "Mouse side grip below the band still resizes")
+	view.projection = Vector2(2, 2)
+	expect(pane._edge_at(Vector2(-5, 20), true) == Vector2.ZERO, "Zoomed in, the band covers 56 screen points: 28 pane units")
+	expect(pane._edge_at(Vector2(-5, 40), true) == Vector2.LEFT, "Zoomed in, a side grip below 56 screen points still resizes")
+	pane.presentation_mode = false
+	expect(pane._edge_at(Vector2(-5, 20), true) == Vector2.LEFT, "Leaving presentation restores the upper side grip")
+	view.free()
+	host.free()
+
+func test_presentation_top_strip_keeps_tiled_divider_grips_out() -> void:
+	# The touch band is measured through view_point, as MobilePointer measures it.
+	var view := fixture(ZoomedView.new())
+	var tree: Dictionary = view.host.workspace_layout.tab(1).tree
+	tree.tiling = true
+	tree.tiles = {"axis": "h", "children": [{"pane": "t1"}, {"pane": "t2"}]}
+	view.refresh()
+	for key in ["t1", "t2"]:
+		view.panes[key].position = view.pane_rects[key].position
+		view.panes[key].size = view.pane_rects[key].size
+	var divider: Dictionary = Layout.tile_dividers(tree.tiles, view.content_rect(), [], 8.0)[0]
+	var pane: Control = view.panes["t2"]
+	# Inside t2, within the finger grip of the divider on its left edge.
+	var top := Vector2(divider.rect.get_center().x + 15.0, pane.position.y + 20.0)
+	var lower := Vector2(top.x, pane.position.y + 120.0)
+	expect(view.dividers_at(top, true).size() == 1, "Outside presentation the divider grip reaches the pane's top")
+	pane.presentation_mode = true
+	expect(view.dividers_at(top, true).is_empty(), "A presenting pane's top strip starts the exit pull-down, not a divider drag")
+	expect(view.dividers_at(top).is_empty(), "Mouse divider grips leave the top strip too")
+	expect(view.dividers_at(lower, true).size() == 1, "Below the strip the divider still resizes the tiles")
+	expect(view.dividers_at(Vector2(divider.rect.get_center().x - 15.0, top.y), true).size() == 1,
+		"The neighbouring tile keeps its side of the grip")
+	pane.presentation_mode = false
+	expect(view.dividers_at(top, true).size() == 1, "Leaving presentation restores the grip")
 
 func test_exterior_targets_choose_nearest_edge_without_stealing_other_panes_content() -> void:
 	var view := fixture()

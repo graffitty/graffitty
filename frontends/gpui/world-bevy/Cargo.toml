@@ -1,0 +1,26 @@
+[package]
+name = "graffitty-world-bevy"
+version.workspace = true
+edition = "2024"
+publish = false
+
+# GPUI owns the event loop and supplies the wgpu device and queue.
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ctt-etcpak = "0.7"
+blake3 = "1"
+tempfile = "3"
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_math = { version = "0.20.1", default-features = false, features = ["std"] }
+bevy_transform = { version = "0.20.1", default-features = false, features = ["std", "bevy-support"] }
+graffitty-world-core = { path = "../../../crates/world-core" }
+graffitty-world-script = { path = "../../../crates/world-script" }
+anyhow = "1"
+serde_json = "1"
+gltf = { version = "1.4", default-features = false, features = ["utils"] }
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+wgpu = "30"
+pollster = "0.4"

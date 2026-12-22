@@ -67,17 +67,16 @@ Missing/error measurements must not become zero.
 
 ## Configuration
 
-In a preset passed with `--config=...`:
-
-```ini
-[resource_monitor]
-enabled = true
-interval = "5s"
-```
-
 Terminal intervals accept numbers/seconds or strings such as `250ms`;
 range 0.1–3600 seconds, default 5 seconds. Browser collection uses 1 second.
-Preview with `--resource-interval=1s`; disable with `--resource-monitor=off`.
+Override collection from the client command line with `--resource-interval=1s`
+or disable it with `--resource-monitor=off`. Set CPU scaling in `server.toml`:
+
+```toml
+[resource_monitor]
+cpu_percent_scale = "one_core" # Or "all_cores" (default).
+```
+
 Runtime changes do not restart shells.
 
 | Action | History / collection |

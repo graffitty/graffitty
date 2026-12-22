@@ -15,7 +15,7 @@ static func open(parent_window: Window, transport: Node, session: String, sessio
 	dialog.label = session_label
 	parent_window.add_child(dialog)
 	dialog.popup_centered_clamped(Vector2i(460, 180), .9)
-	dialog.get_cancel_button().grab_focus()
+	dialog.get_ok_button().grab_focus()
 	return dialog
 
 

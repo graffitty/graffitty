@@ -1,6 +1,7 @@
 extends AcceptDialog
 const Provider := preload("res://scenes/input/ClientDictation.gd")
 var provider := OptionButton.new()
+var model := OptionButton.new()
 var key: LineEdit = preload("res://scenes/SecretInput.gd").new()
 var message := Label.new()
 ## Why the dialog opened by itself, shown above the provider.
@@ -24,9 +25,17 @@ func _ready() -> void:
 	var selected := Provider.PROVIDERS.find(Provider.selected_provider())
 	provider.select(maxi(0, selected))
 	provider.item_selected.connect(func(_index: int):
+		_refresh_models()
 		key.clear()
 		message.text = "")
 	column.add_child(provider)
+	var caption := Label.new()
+	caption.text = tr("Model")
+	column.add_child(caption)
+	model.fit_to_longest_item = false
+	model.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	column.add_child(model)
+	_refresh_models()
 	key.placeholder_text = tr("API key")
 	column.add_child(key)
 	column.add_child(message)
@@ -41,8 +50,15 @@ func _ready() -> void:
 	visibility_changed.connect(func():
 		if not visible: key.clear())
 
+func _refresh_models() -> void:
+	model.clear()
+	var selected: String = Provider.PROVIDERS[provider.selected]
+	var options: PackedStringArray = ClassDB.instantiate("ClientDictationProtocol").models(selected)
+	for id in options: model.add_item(id)
+	model.select(options.find(Provider.selected_model(selected)))
+
 func _save(selected: String, value: String) -> void:
-	if Provider.save_selection(selected, value):
+	if Provider.save_selection(selected, value, model.get_item_text(model.selected) if selected != "server" else ""):
 		key.clear()
 		hide()
 	else:

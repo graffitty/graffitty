@@ -14,9 +14,8 @@
   [Apple, Windows and Linux brands](https://github.com/FortAwesome/Font-Awesome/tree/6.7.2/svgs/brands),
   copyright Fonticons, Inc., CC BY 4.0 (see `FONT-AWESOME-LICENSE`). Changed only
   to a 40×40 viewport and white fill. These identify the server's OS; the marks
-  remain the property of their respective owners. Apple and Windows use the
-  same silhouettes as RustDesk; Linux uses Font Awesome's licensed Tux artwork,
-  not RustDesk's AGPL-specific asset.
+  remain the property of their respective owners. Linux uses Font Awesome’s
+  licensed Tux artwork.
 - `ellipsis-vertical.svg`, `trash-2.svg`, `monitor.svg`, `plug.svg`, `settings.svg`,
   `ellipsis.svg`, `chevron-up.svg`, `square-terminal.svg`, `square-pen.svg`,
   `eye.svg`, `eye-off.svg`, `panels-top-left.svg`, `history.svg`, `circle-help.svg`: [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons),

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 #[path = "graph_checkpoint.rs"]
 mod checkpoint;
+#[path = "graph_reconnect.rs"]
+mod reconnect;
 #[path = "graph_attention.rs"]
 mod attention;
 pub use attention::{ActivityClock, AttentionState};
@@ -55,11 +57,46 @@ pub fn discovered_codex_success(before: &Value, after: &Value) -> bool {
         || before["completion_checkpoint"].as_u64().zip(checkpoint).is_some_and(|(old, new)| new > old)
 }
 
+/// A short model identifier for graph headers. Exclude delimiters, synthetic
+/// replies and resource ARNs that can identify a cloud account.
+pub fn model_id(value: &Value) -> Option<&str> {
+    let name = value.as_str()?;
+    (!name.is_empty() && name.len() <= 128
+        && !name.to_ascii_lowercase().starts_with("arn:")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/:+@[]".contains(&b)))
+        .then_some(name)
+}
+
+fn update_model(node: &mut Value, model: &Value) {
+    if let Some(id) = model_id(model) {
+        node["model"] = json!(id);
+    } else {
+        node.as_object_mut().unwrap().remove("model");
+    }
+}
+
+// Snapshot the immediate sender. Shared sessions can refer to other agents.
+fn source_agent(node: &Value) -> Option<String> {
+    let name = match string(node, "provider") {
+        "pi" => "Pi",
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        _ => return None,
+    };
+    Some(match model_id(&node["model"]) {
+        Some(model) => format!("{name}, {model}"),
+        None => name.to_owned(),
+    })
+}
+
 /// The same complete incoming message is presented to native and inbox agents.
 /// Callers must pass a recipient-visible event (for example from graph.inbox).
 pub fn message_prompt(event: &Value) -> String {
+    let agent = event["source_agent"].as_str().map(|s| format!(" ({s})")).unwrap_or_default();
     format!(
-        "[Graffitty message from {}; event {}; run {}]\n{}\nPayload (JSON): {}",
+        "[Graffitty message from {}{agent}; event {}; run {}]\n{}\nPayload (JSON): {}",
         string(event, "source"), string(event, "event_id"), string(event, "run_id"),
         string(event, "text"), event,
     )
@@ -100,6 +137,24 @@ pub struct OutcomeRoute {
 }
 pub type OutcomeRoutes = BTreeMap<String, OutcomeRoute>;
 
+fn program_app_key(program: &Value) -> &str {
+    match string(program, "app").trim() {
+        "claude-code" => "claude",
+        "agy" => "antigravity",
+        "github-copilot" => "copilot",
+        app => app,
+    }
+}
+
+fn program_state_word(program: &Value) -> Option<&'static str> {
+    match string(program, "state") {
+        "working" => Some("busy"),
+        "blocked" | "error" => Some("waiting"),
+        "idle" | "done" => Some("idle"),
+        _ => None,
+    }
+}
+
 /// The status the provider's own OSC 7501 root record states, when the
 /// terminal's reporting program is the node's provider. Each new record sets
 /// `status`, as each hook does: the newer one wins. Hooks miss turns (a stop
@@ -107,14 +162,37 @@ pub type OutcomeRoutes = BTreeMap<String, OutcomeRoute>;
 /// status outlived the program's own word. Scans never override it.
 fn program_word(node: &Value) -> Option<&'static str> {
     let program = &node["program_status"];
-    let app = match string(program, "app") { "claude-code" => "claude", app => app };
+    let app = program_app_key(program);
     if app.is_empty() || app != string(node, "provider") { return None; }
-    Some(match string(program, "state") {
-        "working" => "busy",
-        "blocked" | "error" => "waiting",
-        "idle" | "done" => "idle",
-        _ => return None,
-    })
+    program_state_word(program)
+}
+
+/// When an integrated provider (e.g. codex or opencode) goes `offline`, a
+/// different live OSC 7501 program (e.g. antigravity) may still be running in
+/// the pane or start there next. Reclaim the node from the dead provider so
+/// `program_status` drives it again and periodic scans stop marking it offline.
+fn can_reclaim_offline_with_program(node: &Value) -> bool {
+    if node["status"] != "offline" { return false; }
+    let app = program_app_key(&node["program_status"]);
+    !app.is_empty() && app != string(node, "provider") && program_state_word(&node["program_status"]).is_some()
+}
+
+fn reclaim_offline_with_program(node: &mut Value) -> bool {
+    if !can_reclaim_offline_with_program(node) { return false; }
+    let Some(word) = program_state_word(&node["program_status"]) else { return false; };
+    let Some(obj) = node.as_object_mut() else { return false; };
+    obj.insert("provider".into(), json!("shell"));
+    obj.insert("status".into(), json!(word));
+    obj.insert("status_source".into(), json!("program"));
+    for field in [
+        "pid", "started", "session_id", "provider_home", "integrated", "model",
+        "transcript_path", "session_file", "rollout_scan", "observed_turn",
+        "codex_prompt_turn", "transport", "kind", "discovery_note",
+        "socket_path", "registry_dir",
+    ] {
+        obj.remove(field);
+    }
+    true
 }
 
 pub struct Graph {
@@ -135,6 +213,9 @@ pub struct Graph {
     revision: u64,
     notification_revision: u64,
     seen: HashMap<String, String>,
+    /// Codex `UserPromptSubmit` hooks per node. A Codex `Stop` without a turn
+    /// ID tells its turn apart by how many prompts preceded it.
+    codex_prompts: HashMap<String, u64>,
     contexts: HashMap<String, Value>,
     next_stop_at: Option<f64>,
     expired_deadlines: HashMap<String, f64>,
@@ -144,6 +225,37 @@ pub struct Graph {
     timed_out_status: HashMap<String, Value>,
     // Events the server is pushing to a native agent right now; graph.take skips them.
     pushing: HashSet<String>,
+    /// Failed progress counts per custom-node queue prefix; see [`FailedScan`].
+    failed_scans: HashMap<String, FailedScan>,
+}
+
+/// Failed events counted in a queue's first `scanned` events, so settling
+/// after an append scans only the new tail instead of the whole queue.
+/// Event IDs are unique: any removal shifts or shortens the prefix, which the
+/// `last` check detects. In-place progress changes drop the scan explicitly.
+#[derive(Default)]
+struct FailedScan {
+    scanned: usize,
+    last: Value,
+    failed: usize,
+}
+
+fn event_failed(event: &Value) -> bool {
+    event["progress"]["status"] == "failed"
+}
+
+impl FailedScan {
+    fn any_failed(&mut self, queue: &[Value]) -> bool {
+        let valid = self.scanned <= queue.len()
+            && (self.scanned == 0 || queue[self.scanned - 1]["event_id"] == self.last);
+        if !valid {
+            *self = Self::default();
+        }
+        self.failed += queue[self.scanned..].iter().filter(|event| event_failed(event)).count();
+        self.scanned = queue.len();
+        self.last = queue.last().map_or(Value::Null, |event| event["event_id"].clone());
+        self.failed > 0
+    }
 }
 pub(crate) fn now() -> f64 {
     std::time::SystemTime::now()
@@ -183,10 +295,10 @@ fn lifecycle_identity<'a>(params: &'a Value, previous: &'a Value) -> Result<(&'s
         .map(|v| v.as_str().ok_or("Node kind must be custom or agent"))
         .transpose()?.unwrap_or(inferred);
     match kind {
-        "agent" if matches!(provider, Some("claude" | "codex" | "opencode" | "pi")) => Ok(("agent", provider)),
-        "custom" if !matches!(provider, Some("claude" | "codex" | "opencode" | "pi" | "shell")) =>
+        "agent" if provider.is_some_and(is_agent_provider) => Ok(("agent", provider)),
+        "custom" if !provider.is_some_and(|p| p == "shell" || is_agent_provider(p)) =>
             Ok(("custom", provider.filter(|p| *p != "adapter"))),
-        _ => Err("Choose kind custom with an optional provider, or kind agent with Claude/Codex/OpenCode".into()),
+        _ => Err("Choose kind custom with an optional provider, or kind agent with claude, codex, opencode, pi or antigravity".into()),
     }
 }
 fn record_status(node: &mut Value, limit: usize) {
@@ -224,8 +336,17 @@ pub(crate) fn event_key(event: &Value) -> String {
         &json!({"from":event["source"],"from_port":event["source_port"],"to":event["target"],"to_port":event["target_port"]}),
     )
 }
+/// The ports a node's manifest advertises. A custom node's manifest is
+/// authoritative even when empty; an empty one on an agent (for example a
+/// manifest restored before its provider was known) yields to built-in ports.
+fn manifest_ports(node: &Value, output: bool) -> Option<&Vec<Value>> {
+    let manifest = &node["manifest"];
+    let empty = ["inputs", "outputs"].iter().all(|d| manifest[*d].as_array().is_none_or(Vec::is_empty));
+    if empty && !is_custom_node(node) { return None; }
+    manifest[if output { "outputs" } else { "inputs" }].as_array()
+}
 fn ports(node: &Value, output: bool) -> Vec<Value> {
-    if let Some(ports) = node["manifest"][if output { "outputs" } else { "inputs" }].as_array() {
+    if let Some(ports) = manifest_ports(node, output) {
         return ports.clone();
     }
     graffitty_protocol::graph::builtin_ports(string(node,"provider"), output).into_iter()
@@ -241,7 +362,7 @@ fn port(node: &Value, output: bool, name: &str) -> Result<Value> {
         .find(|p| p["id"] == name)
         .ok_or_else(|| "Choose an advertised port".into())
 }
-use graffitty_protocol::graph::normalize_manifest as manifest;
+use graffitty_protocol::graph::{is_agent_provider, normalize_manifest as manifest};
 
 impl Default for Graph {
     fn default() -> Self { Self::with_settings(NodeSettings::default()) }
@@ -259,9 +380,10 @@ impl Graph {
             receipts: Vec::new(), runs: HashMap::new(), run_limits: HashMap::new(),
             default_run_limit: settings.run_messages, journal: crate::graph_journal::Journal::with_limits(settings.delivery_history, settings.delivery_transitions),
             settings,
-            revision: 0, notification_revision: 0, seen: HashMap::new(), contexts: HashMap::new(),
+            revision: 0, notification_revision: 0, seen: HashMap::new(), codex_prompts: HashMap::new(), contexts: HashMap::new(),
             next_stop_at: None, expired_deadlines: HashMap::new(),
             timed_out_status: HashMap::new(), codex_turn_runs: HashMap::new(), pushing: HashSet::new(),
+            failed_scans: HashMap::new(),
         }
     }
 }
@@ -288,6 +410,11 @@ impl Graph {
     /// The server is pushing this event to its native receiver. graph.take
     /// leaves it alone until `push_finished`, so it is never delivered twice.
     pub fn push_started(&mut self, event_id: &str) { self.pushing.insert(event_id.to_owned()); }
+    /// Only unsent work can be replayed after a live handover. A worker
+    /// awaiting a reply may already have delivered its event.
+    pub fn awaiting_delivery(&self, id: &str) -> bool {
+        !self.pushing.contains(id) && !self.native_pending(id) && !self.cancellation_requested(id)
+    }
     pub fn push_finished(&mut self, event_id: &str) { self.pushing.remove(event_id); }
     /// Say why a message still queued here is not being sent; never over a
     /// cancellation or a delivery already under way.
@@ -300,6 +427,7 @@ impl Graph {
         // A late provider reply can settle its worker after the user cleared history.
         if self.journal.contains(string(event, "event_id")) {
             self.record_delivery(event, status, pending);
+            self.notification_revision = self.notification_revision.wrapping_add(1);
         }
     }
     pub fn delivery_prompt(&self, event: &Value) -> String {
@@ -326,11 +454,16 @@ impl Graph {
     /// otherwise. Counting held events keeps parallel handlers from
     /// overwriting each other. A stopped node stays offline unless it failed.
     fn settle_custom_nodes(&mut self) {
+        let nodes = &self.nodes;
+        self.failed_scans.retain(|key, _| nodes.get(key).is_some_and(is_custom_node));
         for (key, node) in self.nodes.iter_mut().filter(|(_, node)| is_custom_node(node)) {
             let queue = self.queues.get(key).map_or(&[][..], Vec::as_slice);
             let held = self.held.entry(key.clone()).or_default();
-            held.retain(|id| queue.iter().any(|event| event["event_id"] == id.as_str()));
-            let status = if queue.iter().any(|event| event["progress"]["status"] == "failed") { "error" }
+            if !held.is_empty() {
+                held.retain(|id| queue.iter().any(|event| event["event_id"] == id.as_str()));
+            }
+            let failed = self.failed_scans.entry(key.clone()).or_default().any_failed(queue);
+            let status = if failed { "error" }
                 else if node["status"] == "offline" { continue }
                 else if held.is_empty() { "idle" } else { "busy" };
             if node["status"] == status { continue; }
@@ -490,7 +623,7 @@ impl Graph {
         if inbox {
             // A gft node is not a native-provider process. Ignore shell scans,
             // but allow a subsequently launched real provider to replace it.
-            if !["codex", "claude", "opencode", "pi"].contains(&string(state, "provider"))
+            if !is_agent_provider(string(state, "provider"))
                 || state["status"] == "offline"
                 || state["pid"].as_i64().is_none_or(|pid| Some(pid) == node["pid"].as_i64() && !replaced) {
                 return discovered;
@@ -535,6 +668,7 @@ impl Graph {
             ((stopped_without_success && (current_prompt || prompt_turn.is_none()) && (turn_changed || !had_turn_baseline)) ||
              (turn_changed && matches!(previous_turn["status"].as_str(), Some("failed" | "interrupted")) && state["status"] == "busy"));
         if replaced || found.get("status").is_some_and(|status| status == "offline") {
+            node.as_object_mut().unwrap().remove("model");
             node.as_object_mut().unwrap().remove("transcript_path");
         }
         if replaced {
@@ -571,7 +705,14 @@ impl Graph {
         found.remove("status_at");
         let stopped_without_completion = stopped_without_success && found.contains_key("status") && state["provider"] == "codex"
             && (!had_turn_baseline || turn_changed || previous["status"] == "busy" || previous["status"] == "waiting");
+        // A scan may name the thread's own model. Keep only a plain ID; an
+        // unusable one leaves the model reported by hooks unchanged.
+        let model = found.remove("model");
         node.as_object_mut().unwrap().extend(found);
+        if let Some(id) = model.as_ref().and_then(model_id) {
+            node["model"] = json!(id);
+        }
+        let reclaimed_program = reclaim_offline_with_program(node);
         if current_prompt && turn["status"] == "completed" && state["status"] == "idle" {
             node.as_object_mut().unwrap().remove("codex_prompt_turn");
         }
@@ -584,9 +725,9 @@ impl Graph {
             && turn["status"] == "completed" && matches!(previous["status"].as_str(), Some("busy" | "waiting")) {
             node.as_object_mut().unwrap().remove("attention");
         } else {
-            attention::update(node, string(&previous, "status"), replaced);
+            attention::update(node, string(&previous, "status"), replaced || reclaimed_program);
         }
-        if ["codex", "claude", "opencode", "pi"].contains(&string(node, "provider")) { record_status_at(node, self.settings.status_history, observed_at.as_deref()); }
+        if reclaimed_program || is_agent_provider(string(node, "provider")) { record_status_at(node, self.settings.status_history, observed_at.as_deref()); }
         let waiting = node["status"] == "waiting";
         attention::record_change(&self.activity_clock, node, &previous);
         if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
@@ -635,7 +776,8 @@ impl Graph {
         // A record re-sent unchanged is not news: it cannot end a newer hook's turn.
         let own_report = node["status"] != "offline" && program_word(node).is_some()
             && node["program_status"] != previous["program_status"];
-        if !own_report && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
+        let reclaimed = reclaim_offline_with_program(node);
+        if !own_report && !reclaimed && !matches!(node["status"].as_str(), Some("unintegrated" | "unknown")) && node["status_source"] != "program" {
             attention::record_change(&self.activity_clock, node, &previous);
             if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
             return;
@@ -650,27 +792,34 @@ impl Graph {
         });
         if word.is_none() {
             node.as_object_mut().unwrap().remove("status_source");
-        } else if !own_report || matches!(previous["status"].as_str(), None | Some("unintegrated" | "unknown")) {
+        } else if reclaimed || !own_report || matches!(previous["status"].as_str(), None | Some("unintegrated" | "unknown")) {
             // Without hook status, the record drives the node until it clears.
             node["status_source"] = json!("program");
         }
         record_status(node, self.settings.status_history);
         let previous_app = string(&previous["program_status"], "app");
         let app = string(&node["program_status"], "app");
-        let replaced = !previous_app.is_empty() && !app.is_empty() && previous_app != app;
+        let replaced = reclaimed || (!previous_app.is_empty() && !app.is_empty() && previous_app != app);
         attention::update(node, string(&previous, "status"), replaced);
         attention::record_change(&self.activity_clock, node, &previous);
         if *node != previous { self.notification_revision = self.notification_revision.wrapping_add(1); }
-        if previous["status"] != "waiting" && node["status"] == "waiting" && node["provider"] == "claude" && node["program_status"]["app"] == "claude-code" {
+        // Antigravity may state a permission prompt only here. A hook for the
+        // same prompt finds the node already waiting and sends nothing more.
+        let reports_waiting = (node["provider"] == "claude" && node["program_status"]["app"] == "claude-code")
+            || (node["provider"] == "antigravity" && own_report);
+        if previous["status"] != "waiting" && node["status"] == "waiting" && reports_waiting {
             let _ = self.enqueue_lifecycle(&format!("t{id}"), "waiting", &json!({}), previous["run_id"].clone(), None);
         }
     }
     pub fn remove(&mut self, id: u64) {
         let key = format!("t{id}");
         self.nodes.remove(&key);
+        self.seen.remove(&key);
+        self.codex_prompts.remove(&key);
         self.codex_turn_runs.remove(&key);
         self.timed_out_status.remove(&key);
         self.clear_queue(&key);
+        self.journal.remove_details_for_node(&key);
         self.inbox_generations.remove(&key);
         self.contexts.remove(&key);
         self.edges.retain(|_, e| e["from"] != key && e["to"] != key);
@@ -707,6 +856,7 @@ impl Graph {
             if let Some(status) = self.timed_out_status.remove(key) { target.timed_out_status.insert(key.clone(), status); }
             if let Some(context) = self.contexts.remove(key) { target.contexts.insert(key.clone(), context); }
             if let Some(seen) = self.seen.remove(key) { target.seen.insert(key.clone(), seen); }
+            if let Some(prompts) = self.codex_prompts.remove(key) { target.codex_prompts.insert(key.clone(), prompts); }
             if let Some(queue) = self.queues.remove(key) {
                 target.queues.entry(key.clone()).or_default().extend(queue);
             }
@@ -738,7 +888,29 @@ impl Graph {
             "message":format!("No current Read connection from {source} to {caller}. Earlier graph instructions may be stale. Stop this attempt; do not recreate the edge to bypass removal. Run `gft graph adjacent` for live permissions. Once reconnected with Read, retry the same command; no session restart is needed."),
             "adjacent":self.adjacent(caller)})
     }
+    /// The graph as topology carries it, its delivery journal included.
     pub fn snapshot(&self) -> Value {
+        self.snapshot_with(self.journal_snapshot())
+    }
+    /// [`Graph::snapshot`] with `"journal": null`, for a caller comparing it
+    /// with the last one sent: the journal goes by [`Graph::journal_stamp`]
+    /// instead. Setting `"journal"` to [`Graph::journal_snapshot`] gives
+    /// `snapshot()` exactly, in the same key order.
+    pub fn snapshot_without_journal(&self) -> Value {
+        self.snapshot_with(Value::Null)
+    }
+    /// The delivery journal as [`Graph::snapshot`] carries it.
+    pub fn journal_snapshot(&self) -> Value {
+        self.journal.snapshot("", &self.edges)
+    }
+    /// Changes with every journal change, and differs for every journal this
+    /// process creates (a replaced, restored or transferred graph). Runtime
+    /// only: never saved or sent.
+    pub fn journal_stamp(&self) -> u64 {
+        self.journal.stamp()
+    }
+    fn snapshot_with(&self, journal: Value) -> Value {
+        let codex = self.journal.codex_counts();
         let nodes: Vec<_> = self
             .nodes
             .iter()
@@ -759,8 +931,9 @@ impl Graph {
                 }
                 node["node"] = json!(key);
                 node["pane"] = json!(key);
-                node["queued"] = json!(self.queues.get(key).map_or(0, Vec::len));
-                if node.get("manifest").is_none() && !ports(value, true).is_empty() {
+                node["queued"] = json!(self.queues.get(key).map_or(0, Vec::len)
+                    + codex.get(key.as_str()).copied().unwrap_or_default());
+                if manifest_ports(value, true).is_none() && !ports(value, true).is_empty() {
                     node["manifest"] =
                         json!({"inputs":ports(value,false),"outputs":ports(value,true)});
                     if value["transport"] == "inbox" {
@@ -801,10 +974,58 @@ impl Graph {
                 )
             })
             .collect();
+        // Built in place: `json!` would serialize each part, the journal too,
+        // into a second copy.
         let mut snapshot = self.budgets();
-        snapshot.as_object_mut().unwrap().extend(json!({"nodes":nodes,"edges":self.edges.values().collect::<Vec<_>>(),"receipts":self.receipts,"queues":queues,"revision":self.revision,"journal":self.journal.snapshot("")}).as_object().unwrap().clone());
+        let parts = snapshot.as_object_mut().unwrap();
+        parts.insert("nodes".into(), Value::Array(nodes));
+        parts.insert("edges".into(), Value::Array(self.edges.values().cloned().collect()));
+        parts.insert("receipts".into(), Value::Array(self.receipts.clone()));
+        parts.insert("queues".into(), Value::Object(queues.into_iter().map(|(key, queue)| (key.clone(), Value::Array(queue))).collect()));
+        parts.insert("revision".into(), json!(self.revision));
+        parts.insert("journal".into(), journal);
         snapshot
     }
+    /// Restore tracking after holder adoption. Wiring was validated and assigned
+    /// new revisions. The provider owns the message, so never enqueue it here.
+    pub fn resume_codex_delivery(&mut self, event: &mut Value, confirmed: bool) -> bool {
+        let Some(edge) = self.edges.get(&event_key(event)) else { return false; };
+        event["edge_revision"] = edge["revision"].clone();
+        if !self.allowed(event) || self.journal.contains(string(event, "event_id")) { return false; }
+        self.journal.record(event, if confirmed { "queued in Codex" } else { "queue acceptance unconfirmed" }, true);
+        self.notification_revision = self.notification_revision.wrapping_add(1);
+        true
+    }
+    /// Restore an unsent queued event after holder adoption, rebinding its
+    /// edge revision and registering it in the delivery journal.
+    pub fn restore_pending_event(&mut self, target: &str, mut event: Value) -> bool {
+        let id = string(&event, "event_id");
+        if id.is_empty()
+            || event["target"] != target
+            || !self.nodes.contains_key(target)
+            || !self.nodes.contains_key(string(&event, "source"))
+            || self.journal.contains(id)
+        {
+            return false;
+        }
+        let Some(edge) = self.edges.get(&event_key(&event)).filter(|edge| {
+            edge["from"] == event["source"]
+                && edge["to"] == event["target"]
+                && edge["from_port"] == event["source_port"]
+                && edge["to_port"] == event["target_port"]
+        }) else {
+            return false;
+        };
+        event["edge_revision"] = edge["revision"].clone();
+        if !self.allowed(&event) {
+            return false;
+        }
+        self.journal.record(&event, "queued in Graffitty", true);
+        self.queues.entry(target.to_owned()).or_default().push(event);
+        self.notification_revision = self.notification_revision.wrapping_add(1);
+        true
+    }
+
     pub fn allowed(&self, event: &Value) -> bool {
         self.allowed_at(event, now())
     }
@@ -859,6 +1080,7 @@ impl Graph {
         self.expire_at(now());
     }
     fn expire_at(&mut self, now: f64) {
+        self.journal.expire_details_at(now);
         for (key, node) in &mut self.nodes {
             if node["transport"] == "inbox" && node["status"] != "offline"
                 && node["heartbeat_at"].as_f64().is_some_and(|at| now - at > 15.0) {
@@ -926,7 +1148,18 @@ impl Graph {
         turn: bool,
         checkpoint: Option<u64>,
     ) -> Result<Value> {
-        if expired(edge, now()) {
+        self.enqueue_at(edge, params, content, turn, checkpoint, now())
+    }
+    fn enqueue_at(
+        &mut self,
+        edge: &Value,
+        params: &Value,
+        content: Option<&Value>,
+        turn: bool,
+        checkpoint: Option<u64>,
+        at: f64,
+    ) -> Result<Value> {
+        if expired(edge, at) {
             return Err(STOP_TIME_ERROR.into());
         }
         let target = string(edge, "to");
@@ -959,7 +1192,10 @@ impl Graph {
         {
             return Ok(json!({"status":"filtered"}));
         }
-        let mut event = json!({"type":if turn{"turn.completed"}else{"message"},"kind":params.get("kind").cloned().unwrap_or_else(|| json!(if turn { "turn.completed" } else { "message" })),"source":edge["from"],"target":edge["to"],"source_port":edge["from_port"],"target_port":edge["to_port"],"edge_revision":edge["revision"],"event_id":uuid(),"run_id":run,"text":text,"payload":params["payload"],"content":params.get("content").cloned().unwrap_or(json!([])),"renderings":params.get("renderings").cloned().unwrap_or(json!({})),"sessions":params.get("sessions").cloned().unwrap_or(json!([])),"outcome":params.get("outcome").cloned().unwrap_or(json!("")),"created":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()});
+        let mut event = json!({"type":if turn{"turn.completed"}else{"message"},"kind":params.get("kind").cloned().unwrap_or_else(|| json!(if turn { "turn.completed" } else { "message" })),"source":edge["from"],"target":edge["to"],"source_port":edge["from_port"],"target_port":edge["to_port"],"edge_revision":edge["revision"],"event_id":uuid(),"run_id":run,"text":text,"payload":params["payload"],"content":params.get("content").cloned().unwrap_or(json!([])),"renderings":params.get("renderings").cloned().unwrap_or(json!({})),"sessions":params.get("sessions").cloned().unwrap_or(json!([])),"outcome":params.get("outcome").cloned().unwrap_or(json!("")),"created":at});
+        if let Some(agent) = self.nodes.get(string(edge, "from")).and_then(source_agent) {
+            event["source_agent"] = json!(agent);
+        }
         if params.get("sessions").is_some() { event["shared_sessions"] = json!(true); }
         if params.get("sessions").is_none() {
             if let Some(source) = self.nodes.get(string(edge, "from")) {
@@ -971,7 +1207,7 @@ impl Graph {
                     if let Some(provider) = source.get("provider").filter(|p| !p.is_null()) {
                         reference["provider"] = provider.clone();
                     }
-                    if !path.is_empty() && self.can_read(string(edge,"from"),target) {
+                    if !path.is_empty() && self.can_read_at(string(edge,"from"),target,at) {
                         reference["path"] = json!(path);
                         if let Some(end) = checkpoint.or_else(|| std::fs::metadata(path).ok().map(|m| m.len())) {
                             reference["checkpoint"] = json!({"byte_offset":end});
@@ -1008,7 +1244,7 @@ impl Graph {
     pub fn dispatch(&mut self, id: u64, method: &str, p: &Value) -> Result<Value> {
         let result = self.dispatch_inner(id, method, p);
         self.settle_custom_nodes();
-        if result.is_ok() && !matches!(method, "agent.seen" | "agent.heartbeat" | "graph.adjacent" | "graph.list" | "graph.read" | "graph.inbox" | "graph.take") {
+        if result.is_ok() && !matches!(method, "agent.seen" | "agent.heartbeat" | "graph.adjacent" | "graph.list" | "graph.queue" | "graph.queue.message" | "graph.read" | "graph.inbox" | "graph.take") {
             self.notification_revision = self.notification_revision.wrapping_add(1);
         }
         result
@@ -1038,7 +1274,75 @@ impl Graph {
                 Ok(json!({"attention":node["attention"]}))
             }
             "graph.list" => Ok(self.snapshot()),
-            "graph.queue" => Ok(self.journal.snapshot(string(p, "edge"))),
+            "graph.queue" => Ok(self.journal.snapshot(string(p, "edge"), &self.edges)),
+            "graph.queue.message" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct QueueMessageRequest {
+                    from: String,
+                    from_port: String,
+                    to: String,
+                    to_port: String,
+                    created_revision: u64,
+                    event_id: String,
+                }
+                let req: QueueMessageRequest = serde_json::from_value(p.clone())
+                    .map_err(|_| "Invalid queue message request")?;
+                if req.from != key {
+                    return Err("Queue belongs to another source pane".into());
+                }
+                if req.event_id.is_empty()
+                    || req.from_port.is_empty()
+                    || req.to.is_empty()
+                    || req.to_port.is_empty()
+                {
+                    return Err("Invalid queue message request".into());
+                }
+                let edge = format!("{}/{}>{}/{}", req.from, req.from_port, req.to, req.to_port);
+                let Some(live_edge) = self.edges.get(&edge) else {
+                    return Err("Connection changed".into());
+                };
+                if live_edge["from"] != req.from
+                    || live_edge["from_port"] != req.from_port
+                    || live_edge["to"] != req.to
+                    || live_edge["to_port"] != req.to_port
+                    || live_edge["created_revision"].as_u64() != Some(req.created_revision)
+                {
+                    return Err("Connection changed".into());
+                }
+                let max_revision = live_edge["revision"].as_u64().unwrap_or(req.created_revision);
+                let at = now();
+                if let Some(detail) = self.journal.message_detail(
+                    &req.event_id,
+                    &req.from,
+                    &req.from_port,
+                    &req.to,
+                    &req.to_port,
+                    req.created_revision,
+                    max_revision,
+                    at,
+                ) {
+                    return Ok(detail);
+                }
+                if !self.journal.cancellation_requested(&req.event_id)
+                    && let Some(event) = self.queues.get(&req.to).and_then(|queue| {
+                        queue.iter().find(|event| {
+                            string(event, "event_id") == req.event_id
+                                && string(event, "source") == req.from
+                                && string(event, "source_port") == req.from_port
+                                && string(event, "target") == req.to
+                                && string(event, "target_port") == req.to_port
+                                && event["edge_revision"]
+                                    .as_u64()
+                                    .is_some_and(|r| r >= req.created_revision && r <= max_revision)
+                        })
+                    })
+                    && let Some(detail) = self.journal.format_message_detail(event)
+                {
+                    return Ok(detail);
+                }
+                Err("Message unavailable".into())
+            }
             "graph.queue.delete" => {
                 if p["from"] != key { return Err("Queue belongs to another source pane".into()); }
                 let edge = edge_key(p);
@@ -1047,15 +1351,24 @@ impl Graph {
                     return Err("Connection changed".into());
                 }
                 let pending = p["pending"].as_bool().ok_or("Missing queue selection")?;
-                let ids = match (p.get("event_ids"), p.get("all_count")) {
-                    (Some(ids), None) => Some(serde_json::from_value::<HashSet<String>>(ids.clone()).map_err(|_| "Invalid event IDs")?),
-                    (None, Some(count)) if count.as_u64().is_some_and(|n| n > 0) => None,
+                let ids = match (p.get("event_ids"), p.get("all_count"), p.get("all_token")) {
+                    (Some(ids), None, None) => {
+                        let selected = serde_json::from_value::<HashSet<String>>(ids.clone()).map_err(|_| "Invalid event IDs")?;
+                        self.journal.matching_ids(&edge, revision, pending, Some(&selected))
+                    }
+                    (None, Some(count), Some(token)) if count.as_u64().is_some_and(|n| n > 0) => {
+                        let current = self.journal.matching_ids(&edge, revision, pending, None);
+                        if count.as_u64() != Some(current.len() as u64)
+                            || token.as_str().is_none_or(|token| {
+                                token != crate::graph_journal::deletion_token(current.iter().map(String::as_str).collect())
+                            })
+                        {
+                            return Err("Queue changed. Review the list and try again.".into());
+                        }
+                        current
+                    }
                     _ => return Err("Select events or all".into()),
                 };
-                let ids = self.journal.matching_ids(&edge, revision, pending, ids.as_ref());
-                if p["all_count"].as_u64().is_some_and(|count| count != ids.len() as u64) {
-                    return Err("Queue changed. Review the list and try again.".into());
-                }
                 if pending {
                     let mut removed = HashSet::new();
                     if let Some(queue) = self.queues.get_mut(string(p, "to")) {
@@ -1116,6 +1429,10 @@ impl Graph {
             "agent.heartbeat" => {
                 if self.nodes[&key]["transport"] == "inbox" {
                     let node = self.nodes.get_mut(&key).unwrap();
+                    // Switching models alone must not complete a turn or change activity.
+                    if node["kind"] == "agent" && let Some(model) = p.get("model") {
+                        update_model(node, model);
+                    }
                     node["heartbeat_at"] = json!(now());
                     if let Some(status) = self.timed_out_status.remove(&key) {
                         node["status"] = status;
@@ -1151,6 +1468,13 @@ impl Graph {
                     || !["inbox", "native"].contains(&string(p, "transport"))) {
                     return Err("Choose inbox or native transport at SessionStart".into());
                 }
+                // Antigravity has no native delivery, and its shared server hosts
+                // several conversations: without both fields, messages would queue
+                // forever or reach the wrong conversation.
+                if provider.as_deref() == Some("antigravity") && p["event"] == "SessionStart"
+                    && (p["transport"] != "inbox" || string(p, "session_id").is_empty()) {
+                    return Err("Antigravity requires session_id and inbox transport at SessionStart".into());
+                }
                 if p.get("title").is_some_and(|v| v.as_str().is_none_or(|s| s.chars().count() > 200 || s.chars().any(char::is_control))) {
                     return Err("Invalid agent title".into());
                 }
@@ -1173,10 +1497,16 @@ impl Graph {
                 let replaced = home_transition || kind_changed || attention::identity_replaced(node, p);
                 let reconnect = starting && !replaced && ["pid", "session_id"].iter()
                     .any(|field| !p[*field].is_null() && p[*field] == node[*field]);
-                let resume_inbox = starting && kind == "custom" && is_custom_node(node) && p["resume_inbox"] == true;
+                let restored_custom = node["provider"] == "shell" && node["manifest"].is_object();
+                let resume_inbox = starting && kind == "custom" && (is_custom_node(node) || restored_custom) && p["resume_inbox"] == true;
                 if (replaced || starting && !reconnect) && !resume_inbox { self.clear_queue(&key); }
                 let node = self.nodes.get_mut(&key).unwrap();
                 let previous = node.clone();
+                if kind == "custom" || p["event"] == "SessionEnd" {
+                    node.as_object_mut().unwrap().remove("model");
+                } else if replaced || (starting && !reconnect) || p.get("model").is_some() {
+                    update_model(node, &p["model"]);
+                }
                 if replaced || p["event"] == "SessionEnd" {
                     node.as_object_mut().unwrap().remove("transcript_path");
                 }
@@ -1247,13 +1577,14 @@ impl Graph {
                 if reconnect && matches!(previous_status.as_str(), Some("busy" | "idle" | "waiting")) {
                     node["status"] = previous_status.clone();
                 }
+                let reclaimed_program = reclaim_offline_with_program(node);
                 let event = string(p, "event");
                 let failed = event == "Error" || (matches!(event, "Stop" | "AwaitingInput") && p["outcome"] == "error");
                 let interrupted = event == "Stop" && p["outcome"] == "interrupted";
                 if interrupted || (failed && node["status"] == "idle") {
                     node.as_object_mut().unwrap().remove("attention");
                 } else {
-                    attention::update(node, previous_status.as_str().unwrap_or(""), replaced || (starting && !reconnect));
+                    attention::update(node, previous_status.as_str().unwrap_or(""), replaced || (starting && !reconnect) || reclaimed_program);
                 }
                 attention::record_change(&self.activity_clock, node, &previous);
                 record_status(node, self.settings.status_history);
@@ -1265,11 +1596,16 @@ impl Graph {
                     node.as_object_mut().unwrap().remove("last_lifecycle_error");
                 }
                 if p["event"] == "UserPromptSubmit" {
-                    if node["transport"] == "inbox" {
-                        // Identical scripted replies in separate turns are distinct completions.
+                    if node["transport"] == "inbox" || node["provider"] == "claude" {
+                        // Claude hooks lack a turn ID. A new prompt starts a fresh
+                        // deduplication window even when the reply is identical.
                         self.seen.remove(&key);
                     }
-                    if node["provider"] != "opencode" && node["provider"] != "pi" {
+                    if node["provider"] == "codex" {
+                        *self.codex_prompts.entry(key.clone()).or_default() += 1;
+                    }
+                    // These integrations acknowledge each inbox event themselves.
+                    if !["opencode", "pi", "antigravity"].contains(&string(node, "provider")) {
                         self.journal.started(&key, string(p, "prompt"));
                     }
                     let header = string(p, "prompt").lines().next().unwrap_or("");
@@ -1306,8 +1642,21 @@ impl Graph {
                     }
                 } else if event == "Stop" && !interrupted {
                     // A user interrupt only returns the node to idle: it is
-                    // neither a completed turn nor an error.
-                    let signature = format!("{}:{}:{}", p["session_id"], p["completion_id"], p["text"]);
+                    // neither a completed turn nor an error. Codex hooks carry
+                    // no completion ID; its turn ID tells two turns that end
+                    // with the same reply apart, while a repeated hook for
+                    // one turn stays a single completion. Without a turn ID,
+                    // only a prompt hook in between marks a new turn.
+                    let codex = self.nodes[&key]["provider"] == "codex";
+                    let completion_id = match p.get("completion_id").filter(|id| !id.is_null()) {
+                        Some(id) => id.clone(),
+                        None => match p.get("turn_id").filter(|id| codex && !id.is_null()) {
+                            Some(turn) => turn.clone(),
+                            None if codex => json!({"prompt": self.codex_prompts.get(&key).copied().unwrap_or(0)}),
+                            None => Value::Null,
+                        },
+                    };
+                    let signature = format!("{}:{}:{}", p["session_id"], completion_id, p["text"]);
                     let mut completion = p.clone();
                     completion["run_id"] = self.nodes[&key]["run_id"].clone();
                     self.enqueue_completion(&key, &completion, signature, None, None)?;
@@ -1381,6 +1730,7 @@ impl Graph {
                 }
                 for id in matches {
                     self.edges.remove(&id);
+                    self.journal.remove_details_for_edge(&id);
                 }
                 self.revoke();
                 Ok(json!({"ok":true}))
@@ -1437,6 +1787,7 @@ impl Graph {
                     }
                     queue[index]["progress"] = p.clone();
                     queue[index]["progress"]["status"] = status.clone();
+                    self.failed_scans.remove(&key);
                 }
                 let status_text = status.as_str().unwrap_or("delivered");
                 if !self.journal.contains(string(&event, "event_id")) {
@@ -1507,7 +1858,8 @@ impl Graph {
                     }
                     output
                 };
-                let edges: Vec<_> = self
+                let at = now();
+                let mut edges: Vec<_> = self
                     .edges
                     .values()
                     .filter(|e| {
@@ -1515,7 +1867,7 @@ impl Graph {
                             && e["from_port"] == output["id"]
                             && e["send"] == true
                             && e["muted"] != true
-                            && (method == "graph.send" || !expired(e, now()))
+                            && (method == "graph.send" || !expired(e, at))
                             && (method != "graph.send" || e["to"] == p["to"])
                     })
                     .cloned()
@@ -1523,8 +1875,11 @@ impl Graph {
                 if edges.is_empty() {
                     return Err("No matching Send connection".into());
                 }
-                if method == "graph.send" && expired(&edges[0], now()) {
-                    return Err(STOP_TIME_ERROR.into());
+                if method == "graph.send" {
+                    edges.retain(|e| !expired(e, at));
+                    if edges.is_empty() {
+                        return Err(STOP_TIME_ERROR.into());
+                    }
                 }
                 let mut counts: HashMap<String, usize> = HashMap::new();
                 for edge in &edges {
@@ -1550,7 +1905,7 @@ impl Graph {
                 }
                 let mut events = vec![];
                 for edge in edges {
-                    events.push(self.enqueue(&edge, &params, content.as_ref(), false, None)?);
+                    events.push(self.enqueue_at(&edge, &params, content.as_ref(), false, None, at)?);
                 }
                 if method == "graph.send" {
                     Ok(events.remove(0))
@@ -1722,6 +2077,35 @@ mod tests {
         assert!(manifest(&json!({"inputs":[{"id":"in","line_style":"solid"}],"outputs":[]})).is_err());
     }
     #[test]
+    fn empty_agent_manifest_keeps_builtin_ports_and_custom_manifest_stays_authoritative() {
+        let mut g = Graph::default();
+        for id in 1..=3 {
+            g.add(id, format!("Node {id}"));
+        }
+        g.dispatch(1, "agent.event", &json!({"provider":"codex","event":"SessionStart","pid":1})).unwrap();
+        g.dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","pid":2})).unwrap();
+        g.dispatch(3, "agent.event", &json!({"provider":"adapter","event":"SessionStart","pid":3})).unwrap();
+        g.dispatch(3, "agent.register", &json!({"inputs":[],"outputs":[]})).unwrap();
+        // As restored from a checkpoint saved before the provider was known.
+        g.nodes.get_mut("t1").unwrap()["manifest"] = json!({"name":"","inputs":[],"outputs":[]});
+        let snapshot = g.snapshot();
+        let node = |key: &str| snapshot["nodes"].as_array().unwrap().iter().find(|n| n["node"] == key).unwrap().clone();
+        let ids = |ports: &Value| ports.as_array().unwrap().iter().map(|p| p["id"].clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&node("t1")["manifest"]["outputs"]), ["read", "send", "turn_completed", "waiting", "error"]);
+        assert_eq!(ids(&node("t1")["manifest"]["inputs"]), ["in"]);
+        assert!(ids(&node("t3")["manifest"]["outputs"]).is_empty());
+        assert!(ids(&node("t3")["manifest"]["inputs"]).is_empty());
+        let send = g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        assert_eq!(send["from_port"], "send");
+        let turn = g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","turn_completed":true})).unwrap();
+        assert_eq!(turn["from_port"], "turn_completed");
+        assert!(g.dispatch(2, "graph.connect", &json!({"from":"t2","to":"t3","send":true})).is_err());
+        assert!(g.dispatch(3, "graph.connect", &json!({"from":"t3","to":"t1","from_port":"out"})).is_err());
+        // Another pane's empty custom registration leaves the agent's wires intact.
+        g.dispatch(3, "agent.register", &json!({"inputs":[],"outputs":[]})).unwrap();
+        assert!(g.edges.contains_key("t1/send>t2/in") && g.edges.contains_key("t1/turn_completed>t2/in"));
+    }
+    #[test]
     fn connections_use_the_same_pane_ids_as_nodes() {
         let mut graph = Graph::default();
         for id in [1, 2] {
@@ -1818,6 +2202,83 @@ mod tests {
         assert_eq!(g.queues["t3"].len(), QUEUE_LIMIT);
         g.remove(1);
         assert!(g.queues["t2"].is_empty());
+    }
+
+    fn queued(ids: &[&str], failed: &[&str]) -> Vec<Value> {
+        ids.iter().map(|id| if failed.contains(id) {
+            json!({"event_id":id,"progress":{"status":"failed"}})
+        } else { json!({"event_id":id}) }).collect()
+    }
+
+    /// Appends scan only the tail; any removal, even with a later append,
+    /// rescans, so a removed failed event never keeps a node in error.
+    #[test]
+    fn failed_scan_counts_appends_and_detects_removals() {
+        let mut scan = FailedScan::default();
+        assert!(!scan.any_failed(&[]));
+        let mut queue = queued(&["a", "b"], &[]);
+        assert!(!scan.any_failed(&queue));
+        queue.extend(queued(&["c", "d"], &["c"]));
+        assert!(scan.any_failed(&queue));
+        assert_eq!((scan.scanned, scan.failed), (4, 1));
+        queue.remove(2);
+        queue.extend(queued(&["e"], &[]));
+        assert!(!scan.any_failed(&queue), "same length after removal still rescans");
+        queue.extend(queued(&["f"], &["f"]));
+        assert!(scan.any_failed(&queue));
+        queue.clear();
+        assert!(!scan.any_failed(&queue));
+        assert_eq!(scan.scanned, 0);
+    }
+
+    /// Error follows the queue through progress, appends, ack and external
+    /// removal, with the incremental scan in place of a full scan per emit.
+    #[test]
+    fn custom_node_error_tracks_failed_events_across_queue_changes() {
+        let mut g = setup();
+        g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","from_port":"out","to_port":"in"})).unwrap();
+        let ids: Vec<_> = (0..3).map(|n| g.dispatch(1, "graph.emit", &json!({"output":"out","payload":n})).unwrap()["events"][0]["event_id"].clone()).collect();
+        assert_ne!(g.nodes["t2"]["status"], "error");
+        g.dispatch(2, "graph.progress", &json!({"event_id":ids[1],"status":"failed","message":"handler failed"})).unwrap();
+        assert_eq!(g.nodes["t2"]["status"], "error");
+        g.dispatch(1, "graph.emit", &json!({"output":"out","payload":"later"})).unwrap();
+        assert_eq!(g.nodes["t2"]["status"], "error", "an append keeps the failed prefix");
+        g.dispatch(2, "graph.progress", &json!({"event_id":ids[1],"status":"pending","message":"retrying"})).unwrap();
+        assert_ne!(g.nodes["t2"]["status"], "error", "in-place progress drops the scan");
+        g.dispatch(2, "graph.progress", &json!({"event_id":ids[2],"status":"failed","message":"handler failed"})).unwrap();
+        assert_eq!(g.nodes["t2"]["status"], "error");
+        g.dispatch(2, "graph.ack", &json!({"event_id":ids[2]})).unwrap();
+        assert_ne!(g.nodes["t2"]["status"], "error");
+        g.dispatch(2, "graph.progress", &json!({"event_id":ids[0],"status":"failed","message":"handler failed"})).unwrap();
+        assert_eq!(g.nodes["t2"]["status"], "error");
+        g.queues.get_mut("t2").unwrap().retain(|event| event["event_id"] != ids[0]);
+        g.dispatch(1, "graph.emit", &json!({"output":"out","payload":"after removal"})).unwrap();
+        assert_ne!(g.nodes["t2"]["status"], "error", "an external removal is detected");
+    }
+
+    /// One emit over two wires into the same receiver queues two events with
+    /// distinct IDs, the uniqueness [`FailedScan`] relies on.
+    #[test]
+    fn fanout_to_one_receiver_queues_unique_ids_and_tracks_each_failure() {
+        let mut g = setup();
+        g.dispatch(2, "agent.register", &json!({"inputs":[{"id":"a"},{"id":"b"}],"outputs":[]})).unwrap();
+        for input in ["a", "b"] {
+            g.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","from_port":"out","to_port":input})).unwrap();
+        }
+        let events = g.dispatch(1, "graph.emit", &json!({"output":"out","payload":"x"})).unwrap()["events"].clone();
+        let ids: Vec<_> = events.as_array().unwrap().iter().map(|e| e["event_id"].clone()).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        let queued: HashSet<_> = g.queues["t2"].iter().map(|e| e["event_id"].to_string()).collect();
+        assert_eq!(queued.len(), g.queues["t2"].len());
+        for id in &ids {
+            g.dispatch(2, "graph.progress", &json!({"event_id":id,"status":"failed","message":"handler failed"})).unwrap();
+        }
+        assert_eq!(g.nodes["t2"]["status"], "error");
+        g.dispatch(2, "graph.ack", &json!({"event_id":ids[0]})).unwrap();
+        assert_eq!(g.nodes["t2"]["status"], "error", "the other wire's failure remains");
+        g.dispatch(2, "graph.ack", &json!({"event_id":ids[1]})).unwrap();
+        assert_ne!(g.nodes["t2"]["status"], "error");
     }
 
     fn send_edge() -> Value {
@@ -1982,6 +2443,165 @@ mod tests {
         g.dispatch(1, "graph.emit", &json!({"output":"out","payload":"new"}))
             .unwrap();
         assert_eq!(g.queues["t2"][0]["text"], "new");
+    }
+
+    #[test]
+    fn clearing_a_rearmed_deadline_prevents_old_timeout_from_cancelling_new_work() {
+        let mut g = setup();
+        let first_deadline = now() + 600.0;
+        let mut params = send_edge();
+        params["stop_at"] = json!(first_deadline);
+        let edge = g.dispatch(1, "graph.connect", &params).unwrap();
+        g.dispatch(
+            1,
+            "graph.emit",
+            &json!({"output":"out","payload":"waiting"}),
+        )
+        .unwrap();
+        assert_eq!(g.queues["t2"].len(), 1);
+
+        // Expire independently of frontend polling; the expired edge stays visible.
+        g.expire_at(first_deadline + 0.15);
+        assert!(g.queues["t2"].is_empty());
+        assert!(expired(&edge, first_deadline + 0.15));
+        assert_eq!(g.edges.len(), 1);
+        assert_eq!(g.next_stop_at, None);
+        let listed = g.dispatch(1, "graph.list", &json!({})).unwrap();
+        assert_eq!(listed["edges"].as_array().unwrap().len(), 1);
+        assert!(
+            listed["queues"]
+                .get("t2")
+                .is_none_or(|q| q.as_array().unwrap().is_empty())
+        );
+
+        // Rearm after expiry, then immediately clear stop_at = 0 before sending new work.
+        g.edges.get_mut(&edge_key(&edge)).unwrap()["stop_at"] = json!(now() - 1.0);
+        let rearmed_deadline = now() + 600.0;
+        params["stop_at"] = json!(rearmed_deadline);
+        let rearmed = g.dispatch(1, "graph.connect", &params).unwrap();
+        assert_ne!(rearmed["revision"], edge["revision"]);
+        assert_eq!(g.next_stop_at, Some(rearmed_deadline));
+
+        params["stop_at"] = json!(0);
+        let cleared = g.dispatch(1, "graph.connect", &params).unwrap();
+        assert!(cleared.get("stop_at").is_none());
+        assert_eq!(g.next_stop_at, None);
+
+        g.dispatch(
+            1,
+            "graph.emit",
+            &json!({"output":"out","payload":"resumed"}),
+        )
+        .unwrap();
+        g.expire_at(rearmed_deadline + 1.0);
+        let listed = g.dispatch(1, "graph.list", &json!({})).unwrap();
+        assert_eq!(g.queues["t2"].len(), 1);
+        assert_eq!(g.queues["t2"][0]["text"], "resumed");
+        assert_eq!(listed["queues"]["t2"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn handover_custom_node_resume_inbox_keeps_restored_queue() {
+        let mut original = Graph::default();
+        for id in [1, 2] {
+            original.add(id, format!("Pane {id}"));
+        }
+        original
+            .dispatch(1, "agent.event", &json!({"provider":"claude","event":"SessionStart","pid":1}))
+            .unwrap();
+        original
+            .dispatch(2, "agent.event", &json!({"kind":"custom","event":"SessionStart","pid":2,"resume_inbox":true,"transport":"inbox"}))
+            .unwrap();
+        original
+            .dispatch(2, "agent.register", &json!({"inputs":[{"id":"in"}],"outputs":[]}))
+            .unwrap();
+        original
+            .dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true}))
+            .unwrap();
+        original
+            .dispatch(1, "graph.send", &json!({"to":"t2","text":"keep-me"}))
+            .unwrap();
+        let wiring = original.owner_wiring().unwrap();
+        let event = original.queues["t2"][0].clone();
+
+        let adopt = || {
+            let mut adopted = Graph::default();
+            for id in [1, 2] {
+                adopted.add(id, format!("Pane {id}"));
+            }
+            let ids = adopted.nodes.keys().map(|k| (k.clone(), k.clone())).collect();
+            adopted.restore_checkpoint(&wiring, &ids).unwrap();
+            assert!(adopted.restore_pending_event("t2", event.clone()));
+            adopted
+        };
+
+        // Heartbeat reports lost transport; Session::recover replays SessionStart(resume_inbox: true).
+        let mut resumed = adopt();
+        assert_eq!(resumed.dispatch(2, "agent.heartbeat", &json!({})).unwrap()["transport"], Value::Null);
+        resumed
+            .dispatch(2, "agent.event", &json!({"kind":"custom","event":"SessionStart","pid":2,"resume_inbox":true,"transport":"inbox"}))
+            .unwrap();
+        assert_eq!(resumed.queues["t2"].len(), 1);
+        assert_eq!(resumed.queues["t2"][0]["text"], "keep-me");
+        assert_eq!(resumed.journal_snapshot()["pending"], 1);
+
+        // Without resume_inbox: true, the restored custom node still clears its queue.
+        let mut cleared = adopt();
+        cleared
+            .dispatch(2, "agent.event", &json!({"kind":"custom","event":"SessionStart","pid":2,"resume_inbox":false,"transport":"inbox"}))
+            .unwrap();
+        assert!(cleared.queues.get("t2").is_none_or(Vec::is_empty));
+        assert_eq!(cleared.journal_snapshot()["pending"], 0);
+
+        // A built-in agent taking over the restored pane still clears its queue.
+        let mut replaced = adopt();
+        replaced
+            .dispatch(2, "agent.event", &json!({"provider":"claude","event":"SessionStart","pid":3}))
+            .unwrap();
+        assert!(replaced.queues.get("t2").is_none_or(Vec::is_empty));
+    }
+
+    #[test]
+    fn graph_send_skips_expired_sibling_wires_and_preserves_atomicity() {
+        let mut g = setup();
+        g.dispatch(2, "agent.register", &json!({"inputs":[{"id":"a"},{"id":"b"}],"outputs":[]}))
+            .unwrap();
+        let edge_a = json!({"from":"t1","to":"t2","from_port":"out","to_port":"a"});
+        let mut edge_b = json!({"from":"t1","to":"t2","from_port":"out","to_port":"b","stop_at":now() - 1.0});
+        g.dispatch(1, "graph.connect", &edge_a).unwrap();
+        g.dispatch(1, "graph.connect", &edge_b).unwrap();
+
+        // edges[0] active, edges[1] expired: sends only to active wire without failing mid-loop.
+        let first = g
+            .dispatch(1, "graph.send", &json!({"to":"t2","text":"first-active"}))
+            .unwrap();
+        assert_eq!(first["status"], "queued");
+        assert_eq!(g.queues["t2"].len(), 1);
+        assert_eq!(g.queues["t2"][0]["target_port"], "a");
+        assert_eq!(g.journal_snapshot()["pending"], 1);
+
+        // edges[0] expired, edges[1] active: does not let expired edges[0] block active edges[1].
+        let mut expired_a = edge_a.clone();
+        expired_a["stop_at"] = json!(now() - 1.0);
+        g.dispatch(1, "graph.connect", &expired_a).unwrap();
+        edge_b["stop_at"] = json!(0);
+        g.dispatch(1, "graph.connect", &edge_b).unwrap();
+        let second = g
+            .dispatch(1, "graph.send", &json!({"to":"t2","text":"second-active"}))
+            .unwrap();
+        assert_eq!(second["status"], "queued");
+        assert_eq!(g.queues["t2"].len(), 1);
+        assert_eq!(g.queues["t2"][0]["target_port"], "b");
+
+        // All matching wires expired: returns STOP_TIME_ERROR and queues nothing.
+        edge_b["stop_at"] = json!(now() - 1.0);
+        g.dispatch(1, "graph.connect", &edge_b).unwrap();
+        assert_eq!(
+            g.dispatch(1, "graph.send", &json!({"to":"t2","text":"all-expired"}))
+                .unwrap_err(),
+            STOP_TIME_ERROR
+        );
+        assert!(g.queues["t2"].is_empty());
     }
 }
 

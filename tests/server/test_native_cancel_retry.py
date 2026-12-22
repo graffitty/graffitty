@@ -26,6 +26,14 @@ def write_json(path, value):
     staged.replace(path)
 
 
+def write_worker_launcher(shim, folder, binary):
+    shim.write_text("#!/bin/sh\n" +
+        'if [ "$1" = internal ] && [ "$2" = agent-worker ]; then\n' +
+        "exec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--worker", str(folder)]) + ' "$@"\nfi\n' +
+        "exec " + shlex.quote(str(binary)) + ' "$@"\n')
+    shim.chmod(0o755)
+
+
 def worker(folder, request):
     """Model two native queues and enforce the provider's current-thread check."""
     active = json.loads((folder / "active").read_text())
@@ -40,7 +48,7 @@ def worker(folder, request):
         result = {"turn_id":"turn","completion_checkpoint":70,"size":70,"last_message":"Queued answer"}
     elif op == "codex_queue":
         submission = "submission-" + request["event_id"]
-        write_json(folder / "A", [submission])
+        write_json(folder / active, [submission])
         result = {"queuedSubmission":{"id":submission}}
     elif op in ("codex_queue_status", "codex_cancel"):
         if request["target"]["session_id"] != active:
@@ -89,11 +97,7 @@ class NativeCancelRetryTests(unittest.TestCase):
                     # The owner uses its own executable path to start provider workers.
                     # Replace only the private path, once the real owner and PTYs are up.
                     shim = folder / "worker-launcher"
-                    shim.write_text("#!/bin/sh\n" +
-                        'if [ "$1" = internal ] && [ "$2" = agent-worker ]; then\n' +
-                        "exec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--worker", str(folder)]) + ' "$@"\nfi\n' +
-                        "exec " + shlex.quote(str(binary)) + ' "$@"\n')
-                    shim.chmod(0o755)
+                    write_worker_launcher(shim, folder, binary)
                     shim.replace(private_cli)
 
                     def operations(name):

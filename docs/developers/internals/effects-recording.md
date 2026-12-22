@@ -1,11 +1,11 @@
-# Record a terminal effect
+# Record a Godot terminal effect
 
-Record the real app with `videos/effects/recording/record.py`.
+Record the Godot regression app with `videos/effects/recording/record.py`.
 Use a new output directory for each take.
 
 ## Prepare
 
-You need Godot 4.7 with the built native extension and imported assets,
+You need Godot 4.8 with the built native extension and imported assets,
 a working GPU/display, Podman, FFmpeg with `libsvtav1`, and FFprobe.
 Run the app once before recording. Headless rendering cannot record these effects.
 

@@ -53,7 +53,11 @@ static void pollServerControl() {
         NSString *method = message[@"method"];
         NSDictionary *params = message[@"params"] ?: @{};
         int windowId = [params[@"windowId"] isKindOfClass:NSNumber.class] ? [params[@"windowId"] intValue] : 0;
-        if ([method isEqual:@"Graffitty.registerWindow"]) {
+        if ([method isEqual:@"Browser.close"] && message[@"id"] && !message[@"sessionId"]) {
+            // An owner shutdown must bypass the window guard that hides the last tab.
+            serverReply(@{@"id":message[@"id"], @"result":@{}});
+            if (!ending) closeAll();
+        } else if ([method isEqual:@"Graffitty.registerWindow"]) {
             NSString *endpoint = params[@"endpoint"];
             bool exists = false;
             for (NSDictionary *tab in tabSnapshot)

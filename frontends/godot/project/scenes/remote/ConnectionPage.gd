@@ -80,6 +80,8 @@ func _ready() -> void:
 	back.pressed.connect(func(): canceled.emit())
 	footer_actions.add_child(back)
 	scroll.resized.connect(_resize_content)
+	if OS.has_feature("ios"):
+		scroll.resized.connect(reveal_focus, CONNECT_DEFERRED)
 	scroll.get_v_scroll_bar().visibility_changed.connect(_resize_content)
 	get_viewport().size_changed.connect(_resize_content)
 	_resize_content()

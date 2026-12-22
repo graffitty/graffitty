@@ -113,6 +113,7 @@ func prepare_keyboard_open() -> void:
 	queue_update()
 
 func prepare_keyboard_close() -> void:
+	if ios and is_inside_tree(): get_tree().call_group(&"ios_form_editors", &"dismiss")
 	# Explicit dismissal must release the workspace and floating controls even
 	# while Android's asynchronous height measurement still describes the IME.
 	recovering = true
@@ -193,17 +194,18 @@ func update_inset(next: float) -> void:
 	get_tree().call_group(&"floating_controls", &"set_bottom_inset", next + extra)
 	get_tree().call_group(&"keyboard_safe_windows", &"set_bottom_inset", next)
 	if is_instance_valid(manager.get("dictation")): manager.dictation.set_bottom_inset(next + extra)
+	var inside_safe_area := maxf(0, next + manager.offset_bottom)
 	if is_instance_valid(keybar):
 		if keybar.visible and not show_keys: keybar.clear_modifiers()
 		keybar.visible = show_keys
-		keybar.offset_bottom = -next
-		keybar.offset_top = -next - extra
+		keybar.offset_bottom = -inside_safe_area
+		keybar.offset_top = -inside_safe_area - extra
 		keybar.update_host()
-	if next != inset or next_host != host or (is_instance_valid(next_host) and not is_equal_approx(next_host.layout_root.offset_bottom, -next - extra)):
+	if next != inset or next_host != host or (is_instance_valid(next_host) and not is_equal_approx(next_host.layout_root.offset_bottom, -inside_safe_area - extra)):
 		inset = next
 		host = next_host
 		if is_instance_valid(host) and host.layout_root != null:
-			host.layout_root.offset_bottom = -inset - extra
+			host.layout_root.offset_bottom = -inside_safe_area - extra
 			if host.workspace_view != null:
 				var toolbar: Control = host.workspace_view.toolbar
 				toolbar.visible = inset <= 0.0 and toolbar.get_child_count() > 0
@@ -227,8 +229,9 @@ func update_inset(next: float) -> void:
 					_hide_keyboard()
 	visible_dialogs = current_dialogs
 	for page: Control in [manager.dialog, manager.chooser]:
-		if not is_equal_approx(page.offset_bottom, -inset):
-			page.offset_bottom = -inset
+		var bottom := -inside_safe_area
+		if not is_equal_approx(page.offset_bottom, bottom):
+			page.offset_bottom = bottom
 			if page.visible and inset > 0.0: page.reveal_focus.call_deferred()
 
 func _reveal_dialog_focus(window: Window) -> void:

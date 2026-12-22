@@ -31,7 +31,7 @@ func run() -> void:
 	var monitor := preload("res://scenes/PaneStatusDialog.gd").find(host)
 	var original_size: Vector2i = monitor.size
 	await process_frame
-	check(monitor.load_error.is_empty() and monitor.size == original_size and "readout" in monitor.view.hit_keys(), "Monitor shows the panel readout without changing the user's monitor geometry")
+	check(monitor.load_error.is_empty() and monitor.size == original_size and ("compact" if monitor.compact else "readout") in monitor.view.hit_keys(), "Monitor shows the panel readout without changing the user's monitor geometry")
 	check(host.switch_world("test-custom"), "World with inherited header scene loads")
 	await create_timer(.3).timeout
 	pane = host.workspace_view.panes[key]

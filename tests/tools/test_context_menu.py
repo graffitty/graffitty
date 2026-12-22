@@ -148,11 +148,13 @@ int main(int argc, char **argv) {
                      "sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
         data = self.root / "data"
         env = {**os.environ, "XDG_DATA_HOME": str(data)}
-        # Verify bundle launcher discovery and its required Godot separator.
+        # Only explicit regression exports require the Godot separator.
         script = bundle / "tools/install_context_menu.py"
         subprocess.run([sys.executable, "-c", bootstrap, str(script)], env=env, check=True)
         helper = data / "graffitty/open-folder"
-        self.assertIn(shlex.join([str(launcher.resolve()), "--"]), helper.read_text())
+        self.assertIn(shlex.quote(str(launcher.resolve())) + ' --cwd=', helper.read_text())
+        subprocess.run([sys.executable, "-c", bootstrap, str(script), "--exported"], env=env, check=True)
+        self.assertIn(shlex.join([str(launcher.resolve()), "--"]) + ' --cwd=', helper.read_text())
         subprocess.run([sys.executable, "-c", bootstrap, str(script), "--uninstall"],
                        env=env, check=True)
         self.assertFalse(helper.exists())

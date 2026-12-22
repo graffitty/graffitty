@@ -14,7 +14,7 @@ Drag the gap between ALPHA and the right-hand branch to widen ALPHA. BETA and GA
 
 ## Resize and toggle
 
-Resize Graffitty from wide to tall and back. The main area must track the usable window width and height; tiled panes must refit without overlap and preserve the chosen column and row proportions. Pinch out: a border must show the main area with its new aspect ratio, with free surrounding space. Choose **View → Fit to Main Area**, then disable tiling through the replay helper for internal floating-layout coverage. Windows must remain at their visible positions and become freely movable. Turn it back on: they must tile again.
+Resize Graffitty from wide to tall and back. The main area must track the usable window width and height; tiled panes must refit without overlap and preserve the chosen column and row proportions. Pinch out: a border must show the main area with its new aspect ratio, with free surrounding space. Choose **View → Fit to Main View**, then disable tiling through the replay helper for internal floating-layout coverage. Windows must remain at their visible positions and become freely movable. Turn it back on: they must tile again.
 
 ## Preserve sessions
 

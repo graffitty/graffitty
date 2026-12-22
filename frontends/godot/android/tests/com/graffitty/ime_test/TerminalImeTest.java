@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -16,7 +17,7 @@ import org.godotengine.godot.GodotLib;
 
 /** Exercise real InputConnection dispatch, including SwiftKey's balanced Shift chords. */
 public final class TerminalImeTest extends Instrumentation {
-    public static final class EditorActivity extends Activity {}
+    public static final class EditorActivity extends com.graffitty.gpui.GraffittyActivity {}
     private TerminalIme ime;
     private EditText editor;
     private InputConnection connection;
@@ -51,6 +52,88 @@ public final class TerminalImeTest extends Instrumentation {
 
     private String preview() {
         return GodotLib.events.isEmpty() ? "" : (String) GodotLib.events.get(GodotLib.events.size() - 1)[2];
+    }
+
+    private int delCount() {
+        int count = 0;
+        for (Object[] event : GodotLib.events) {
+            if (event[3].equals(KeyEvent.KEYCODE_DEL)) count++;
+        }
+        return count;
+    }
+
+    private void checkBatchEdits() {
+        // Samsung Keyboard may clear or delete the composing span mid-batch
+        // before setting the revised syllable. Only changed streamed syllables
+        // should emit KEYCODE_DEL once endBatchEdit finishes.
+        InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+        GodotLib.events.clear();
+        input.setComposingText("안녕하", 1);
+        if (!remote().equals("안녕") || !preview().equals("하"))
+            throw new AssertionError("Batch Hangul setup failed: " + remote() + "/" + preview());
+        GodotLib.events.clear();
+        input.beginBatchEdit();
+        input.setComposingText("", 1);
+        input.setComposingText("안녀", 1);
+        input.endBatchEdit();
+        if (delCount() != 1 || !preview().equals("녀"))
+            throw new AssertionError("Batch Hangul clear+rewrite should emit 1 DEL and preview 녀, got "
+                + delCount() + " DELs, preview=" + preview());
+        for (Object[] event : GodotLib.events) {
+            if (!((String) event[1]).isEmpty())
+                throw new AssertionError("Batch Hangul revision must not re-send unchanged prefix: " + event[1]);
+        }
+        input.commitText("안녀", 1);
+
+        GodotLib.events.clear();
+        input.setComposingText("안녕하", 1);
+        GodotLib.events.clear();
+        input.beginBatchEdit();
+        input.deleteSurroundingText(3, 0);
+        input.setComposingText("안녀", 1);
+        input.endBatchEdit();
+        if (delCount() != 1 || !preview().equals("녀"))
+            throw new AssertionError("Batch Hangul deleteSurroundingText+rewrite should emit 1 DEL, got "
+                + delCount() + " DELs, preview=" + preview());
+        input.commitText("안녀", 1);
+
+        // Explicit Latin deletion and replacement inside a batch still emits DEL.
+        GodotLib.events.clear();
+        input.setComposingText("abc", 1);
+        input.beginBatchEdit();
+        input.deleteSurroundingText(1, 0);
+        input.finishComposingText();
+        input.commitText("d", 1);
+        input.endBatchEdit();
+        if (!remote().equals("abd") || delCount() != 1)
+            throw new AssertionError("Batch Latin delete+commit expected abd with 1 DEL, got "
+                + remote() + " (" + delCount() + " DELs)");
+
+        // Latin Backspace-via-setComposingText shortening + rewrite inside a batch still emits DEL.
+        GodotLib.events.clear();
+        input.setComposingText("abc", 1);
+        input.beginBatchEdit();
+        input.setComposingText("ab", 1);
+        input.setComposingText("abd", 1);
+        input.endBatchEdit();
+        if (!remote().equals("abd") || delCount() != 1)
+            throw new AssertionError("Batch Latin shorten+rewrite expected abd with 1 DEL, got "
+                + remote() + " (" + delCount() + " DELs)");
+        input.finishComposingText();
+
+        // Deleting past editor start inside a batch emits missing DELs before replacement text.
+        GodotLib.events.clear();
+        input.setComposingText("a", 1);
+        GodotLib.events.clear();
+        input.beginBatchEdit();
+        input.deleteSurroundingText(2, 0);
+        input.commitText("ab", 1);
+        input.endBatchEdit();
+        if (delCount() != 2 || GodotLib.events.size() < 3
+                || !GodotLib.events.get(0)[3].equals(KeyEvent.KEYCODE_DEL)
+                || !GodotLib.events.get(1)[3].equals(KeyEvent.KEYCODE_DEL)
+                || !GodotLib.events.get(2)[1].equals("ab"))
+            throw new AssertionError("Batch delete past start must emit missing DELs before replacement text");
     }
 
     private void checkKey(int index, int code, int modifiers) {
@@ -156,6 +239,57 @@ public final class TerminalImeTest extends Instrumentation {
             throw new AssertionError("Obsolete input connection delivered image content");
     }
 
+    private void checkDeactivateDiscardsComposition() {
+        InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+        String action = "com.graffitty.input.MODIFIERS";
+        Bundle hello = sharedCommand(1, "hello");
+        hello.putParcelable("reply", new android.os.ResultReceiver(null));
+        if (!input.performPrivateCommand(action, hello))
+            throw new AssertionError("Handshake rejected before deactivate");
+        input.setComposingText("한", 1);
+        GodotLib.events.clear();
+        GodotLib.modifierCommands.clear();
+        ime.deactivate();
+        if (editor.length() != 0)
+            throw new AssertionError("Deactivate must clear composing text");
+        if (input.finishComposingText() || input.commitText("글", 1))
+            throw new AssertionError("Deactivated connection must reject late IME commits");
+        input.closeConnection();
+        if (!GodotLib.events.isEmpty())
+            throw new AssertionError("Deactivate leaked composition events: " + GodotLib.events.size());
+        boolean sawBye = false;
+        for (Object[] command : GodotLib.modifierCommands) {
+            if ("bye".equals(command[3])) sawBye = true;
+        }
+        if (!sawBye)
+            throw new AssertionError("Deactivate must close the shared modifier channel");
+        ime.open(1);
+    }
+
+    private static void checkFieldPrivacy(EditorActivity activity) {
+        for (int variation : new int[] {InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_URI,
+                InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_FLAG_CAP_SENTENCES}) {
+            boolean secret = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            int kind = secret ? 1 : variation == InputType.TYPE_TEXT_VARIATION_URI ? 3 : 0;
+            EditText field = null;
+            for (int pass = 0; pass < 3; pass++) {
+                boolean masked = secret && pass != 1;
+                field = activity.probeField(kind, masked, field);
+                boolean hidden = field.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod;
+                if (hidden != masked || !"demo".contentEquals(field.getText()))
+                    throw new AssertionError("Reveal changed text or failed to toggle masking");
+                EditorInfo info = new EditorInfo();
+                InputConnection input = field.onCreateInputConnection(info);
+                if (input == null || ((info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0) != secret
+                        || ((info.inputType & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) != secret
+                        || (info.inputType & InputType.TYPE_MASK_VARIATION) != (variation & InputType.TYPE_MASK_VARIATION)
+                        || (info.imeOptions & EditorInfo.IME_MASK_ACTION) != EditorInfo.IME_ACTION_DONE)
+                    throw new AssertionError("Incorrect IME privacy for field " + variation + " pass " + pass);
+                input.closeConnection();
+            }
+        }
+    }
+
     @Override public void onStart() {
         Bundle result = new Bundle();
         Activity activity = null;
@@ -164,6 +298,8 @@ public final class TerminalImeTest extends Instrumentation {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Activity target = activity;
             runOnMainSync(() -> {
+                checkFieldPrivacy((EditorActivity)target);
+                ((EditorActivity)target).checkCoveredInput();
                 try { ime = new TerminalIme(target, 1); }
                 catch (Exception e) { throw new AssertionError(e); }
                 ime.open(1);
@@ -223,6 +359,39 @@ public final class TerminalImeTest extends Instrumentation {
             if (GodotLib.events.size() != 2 || !GodotLib.events.get(0)[1].equals("한"))
                 throw new AssertionError("Arrow must commit composition before moving");
             checkKey(1, KeyEvent.KEYCODE_DPAD_LEFT, 4);
+            for (String dots : new String[]{"ㆍㆍ", "ᆢ", "‥", "··"}) {
+                runOnMainSync(() -> {
+                    connection = editor.onCreateInputConnection(new EditorInfo());
+                    GodotLib.events.clear();
+                    for (String step : new String[]{"입", "입ㄴ", "입ㄹ", "입ㄹㆍ", "입ㄹ" + dots})
+                        connection.setComposingText(step, 1);
+                });
+                waitForIdleSync();
+                if (!remote().equals("입") || !preview().equals("ㄹ" + dots))
+                    throw new AssertionError("Cheonjiin sent the consonant before its vowel");
+                runOnMainSync(() -> {
+                    connection.setComposingText("입려", 1);
+                    connection.commitText("입력", 1);
+                });
+                waitForIdleSync();
+                if (!remote().equals("입력") || !preview().isEmpty())
+                    throw new AssertionError("Cheonjiin expected 입력, got " + remote());
+            }
+            runOnMainSync(() -> {
+                connection = editor.onCreateInputConnection(new EditorInfo());
+                GodotLib.events.clear();
+                for (String step : new String[]{"ㅈ", "지", "진", "진ㅅ", "짆"})
+                    connection.setComposingText(step, 1);
+            });
+            waitForIdleSync();
+            if (!remote().isEmpty() || !preview().equals("짆"))
+                throw new AssertionError("Samsung 10-key must keep 진 local during the consonant cycle");
+            runOnMainSync(() -> {
+                connection.setComposingText("진히", 1);
+                connection.commitText("진행", 1);
+            });
+            waitForIdleSync();
+            if (!remote().equals("진행")) throw new AssertionError("Expected 진행");
             // A keyboard that keeps the whole Korean word composing still
             // delivers each syllable as soon as the next one starts.
             runOnMainSync(() -> {
@@ -244,6 +413,43 @@ public final class TerminalImeTest extends Instrumentation {
             waitForIdleSync();
             if (!remote().equals("안녀 ") || !preview().isEmpty())
                 throw new AssertionError("Committing the word sends only the remainder; got " + remote() + "/" + preview());
+            runOnMainSync(() -> {
+                GodotLib.events.clear();
+                connection.setComposingText("안녕하", 1);
+                connection.commitText("안녀", 1);
+            });
+            waitForIdleSync();
+            if (!remote().equals("안녀") || !preview().isEmpty())
+                throw new AssertionError("Final commit must revise the streamed syllable: " + remote());
+            runOnMainSync(() -> {
+                GodotLib.events.clear();
+                connection.setComposingText("안녕하", 1);
+                connection.commitText("", 1);
+            });
+            waitForIdleSync();
+            if (!remote().isEmpty() || !preview().isEmpty())
+                throw new AssertionError("Empty commit must erase streamed Hangul syllables: " + remote());
+            runOnMainSync(() -> {
+                GodotLib.events.clear();
+                connection.setComposingText("안녕하", 1);
+                connection.setComposingText("hello", 1);
+                connection.finishComposingText();
+            });
+            waitForIdleSync();
+            if (!remote().equals("hello") || !preview().isEmpty())
+                throw new AssertionError("Latin composing replacement must erase streamed Hangul: " + remote());
+            runOnMainSync(() -> {
+                GodotLib.events.clear();
+                connection.setComposingText("안녕하", 1);
+                connection.setComposingText("安寧", 1);
+            });
+            waitForIdleSync();
+            if (!remote().isEmpty() || !preview().equals("安寧"))
+                throw new AssertionError("Hanja composing replacement must erase streamed Hangul and preview: " + remote() + "/" + preview());
+            runOnMainSync(() -> connection.commitText("安寧", 1));
+            waitForIdleSync();
+            if (!remote().equals("安寧") || !preview().isEmpty())
+                throw new AssertionError("Hanja commit after Hangul replacement failed: " + remote());
             runOnMainSync(() -> {
                 connection = editor.onCreateInputConnection(new EditorInfo());
                 GodotLib.events.clear();
@@ -269,10 +475,12 @@ public final class TerminalImeTest extends Instrumentation {
             if (GodotLib.events.size() != 2) throw new AssertionError("Ctrl+Enter and plain Enter must each emit once; got " + GodotLib.events.size());
             checkKey(0, KeyEvent.KEYCODE_ENTER, 1);
             checkKey(1, KeyEvent.KEYCODE_ENTER, 0);
+            runOnMainSync(this::checkBatchEdits);
             runOnMainSync(this::checkSharedModifiers);
             runOnMainSync(this::checkImageContent);
+            runOnMainSync(this::checkDeactivateDiscardsComposition);
             boolean actualKeyboard = SwiftKeyChannelTest.run(this, editor, ime);
-            result.putString("stream", "PASS: Shift navigation, 50 SwiftKey-style repeats, Hangul, Ctrl+Enter; shared modifier handshake, foreign callback rejection, state replies, duplicate rejection, 50 gesture repeats and connection cancellation"
+            result.putString("stream", "PASS: toast composition and modal input, Shift navigation, 50 SwiftKey-style repeats, Hangul, Ctrl+Enter; shared modifier handshake, foreign callback rejection, state replies, duplicate rejection, 50 gesture repeats and connection cancellation"
                 + (actualKeyboard ? "; actual SwiftKey connector negotiation, two-way state, repeat and stale-reply rejection" : "") + "\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable error) {

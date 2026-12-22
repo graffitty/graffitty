@@ -4,6 +4,8 @@ use crate::platform::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use crate::options::CheckpointCommand;
+use graffitty_workspace_core::checkpoint::summary_counts;
+use graffitty_protocol::spawn::CheckpointShell;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -67,15 +69,88 @@ fn running_contexts() -> Result<Vec<(String, String)>> {
     Ok(contexts)
 }
 
+/// List local owners across independent state directories. The runtime marker
+/// contains only a PID and path. Read credentials from the private descriptor and
+/// require its endpoint to belong to the runtime that advertised it.
+fn agent_owners() -> Result<Vec<(String, String)>> {
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    let mut owners = BTreeMap::new();
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name.strip_prefix("graffitty-core-") else { continue };
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let dir = entry.path();
+        let Ok(meta) = dir.symlink_metadata() else { continue };
+        if !meta.is_dir() { continue; }
+        #[cfg(unix)]
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            continue;
+        }
+        let marker = dir.join("agent-owner.json");
+        let Ok(meta) = marker.symlink_metadata() else { continue };
+        if !meta.is_file() || meta.len() > 16384 { continue; }
+        let Ok(bytes) = fs::read(marker) else { continue };
+        let Ok(owner) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let Some(pid) = owner["pid"].as_i64().filter(|pid| *pid > 0) else { continue };
+        if process(pid).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound
+            || cfg!(unix) && e.raw_os_error() == Some(libc::ESRCH)) { continue; }
+        let Some(path) = owner["descriptor"].as_str().map(Path::new) else { continue };
+        if !path.is_absolute() { continue; }
+        let Ok((endpoint, token)) = graffitty_graph_protocol::local_server_at(path) else { continue };
+        #[cfg(unix)]
+        let expected = format!("ipc://{}/session.sock", dir.display());
+        #[cfg(windows)]
+        let expected = format!(r"ipc://\\.\pipe\{name}");
+        if endpoint == expected {
+            owners.insert(endpoint, token);
+        }
+    }
+    Ok(owners.into_iter().collect())
+}
+
 pub fn discover_agent_context(thread_id: &str) -> Result<(String, String)> {
     uuid::Uuid::parse_str(thread_id)?;
-    let (endpoint, token) = crate::live_sessions::context()?;
-    let response = crate::call_context("agent.context", json!({"thread_id":thread_id}),
-        Duration::from_secs(30), Some((endpoint.clone(), token)));
-    let result = graffitty_graph_protocol::response("agent.context", response)?;
-    let token = result["token"].as_str().filter(|s| !s.is_empty())
-        .ok_or("Session server returned no pane capability")?;
-    Ok((endpoint, token.to_owned()))
+    let home = crate::agent_bridge::provider_home("codex").canonicalize()?;
+    let owners = agent_owners()?;
+    let params = json!({"thread_id":thread_id, "provider_home":home});
+    let replies = std::thread::scope(|scope| {
+        let jobs: Vec<_> = owners.into_iter().map(|(endpoint, token)| {
+            let params = params.clone();
+            scope.spawn(move || {
+                let reply = crate::call_context("agent.context", params,
+                    Duration::from_secs(30), Some((endpoint.clone(), token)));
+                (endpoint, reply)
+            })
+        }).collect();
+        jobs.into_iter().map(|job| job.join().expect("agent lookup")).collect::<Vec<_>>()
+    });
+    select_agent_context(replies)
+}
+
+/// Pick the one server that owns this thread. Any reply other than
+/// `unresolved_thread` (including an unreachable server) fails the lookup,
+/// so a message never goes to the wrong pane on another server.
+fn select_agent_context(replies: Vec<(String, Value)>) -> Result<(String, String)> {
+    let mut matches = Vec::new();
+    for (endpoint, reply) in replies {
+        if reply["error"]["code"] == "unresolved_thread" { continue; }
+        let result = graffitty_graph_protocol::response("agent.context", reply)?;
+        let token = result["token"].as_str().filter(|s| !s.is_empty())
+            .ok_or("Session server returned no pane capability")?;
+        matches.push((endpoint, token.to_owned()));
+    }
+    match matches.len() {
+        1 => Ok(matches.pop().unwrap()),
+        0 => Err("No live Graffitty pane matches this Codex home and thread. Resume the thread in its Graffitty pane.".into()),
+        n => Err(format!("Found {n} live Graffitty panes for this Codex home and thread across servers. Close duplicate clients before retrying.").into()),
+    }
 }
 
 pub fn discover_context() -> Result<(String, String)> {
@@ -262,16 +337,54 @@ pub(crate) struct Process {
     pub(crate) executable: String,
 }
 
+/// How Claude Code writes `procStart` on one platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcStartForm {
+    /// macOS `ps -o lstart=` text, matching `started`.
+    LstartText,
+    /// Linux `/proc/<pid>/stat` starttime clock ticks, matching `start_ticks`.
+    /// Claude's Linux build reads only `/proc` (no `ps` text fallback).
+    ProcTicks,
+    /// Windows creation time as a decimal FILETIME (100 ns since 1601),
+    /// matching `started` as read by `GetProcessTimes`.
+    Filetime,
+}
+
+#[cfg(windows)]
+const HOST_PROC_START_FORM: ProcStartForm = ProcStartForm::Filetime;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const HOST_PROC_START_FORM: ProcStartForm = ProcStartForm::ProcTicks;
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+const HOST_PROC_START_FORM: ProcStartForm = ProcStartForm::LstartText;
+
 /// Whether a provider's recorded process start names this process.
 ///
-/// Claude Code writes `procStart` per platform: `ps -o lstart=` text on macOS
-/// (matching `started`), and the raw `/proc` starttime ticks on Linux.
+/// The session registry is keyed by PID, so this exact birth-time comparison
+/// is what rejects a stale record left behind for a recycled PID.
 pub(crate) fn proc_start_matches(recorded: &str, p: &Process) -> bool {
+    proc_start_matches_in(HOST_PROC_START_FORM, recorded, p)
+}
+
+fn proc_start_matches_in(form: ProcStartForm, recorded: &str, p: &Process) -> bool {
     let recorded = recorded.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !recorded.is_empty() && recorded.bytes().all(|b| b.is_ascii_digit()) {
-        return recorded.parse::<u64>().ok().is_some_and(|ticks| Some(ticks) == p.start_ticks);
+    let number = |text: &str| {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    match form {
+        // Ticks only; a process read without ticks cannot match them.
+        ProcStartForm::ProcTicks => {
+            number(&recorded).is_some_and(|ticks| Some(ticks) == p.start_ticks)
+        }
+        ProcStartForm::LstartText => {
+            !recorded.is_empty() && number(&recorded).is_none() && recorded == p.started
+        }
+        // Exact 100 ns creation time; both sides must be plain decimal.
+        ProcStartForm::Filetime => {
+            number(&recorded).is_some_and(|time| number(&p.started) == Some(time))
+        }
     }
-    recorded == p.started
 }
 #[cfg(windows)]
 pub(crate) fn processes() -> HashMap<i64, Process> {
@@ -524,6 +637,13 @@ fn canonical_id(v: &Value) -> Option<String> {
     let id = uuid::Uuid::parse_str(s).ok()?.hyphenated().to_string();
     (id == s).then_some(id)
 }
+// A GUI launch can omit /usr/sbin from PATH. Losing the open rollout
+// makes the next checkpoint lose the agent's conversation.
+#[cfg(target_os = "macos")]
+pub(crate) const LSOF: &str = "/usr/sbin/lsof";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const LSOF: &str = "lsof";
+
 pub(crate) fn open_paths(pid: i64) -> Vec<PathBuf> {
     let proc = PathBuf::from(format!("/proc/{pid}/fd"));
     if let Ok(entries) = fs::read_dir(proc) {
@@ -531,7 +651,7 @@ pub(crate) fn open_paths(pid: i64) -> Vec<PathBuf> {
             .filter_map(|e| fs::read_link(e.ok()?.path()).ok())
             .collect();
     }
-    output("lsof", &["-n", "-P", "-Fn", "-p", &pid.to_string()])
+    output(LSOF, &["-n", "-P", "-Fn", "-p", &pid.to_string()])
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.strip_prefix("n/").map(|p| PathBuf::from(format!("/{p}"))))
@@ -551,6 +671,22 @@ fn locations(p: &Process, kind: &str) -> BTreeMap<String, String> {
             names.iter().filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?))).collect()
         })
 }
+// Process titles can be just "codex". Keep the actual provider image when available.
+fn agent_image(pid: i64, kind: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let path = {
+        let mut bytes = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let count = unsafe { libc::proc_pidpath(pid.try_into().ok()?, bytes.as_mut_ptr().cast(), bytes.len() as u32) };
+        if count <= 0 { return None; }
+        std::str::from_utf8(bytes.get(..count as usize)?).ok()?.trim_end_matches('\0').to_owned()
+    };
+    #[cfg(target_os = "linux")]
+    let path = fs::read_link(format!("/proc/{pid}/exe")).ok()?.into_os_string().into_string().ok()?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let path = { let _ = pid; String::new() };
+    (Path::new(&path).is_absolute() && agent_name(&path) == Some(kind)).then_some(path)
+}
+
 fn agent(p: &Process, claude: &mut HashMap<BTreeMap<String, String>, Option<Value>>) -> Value {
     let kind = agent_name(&p.executable).unwrap_or_default();
     let mut env = locations(p, kind);
@@ -661,7 +797,8 @@ fn agent(p: &Process, claude: &mut HashMap<BTreeMap<String, String>, Option<Valu
     if kind == "codex" && id.is_none() {
         id = codex_daemon_thread(p.pid, &env);
     }
-    json!({"kind":kind,"session_id":id,"executable":p.executable,"env":env,"pid":p.pid,"started":p.started})
+    let executable = agent_image(p.pid, kind).unwrap_or_else(|| p.executable.clone());
+    json!({"kind":kind,"session_id":id,"executable":executable,"env":env,"pid":p.pid,"started":p.started})
 }
 fn enrich(v: &mut Value, table: HashMap<i64, Process>) -> Result<()> {
     let mut claude = HashMap::new();
@@ -693,7 +830,7 @@ fn enrich(v: &mut Value, table: HashMap<i64, Process>) -> Result<()> {
             // OSC 7 is optional; use the pane shell's OS cwd if available.
             if let Some(cwd)=u32::try_from(pid).ok().and_then(crate::process_cwd::for_pid) {
                 pane["cwd"]=json!(cwd.to_str().ok_or("Shell working directory is not valid Unicode")?);
-            } else if let Some(files)=output("lsof",&["-a","-p",&pid.to_string(),"-d","cwd","-Fn"]) {
+            } else if let Some(files)=output(LSOF,&["-a","-p",&pid.to_string(),"-d","cwd","-Fn"]) {
                 // Older platforms can still use lsof for simple paths. Never
                 // overwrite a valid OSC directory with an escaped non-path.
                 if let Some(cwd)=files.lines().find_map(|line|line.strip_prefix('n')).filter(|path|Path::new(path).is_dir()) {
@@ -711,6 +848,7 @@ fn quote(s: &str) -> String {
 /// What a restored pane runs before it continues as the user's shell: a
 /// resumed agent or a relaunched node, with its own directory and variables.
 struct Relaunch {
+    needs_shell_path: bool,
     command: Vec<String>,
     cwd: Option<String>,
     /// A value to set, or None to remove a variable the program did not have.
@@ -730,7 +868,7 @@ impl Relaunch {
             atomic(state_path, &serde_json::to_vec(state)?, 0o600)?;
             env.push(("GRAFFITTY_NODE_STATE".into(), Some(state_path.to_string_lossy().into_owned())));
         }
-        Ok(Self { command, cwd: node["cwd"].as_str().map(str::to_owned), env })
+        Ok(Self { needs_shell_path: false, command, cwd: node["cwd"].as_str().map(str::to_owned), env })
     }
     /// Resumes a discovered conversation in the provider locations its agent
     /// had, removing any the restoring environment adds.
@@ -738,25 +876,35 @@ impl Relaunch {
         let env = graffitty_workspace_core::checkpoint::agent_locations(kind).iter()
             .map(|name| (name.to_string(), agent["env"][name].as_str().map(str::to_owned))).collect();
         let resume = if kind == "codex" { "resume" } else { "--resume" };
-        Self { command: vec![executable.into(), resume.into(), id], cwd: None, env }
+        Self { needs_shell_path: !Path::new(executable).is_absolute(), command: vec![executable.into(), resume.into(), id], cwd: None, env }
     }
     /// The variables and directory belong to the relaunched program only;
     /// the shell that follows keeps the pane's own.
-    fn sh(&self) -> String {
-        let mut script = String::from("#!/bin/sh\n(\n");
+    fn sh(&self, program: &str, args: &[String], login: bool) -> String {
+        let mut body = String::new();
         if let Some(cwd) = &self.cwd {
-            script += &format!("cd -- {} 2>/dev/null\n", quote(cwd));
+            body += &format!("cd -- {} 2>/dev/null\n", quote(cwd));
         }
         for (name, value) in &self.env {
-            script += &match value {
+            body += &match value {
                 Some(value) => format!("export {name}={}\n", quote(value)),
                 None => format!("unset {name}\n"),
             };
         }
         let command: Vec<_> = self.command.iter().map(|arg| quote(arg)).collect();
-        script += &format!("exec {}\n)\nexec {} -l\n", command.join(" "),
-            quote(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())));
-        script
+        body += &format!("exec {}", command.join(" "));
+        let mut shell = vec![quote(program)];
+        if login { shell.push("-l".into()); }
+        shell.extend(args.iter().map(|arg| quote(arg)));
+        let shell = shell.join(" ");
+        // GUI launches can lack the agent's PATH. Load shell startup files
+        // before applying the saved account variables in a separate process.
+        if self.needs_shell_path && matches!(Path::new(program).file_name().and_then(|n| n.to_str()),
+            Some("zsh" | "bash" | "sh" | "fish" | "ksh" | "dash")) {
+            let launch = format!("exec /bin/sh -c {}", quote(&body));
+            body = format!("exec {shell} -ic {}", quote(&launch));
+        }
+        format!("#!/bin/sh\n(\n{body}\n)\nexec {shell}\n")
     }
     /// PowerShell runs this with -NoExit and continues as the pane's shell,
     /// so it restores the directory and variables it changed.
@@ -781,49 +929,104 @@ impl Relaunch {
     }
     /// Writes the script and returns the pane's program and arguments. Windows
     /// cannot run a script file as a pane's program, so PowerShell runs it.
-    fn write(&self, run: &Path, pane: &Value, windows: bool) -> Result<(String, Vec<String>)> {
+    fn write(
+        &self,
+        run: &Path,
+        pane: &Value,
+        shell: &CheckpointShell,
+        windows: bool,
+    ) -> Result<(String, Vec<String>)> {
         if windows {
             let path = run.join(format!("pane-{pane}.ps1"));
-            atomic(&path, self.powershell().as_bytes(), 0o600)?;
-            let path_list = std::env::var_os("PATH").unwrap_or_default();
-            let pwsh = std::env::split_paths(&path_list).any(|dir| dir.join("pwsh.exe").is_file());
-            let program = if pwsh { "pwsh.exe" } else { "powershell.exe" };
-            Ok((program.into(), ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File"].into_iter()
-                .map(str::to_owned).chain([path.to_string_lossy().into_owned()]).collect()))
+            let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
+            let mut script = self.powershell();
+            let mut args = Vec::new();
+            let host = if graffitty_server::settings::is_powershell_host(&shell.program) {
+                // Keep the saved options on the interactive host. Only its short-lived
+                // child needs the execution policy used to run our generated script.
+                if shell.login { args.push("-l".into()); }
+                args.extend(shell.args.iter().cloned());
+                args.extend(["-NoExit", "-Command"].map(str::to_owned));
+                args.push(format!("& {} -NoLogo -NoProfile -ExecutionPolicy Bypass -File {}",
+                    quote(&shell.program), quote(&path.to_string_lossy())));
+                shell.program.clone()
+            } else {
+                let mut command = vec![quote(&shell.program)];
+                if shell.login { command.push("'-l'".into()); }
+                command.extend(shell.args.iter().map(|arg| quote(arg)));
+                script.push_str(&format!("& {}\n", command.join(" ")));
+                args.extend(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"].map(str::to_owned));
+                args.push(path.to_string_lossy().into_owned());
+                graffitty_server::settings::windows_powershell(None)
+            };
+            // Windows PowerShell 5.1 needs a BOM to read Unicode paths as UTF-8.
+            atomic(&path, format!("\u{feff}{script}").as_bytes(), 0o600)?;
+            Ok((host, args))
         } else {
             let path = run.join(format!("pane-{pane}.sh"));
-            atomic(&path, self.sh().as_bytes(), 0o700)?;
+            atomic(&path, self.sh(&shell.program, &shell.args, shell.login).as_bytes(), 0o700)?;
             Ok((path.to_string_lossy().into_owned(), vec![]))
         }
     }
 }
-/// The desktop app already running against this server, release before
-/// development (see graffitty_graph_protocol::application).
-fn running_app() -> Result<Option<(graffitty_graph_protocol::application::Instance, graffitty_graph_protocol::application::Descriptor)>> {
-    use graffitty_graph_protocol::application::{self, Instance};
-    let directory = application::directory(None)?;
-    for name in [application::RELEASE, application::DEVELOPMENT] {
-        let app = Instance::new(&directory, name);
-        if let Some(descriptor) = app.running()? {
-            return Ok(Some((app, descriptor)));
+fn descriptor_shell(local: &Value) -> Result<Option<CheckpointShell>> {
+    local.get("restore_shell").map(|value| {
+        let shell: CheckpointShell = serde_json::from_value(value.clone())?;
+        shell.validate()?;
+        Ok(shell)
+    }).transpose()
+}
+
+fn restore_shell() -> Result<CheckpointShell> {
+    if crate::live_sessions::server_running()? {
+        let local = graffitty_graph_protocol::local_descriptor_at(&crate::live_sessions::descriptor()?)?;
+        if let Some(shell) = descriptor_shell(&local)? {
+            return Ok(shell);
         }
     }
-    Ok(None)
+    // Servers predating per-pane shell capture did not publish this field.
+    Ok(graffitty_server::settings::load_default().unwrap_or_default().terminal.restore_shell())
 }
+
 /// Only checkpoints from this history relaunch node commands or resume
 /// agents: a file from elsewhere is data, so those panes come back as shells.
-fn prepare(mut v: Value, dir: &Path, trusted: bool) -> Result<PathBuf> {
+fn prepare(mut v: Value, dir: &Path, trusted: bool, remote: bool) -> Result<PathBuf> {
+    let trusted = trusted && (remote || v["remote_capture"] != true);
     let run = dir.join(format!("restore-{}", uuid::Uuid::new_v4()));
     private_dir(&run)?;
+    let mut shell = None;
+    let mut write_launcher = |relaunch: Relaunch, pane: &mut Value| -> Result<()> {
+        let saved: Option<CheckpointShell> = serde_json::from_value(pane["shell"].clone())?;
+        let shell = match saved.as_ref().or(shell.as_ref()) {
+            Some(shell) => shell,
+            None => shell.insert(restore_shell()?),
+        };
+        let (program, args) = relaunch.write(&run, &pane["id"], shell, cfg!(windows))?;
+        pane["shell"] = json!(shell);
+        pane["restore_shell"] = json!(program);
+        if !args.is_empty() {
+            pane["restore_args"] = json!(args);
+        }
+        Ok(())
+    };
+
     for w in v["windows"].as_array_mut().unwrap() {
         for p in w["panes"].as_array_mut().unwrap() {
             // Ignore executable launch fields in checkpoints; regenerate only supported resumes.
             p.as_object_mut().unwrap().remove("restore_shell");
             p.as_object_mut().unwrap().remove("restore_args");
+            if !trusted { p.as_object_mut().unwrap().remove("shell"); }
+            if remote {
+                let pane = p.as_object_mut().unwrap();
+                pane.remove("node");
+                pane.remove("agent");
+                continue;
+            }
             let original = p["cwd"].as_str().unwrap();
             let mut cwd = PathBuf::from(original);
             while !cwd.is_dir() && cwd.pop() {}
-            if !cwd.is_absolute() || cwd.parent().is_none() {
+            // Keep a saved root; use home only when a missing path fell back to it.
+            if !cwd.is_absolute() || (cwd.parent().is_none() && cwd != Path::new(original)) {
                 cwd = home();
             }
             if cwd.to_string_lossy() != original {
@@ -845,11 +1048,7 @@ fn prepare(mut v: Value, dir: &Path, trusted: bool) -> Result<PathBuf> {
             if let Some(node) = p.get("node").filter(|node| !node.is_null()).cloned() {
                 if trusted {
                     let relaunch = Relaunch::node(&node, &run.join(format!("pane-{}-state.json", p["id"])))?;
-                    let (program, args) = relaunch.write(&run, &p["id"], cfg!(windows))?;
-                    p["restore_shell"] = json!(program);
-                    if !args.is_empty() {
-                        p["restore_args"] = json!(args);
-                    }
+                    write_launcher(relaunch, p)?;
                 } else {
                     let command: Vec<_> = node["command"].as_array().unwrap().iter().filter_map(Value::as_str).map(quote).collect();
                     eprintln!("pane {}: not relaunching {} from a checkpoint outside your checkpoint history", p["id"], command.join(" "));
@@ -870,15 +1069,12 @@ fn prepare(mut v: Value, dir: &Path, trusted: bool) -> Result<PathBuf> {
                     .as_str()
                     .filter(|s| {
                         Path::new(s).is_absolute()
-                            && Path::new(s).file_stem().is_some_and(|n| n == kind)
+                            && agent_name(s) == Some(kind)
+                            && Path::new(s).is_file()
                     })
                     .unwrap_or(kind);
                 let relaunch = Relaunch::agent(kind, executable, id, a);
-                let (program, args) = relaunch.write(&run, &p["id"], cfg!(windows))?;
-                p["restore_shell"] = json!(program);
-                if !args.is_empty() {
-                    p["restore_args"] = json!(args);
-                }
+                write_launcher(relaunch, p)?;
             } else if !a.is_null() {
                 eprintln!(
                     "pane {}: agent session unresolved; restoring a shell",
@@ -907,7 +1103,7 @@ enum Rolling {
 fn rolling(new: &Value, newest: Option<&Value>, previous: Option<&Value>, spacing: u64) -> Rolling {
     let state = |v: &Value| {
         let mut v = v.clone();
-        for field in ["saved_at", "tag"] {
+        for field in ["saved_at", "tag", "rolling"] {
             v.as_object_mut().unwrap().remove(field);
         }
         v
@@ -916,10 +1112,47 @@ fn rolling(new: &Value, newest: Option<&Value>, previous: Option<&Value>, spacin
     if state(newest) == state(new) {
         return Rolling::Unchanged;
     }
+    // A deliberate pre-restart save must survive the next shutdown hook.
+    if newest["rolling"] != true { return Rolling::Append; }
     let apart = newest["saved_at"].as_u64().zip(previous.and_then(|p| p["saved_at"].as_u64()))
         .map(|(newest, previous)| newest.saturating_sub(previous));
     if apart.is_some_and(|apart| apart < spacing) { Rolling::Replace } else { Rolling::Append }
 }
+fn overlay_presentations(v: &mut Value, presentations: &Value) {
+    let Some(map) = presentations.as_object() else { return; };
+    let Some(windows) = v["windows"].as_array_mut() else { return; };
+    for window in windows {
+        let Some(key) = window.get("workspace").and_then(Value::as_str) else { continue; };
+        let Some(overlay) = map.get(key).and_then(Value::as_object) else { continue; };
+        for field in graffitty_workspace_core::checkpoint::PRESENTATION_FIELDS {
+            if let Some(value) = overlay.get(field) {
+                window[field] = value.clone();
+            }
+        }
+        if let Some(nav_map) = overlay.get("navigation").and_then(Value::as_object) {
+            if let Some(tabs) = window["tabs"].as_array_mut() {
+                for tab in tabs {
+                    if let Some(id) = tab.get("id").and_then(Value::as_i64) {
+                        if let Some(nav) = nav_map.get(&id.to_string()) {
+                            tab["navigation"] = nav.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What a save of `v`, already checked and matched to its processes, would
+/// list. Nothing is written.
+fn preview(v: &Value, args: &crate::options::CheckpointSave) -> Result<Value> {
+    if args.input.is_none() || args.rolling.is_some() {
+        return Err("--preview requires --input and cannot use --rolling".into());
+    }
+    let (windows, tabs, panes, agents) = summary_counts(v);
+    Ok(json!({"windows":windows,"tabs":tabs,"panes":panes,"agents":agents}))
+}
+
 pub fn run(command: CheckpointCommand) -> Result<Value> {
     match command {
         CheckpointCommand::Save(args) => {
@@ -931,39 +1164,67 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             } else {
                 crate::live_sessions::capture_checkpoint()?
             };
-            validate(&v)?;
-            // A capture taken elsewhere comes with the process list taken with
-            // it; a live one is matched against this computer's processes.
-            let listed = |path: &Option<String>| -> Result<HashMap<i64, Process>> {
-                match path {
-                    Some(path) => Ok(process_list(&fs::read_to_string(path)?)),
-                    None => Ok(processes()),
-                }
-            };
-            if args.processes.is_some() && args.input.is_none() {
-                return Err("--processes describes the capture given with --input".into());
+            if let Some(path) = &args.presentations {
+                let presentations: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+                overlay_presentations(&mut v, &presentations);
             }
-            enrich(&mut v, listed(&args.processes)?)?;
             validate(&v)?;
-            // A process that exited or was replaced while metadata was read cannot be resumed safely.
-            let after = listed(&args.processes)?;
-            for w in v["windows"].as_array_mut().unwrap() {
-                for p in w["panes"].as_array_mut().unwrap() {
-                    if let Some(pid) = p["agent"]["pid"].as_i64() {
-                        if foreground(p["pid"].as_i64().unwrap_or(-1), &after).is_none_or(|a| {
-                            a.pid != pid
-                                || p["agent"]["started"].as_str() != Some(a.started.as_str())
-                        }) {
-                            return Err(
-                                "foreground agent changed during capture; checkpoint not written"
-                                    .into(),
-                            );
+            if args.remote {
+                if args.input.is_none() || args.processes.is_some() {
+                    return Err("--remote requires --input and cannot use --processes".into());
+                }
+                v["remote_capture"] = json!(true);
+            } else {
+                let mut default_shell = None;
+                for window in v["windows"].as_array_mut().unwrap() {
+                    for pane in window["panes"].as_array_mut().unwrap() {
+                        if pane.get("shell").is_none() {
+                            let shell = match &default_shell {
+                                Some(shell) => shell,
+                                None => default_shell.insert(restore_shell()?),
+                            };
+                            pane["shell"] = json!(shell);
+                        }
+                    }
+                }
+                // A capture taken elsewhere comes with the process list taken with
+                // it; a live one is matched against this computer's processes.
+                let listed = |path: &Option<String>| -> Result<HashMap<i64, Process>> {
+                    match path {
+                        Some(path) => Ok(process_list(&fs::read_to_string(path)?)),
+                        None => Ok(processes()),
+                    }
+                };
+                if args.processes.is_some() && args.input.is_none() {
+                    return Err("--processes describes the capture given with --input".into());
+                }
+                enrich(&mut v, listed(&args.processes)?)?;
+                validate(&v)?;
+                // A process that exited or was replaced while metadata was read cannot be resumed safely.
+                let after = listed(&args.processes)?;
+                for w in v["windows"].as_array_mut().unwrap() {
+                    for p in w["panes"].as_array_mut().unwrap() {
+                        if let Some(pid) = p["agent"]["pid"].as_i64() {
+                            if foreground(p["pid"].as_i64().unwrap_or(-1), &after).is_none_or(|a| {
+                                a.pid != pid
+                                    || p["agent"]["started"].as_str() != Some(a.started.as_str())
+                            }) {
+                                return Err(
+                                    "foreground agent changed during capture; checkpoint not written"
+                                        .into(),
+                                );
+                            }
                         }
                     }
                 }
             }
+            if args.preview {
+                return preview(&v, &args);
+            }
             v["saved_at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
             v["tag"] = json!(args.selection.tag);
+            v["rolling"] = json!(args.rolling.is_some());
+            let (windows_count, tabs_count, panes_count, agents_count) = summary_counts(&v);
             let _history_lock = lock_history(&dir)?;
             let mut replaced = None;
             if let Some(spacing) = args.rolling {
@@ -971,7 +1232,13 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 let entries = history(&dir)?;
                 let stored = |index: usize| entries.get(index).and_then(|path| read(path).ok());
                 match rolling(&v, stored(0).as_ref(), stored(1).as_ref(), spacing) {
-                    Rolling::Unchanged => return Ok(json!({"path":entries[0],"unchanged":true})),
+                    Rolling::Unchanged => return Ok(json!({
+                        "path": entries[0],
+                        "unchanged": true,
+                        "windows": windows_count,
+                        "tabs": tabs_count,
+                        "panes": panes_count, "agents": agents_count,
+                    })),
                     Rolling::Replace => replaced = Some(entries[0].clone()),
                     Rolling::Append => {}
                 }
@@ -995,7 +1262,12 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             for old in history(&dir)?.into_iter().skip(retain) {
                 fs::remove_file(old)?;
             }
-            Ok(json!({"path":path}))
+            Ok(json!({
+                "path": path,
+                "windows": windows_count,
+                "tabs": tabs_count,
+                "panes": panes_count, "agents": agents_count,
+            }))
         }
         CheckpointCommand::List(args) => {
             let dir = directory(&args.tag)?;
@@ -1004,10 +1276,9 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             for (path, v) in restorable_history(&dir)? {
                 // One Graffitty window is one session; tabs and panes (terminals
                 // and chromiums) are summed across them, as tmux-restore-agents lists.
-                let windows = v["windows"].as_array().unwrap();
-                let count = |key: &str| windows.iter().map(|w| w[key].as_array().map_or(0, Vec::len)).sum::<usize>();
-                entries.push(json!({"path":path,"saved_at":v["saved_at"],"windows":windows.len(),
-                    "tabs":count("tabs"),"panes":count("panes") + count("chromiums")}));
+                let (windows_count, tabs_count, panes_count, agents_count) = summary_counts(&v);
+                entries.push(json!({"path":path,"saved_at":v["saved_at"],"windows":windows_count,
+                    "tabs":tabs_count,"panes":panes_count,"agents":agents_count}));
             }
             Ok(json!(entries))
         }
@@ -1027,71 +1298,22 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 } else { None };
                 (read(&path)?, trusted, path)
             };
-            let prepared = prepare(v, &dir, trusted)?;
+            if args.remote && !args.prepare_only {
+                return Err("--remote requires --prepare-only".into());
+            }
+            let prepared = prepare(v, &dir, trusted, args.remote)?;
             if args.prepare_only {
                 return Ok(json!({"prepared":prepared}));
             }
-            let receipt = prepared.parent().unwrap().join("ready.json");
-            // A running app restores into one new window of its own; only
-            // without one does this start the app.
-            let (pid, mut child) = if let Some((app, descriptor)) = running_app()? {
-                graffitty_graph_protocol::application::forward(&descriptor, "application.restore_checkpoint",
-                    &json!({"path":prepared}))?;
-                (descriptor.pid, Err(app))
-            } else {
-                let mut gui = if let Some(frontend) = args.frontend {
-                    let path=PathBuf::from(frontend);
-                    if !path.is_absolute() || !path.is_file() {
-                        return Err("Frontend must be an absolute executable file path".into());
-                    }
-                    Command::new(path)
-                } else if cfg!(any(windows, target_os = "linux")) {
-                    // Use the packaged launcher on both desktop platforms.
-                    let mut launcher = Command::new(std::env::current_exe()?);
-                    launcher.arg("gui");
-                    launcher
-                } else {
-                    Command::new(std::env::current_exe()?.with_file_name("gft-gui"))
-                };
-                let child = gui
-                    .args([
-                        "--",
-                        &format!("--restore-checkpoint={}", prepared.display()),
-                    ])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()?;
-                (child.id(), Ok(child))
-            };
-            let started = std::time::Instant::now();
-            while !receipt.is_file() {
-                match &mut child {
-                    // A launch that found another app already starting hands
-                    // the restore to it and exits successfully.
-                    Ok(process) => if let Some(status) = process.try_wait()? {
-                        if !status.success() {
-                            return Err(format!("restore application exited before restoring: {status}").into());
-                        }
-                    },
-                    Err(app) => if app.running()?.is_none() {
-                        return Err("the running Graffitty exited before restoring".into());
-                    },
-                }
-                if started.elapsed() > Duration::from_secs(60) {
-                    return Err("restore did not report readiness within 60 seconds; inspect the application log".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let result: Value = serde_json::from_slice(&fs::read(receipt)?)?;
-            if result["ok"] != true {
-                return Err(format!("restore failed: {result}").into());
-            }
+            crate::live_sessions::start_server()?;
+            let descriptor = crate::live_sessions::descriptor()?;
+            let result = graffitty_client_core::checkpoint::import(&descriptor, &prepared)
+                .map_err(|error| format!("restore failed: {error:#}"))?;
             // A saved ID that a live pane already has was replaced by a new one.
             let renumbered: serde_json::Map<String, Value> = result["panes"].as_object().into_iter().flatten()
                 .filter(|(saved, restored)| restored.as_u64().map(|id| id.to_string()).as_ref() != Some(*saved))
                 .filter_map(|(saved, restored)| Some((graffitty_protocol::pane_id::address(saved.parse().ok()?), json!(graffitty_protocol::pane_id::address(restored.as_u64()?))))).collect();
-            Ok(json!({"pid":pid,"checkpoint":path,"renumbered":renumbered}))
+            Ok(json!({"sessions":result["sessions"],"checkpoint":path,"renumbered":renumbered}))
         }
     }
 }
@@ -1117,20 +1339,77 @@ mod tests {
 
     use super::*;
     #[test]
+    fn thread_lookup_needs_exactly_one_owning_server() {
+        let unresolved = || json!({"error":{"code":"unresolved_thread","message":"No pane"}});
+        let owner = |token: &str| json!({"result":{"token":token}});
+        let none = select_agent_context(vec![("ipc://a".into(), unresolved()), ("ipc://b".into(), unresolved())]);
+        assert!(none.unwrap_err().to_string().contains("No live Graffitty pane"));
+        assert!(select_agent_context(vec![]).is_err());
+
+        let found = select_agent_context(vec![("ipc://a".into(), unresolved()), ("ipc://b".into(), owner("tb"))]).unwrap();
+        assert_eq!(found, ("ipc://b".to_owned(), "tb".to_owned()));
+
+        let both = select_agent_context(vec![("ipc://a".into(), owner("ta")), ("ipc://b".into(), owner("tb"))]);
+        assert!(both.unwrap_err().to_string().contains("Found 2 live Graffitty panes"));
+    }
+
+    #[test]
+    fn thread_lookup_fails_closed_when_any_server_cannot_answer() {
+        // An unreachable or rejecting server might be the real owner: never fall back to another one.
+        let failed = json!({"error":{"code":"connection_failed","message":"Server unreachable"}});
+        let error = select_agent_context(vec![("ipc://a".into(), failed), ("ipc://b".into(), json!({"result":{"token":"tb"}}))]);
+        assert!(error.unwrap_err().to_string().contains("Server unreachable"));
+        let ambiguous = json!({"error":{"code":"ambiguous_thread","message":"Found 2 live Graffitty panes for this Codex thread."}});
+        assert!(select_agent_context(vec![("ipc://a".into(), ambiguous), ("ipc://b".into(), json!({"result":{"token":"tb"}}))]).is_err());
+        for reply in [json!({"result":{}}), json!({"result":{"token":""}})] {
+            assert!(select_agent_context(vec![("ipc://a".into(), reply)]).is_err());
+        }
+    }
+
+    #[test]
     fn proc_start_matches_platform_specific_claude_records() {
-        let p = |start_ticks| Process { pid: 7, parent: 1, group: 7, foreground: 7, tty: String::new(), state: "S".into(),
-            started: "Wed Dec 9 06:09:37 2026".into(), start_ticks, executable: "/opt/bin/claude".into() };
-        // macOS: `ps -o lstart=` text, with its padding.
-        assert!(proc_start_matches("Wed Dec  9 06:09:37 2026", &p(None)));
-        assert!(!proc_start_matches("Wed Dec 9 06:09:38 2026", &p(None)));
+        use ProcStartForm::*;
+        let p = |started: &str, start_ticks| Process { pid: 7, parent: 1, group: 7, foreground: 7, tty: String::new(), state: "S".into(),
+            started: started.into(), start_ticks, executable: "/opt/bin/claude".into() };
+        let text = "Wed Dec 9 06:09:37 2026";
+        // macOS: `ps -o lstart=` text, with its padding; never digits.
+        assert!(proc_start_matches_in(LstartText, "Wed Dec  9 06:09:37 2026", &p(text, None)));
+        assert!(!proc_start_matches_in(LstartText, "Wed Dec 9 06:09:38 2026", &p(text, None)));
+        assert!(!proc_start_matches_in(LstartText, "100", &p("100", None)));
+        assert!(!proc_start_matches_in(LstartText, "", &p("", None)));
         // Linux: /proc starttime ticks, compared exactly rather than in seconds.
-        assert!(proc_start_matches("43639", &p(Some(43639))));
-        assert!(!proc_start_matches("43640", &p(Some(43639))));
-        // Ticks never match a process without them; text always compares as text.
-        assert!(!proc_start_matches("43639", &p(None)));
-        assert!(proc_start_matches("Wed Dec 9 06:09:37 2026", &p(Some(43639))));
-        assert!(!proc_start_matches("", &p(Some(43639))));
-        assert!(!proc_start_matches("99999999999999999999999", &p(Some(43639))));
+        assert!(proc_start_matches_in(ProcTicks, "43639", &p(text, Some(43639))));
+        assert!(!proc_start_matches_in(ProcTicks, "43640", &p(text, Some(43639))));
+        // Ticks never match a process without them; Linux never records text.
+        assert!(!proc_start_matches_in(ProcTicks, "43639", &p("43639", None)));
+        assert!(!proc_start_matches_in(ProcTicks, text, &p(text, Some(43639))));
+        assert!(!proc_start_matches_in(ProcTicks, text, &p(text, None)));
+        assert!(!proc_start_matches_in(ProcTicks, "+43639", &p(text, Some(43639))));
+        assert!(!proc_start_matches_in(ProcTicks, "", &p("", Some(43639))));
+        assert!(!proc_start_matches_in(ProcTicks, "99999999999999999999999", &p(text, Some(43639))));
+        // Windows: the FILETIME creation time `GetProcessTimes` reports, to the
+        // 100 ns tick; a recycled PID has a different creation time.
+        let filetime = "134421276226453209";
+        assert!(proc_start_matches_in(Filetime, filetime, &p(filetime, None)));
+        assert!(proc_start_matches_in(Filetime, " 134421276226453209 ", &p(filetime, None)));
+        assert!(!proc_start_matches_in(Filetime, "134421276226453210", &p(filetime, None)));
+        assert!(!proc_start_matches_in(Filetime, "13442127622", &p(filetime, None)));
+        assert!(!proc_start_matches_in(Filetime, "+134421276226453209", &p(filetime, None)));
+        assert!(!proc_start_matches_in(Filetime, "", &p("", None)));
+        assert!(!proc_start_matches_in(Filetime, text, &p(text, None)));
+        assert!(!proc_start_matches_in(Filetime, "43639", &p(text, Some(43639))));
+        assert!(!proc_start_matches_in(Filetime, "99999999999999999999999", &p("99999999999999999999999", None)));
+    }
+    /// This host's real process start, as Claude Code would record it, names
+    /// the process; one tick later does not.
+    #[cfg(windows)]
+    #[test]
+    fn proc_start_matches_this_windows_process_creation_filetime() {
+        let p = crate::platform::process(std::process::id() as i64).unwrap();
+        let time: u64 = p.started.parse().unwrap();
+        assert!(proc_start_matches(&time.to_string(), &p));
+        assert!(!proc_start_matches(&(time + 1).to_string(), &p));
+        assert!(!proc_start_matches(&(time - 1).to_string(), &p));
     }
     #[test]
     fn background_session_names_the_conversation_it_was_forked_from() {
@@ -1143,6 +1422,34 @@ mod tests {
     }
     fn fixture() -> Value {
         json!({"version":1,"windows":[{"active":3,"position":[10,20],"size":[900,700],"tabs":[{"id":3,"focused":"t3","tree":{"pane":"t3"}}],"panes":[{"id":3,"pid":-1,"cwd":"/tmp"}],"chromiums":[]}]})
+    }
+    #[test]
+    fn a_preview_counts_through_the_save_pipeline_and_writes_nothing() {
+        use crate::options::{CheckpointSave, CheckpointTag};
+        let dir = std::env::temp_dir().join(format!("gft-preview-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let mut v = fixture();
+        v["windows"][0]["panes"][0]["pid"] = json!(pid);
+        v["windows"][0]["panes"][0]["shell"] = json!({"program":"/bin/sh","args":[],"login":false});
+        let input = dir.join("capture.json");
+        fs::write(&input, serde_json::to_vec(&v).unwrap()).unwrap();
+        let processes = dir.join("processes.txt");
+        fs::write(&processes, format!("{pid} 1 {pid} {pid} ttys001 Ss Wed Dec 9 06:09:37 2026 /bin/zsh\n")).unwrap();
+        let tag = format!("preview-test-{}", uuid::Uuid::new_v4());
+        let save = |rolling| CheckpointSave {
+            remote: false,
+            selection: CheckpointTag { tag: tag.clone() },
+            input: Some(input.to_string_lossy().into_owned()),
+            presentations: None,
+            processes: Some(processes.to_string_lossy().into_owned()),
+            rolling,
+            preview: true,
+        };
+        assert_eq!(run(CheckpointCommand::Save(save(None))).unwrap(), json!({"windows":1,"tabs":1,"panes":1,"agents":0}));
+        assert!(!directory(&tag).unwrap().exists(), "a preview writes no history");
+        assert!(run(CheckpointCommand::Save(save(Some(60)))).is_err(), "a preview is never a rolling save");
+        let _ = fs::remove_dir_all(dir);
     }
     #[cfg(windows)]
     #[test]
@@ -1172,10 +1479,14 @@ mod tests {
             let mut v = fixture();
             v["saved_at"] = json!(seconds);
             v["tag"] = json!("auto");
+            v["rolling"] = json!(true);
             v["windows"][0]["panes"][0]["cwd"] = json!(cwd);
             v
         };
         let new = at(4000, "/new");
+        let mut explicit = at(70, "/b");
+        explicit["rolling"] = json!(false);
+        assert_eq!(rolling(&new, Some(&explicit), Some(&at(10, "/a")), 1800), Rolling::Append);
         assert_eq!(rolling(&new, None, None, 1800), Rolling::Append);
         assert_eq!(rolling(&new, Some(&at(10, "/new")), None, 1800), Rolling::Unchanged);
         // The only entry anchors the history; the next save starts the rolling head.
@@ -1315,6 +1626,7 @@ mod tests {
     }
     fn relaunch() -> Relaunch {
         Relaunch {
+            needs_shell_path: false,
             command: vec!["C:/Tools/judge.exe".into(), "two words".into(), "it's".into()],
             cwd: Some("C:/Work Dir".into()),
             env: vec![("MODE".into(), Some("strict".into())), ("XDG_DATA_HOME".into(), None),
@@ -1323,8 +1635,7 @@ mod tests {
     }
     #[test]
     fn relaunch_scripts_keep_the_following_shell_clean() {
-        unsafe { std::env::set_var("SHELL", "/bin/zsh") };
-        assert_eq!(relaunch().sh(), "#!/bin/sh\n(\ncd -- 'C:/Work Dir' 2>/dev/null\nexport MODE='strict'\nunset XDG_DATA_HOME\n\
+        assert_eq!(relaunch().sh("/bin/zsh", &[], true), "#!/bin/sh\n(\ncd -- 'C:/Work Dir' 2>/dev/null\nexport MODE='strict'\nunset XDG_DATA_HOME\n\
             export GRAFFITTY_NODE_STATE='C:/state.json'\nexec 'C:/Tools/judge.exe' 'two words' 'it'\\''s'\n)\nexec '/bin/zsh' -l\n");
         assert_eq!(relaunch().powershell(), "$saved = @{}\nforeach ($name in @('MODE', 'XDG_DATA_HOME', 'GRAFFITTY_NODE_STATE')) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }\n\
             [Environment]::SetEnvironmentVariable('MODE', 'strict')\n[Environment]::SetEnvironmentVariable('XDG_DATA_HOME', $null)\n\
@@ -1333,11 +1644,18 @@ mod tests {
             try { & 'C:/Tools/judge.exe' 'two words' 'it''s' } catch { Write-Host $_ } finally {\n    Pop-Location -ErrorAction SilentlyContinue\n    foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }\n}\n");
         let run = std::env::temp_dir().join(format!("graffitty-relaunch-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&run).unwrap();
-        let (program, args) = relaunch().write(&run, &json!(3), true).unwrap();
-        assert!(program == "pwsh.exe" || program == "powershell.exe");
-        assert_eq!(args[..5], ["-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-File"]);
-        assert_eq!(fs::read_to_string(&args[5]).unwrap(), relaunch().powershell());
-        let (script, args) = relaunch().write(&run, &json!(3), false).unwrap();
+        let pwsh = run.join("pwsh.exe").to_string_lossy().into_owned();
+        let saved = CheckpointShell { program: pwsh.clone(), args: vec!["-NoProfile".into(), "-STA".into()], login: false };
+        let (program, args) = relaunch().write(&run, &json!(3), &saved, true).unwrap();
+        assert_eq!(program, pwsh);
+        assert_eq!(args[..4], ["-NoProfile", "-STA", "-NoExit", "-Command"]);
+        assert!(args[4].contains("-NoProfile -ExecutionPolicy Bypass -File "));
+        let ps1 = run.join("pane-3.ps1");
+        assert_eq!(fs::read_to_string(&ps1).unwrap(), format!("\u{feff}{}", relaunch().powershell()));
+        let posix = CheckpointShell { program: "/bin/zsh".into(), args: vec![], login: true };
+        relaunch().write(&run, &json!(3), &posix, true).unwrap();
+        assert!(fs::read_to_string(&ps1).unwrap().ends_with("& '/bin/zsh' '-l'\n"));
+        let (script, args) = relaunch().write(&run, &json!(3), &posix, false).unwrap();
         assert!(args.is_empty() && script.ends_with("pane-3.sh"));
         fs::remove_dir_all(run).unwrap();
     }
@@ -1353,12 +1671,58 @@ mod tests {
             vec![("CLAUDE_CONFIG_DIR".into(), None)]));
     }
     #[test]
+    fn only_local_history_preserves_the_checkpoint_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = json!({"program":"/bin/sh","args":["-i"],"login":false});
+        // (from this history, captured on a remote server, prepared for that server, keeps shell)
+        for (trusted, remote_capture, remote, kept) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            // A remote capture restored here launches local programs: never trusted.
+            (true, true, false, false),
+            (true, true, true, true),
+            (false, true, true, false),
+        ] {
+            let mut document = fixture();
+            document["windows"][0]["panes"][0]["shell"] = shell.clone();
+            if remote_capture { document["remote_capture"] = json!(true); }
+            let saved = read(&prepare(document, dir.path(), trusted, remote).unwrap()).unwrap();
+            let case = format!("trusted={trusted} remote_capture={remote_capture} remote={remote}");
+            assert_eq!(saved["windows"][0]["panes"][0].get("shell"), kept.then_some(&shell), "{case}");
+            assert_eq!(saved["keep_ids"], json!(trusted && (remote || !remote_capture)), "{case}");
+        }
+    }
+
+    #[test]
+    fn prepare_keeps_a_saved_root_but_sends_missing_paths_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().ancestors().last().unwrap().to_path_buf();
+        let missing = root.join(format!("graffitty-missing-{}", uuid::Uuid::new_v4()));
+        for (original, expected) in [(root.clone(), root), (missing, home())] {
+            let mut document = fixture();
+            document["windows"][0]["panes"][0]["cwd"] = json!(original);
+            let saved = read(&prepare(document, dir.path(), true, false).unwrap()).unwrap();
+            assert_eq!(saved["windows"][0]["panes"][0]["cwd"], json!(expected), "{}", original.display());
+        }
+    }
+
+    #[test]
+    fn descriptor_shell_distinguishes_missing_from_invalid() {
+        assert_eq!(descriptor_shell(&json!({})).unwrap(), None);
+        for invalid in [Value::Null, json!({"program":"","args":[],"login":false})] {
+            assert!(descriptor_shell(&json!({"restore_shell":invalid})).is_err());
+        }
+        let shell = json!({"program":"/bin/sh","args":["-i"],"login":false});
+        assert_eq!(json!(descriptor_shell(&json!({"restore_shell":shell})).unwrap()), shell);
+    }
+
+    #[test]
     fn prepare_never_replays_unresolved_or_arbitrary_commands() {
         let dir = std::env::temp_dir().join(format!("graffitty-test-{}", uuid::Uuid::new_v4()));
         let mut v = fixture();
         v["windows"][0]["panes"][0]["restore_shell"] = json!("/tmp/untrusted");
         v["windows"][0]["panes"][0]["agent"] = json!({"kind":"codex","session_id":null,"env":{}});
-        let path = prepare(v, &dir, true).unwrap();
+        let path = prepare(v, &dir, true, false).unwrap();
         let saved = read(&path).unwrap();
         assert!(
             saved["windows"][0]["panes"][0]
@@ -1372,5 +1736,56 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(quote("a'b; $(id)"), "'a'\\''b; $(id)'");
+    }
+    #[test]
+    fn overlay_presentations_updates_matching_window_and_keeps_all_sessions() {
+        let mut v = json!({
+            "version": 1,
+            "windows": [
+                {
+                    "workspace": "$1",
+                    "position": [0, 0],
+                    "size": [1280, 800],
+                    "mode": 0,
+                    "plugin": "",
+                    "tabs": [{"id": 10}, {"id": 11}],
+                    "panes": [{"id": 1}, {"id": 2}],
+                    "chromiums": [{"id": 3}]
+                },
+                {
+                    "workspace": "$2",
+                    "position": [0, 0],
+                    "size": [1000, 700],
+                    "mode": 0,
+                    "plugin": "",
+                    "tabs": [{"id": 20}],
+                    "panes": [{"id": 4}],
+                    "chromiums": []
+                }
+            ]
+        });
+        overlay_presentations(&mut v, &json!({
+            "$1": {
+                "position": [120, 80],
+                "size": [1440, 900],
+                "scale_factor": 2,
+                "mode": 2,
+                "plugin": "bistro",
+                "navigation": {"10": {"overview": true, "zoom": 0.8}}
+            }
+        }));
+        assert_eq!(v["windows"][0]["position"], json!([120, 80]));
+        assert_eq!(v["windows"][0]["size"], json!([1440, 900]));
+        assert_eq!(v["windows"][0]["scale_factor"], 2);
+        assert_eq!(v["windows"][0]["mode"], json!(2));
+        assert_eq!(v["windows"][0]["plugin"], json!("bistro"));
+        assert_eq!(v["windows"][0]["tabs"][0]["navigation"], json!({"overview": true, "zoom": 0.8}));
+        assert!(v["windows"][0]["tabs"][1].get("navigation").is_none());
+        assert_eq!(v["windows"][1]["workspace"], json!("$2"));
+        assert_eq!(v["windows"][1]["plugin"], json!(""));
+        assert_eq!(summary_counts(&v), (2, 3, 4, 0));
+        v["windows"][0]["panes"][0]["agent"] = json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][1]["panes"][0]["agent"] = json!({"session_id":null});
+        assert_eq!(summary_counts(&v), (2, 3, 4, 1));
     }
 }

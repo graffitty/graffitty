@@ -8,14 +8,23 @@ var queue: Array[Dictionary] = []
 var busy := false
 var literal_next := false
 var epoch := 0
+var pending_keys: Array[InputEventKey] = []
+var applying_navigation_focus := false
+
+func buffer_pending_key(event: InputEvent) -> bool:
+	if not busy or not event is InputEventKey: return false
+	pending_keys.append(event.duplicate())
+	return true
 
 func focus_lost() -> void:
+	pending_keys.clear()
 	epoch += 1
 	held.clear()
 	queue.clear()
 	literal_next = false
 
 func focus_changed() -> void:
+	if not applying_navigation_focus: pending_keys.clear()
 	epoch += 1
 	queue.clear()
 
@@ -70,9 +79,15 @@ func context(source: String) -> Dictionary:
 	var group_id: int = host.workspace_layout.containing(source)
 	var group: Dictionary = host.workspace_layout.tab(group_id)
 	var rects: Dictionary = view.pane_rects.duplicate()
-	if group_id != host.workspace_layout.active:
+	var tree: Dictionary = group.get("tree", {})
+	if tree.has("expanded"):
+		var split := tree.duplicate(true)
+		split.erase("expanded")
 		rects.clear()
-		preload("res://scenes/WorkspaceLayout.gd").rectangles(group.get("tree", {}), view.content_rect(), rects)
+		preload("res://scenes/WorkspaceLayout.gd").arrange(split, view.content_rect(), rects, source)
+	elif group_id != host.workspace_layout.active:
+		rects.clear()
+		preload("res://scenes/WorkspaceLayout.gd").rectangles(tree, view.content_rect(), rects)
 	var shown := {}
 	for key in rects:
 		var item := preload("res://scenes/WorkspaceLayout.gd").find(group.get("tree", {}), key)
@@ -131,9 +146,14 @@ func _drain() -> void:
 		if item.epoch != epoch or item.pane != host.pane_focus: continue
 		# This RPC only returns a decision; it cannot have moved focus on timeout.
 		var result: Dictionary = response.get("result", {"outcome": "pass"})
-		if result.get("outcome") == "pass": _forward_key(item.pane, item.event, result.get("effects", false))
-		else: apply_result(result)
+		if result.get("outcome") in ["pass", "edge"]: _forward_key(item.pane, item.event, result.get("effects", false))
+		else:
+			applying_navigation_focus = true
+			apply_result(result)
+			applying_navigation_focus = false
 	busy = false
+	while not busy and not pending_keys.is_empty():
+		host.get_viewport().push_input(pending_keys.pop_front(), true)
 
 func focus_direction(direction: String, source := "") -> void:
 	if source.is_empty(): source = host.pane_focus

@@ -1,4 +1,5 @@
 """Registration and delivery for applications that own their event loop."""
+import copy
 import json
 import os
 import sys
@@ -40,6 +41,11 @@ def restored_state():
         return json.load(file)
 
 
+def _registration_lost(result) -> bool:
+    """Only an explicit null transport; an inbox reply is a normal heartbeat."""
+    return isinstance(result, dict) and "transport" in result and result["transport"] is None
+
+
 class Session:
     """Register a graph session with its own event loop.
 
@@ -60,6 +66,14 @@ class Session:
         self.resume_inbox = resume_inbox
         self._started = False
         self._heartbeat_at = 0.0
+        # Replayed when a restarted server no longer holds this registration.
+        self._start: dict | None = None
+        self._manifest: dict | None = None
+        self._state = None
+        self._state_reported = False
+        # Set by a lost registration; cleared only by a complete replay, so a
+        # replay that fails after SessionStart is retried despite "inbox".
+        self._replay_pending = False
 
     async def call(self, method: str, params: dict) -> dict:
         if self._client is None:
@@ -79,6 +93,10 @@ class Session:
         if self.restore is not None:
             start["restore"] = self.restore.to_wire()
         await self.event("SessionStart", start)
+        self._start = start
+        self._manifest = None
+        self._state, self._state_reported = None, False
+        self._replay_pending = False
         self._started = True
         self._heartbeat_at = time.monotonic()
         return self
@@ -91,21 +109,54 @@ class Session:
             pass
         finally:
             self._started = False
+            self._start = None
 
     async def report_state(self, state):
         """Keep ``state``, any JSON up to 64 KiB, for the next relaunch from a
         checkpoint; ``None`` clears it. Never include secret values."""
+        # Copy now: a caller mutating its object later must not change what a
+        # restarted server receives.
+        state = copy.deepcopy(state)
         await self.call("agent.checkpoint", dict(state=state))
+        self._state, self._state_reported = state, True
 
     async def register(self, manifest: Manifest):
         # Revalidate mutable port arrays and metadata before touching the host.
         manifest = Manifest.model_validate(manifest.to_wire())
         await self.call("agent.register", manifest.to_wire())
+        self._manifest = manifest.to_wire()
 
-    async def heartbeat(self):
-        if time.monotonic() - self._heartbeat_at >= 5:
-            await self.call("agent.heartbeat", {})
+    async def heartbeat(self) -> bool:
+        """Keep the registration alive, at most every 5 seconds.
+
+        Return True when the host confirmed it, False when throttled.
+
+        A reply with ``transport: null`` means the server restarted and lost
+        this registration. Replay SessionStart (same identity, inbox and
+        restore), the manifest and the last reported state, then confirm the
+        inbox transport is back. A replay that fails part way is retried at
+        the next heartbeat, still at most every 5 seconds."""
+        if time.monotonic() - self._heartbeat_at < 5:
+            return False
+        try:
+            result = await self.call("agent.heartbeat", {})
+            if self._started and _registration_lost(result):
+                self._replay_pending = True
+            if self._started and self._replay_pending:
+                await self._reregister()
+            return True
+        finally:
             self._heartbeat_at = time.monotonic()
+
+    async def _reregister(self):
+        await self.event("SessionStart", dict(self._start, pid=os.getpid()))
+        if self._manifest is not None:
+            await self.call("agent.register", self._manifest)
+        if self._state_reported:
+            await self.call("agent.checkpoint", dict(state=self._state))
+        if (await self.call("agent.heartbeat", {})).get("transport") != "inbox":
+            raise RuntimeError("Graph registration was not restored")
+        self._replay_pending = False
 
     async def inbox_raw(self) -> list[dict]:
         """Look at pending events. They stay queued until ack or forward."""

@@ -1,7 +1,7 @@
 # Automatic Codex discovery
 
 Graffitty identifies the exact Codex thread in a pane before delivering graph messages.
-It uses the existing local daemon and native queue, without wrapping ordinary launches.
+It starts a turn on an idle daemon thread or steers its active turn. Embedded sessions use their native queue.
 
 ## How the match works
 

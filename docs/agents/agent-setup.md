@@ -1,32 +1,52 @@
 # Set up a coding agent
 
-Supported agents: **Claude, Codex, Pi, and OpenCode**.
-
 ## Connect the agent to Graffitty
 
-Preview integration changes:
+Install the integration once so your agent can send and receive messages
+in Graffitty. Sign in to the agent’s CLI first.
+
+For other agents, replace `claude` with `codex`, `agy` (`antigravity`),
+`opencode` or `pi`.
 
 ```sh
 gft integrate agent claude
-```
-
-Replace `claude` with `codex`, `pi` or `opencode` for another agent.
-Apply the setup, then check it:
-
-```sh
 gft integrate agent claude --apply
 gft integrate agent claude --status
 ```
 
-After setup:
+Open the agent in a Graffitty terminal.
 
-- Launch the agent in a Graffitty terminal.
-- **Pi already running:** use `/reload`.
-- **OpenCode:** restart its clients and server; version 2.0.32 or later is required.
+- **Antigravity** also needs the [agy shell alias](antigravity.md#2-set-up-the-agy-alias) to connect to the shared server.
+- **Pi** can load the changes with `/reload`.
+- **OpenCode** requires version 2.0.32 or later. Restart its clients and server.
+
+## Use another profile
+
+For any agent, add `--home` with the absolute path to its configuration
+directory. Use the same path for preview, installation, status and removal.
+
+```sh
+gft integrate agent claude --home "$HOME/.claude-work" --apply
+gft integrate agent claude --home "$HOME/.claude-work" --status
+```
+
+Launch the agent with that profile too. For example, set `CLAUDE_CONFIG_DIR`
+for Claude or use [an alias for that profile](antigravity.md#custom-profile) for Antigravity.
+
+## Fix hook exit code 127
+
+If Codex or Claude reports exit code 127, the agent may have a shorter
+`PATH` than your terminal. Run the setup commands above for that account,
+then reopen the agent. In Codex, use `/hooks` to review any pending changes.
+
+On macOS and Linux, Graffitty hooks try the executable in `GRAFFITTY_BIN`,
+then `gft` on `PATH`, then `~/.local/bin/gft`. If none is available, the
+hook exits quietly. The `--status` check verifies the configuration on disk.
+An already running agent may still have the previous commands in memory.
 
 ## See which agents need you
 
-- Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents** to see agents across connected computers and sessions.
+- Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents Panel** to see agents across connected computers and sessions.
 - Check **Needs you** and **Done** for work requiring attention.
 
 See [Agents and sounds](agents.md) for grouping and notification preferences.

@@ -73,21 +73,20 @@ func double_hold(buttons: CanvasLayer, button: Button) -> void:
 
 
 func run() -> void:
-	var solver := preload("res://scenes/input/FloatingButtonLayout.gd")
 	var reference := Vector2(800, 900)
 	var homes := {"left": Rect2(8, 780, 52, 52), "right": Rect2(740, 780, 52, 52), "above": Rect2(740, 716, 52, 52)}
-	var full: Dictionary = solver.solve(homes, reference, reference, Rect2(8, 8, 784, 884))
-	var reduced: Dictionary = solver.solve(homes, reference, reference, Rect2(8, 8, 784, 584))
+	var full: Dictionary = FloatingButtonLayout.solve(homes, reference, reference, Rect2(8, 8, 784, 884))
+	var reduced: Dictionary = FloatingButtonLayout.solve(homes, reference, reference, Rect2(8, 8, 784, 584))
 	check(reduced.right - reduced.above == full.right - full.above, "Obstructions translate a nearby group without compressing its spacing")
-	var wide: Dictionary = solver.solve(homes, reference, Vector2(1200, 900), Rect2(8, 8, 1184, 884))
+	var wide: Dictionary = FloatingButtonLayout.solve(homes, reference, Vector2(1200, 900), Rect2(8, 8, 1184, 884))
 	check(wide.left == full.left and wide.right.x == full.right.x + 400, "Opposite edge groups spread on wider windows")
 	var tiny_bounds := Rect2(8, 8, 170, 150)
-	var tiny: Dictionary = solver.solve(homes, reference, Vector2(186, 166), tiny_bounds)
+	var tiny: Dictionary = FloatingButtonLayout.solve(homes, reference, Vector2(186, 166), tiny_bounds)
 	for id in tiny:
 		check(tiny_bounds.encloses(Rect2(tiny[id], homes[id].size)), "Small window keeps " + id + " in bounds")
 		for other in tiny:
 			if id != other: check(not Rect2(tiny[id], homes[id].size).intersects(Rect2(tiny[other], homes[other].size)), "Small window separates " + id + " and " + other)
-	check(solver.solve(homes, reference, reference, Rect2(8, 8, 784, 884)) == full, "Restoring bounds restores preferences without accumulated movement")
+	check(FloatingButtonLayout.solve(homes, reference, reference, Rect2(8, 8, 784, 884)) == full, "Restoring bounds restores preferences without accumulated movement")
 	var path := OS.get_cache_dir().path_join("graffitty-floating-%d.conf" % Time.get_ticks_usec())
 	var original := root.size
 	root.size = Vector2i(820, 960)
@@ -203,10 +202,21 @@ func run() -> void:
 	pill.stepped.connect(func(direction): steps.append(direction))
 	buttons.add("text_size", pill, Vector2(.5, 1), Callable(), pill.activate, true, pill.cancel)
 	check(pill.size == Vector2(104, 52) and pill.pivot_offset == pill.size / 2, "The text-size pill preserves both full-size tap targets")
-	for fraction in [.25, .75]:
+	var pill_face: Control = pill.get_node("Face")
+	var pill_normal: StyleBox = pill.get_theme_stylebox("normal")
+	var pill_pressed: StyleBox = pill.get_theme_stylebox("pressed")
+	check(pill_normal.base.bg_color == pill_pressed.base.bg_color, "Text-size pill keeps normal capsule background on press (no full-pill press tint)")
+	check(not pill_face.get_meta(&"face_props").has("pressed_half"), "Text-size pill omits pressed_half at rest")
+	for entry in [[.25, "minus"], [.75, "plus"]]:
+		var fraction: float = entry[0]
+		var expected_half: String = entry[1]
 		var at: Vector2 = pill.get_global_transform() * Vector2(pill.size.x * fraction, pill.size.y / 2)
 		mouse(pill, at)
+		check(pill.pressed_half == expected_half and pill_face.get_meta(&"face_props").get("pressed_half") == expected_half and pill_face.last_error().is_empty(),
+			"Pressing %s half sets pressed_half without mod errors" % expected_half)
 		mouse(pill, at, false)
+		check(pill.pressed_half == null and not pill_face.get_meta(&"face_props").has("pressed_half"),
+			"Releasing %s half clears pressed_half" % expected_half)
 		await create_timer(.36).timeout
 	check(steps == [-1, 1], "Left tap shrinks and right tap enlarges")
 	steps.clear()
@@ -216,25 +226,34 @@ func run() -> void:
 		contact.pressed = true
 		contact.position = Vector2(pill.size.x * (.25 if index == 0 else .75), pill.size.y / 2)
 		pill.gui_input.emit(contact)
+	check(pill.pressed_half == "minus", "A second finger keeps the first finger's pressed_half")
 	buttons._finish()
-	check(steps == [-1], "A second finger cannot change the first finger's minus/plus target")
+	check(steps == [-1] and pill.pressed_half == null, "A second finger cannot change the first finger's minus/plus target")
 	steps.clear()
 	var left_target: Vector2 = pill.get_global_transform() * Vector2(pill.size.x * .25, pill.size.y / 2)
 	mouse(pill, left_target)
+	check(pill.pressed_half == "minus", "Left half marks pressed before dragging")
 	drag(pill, left_target + Vector2(80, 0))
+	check(pill.pressed_half == null and not pill_face.get_meta(&"face_props").has("pressed_half"), "Sliding past tap slop clears pressed_half immediately")
 	mouse(pill, left_target + Vector2(80, 0), false)
 	var right_target: Vector2 = pill.get_global_transform() * Vector2(pill.size.x * .75, pill.size.y / 2)
 	mouse(pill, right_target)
 	mouse(pill, right_target, false)
-	check(steps == [1], "A canceled swipe clears the half before the next tap")
+	check(steps == [1] and pill.pressed_half == null, "A canceled swipe clears the half before the next tap")
 	steps.clear()
+	mouse(pill, left_target)
+	check(pill.pressed_half == "minus", "Left half marks pressed before cancel")
+	buttons.cancel_gesture()
+	check(pill.pressed_half == null and not pill_face.get_meta(&"face_props").has("pressed_half"), "Canceling gesture clears pressed_half")
 	spot = pill.position
-	mouse(pill, pill.get_global_rect().get_center())
+	mouse(pill, left_target)
+	check(pill.pressed_half == "minus", "Left half marks pressed before hold-to-drag unlocks")
 	buttons._gesture.at -= Floating.HOLD_MS + 1
 	buttons._process(0.0)
+	check(pill.pressed_half == null and not pill_face.get_meta(&"face_props").has("pressed_half"), "Hold-to-drag clears pressed_half when pickup begins")
 	drag(pill, pill.get_global_rect().get_center() + Vector2(30, -80))
 	mouse(pill, pill.get_global_rect().get_center(), false)
-	check(steps.is_empty() and pill.position.distance_to(spot) > 50, "Holding the pill moves it without changing text size")
+	check(steps.is_empty() and pill.position.distance_to(spot) > 50 and pill.pressed_half == null, "Holding the pill moves it without changing text size")
 	var anchor: Vector2 = buttons.entries.text_size.anchor
 	buttons.free()
 	buttons = layer(path, false)
@@ -269,9 +288,11 @@ func run() -> void:
 	panel.position = Vector2i(200, 200)
 	panel.size = Vector2i(200, 150)
 	panel.show()
+	var title_rect: Rect2 = panel._title_rect()
 	var title: float = panel.floating_title_height()
 	check(not pointer._accept_start(Vector2(250, 250)), "A floating panel keeps touches on its body")
-	check(not pointer._accept_start(Vector2(250, 200 - title / 2)), "A floating panel keeps touches on its title")
+	check(not pointer._accept_start(title_rect.get_center()), "A floating panel keeps touches on its title")
+	check(pointer._accept_start(Vector2(250, 200 - title / 2)), "Above a borderless floating panel, the workspace remains tappable")
 	check(pointer._accept_start(Vector2(600, 500)), "Outside a floating panel, the workspace still pans and pinches")
 	var modal := Window.new()
 	modal.size = Vector2i(100, 100)

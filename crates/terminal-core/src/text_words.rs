@@ -69,8 +69,8 @@ mod tests {
 
     #[test]
     fn words_follow_ghostty_boundaries() {
-        let text = "cd ~/project/godot-ghostty; echo $HOME";
-        assert_eq!(word(text, 5), "~/project/godot-ghostty", "paths and hyphens stay whole");
+        let text = "cd ~/project/graffitty-dev; echo $HOME";
+        assert_eq!(word(text, 5), "~/project/graffitty-dev", "paths and hyphens stay whole");
         assert_eq!(word(text, 0), "cd");
         assert_eq!(word(text, 2), " ");
         assert_eq!(word(text, 26), "; ", "a boundary click takes the run of boundaries");

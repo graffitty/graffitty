@@ -1,0 +1,70 @@
+# Desktop case map for GPUI
+
+Use this map to choose the next GPUI replay. Every shared case listed here
+currently requires and adapts only Godot. The table records code locations
+and the closest existing test. A listed test is not a pass result.
+
+Short paths start at `frontends/gpui/src/`. Other paths start at the repository root.
+Names in `tab_layout.py` are its `--case` values.
+
+| Case | GPUI implementation | Closest existing test | Evidence gap |
+| --- | --- | --- | --- |
+| tabs-and-panes/chromium-tab-layout | `browser_tabs.rs` `observe`, `tab_transition.rs` | `browser.rs` `overflow_shows_scroll_buttons_at_minimum_width` | New-tab clicks through overflow and tab animation with a page focused, in both Flat worlds. |
+| tabs-and-panes/close-nearest-pane | `pane_close.rs` `nearest_survivor`, `pane_close.rs` `pan_after_close` | `pane_close.rs` `closing_far_end_of_three_floating_panes_picks_near_survivor_and_reveals_with_minimal_pan` | Live close at several zoom levels with the pointer and typing effects checked. |
+| tabs-and-panes/command-line | `palette.rs` `command_rows`, `crates/client-core/src/command_line.rs` | `crates/client-core/src/command_line.rs` `enter_accepts_the_top_fuzzy_command_and_cycle_keeps_the_query` | Enter accepts the top fuzzy match, unlike the shared goal of spelled-out matches only. Key leakage needs a live replay. |
+| tabs-and-panes/dialog-scaling | `rename/chrome.rs` `button_face_scaled` | `rename/chrome.rs` `oversized_dialogs_scale_to_fit_usable_viewport` | 20-point text and native dialog DPI against the main window. |
+| tabs-and-panes/fit-to-pane | `framing.rs` `fit_view`, `framing.rs` `frame_target` | `framing.rs` `rapid_keyboard_fit_to_pane_from_single_main_pane_preserves_fallback_and_main_endpoints` | Shortcut and title click in one live run with sessions checked. |
+| tabs-and-panes/main-area-tiling | `pane_drag.rs` `divider_hit`, `crates/workspace-core/src/tiling.rs` `resize_with_minima` | `tests/gpui/tab_layout.py` `split-fit` | Nested splits, weighted dividers and stashes together with live shells. |
+| tabs-and-panes/main-view-magnet | `crates/scene-core/src/main_detent.rs`, `framing.rs` | `framing.rs` `main_magnet_adapter_shares_hysteresis_and_idle_timeout_with_core` | Native pinch and pan with saved framing and shell survival. |
+| tabs-and-panes/main-view-pane-close | `pane_close.rs` `finish_pane_close`, `framing.rs` | `pane_close.rs` `closing_focuses_the_pane_whose_centre_was_closest` | Main View and typing zoom after creating and closing a pane above. The named test covers focus choice only. |
+| tabs-and-panes/messages-copy | `messages.rs` `copy_messages`, `selectable.rs` `copy_selectable` | `dock.rs` `floating_messages_handles_copy_and_select_all_without_affecting_other_panels` | Native clipboard contents after the platform shortcut. |
+| tabs-and-panes/new-terminal-window | `pane_header.rs`, `commands.rs` `NewPaneRight` | `tests/gpui/tab_layout.py` `split-fit` | Title-bar icon clicks, new shell and keyboard focus. |
+| tabs-and-panes/pane-add-controls | `pane_header.rs`, `pane_settle.rs` `reconcile` | `tests/gpui/tab_layout.py` `new-pane-physics` | Real pane controls and navigation gestures in one live workflow. |
+| tabs-and-panes/pane-edge-resize | `pane_drag.rs` `resize_bands`, `pane_drag.rs` `divider_hit` | `pane_drag.rs` `every_edge_resizes_down_to_320_by_200` | Shared-corner drag on live tiles with shell survival. |
+| tabs-and-panes/pane-font-size | `commands.rs` `IncreaseFontSize` | `tests/gpui/command_checks.py` `font` | Remembered size for new panes and unchanged neighbours. |
+| tabs-and-panes/pane-header-reachable | `pane_drag.rs` `reachable_x` | `pane_drag.rs` `a_dragged_pane_keeps_80_px_of_its_handle_in_view` | Live drags past every frame edge. |
+| tabs-and-panes/pane-hover-move | `pane_drag.rs` `track_tab_hover`, `pane_drag.rs` `transfer_request` | `tests/gpui/tab_layout.py` `join-session-hover` | Half-second hover on a tab in the same session, landing position and Escape. The named replay hovers a session. |
+| tabs-and-panes/pane-icon-directions | `pane_header.rs` `NewPaneLeft` | `crates/workspace-core/src/tiling.rs` `preview_is_pure_and_commit_geometry_matches_each_edge` | Left and right clicks on both icons. The named test covers split geometry only. |
+| tabs-and-panes/pane-repulsion | `pane_settle.rs` `advance_pane_settle`, `crates/scene-core/src/pane_physics.rs` | `pane_settle.rs` `tiles_and_pinned_panes_stay_put` | Smooth live motion with terminal processes and grids checked. |
+| tabs-and-panes/pane-to-new-tab | `pane_drag.rs` `drop_pane_as_tab` | `pane_drag.rs` `a_pane_as_tab_drop_waits_until_every_preview_switch_lands_on_the_origin` | Live header drop on the strip checking tab order, shell, size and position. |
+| tabs-and-panes/pane-working-directory | `commands.rs` `NewPaneRight`, `apps/server/src/spawn.rs` | `tests/server/pane_cwd_e2e.py` | Server test only. No split through GPUI controls. |
+| tabs-and-panes/per-tab-tiling | `commands.rs` `ToggleTiling`, `crates/workspace-core/src/state.rs` | `crates/workspace-core/src/state.rs` `defaults_apply_only_to_future_tabs_and_can_be_undone` | Core test only. Two live GPUI tabs with different modes. |
+| tabs-and-panes/prefix-shortcuts | `commands.rs` `TogglePrefix` | `commands.rs` `the_backslash_key_after_the_prefix_splits_right_on_every_mac_layout` | Visible armed state, multi-digit tabs and key leakage. |
+| tabs-and-panes/remote-access-startup | `remote_access.rs`, `apps/server/src/host_auth.rs` | `apps/server/src/host_auth.rs` `turning_sharing_off_survives_an_earlier_enabled_config` | GPUI startup with sharing closed, then enable, stop and restart. |
+| tabs-and-panes/remote-access | `remote_access.rs`, `apps/server/src/host_auth.rs` | `tests/server/test_host_remote_settings.py` `test_live_listener_and_manual_password` | Server test only. No settings-window run with live terminals. |
+| tabs-and-panes/shift-drag-selection | `pointer.rs`, `crates/terminal-core/src/selection_extend.rs` | `pointer.rs` `shift_left_selects_over_any_binding` | Live mouse-capturing program proving it receives no gesture. |
+| tabs-and-panes/single-tab-window-drag | `tab_bar.rs`, `pane_drag/window_drop.rs` | `tab_bar.rs` `the_only_tab_stays_in_its_slot_while_the_window_moves` | Native window move and merge with shell identities. |
+| tabs-and-panes/stash-navigation | `pane_drag.rs` `pan_move`, `framing.rs` `pan_by` | `pane_drag.rs` `only_the_pans_own_release_ends_it_and_a_canceled_release_does_not_move` | Right-drag, pinch and typing in a stashed pane. |
+| tabs-and-panes/stash-outside-main-area | `pane_drag.rs`, `crates/workspace-core/src/tiling.rs` | `smoke/stash_drop.rs` `Trial` | Smoke flag --test-stash-drop is outside the tab_layout.py suite. Nested tiling and live shells need checks. |
+| tabs-and-panes/status-strip-events | `mod_panel.rs` `pane_strips`, `resources.rs` | `mod_panel.rs` `pane_strip_and_pane_status_sync_resources_agent_lifecycle_detach_and_hidden_updates` | Live local and remote updates observed in the painted strip. |
+| tabs-and-panes/tab-hover-merge | `pane_drag/tab_join.rs`, `pane_drag/window_drop.rs` `join_plan` | `pane_drag/tab_join.rs` `a_tiling_destination_shows_its_tiles_and_the_arrivals` | Live half-second hover, merge and Escape. |
+| tabs-and-panes/tab-move-world-place | `tab_families.rs` `reorder_families`, `crates/world-core/src/slots.rs` | `world_preview.rs` `tab_keeps_its_place_after_close_and_reorder` | Settled camera and shells through a live reorder. |
+| tabs-and-panes/tab-new-window | `placement.rs` `detach_released_tab`, `tab_bar/live_tear.rs` | `tests/gpui/tab_layout.py` `detach-tab` | Drop onto the tab's own content and the new session number. |
+| tabs-and-panes/tab-overflow | `crates/world-core/src/slots.rs`, `crates/scene-core/src/tab_strip.rs` | `crates/world-core/src/slots.rs` `overflow_tabs_receive_copy_slots_without_stealing_or_freeing_owned_places` | Live selection and geometry during server updates. |
+| tabs-and-panes/tab-reorder | `tab_bar.rs`, `tab_motion.rs` `finish_drag` | `tests/gpui/tab_layout.py` `chromium` | The named replay checks order. Shell identity, selection and window count need checks. |
+| tabs-and-panes/tab-strip-layout | `tab_motion.rs` `observe`, `crates/scene-core/src/tab_strip.rs` | `tab_motion.rs` `same_count_reorder_slides_tabs_and_retargeting_starts_from_current_width` | Painted insertion and removal over 200 ms in a crowded strip. |
+| tabs-and-panes/tab-titles | `rename.rs`, `apps/server/src/titles.rs` | `apps/server/src/frontend.rs` `tab_names_resolve_visible_positions_through_the_presentation_owner` | CLI name, program title, tab move and reset shown in GPUI. |
+| tabs-and-panes/tiling-cli | `frontend.rs`, `apps/server/src/tiling_api.rs` | `tests/server/tiling_e2e.py` | Headless server only. View and focus commands need a live GPUI window. |
+| tabs-and-panes/tiling-drag-preview | `pane_drag.rs` `drop_preview_from_plan`, `pane_drag/window_drop.rs` `join_plan` | `pane_drag.rs` `drop_preview_collects_rearranged_tiles_and_incoming_rects` | Preview compared with the committed live layout, including cancel and cross-tab merge. |
+| tabs-and-panes/title-double-click | `pane_drag.rs`, `framing.rs` `fit_view` | `framing.rs` `repeated_title_double_clicks_from_a_zoomed_out_view_alternate_with_the_pane_fit` | Native clicks across zoom levels with layout and session checks. |
+| tabs-and-panes/window-close-policy | `close.rs` `request_close_window`, `close.rs` `close_local_server` | `close.rs` `final_pane_close_impact_and_server_stop_labels_match_close_policy` | Native close with Detach focused, then each choice locally and remotely. |
+| windows/chromium-native | `browser.rs`, `chromium_gpu.rs` | `tests/gpui/tab_layout.py` `chromium-gpu` | That replay is macOS-only. Windows GPU frames and presentation have no GPUI run mapped. |
+| windows/conpty-interactive | `terminal.rs`, `apps/server/src/session.rs` | `crates/client-core/src/input.rs` `windows_conpty_modified_enter_encodes_win32_input_record` | One key encoding only. Interactive ConPTY 1.25 through GPUI. |
+| windows/elevated-pane-titles | `title.rs`, `apps/server/src/titles.rs` | `apps/server/src/session.rs` `console_startup_title_leaves_cwd_visible_until_an_application_sets_title` | Elevated token and localized Administrator prefix. |
+| windows/korean-ime-dpi | `ime.rs` | `ime.rs` `korean_preedit_backspace_and_retype_commit_once_before_space` | Native Windows IME and window placement at 150%. |
+| windows/pane-titles | `title.rs`, `apps/server/src/titles.rs` | `apps/server/src/session.rs` `title_follows_osc_then_reported_directory_under_pane_and_builtin_pins` | GPUI titles under both PowerShell versions. |
+| windows/powershell-51 | `commands.rs` `NewTab`, `apps/server/src/settings.rs` | `tests/platform/windows/windows_gpui_relaunch_e2e.py` | Launch and exit only. Interactive Windows PowerShell 5.1 in GPUI. |
+| windows/powershell-7 | `commands.rs` `NewTab`, `apps/server/src/settings.rs` | `tests/platform/windows/windows_gpui_relaunch_e2e.py` | Launch and exit only. Interactive PowerShell 7 in GPUI. |
+| mac-trackpad/background-gestures | `tab_strip_macos.m`, `framing.rs` | `tests/platform/macos/test_macos_trackpad.py` `test_gpui_pinch_and_pan` | Gesture target and keyboard focus with a background window. |
+| mac-trackpad/fractional-scrollbar | `scroll_bar.rs` `scroll_to_offset` | `scroll_bar.rs` `scroller_tracks_fractional_offset_and_alternate_screen_disables_smooth` | Painted thumb and rows compared during a real trackpad scroll. |
+| mac-trackpad/render-target-reuse | `terminal_cache.rs` | `terminal_cache.rs` `camera_only_changes_reuse_ink_but_frame_and_blink_changes_do_not` | Cropped pixels and restored resolution after live navigation. |
+| mac-trackpad/rubber-band | `scroll_bar.rs` `pull_rows`, `scroll_bar.rs` `tick_scroll_gestures` | `elastic.rs` `a_trackpad_pull_past_the_start_springs_back` | The named test covers panel lists. Terminal pull and spring at both ends need checks. |
+| mac-trackpad/scroll-row-continuity | `terminal.rs`, `scroll_bar.rs` `precise_scroll` | `link_menu.rs` `fractional_scroll_hit_testing_matches_rendered_grid_for_multiline_urls` | The named test covers hit testing. Painted glyph rows need frame checks. |
+| mac-trackpad/terminal-scrolling | `scroll_bar.rs` `precise_scroll` | `smoke/scroll_speed.rs` `Trial` | The named smoke replay uses a line wheel. Trackpad latency, clipping and app-controlled scrolling need checks. |
+| mac-trackpad/zoom-and-pan | `framing.rs` `scroll_zoom`, `framing.rs` `pan_by` | `tests/platform/macos/test_macos_trackpad.py` `test_gpui_pinch_and_pan` | The bridge test uses synthetic input. Physical pinch into pan needs a GPUI window. |
+| mac-trackpad/zoom-only | `framing.rs`, `tab_strip_macos.m` | `framing.rs` `flat_edge_margin_pins_wheel_zoom_and_pinch_anchors_under_pointer` | Physical asymmetric finger movement at the pointer. |
+| sessions/last-session-shutdown | `close.rs`, `apps/server/src/close_policy.rs` | `tests/server/test_last_session_shutdown.py` `test_other_detached_session_survives_and_retains_its_shell` | Server test only. Final pane close through GPUI. |
+| sessions/launch-policy-and-limits | `rename.rs` `SessionDefaults`, `apps/server/src/spawn.rs` | `tests/platform/windows/windows_launch_policy_e2e.py` | Windows server only. GPUI controls, image limits and checkpoint reconstruction. |
+| sessions/live-session-switch | `sessions_panel.rs` `step_session`, `view_state.rs` | `view_state.rs` `distinct_sessions_preserve_independent_overview_projections_and_epoch_isolation` | Independent live clients with PTY identities. |
+| sessions/stopped-owner-restore | `checkpoints.rs` `restore_record`, `checkpoints/importer.rs` | `tests/gpui/checkpoint_restore.py` | The named test opens one window for three sessions. Restoring separate window layouts after the original server stops needs checks. |
+| filetree/title-toggle | `filetree.rs` `toggle_filetree`, `pane_header.rs` | `smoke.rs` `--test-filetree` | Real header click, blue state and Fyler root changes independent of the shell. |

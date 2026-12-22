@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Build the ARM64 Godot remote client using an installed Android SDK/NDK."""
+import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 from mise_tasks import android_sdk, godot, require_godot
@@ -73,8 +75,10 @@ def main():
                CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=str(clang))
     run("rustup", "run", toolchain, "cargo", "build", "--release", "--locked",
         "--target", "aarch64-linux-android", "--manifest-path", "frontends/godot/extension/Cargo.toml", env=env)
+    extension = GODOT_ROOT / "addons/graffitty/bin/libgraffitty.android.arm64.so"
+    extension.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "frontends/godot/extension/target/aarch64-linux-android/release/libgraffitty.so",
-                 GODOT_ROOT / "addons/graffitty/bin/libgraffitty.android.arm64.so")
+                 extension)
     output = ROOT / "build/android/graffitty.apk"
     output.parent.mkdir(parents=True, exist_ok=True)
     # Stage shared UI sources without importing multi-gigabyte desktop worlds
@@ -127,6 +131,25 @@ def main():
     print(imported.stdout, end="")
     if imported.returncode or "SCRIPT ERROR:" in imported.stdout:
         sys.exit("Android project import failed; APK export aborted")
+    scripts = sorted(
+        "res://" + str(path.relative_to(project)).replace("\\", "/")
+        for directory in ["scenes", "config", "graffitty", "addons/source_assets"]
+        for path in (project / directory).rglob("*.gd")
+        if ".godot" not in path.parts
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as manifest:
+        json.dump(scripts, manifest)
+        manifest_path = Path(manifest.name)
+    try:
+        checked = subprocess.run(
+            [launch, "--headless", "--path", str(project), "--script", str(GODOT_ROOT / "tools/check_scripts.gd"), "--", str(manifest_path)],
+            cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+    finally:
+        manifest_path.unlink(missing_ok=True)
+    print(checked.stdout, end="")
+    if checked.returncode or "SCRIPT ERROR:" in checked.stdout or "Parse Error:" in checked.stdout:
+        sys.exit("Android project script check failed; APK export aborted")
     run(launch, "--headless", "--path", str(project), "--export-release", "Android", str(output),
         env=dict(os.environ, **signing))
     # Imported texture resources do not retain source SVG/PNG files by default.

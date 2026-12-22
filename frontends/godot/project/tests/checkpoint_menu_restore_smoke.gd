@@ -28,7 +28,22 @@ func _run() -> void:
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--checkpoint="): checkpoint = argument.trim_prefix("--checkpoint=")
 	var saved: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(checkpoint))
-	app.checkpoints.menu_action(wrapper.host, {"action": "RestoreCheckpoint", "tag": "manual", "checkpoint": checkpoint})
+	var item := {"path": checkpoint, "saved_at": 1, "windows": saved.windows.size(), "tabs": 1, "panes": 1}
+	app.checkpoints.machines.assign([{"connection": wrapper.connection, "local": true, "label": wrapper.host.tr("This Computer"), "history": {"manual": [item], "auto": []}}])
+	wrapper.host._rebuild_menu()
+	wrapper.host._build_window_menu()
+	var sessions: PopupMenu = wrapper.host.popup_menus["Sessions"]
+	sessions.popup()
+	var labels: Array = range(sessions.item_count).map(func(i): return sessions.get_item_text(i))
+	print("Sessions menu: ", labels)
+	for label in ["Save checkpoint", "Resume manual checkpoint", "Resume auto checkpoint"]:
+		check(label in labels or wrapper.host.tr(label) in labels, "Sessions offers " + label)
+	sessions.hide()
+	check(app.hosts.size() == 1 and not app.checkpoints.busy, "Dismissing Sessions leaves the session running")
+	var records: PopupMenu = wrapper.host.popup_menus["Sessions::Resume manual checkpoint::This Computer"]
+	records.popup()
+	records.id_pressed.emit(records.get_item_id(0))
+	records.hide()
 	deadline = Time.get_ticks_msec() + 40000
 	while (app.hosts.size() < 2 or app.checkpoints.importing or app.checkpoints.busy) and Time.get_ticks_msec() < deadline:
 		await process_frame

@@ -13,12 +13,20 @@ static func enabled() -> bool:
 	return requested() and DisplayServer.get_name() != "headless"
 
 
+## Opt-in (test_dock_slide_3d.py --normal-render-loop): Godot's own render
+## loop draws once per frame, as in the app, instead of this node's
+## force_draw. The disabled loop also draws when the renderer has pending
+## resources, so frames drew twice. The window guard is unchanged.
+static func normal_render_loop() -> bool:
+	return requested() and OS.get_environment("GRAFFITTY_E2E_NORMAL_RENDER_LOOP") == "1"
+
+
 ## A nested client still needs a real renderer as well as the native guard.
 static func rendering_arguments() -> PackedStringArray:
 	if not requested():
 		return []
-	return [
-		"--disable-render-loop",
+	var arguments := PackedStringArray([] if normal_render_loop() else ["--disable-render-loop"])
+	arguments.append_array([
 		"--rendering-driver",
 		"metal",
 		"--rendering-method",
@@ -27,7 +35,8 @@ static func rendering_arguments() -> PackedStringArray:
 		"60",
 		"--audio-driver",
 		"Dummy",
-	]
+	])
+	return arguments
 
 
 ## The loaded guard removes its own DYLD entry before Godot launches helpers.
@@ -59,8 +68,9 @@ static func install(tree: SceneTree) -> void:
 		push_error("Background E2E rendering requires the native window guard in this process")
 		tree.quit(1)
 		return
-	if RenderingServer.is_render_loop_enabled():
-		push_error("Background E2E rendering requires --disable-render-loop")
+	if RenderingServer.is_render_loop_enabled() != normal_render_loop():
+		push_error("Background E2E rendering requires %s" % (
+				"the render loop" if normal_render_loop() else "--disable-render-loop"))
 		tree.quit(1)
 		return
 	tree.set_meta(INSTANCE_META, true)
@@ -99,6 +109,10 @@ func _prepare_node(node) -> void:
 
 
 func _process(delta: float) -> void:
+	if normal_render_loop():
+		# Power saving would skip unchanged frames; the loop draws every one.
+		OS.low_processor_usage_mode = false
+		return
 	_draw.call_deferred(delta)
 
 

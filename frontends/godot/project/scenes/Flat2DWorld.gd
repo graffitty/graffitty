@@ -278,9 +278,11 @@ func finish_session_transition() -> void:
 	_display_canvas_camera_frame(camera_motion.frame)
 	session_transition_capture.clear()
 	_transition_out.show()
+	_transition_out.set_progress(0.0)
 	sheet_2d.hide()
 	tab_fx_dur = _transition_duration()
 	tab_fx_t = 0.0
+	_sync_tab_transition_deadline()
 	_begin_transition_preparation()
 	host.workspace_view.set_connection_transition(true)
 
@@ -374,6 +376,8 @@ func _canvas_camera_target() -> Dictionary:
 	var center := (fx_camera.framing_pan if adaptive else fx_camera.render_pan) if fx_enabled and fx_camera.initialized else logical * 0.5
 	var reference_zoom := gesture_zoom if fx_enabled else 1.0
 	var reference_center := logical * .5
+	# A Cmd+B slide over a local layout keeps this resting camera: the tiles
+	# follow the docks (WorkspaceView.tile_slide).
 	if view.uses_navigation_camera():
 		zoom = _navigation_camera_zoom()
 		center = _navigation_camera_center()
@@ -399,6 +403,11 @@ func _canvas_camera_target() -> Dictionary:
 		target.transform = pose
 	return fx_camera.project(reference, target)
 
+## Flat 2D moves its camera for a Zoom To Main landing on an area the panes do
+## not hold yet (its backdrop is flat); see WorkspaceView._main_zoom_goal.
+func slides_sheet_content() -> bool:
+	return false
+
 func _display_canvas_camera_frame(frame: Dictionary) -> void:
 	var eye: Vector3 = frame.transform.origin
 	var center := Vector2(eye.x, eye.y)
@@ -410,9 +419,27 @@ func _display_canvas_camera_frame(frame: Dictionary) -> void:
 	_sync_foreground_clip_2d()
 	_notify_workspace_projection_changed()
 
+func _target_canvas_camera_frame() -> Dictionary:
+	if _session_capture_held():
+		return session_transition_capture.camera
+	return camera_motion.frame if camera_motion.moving else _canvas_camera_target()
+
 func _apply_camera_fx(_cursor_uv := Vector2.INF) -> void:
 	if not camera_2d.is_inside_tree(): return
-	_display_canvas_camera_frame(camera_motion.frame if camera_motion.moving else _canvas_camera_target())
+	_display_canvas_camera_frame(_target_canvas_camera_frame())
+
+func _destination_transition_rect() -> Rect2:
+	if not is_inside_tree() or not is_instance_valid(host) or not is_instance_valid(host.workspace_view):
+		return Rect2()
+	var frame := _canvas_camera_target()
+	var eye: Vector3 = frame.transform.origin
+	var center := Vector2(eye.x, eye.y)
+	var zoom := Vector2.ONE / (Vector2(frame.rect.z, frame.rect.w) * maxf(eye.z, 0.0001))
+	var visible := get_viewport().get_visible_rect().size
+	if not visible.is_finite() or visible.x <= 0.0 or visible.y <= 0.0 or zoom.x <= 0.0 or zoom.y <= 0.0:
+		return Rect2()
+	var span := visible / zoom
+	return Rect2(center - span * 0.5, span)
 
 func _step_canvas_navigation(dt: float) -> void:
 	if not camera_motion.moving: return
@@ -421,6 +448,7 @@ func _step_canvas_navigation(dt: float) -> void:
 		# Layout or a viewport resize may finish after the tab changed. Keep the
 		# incoming velocity and original deadline when its final framing changes.
 		camera_motion.retarget_remaining(destination)
+		_sync_tab_transition_deadline()
 	camera_motion.advance(dt)
 	fly_t = camera_motion.elapsed / camera_motion.duration
 	if not camera_motion.moving:
@@ -441,6 +469,13 @@ func sheet_point_at(fraction: Vector2) -> Vector2:
 
 func sheet_window_fraction(point: Vector2) -> Vector2:
 	return (get_viewport().canvas_transform * point) / get_viewport().get_visible_rect().size
+
+## Every input of sheet_window_fraction() above. null for subclasses, which
+## may project differently.
+func projection_key() -> Variant:
+	if get_script() == null or get_script().resource_path != "res://scenes/Flat2DWorld.gd": return null
+	if not is_inside_tree(): return null
+	return [get_viewport().canvas_transform, get_viewport().get_visible_rect().size]
 
 func _cursor_window_point() -> Vector2:
 	return get_viewport().canvas_transform * (_camera_cursor_uv() * _sheet_size())
@@ -552,6 +587,7 @@ func _build_transition_arrival() -> void:
 	_transition_in.build(self)
 	_building_switch_arrival = false
 	_display_canvas_camera_frame(displayed)
+	_transition_in.set_progress(1.0)
 
 func _update_transition_2d(dt: float) -> void:
 	for layer in _transition_stale.duplicate():
@@ -579,6 +615,11 @@ func _finish_transition_2d() -> void:
 		_transition_out.retire()
 		_transition_stale.append(_transition_out)
 		_transition_out = null
+	if camera_motion.moving or fly_dur > 0.0:
+		camera_motion.reset(_canvas_camera_target())
+		fly_dur = 0.0
+		fly_t = 0.0
+		_display_canvas_camera_frame(camera_motion.frame)
 	tab_fx_t = -1.0
 	_release_prepared_viewports()
 	_notify_workspace_projection_changed()

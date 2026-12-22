@@ -20,7 +20,8 @@ var count_label: Label
 var stamp: Label
 var is_history := false
 var retry_button: Button
-var progress_bar: ProgressBar
+const UploadProgressBar := preload("res://scenes/UploadProgressBar.gd")
+var progress_bar: UploadProgressBar
 var progress_label: Label
 var mark: Mark
 var dragging := false
@@ -124,9 +125,9 @@ func configure(value: Dictionary, history := false) -> void:
 			if not entry.resolved and entry.retry.is_valid(): entry.retry.call())
 		column.add_child(retry_button)
 	if value.has("progress"):
-		progress_bar = ProgressBar.new()
+		progress_bar = UploadProgressBar.new()
 		progress_bar.show_percentage = false
-		progress_bar.custom_minimum_size.y = 6
+		progress_bar.custom_minimum_size.y = 10
 		column.add_child(progress_bar)
 		progress_label = Label.new()
 		progress_label.add_theme_font_size_override("font_size", DesktopText.size(13))
@@ -223,6 +224,8 @@ func refresh() -> void:
 		var total := maxi(0, int(progress.total))
 		var received := clampi(int(progress.received), 0, total)
 		var percent := 100.0 if total == 0 and progress.state == "complete" else (100.0 * received / total if total > 0 else 0.0)
+		progress_bar.tint = accent
+		progress_bar.receiving = progress.state == "receiving"
 		progress_bar.value = percent
 		progress_label.text = "%s / %s · %d%%" % [String.humanize_size(received), String.humanize_size(total), floori(percent)]
 	_refresh_text()

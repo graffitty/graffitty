@@ -7,4 +7,5 @@ pub use graffitty_session_transport as ipc;
 pub mod client;
 pub mod controller;
 pub mod file_transfer;
+mod video_datagram;
 pub use client::{Authentication, ClientTransport, PendingCode, authenticate};

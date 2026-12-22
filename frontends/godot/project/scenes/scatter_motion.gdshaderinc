@@ -29,13 +29,28 @@ float scatter_departure(float elapsed) {
 	return (0.2 * t + 0.8 * distance) / 1.04;
 }
 
+// Where a rank sits inside its cohort, in [-0.5, 0.5]: a fixed per-piece spread.
+float scatter_cohort_spread(float rank) {
+	vec2 cohort = rank < 0.2 ? vec2(0.0, 0.2) : (rank < 0.8 ? vec2(0.2, 0.6) : vec2(0.8, 0.2));
+	return clamp((rank - cohort.x) / cohort.y, 0.0, 1.0) - 0.5;
+}
+
+// A piece's own time along a flight of `length` seconds (scene-core `paced`).
+// Start, end and their speeds stay; mid-flight it leads or lags by up to half
+// a release gap, so cohorts meet in depth instead of flying as three sheets.
+float scatter_paced(float t, float length, float rank) {
+	float x = clamp(t / length, 0.0, 1.0);
+	return t + scatter_cohort_spread(rank) * (1.0 / 6.0) * 16.0 * x * x * (1.0 - x) * (1.0 - x);
+}
+
 float scatter_clock(float time, float rank, bool arriving) {
 	if (arriving) {
 		float elapsed = (1.0 - clamp(time, 0.0, 1.0)) * SCATTER_ARRIVAL;
-		return scatter_flight((1.2 - elapsed + scatter_release(rank)) / 1.2);
+		float remaining = clamp(1.2 - elapsed + scatter_release(rank), 0.0, 1.2);
+		return scatter_flight(scatter_paced(remaining, 1.2, rank) / 1.2);
 	}
-	// Each cohort gets the same gentle lift, measured from its own release.
-	return scatter_departure(time * 1.5 - scatter_release(rank));
+	// Each cohort leaves at its own release with the same gentle lift.
+	return scatter_departure(scatter_paced(time * 1.5 - scatter_release(rank), 1.1, rank));
 }
 
 // Carry the incoming velocity instead of accelerating its spring backwards.

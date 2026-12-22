@@ -7,6 +7,7 @@ class Transport extends Node:
 	signal changed
 	var connected := true
 	var topology: Dictionary = {}
+	var topology_received_revision := 1
 	var sent: Array[Dictionary] = []
 	var server_fonts := {"ready": true}
 	func wire_id(id: int) -> int: return id
@@ -819,3 +820,50 @@ func test_a_held_resize_does_not_resend_an_owner_stash() -> void:
 	drain(f)
 	expect(owner_window(f, "t1").rect[2] == 700.0 and not owner_window(f, "t1").stashed, "The resize lands; t1 stays unstashed")
 	f.host.free(); f.transport.free()
+
+
+## What RemoteClient shows mid-drag: the owner's layout with the held
+## preview kept and this window's own focus kept over the owner's.
+func present_holding_own_focus(f: Dictionary, pane: String) -> void:
+	var focus: String = f.host.workspace_layout.tabs[0].focused
+	present_holding(f, pane)
+	var tab: Dictionary = f.host.workspace_layout.tabs[0]
+	if not local_window(f, focus).is_empty(): tab.focused = focus
+	f.backend.note_presented(1, Workspace.encode_tab(tab), {"windows": [pane], "fields": ["physics_anchor"]})
+
+
+## GPUI's stash_drop case 2 on Godot's path: a stashed pane is dragged to a
+## free stashed spot while an unrelated focus change commits a newer owner
+## revision, either mid-drag or between the release's send and its ack.
+## The drop keeps its stashed spot, the release sends no focus, and the
+## owner's focus change stands. Nothing is reported as a conflict.
+func test_a_stashed_drag_spanning_an_owner_focus_change_keeps_both() -> void:
+	for focus_after_send in [false, true]:
+		var f := fixture()
+		var rejected := [0]
+		f.backend.workspace_rejected.connect(func(): rejected[0] += 1)
+		var tab: Dictionary = f.host.workspace_layout.tabs[0]
+		tab.tree.windows.append({"pane": "t2", "rect": Rect2(1300, 42, 300, 300), "stashed": true})
+		tab.tree.windows.append({"pane": "t3", "rect": Rect2(1300, 400, 300, 300), "stashed": true})
+		f.transport.topology.workspace_state.layout.tabs["1"] = Workspace.encode_tab(tab).duplicate(true)
+		f.backend.note_presented(1, Workspace.encode_tab(tab))
+		local_window(f, "t2").rect.position = Vector2(1700, 800) # Drag preview.
+		if not focus_after_send:
+			f.transport.topology.workspace_state.layout.tabs["1"].focused = "t3"
+			f.transport.topology.workspace_revision += 1
+			present_holding_own_focus(f, "t2")
+			expect(local_window(f, "t2").rect.position == Vector2(1700, 800), "The owner's focus revision keeps the drag preview")
+		local_window(f, "t2").rect.position = Vector2(1750, 820)
+		f.backend.commit_workspace(f.host) # Release.
+		var ops: Array = f.backend.pending_tab_edit.get("ops", [])
+		expect(not ops.any(func(op): return op.get("field", "") == "focused"), "The release sends no focus (%s)" % focus_after_send)
+		expect(ops.any(func(op): return op.get("pane", "") == "t2" and op.get("field", "") == "rect"), "The release sends t2's drop (%s)" % focus_after_send)
+		if focus_after_send:
+			f.transport.topology.workspace_state.layout.tabs["1"].focused = "t3"
+			revision_conflict(f)
+		drain(f)
+		var t2: Dictionary = owner_window(f, "t2")
+		expect(t2.rect[0] == 1750.0 and t2.rect[1] == 820.0 and t2.stashed, "t2 keeps its stashed drop spot (%s)" % focus_after_send)
+		expect(str(f.transport.topology.workspace_state.layout.tabs["1"].focused) == "t3", "The owner's focus change stands (%s)" % focus_after_send)
+		expect(rejected[0] == 0, "Nothing is reported as a conflict (%s)" % focus_after_send)
+		f.host.free(); f.transport.free()

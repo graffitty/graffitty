@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Android mic UI on desktop against Podman servers; never uses real API keys."""
+"""Android mic UI on desktop against Podman servers; never uses real API keys.
+
+Both providers are live-only: words must preview while the microphone is
+held, before Stop (OpenAI commit, Gemini activityEnd).
+"""
 import argparse
 import json
 import os
@@ -12,13 +16,19 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_CASES = ("default-disabled", "disabled", "missing-key", "bad-key-401", "bad-key-403", "bad-key-event")
 
-CASES = [(provider, mode, model) for provider, model in (
-    ("gemini", "gemini-3.5-transcribe-live"), ("openai", "gpt-live-transcribe"))
-    for mode in CONFIG_CASES]
-CASES += [("openai", mode, "gpt-live-transcribe") for mode in (
+MODELS = {"gemini": "gemini-transcribe-live-1", "openai": "gpt-live-transcribe"}
+CASES = [(provider, mode, model) for provider, model in MODELS.items() for mode in CONFIG_CASES]
+CASES += [("gemini", mode, MODELS["gemini"]) for mode in (
+    "success", "early-stop", "cancel", "disconnect", "final-timeout", "setup-timeout",
+    "rate-limit-http", "quota-event", "model-error")]
+CASES += [("openai", mode, MODELS["openai"]) for mode in (
     "success", "early-stop", "cancel", "empty-commit", "failed-event", "disconnect",
     "final-timeout", "setup-timeout", "rate-limit-http", "quota-event", "model-error")]
-CASES += [("openai", "success", "gpt-transcribe")]
+# The fixture sends interim words on the first audio packet of these turns.
+PREVIEW_CASES = ("success", "early-stop", "cancel", "failed-event", "disconnect", "final-timeout")
+# The client asserts the preview while the finger is still down (not after early-stop).
+HELD_PREVIEW_CASES = ("success", "cancel", "failed-event", "disconnect", "final-timeout")
+STOP_CASES = ("success", "early-stop", "empty-commit", "failed-event", "disconnect", "final-timeout")
 
 
 def wait_file(path, timeout=30):
@@ -63,8 +73,8 @@ def main():
             directory = evidence / case
             directory.mkdir()
             enabled = "" if mode == "default-disabled" else f"enabled = {'false' if mode == 'disabled' else 'true'}\n"
-            # The live success case exercises the server default with no model override.
-            default_model = provider == "openai" and mode == "success" and model == "gpt-live-transcribe"
+            # Success exercises each provider's server default with no model override.
+            default_model = mode == "success"
             model_line = "" if default_model else f'model = "{model}"\n'
             (directory / "server.toml").write_text(
                 '[terminal]\nlogin_shell = false\n'
@@ -100,11 +110,25 @@ def main():
                     connections = [call for call in calls if call["event"] == "connection"]
                     assert len(connections) == 1 and connections[0]["key_is_dummy"], calls
                     assert not any(call["event"] == "fixture-error" for call in calls), calls
-                if mode in ("success", "early-stop", "empty-commit", "failed-event", "disconnect", "final-timeout"):
-                    commits = [call for call in calls if call["event"] == "commit"]
-                    assert len(commits) == 1 and commits[0]["bytes"] % 4800 == 18, calls
+                events = [call["event"] for call in calls]
+                if mode in STOP_CASES:
+                    stops = [call for call in calls if call["event"] == "stop"]
+                    assert len(stops) == 1, calls
+                    if provider == "openai":
+                        # 100 ms packets at 24 kHz, plus the 17-frame tail.
+                        assert stops[0]["bytes"] % 4800 == 18, calls
+                    else:
+                        assert stops[0]["bytes"] >= 3200 and stops[0]["bytes"] % 2 == 0, calls
                 if mode == "cancel":
-                    assert not any(call["event"] == "commit" for call in calls), calls
+                    assert "stop" not in events, calls
+                if mode in PREVIEW_CASES:
+                    # Preview reached the server while the turn was still open.
+                    assert events.count("preview") == 1, calls
+                    assert "stop" not in events or events.index("preview") < events.index("stop"), calls
+                else:
+                    assert "preview" not in events, calls
+                if mode in HELD_PREVIEW_CASES:
+                    assert "Live words arrive before release" in logs, logs[-12000:]
                 assert "invalid-test-key" not in json.dumps(report)
                 print(f"PASS {case}: {report['message']}", flush=True)
             finally:

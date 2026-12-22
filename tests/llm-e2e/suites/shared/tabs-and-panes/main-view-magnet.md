@@ -1,4 +1,4 @@
-# Main view magnet
+# Main View magnet
 
 Pinch out, then pinch back close to the Main scale at the main-view center.
 The view snaps to the exact Main scale and center while fingers are moving,

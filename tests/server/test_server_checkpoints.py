@@ -26,6 +26,8 @@ CLI = Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "target/debug/gft"))
 class ServerCheckpoints(unittest.TestCase):
     def environment(self, root):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_", "CODEX_"))}
+        if os.environ.get("GRAFFITTY_CHROMIUM_HOST"):
+            env["GRAFFITTY_CHROMIUM_HOST"] = os.environ["GRAFFITTY_CHROMIUM_HOST"]
         for kind in ("CONFIG", "STATE", "DATA", "CACHE"):
             env[f"XDG_{kind}_HOME"] = str(root / kind.lower())
         env["GRAFFITTY_CHECKPOINT_DIR"] = str(root / "checkpoints")
@@ -37,6 +39,143 @@ class ServerCheckpoints(unittest.TestCase):
         result = subprocess.run([CLI, *args], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
+
+    def test_checkpoint_keeps_interactive_shell_startup_options(self):
+        if os.name == "nt":
+            shell = os.environ["COMSPEC"]
+            args = ["/d", "/k"]
+            one_shot = ["/d", "/c", "pause"]
+        else:
+            shell = shutil.which("fish")
+            if not shell:
+                self.skipTest("requires fish")
+            args = ["--no-config", "-C", "set -g gft_checkpoint_test 1"]
+            one_shot = [*args, "-c", "read -l gft_input"]
+        with tempfile.TemporaryDirectory(prefix="gft-shell-options-") as tmp:
+            root = Path(tmp)
+            env = self.environment(root)
+            env["HOME"] = str(root)
+            env["GRAFFITTY_SERVER__CHECKPOINTS__ENABLED"] = "false"
+            with PrivateServer(env, root, shell) as owner:
+                self.cli(env, "session", "new", "-d", "-s", "options", "-c", str(root))
+                client = PrivateClient(json.loads(owner.descriptor.read_text())["local"], "options")
+                try:
+                    first = client.topology["panes"][0]["id"]
+                    created = client.action("create", first, kind="pane", spawn={
+                        "shell": shell, "args": args, "login": False, "shell_integration": False,
+                    })["created"]
+                    wrapper = client.action("create", first, kind="pane", spawn={
+                        "shell": shell, "args": one_shot, "login": False, "shell_integration": False,
+                    })["created"]
+                    saved = json.loads(self.cli(env, "checkpoint", "save"))
+                    window = json.loads(Path(saved["path"]).read_text())["windows"][0]
+                    pane = next(p for p in window["panes"] if p["id"] == created)
+                    self.assertEqual(pane["shell"]["args"], args)
+                    wrapped = next(p for p in window["panes"] if p["id"] == wrapper)
+                    self.assertEqual(wrapped["shell"]["args"], [])
+                    reply = self.cli(env, "checkpoint", "restore", "--prepare-only", "--checkpoint", saved["path"])
+                    prepared = json.loads(Path(json.loads(reply)["prepared"]).read_text())
+                    restored = next(p for p in prepared["windows"][0]["panes"] if p["id"] == created)
+                    self.assertEqual(restored["shell"], pane["shell"])
+                finally:
+                    client.socket.close()
+
+    def test_saved_shell_and_missing_shell_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="gft-shell-") as tmp:
+            root = Path(tmp).resolve()
+            env = self.environment(root)
+            env["GRAFFITTY_SERVER__CHECKPOINTS__ENABLED"] = "false"
+            if os.name == "nt":
+                configured, fallback = shutil.which("pwsh.exe"), shutil.which("powershell.exe")
+                if not configured or not fallback:
+                    self.skipTest("requires both PowerShell 7 and Windows PowerShell")
+                probe = root / "report-shell.ps1"
+                observed = root / "running-shell.txt"
+                probe.write_text("[IO.File]::WriteAllText($args[0], (Get-Process -Id $PID).Path)")
+                command = [str(probe), str(observed)]
+                # The server's PowerShell 7 installation is outside the CLI's PATH.
+                env["PATH"] = os.pathsep.join(entry for entry in env["PATH"].split(os.pathsep)
+                                              if Path(entry) != Path(configured).parent)
+            else:
+                configured, fallback = "/bin/bash", "/bin/sh"
+                command = ["/usr/bin/true"]
+
+            def config(path, program):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("[terminal]\nlogin_shell = false\nshell = " + json.dumps([program]))
+
+            config(Path(env["XDG_CONFIG_HOME"]) / "graffitty/server.toml", fallback)
+            custom = root / "explicit.toml"
+            config(custom, configured)
+            history = Path(env["GRAFFITTY_CHECKPOINT_DIR"])
+            history.mkdir()
+            checkpoint = history / "fixture.json"
+            checkpoint.write_text(json.dumps({"version": 1, "windows": [{
+                "position": [0, 0], "size": [800, 600], "active": 1, "chromiums": [],
+                "tabs": [{"id": 1, "focused": "t1", "tree": {"pane": "t1"}}],
+                "panes": [{"id": 1, "cwd": str(root), "node": {"command": command, "cwd": str(root)}}],
+            }]}))
+
+            def verify(expected):
+                reply = self.cli(env, "checkpoint", "restore", "--prepare-only", "--checkpoint", str(checkpoint))
+                layout = json.loads(Path(json.loads(reply)["prepared"]).read_text())
+                pane = layout["windows"][0]["panes"][0]
+                if os.name == "nt":
+                    self.assertEqual(Path(pane["restore_shell"]), Path(expected))
+                    observed.unlink(missing_ok=True)
+                    result = subprocess.run([pane["restore_shell"], *pane["restore_args"]], env=env,
+                                            input=b"exit\r\n", capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(Path(observed.read_text(encoding="utf-8")), Path(expected))
+                else:
+                    script = Path(pane["restore_shell"]).read_text()
+                    self.assertEqual(shlex.split(script.splitlines()[-1]), ["exec", expected])
+                return pane
+
+            with PrivateServer(env, root / "config", None, config=custom):
+                verify(configured)
+                self.cli(env, "session", "new", "-d", "-s", "shell-test", "-c", str(ROOT))
+                saved_path = json.loads(self.cli(env, "checkpoint", "save"))["path"]
+                saved = json.loads(Path(saved_path).read_text())["windows"][0]["panes"][0]["shell"]
+                self.assertEqual(Path(saved["program"]).resolve(), Path(configured).resolve())
+                self.cli(env, "server", "stop", "--kill-sessions")
+            verify(fallback)
+            with PrivateServer(env, root / "override", fallback, config=custom) as owner:
+                # A conflicting CLI environment distinguishes --shell from offline lookup.
+                env["GRAFFITTY_SERVER__TERMINAL__SHELL"] = json.dumps([configured])
+                verify(fallback)
+                document = json.loads(checkpoint.read_text())
+                document["windows"][0]["panes"][0]["shell"] = saved
+                checkpoint.write_text(json.dumps(document))
+                prepared = verify(saved["program"])
+                self.cli(env, "session", "new", "-d", "-s", "restored", "-c", str(ROOT))
+                client = PrivateClient(json.loads(owner.descriptor.read_text())["local"], "restored")
+                try:
+                    first = client.topology["panes"][0]["id"]
+                    if os.name == "nt":
+                        observed.unlink()
+                    created = client.action("create", first, kind="pane", spawn={
+                        "shell": prepared["restore_shell"], "args": prepared.get("restore_args", []),
+                        "checkpoint_shell": prepared["shell"], "login": False, "shell_integration": False,
+                    })
+                    self.assertIn("created", created, created)
+                    if os.name == "nt":
+                        deadline = time.monotonic() + 20
+                        while not observed.exists() and time.monotonic() < deadline:
+                            time.sleep(.1)
+                        self.assertEqual(Path(observed.read_text(encoding="utf-8")), Path(saved["program"]))
+                    again = json.loads(self.cli(env, "checkpoint", "save"))["path"]
+                    panes = {p["id"]: p for p in json.loads(Path(again).read_text())["windows"][0]["panes"]}
+                    self.assertEqual(Path(panes[first]["shell"]["program"]).resolve(), Path(fallback).resolve())
+                    self.assertEqual(panes[created["created"]]["shell"], saved)
+                finally:
+                    client.socket.close()
+                imported = root / "imported.json"
+                imported.write_text(checkpoint.read_text())
+                reply = self.cli(env, "checkpoint", "restore", "--prepare-only", "--checkpoint", str(imported))
+                imported_pane = json.loads(Path(json.loads(reply)["prepared"]).read_text())["windows"][0]["panes"][0]
+                self.assertFalse({"shell", "restore_shell", "node"} & imported_pane.keys())
+                self.cli(env, "server", "stop", "--kill-sessions")
 
     def test_detached_auto_capture_and_manual_profile_preserve_layout_graph_and_filetree(self):
         with tempfile.TemporaryDirectory(prefix="gr-checkpoint-") as tmp:
@@ -106,8 +245,14 @@ class ServerCheckpoints(unittest.TestCase):
                 manual = json.loads(self.cli(env, "checkpoint", "save"))
                 self.assertEqual(json.loads(Path(manual["path"]).read_text())["tag"], "manual")
                 self.assertEqual(len(json.loads(self.cli(env, "checkpoint", "list"))), 1)
-                time.sleep(3)
-                self.assertEqual(len(json.loads(self.cli(env, "checkpoint", "list", "--tag", "auto"))), 2)
+                deadline = time.monotonic() + 15
+                while True:
+                    history = json.loads(self.cli(env, "checkpoint", "list", "--tag", "auto"))
+                    if len(history) >= 2:
+                        break
+                    self.assertLess(time.monotonic(), deadline, history)
+                    time.sleep(.1)
+                self.assertEqual(len(history), 2)
                 self.assertTrue(Path(manual["path"]).exists())
 
     @unittest.skipUnless(sys.platform == "darwin", "the Chromium host is built for macOS")

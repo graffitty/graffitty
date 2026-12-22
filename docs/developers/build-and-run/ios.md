@@ -3,6 +3,8 @@
 Build a **remote client** for ARM64 iPhones and iPads running **iOS 16+**.
 A Graffitty server must run on another computer.
 
+To install the beta without building it, follow the [TestFlight instructions](../../start-here/install.md#ios).
+
 ## Prepare the Mac
 
 1. Install full **Xcode** and add your Apple developer account and signing team.

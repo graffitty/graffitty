@@ -73,7 +73,7 @@ def main():
                 self.send_header("Sec-WebSocket-Accept", accept)
                 self.end_headers()
                 setup = self.read_event()["setup"]
-                assert setup["model"] == "models/gemini-3.5-transcribe-live"
+                assert setup["model"] == "models/gemini-transcribe-live-1"
                 assert setup["realtimeInputConfig"]["automaticActivityDetection"]["disabled"]
                 assert setup["inputAudioTranscription"]["languageCodes"] == ["ko-KR"]
                 time.sleep(.2)  # Exercise queued audio and Stop before setup completes.

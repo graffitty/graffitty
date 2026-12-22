@@ -403,3 +403,27 @@ func test_typing_outside_main_keeps_overview() -> void:
 	view._return_to_main_for_typing()
 	expect(view.overview and view.destination.is_empty(), "Typing in a pane outside Main keeps the view on it")
 	view.host.free(); view.free()
+
+
+## Only the visual framing follows a Cmd+B slide: the reservation the
+## server lays out changes once. Scale and motion: dock_slide_frame_test.gd.
+func test_dock_slide_changes_only_the_visual_fit() -> void:
+	var view := FittedView.new()
+	view.size = Vector2(800, 700)
+	var before := view.main_frame()
+	view.navigation_center = before.center
+	view.navigation_zoom = before.zoom
+	view._shown_main = before
+	var layout: Rect2 = view.workspace_region().layout_rect()
+	# ListDockSpace reserves first, then the docks slide from their old edges.
+	var docks := Vector4(120, 0, 0, 0)
+	view.set_dock_insets(docks)
+	view.set_slide_insets(Vector4.ZERO)
+	view.set_slide_insets(docks * .5)
+	expect(view.workspace_region().layout_rect() == layout, "No intermediate reservation reaches the server")
+	# Reversed halfway: the reservation returns and the docks slide back.
+	view.set_dock_insets(Vector4.ZERO)
+	view.set_slide_insets(Vector4.ZERO)
+	view.set_slide_insets(null)
+	expect(view.main_frame() == before, "Reversing to the original width restores the same framing")
+	view.free()

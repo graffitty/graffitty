@@ -76,7 +76,12 @@ func check_tab_menu(first: int, second: int) -> void:
 	#
 	# The dropdown has already been checked in native mode.
 	root.gui_embed_subwindows = true
-	await click(strip.navigation.all_tabs.get_global_rect().get_center())
+	var chevron: Vector2 = strip.navigation.all_tabs.get_global_rect().get_center()
+	await click(chevron)
+	check(menu.visible, "Workspace chevron opens the chooser")
+	await click(chevron)
+	check(not menu.visible and not strip.navigation.all_tabs.button_pressed, "Second click closes the workspace chooser")
+	await click(chevron)
 	await key(KEY_ESCAPE)
 	check(not menu.visible and not strip.navigation.all_tabs.button_pressed and not menu.search.has_focus(),
 		"Escape dismisses the dropdown, resets its button and releases keyboard focus")

@@ -1,5 +1,8 @@
 # Import world textures
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 For a downloadable world, set **Basis Universal (`compress/mode = 4`)** and
 mipmaps explicitly before importing. Headless import does not perform the editor's
 3D texture-detection step.

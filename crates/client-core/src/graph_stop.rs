@@ -130,7 +130,8 @@ impl Editor {
         let status=if edge.is_none() {tr("Connection is no longer available.")}
             else if !self.error.is_empty() {tr(&self.error)}
             else if self.dirty {String::new()}
-            else if deadline<=0. {tr("No stop time.")}
+            // GraphConnectionStopEditor.refresh: no stop time, no status.
+            else if deadline<=0. {String::new()}
             else if deadline<=now {tr("Stop time reached. Clear it or choose a later time.")}
             else {tr("Connection stops at %s %s.").replacen("%s",&format_time(deadline,self.offset),1).replacen("%s",&zone,1)};
         Snapshot {mode:self.mode.clone(),duration:self.duration.clone(),date_time:self.date_time.clone(),zone,
@@ -174,5 +175,111 @@ mod tests {
         assert_eq!(model.snapshot(Some(&edge),"en-US",100.).status,DURATION_ERROR);
         edge["stop_at"]=json!(500.);model.refresh(Some(&edge));assert_eq!(model.mode,"at");
         assert!(!model.snapshot(None,"en-US",100.).available);
+    }
+
+    #[test]
+    fn scheduled_trigger_durations_explicit_offsets_calendar_errors_and_reopen_at_mode() {
+        for (source, expected) in [("250ms", 0.25), ("30s", 30.), ("5m", 300.)] {
+            assert_eq!(parse_duration(source), Ok(expected), "{source}");
+        }
+        for source in ["0s", "-1m", "1e309s", "5 minutes", "5"] {
+            assert!(parse_duration(source).is_err(), "{source}");
+        }
+
+        let utc = NaiveDate::from_ymd_opt(2030, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp() as f64;
+        assert_eq!(parse_time("10:30", 540, utc), Ok(utc + 5400.));
+        assert_eq!(parse_time("08:30", 540, utc), Ok(utc + 84600.));
+        assert_eq!(parse_time("09:00", 540, utc), Ok(utc + 86400.));
+        assert_eq!(parse_time("2030-01-01 09:00", 540, utc), Ok(utc));
+        assert_eq!(parse_time("2029-12-31 18:30:00", -330, utc), Ok(utc));
+
+        for offset in [-330, 0, 345, 540] {
+            let rendered = format_time(utc + 47., offset);
+            assert_eq!(parse_time(&rendered, offset, utc), Ok(utc + 47.), "offset {offset}");
+        }
+
+        for invalid in [
+            "",
+            "tomorrow",
+            "2030-02-29 12:00",
+            "2100-02-29 12:00",
+            "2030-04-31 12:00",
+            "2030-00-01 12:00",
+            "2030-13-01 12:00",
+            "2030-01-01 24:00",
+            "2030-01-01 12:60",
+            "2030-01-01 12:00:60",
+        ] {
+            assert!(parse_time(invalid, 0, utc).is_err(), "{invalid}");
+        }
+        assert!(parse_time("2032-02-29 12:00", 0, utc).is_ok());
+
+        // Zone labels and status formatting for negative half-hour and +05:45 offsets.
+        let mut edge = json!({"from": "t1", "to": "t2", "send": true, "stop_at": 0.});
+        let neg_editor = Editor { offset: -330, ..Default::default() };
+        assert_eq!(neg_editor.snapshot(Some(&edge), "en-US", utc).zone, "UTC-05:30");
+
+        let mut editor = Editor { offset: 345, ..Default::default() };
+        editor.refresh(Some(&edge));
+        let initial = editor.snapshot(Some(&edge), "en-US", utc);
+        assert_eq!(initial.mode, "never");
+        assert_eq!(initial.zone, "UTC+05:45");
+        assert!(initial.status.is_empty());
+
+        // Applying "after" resolves once; reopening in a fresh Editor shows "at" at the saved instant.
+        editor.command(Some(&edge), "stop-mode", "after", utc);
+        editor.command(Some(&edge), "stop-duration", "5m", utc);
+        let applied = editor.command(Some(&edge), "stop-apply", "", utc).unwrap();
+        let deadline = applied["stop_at"].as_f64().unwrap();
+        assert_eq!(deadline, utc + 300.);
+        edge["stop_at"] = json!(deadline);
+        editor.applied(Some(&edge));
+        editor.refresh(Some(&edge));
+        assert_eq!(editor.mode, "after");
+
+        let mut reopened = Editor { offset: 345, ..Default::default() };
+        reopened.refresh(Some(&edge));
+        let snap = reopened.snapshot(Some(&edge), "en-US", utc + 1.);
+        assert_eq!(snap.mode, "at");
+        assert_eq!(snap.date_time, format_time(deadline, 345));
+        assert_eq!(snap.zone, "UTC+05:45");
+        assert_eq!(
+            snap.status,
+            format!("Connection stops at {} UTC+05:45.", format_time(deadline, 345))
+        );
+        assert!(!snap.can_apply);
+
+        // Unsaved "at" draft survives unrelated refresh; invalid input cannot overwrite saved deadline.
+        let draft = format_time(utc + 600., 345);
+        reopened.command(Some(&edge), "stop-time", &draft, utc);
+        reopened.refresh(Some(&edge));
+        let drafting = reopened.snapshot(Some(&edge), "en-US", utc);
+        assert_eq!(drafting.date_time, draft);
+        assert!(drafting.can_apply);
+        let saved_req = reopened.command(Some(&edge), "stop-apply", "", utc).unwrap();
+        assert_eq!(saved_req["stop_at"], utc + 600.);
+        edge["stop_at"] = json!(utc + 600.);
+        reopened.applied(Some(&edge));
+
+        reopened.command(Some(&edge), "stop-time", "invalid", utc);
+        assert!(reopened.command(Some(&edge), "stop-apply", "", utc).is_none());
+        assert_eq!(edge["stop_at"], utc + 600.);
+        assert_eq!(reopened.snapshot(Some(&edge), "en-US", utc).status, TIME_ERROR);
+
+        // Switching to "never" clears the deadline and status; removing the edge disables editing.
+        reopened.command(Some(&edge), "stop-mode", "never", utc);
+        let cleared = reopened.command(Some(&edge), "stop-apply", "", utc).unwrap();
+        assert_eq!(cleared["stop_at"], 0.);
+        edge["stop_at"] = json!(0.);
+        reopened.applied(Some(&edge));
+        assert!(reopened.snapshot(Some(&edge), "en-US", utc).status.is_empty());
+
+        let removed = reopened.snapshot(None, "en-US", utc);
+        assert!(!removed.available && !removed.can_apply);
     }
 }

@@ -56,7 +56,38 @@ static func configure(viewport: SubViewport, terminal: Node) -> void:
 
 static func request(viewport: SubViewport) -> void:
 	if not is_instance_valid(viewport) or not is_active(viewport): return
+	if not shows_held_grid(viewport):
+		# Keep the last frame at the held grid; cancel one already requested.
+		viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		return
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if viewport.get_meta("terminal_frame_events", false) else SubViewport.UPDATE_ALWAYS
+
+## A tile slide shows a terminal at its grid from the slide's start: frames at
+## another grid (the PTY resized) wait, the last frame shown, until
+## release_grid().
+static func hold_grid(viewport: SubViewport, grid: Vector2i) -> void:
+	viewport.set_meta("terminal_held_grid", grid)
+
+
+static func release_grid(viewport: SubViewport) -> void:
+	if not is_instance_valid(viewport) or not viewport.has_meta("terminal_held_grid"): return
+	viewport.remove_meta("terminal_held_grid")
+	request(viewport)
+
+
+## Whether the terminal draws at the grid it is held at (or is not held).
+static func shows_held_grid(viewport: SubViewport) -> bool:
+	if not viewport.has_meta("terminal_held_grid"): return true
+	var grid: Variant = _grid(viewport)
+	return grid == null or grid == viewport.get_meta("terminal_held_grid")
+
+
+static func _grid(viewport: SubViewport) -> Variant:
+	var reference: WeakRef = viewport.get_meta("terminal_render_node") if viewport.has_meta("terminal_render_node") else null
+	var terminal: Node = reference.get_ref() if reference != null else null
+	if not is_instance_valid(terminal) or not terminal.has_method("get_grid_size"): return null
+	return terminal.get_grid_size()
+
 
 static func set_visible(viewport: SubViewport, visible: bool) -> void:
 	var was_active := is_active(viewport)

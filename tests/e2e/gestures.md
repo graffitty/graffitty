@@ -1,16 +1,5 @@
 # Trackpad, pinch, pan, and latency acceptance
 
-## GE-01 — Natural trackpad default and saved mode
-
-Fresh-install or clear only a disposable preference fixture. Connect to a desktop.
-One-finger movement must move the pointer relatively, not touch the corresponding
-absolute screen point. Reconnect/restart and verify persistence. Check an explicitly
-saved alternate mode is preserved; when the user requests Trackpad on an existing
-device, change and verify that saved mode.
-
-Test every mode in the floating mode chooser. Its icon must reflect the active mode,
-and its labels must explain the distinction between direct touch and trackpad modes.
-
 ## GE-02 — Always-on pinch with scroll discrimination
 
 Without pressing any zoom button:
@@ -20,10 +9,23 @@ Without pressing any zoom button:
 3. Moving their midpoint pans while zooming.
 4. Ambiguous/tiny initial motion does not leak a remote click or begin both gestures.
 
-Use Graffitty's gesture ownership as the reference: approximately 120 ms initial
-intent grace, shortened to 50 ms once motion establishes intent. Preserve remote
+Allow about 120 ms to distinguish scrolling from zooming. Shorten this to
+50 ms once movement establishes intent. Preserve remote
 scroll behavior and do not emit buffered events twice. Test slow pinches, quick
 scrolls, diagonal movement, two-finger taps, and cancellation.
+
+While the camera flies to another tab or session, try starting a right-drag
+pan, a pinch or a modified wheel zoom. The camera must land on the original destination without a
+queued zoom. Repeat in Flat 2D and Flat 3D. After landing, verify the first
+gesture works and that plain scrolling still reaches the terminal.
+
+For the macOS `--test-split-fit` replay, wait until the new tab has painted
+and the camera and docks have settled. A combined 1.25× zoom and 28-point
+right, 16-point upward pan must keep the same canvas point under the moving
+midpoint. This synthetic transform checks geometry only. Click the painted
+split button. Double-click the new pane title twice. The first double-click
+fits the pane or shows its 30% overview if the pane already fits. Check for
+an intermediate camera position and a return to Main on the second click.
 
 On a Windows Precision Touchpad, put the cursor over an off-center workspace
 point. A stationary pinch should keep that point under the cursor. During the
@@ -31,11 +33,22 @@ same contact, slide diagonally, hold the finger spacing steady, then reverse
 the pinch. The workspace should follow the slide continuously. Lift both fingers
 and start a fresh parallel scroll over a terminal to check scroll ownership.
 
-On macOS 27 with an iPadOS 27 Sidecar display, park the mouse away from the
-pane header. Move two fingers across the workspace while spreading them. The
+On macOS 27 with an iPadOS 27 Sidecar display, leave desktop controls enabled.
+Use one finger to select a session, scroll the Agents list, and resize the dock
+by dragging its inside edge. Scrolling must not activate a row. Lift, then tap
+a row and verify exactly one action. Park the mouse away from the pane header. Move two fingers across the workspace while spreading them. The
 point between the fingers should follow them as the workspace zooms. Lift the
 fingers and hover the header with the mouse. Pane actions should appear on
 hover and hide again when the pointer leaves. Repeat in a second window.
+
+On Windows and Linux, interrupt a trackpad pinch by opening the command
+palette or changing tabs. Close the palette and scroll. No old zoom or
+scroll suppression may remain. On macOS, Windows and Linux, open a modal
+dialog, tab menu, context menu, inline history panel, or modal/popup mod
+overlay and pinch over it; the workspace behind it must stay still. In a
+terminal, stop a flick before the
+first momentum frame and flick again. Verify the second scroll starts a
+new gesture, with one end event for the first gesture.
 
 ## GE-03 — Continuous pinch → one-finger pan → pinch
 
@@ -45,24 +58,55 @@ changes. Navigation ownership lasts until all contacts lift. Re-adding a finger 
 not jump, reset the zoom, or start a remote drag. After all fingers lift, a fresh
 parallel two-finger gesture can scroll normally again.
 
-## GE-04 — Free pan and no fixed letterbox clipping
+## GE-04 — Free workspace navigation
 
-Use a remote monitor with a different aspect ratio from the device. Zoom and pan in
-both axes at small and large scales:
+Double-tap or double-click each sidebar divider to fold and unfold it.
+The divider must start moving on the next frame even on a slow connection.
+Check that the list stays compact while narrow, switches as the divider
+passes the compact threshold, and keeps icons inside the panel. Reverse
+midway and check for a jump.
 
-- Image proportions remain correct, but zoom can expand into former black bars.
-- The original letterbox rectangle must not clip the enlarged image.
-- Manual pan is not constrained to keep the entire image inside/covering the viewport.
+Use a workspace with a different aspect ratio from the device. Zoom and pan
+along both axes at small and large scales.
+
+- Allow the workspace to move freely across the viewport.
 - Do not recenter a smaller axis or snap back when a finger lifts.
 - Keep navigation smooth across surface/rotation changes and keyboard transitions.
 - In Graffitty, repeat with left/right/both sidebar docks and after resizing them.
   Zoom follows the visible main-content rectangle, including its horizontal
   offset. Pinch anchors and inverse hit testing must agree with the rendered
   projection; the terminal cursor must not be considered visible behind a dock.
+- From a zoomed-out, off-center view (navigated Main, Pane/All fit, or Overview)
+  on mobile and desktop, hide, show, fold, unfold, open/close, and resize side
+  panels (left, right, both, and bottom bands) in Flat 2D, Flat 3D, and 3D
+  scenery worlds, including mid-slide reversals. Only the panels move: the
+  canvas and background must keep their exact screen position, zoom, pan, and
+  focused pane throughout the transition and at rest, with no center jump.
 - Repeat with a floating (undocked) panel open, both right after tapping inside
   it and with it untouched. Touches on the panel's body or title stay with the
   panel; one- and two-finger pan and pinch elsewhere still navigate the
   workspace. Only modal windows (dialogs, menus) block the whole workspace.
+- Drag a pane by its title (mouse and one finger) and hold the pointer still
+  near each edge of the visible content, including next to a docked sidebar
+  and below the tab bar. Within 24 px of the edge the view pans toward it
+  after a quarter-second dwell, easing up to full speed; the pane stays under
+  the pointer. Closer to the edge pans faster, and a corner
+  is no faster than one edge. Moving out of the band, over the tab bar or onto
+  a sidebar stops at once, and coming back starts a fresh dwell. A frame stall
+  or a backgrounded window never jumps the view. Panning stops at the layout
+  limit.
+- In Main View on Android and iOS, open a scratch shell at an idle prompt.
+  Drag the inside edge of each sidebar slowly, pause, reverse and lift.
+  The pane border follows the sidebar on every frame, including while
+  waiting for a remote resize. Check a recording frame by frame for a
+  widening gap or sudden jump. Terminal lines rewrap while the finger
+  is down, and live output keeps scrolling.
+  With a PTY resize logger, check:
+  - Resizes arrive one at a time. Each waits for the previous one's
+    reflow, so there are far fewer resizes than move events.
+  - The last resize matches the width at the lift and arrives at once.
+  Repeat with a second finger canceling the resize. The original sidebar
+  width and PTY grid return at once.
 - A pinch may straddle a docked sidebar; see GE-08.
 - In Graffitty Flat 2D and Flat 3D, start adaptive typing zoom and interrupt it
   with pan, wheel zoom, or pinch, both from Main and from an overview. Manual
@@ -73,36 +117,24 @@ both axes at small and large scales:
   After a trackpad pinch, the pane title should retain its normal displayed
   size and the sheet should stay sharp through idle. Fit the pane without
   switching tabs and check that it reaches the same frame as a fresh fit.
-
-RustDesk mobile's free-offset navigation is the reference; earlier bound-clamping
-behavior is a regression, not an acceptance requirement.
-
-## GE-05 — Mouse-follow viewport
-
-Zoom so some desktop is offscreen. Move the pointer toward every edge using the
-trackpad. The viewport follows sufficiently to keep the pointer visible, with
-RustDesk-style directional center crossing when more desktop is available. Check
-reverse movement, corners, display edges, and transitions from manual pan. Do not
-suddenly undo manual placement or feed viewport translation back into finger deltas.
-
-Distinguish locally controlled cursor tracking from host cursor feedback: independent
-movement made on the Mac cannot be claimed to follow unless the protocol reports it.
-
-## GE-06 — Immediate local cursor under latency
-
-Repeat movement, click, double-click, and drag with delay/jitter and a short host
-stall. The visible local cursor follows finger movement immediately, independently
-of delayed video. Remote cursor movement can catch up later.
-
-- Send/coalesce current absolute position rather than building a stale movement backlog.
-- A click/drag must be ordered after its intended position; never drop click edges.
-- Account for zoom, pan, letterbox, display switching, and changing stream dimensions.
-- Verify the client does not show two competing cursors; validate host cursor-capture
-  suppression where supported, and document the limitation where unavailable.
-- Verify local/remote alignment when the connection recovers and when switching modes.
-
-A local cursor rendering test is necessary but is **not** an induced-latency E2E pass.
-Remote action latency still exists and must not be advertised as removed.
+- Main View detent and wheel zoom anchor: pan or pinch near Main View until it
+  snaps into the detent (`Δzoom ≤ 0.05` and center within `3.5%` of the shorter
+  viewport side). Keep pulling smoothly in the same gesture to leave via the
+  wider exit band (`0.08` zoom / `5.5%` position); pausing more than `300 ms`
+  restarts from the visible Main View rather than a hidden offset. Turn the
+  mouse wheel over an off-center point and verify that point stays anchored
+  while notches ease out smoothly, snapping cleanly onto Main View when a notch
+  lands within `0.05` of Main zoom.
+  Zoomed out, press Cmd+B, then pinch or Cmd+wheel back toward Main View while
+  the docks slide. The snap compares with the Main View it lands on, the area
+  for the new docks, so the frame after the snap moves the panes no more than
+  the entry band. Keep pinching right after the snap: the view resumes from the
+  snapped view, never shifted by the old dock's width. GPUI:
+  `framing.rs` `detent_snap_tests`.
+- Typing return after a pan-only excursion: from Main View, pan ~50 px without
+  zooming and type a key in a pane inside Main — the view glides back to Main
+  View. Turn the wheel one notch (or pinch/fit) and type a key — the chosen
+  view stays put.
 
 ## GE-07 — Graffitty three-finger remote switching
 
@@ -174,6 +206,10 @@ after the finger lifts and slows to rest with the same momentum model as
 one-finger terminal scrolling. A drag that rests before the finger lifts stops
 where it is.
 
+- On iPad and Android, start in the middle of Agents and Sessions. Move
+  quickly, slow sharply without reversing, then lift. The list may coast or
+  stop but must never glide backward. Repeat in both directions. Reverse
+  deliberately before lifting and check the new direction is respected.
 - The model is shared by terminals, panels, menus and lists. Release speed and
   the start threshold follow Chromium's touch handling on Android (a quadratic
   least-squares fit over up to 100 ms of moves spaced less than 40 ms apart,
@@ -193,6 +229,9 @@ where it is.
 - A second finger, a canceled touch (including a finger the sidebar gives up to
   a pinch, GE-08), a mouse wheel, rebuilding the menu and closing it all end the
   glide.
+- Hold a menu row with one finger and add a second. Lift the first and
+  tap a row with a third finger while the second stays down. No row lights
+  or runs. After all fingers lift, a fresh tap runs exactly once.
 - A mouse drag on a menu does not glide.
 
 Judge the feel on a phone and a foldable; headless tests only establish that a
@@ -220,6 +259,9 @@ The look is the same as on a Mac trackpad, not Android's own stretch.
   glide all release the stretch; none leaves the content displaced.
 - Taps, double taps, long presses, Shift+drag selection and pinch are unchanged
   by the stretch, including a tap made while it settles.
+- Drag a terminal selection upward through scrollback with the bottom line
+  half visible. Its visible part keeps the selection background up to the
+  selected column, including when scrolling settles on a whole row.
 - A hard flick into the first row or the live bottom ends there, as a
   Chromium fling ends at an update that scrolls nothing: once the bounce has
   settled, the very next tap is a tap (it clicks or focuses), never a brake on
@@ -247,6 +289,25 @@ through momentum, including when the pointer leaves the list. In the narrow
 mobile menu, a sideways drag over an icon scrolls the strip. Holding the icon
 before dragging still repositions the floating menu.
 
+- On Android open About Graffitty from Home settings and again from a
+  session’s Info command. Pull the text down 120 points, hold for 250 ms,
+  then lift. Record the release alongside an Agents or Sessions pull.
+  The text and thumb should return over several frames even when the
+  report fits. Close mid-return and reopen at the top without a jump.
+  Repeat with a flick and with a cancelled touch. The first frame after lift
+  must start from the visible pull. A long press during a scroll must not
+  open text selection. A stationary long press must still select text.
+  With a report taller than the screen, flick from the top to the bottom
+  and back. Vary the starting distance so momentum barely crosses the edge
+  on some frames. Check that the report stretches and returns at both ends
+  without a second touch.
+- Open Chromium’s three-dot menu near the bottom of the window. If the
+  Presentation mode row fits in the window, it appears in full without a
+  scrollbar. A menu taller than the available space still scrolls.
+  With the Android keyboard hidden, open the menu and tap the three dots
+  again. Repeat with a tap on page content. Both taps must dismiss only
+  the menu, without showing the keyboard, following links or focusing
+  the address bar. The next tap on a text field must still open the keyboard.
 - Content that fits can still be pulled; a panel list that fits does not steal
   a pull its enclosing list can scroll.
 - Every scrollbar follows the pull as a Mac's does: while content is past an
@@ -255,6 +316,12 @@ before dragging still repositions the floating menu.
   panel lists, menus, settings, and dialog text (Android's overlay scrollbar,
   which never covers the text).
 - Mouse wheels scroll in steps and never stretch; a wheel ends any pull.
+- On Android and iOS, drag the terminal thumb immediately, before a long
+  press. Move outside the track while dragging. Only the thumb's finger
+  controls scrolling. Lifting it ends the drag without an extra fling.
+- Hold the empty track. Check for one immediate page step followed by
+  repeats until the thumb reaches the finger. Cancel the touch or switch
+  panes while holding. Neither pane should receive any further repeats.
 - The live dictation preview follows the same scrolling and thumb behavior,
   including a second finger while the microphone is held. Reviewing earlier
   words pauses automatic following until the user returns to the bottom (UI-06S).
@@ -263,6 +330,8 @@ before dragging still repositions the floating menu.
 - A touch on a list that is still gliding brakes it without activating the row
   beneath. A glide that hits an end stops there with its bounce (GE-10), so a
   tap right after it activates. The Android key strip behaves the same.
+  This includes a glide begun from a panel's blank space: a finger that lands
+  on a row brakes it, and a drag the other way follows the finger throughout.
 - In the Agents panel, start a short flick with a small movement, then lift
   while a working indicator animates. The list keeps gliding through status
   updates and a pull past an edge springs back on release. Repeat mid-list in
@@ -285,7 +354,7 @@ Read-only dialog text (Info, Messages and its log, graph delivery details,
 notification history) selects like a terminal, and has no Copy button.
 
 - Desktop: dragging selects characters; a double click takes a terminal word
-  (paths such as `~/project/godot-ghostty` stay whole, following
+  (paths such as `~/project/graffitty-dev` stay whole, following
   `selection_word_boundaries`) and dragging on extends a word at a time; a
   triple click takes the line without surrounding blanks and dragging extends a
   line at a time. Cmd/Ctrl+C copies the selection (everything when nothing is
@@ -310,3 +379,63 @@ touch and a deliberate half-second one both click once. Held until the long
 press, it opens the context menu and the lift adds no click. A double tap still
 needs its second tap soon after the first.
 
+
+## GE-14 — Chromium presentation exit
+
+1. Enter presentation mode on a floating Chromium pane. Drag slowly down from the top edge, each upper corner and each side edge within 56 logical points of the top on a touchscreen. The pane must stay the same size. Repeat starting 50 logical points below the top on a pane taller than 160 points, and in a tiled layout beside a divider: the divider must not move. A tap alone must leave the exit button hidden.
+2. Verify the exit button follows the finger before and after the reveal threshold. Lift early and check that it slides back.
+3. Pull past the threshold and release. Check that the button settles, can be tapped to exit, and hides after three seconds when left alone.
+4. Repeat with a sideways swipe and a pinch. Neither should trigger the exit button.
+5. Resize from the sides below that band and from the bottom. With a mouse, the top edge and upper side edges show no resize cursor. After exiting presentation, verify that the top edge resizes again.
+
+## GE-15 — Graffitty long press on a divider or resize edge
+
+Use a tiled tab with two or more panes and one floating pane.
+
+1. Rest a finger on a tiled divider without moving it until the long press
+   fires. The divider and every pane stay where they were: no jump, resize or
+   drop. A bare gap has no menu. A wire under the finger can open its menu
+   just as it would on a right-click.
+2. Repeat with slight finger jitter, on a floating pane's resize edge, and on a
+   pane header (move). Nothing moves or drops.
+3. Start a divider drag, then add a second finger (pinch). The divider returns
+   to where it started; the pinch navigates.
+4. Drag a divider normally and lift. It stays where the finger lifted, once.
+   Start near each outer edge of the grip where it overlaps a terminal or
+   Chromium page. The divider moves and the underlying content stays still.
+   Start just outside the grip and confirm normal scrolling still works.
+   Floating resize and pane moves commit as before.
+5. With a mouse, divider drags, right-click menus and pane drops are unchanged.
+
+## GE-16 — One preview while reordering a workspace tab
+
+1. With a mouse and two tabs, drag the second tab left across the first.
+   Keep the pointer inside the window, just below the strip.
+2. Move across a gap and the plus button. Throughout the strip and the first
+   48 points below it, only the lifted tab should follow the pointer.
+3. Release one point below the strip at the first slot. The tab moves once.
+   No extra tab or window opens.
+4. Repeat over an empty canvas at exactly 48 points below the strip.
+   The strip stops showing a reorder and the drag preview takes over.
+
+## Main View resize and trackpad regression
+
+- Open and dismiss the keyboard before the first resize reply reaches the
+  client. Fit Main View during that round trip. The outline must stay at
+  the final height without a detour through the keyboard-sized layout.
+- Repeat the foldable keyboard fit in controls.md with the camera already
+  aligned. Change only the available height. Compare the last frame before
+  Fit with the first frame after it and check for a one-frame square outline.
+- Pinch on Windows and Linux (Wayland and X11 where available). Check that
+  the initial point stays anchored and two-finger scrolling works immediately
+  after release. Record the input backend when pinch events are unavailable.
+
+- With the keyboard opening or closing, double-tap a pane title to fit it.
+  Repeat using the Main View command. Compare the outline and pane corners
+  in consecutive frames before and after the layout acknowledgement.
+  Delay the previous keyboard resize reply until after Fit starts. Its
+  acknowledgement must not release a fit targeting a different height or tab.
+- Interrupt a fling with a touch, release, then scroll a different pane.
+  Verify that inertial ticks stop and the new scroll starts normally.
+  Cancel a browser presentation touch and begin a one-finger drag. Check
+  that no old contact contributes to a pinch.

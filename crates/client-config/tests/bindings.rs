@@ -38,6 +38,26 @@ fn close_tab_keeps_the_default_shortcut_and_close_session_can_be_bound_separatel
 }
 
 #[test]
+fn apple_default_close_shortcuts_separate_pane_tab_and_window() {
+    for os in [Platform::Macos, Platform::Ios] {
+        let resolved = InputConfig::default()
+            .resolve(os, &default_bindings(os))
+            .unwrap();
+        assert_eq!(resolved.action_for(&key("Cmd+W", os)), Some(Action::ClosePane), "{os:?}");
+        assert_eq!(resolved.action_for(&key("Cmd+Alt+W", os)), Some(Action::CloseTab), "{os:?}");
+        assert_eq!(resolved.action_for(&key("Cmd+Shift+W", os)), Some(Action::CloseWindow), "{os:?}");
+    }
+    for os in [Platform::Windows, Platform::Linux, Platform::Android] {
+        let resolved = InputConfig::default()
+            .resolve(os, &default_bindings(os))
+            .unwrap();
+        assert_eq!(resolved.action_for(&key("Ctrl+Shift+W", os)), Some(Action::ClosePane), "{os:?}");
+        assert!(resolved.shortcuts_for(Action::CloseTab).is_empty(), "{os:?}");
+        assert!(resolved.shortcuts_for(Action::CloseWindow).is_empty(), "{os:?}");
+    }
+}
+
+#[test]
 fn default_prefix_is_ctrl_a_on_all_platforms() {
     for os in Platform::ALL {
         let bindings = InputConfig::default()
@@ -459,6 +479,8 @@ fn side_panels_take_the_app_b_shortcut_without_binding_chromium() {
 
 #[test]
 fn prefix_split_symbols_follow_layout_text_including_altgr() {
+    assert_eq!(prefix_punctuation("₩", Modifiers::default()), Some('\\'));
+    assert_eq!(prefix_punctuation("₩", Modifiers { ctrl: true, ..Default::default() }), None);
     for text in ["\\", "|", "-", "_"] {
         for modifiers in [Modifiers::default(), Modifiers { shift: true, ..Default::default() },
             Modifiers { alt: true, ..Default::default() },
@@ -473,5 +495,81 @@ fn prefix_split_symbols_follow_layout_text_including_altgr() {
         let defaults = default_bindings(os);
         assert_eq!(defaults[&Action::NewPaneLeft], vec![key("Prefix+Bar", os)]);
         assert_eq!(defaults[&Action::NewPaneAbove], vec![key("Prefix+Underscore", os)]);
+    }
+}
+
+#[test]
+fn default_modal_bindings_match_platform_copy_key_and_quick_select_controls() {
+    for os in Platform::ALL {
+        let modals = default_modal_bindings(os);
+        let copy = parse_chord("CmdOrCtrlShift+C", os).unwrap();
+        assert_eq!(modals["search"].get(&copy).map(String::as_str), Some("copy"));
+        assert_eq!(modals["copy_mode"].get(&copy).map(String::as_str), Some("accept"));
+        assert_eq!(
+            modals["quick_select"].get(&parse_chord("Escape", os).unwrap()).map(String::as_str),
+            Some("cancel")
+        );
+        assert_eq!(
+            modals["quick_select"].get(&parse_chord("Ctrl+P", os).unwrap()).map(String::as_str),
+            Some("previous")
+        );
+        assert_eq!(
+            modals["quick_select"].get(&parse_chord("Ctrl+N", os).unwrap()).map(String::as_str),
+            Some("next")
+        );
+    }
+    assert!(parse_chord("Prefix+A", Platform::Linux).is_err());
+    assert!(valid_terminal_action("pop_key_table"));
+    assert!(valid_terminal_action("send_text:hi"));
+    assert!(valid_terminal_action("activate_key_table:nav"));
+    assert!(!valid_terminal_action("activate_key_table:"));
+    assert!(!valid_terminal_action("unknown_action"));
+}
+
+#[test]
+fn default_fit_to_main_view_uses_cmd_option_enter_on_apple_and_ctrl_shift_alt_enter_elsewhere() {
+    for os in Platform::ALL {
+        let resolved = InputConfig::default()
+            .resolve(os, &default_bindings(os))
+            .unwrap();
+        let (fit_pane, fit_main) = if os.is_apple() {
+            ("Cmd+Enter", "Cmd+Alt+Enter")
+        } else {
+            ("Ctrl+Shift+Enter", "Ctrl+Shift+Alt+Enter")
+        };
+        assert_eq!(resolved.action_for(&key(fit_pane, os)), Some(Action::FitToPane), "{os:?}");
+        assert_eq!(resolved.action_for(&key(fit_main, os)), Some(Action::FitToMainView), "{os:?}");
+    }
+}
+
+#[test]
+fn numbered_tab_and_session_step_shortcuts_resolve_on_all_platforms_while_plain_digits_pass_through() {
+    for os in Platform::ALL {
+        let resolved = InputConfig::default()
+            .resolve(os, &default_bindings(os))
+            .unwrap();
+        for digit in 1..=9 {
+            let action = Action::from_name(&format!("SelectTab{digit}")).unwrap();
+            assert_eq!(
+                resolved.action_for(&key(&format!("CmdOrCtrlShift+{digit}"), os)),
+                Some(action),
+                "{os:?} digit {digit}"
+            );
+            assert_eq!(
+                resolved.action_for(&key(&digit.to_string(), os)),
+                None,
+                "{os:?} plain digit {digit} must reach the terminal"
+            );
+        }
+        assert_eq!(
+            resolved.action_for(&key("CmdOrCtrlShift+Alt+BracketLeft", os)),
+            Some(Action::PreviousSession),
+            "{os:?}"
+        );
+        assert_eq!(
+            resolved.action_for(&key("CmdOrCtrlShift+Alt+BracketRight", os)),
+            Some(Action::NextSession),
+            "{os:?}"
+        );
     }
 }

@@ -306,7 +306,7 @@ def gallery_settings(case):
         except ValueError:
             pass
         if section.startswith("scene.cursor_trail"):
-            section = section.replace("scene.cursor_trail", "terminal.effects.cursor_trail", 1)
+            section = section.replace("scene.cursor_trail", "effects.terminal.cursor_trail", 1)
             key = {"delay": "delay_ms"}.get(key, key)
             if key in ("decay", "start_threshold") and isinstance(value, str):
                 value = [float(part) for part in value.split()]
@@ -316,11 +316,11 @@ def gallery_settings(case):
             ("state.typing", "typing.particles"),
             ("scene.typing", "particles_amount"), ("scene.typing", "particles_scale"),
         }:
-            section = "terminal.effects.typing_particles"
+            section = "effects.terminal.typing_particles"
             key = {"typing.particles": "preset",
                    "particles_amount": "amount", "particles_scale": "scale"}[key]
         elif (section, key) == ("scene.typing", "pane_zoom"):
-            section, key = "terminal.effects.typing_pane_zoom", "scale"
+            section, key = "effects.terminal.typing_pane_zoom", "scale"
         elif section in ("scene.session_switch", "scene.tab_switch"):
             section = section.replace("scene.", "worlds.flat-3d.", 1)
         elif section == "state.typing" and key.startswith(("camera.", "sheet.")):

@@ -36,7 +36,7 @@ class SingleAppTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             config.write_text('[world]\npath="flat-2d"\n[power]\nenabled=false\n[effects]\nprofile="off"\n')
             server = stack.enter_context(PrivateServer(env, root, "/bin/sh"))
-            app = server.descriptor.parent / "dev-app.json"
+            app = server.descriptor.parent / "godot-dev-app.json"
             log = stack.enter_context((root / "app.log").open("w"))
             command = [GODOT, "--headless", "--path", str(ROOT / "frontends/godot/project"), "res://scenes/terminal.tscn", "--"]
             first = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -76,7 +76,7 @@ class SingleAppTests(unittest.TestCase):
             self.assertIn("already running", second.stdout)
             until(lambda: windows() == 2 and len(sessions()) == 2, "The forwarded launch opens one window")
 
-            # Restoring three saved sessions from the CLI adds one window in the same app.
+            # Restore adds sessions without changing the two open windows.
             fixture = json.loads((ROOT / "tests/fixtures/checkpoint-layout.json").read_text())
             third = json.loads(json.dumps(fixture["windows"][1]))
             for pane in third["panes"]: pane["id"] += 20
@@ -93,8 +93,8 @@ class SingleAppTests(unittest.TestCase):
             restored = subprocess.run([str(CLI), "checkpoint", "restore", "--checkpoint", str(checkpoint)],
                                       env=env, capture_output=True, text=True, timeout=90)
             self.assertEqual(restored.returncode, 0, restored.stderr + (root / "app.log").read_text())
-            self.assertEqual(json.loads(restored.stdout)["pid"], first.pid, "The running app restored it")
-            until(lambda: windows() == 3 and len(sessions()) == 5, "One window, every saved session")
+            self.assertEqual(len(json.loads(restored.stdout)["sessions"]), 3)
+            until(lambda: windows() == 2 and len(sessions()) == 5, "Same windows, every saved session")
             panes = sorted(len(session.get("panes", [])) if isinstance(session.get("panes"), list) else session.get("panes") for session in sessions())
             self.assertEqual(panes.count(3), 3, sessions())
 
@@ -109,7 +109,7 @@ class SingleAppTests(unittest.TestCase):
             until(lambda: receipt.exists(), "The running app writes the receipt", 60)
             self.assertTrue(json.loads(receipt.read_text())["ok"], receipt.read_text())
             self.assertEqual(len(json.loads(receipt.read_text())["sessions"]), 3)
-            until(lambda: windows() == 4 and len(sessions()) == 8, "One more window, three more sessions")
+            until(lambda: windows() == 3 and len(sessions()) == 8, "One more window, three more sessions")
             self.assertIsNone(first.poll())
             self.assertNotIn("SCRIPT ERROR", (root / "app.log").read_text())
 
@@ -133,7 +133,7 @@ class SingleAppTests(unittest.TestCase):
             exited = [app for app in apps if app.poll() is not None]
             self.assertEqual(len(exited), 1, "Exactly one app keeps running")
             self.assertEqual(exited[0].returncode, 0)
-            descriptor = json.loads((server.descriptor.parent / "dev-app.json").read_text())
+            descriptor = json.loads((server.descriptor.parent / "godot-dev-app.json").read_text())
             self.assertEqual(descriptor["pid"], next(app.pid for app in apps if app.poll() is None))
 
     def test_menu_restore_runs_in_this_app_without_a_success_dialog(self):
@@ -156,7 +156,10 @@ class SingleAppTests(unittest.TestCase):
             third["tabs"][0]["focused"] = third["tabs"][0]["tree"]["windows"][0]["pane"] = "t40"
             third["active"] = 40
             fixture["windows"].append(third)
-            checkpoint = root / "checkpoint.json"
+            # The menu can restore only an entry in the server's manual history.
+            history = Path(env["GRAFFITTY_CHECKPOINT_DIR"]) / b"manual".hex()
+            history.mkdir(parents=True, exist_ok=True)
+            checkpoint = history / "checkpoint-1.json"
             checkpoint.write_text(json.dumps(fixture))
             result = subprocess.run([GODOT, "--headless", "--path", str(ROOT / "frontends/godot/project"),
                                      "--script", "res://tests/checkpoint_menu_restore_smoke.gd", "--", f"--checkpoint={checkpoint}"],

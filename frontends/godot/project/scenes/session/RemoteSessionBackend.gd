@@ -33,18 +33,13 @@ var fit_main_view := true
 ## current at its acknowledgement (-1 until then), whether it was sent, and
 ## when it was made.
 var claiming: Dictionary = {}
-var observed_fit := Rect2()
-var attach_claim := true
-var observed_tab := -1
-## This client held the claim, so it takes back a claim its disconnection vacated.
-var held_claim := false
+var follow: RefCounted = ClassDB.instantiate("SceneMainFollow")
 ## A manager combines independent servers, whose revisions and request IDs
 ## cannot be merged. Reuse the claim state machine on each owning connection.
 var area_backends: Dictionary = {}
 var area_claims_only := false
 var layouts_only := false
 var next_layout_barrier := 0
-const CLAIM_TIMEOUT_MSEC := 10000
 signal workspace_rejected
 const ServerWorkspace := preload("res://scenes/session/ServerWorkspace.gd")
 
@@ -73,14 +68,13 @@ func _reset_transport_requests() -> void:
 	requested_grids.clear()
 	claiming.clear()
 	tab_edit_retries = 0
-	attach_claim = true
-	observed_tab = -1
+	follow.reconnect()
 
 
 func _session_switched() -> void:
 	_reset_transport_requests()
 	area_backends.clear()
-	held_claim = false
+	follow = ClassDB.instantiate("SceneMainFollow")
 
 
 func configure_terminal(terminal: Node) -> void:
@@ -178,6 +172,11 @@ func content_rect(host: Node, fallback: Rect2) -> Rect2:
 		if fit_main_view and host.is_inside_tree() and host.get_window().has_meta(&"monitor_subtabs"):
 			return fit_rect(host, fallback)
 		if _can_fit(host, id) and drives_area(id): return fit_rect(host, fallback)
+		# Overview cannot fit, but an area this window asked for while it
+		# could stays laid out until the owner answers, as presentation_layout
+		# keeps pending operations: the panes change once, not back and forth.
+		var asked := _asked_area(id)
+		if asked.size() == 4: return Rect2(asked[0], asked[1], asked[2], asked[3])
 	var transport: Node = connection.owners.get(id) if "owners" in connection else connection
 	if transport == null: return fallback
 	var area: Array = transport.topology.get("workspace_state", {}).get("tabs", {}).get(str(id), {}).get("area", [])
@@ -244,35 +243,20 @@ func sync_window_area(host: Node) -> void:
 	var tabs := _presented_tabs(host)
 	var view: Control = host.workspace_view
 	if not is_instance_valid(view) or view.size.x < 32 or view.size.y < 72: return
+	# Mid-slide the final layout shows through tile_slide with each terminal
+	# at its old grid. Claiming now would reflow the PTYs when the owner
+	# answers, mid-slide; the landing refresh claims the area once.
+	if view.holds_area_claim(): return
 	var rect := fit_rect(host, view.viewport_content_rect())
-	var resized := observed_fit.has_area() and not _same_rect(rect, observed_fit)
-	observed_fit = rect
 	_settle_claims()
-	if not fit_main_view: return
-	if tabs.is_empty():
-		if observed_tab >= 0: attach_claim = true
-		observed_tab = -1
-		held_claim = false
-		return
-	var switched := observed_tab >= 0 and observed_tab != int(tabs[0])
-	observed_tab = int(tabs[0])
-	var roles: Array = tabs.map(size_owner)
-	if "self" in roles: held_claim = true
-	elif "other" in roles: held_claim = false
-	if switched:
-		# Switching tabs here is input: this window takes the tab it opened.
-		claim_area(host)
-		return
-	# Attaching, reconnecting, resizing, rotating or the soft keyboard is not
-	# input. It refits only tabs this window owns or nobody owns, so an idle
-	# device never resizes what another device is working on.
-	var refit := attach_claim or resized
-	if not refit and (not claiming.is_empty() or not ("self" in roles or (held_claim and not "other" in roles))):
-		return
-	# The claimant also fits tabs created or moved here, and takes back a claim
-	# that only its own disconnection vacated. A newer claim elsewhere stays.
-	var stale := tabs.filter(func(id): return size_owner(id) != "other" and (refit or not _same_area(_presented_area(id), rect)))
-	if not stale.is_empty(): claim_area(host, stale)
+	var tab := -1 if tabs.is_empty() else int(tabs[0])
+	var current := Rect2()
+	if tab >= 0:
+		var area := _presented_area(tab)
+		if area.size() == 4: current = Rect2(area[0], area[1], area[2], area[3])
+	var owner := size_owner(tab) if tab >= 0 else "none"
+	if follow.observe(tab, owner, rect, current, fit_main_view, not claiming.is_empty()):
+		claim_area(host, tabs)
 
 
 ## The latest input on a fitting client takes the main area back, unless its
@@ -285,14 +269,12 @@ func note_activity(host: Node, claim := true) -> void:
 	if not fit_main_view or not authoritative() or not connection.connected:
 		return
 	var tabs := _presented_tabs(host)
-	if not tabs.is_empty() and size_owner(tabs[0]) == "self" and connection.has_method("report_main_activity"):
-		connection.report_main_activity()
+	if tabs.is_empty(): return
 	_settle_claims()
-	if not claim or not claiming.is_empty(): return
-	for id in tabs:
-		if size_owner(id) != "self":
-			claim_area(host)
-			return
+	match follow.activity(size_owner(tabs[0]), claim, not claiming.is_empty()):
+		"hold":
+			if connection.has_method("report_main_activity"): connection.report_main_activity()
+		"claim": claim_area(host)
 
 
 func transition_layout_ready(host: Node) -> bool:
@@ -335,6 +317,13 @@ func main_refit_needed(host: Node) -> bool:
 
 ## Claims these (by default all presented) tabs' main area for this window's
 ## size. Later activity on another fitting client takes it back.
+## Whether `host`'s Main View slides and holds its area until it lands
+## (WorkspaceView.holds_area_claim).
+func _slide_holds_area(host: Node) -> bool:
+	return "workspace_view" in host and is_instance_valid(host.workspace_view) \
+			and host.workspace_view.has_method("holds_area_claim") and host.workspace_view.holds_area_claim()
+
+
 func claim_area(host: Node, tabs: Array = []) -> void:
 	if "connections" in connection:
 		for backend in _area_backends():
@@ -348,8 +337,7 @@ func claim_area(host: Node, tabs: Array = []) -> void:
 	if not is_instance_valid(view) or view.size.x < 32 or view.size.y < 72: return
 	var presented := _presented_tabs(host)
 	if presented.is_empty() or (not tabs.is_empty() and presented[0] not in tabs): return
-	attach_claim = false
-	held_claim = true
+	follow.claimed()
 	var rect := fit_rect(host, view.viewport_content_rect())
 	for id in presented:
 		claiming[int(id)] = {"rect": rect, "revision": -1, "sent": false, "at": Time.get_ticks_msec()}
@@ -370,8 +358,8 @@ func set_fit_main_view(host: Node, enabled: bool) -> void:
 func _settle_claims() -> void:
 	for id in claiming.keys():
 		var claim: Dictionary = claiming[id]
-		var settled: bool = int(claim.revision) >= 0 and connection.topology_received_revision >= int(claim.revision)
-		if settled or Time.get_ticks_msec() - int(claim.at) > CLAIM_TIMEOUT_MSEC:
+		if SceneMainFollow.claim_settled(int(claim.revision), connection.topology_received_revision,
+				Time.get_ticks_msec() - int(claim.at)):
 			claiming.erase(id)
 
 
@@ -419,6 +407,25 @@ func _presented_tabs(host: Node) -> Array:
 	return [id] if owned and _can_fit(host, id) else []
 
 
+## The area this window's unanswered edit or claim asks for on `id`: queued,
+## sent, or acknowledged before the topology at its revision. Empty when none
+## does. A refusal clears it (_workspace_ack), so the owner's area shows.
+func _asked_area(id: int) -> Array:
+	if "connections" in connection:
+		for backend in _area_backends():
+			if backend.connection == connection.owners.get(id): return backend._asked_area(id)
+		return []
+	# Follow Server lays out the server's area only.
+	if not fit_main_view: return []
+	var area: Variant = queued_edits.get("tab:%d" % id, {}).get("area")
+	if area == null and int(pending_tab_edit.get("tab", -1)) == id: area = pending_tab_edit.get("area")
+	if area is Array and area.size() == 4: return area
+	_settle_claims()
+	if not claiming.has(id): return []
+	var rect: Rect2 = claiming[id].rect
+	return [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
+
+
 ## The tab's area as this client last asked for it, otherwise the server's.
 func _presented_area(id: int) -> Array:
 	var presented: Dictionary = queued_edits.get("tab:%d" % id, {})
@@ -434,9 +441,7 @@ static func _same_area(area: Array, rect: Rect2) -> bool:
 
 ## The server stores single-precision areas; compare whole logical pixels.
 static func _same_rect(a: Rect2, b: Rect2) -> bool:
-	var offset := (a.position - b.position).abs()
-	var extent := (a.size - b.size).abs()
-	return maxf(maxf(offset.x, offset.y), maxf(extent.x, extent.y)) < 0.5
+	return SceneMainFollow.same_area(a, b)
 
 
 func resize_pane(host: Node, key: String, rect: Rect2) -> void:
@@ -559,7 +564,10 @@ func commit_workspace(host: Node) -> void:
 		# Focus is published only by a window that sizes Main.
 		if not can_fit and layout.get("windows", []).any(func(item): return item.key == seen.layout.get("focused", "")):
 			layout.focused = seen.layout.focused
-		if can_fit and drives_area(id):
+		# Mid-slide the landing area waits for the landing claim: published with
+		# another edit, it would reflow the PTYs mid-slide. A claim made
+		# before the slide still carries its own area.
+		if can_fit and drives_area(id) and (claiming.has(id) or not _slide_holds_area(host)):
 			var rect: Rect2 = claiming[id].rect if claiming.has(id) else fit_rect(host, host.workspace_view.viewport_content_rect())
 			settings.area = [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
 		# A claim is sent even when the area already matches, to take ownership.

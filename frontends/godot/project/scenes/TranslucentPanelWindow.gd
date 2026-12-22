@@ -1,8 +1,16 @@
 extends "res://scenes/DockableWindow.gd"
 ## Shared translucent backdrop for mod panels and Graffitty messages.
 var source: Node
-var background_blur := true
-var background_blur_radius := 12.0
+## Changing either repaints the backdrop at once: docked, floating embedded,
+## or native.
+var background_blur := true:
+	set(value):
+		background_blur = value
+		_blur_changed()
+var background_blur_radius := 12.0:
+	set(value):
+		background_blur_radius = value
+		_blur_changed()
 const BACKDROP_SHADER := preload("res://scenes/mods/panel_backdrop.gdshader")
 var _embedded_backdrop: Panel
 
@@ -10,6 +18,13 @@ var _embedded_backdrop: Panel
 func _ready() -> void:
 	super()
 	visibility_changed.connect(_update_embedded_backdrop)
+
+
+func _blur_changed() -> void:
+	if not is_node_ready(): return
+	_update_docked_backdrop()
+	_update_embedded_backdrop()
+	_backdrop_changed()
 
 
 static func valid_blur_radius(value: Variant) -> bool:
@@ -22,20 +37,39 @@ func apply_background() -> void:
 	_update_embedded_backdrop()
 
 
+func _resize_docked_glass() -> void:
+	if is_instance_valid(_desktop) and _desktop.material is ShaderMaterial:
+		_desktop.material.set_shader_parameter("panel_size", _desktop.size)
+
+
 func _update_docked_backdrop() -> void:
 	if not is_instance_valid(_desktop): return
+	_apply_docked_glass(_desktop)
+	if _desktop.material != null and not _desktop.resized.is_connected(_resize_docked_glass):
+		_desktop.resized.connect(_resize_docked_glass)
+
+
+## The docked panel glass on `target`: the dock surface, or the dock preview
+## while a drag hovers a dock, so the glass never pops in on release.
+func _apply_docked_glass(target: Control) -> void:
 	if not background_blur or background_blur_radius <= 0.0 or not translucent():
-		_desktop.material = null
+		target.material = null
 		return
-	var material := _desktop.material as ShaderMaterial
-	if material == null:
+	var material := target.material as ShaderMaterial
+	if material == null or material.shader != BACKDROP_SHADER:
 		material = ShaderMaterial.new()
 		material.shader = BACKDROP_SHADER
-		_desktop.material = material
-	var owner_window := _desktop.get_window()
+		target.material = material
+	material.set_shader_parameter("panel_size", target.size)
+	var owner_window := target.get_window() if target.is_inside_tree() else null
 	var density := owner_window.content_scale_factor if owner_window != null else 1.0
 	material.set_shader_parameter("radius", background_blur_radius * density)
-	material.set_shader_parameter("surface_opacity", background_opacity)
+	material.set_shader_parameter("surface_opacity", surface_opacity())
+
+
+func dress_dock_preview(target: Control) -> void:
+	super(target)
+	_apply_docked_glass(target)
 
 
 func _backdrop_changed() -> void:
@@ -70,6 +104,7 @@ func _update_embedded_backdrop() -> void:
 		get_parent().get_viewport().add_child(_embedded_backdrop)
 	_embedded_backdrop.position = Vector2(position)
 	_embedded_backdrop.size = Vector2(size)
+	(_embedded_backdrop.material as ShaderMaterial).set_shader_parameter("panel_size", _embedded_backdrop.size)
 	var owner_window := _embedded_backdrop.get_window()
 	var density := owner_window.content_scale_factor if owner_window != null else 1.0
 	(_embedded_backdrop.material as ShaderMaterial).set_shader_parameter("radius", background_blur_radius * density)

@@ -72,10 +72,8 @@ class BuildCacheTest(unittest.TestCase):
         self.assertTrue(build_native.clean_at("snapshot", destination, commit))
         self.assertFalse(build_native.clean_at("snapshot", destination, "0" * 40))
 
-    def test_linux_and_windows_engines_are_pinned(self):
-        for name in ("linux", "windows"):
-            self.assertRegex(build_native.godot_engine(name)["version"], r"^\d+\.\d+(\.\d+)?-\w+$")
-        self.assertRegex(build_native.godot_engine("linux")["commit"], r"^[0-9a-f]{40}$")
+    def test_godot_engine_is_pinned_in_mise_toml(self):
+        self.assertRegex(build_native.godot_version(), r"^\d+\.\d+(\.\d+)?-\w+$")
 
 
 if __name__ == "__main__":

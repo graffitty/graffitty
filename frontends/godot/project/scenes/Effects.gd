@@ -206,6 +206,7 @@ func load_config(path: String) -> bool:
 	for section in cf.get_sections():
 		if (
 			section.begins_with("terminal.")
+			or section == "effects.terminal" or section.begins_with("effects.terminal.")
 			or section in ["", "terminal", "world", "menu", "window", "power"]
 		):
 			continue # ConfigFile reports leading comments as a nameless section

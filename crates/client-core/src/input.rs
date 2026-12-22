@@ -30,6 +30,27 @@ pub fn encode(
     encode_action(vt, key, ctrl, alt, shift, meta, KeyAction::Press)
 }
 
+/// ConPTY accepts Win32 key records. Preserve modified Enter for native
+/// console applications (e.g. crossterm), which cannot opt into kitty.
+/// https://github.com/microsoft/terminal/blob/main/src/terminal/input/terminalInput.cpp
+#[cfg(any(windows, test))]
+fn win32_modified_enter(
+    logical: key::Key,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    action: KeyAction,
+) -> Option<Vec<u8>> {
+    if logical == key::Key::Enter && (shift || ctrl || alt) && !meta {
+        let modifiers = u8::from(shift) * 16 + u8::from(ctrl) * 8 + u8::from(alt) * 2;
+        let down = u8::from(action != KeyAction::Release);
+        Some(format!("\x1b[13;28;13;{down};{modifiers};1_").into_bytes())
+    } else {
+        None
+    }
+}
+
 /// Call for releases as well as presses: apps can request kitty event reporting.
 pub fn encode_action(
     vt: &Terminal<'_, '_>,
@@ -44,6 +65,12 @@ pub fn encode_action(
         return Ok(Vec::new());
     }
     let (logical, unshifted, text) = identify(value)?;
+    #[cfg(windows)]
+    if vt.kitty_keyboard_flags().map_or(true, |f| f.bits() == 0)
+        && let Some(bytes) = win32_modified_enter(logical, ctrl, alt, shift, meta, action)
+    {
+        return Ok(bytes);
+    }
     let mods = modifiers(ctrl, alt, shift, meta);
     let text = text.filter(|_| action != KeyAction::Release);
     let mut event = key::Event::new()?;
@@ -59,14 +86,8 @@ pub fn encode_action(
         })
         .set_utf8(text);
     let mut encoder = key::Encoder::new()?;
-    // Cursor/keypad application modes, kitty flags, modifyOtherKeys and Alt's
-    // escape-prefix policy are read anew after every terminal mode change.
-    encoder.set_options_from_terminal(vt);
-    // This API's `alt` means terminal Alt. Native Option text/IME is resolved by
-    // the frontend before reaching us; never silently drop a requested Alt.
-    encoder.set_macos_option_as_alt(key::OptionAsAlt::True);
     let mut bytes = Vec::with_capacity(32);
-    encoder.encode_to_vec(&event, &mut bytes)?;
+    graffitty_terminal_core::key_encoding::encode(vt, &mut encoder, &event, &mut bytes)?;
     Ok(bytes)
 }
 
@@ -257,16 +278,63 @@ pub struct MouseInput {
 /// Keep one encoder per pane to reuse the native encoder allocation.
 pub struct MouseEncoder {
     encoder: mouse::Encoder<'static>,
+    /// Bitmask of the 8 DEC mouse tracking/format modes last synced into `encoder`.
+    /// `set_options_from_terminal` clears `last_cell`, so only re-sync when modes change.
+    modes: Option<u8>,
+    size: Option<[u32; 8]>,
+    any_button_pressed: Option<bool>,
+    track_last_cell: Option<bool>,
+}
+
+fn mouse_mode_bits(vt: &Terminal<'_, '_>) -> u8 {
+    use graffitty_terminal_core::vt::terminal::Mode;
+    const MODES: [Mode; 8] = [
+        Mode::X10_MOUSE,
+        Mode::NORMAL_MOUSE,
+        Mode::BUTTON_MOUSE,
+        Mode::ANY_MOUSE,
+        Mode::UTF8_MOUSE,
+        Mode::SGR_MOUSE,
+        Mode::URXVT_MOUSE,
+        Mode::SGR_PIXELS_MOUSE,
+    ];
+    let mut bits = 0u8;
+    for (i, mode) in MODES.into_iter().enumerate() {
+        if vt.mode(mode).unwrap_or(false) {
+            bits |= 1 << i;
+        }
+    }
+    bits
 }
 
 impl MouseEncoder {
     pub fn new() -> Result<Self> {
         Ok(Self {
             encoder: mouse::Encoder::new()?,
+            modes: None,
+            size: None,
+            any_button_pressed: None,
+            track_last_cell: None,
         })
     }
 
     pub fn encode(&mut self, vt: &Terminal<'_, '_>, input: &MouseInput) -> Result<Vec<u8>> {
+        self.encode_inner(vt, input, false)
+    }
+
+    /// Like [`Self::encode`], with `set_track_last_cell(true)` so repeated
+    /// drag (`?1002h`) and hover (`?1003h`) motions in the same cell are
+    /// deduplicated, matching Godot's `Input::encode_motion`.
+    pub fn encode_tracked(&mut self, vt: &Terminal<'_, '_>, input: &MouseInput) -> Result<Vec<u8>> {
+        self.encode_inner(vt, input, true)
+    }
+
+    fn encode_inner(
+        &mut self,
+        vt: &Terminal<'_, '_>,
+        input: &MouseInput,
+        track_last_cell: bool,
+    ) -> Result<Vec<u8>> {
         ensure!(
             input.position.0.is_finite() && input.position.1.is_finite(),
             "Mouse position must be finite"
@@ -299,23 +367,58 @@ impl MouseEncoder {
                 y: input.position.1,
             })
             .set_mods(modifiers(input.ctrl, input.alt, input.shift, input.meta));
-        self.encoder
-            .set_options_from_terminal(vt)
-            .set_size(size)?
-            .set_any_button_pressed(input.action != MouseAction::Release && input.button.is_some())
-            .set_track_last_cell(false);
+        let modes = mouse_mode_bits(vt);
+        let size_key = [
+            size.screen_width,
+            size.screen_height,
+            size.cell_width,
+            size.cell_height,
+            size.padding_top,
+            size.padding_bottom,
+            size.padding_left,
+            size.padding_right,
+        ];
+        let any_pressed = input.action != MouseAction::Release && input.button.is_some();
+        if !track_last_cell || self.modes != Some(modes) {
+            self.encoder.set_options_from_terminal(vt);
+            self.modes = Some(modes);
+        }
+        if self.size != Some(size_key) {
+            self.encoder.set_size(size)?;
+            self.size = Some(size_key);
+        }
+        if self.any_button_pressed != Some(any_pressed) {
+            self.encoder.set_any_button_pressed(any_pressed);
+            self.any_button_pressed = Some(any_pressed);
+        }
+        if self.track_last_cell != Some(track_last_cell) {
+            self.encoder.set_track_last_cell(track_last_cell);
+            self.track_last_cell = Some(track_last_cell);
+        }
         let mut bytes = Vec::with_capacity(32);
         self.encoder.encode_to_vec(&event, &mut bytes)?;
         Ok(bytes)
     }
 
     pub fn reset(&mut self) {
+        self.modes = None;
+        self.size = None;
+        self.any_button_pressed = None;
+        self.track_last_cell = None;
         self.encoder.reset();
     }
 }
 
 pub fn encode_mouse(vt: &Terminal<'_, '_>, input: &MouseInput) -> Result<Vec<u8>> {
     MouseEncoder::new()?.encode(vt, input)
+}
+
+pub fn encode_mouse_tracked(
+    encoder: &mut MouseEncoder,
+    vt: &Terminal<'_, '_>,
+    input: &MouseInput,
+) -> Result<Vec<u8>> {
+    encoder.encode_tracked(vt, input)
 }
 
 #[cfg(test)]
@@ -341,6 +444,8 @@ mod tests {
             encode(&vt, "b", false, true, false, false).unwrap(),
             b"\x1bb"
         );
+        assert_eq!(encode(&vt, "f", false, true, false, false).unwrap(), b"\x1bf");
+        assert_eq!(encode(&vt, "B", false, true, true, false).unwrap(), b"\x1bB");
         assert_eq!(
             encode(&vt, "ArrowRight", true, false, false, false).unwrap(),
             b"\x1b[1;5C"
@@ -387,6 +492,94 @@ mod tests {
         );
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn shift_enter_follows_the_running_app_across_mode_changes() {
+        let mut vt = terminal();
+        let shift_enter = |vt: &Terminal<'_, '_>| encode(vt, "Enter", false, false, true, false).unwrap();
+        assert_eq!(shift_enter(&vt), b"\r");
+        vt.vt_write(b"\x1b[>4;2m");
+        assert_eq!(shift_enter(&vt), b"\x1b[27;2;13~");
+        vt.vt_write(b"\x1b[>4;0m\x1b[>11u");
+        assert_eq!(shift_enter(&vt), b"\x1b[13;2u");
+        vt.vt_write(b"\x1b[<u");
+        assert_eq!(shift_enter(&vt), b"\r");
+    }
+
+    #[test]
+    fn remote_arrows_repeat_in_both_cursor_modes_and_report_kitty_releases() {
+        let mut vt = terminal();
+        let arrows = [("ArrowLeft", 'D'), ("ArrowRight", 'C'), ("ArrowUp", 'A'), ("ArrowDown", 'B')];
+        for application in [false, true] {
+            vt.vt_write(if application { b"\x1b[?1h" } else { b"\x1b[?1l" });
+            for ctrl in [false, true] {
+                let prefix = if ctrl { "[1;5" } else if application { "O" } else { "[" };
+                for (key, suffix) in arrows {
+                    for event in [KeyAction::Press, KeyAction::Repeat] {
+                        assert_eq!(encode_action(&vt, key, ctrl, false, false, false, event).unwrap(),
+                            format!("\x1b{prefix}{suffix}").as_bytes());
+                    }
+                    assert!(encode_action(&vt, key, ctrl, false, false, false, KeyAction::Release).unwrap().is_empty());
+                }
+            }
+        }
+        vt.vt_write(b"\x1b[?1l\x1b[>3u");
+        for (key, suffix) in arrows {
+            for (event, parameters) in [
+                (KeyAction::Press, "1;1:1"),
+                (KeyAction::Repeat, "1;1:2"),
+                (KeyAction::Release, "1;1:3"),
+            ] {
+                assert_eq!(encode_action(&vt, key, false, false, false, false, event).unwrap(),
+                    format!("\x1b[{parameters}{suffix}").as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn navigator_pass_through_ctrl_h_and_l_follow_terminal_event_reporting() {
+        let mut vt = terminal();
+        for (key, control, code) in [("h", 8u8, 104), ("j", 10, 106), ("k", 11, 107), ("l", 12, 108)] {
+            assert_eq!(encode(&vt, key, true, false, false, false).unwrap(), [control]);
+            assert!(encode_action(&vt, key, true, false, false, false, KeyAction::Release).unwrap().is_empty());
+            vt.vt_write(b"\x1b[>11u");
+            assert_eq!(encode(&vt, key, true, false, false, false).unwrap(),
+                format!("\x1b[{code};5u").as_bytes());
+            assert_eq!(encode_action(&vt, key, true, false, false, false, KeyAction::Repeat).unwrap(),
+                format!("\x1b[{code};5:2u").as_bytes());
+            for (event, suffix) in [(KeyAction::Press, ""), (KeyAction::Repeat, ":2"), (KeyAction::Release, ":3")] {
+                assert_eq!(encode_action(&vt, key, false, false, false, true, event).unwrap(),
+                    format!("\x1b[{code};9{suffix}u").as_bytes());
+            }
+            assert_eq!(encode_action(&vt, key, true, false, false, false, KeyAction::Release).unwrap(),
+                format!("\x1b[{code};5:3u").as_bytes());
+            vt.vt_write(b"\x1b[<u");
+        }
+    }
+
+    #[test]
+    fn queued_f2_release_uses_the_destination_event_mode() {
+        use crate::key_release::{Route, TerminalPresses};
+        let plain = terminal();
+        let mut kitty = terminal();
+        kitty.vt_write(b"\x1b[>11u");
+        for (origin, destination, report_release) in [(&plain, &kitty, true), (&kitty, &plain, false)] {
+            let encode = |vt: &Terminal<'_, '_>, action| {
+                encode_action(vt, "F2", false, false, false, false, action).unwrap()
+            };
+            let mut keys = TerminalPresses::default();
+            assert_eq!(keys.route("f2", KeyAction::Press, 1, true), Route::Queue);
+            assert_eq!(keys.route("f2", KeyAction::Release, 1, true), Route::Queue);
+            assert_eq!(encode(origin, KeyAction::Release).is_empty(), report_release);
+            keys.switch_pane();
+            assert!(!encode(destination, KeyAction::Press).is_empty());
+            keys.press("f2", 2);
+            assert!(keys.release("f2", 2));
+            assert_eq!(!encode(destination, KeyAction::Release).is_empty(), report_release);
+            assert!(!keys.release("f2", 2));
+        }
+    }
+
     #[test]
     fn kitty_events_and_modifiers_are_not_flattened_to_text() {
         let mut vt = terminal();
@@ -417,6 +610,46 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn android_ime_shift_enter_and_plain_enter_across_kitty_and_modify_other_keys() {
+        let mut vt = terminal();
+        let send_enter = |vt: &Terminal<'_, '_>, shift: bool| {
+            let mut bytes =
+                encode_action(vt, "Enter", false, false, shift, false, KeyAction::Press).unwrap();
+            bytes.extend(
+                encode_action(vt, "Enter", false, false, shift, false, KeyAction::Release).unwrap(),
+            );
+            bytes
+        };
+        for flags in [5u8, 7, 15] {
+            vt.vt_write(format!("\x1b[={flags}u").as_bytes());
+            let expected_shift: &[u8] = if flags & 8 != 0 {
+                b"\x1b[13;2u\x1b[13;2:3u"
+            } else {
+                b"\x1b[13;2u"
+            };
+            assert_eq!(
+                send_enter(&vt, true),
+                expected_shift,
+                "Shift+Enter in kitty mode {flags}"
+            );
+            let expected_plain: &[u8] = if flags & 8 != 0 {
+                b"\x1b[13u\x1b[13;1:3u"
+            } else {
+                b"\r"
+            };
+            assert_eq!(
+                send_enter(&vt, false),
+                expected_plain,
+                "Plain Enter after Shift+Enter in kitty mode {flags}"
+            );
+        }
+        vt.vt_write(b"\x1b[=0u\x1b[>4;2m");
+        assert_eq!(send_enter(&vt, true), b"\x1b[27;2;13~");
+        assert_eq!(send_enter(&vt, false), b"\r");
     }
 
     #[test]
@@ -532,5 +765,73 @@ mod tests {
         assert_eq!(encoder.encode(&vt, &motion).unwrap(), b"\x1b[<35;26;45M");
         motion.geometry.cell_width = 0;
         assert!(encoder.encode(&vt, &motion).is_err());
+    }
+
+    #[test]
+    fn tracked_mouse_encoder_deduplicates_same_cell_motion() {
+        let mut vt = terminal();
+        vt.vt_write(b"\x1b[?1002h\x1b[?1006h");
+        let mut encoder = MouseEncoder::new().unwrap();
+        let mut drag = pointer(MouseAction::Motion, Some(MouseButton::Left));
+        assert_eq!(
+            encode_mouse_tracked(&mut encoder, &vt, &drag).unwrap(),
+            b"\x1b[<32;3;3M"
+        );
+        // Same cell (x=25..29 is col 3) is suppressed.
+        drag.position.0 = 28.;
+        assert!(encode_mouse_tracked(&mut encoder, &vt, &drag).unwrap().is_empty());
+        // Moving to col 4 emits again.
+        drag.position.0 = 35.;
+        assert_eq!(
+            encode_mouse_tracked(&mut encoder, &vt, &drag).unwrap(),
+            b"\x1b[<32;4;3M"
+        );
+        // Hover (?1003h) deduplicates within the same cell too.
+        vt.vt_write(b"\x1b[?1003h");
+        encoder.reset();
+        let mut hover = pointer(MouseAction::Motion, None);
+        assert_eq!(
+            encode_mouse_tracked(&mut encoder, &vt, &hover).unwrap(),
+            b"\x1b[<35;3;3M"
+        );
+        hover.position.1 = 48.;
+        assert!(encode_mouse_tracked(&mut encoder, &vt, &hover).unwrap().is_empty());
+        hover.position.1 = 65.;
+        assert_eq!(
+            encode_mouse_tracked(&mut encoder, &vt, &hover).unwrap(),
+            b"\x1b[<35;3;4M"
+        );
+    }
+
+    #[test]
+    fn windows_conpty_modified_enter_encodes_win32_input_record() {
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, false, false, true, false, KeyAction::Press),
+            Some(b"\x1b[13;28;13;1;16;1_".to_vec())
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, true, false, false, false, KeyAction::Press),
+            Some(b"\x1b[13;28;13;1;8;1_".to_vec())
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, false, true, false, false, KeyAction::Release),
+            Some(b"\x1b[13;28;13;0;2;1_".to_vec())
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, true, true, true, false, KeyAction::Repeat),
+            Some(b"\x1b[13;28;13;1;26;1_".to_vec())
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, false, false, false, false, KeyAction::Press),
+            None
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::Enter, false, false, true, true, KeyAction::Press),
+            None
+        );
+        assert_eq!(
+            win32_modified_enter(key::Key::A, true, false, false, false, KeyAction::Press),
+            None
+        );
     }
 }

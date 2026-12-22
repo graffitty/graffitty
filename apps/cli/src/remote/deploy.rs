@@ -386,9 +386,11 @@ mod tests {
             decode_powershell(&win.install_command("v1.2.3", "https://example.invalid/releases"));
         assert!(online.contains("$env:GRAFFITTY_VERSION='v1.2.3'"));
         assert!(online.contains("$env:GRAFFITTY_NO_DESKTOP = '1'"));
+        assert!(online.contains("$env:GRAFFITTY_HANDOFF = '0'"));
         assert!(online.contains("https://graffitty.com/install.ps1"));
         assert!(online.contains("Invoke-WebRequest -UseBasicParsing -Uri $scriptUrl"));
         let offline = decode_powershell(&win.install_command("v1.2.3", ".graffitty-install-test"));
+        assert!(offline.contains("$env:GRAFFITTY_HANDOFF = '0'"));
         assert!(offline.contains("$source='.graffitty-install-test'"));
         assert!(offline.contains("Join-Path $HOME $source"));
         assert!(offline.contains("Join-Path $env:GRAFFITTY_RELEASES 'install.ps1'"));
@@ -539,18 +541,28 @@ esac"#,
                 )
                 .unwrap();
             }
-            let script = "#!/bin/sh\nprintf '%s\\n' \"$GRAFFITTY_VERSION\" \"$GRAFFITTY_NO_DESKTOP\" \"$GRAFFITTY_RELEASES\"";
+            let script = "#!/bin/sh\nprintf '%s\\n' \"$GRAFFITTY_VERSION\" \"$GRAFFITTY_NO_DESKTOP\" \"$GRAFFITTY_HANDOFF\" \"$GRAFFITTY_RELEASES\"";
             let stage = home.path().join(".graffitty-install-test");
             executable(&stage.join("install.sh"), script);
             let linux = platform("linux", "x86_64");
             let mirror = "https://example.invalid/release's";
             let online = linux.install_command("v1.2.3", mirror);
             let offline = linux.install_command("v1.2.3", ".graffitty-install-test");
-            let run = |cmd: &str| shell(home.path(), cmd, &bin);
+            let run = |cmd: &str| {
+                Command::new("/bin/sh")
+                    .args(["-c", cmd])
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .env("GRAFFITTY_APP_DIR", home.path().join("Apps' folder"))
+                    .env("GRAFFITTY_HANDOFF", "1")
+                    .env("PATH", &bin)
+                    .output()
+                    .unwrap()
+            };
             assert_eq!(run(&online).status.code(), Some(75));
             assert_eq!(
                 String::from_utf8(run(&offline).stdout).unwrap(),
-                format!("v1.2.3\n1\n{}\n", stage.display())
+                format!("v1.2.3\n1\n0\n{}\n", stage.display())
             );
             for downloader in ["wget", "curl"] {
                 executable(
@@ -561,7 +573,7 @@ esac"#,
                 assert!(result.status.success());
                 assert_eq!(
                     String::from_utf8(result.stdout).unwrap(),
-                    format!("v1.2.3\n1\n{mirror}\n")
+                    format!("v1.2.3\n1\n0\n{mirror}\n")
                 );
             }
             for (error, code) in [

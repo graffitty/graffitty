@@ -1,0 +1,9 @@
+[package]
+name = "graffitty-world-core"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

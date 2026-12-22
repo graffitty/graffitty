@@ -9,6 +9,8 @@ extends Panel
 
 ## The button's travel, and the rise that arms it (Dictation._drag's threshold).
 const TRAVEL := 80.0
+## The ↵ at a floating button's track end (`mic_gesture::ENTER_ICON`).
+const ICON := 20.0
 ## A tap's or a hold's jitter never rises this far.
 const SHOW_RISE := 10.0
 const FADE_MS := 120.0
@@ -30,11 +32,11 @@ func _init() -> void:
 	_style.set_border_width_all(1)
 	_style.border_color = Color(1, 1, 1, 0.16)
 	add_theme_stylebox_override("panel", _style)
-	_icon.texture = preload("res://scenes/icons/enter.svg")
+	_icon.texture = preload("res://scenes/PaneIcons.gd").enter()
 	_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_icon.size = Vector2(20, 20)
+	_icon.size = Vector2(ICON, ICON)
 	add_child(_icon)
 	visible = false
 	set_process(false)
@@ -56,8 +58,10 @@ static func drawn_rect(button: Control) -> Rect2:
 
 ## One step of a press on a button drawn at `rest` (`drawn_rect`): `rise` is how
 ## far the finger went up (0 when it went sideways or down), `armed` whether
-## lifting sends, `fade` below 1 while sliding toward cancel.
-func follow(rest: Rect2, rise: float, armed: bool, fade := 1.0) -> void:
+## lifting sends, `fade` below 1 while sliding toward cancel. `travel` and
+## `icon` come from `MicGesture.track`: the desktop status-bar microphone's
+## track is shorter, with a smaller ↵.
+func follow(rest: Rect2, rise: float, armed: bool, fade := 1.0, travel := TRAVEL, icon := ICON, badge := false) -> void:
 	if _shown_at < 0 and rise > SHOW_RISE:
 		_shown_at = Time.get_ticks_msec()
 		visible = true
@@ -66,9 +70,11 @@ func follow(rest: Rect2, rise: float, armed: bool, fade := 1.0) -> void:
 		return
 	_fade = fade
 	_style.bg_color = ARMED if armed else NEUTRAL
-	size = Vector2(rest.size.x, rest.size.y + TRAVEL)
-	global_position = rest.position - Vector2(0, TRAVEL)
-	# Where the armed button ends up, so it covers ↵ there.
+	# With no space above the status bar, keep ↵ below the mic.
+	size = rest.size if badge else Vector2(rest.size.x, rest.size.y + travel)
+	global_position = rest.position + Vector2(0, rest.size.y if badge else -travel)
+	_icon.size = Vector2(icon, icon)
+	# Center ↵ in the badge or the upper cap of the track.
 	_icon.position = (rest.size - _icon.size) / 2
 	_apply_alpha()
 

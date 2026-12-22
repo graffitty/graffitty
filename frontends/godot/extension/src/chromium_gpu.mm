@@ -76,7 +76,7 @@ extern "C" uint64_t graffitty_gpu_receive(void *pointer, uint64_t device_handle,
         *height = m.height;
         *bgra = m.bgra;
         *sequence = m.sequence;
-        // Godot's Metal texture_create_from_extension takes ownership (+1).
+        // Hand +1 to the Rust bridge, which applies the running engine's import ownership.
         return (uint64_t)CFBridgingRetain(texture);
     }
 }

@@ -12,3 +12,9 @@ if (-not (Test-Path $env:PKG_CONFIG)) {
 & uv run (Join-Path $videoRoot 'tools/build_chromium_video.py') --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Windows hardware video library build failed' }
 $env:GRAFFITTY_VIDEO_REQUIRED = '1'
+
+# Match the static MSVC runtime in the Chromium bridge and oneVPL when
+# Cargo builds the C++ texture encoder (ctt-etcpak) for the same executable.
+if ($env:CXXFLAGS_x86_64_pc_windows_msvc -notmatch '(^|\s)[/-]MT(\s|$)') {
+    $env:CXXFLAGS_x86_64_pc_windows_msvc = "$env:CXXFLAGS_x86_64_pc_windows_msvc /MT".Trim()
+}

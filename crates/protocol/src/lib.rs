@@ -29,6 +29,26 @@ pub enum CodexQueueStatus {
 
 pub const VERSION: u64 = 1;
 
+/// Includes the JSON-escaped interactive shell arguments published for checkpoint restore.
+pub const MAX_SERVER_DESCRIPTOR_BYTES: u64 = 2 * 1024 * 1024;
+
+/// NativeActivity's private files directory. ART and native libraries may already
+/// be reading the process environment when the app learns this path.
+#[cfg(target_os = "android")]
+static ANDROID_HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_android_home(path: std::path::PathBuf) {
+    let _ = ANDROID_HOME.set(path);
+}
+
+/// The host's HOME value, including the private storage supplied by an Android frontend.
+pub fn home_env() -> Option<std::ffi::OsString> {
+    #[cfg(target_os = "android")]
+    if let Some(home) = ANDROID_HOME.get() { return Some(home.as_os_str().to_owned()); }
+    std::env::var_os("HOME")
+}
+
 /// The directory one user's session server keeps its descriptor, lock and
 /// authentication in: `$XDG_STATE_HOME/graffitty`, else
 /// `%LOCALAPPDATA%\graffitty` on Windows and `~/.local/state/graffitty`
@@ -43,7 +63,7 @@ pub fn server_state_directory() -> Option<std::path::PathBuf> {
         if cfg!(windows) {
             std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
         } else {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+            home_env().map(|home| PathBuf::from(home).join(".local/state"))
         }
     })?;
     Some(base.join("graffitty"))
@@ -58,6 +78,9 @@ pub const DEFAULT_REMOTE_PORT: u16 = 7183;
 pub const MAGIC: &[u8; 4] = b"GRT2";
 pub const MAX_HEADER: usize = 65_536;
 pub const MAX_COMMAND_PACKET: usize = 131_072;
+/// One subscription replaces the entire visible pane set. Keep this bounded
+/// independently of the number of active Chromium video decoders.
+pub const MAX_SESSION_SUBSCRIPTIONS: usize = 128;
 
 macro_rules! id {
     ($name:ident) => {
@@ -94,8 +117,18 @@ pub struct ChromiumVideoHeader {
     pub source_height: u32,
 }
 
+impl ChromiumVideoHeader {
+    fn validate_dimensions(&self) -> Result<(), &'static str> {
+        if [self.width, self.height, self.source_width, self.source_height].contains(&0) {
+            return Err("Chromium video dimensions must be positive");
+        }
+        Ok(())
+    }
+}
+
 impl Serialize for ChromiumVideoHeader {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate_dimensions().map_err(serde::ser::Error::custom)?;
         Self::serialize(self, serializer)
     }
 }
@@ -111,6 +144,7 @@ impl<'de> Deserialize<'de> for ChromiumVideoHeader {
             Chromium(#[serde(with = "ChromiumVideoHeader")] ChromiumVideoHeader),
         }
         let Envelope::Chromium(header) = Envelope::deserialize(deserializer)?;
+        header.validate_dimensions().map_err(serde::de::Error::custom)?;
         Ok(header)
     }
 }
@@ -128,6 +162,7 @@ pub struct Frame {
     pub exited: bool,
     pub font_size: u16,
     pub cursor: Vec<u16>,
+    pub cursor_color: Option<String>,
     #[serde(default)]
     pub cursor_style: u8,
     pub input_modes: Vec<u16>,
@@ -210,6 +245,35 @@ mod tests {
         assert_eq!(serde_json::to_value(SessionId(42)).unwrap(), json!(42));
         assert_eq!(serde_json::from_value::<TabId>(json!(7)).unwrap(), TabId(7));
     }
+    #[test]
+    fn unpack_preserves_u64_revision_above_f64_mantissa_and_utf8_binary_input() {
+        let metadata = r#"{"type":"terminal","session":7,"scene":{"revision":9007199254740993,"offset":0}}"#;
+        let mut raw_packet = Vec::with_capacity(8 + metadata.len());
+        raw_packet.extend_from_slice(MAGIC);
+        raw_packet.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        raw_packet.extend_from_slice(metadata.as_bytes());
+        let (decoded_raw, trailing) = unpack(&raw_packet, MAX_COMMAND_PACKET).unwrap();
+        assert_eq!(decoded_raw["scene"]["revision"].as_u64(), Some(9007199254740993));
+        assert_eq!(decoded_raw["session"].as_u64(), Some(7));
+        assert!(trailing.is_empty());
+
+        let packed = pack(
+            &json!({"type": "terminal", "session": 7, "scene": {"revision": 9007199254740993u64, "offset": 0}}),
+            b"",
+        )
+        .unwrap();
+        let (decoded_packed, _) = unpack(&packed, MAX_COMMAND_PACKET).unwrap();
+        assert_eq!(decoded_packed["scene"]["revision"].as_u64(), Some(9007199254740993));
+
+        let mut input = "한글 e\u{0301}".as_bytes().to_vec();
+        input.extend_from_slice(&[0, 27, 255]);
+        let input_packet = pack(&json!({"type": "input", "session": 7}), &input).unwrap();
+        let (input_header, payload) = unpack(&input_packet, MAX_COMMAND_PACKET).unwrap();
+        assert_eq!(input_header["type"], "input");
+        assert_eq!(input_header["session"].as_u64(), Some(7));
+        assert_eq!(payload, input.as_slice());
+        assert!(unpack(&input_packet[..7], MAX_COMMAND_PACKET).is_err());
+    }
 }
 pub mod limits;
 pub mod spawn;
@@ -231,8 +295,25 @@ mod chromium_video_header_tests {
         let mut obsolete = value.clone();
         obsolete["type"] = serde_json::json!("browser");
         assert!(serde_json::from_value::<ChromiumVideoHeader>(obsolete).is_err());
-        value.as_object_mut().unwrap().remove("source_width");
-        assert!(serde_json::from_value::<ChromiumVideoHeader>(value).is_err());
+        for field in ["format", "epoch", "sequence", "key"] {
+            let mut missing = value.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ChromiumVideoHeader>(missing).is_err(), "{field}");
+        }
+        for field in ["width", "height", "source_width", "source_height"] {
+            let mut missing = value.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<ChromiumVideoHeader>(missing).is_err(), "{field}");
+            for invalid in [serde_json::json!(0), serde_json::json!(-1), serde_json::json!(1.5),
+                            serde_json::json!(true), serde_json::json!("1920")] {
+                let mut bad = value.clone();
+                bad[field] = invalid.clone();
+                assert!(serde_json::from_value::<ChromiumVideoHeader>(bad).is_err(), "{field}={invalid}");
+            }
+            value[field] = serde_json::json!(1);
+        }
+        assert!(serde_json::from_value::<ChromiumVideoHeader>(value).is_ok());
+        assert!(serde_json::to_value(ChromiumVideoHeader { source_height: 0, ..header }).is_err());
     }
 }
 

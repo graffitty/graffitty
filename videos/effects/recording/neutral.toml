@@ -33,7 +33,7 @@ edge_shadow = 0.0
 edge_shadow_width = 48.0
 content_gloss = 0.0
 
-[terminal.effects.typing_particles]
+[effects.terminal.typing_particles]
 preset = "none"
 amount = 12
 scale = 1.0
@@ -49,13 +49,13 @@ minimum = 0.45
 maximum = 1.15
 color = "#fff0dc"
 
-[terminal.effects.cursor_trail]
+[effects.terminal.cursor_trail]
 style = "smear"
 delay_ms = 0
 decay = [0.1, 0.4]
 start_threshold = [2.0, 2.0]
 
-[terminal.effects.cursor_trail.smear]
+[effects.terminal.cursor_trail.smear]
 color = "none"
 
 [worlds.flat-3d.tab_switch]

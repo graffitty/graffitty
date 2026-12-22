@@ -320,7 +320,8 @@ func _panes(terminal_host: Node) -> Array:
 	var result := []
 	for tab in terminal_host.workspace_layout.tabs:
 		for key in preload("res://scenes/WorkspaceLayout.gd").keys(tab.tree):
-			result.append({"key": key, "kind": "chromium" if terminal_host.is_chromium_pane(key) else "terminal",
+			var kind := "chromium" if terminal_host.is_chromium_pane(key) else "terminal"
+			result.append({"key": key, "kind": kind,
 				"title": terminal_host.pane_title(key), "focused": key == terminal_host.pane_focus})
 	return result
 
@@ -557,6 +558,8 @@ func _handle(request: Dictionary) -> void:
 ## Actions mods may run: the registry's, plus the mod actions the shipped
 ## mods replaced native controls with.
 func run(terminal_host: Node, name: String, args: Variant, origin: Node = null) -> void:
+	# Only native input may open the microphone, even for the bundled panel.
+	if name == "ToggleDictation": return
 	var params: Dictionary = args if args is Dictionary else {}
 	# The key binding's NewSession acts on the window's own server. A panel
 	# naming a `server` creates the session there, further down.
@@ -608,7 +611,7 @@ func run(terminal_host: Node, name: String, args: Variant, origin: Node = null) 
 		"MoveServer":
 			var error := preload("res://scenes/remote/ClientAuthentication.gd").reorder_servers(str(params.get("server", "")), str(params.get("target", "")), bool(params.get("before", true)))
 			if not error.is_empty(): host.publish("sessions_error", JSON.stringify(tr("Could not reorder servers.")))
-		"FocusAgent": application.agents.focus(str(params.get("id", "")))
+		"FocusAgent": application.agents.focus(str(params.get("id", "")), params.get("fit", false) == true)
 		"PinAgent": application.agents.pin(str(params.get("id", "")), bool(params.get("pinned", true)))
 		# Pan to the pane like prefix navigation; focus alone leaves it offscreen.
 		"FocusPane": application.agents.focus_key(int(params.get("host", 0)), str(params.get("key", "")))

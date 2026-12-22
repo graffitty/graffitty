@@ -111,17 +111,58 @@ pub struct Connection {
     pub server_pid: Option<u32>,
     /// True only when this connection actually started the owner process.
     pub newly_started: bool,
-    owned: Option<OwnedServer>,
+    owned: Option<ServerOwner>,
+}
+
+/// Lifetime handle for an isolated local server and its private descriptor
+/// directory. Dropping it stops the server before removing the directory.
+pub struct ServerOwner {
+    descriptor: PathBuf,
+    _owned: OwnedServer,
     _directory: Option<tempfile::TempDir>,
 }
 
+impl ServerOwner {
+    pub fn descriptor(&self) -> &Path {
+        &self.descriptor
+    }
+}
+
 impl Connection {
+    /// Adopt a transport after the network login has verified the server.
+    pub fn from_remote(transport: ClientTransport, url: &str, state: &Path) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        ensure!(transport.is_remote(), "Expected an authenticated network transport");
+        let identity: String = Sha256::digest(url.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+        let hostname = transport.remote_hostname().to_owned();
+        let mut client = Client::new(transport);
+        client.queue(vec![Event::Ready(json!({"hostname": hostname, "workspace": ""}))]);
+        Ok(Self {
+            client,
+            // A remote window needs a distinct state directory and has no local IPC descriptor.
+            descriptor: state.join("remote-servers").join(identity).join("server.json"),
+            server_pid: None,
+            newly_started: false,
+            owned: None,
+        })
+    }
+
     pub fn attach(path: &Path, options: &AttachOptions) -> Result<Self> {
+        let (descriptor, peer) = Self::endpoint(path)?;
+        Self::authenticate(path, options, descriptor, peer)
+    }
+
+    fn endpoint(path: &Path) -> Result<(Value, ipc::Peer)> {
         let descriptor = read_descriptor(path)?;
         let local = &descriptor["local"];
-        let mut peer = ipc::Peer::new(ipc::connect(
+        let peer = ipc::Peer::new(ipc::connect(
             local["url"].as_str().context("Missing IPC URL")?,
         )?);
+        Ok((descriptor, peer))
+    }
+
+    fn authenticate(path: &Path, options: &AttachOptions, descriptor: Value, mut peer: ipc::Peer) -> Result<Self> {
+        let local = &descriptor["local"];
         let mut auth = Value::Object(options.capabilities.clone());
         auth["type"] = json!("auth_local");
         auth["version"] = json!(graffitty_protocol::VERSION);
@@ -176,26 +217,40 @@ impl Connection {
             server_pid: descriptor_pid(&descriptor),
             newly_started: false,
             owned: None,
-            _directory: None,
         })
     }
 
     /// The server's descriptor lock arbitrates simultaneous frontend starts.
     /// Successfully attached persistent servers outlive every frontend window.
     pub fn connect_or_start(path: &Path, launch: &Launch, options: &AttachOptions) -> Result<Self> {
-        match Self::attach(path, options) {
-            Ok(connection) => return Ok(connection),
-            // Reattachment cannot create a replacement owner after the last
-            // session closed (or after an explicit attach to a missing name).
-            Err(error) if options.capabilities.get("require_workspace") == Some(&json!(true)) => return Err(error),
-            Err(_) => {}
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let lock = path.with_extension("lock");
+        loop {
+            // Once connected, never replay an authentication request. It can
+            // create a session even if its reply is delayed or lost.
+            let error = match Self::endpoint(path) {
+                Ok((descriptor, peer)) => return Self::authenticate(path, options, descriptor, peer),
+                Err(error) => error,
+            };
+            if options.capabilities.get("require_workspace") == Some(&json!(true)) {
+                return Err(error);
+            }
+            if !ipc::server_holds_lock(&lock)? {
+                break;
+            }
+            // A concurrent starter may still be publishing its endpoint.
+            if Instant::now() >= deadline {
+                return Err(error.context("Existing session server holds the lock but is unreachable"));
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
         private_directory(path.parent().context("Missing descriptor directory")?)?;
-        let mut child = spawn(path, launch, true)?.map(|child| OwnedServer(Some(child)));
+        let mut child = spawn(path, launch, true)?
+            .map(|spawned| OwnedServer::persistent_launch(spawned.child));
         let mut connection = Self::attach(path, options)?;
         if let Some(mut owner) = child.take() {
             connection.newly_started = true;
-            let mut process = owner.0.take().unwrap();
+            let mut process = owner.child.take().unwrap();
             // Keep only a reaper; it never stops an independently owned server.
             std::thread::spawn(move || {
                 let _ = process.wait();
@@ -205,6 +260,12 @@ impl Connection {
     }
 
     pub fn isolated(launch: &Launch, options: &AttachOptions) -> Result<Self> {
+        Self::isolated_with(launch, |path| Self::attach(path, options))
+    }
+
+    /// Start a private server and let the caller restore a workspace before
+    /// the first display attaches. A failed restore drops the private owner.
+    pub fn isolated_with(launch: &Launch, attach: impl FnOnce(&Path) -> Result<Self>) -> Result<Self> {
         let base = if cfg!(unix) {
             PathBuf::from("/tmp")
         } else {
@@ -214,13 +275,15 @@ impl Connection {
             .prefix("gr-client-")
             .tempdir_in(base)?;
         let path = directory.path().join("server.json");
-        let owned = OwnedServer(Some(
-            spawn(&path, launch, false)?.context("Missing isolated server")?,
-        ));
-        let mut connection = Self::attach(&path, options)?;
+        let spawned = spawn(&path, launch, false)?.context("Missing isolated server")?;
+        let owned = OwnedServer::isolated(spawned);
+        let mut connection = attach(&path)?;
         connection.newly_started = true;
-        connection.owned = Some(owned);
-        connection._directory = Some(directory);
+        connection.owned = Some(ServerOwner {
+            descriptor: path,
+            _owned: owned,
+            _directory: Some(directory),
+        });
         Ok(connection)
     }
 
@@ -236,13 +299,30 @@ impl Connection {
         self.owned.is_some()
     }
 
+    /// Removes and returns the isolated server lifetime handle, if owned, so a
+    /// frontend can park it while swapping a window to a remote server.
+    pub fn take_owner(&mut self) -> Option<ServerOwner> {
+        self.owned.take()
+    }
+
+    /// Adopts an isolated server lifetime handle when this connection targets
+    /// the same descriptor and does not already own one. Returns `Some(owner)`
+    /// unchanged otherwise.
+    pub fn adopt_owner(&mut self, owner: ServerOwner) -> Option<ServerOwner> {
+        if self.owned.is_none() && self.descriptor == owner.descriptor {
+            self.owned = Some(owner);
+            None
+        } else {
+            Some(owner)
+        }
+    }
+
     /// Hand an isolated owner's lifetime, with its private descriptor
     /// directory, to another client of the same server. A frontend whose
     /// first window retires keeps the sessions of its remaining windows.
     pub fn hand_off_owner(&mut self, to: &mut Connection) {
-        if self.owned.is_some() && to.owned.is_none() && to.descriptor == self.descriptor {
-            to.owned = self.owned.take();
-            to._directory = self._directory.take();
+        if let Some(owner) = self.owned.take() {
+            self.owned = to.adopt_owner(owner);
         }
     }
 }
@@ -250,10 +330,10 @@ impl Connection {
 fn read_descriptor(path: &Path) -> Result<Value> {
     let mut bytes = Vec::new();
     fs::File::open(path)?
-        .take(1024 * 1024 + 1)
+        .take(graffitty_protocol::MAX_SERVER_DESCRIPTOR_BYTES + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= 1024 * 1024,
+        bytes.len() as u64 <= graffitty_protocol::MAX_SERVER_DESCRIPTOR_BYTES,
         "Session descriptor is too large"
     );
     serde_json::from_slice(&bytes).context("Invalid session descriptor")
@@ -262,7 +342,36 @@ fn descriptor_pid(value: &Value) -> Option<u32> {
     u32::try_from(value["pid"].as_u64()?).ok()
 }
 
-fn spawn(path: &Path, launch: &Launch, persistent: bool) -> Result<Option<Child>> {
+const ISOLATED_STOP_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+const ISOLATED_STOP_EXIT_WAIT: Duration = Duration::from_secs(10);
+const LEGACY_EXIT_WAIT: Duration = Duration::from_secs(3);
+const MAX_STOP_REPLY_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocalEndpoint {
+    url: String,
+    token: String,
+}
+
+struct SpawnedServer {
+    child: Child,
+    local: Option<LocalEndpoint>,
+}
+
+fn local_endpoint(descriptor: &Value) -> Option<LocalEndpoint> {
+    let local = &descriptor["local"];
+    let url = local["url"].as_str()?;
+    let token = local["token"].as_str()?;
+    if !url.starts_with("ipc://") || token.is_empty() {
+        return None;
+    }
+    Some(LocalEndpoint {
+        url: url.to_owned(),
+        token: token.to_owned(),
+    })
+}
+
+fn spawn(path: &Path, launch: &Launch, persistent: bool) -> Result<Option<SpawnedServer>> {
     let directory = path.parent().context("Missing descriptor directory")?;
     ensure!(
         launch.binary.is_file(),
@@ -312,8 +421,11 @@ fn spawn(path: &Path, launch: &Launch, persistent: bool) -> Result<Option<Child>
     let mut child = command.spawn().context("Start private session server")?;
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if read_descriptor(path).ok().and_then(|d| descriptor_pid(&d)) == Some(child.id()) {
-            return Ok(Some(child));
+        if let Ok(descriptor) = read_descriptor(path) {
+            if descriptor_pid(&descriptor) == Some(child.id()) {
+                let local = (!persistent).then(|| local_endpoint(&descriptor)).flatten();
+                return Ok(Some(SpawnedServer { child, local }));
+            }
         }
         if let Some(status) = child.try_wait()? {
             if persistent {
@@ -366,24 +478,214 @@ fn written_since(log: &Path, offset: u64) -> String {
     lines[lines.len().saturating_sub(3)..].join("; ")
 }
 
-struct OwnedServer(Option<Child>);
-impl Drop for OwnedServer {
-    fn drop(&mut self) {
-        let Some(child) = self.0.as_mut() else {
-            return;
+fn reply_confirms_stop(reply: &Value, request_id: &str) -> bool {
+    if reply.get("id").and_then(Value::as_str) != Some(request_id) {
+        return false;
+    }
+    reply["result"]["stopping"] == json!(true)
+        || reply["error"]["code"] == json!("server_closing")
+}
+
+fn read_reply_line(reader: &mut impl Read, deadline: Instant) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        if Instant::now() >= deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                if let Some(pos) = chunk[..n].iter().position(|b| *b == b'\n') {
+                    if bytes.len() + pos > MAX_STOP_REPLY_BYTES {
+                        return Err(std::io::ErrorKind::InvalidData.into());
+                    }
+                    bytes.extend_from_slice(&chunk[..pos]);
+                    return Ok(bytes);
+                }
+                if bytes.len() + n > MAX_STOP_REPLY_BYTES {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Request graceful shutdown only for an isolated child process using the
+/// immutable local endpoint snapshot captured at spawn time, verified on the
+/// same connection via kernel peer PID while the child handle is still live.
+fn send_peer_bound_stop(
+    endpoint: &LocalEndpoint,
+    expected_pid: u32,
+    timeout: Duration,
+    mut child_still_live: impl FnMut() -> bool,
+) -> bool {
+    if expected_pid == 0 || !endpoint.url.starts_with("ipc://") || endpoint.token.is_empty() {
+        return false;
+    }
+    if !child_still_live() {
+        return false;
+    }
+    let timeout = timeout.max(Duration::from_millis(1));
+    let deadline = Instant::now() + timeout;
+    let request_id = format!("isolated-stop-{expected_pid}");
+    let request = json!({
+        "id": request_id,
+        "version": 1,
+        "token": endpoint.token,
+        "method": "server.stop",
+        "params": { "kill_sessions": true },
+    });
+    let Ok(mut payload) = serde_json::to_vec(&request) else {
+        return false;
+    };
+    payload.push(b'\n');
+
+    #[cfg(any(unix, windows))]
+    let reply_bytes = {
+        use std::io::Write;
+        let Ok(mut stream) = ipc::BlockingStream::connect(&endpoint.url) else {
+            return false;
         };
-        #[cfg(unix)]
-        if matches!(child.try_wait(), Ok(None)) {
+        if stream.server_process_id().ok() != Some(expected_pid) {
+            return false;
+        }
+        if !child_still_live() {
+            return false;
+        }
+        if stream.set_write_timeout(Some(timeout)).is_err()
+            || stream.set_read_timeout(Some(timeout)).is_err()
+        {
+            return false;
+        }
+        if stream.write_all(&payload).is_err() {
+            return false;
+        }
+        let Ok(bytes) = read_reply_line(&mut stream, deadline) else {
+            return false;
+        };
+        bytes
+    };
+
+    #[cfg(not(any(unix, windows)))]
+    let reply_bytes: Vec<u8> = {
+        let _ = (&payload, deadline);
+        return false;
+    };
+
+    serde_json::from_slice::<Value>(&reply_bytes)
+        .ok()
+        .is_some_and(|reply| reply_confirms_stop(&reply, &request_id))
+}
+
+fn request_graceful_stop(child: &mut Child, endpoint: &LocalEndpoint, timeout: Duration) -> bool {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return false;
+    }
+    let expected_pid = child.id();
+    send_peer_bound_stop(endpoint, expected_pid, timeout, || {
+        matches!(child.try_wait(), Ok(None))
+    })
+}
+
+#[cfg(unix)]
+fn send_sigterm(child: &Child) {
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        if pid > 0 {
             unsafe {
-                libc::kill(child.id() as i32, libc::SIGTERM);
+                libc::kill(pid, libc::SIGTERM);
             }
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
         }
-        let _ = child.kill();
-        let _ = child.wait();
+    }
+}
+
+struct OwnedServer {
+    child: Option<Child>,
+    /// Original local endpoint snapshot for a freshly spawned isolated server only.
+    /// Always `None` for persistent launches so they never receive `server.stop`.
+    isolated_stop: Option<LocalEndpoint>,
+}
+
+impl OwnedServer {
+    fn persistent_launch(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            isolated_stop: None,
+        }
+    }
+
+    fn isolated(spawned: SpawnedServer) -> Self {
+        Self {
+            child: Some(spawned.child),
+            isolated_stop: spawned.local,
+        }
+    }
+
+    #[cfg(test)]
+    fn empty() -> Self {
+        Self {
+            child: None,
+            isolated_stop: None,
+        }
+    }
+}
+
+impl Drop for OwnedServer {
+    fn drop(&mut self) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        if let Some(endpoint) = self.isolated_stop.as_ref() {
+            if request_graceful_stop(child, endpoint, ISOLATED_STOP_RPC_TIMEOUT) {
+                if wait_for_exit(child, ISOLATED_STOP_EXIT_WAIT) {
+                    return;
+                }
+            } else {
+                #[cfg(unix)]
+                if matches!(child.try_wait(), Ok(None)) {
+                    send_sigterm(child);
+                    if wait_for_exit(child, ISOLATED_STOP_EXIT_WAIT) {
+                        return;
+                    }
+                }
+            }
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return;
+        }
+        #[cfg(unix)]
+        if matches!(child.try_wait(), Ok(None)) {
+            send_sigterm(child);
+        }
+        wait_for_exit(child, LEGACY_EXIT_WAIT);
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -410,5 +712,264 @@ mod report_tests {
         // The launcher measured yesterday's longer file; the server moved it away.
         std::fs::write(&log, "gft server: No space left on device (os error 28)\n").unwrap();
         assert_eq!(super::written_since(&log, 10_000), "gft server: No space left on device (os error 28)");
+    }
+}
+
+
+#[cfg(test)]
+mod descriptor_tests {
+    #[test]
+    fn both_sides_of_the_descriptor_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.json");
+        let mut bytes = br#"{"local":{}}"#.to_vec();
+        bytes.resize(graffitty_protocol::MAX_SERVER_DESCRIPTOR_BYTES as usize, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(super::read_descriptor(&path).is_ok());
+        bytes.push(b' ');
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(super::read_descriptor(&path).unwrap_err().to_string(), "Session descriptor is too large");
+    }
+}
+
+#[cfg(test)]
+mod owner_lock_tests {
+    use super::ipc::server_holds_lock;
+    use fs2::FileExt;
+
+    #[test]
+    fn ownership_probe_distinguishes_the_server_from_shared_observers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.lock");
+        assert!(!server_holds_lock(&path).unwrap());
+        let owner = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
+        FileExt::lock_shared(&owner).unwrap();
+        assert!(!server_holds_lock(&path).unwrap());
+        FileExt::unlock(&owner).unwrap();
+        FileExt::lock_exclusive(&owner).unwrap();
+        assert!(server_holds_lock(&path).unwrap());
+        FileExt::unlock(&owner).unwrap();
+        assert!(!server_holds_lock(&path).unwrap());
+    }
+
+    fn fixture() -> (tempfile::TempDir, super::Launch) {
+        let dir = tempfile::tempdir().unwrap();
+        let launch = super::Launch {
+            binary: dir.path().join("must-not-launch"),
+            shell: None,
+            working_directory: None,
+        };
+        (dir, launch)
+    }
+
+    #[test]
+    fn a_locked_missing_endpoint_never_launches_a_competing_server() {
+        let (dir, launch) = fixture();
+        let lock = std::fs::File::create(dir.path().join("server.lock")).unwrap();
+        FileExt::lock_exclusive(&lock).unwrap();
+        let path = dir.path().join("server.json");
+        let connect = || super::Connection::connect_or_start(&path, &launch, &Default::default()).err().unwrap();
+        assert!(connect().to_string().contains("holds the lock"));
+        drop(lock);
+        assert!(connect().to_string().contains("binary is missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_connected_server_times_out_without_relaunching() {
+        let (dir, launch) = fixture();
+        super::private_directory(dir.path()).unwrap();
+        let socket = dir.path().join("ipc");
+        let _listener = super::ipc::bind(&socket).unwrap();
+        let path = dir.path().join("server.json");
+        let local = serde_json::json!({"url": format!("ipc://{}", socket.display()), "token":"fixture"});
+        std::fs::write(&path, serde_json::json!({"local":local}).to_string()).unwrap();
+        let error = super::Connection::connect_or_start(&path, &launch, &Default::default()).err().unwrap();
+        assert_eq!(error.to_string(), "Session authentication timed out");
+        assert!(!dir.path().join("server.log").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parked_server_owner_only_reattaches_to_matching_descriptor() {
+        let local_path = std::path::PathBuf::from("/tmp/isolated/server.json");
+        let remote_path = std::path::PathBuf::from("/tmp/remote-servers/abc/server.json");
+        let owner = super::ServerOwner {
+            descriptor: local_path.clone(),
+            _owned: super::OwnedServer::empty(),
+            _directory: None,
+        };
+        assert_eq!(owner.descriptor(), local_path.as_path());
+        // Mismatched descriptor keeps ownership parked instead of dropping it.
+        let dir = tempfile::tempdir().unwrap();
+        super::private_directory(dir.path()).unwrap();
+        let remote_sock = dir.path().join("r");
+        let _remote_listener = super::ipc::bind(&remote_sock).unwrap();
+        let mut remote = super::Connection {
+            client: crate::client::Client::new(crate::transport::ClientTransport::Local(
+                super::ipc::Peer::new(
+                    super::ipc::connect(&format!("ipc://{}", remote_sock.display())).unwrap(),
+                ),
+            )),
+            descriptor: remote_path,
+            server_pid: None,
+            newly_started: false,
+            owned: None,
+        };
+        let parked = remote.adopt_owner(owner).expect("remote connection must not consume local owner");
+        assert!(!remote.owns_server());
+
+        let local_sock = dir.path().join("l");
+        let _local_listener = super::ipc::bind(&local_sock).unwrap();
+        let mut local = super::Connection {
+            client: crate::client::Client::new(crate::transport::ClientTransport::Local(
+                super::ipc::Peer::new(
+                    super::ipc::connect(&format!("ipc://{}", local_sock.display())).unwrap(),
+                ),
+            )),
+            descriptor: local_path,
+            server_pid: None,
+            newly_started: false,
+            owned: None,
+        };
+        assert!(local.adopt_owner(parked).is_none());
+        assert!(local.owns_server());
+        assert!(local.take_owner().is_some());
+        assert!(!local.owns_server());
+    }
+}
+
+#[cfg(test)]
+mod isolated_teardown_tests {
+    use super::{LocalEndpoint, local_endpoint, reply_confirms_stop};
+    use serde_json::json;
+
+    #[test]
+    fn local_endpoint_requires_ipc_url_and_token() {
+        let valid = json!({"local": {"url": "ipc:///tmp/gft.sock", "token": "tok123"}});
+        assert_eq!(
+            local_endpoint(&valid),
+            Some(LocalEndpoint {
+                url: "ipc:///tmp/gft.sock".into(),
+                token: "tok123".into(),
+            })
+        );
+        assert_eq!(
+            local_endpoint(&json!({"local": {"url": "tcp://127.0.0.1:7183", "token": "tok123"}})),
+            None
+        );
+        assert_eq!(
+            local_endpoint(&json!({"local": {"url": "ipc:///tmp/gft.sock", "token": ""}})),
+            None
+        );
+        assert_eq!(local_endpoint(&json!({"local": {}})), None);
+    }
+
+    #[test]
+    fn reply_confirms_stop_checks_id_and_stopping_status() {
+        assert!(reply_confirms_stop(
+            &json!({"id": "stop-1", "version": 1, "result": {"stopping": true}}),
+            "stop-1"
+        ));
+        assert!(reply_confirms_stop(
+            &json!({"id": "stop-1", "version": 1, "error": {"code": "server_closing"}}),
+            "stop-1"
+        ));
+        assert!(!reply_confirms_stop(
+            &json!({"id": "other", "version": 1, "result": {"stopping": true}}),
+            "stop-1"
+        ));
+        assert!(!reply_confirms_stop(
+            &json!({"id": "stop-1", "version": 1, "error": {"code": "forbidden"}}),
+            "stop-1"
+        ));
+        assert!(!reply_confirms_stop(
+            &json!({"id": "stop-1", "version": 1, "result": {"stopping": false}}),
+            "stop-1"
+        ));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
+    #[test]
+    fn peer_bound_stop_authenticates_only_matching_live_peer() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        let dir = tempfile::Builder::new()
+            .prefix("gr-stop-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock = dir.path().join("s.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let endpoint = LocalEndpoint {
+            url: format!("ipc://{}", sock.display()),
+            token: "isolated-secret".into(),
+        };
+        let own_pid = std::process::id();
+
+        // 1. Matching peer PID + live child sends authenticated server.stop on same connection.
+        let server = std::thread::spawn({
+            let listener = listener.try_clone().unwrap();
+            move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["version"], 1);
+                assert_eq!(req["method"], "server.stop");
+                assert_eq!(req["token"], "isolated-secret");
+                assert_eq!(req["params"], json!({"kill_sessions": true}));
+                let reply = json!({
+                    "id": req["id"],
+                    "version": 1,
+                    "result": {"stopping": true}
+                });
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        assert!(super::send_peer_bound_stop(
+            &endpoint,
+            own_pid,
+            Duration::from_secs(2),
+            || true
+        ));
+        server.join().unwrap();
+
+        // Accept only after the client has closed. macOS can reject a
+        // timeout change on a disconnected socket, so check EOF directly.
+        listener.set_nonblocking(true).unwrap();
+        let assert_no_request = || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+        };
+        let wrong_pid = own_pid.checked_add(1).unwrap_or(1);
+        assert!(!super::send_peer_bound_stop(
+            &endpoint, wrong_pid, Duration::from_secs(2), || true
+        ));
+        assert_no_request();
+
+        // The child exits between the initial check and the write.
+        let mut checks = 0;
+        assert!(!super::send_peer_bound_stop(
+            &endpoint, own_pid, Duration::from_secs(2), || {
+                checks += 1;
+                checks == 1
+            }
+        ));
+        assert_no_request();
+
+        // 4. Already-exited child does not connect at all.
+        assert!(!super::send_peer_bound_stop(
+            &endpoint,
+            own_pid,
+            Duration::from_secs(2),
+            || false
+        ));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

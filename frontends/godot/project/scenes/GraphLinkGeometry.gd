@@ -15,11 +15,26 @@ static func _core() -> RefCounted:
 		owner.set_meta("graffitty_scene_geometry", ClassDB.instantiate("SceneGeometry"))
 	return owner.get_meta("graffitty_scene_geometry")
 
-static func return_lanes(outputs: PackedVector2Array, keys: PackedStringArray, target: Vector2) -> PackedInt32Array:
-	return _core().return_lanes(outputs, keys, target)
+static func is_return_wire(source: Vector2, target: Vector2) -> bool:
+	return _core().is_return_wire(source, target)
+
+## `lanes`: down, across and up lane offsets from ReturnLanePlanner.
+static func presented_route(source: Vector2, target: Vector2, a: Vector2, b: Vector2, bottom: float, lanes := Vector3i.ZERO) -> Dictionary:
+	return _core().presented_route(source, target, a, b, bottom, lanes)
 
 static func port_row_pitch(canvas_height: float, screen_height: float, count: int, hit_pitch: float) -> float:
 	return _core().port_row_pitch(canvas_height, screen_height, count, hit_pitch)
+
+## Whether a port bank collapses to one compact connector. A bank that was
+## compact needs the core's extra margin to expand again.
+static func port_bank_compact(screen_height: float, count: int, hit_pitch: float, was_compact: bool) -> bool:
+	return _core().port_bank_compact(screen_height, count, hit_pitch, was_compact)
+
+static func port_offset(index: int, count: int, pitch: float, compact: bool) -> float:
+	return _core().port_offset(index, count, pitch, compact)
+
+static func resting_port_offset(index: int, count: int, hit_pitch: float, height: float) -> float:
+	return _core().resting_port_offset(index, count, hit_pitch, height)
 
 static func dashed_segments(points: PackedVector2Array, dash := 10.0, gap := 6.0) -> PackedVector2Array:
 	return _core().dashed_segments(points, dash, gap)
@@ -44,6 +59,22 @@ static func distances(points: PackedVector2Array) -> PackedFloat32Array:
 
 static func at_distance(points: PackedVector2Array, lengths: PackedFloat32Array, distance: float) -> Vector2:
 	return _core().at_distance(points, lengths, distance)
+
+static func segment_dim(a: Vector2, b: Vector2, viewport: Vector2) -> float:
+	return _core().segment_dim(a, b, viewport)
+
+static func arrival_marker(key: String, route: PackedVector2Array, paths: Dictionary) -> Vector2:
+	return _core().arrival_marker(key, route, paths)
+
+static func arrival_marker_at_scale(key: String, route: PackedVector2Array, paths: Dictionary, scale: float) -> Vector2:
+	return _core().arrival_marker_at_scale(key, route, paths, scale)
+
+## Received-queue markers for one sheet geometry: `paths` maps wire key to sheet points.
+## Query with `at_scale(key, route, scale)`.
+static func arrival_markers(paths: Dictionary) -> RefCounted:
+	var markers: RefCounted = ClassDB.instantiate("ArrivalMarkers")
+	markers.track(paths)
+	return markers
 
 static func parameter_at_distance(lengths: PackedFloat32Array, distance: float) -> float:
 	return _core().parameter_at_distance(lengths, distance)

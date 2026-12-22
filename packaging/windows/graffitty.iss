@@ -85,8 +85,8 @@ Type: files; Name: "{app}\.archive-sha256"
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Graffitty"; Filename: "{app}\Graffitty.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "{cm:AppDescription}"; Tasks: startmenuicon
-Name: "{autodesktop}\Graffitty"; Filename: "{app}\Graffitty.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "{cm:AppDescription}"; Tasks: desktopicon
+Name: "{autoprograms}\Graffitty"; Filename: "{app}\Graffitty.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "{cm:AppDescription}"; AppUserModelID: "com.graffitty.app"; Tasks: startmenuicon
+Name: "{autodesktop}\Graffitty"; Filename: "{app}\Graffitty.exe"; WorkingDir: "{%USERPROFILE}"; Comment: "{cm:AppDescription}"; AppUserModelID: "com.graffitty.app"; Tasks: desktopicon
 
 ; Per-user classic verbs. Windows 11 exposes these in Show more options.
 ; Appending \. keeps drive-root trailing backslashes away from closing quotes.

@@ -21,8 +21,9 @@ every camera update.
 
 ### Pane movement
 
-- Pane movement invalidates incident route-cache entries and return-lane peers
-  sharing the affected input. Unrelated routes reuse their sampled geometry.
+- Moving a pane rebuilds its incident routes. Other automatic wires sharing
+  an input rebuild only when their assigned lane changes. Each cache entry
+  stores its lane number so a group of 30 wires needs 30 lane numbers.
   Explicit reroute geometry also depends on neighboring shared stems. Each wire
   has a retained canvas item; unchanged wires keep their paint commands too,
   rather than merely caching CPU routing while repainting the entire graph.
@@ -32,6 +33,7 @@ every camera update.
 - Curve sampling, endpoint deformation, return-lane ordering and dash generation
   are portable Rust in `crates/scene-core/src/graph_geometry.rs`; Godot adapts the
   results. Dashes submit a multiline batch, not a draw call per dash.
+  Resting sockets determine whether a wire returns underneath the panes.
   Automatic feedback wires use displayed sockets and pane bounds to keep the
   return lane level below both panes. On forward links, socket motion deforms
   a cached route by traveled distance, not sampled-point

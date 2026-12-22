@@ -183,4 +183,29 @@ mod tests {
         assert!(shortest_path(&graph, 9, 0).is_empty());
         assert!(shortest_path(&[vec![(1, f64::NAN), (1, -1.)], vec![]], 0, 1).is_empty());
     }
+    #[test]
+    fn reweight_rejects_non_finite_positions_and_graphs_stay_independent() {
+        use glam::Vec3;
+        let mut graph = NavigationGraph::default();
+        let mut other = NavigationGraph::default();
+        graph.replace(vec![vec![(1, 1.), (2, 4.)], vec![(2, 1.)], vec![]]);
+        other.replace(vec![vec![(2, 1.)], vec![], vec![]]);
+        assert_eq!(graph.route(0, 2), [0, 1, 2]);
+        for bad in [
+            [Vec3::ZERO, Vec3::new(f32::NAN, 0., 0.), Vec3::X],
+            [Vec3::ZERO, Vec3::new(f32::INFINITY, 0., 0.), Vec3::X],
+            [Vec3::ZERO, Vec3::new(0., f32::NEG_INFINITY, 0.), Vec3::X],
+        ] {
+            assert!(!graph.reweight(&bad), "non-finite positions must be rejected: {bad:?}");
+            assert_eq!(graph.route(0, 2), [0, 1, 2], "rejected reweight must preserve previous weights");
+        }
+        assert!(graph.reweight(&[Vec3::ZERO, Vec3::new(1., 10., 0.), Vec3::new(2., 0., 0.)]));
+        assert_eq!(graph.route(0, 2), [0, 2]);
+        graph.replace(vec![vec![], vec![], vec![]]);
+        assert!(graph.route(0, 2).is_empty(), "same-size empty replacement discards old edges");
+        assert_eq!(other.route(0, 2), [0, 2]);
+        graph.clear();
+        assert!(graph.route(0, 0).is_empty());
+        assert_eq!(other.route(0, 2), [0, 2], "clearing one graph must not affect an independent world");
+    }
 }

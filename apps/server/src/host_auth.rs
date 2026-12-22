@@ -9,23 +9,42 @@ use std::{
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RemoteSettings {
+pub(crate) struct RemoteSettings {
     enabled: bool,
     bind_address: IpAddr,
-    port: u16,
+    pub(crate) port: u16,
+}
+
+impl From<RemoteSettings> for crate::settings::Remote {
+    fn from(value: RemoteSettings) -> Self {
+        Self { enabled: value.enabled, bind_address: value.bind_address.to_string(), port: value.port }
+    }
 }
 
 impl RemoteSettings {
-    fn stage(&self, path: &Path) -> Result<tempfile::NamedTempFile, Error> {
+    fn stage(&self, path: &Path) -> Result<(std::fs::File, tempfile::NamedTempFile), Error> {
         if self.port == 0 {
             return Err("Remote port must be between 1 and 65535".into());
         }
+        // Serialize with client saves until the listener change commits or rolls back.
+        let directory = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(directory)?;
+        if path.is_symlink() {
+            return Err("Refusing to overwrite a linked remembered file".into());
+        }
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
         let mut doc: toml_edit::DocumentMut = match std::fs::read_to_string(path) {
             Ok(text) => text.parse()?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error.into()),
         };
         let table = doc
+            .entry("server")
+            .or_insert(toml_edit::Item::Table(Default::default()))
+            .as_table_like_mut()
+            .ok_or("Invalid remembered server table")?
             .entry("remote")
             .or_insert(toml_edit::Item::Table(Default::default()))
             .as_table_like_mut()
@@ -36,15 +55,14 @@ impl RemoteSettings {
             toml_edit::value(self.bind_address.to_string()),
         );
         table.insert("port", toml_edit::value(i64::from(self.port)));
-        let directory = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(directory)?;
         let mut staged = tempfile::NamedTempFile::new_in(directory)?;
         if let Ok(metadata) = path.metadata() {
+            if metadata.permissions().readonly() { return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()); }
             staged.as_file().set_permissions(metadata.permissions())?;
         }
         staged.write_all(doc.to_string().as_bytes())?;
         staged.as_file().sync_all()?;
-        Ok(staged)
+        Ok((lock, staged))
     }
 }
 
@@ -160,8 +178,7 @@ pub fn reload(
     auth: Option<&Value>,
 ) -> Result<Value, Error> {
     let remote: Option<RemoteSettings> = remote.cloned().map(serde_json::from_value).transpose()?;
-    let config_path =
-        std::fs::canonicalize(&server.config_path).unwrap_or_else(|_| server.config_path.clone());
+    let state_path = server.descriptor.with_file_name("remembered.toml");
     let staged = remote
         .as_ref()
         .filter(|settings| {
@@ -169,7 +186,7 @@ pub fn reload(
                 || settings.port != server.settings.remote.port
                 || settings.bind_address.to_string() != server.settings.remote.bind_address
         })
-        .map(|settings| settings.stage(&config_path))
+        .map(|settings| settings.stage(&state_path))
         .transpose()?;
     let config = match auth {
         Some(value) => serde_json::from_value(value.clone())?,
@@ -224,8 +241,8 @@ pub fn reload(
             config.save(&server.auth_path)?;
             auth_saved = true;
         }
-        if let Some(file) = staged {
-            file.persist(&config_path)?;
+        if let Some((_lock, file)) = staged {
+            file.persist(&state_path)?;
         }
         Ok(())
     })();
@@ -247,9 +264,7 @@ pub fn reload(
         return Err(error);
     }
     if let Some(remote) = remote {
-        server.settings.remote.enabled = remote.enabled;
-        server.settings.remote.bind_address = remote.bind_address.to_string();
-        server.settings.remote.port = remote.port;
+        server.settings.remote = remote.into();
     }
     server.auth_config = config;
     if changed_network {
@@ -257,4 +272,52 @@ pub fn reload(
         server.pending_handshakes.revoke();
     }
     settings(server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    #[test]
+    fn listener_is_remembered_below_user_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("server.toml");
+        let state = dir.path().join("remembered.toml");
+        let original = "# user configuration\n[remote]\nenabled = false\n";
+        std::fs::write(&config, original).unwrap();
+        std::fs::write(&state, "[effects]\nprofile = 'off'\n").unwrap();
+        let remote = RemoteSettings { enabled: true, bind_address: "127.0.0.1".parse().unwrap(), port: 8123 };
+        let (_lock, file) = remote.stage(&state).unwrap();
+        file.persist(&state).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+        assert!(std::fs::read_to_string(&state).unwrap().contains("profile = 'off'"));
+        let loaded = Settings::load_with_state(&config, true, &state).unwrap();
+        assert!(!loaded.remote.enabled);
+        assert_eq!(loaded.remote.port, 8123);
+        let missing = dir.path().join("missing.toml");
+        assert!(Settings::load_with_state(&missing, false, &state).unwrap().remote.enabled);
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn turning_sharing_off_survives_an_earlier_enabled_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("remembered.toml");
+        let config = dir.path().join("server.toml");
+        std::fs::write(&config, "[remote]\nenabled = true\n").unwrap();
+        let off = RemoteSettings { enabled: false, bind_address: "127.0.0.1".parse().unwrap(), port: 7183 };
+        let (_lock, file) = off.stage(&state).unwrap();
+        file.persist(&state).unwrap();
+        assert!(!Settings::load_with_state(&config, true, &state).unwrap().remote.enabled);
+    }
+
+    #[test]
+    fn incomplete_state_cannot_enable_sharing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("remembered.toml");
+        std::fs::write(&state, "[server.remote]\nenabled = true\n").unwrap();
+        let loaded = Settings::load_with_state(&dir.path().join("server.toml"), false, &state).unwrap();
+        assert!(!loaded.remote.enabled);
+    }
 }

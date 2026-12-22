@@ -11,8 +11,9 @@
 #   - Is always the current installer, also when an older Graffitty runs it
 #     (gft self update), so it must upgrade from every earlier version.
 #   - Run it again to reinstall the published archive, even for the same tag.
-#     The new session server takes over running terminals and reopens windows
-#     (gft internal update finish).
+#     By default, installing leaves any running session server and windows
+#     untouched. Set GRAFFITTY_HANDOFF=1 to hand off running terminals and
+#     reopen windows (gft internal update finish).
 #
 # Linux (x86_64, arm64; glibc 2.35 or later). One directory per version, like mise.
 # Replacing an existing tree uses mv --exchange or Perl on older distributions.
@@ -20,7 +21,7 @@
 #   ~/.local/share/graffitty/installs/<version>/     unpacked bundle
 #   ~/.local/share/graffitty/installs/current -> <version>
 #   ~/.local/bin/{gft,gft-gui}                -> installs/current/...
-#   ~/.local/share/applications/Graffitty.desktop   application-menu entry
+#   ~/.local/share/applications/com.graffitty.app.desktop   application-menu entry
 #   ~/.local/share/icons/hicolor/<size>/apps/graffitty.png   application icons
 #
 # macOS (Apple Silicon). One copy, replaced in place:
@@ -31,10 +32,13 @@
 #   GRAFFITTY_VERSION     release tag, e.g. v0.1.0 (default: latest)
 #   GRAFFITTY_RELEASES    where releases are listed: an https URL or a local
 #                         directory (default: https://graffitty.com/releases)
-#   GRAFFITTY_BIN_DIR     launcher links (default: ~/.local/bin)
+#   GRAFFITTY_BIN_DIR     launcher links (default: the folder this installation
+#                         last used, else ~/.local/bin)
 #   GRAFFITTY_INSTALL_DIR Linux versions root (default: $XDG_DATA_HOME/graffitty/installs)
 #   GRAFFITTY_APP_DIR     macOS folder holding Graffitty.app (default: /Applications)
 #   GRAFFITTY_INSTALL_SKIP_IF_EXISTS  1 skips a matching installed archive SHA-256
+#   GRAFFITTY_HANDOFF     1 runs `gft internal update finish` after installing
+#                         (default: 0, leaving running server and windows untouched)
 #   GRAFFITTY_NO_DESKTOP  1 skips the Linux application-menu entry and folder actions
 set -eu
 
@@ -73,9 +77,10 @@ install_macos() {
     error "Graffitty for macOS requires Apple Silicon"
   fi
   asset="graffitty-macos-arm64.tar.gz"
-  bin_dir="${GRAFFITTY_BIN_DIR:-$HOME/.local/bin}"
   apps="${GRAFFITTY_APP_DIR:-/Applications}"
   app="$apps/Graffitty.app"
+  bin_dir_record=com.graffitty.bin-dir
+  choose_bin_dir "$(xattr -p "$bin_dir_record" "$app" 2>/dev/null || true)"
   gft="$app/Contents/Resources/graffitty/tools/gft"
 
   # Check everything that could fail first. Nothing on disk changes before that.
@@ -90,14 +95,43 @@ install_macos() {
   with_install_lock "$apps" replace_macos
 }
 
+before_desktop_cutover() {
+  case "$1" in
+    v0.0.[0-9]|v0.0.1[0-5]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Verify the incoming release independently of the installed app's identity.
+# The app name and tools path stay fixed across bundle identifier changes.
+verify_macos_release() {
+  if before_desktop_cutover "$version"; then
+    codesign --verify --deep --strict "$1"
+    return
+  fi
+  codesign --verify --deep --strict -R='identifier "com.graffitty.app"' "$1" &&
+    codesign --verify --strict -R='identifier "com.graffitty.app.gft"' "$1/Contents/Resources/graffitty/tools/gft"
+}
+
 replace_macos() {
+  # A local prerelease can be ahead of the public listing. Never replace
+  # it with the previous frontend during an unpinned self update.
+  if [ "${GRAFFITTY_VERSION:-latest}" = latest ] && [ -x "$gft" ] &&
+     before_desktop_cutover "$version" &&
+     installed_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" &&
+     ! before_desktop_cutover "v$installed_version"; then
+    info "Graffitty is ahead of the published release $version. Keeping the installed app."
+    return
+  fi
   prepare_download
   lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
   receipt=com.graffitty.archive-sha256
   if [ "${GRAFFITTY_INSTALL_SKIP_IF_EXISTS:-0}" = 1 ] && [ -x "$gft" ] &&
      [ "$(xattr -p "$receipt" "$app" 2>/dev/null)" = "$expected" ] &&
-     codesign --verify --deep --strict "$app" 2>/dev/null; then
+     verify_macos_release "$app" 2>/dev/null; then
     info "Graffitty $version is already installed (archive SHA-256 matches)"
+    update_worlds "$gft"
+    finish_update "$gft"
     return
   fi
   info "downloading Graffitty $version for macOS"
@@ -109,19 +143,38 @@ replace_macos() {
     error "$asset holds no complete Graffitty.app"
   fi
   xattr -dr com.apple.quarantine "$staged" 2>/dev/null || true
-  codesign --verify --deep --strict "$staged" 2>/dev/null ||
-    error "$asset is damaged: its code signature does not verify"
+  verify_macos_release "$staged" 2>/dev/null ||
+    error "$asset has an invalid signature or unexpected app or CLI identifier"
   # Keep the receipt on the directory inode, outside the sealed contents.
   xattr -w "$receipt" "$expected" "$staged"
+  make_bin_dir
+  xattr -w "$bin_dir_record" "$bin_dir" "$staged"
   "$lsregister" -u "$staged" >/dev/null 2>&1 || true
   replace_tree "$staged" "$app"
-  mkdir -p "$bin_dir" || error "could not create $bin_dir"
   ln -sf "$gft" "$bin_dir/gft"
   ln -sf "$app/Contents/Resources/graffitty/tools/gft-gui" "$bin_dir/gft-gui"
   "$lsregister" -f "$app" >/dev/null 2>&1 || true
   info "Graffitty $version is installed at $app"
+  update_worlds "$gft"
   finish_update "$gft"
   path_hint
+}
+
+# Sets $bin_dir: GRAFFITTY_BIN_DIR, else $1 (the folder recorded by the last
+# install), else ~/.local/bin. gft self update runs without the variable.
+# Skip a record this user cannot write, such as another user's folder.
+choose_bin_dir() {
+  bin_dir="$HOME/.local/bin"
+  case "$1" in
+  /*) if [ -d "$1" ] && [ -w "$1" ]; then bin_dir="$1"; fi ;;
+  esac
+  bin_dir="${GRAFFITTY_BIN_DIR:-$bin_dir}"
+}
+
+# Creates $bin_dir and makes it absolute, so its record works from any folder.
+make_bin_dir() {
+  mkdir -p "$bin_dir" || error "could not create $bin_dir"
+  bin_dir="$(CDPATH='' cd -- "$bin_dir" && pwd)" || error "could not open $bin_dir"
 }
 
 # Stops if gft or gft-gui in $bin_dir is a real file, not a link.
@@ -159,10 +212,11 @@ linux_arch() {
 
 install_linux() {
   asset="graffitty-linux-$arch.tar.gz"
-  bin_dir="${GRAFFITTY_BIN_DIR:-$HOME/.local/bin}"
   data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
   installs="${GRAFFITTY_INSTALL_DIR:-$data_dir/graffitty/installs}"
   current="$installs/current"
+  bin_dir_record="$installs/.bin-dir"
+  choose_bin_dir "$(cat "$bin_dir_record" 2>/dev/null || true)"
 
   # Check everything that could fail first. Nothing on disk changes before that.
   for tool in tar gzip awk cut grep mktemp ln mv rm readlink; do need "$tool"; done
@@ -178,13 +232,39 @@ install_linux() {
   with_install_lock "$installs" replace_linux
 }
 
+link_linux_commands() {
+  make_bin_dir
+  printf '%s\n' "$bin_dir" > "$bin_dir_record"
+  ln -sf "$current/tools/gft" "$bin_dir/gft"
+  # The CLI dispatches by argv[0] and carries the shell directory into the app.
+  # The desktop entry still opens the window directly.
+  if before_desktop_cutover "$version"; then
+    ln -sf "$current/gft-gui" "$bin_dir/gft-gui"
+  else
+    ln -sf "$current/tools/gft" "$bin_dir/gft-gui"
+  fi
+}
+
 replace_linux() {
+  # A local prerelease can be ahead of the public listing. Never replace
+  # it with the previous frontend during an unpinned self update.
+  if [ "${GRAFFITTY_VERSION:-latest}" = latest ] && before_desktop_cutover "$version" &&
+     [ -L "$current" ] && [ -x "$current/tools/gft" ] &&
+     installed_version="$(readlink "$current")" &&
+     ! before_desktop_cutover "v${installed_version##*/}"; then
+    info "Graffitty is ahead of the published release $version. Keeping the installed app."
+    return
+  fi
   prepare_download
   previous=""
   [ ! -L "$current" ] || previous="$(readlink "$current")"
   if [ "${GRAFFITTY_INSTALL_SKIP_IF_EXISTS:-0}" = 1 ] && [ "$previous" = "${version#v}" ] &&
-     [ "$(cat "$target/.archive-sha256" 2>/dev/null)" = "$expected" ] && bundle_ok "$target"; then
+     [ "$(cat "$target/.archive-sha256" 2>/dev/null)" = "$expected" ] && bundle_ok "$target" &&
+     verify_linux_release "$target"; then
+    link_linux_commands
     info "Graffitty $version is already installed (archive SHA-256 matches)"
+    update_worlds "$current/tools/gft"
+    finish_update "$current/tools/gft"
     return
   fi
   info "downloading Graffitty $version for linux-$arch"
@@ -192,6 +272,8 @@ replace_linux() {
   staging="$(mktemp -d "$installs/.staging.XXXXXX")" || error "could not create a directory in $installs"
   tar -xzf "$tmp/$asset" -C "$staging" 2>/dev/null || error "could not unpack $asset"
   bundle_ok "$staging/graffitty" || error "$asset is incomplete or failed its SHA256SUMS check"
+  verify_linux_release "$staging/graffitty" ||
+    error "$asset is not the Graffitty app for linux-$arch (unexpected gft-gui identity)"
   printf '%s\n' "$expected" > "$staging/graffitty/.archive-sha256"
   replace_tree "$staging/graffitty" "$target"
 
@@ -204,24 +286,27 @@ replace_linux() {
       case "${old##*/}" in "${version#v}" | "$previous") ;; *) rm -rf "$old" ;; esac
     done
   fi
-  mkdir -p "$bin_dir" || error "could not create $bin_dir"
-  ln -sf "$current/tools/gft" "$bin_dir/gft"
-  ln -sf "$current/gft-gui" "$bin_dir/gft-gui"
+  link_linux_commands
   info "Graffitty $version is installed at $target"
-  finish_update "$current/tools/gft"
+  update_worlds "$current/tools/gft"
   browser_libraries
 
   if [ "${GRAFFITTY_NO_DESKTOP:-0}" != 1 ]; then
     desktop_entry
     if command -v python3 >/dev/null 2>&1; then
-      # Register the `current` path. Otherwise install.py resolves the link to this
-      # version's directory, and a later upgrade deletes that directory.
-      python3 "$current/install.py" --launcher "$current/gft-gui" --exported >/dev/null 2>&1 \
-        || warn "file-manager folder actions were not registered; run: python3 $current/install.py --launcher $current/gft-gui --exported"
+      # Keep the stable launcher path across version changes.
+      if before_desktop_cutover "$version"; then
+        python3 "$current/install.py" --launcher "$current/gft-gui" --exported >/dev/null 2>&1 ||
+          warn "file-manager folder actions were not registered"
+      else
+        python3 "$current/install.py" --launcher "$bin_dir/gft-gui" >/dev/null 2>&1 ||
+          warn "file-manager folder actions were not registered; run: python3 $current/install.py --launcher $bin_dir/gft-gui"
+      fi
     else
       warn "python3 not found; skipped file-manager folder actions"
     fi
   fi
+  finish_update "$current/tools/gft"
   path_hint
 }
 
@@ -324,6 +409,10 @@ fetch_archive() {
 # True when $1 is a complete bundle and every file matches its SHA256SUMS.
 bundle_ok() {
   for file in gft-gui tools/gft; do [ -x "$1/$file" ] || return 1; done
+  # The desktop client resolves its server beside its own executable.
+  if ! before_desktop_cutover "$version"; then
+    [ -L "$1/gft" ] && [ "$(readlink "$1/gft")" = tools/gft ] || return 1
+  fi
   for file in install.py SHA256SUMS PLATFORM; do [ -f "$1/$file" ] || return 1; done
   for size in 16 22 24 32 48 64 96 128 256 512; do
     [ -f "$1/icons/hicolor/${size}x${size}/apps/graffitty.png" ] || return 1
@@ -333,8 +422,39 @@ bundle_ok() {
   (cd "$1" && sha_check SHA256SUMS)
 }
 
+# True when the bundle at $1 is the Graffitty app for this machine, read
+# without running it (Linux has no signature to check, unlike
+# verify_macos_release). From the cutover gft-gui is the desktop app itself:
+# a 64-bit little-endian ELF executable for $arch that carries the
+# com.graffitty.app app ID and no embedded Godot pack (the Godot regression
+# bundle). Earlier releases are the Godot app and keep the bundle_ok checks.
+verify_linux_release() {
+  before_desktop_cutover "$version" && return 0
+  release_app="$1/gft-gui"
+  # prepare_bundle.py writes one top-level field per line with two spaces.
+  # Reject a mismatched regression bundle before replacing a running app.
+  release_info="$1/build.json"
+  [ -f "$release_info" ] && [ ! -L "$release_info" ] || return 1
+  [ "$(sed -n 's/^  "frontend": "\([^"]*\)",*$/\1/p' "$release_info")" = gpui ] || return 1
+  [ "$(sed -n 's/^  "architecture": "\([^"]*\)",*$/\1/p' "$release_info")" = "$arch" ] || return 1
+  case "$arch" in
+  x86_64) release_machine=62 ;;
+  arm64) release_machine=183 ;;
+  *) return 1 ;;
+  esac
+  [ -f "$release_app" ] && [ ! -L "$release_app" ] || return 1
+  # The first 20 bytes: ELF magic, class, byte order, then e_machine at 18.
+  # shellcheck disable=SC2046
+  set -- $(od -An -tu1 -N20 "$release_app" 2>/dev/null)
+  [ "$#" -eq 20 ] && [ "$1 $2 $3 $4 $5 $6" = "127 69 76 70 2 1" ] || return 1
+  shift 18
+  [ "$1 $2" = "$release_machine 0" ] || return 1
+  [ "$(tail -c 4 "$release_app")" != GDPC ] || return 1
+  LC_ALL=C tr -c 'a-z.' '\n' < "$release_app" | grep -qF com.graffitty.app
+}
+
 # Adds Graffitty to the desktop's application menu. The file name must match
-# the window class and Wayland app ID, which Godot derives from config/name.
+# the window class and Wayland app ID set by the desktop client.
 desktop_entry() {
   apps="$data_dir/applications"
   case "$current" in
@@ -359,7 +479,9 @@ desktop_entry() {
       break
     fi
   done
-  cat >"$apps/.Graffitty.desktop.new" <<EOF || { warn "could not write the application-menu entry"; return 0; }
+  desktop_id=com.graffitty.app
+  if before_desktop_cutover "$version"; then desktop_id=Graffitty; fi
+  cat >"$apps/.$desktop_id.desktop.new" <<EOF || { warn "could not write the application-menu entry"; return 0; }
 [Desktop Entry]
 Type=Application
 Name=Graffitty
@@ -380,10 +502,17 @@ TryExec=$current/gft-gui
 Icon=graffitty
 Terminal=false
 Categories=System;TerminalEmulator;
-StartupWMClass=Graffitty
+StartupWMClass=$desktop_id
 EOF
-  mv "$apps/.Graffitty.desktop.new" "$apps/Graffitty.desktop" \
+  mv "$apps/.$desktop_id.desktop.new" "$apps/$desktop_id.desktop" \
     || { warn "could not write the application-menu entry"; return 0; }
+  # Retire only an unmodified launcher generated for this installation.
+  previous="$apps/Graffitty.desktop"
+  if [ "$desktop_id" != Graffitty ] && [ -f "$previous" ] && [ ! -L "$previous" ] &&
+     sed 's/^StartupWMClass=com.graffitty.app$/StartupWMClass=Graffitty/' "$apps/com.graffitty.app.desktop" |
+       cmp -s - "$previous"; then
+    rm -f "$previous" || warn "could not remove the previous launcher"
+  fi
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps" >/dev/null 2>&1 || true
   fi
@@ -400,21 +529,30 @@ browser_libraries() {
   Install them as described in https://docs.graffitty.com/start-here/install/"
 }
 
-# If Graffitty was running, it still runs the old version. This restarts its
-# session server as the new version and reopens the open windows.
-# Terminals and their programs keep running the whole time.
+update_worlds() {
+  before_desktop_cutover "$version" && return 0
+  "$1" internal update worlds || warn "Could not update Bistro. Check the installed world."
+}
+
+# Leave any running session server and windows untouched by default.
+# When GRAFFITTY_HANDOFF=1, restart the session server as the installed
+# version and reopen open windows while terminals keep running.
 finish_update() {
-  [ -x "$1" ] || return 0
+  if [ "${GRAFFITTY_HANDOFF:-0}" != 1 ]; then
+    info "if Graffitty is running, its server and windows were left untouched; to switch to this version, run: gft server restart --relaunch"
+    return 0
+  fi
   if ! result="$("$1" --version 2>&1)"; then
     warn "Graffitty is installed, but gft cannot start: $result"
-    return 0
+    return 1
   fi
   if result="$("$1" internal update finish 2>&1)"; then
     [ -z "$result" ] || info "$result"
   else
     warn "the running Graffitty was not restarted: $result
   Its terminals keep running on the previous version. To move them to this one:
-    gft checkpoint save --tag auto && gft server restart"
+    gft checkpoint save --tag auto && gft server restart --relaunch"
+    return 1
   fi
 }
 

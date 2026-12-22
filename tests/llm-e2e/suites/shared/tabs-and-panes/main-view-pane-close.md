@@ -3,7 +3,7 @@
 Record the continuous camera motion in both Flat and Flat 2D. Use an isolated
 session with tiling enabled and a typing camera preset (idle zoom 1, typing
 zoom 1.8, enter duration 0.25 s, idle after 2 s, leave duration 0.6 s).
-Do not use Main Area, fit-to-pane, or a gesture to repair the view after closing.
+Do not use Main View, fit-to-pane, or a gesture to repair the view after closing.
 
 ## Close a new top pane in Main View
 

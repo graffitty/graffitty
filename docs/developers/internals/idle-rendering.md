@@ -80,7 +80,7 @@ particle activity are detected automatically.
 godot --headless --path frontends/godot/project --script tests/idle_rendering_smoke.gd
 godot --headless --path frontends/godot/project --script tests/terminal_frame_events_smoke.gd
 godot --headless --path frontends/godot/project --script tests/terminal_ui_events_smoke.gd
-godot --headless --path frontends/godot/project --script tests/workspace_updates_smoke.gd
+godot --headless --path frontends/godot/project --script tests/workspace_updates_smoke.gd -- --plugin=flat-3d
 godot --headless --path frontends/godot/project --script tests/graph_editing_smoke.gd
 godot --headless --path frontends/godot/project --script tests/graph_queue_inspector_smoke.gd
 godot --headless --path frontends/godot/project --script tests/graph_queue_controls_smoke.gd -- --shell=/bin/sh

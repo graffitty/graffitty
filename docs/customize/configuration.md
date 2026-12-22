@@ -1,5 +1,26 @@
 # Configuration
 
+## Which file should I use?
+
+| File | Where it lives | What it controls |
+| --- | --- | --- |
+| [`server.toml`](server-configuration.md) | On the computer running the session | Defaults shared by connected clients, including the shell, environment variables and scrollback limit for new terminals |
+| [`client.toml`](#configuration-files) | On each device running Graffitty | Your choices for that device, including worlds, typing effects, shortcuts and touch controls |
+| [`remembered.toml`](#what-graffitty-saves-automatically) | In each device’s state directory | Choices Graffitty saves automatically, including panel sizes, window positions, the selected tab and per-world settings |
+
+For example, a phone and a laptop can use different worlds while connected to
+the same terminal. The shell runs on the session host. Each device draws its
+own view and remembers its own layout.
+
+**To keep a setting fixed**, put it in `client.toml`. **To remember the last
+menu choice**, leave that setting out. Graffitty reads built-in defaults,
+then `remembered.toml`, then `client.toml`, then any explicit `--config` files.
+The last value for each key wins. [Layering and reload](#layering-and-reload)
+explains when changes take effect.
+
+The server saves [session checkpoints](../everyday-use/checkpoints.md)
+separately. Saved connections live in `remote-connections.json`.
+
 ## Find a setting
 
 | Change | Guide |
@@ -30,15 +51,45 @@ Validate before restarting:
 gft-gui --check-config
 ```
 
+## What Graffitty saves automatically
+
+Graffitty leaves your `client.toml` and `server.toml` untouched when you save settings.
+The [terminal effects upgrade](#upgrading-terminal-effects) is the one-time exception for client files.
+
+On desktop, Graffitty writes UI choices to `~/.local/state/graffitty/remembered.toml`.
+Mobile uses `remembered.toml` in the app’s private state directory.
+
+| Section | Saved choices |
+| --- | --- |
+| `language`, `[main_view]` | Interface language and Main View sizing |
+| `[server.remote]` | Host sharing switch, listen address and port beside the server connection file |
+| `[docks]` | Panel order, sizes, visibility and floating positions across windows |
+| `[windows.<display-id>-<server-hash>]` | Window bounds relative to the display, workspace, selected tab and window-specific panel layout |
+| `[effects]`, `[effects.terminal]`, `[touch]`, `[worlds.<id>]` | Effect choices, scroll gesture and per-world settings |
+
+Explicit settings in your TOML files take precedence at startup. [Remote sharing](../remote-access/connection-settings.md) stays off if either file disables it. Use `--no-config` to skip reading and
+writing remembered client choices and layouts.
+
+### Upgrading terminal effects
+
+Through January 21, 2027, open Graffitty once on each device to move
+`[terminal.effects]` to `[effects.terminal]` in the client settings and
+remembered choices it loads. Include any extra `--config` files you use.
+If both sections exist, the new value wins for each individual setting.
+Read-only files work in memory during the upgrade period. Update their
+source before January 22. A server restart alone cannot update other devices.
+
 ## Layering and reload
 
 | Priority, lowest first | Source |
 | --- | --- |
 | 1 | Built-in defaults |
-| 2 | Automatic `client.toml`, unless `--no-config` |
-| 3 | Explicit `--config=PATH.toml` files, in command order |
+| 2 | Remembered settings from `remembered.toml`, unless `--no-config` |
+| 3 | Automatic `client.toml`, unless `--no-config` |
+| 4 | Explicit `--config=PATH.toml` files, in command order |
 
 Later values win. Tables merge by key; arrays replace earlier arrays.
+For example, a later `[world] runtime_dirs` list replaces the earlier list.
 `--no-config` still allows explicit files. Worlds may override appearance.
 
 | Change | Apply it |
@@ -57,7 +108,7 @@ Later values win. Tables merge by key; arrays replace earlier arrays.
 
 ## Notifications
 
-- **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications:** open notification history.
+- **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications Panel:** open notification history.
 - Hover a notification to pause dismissal.
 - Drag or swipe a notification to the right to dismiss it.
 - History keeps the last 1,000 notices until cleared or the app exits.
@@ -74,16 +125,24 @@ Later values win. Tables merge by key; arrays replace earlier arrays.
 **Server log:** `state/server.log` holds today's lines. Each earlier day moves
 to `server-YYYY-MM-DD.log` and is deleted after 14 days.
 
+If a local connection times out during authentication, the server may still
+own live sessions. Graffitty stops that connection attempt without replaying
+it. Leave `server.lock` in place. Check `state/server.log` and try
+`gft session list` before attempting recovery.
+
 ## Paths in client.toml
 
-File paths (fonts, sounds, mods, worlds, and `SwitchWorld` menu items) may start
-with `~/` or with one of the kinds above:
+File paths (fonts, sounds, mods, worlds, `[world] runtime_dirs`, and
+`SwitchWorld` menu items) may start with `~/` or with one of the kinds above:
 
 ```toml
 [world]
-path = "%(data)/worlds/bistro/bistro.pck"
+path = "%(data)/worlds/bistro"
 ```
 
 `%(config)`, `%(data)`, `%(cache)` and `%(state)` are the directories in the
-table, including their overrides. Other relative font and mod paths resolve
-beside the file that sets them.
+table, including their overrides.
+
+Relative font, mod, world folder and `runtime_dirs` paths resolve beside the
+file that sets them. A bare `--config=client.toml` counts as a file in the
+folder Graffitty was started from. Sound paths and world ids are used as written.

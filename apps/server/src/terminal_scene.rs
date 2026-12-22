@@ -156,6 +156,10 @@ impl Replication {
             cursor.pending = None;
             cursor.resnapshot = true;
         }
+        // Complete snapshots already in flight while a new burst accumulates.
+        if session.publication_deadline().is_some() && cursor.pending.is_none() {
+            return Ok(None);
+        }
         if cursor.pending.is_none()
             && (cursor.resnapshot
                 || cursor.revision != target
@@ -427,7 +431,8 @@ mod tests {
     }
     impl Scene {
         fn new() -> Self {
-            let mut session = Session::new(1, 1, "sync-output", "/bin/sh", "private", "capability",
+            let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            let mut session = Session::new(1, 1, "sync-output", shell, "private", "capability",
                 "graffitty", None, None).unwrap();
             let output = session.scripted_output();
             let mut scene = Scene { session, output, replication: Replication::default() };
@@ -459,6 +464,86 @@ mod tests {
             assert_eq!(frames.len(), 1, "Expected exactly one frame");
             String::from_utf8_lossy(&frames[0].1).into_owned()
         }
+    }
+
+    #[test]
+    fn interactive_output_is_immediate_even_after_resize() {
+        let mut scene = Scene::new();
+        scene.session.resize(52, 12).unwrap();
+        assert_eq!(scene.frames()[0].0["columns"], 52);
+        for bytes in [b"x".as_slice(), b"prompt> "] {
+            scene.write(bytes);
+            assert!(scene.text().contains(std::str::from_utf8(bytes).unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_split_resize_repaint_never_exposes_just_the_earlier_lines() {
+        use std::time::{Duration, Instant};
+        for another_step in [false, true] {
+            let mut scene = Scene::new();
+            scene.write(b"earlier> echo ok\r\nok\r\nlast> ");
+            scene.frames();
+            scene.session.resize(52, 12).unwrap();
+            scene.frames();
+            let start = Instant::now();
+            scene.output.send(b"\r\x1b[J".to_vec()).unwrap();
+            scene.session.poll_at(start);
+            if another_step { scene.session.resize(51, 12).unwrap(); }
+            assert!(scene.frames().is_empty());
+            scene.output.send(b"last> ".to_vec()).unwrap();
+            scene.session.poll_at(start + Duration::from_micros(400));
+            scene.session.poll_at(start + Duration::from_millis(2));
+            let text = scene.text();
+            assert!(text.contains("last>"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_real_clear_is_visible_after_one_quiet_millisecond() {
+        use std::time::{Duration, Instant};
+        let mut scene = Scene::new();
+        scene.session.resize(52, 12).unwrap();
+        scene.frames();
+        let start = Instant::now();
+        scene.output.send(b"\x1b[2J".to_vec()).unwrap();
+        scene.session.poll_at(start);
+        assert!(scene.frames().is_empty());
+        scene.session.poll_at(start + Duration::from_millis(1));
+        assert!(scene.text().contains("\x1b[2J"));
+        scene.output.send(b"\x1b[2J".to_vec()).unwrap();
+        scene.session.poll_at(start + Duration::from_secs(1));
+        assert!(scene.text().contains("\x1b[2J"));
+    }
+
+    #[test]
+    fn bulk_output_waits_for_one_quiet_millisecond_or_three_total() {
+        use std::time::{Duration, Instant};
+        for writes in [1, 12] {
+            let mut scene = Scene::new();
+            let start = Instant::now();
+            for n in 0..writes {
+                scene.output.send(vec![b'a'; 1024]).unwrap();
+                scene.session.poll_at(start + Duration::from_micros(n * 250));
+                assert!(scene.frames().is_empty());
+            }
+            scene.session.poll_at(start + Duration::from_millis(if writes == 1 { 1 } else { 3 }));
+            assert_eq!(scene.frames().len(), 1);
+        }
+    }
+
+    #[test]
+    fn large_output_and_resize_release_the_publication_window() {
+        let mut scene = Scene::new();
+        scene.output.send(vec![b'a'; CHUNK]).unwrap();
+        scene.session.poll();
+        assert!(scene.session.publication_deadline().is_none());
+        scene.output.send(vec![b'b'; 1024]).unwrap();
+        scene.session.poll();
+        assert!(scene.session.publication_deadline().is_some());
+        scene.session.resize(48, 12).unwrap();
+        assert!(scene.session.publication_deadline().is_none());
+        assert!(!scene.frames().is_empty());
     }
 
     #[test]

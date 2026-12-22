@@ -46,7 +46,8 @@ func synchronize(world: Node) -> void:
 		render_pass.camera.near = world.cam.near
 		render_pass.camera.far = world.cam.far
 		preload("res://scenes/CameraMotion.gd").apply(render_pass.camera, {"transform": world.cam.global_transform, "rect": world.proj_rect})
-		render_pass.camera.force_update_transform()
+		if render_pass.camera.is_inside_tree():
+			render_pass.camera.force_update_transform()
 		var phase := 0.0
 		for layer in groups[id]:
 			layer.layers = render_pass.camera.cull_mask

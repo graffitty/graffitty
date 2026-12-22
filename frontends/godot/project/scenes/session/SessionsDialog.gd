@@ -9,3 +9,6 @@ static func find(host: Node) -> Window:
 
 static func open(host: Node) -> Window:
 	return PanelWindow.open(host, "sessions")
+
+static func toggle(host: Node) -> void:
+	PanelWindow.toggle(host, "sessions")

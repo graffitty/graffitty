@@ -59,7 +59,6 @@ func _run() -> void:
 	mic.remove_child(old)
 	old.free()
 	mic.capture = FixtureCapture.new()
-	mic.capture.live = true
 	mic.add_child(mic.capture)
 	mic.capture.pcm.connect(func(pcm):
 		if is_instance_valid(mic.active_client): mic.active_client.accept(pcm))
@@ -73,14 +72,10 @@ func _run() -> void:
 	var disabled := mode in ["default-disabled", "disabled"]
 	check(settings.get("result", {}).get("enabled") == (not disabled), "Settings report server opt-in")
 	check(not settings.get("result", {}).get("providers", {}).has("openrouter"), "OpenRouter is not advertised for dictation")
-	if not disabled:
-		var unsupported: Dictionary = await connection.remote_call(pane, "dictation.begin", {"provider":"openrouter", "size":100})
-		check(unsupported.get("error", {}).get("code") == "dictation_provider", "Removed provider is rejected before upload")
 	if disabled:
-		for method in ["dictation.begin", "dictation.live.begin"]:
-			var reply: Dictionary = await connection.remote_call(pane, method,
-				{"enabled":true, "provider":provider, "format":"opus", "sample_rate":48000, "size":100})
-			check(reply.get("error", {}).get("code") == "dictation_disabled", "Client cannot override disabled server: " + method)
+		var reply: Dictionary = await connection.remote_call(pane, "dictation.live.begin",
+			{"enabled":true, "provider":provider, "format":"opus", "sample_rate":48000})
+		check(reply.get("error", {}).get("code") == "dictation_disabled", "Client cannot override disabled server")
 	var interactive := mode in ["success", "early-stop", "cancel", "empty-commit", "failed-event", "disconnect", "final-timeout", "setup-timeout"]
 	var typed := OS.get_environment("GRAFFITTY_DICTATION_TYPED")
 	if interactive:
@@ -95,11 +90,12 @@ func _run() -> void:
 	mic.button.gui_input.emit(press)
 	if interactive:
 		if mode not in ["early-stop", "setup-timeout"]:
-			if model == "gpt-live-transcribe" and mode != "empty-commit":
+			# Both providers are live: words preview while the finger is down.
+			if mode != "empty-commit":
 				check(await until(func(): return mic.preview.text == "안녕 draft"), "Live words arrive before release")
 			else:
 				await create_timer(.4).timeout
-				check(mic.preview.text.is_empty(), "Turn transcription waits for commit")
+				check(mic.preview.text.is_empty(), "A turn without words shows no preview")
 		await create_timer(.4).timeout
 		if mode == "cancel": mic.discard_button.pressed.emit()
 	else:

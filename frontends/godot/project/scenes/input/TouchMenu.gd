@@ -1,14 +1,12 @@
 extends PopupPanel
 ## App-drawn presentation of a PopupMenu command model: every menu on touch,
-## and on desktop menus with a destructive (red) item, which OS menus cannot
-## color.
+## floating main menus and desktop menus with destructive actions.
 ##
 ## The list owns the entire pointer sequence; rows are passive, so scrolling
 ## can never press commands.
 const DesktopText := preload("res://scenes/DesktopText.gd")
 const ROW_HEIGHT := 40.0
-## Desktop shows this menu only for destructive commands (red text): rows match
-## a mouse-sized menu instead of finger targets.
+## Desktop rows use mouse-sized targets.
 const DESKTOP_ROW_HEIGHT := 28.0
 const MAX_WIDTH := 320.0
 const SUBTAB_WIDTH_FRACTION := 0.7
@@ -17,6 +15,8 @@ const SUBTAB_WIDTH_FRACTION := 0.7
 const MIN_TOUCH_WIDTH := 160.0
 const MARGIN := 8.0
 const DRAG_THRESHOLD := 8.0
+## Resting on a desktop row this long opens its submenu, as OS menus do.
+const HOVER_DELAY := .2
 
 var model: PopupMenu
 var stack: Array[PopupMenu] = []
@@ -39,6 +39,14 @@ var opening: Tween
 var pending := false
 var generation := 0
 var touch := preload("res://scenes/input/InteractionProfile.gd").touch_controls()
+## Desktop submenus open beside their row in a child panel and keep this menu
+## open, like OS menus. Touch reuses this bounded panel with a Back row instead.
+## Untyped: both are menus of this script, which cannot name itself.
+var flyout
+var flyout_row := -1
+## The menu whose row opened this one, when this is a desktop submenu.
+var parent_menu
+var hovered := -1
 
 func _init() -> void:
 	name = "TouchMenu"
@@ -93,6 +101,8 @@ func present(source: PopupMenu, at: Vector2) -> void:
 	# Reuse command updates/localization, not PopupMenu's mouse-driven window.
 	model.about_to_popup.emit()
 	_build()
+	# A detached menu (unit tests) only builds its rows.
+	if not is_inside_tree(): return
 	_fit()
 	popup()
 	# Refit after Godot applies the popup font metrics to the translated rows.
@@ -147,7 +157,11 @@ func _fit() -> void:
 	for child: Control in rows.get_children():
 		content_height += child.get_combined_minimum_size().y
 	var height := minf(ceilf(content_height), maxf(1, available.y - MARGIN * 2))
-	var local := ((anchor - origin_px) / scale).clamp(Vector2.ONE * MARGIN, (available - Vector2(width, height) - Vector2.ONE * MARGIN).max(Vector2.ONE * MARGIN))
+	var local := (anchor - origin_px) / scale
+	# A submenu with no room on the right opens on its parent's left instead.
+	if parent_menu != null and local.x + width + MARGIN > available.x:
+		local.x = (parent_menu.position.x - origin_px.x) / scale - width
+	local = local.clamp(Vector2.ONE * MARGIN, (available - Vector2(width, height) - Vector2.ONE * MARGIN).max(Vector2.ONE * MARGIN))
 	var next_size := Vector2i((Vector2(width, height) * scale).ceil())
 	var next_position := Vector2i(origin_px + local * scale)
 	if next_size != size or next_position != position: _cancel()
@@ -157,6 +171,8 @@ func _fit() -> void:
 	position = next_position
 
 func _build() -> void:
+	_close_flyout()
+	hovered = -1
 	_cancel()
 	selected = -1
 	for child in rows.get_children():
@@ -173,13 +189,20 @@ func _build() -> void:
 	panel.set_content_margin_all(8)
 	background = panel
 	theme.set_stylebox("panel", "PopupPanel", panel)
-	if not stack.is_empty(): _add_row(-1, tr("Back"), null, false)
+	# A leading arrow marks the return row, mirroring the `›` submenu suffix.
+	if not stack.is_empty(): _add_row(-1, "‹  " + tr("Back"), null, false)
 	for index in model.item_count:
 		if model.is_item_separator(index):
-			var separator := HSeparator.new()
-			separator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			separator.custom_minimum_size.y = 9
-			rows.add_child(separator)
+			var label := model.get_item_text(index)
+			if label.is_empty():
+				var separator := HSeparator.new()
+				separator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				separator.custom_minimum_size.y = 9
+				rows.add_child(separator)
+			else:
+				if model.get_item_auto_translate_mode(index) != Node.AUTO_TRANSLATE_MODE_DISABLED:
+					label = model.tr(label)
+				rows.add_child(heading_row(label))
 			continue
 		var text := model.get_item_text(index)
 		if model.get_item_auto_translate_mode(index) != Node.AUTO_TRANSLATE_MODE_DISABLED:
@@ -192,6 +215,32 @@ func _build() -> void:
 				row.add_theme_color_override(state, preload("res://scenes/UIAccent.gd").DANGER)
 	_stop_glide()
 	scroll.scroll_vertical = 0
+
+
+## A labelled separator (`── Panels ──`): a rule, the group name and a rule.
+## Like a plain separator it takes no input and is never a selectable row.
+static func heading_row(text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.name = "Heading"
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.custom_minimum_size.y = 28
+	row.add_theme_constant_override("separation", 8)
+	for side in 2:
+		var rule := HSeparator.new()
+		rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		rule.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rule.custom_minimum_size.x = 12
+		rule.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(rule)
+		if side == 0:
+			var title := Label.new()
+			title.text = text
+			title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			title.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+			title.add_theme_color_override("font_color", Color(1, 1, 1, 0.55))
+			title.add_theme_font_size_override("font_size", 13)
+			row.add_child(title)
+	return row
 
 func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void:
 	var row := Button.new()
@@ -256,9 +305,13 @@ func _add_row(index: int, text: String, icon: Texture2D, disabled: bool) -> void
 		var label_width := ceilf(ordinal.get_minimum_size().x)
 		normal.content_margin_left += label_width + 6
 	var hint: Label = null
+	var shortcut: String = metadata.get("hint", "") if metadata is Dictionary else ""
 	if index >= 0 and model.get_item_accelerator(index) != 0:
+		shortcut = preload("res://scenes/WorkspacePrefix.gd").key_label(model.get_item_accelerator(index))
+	if not shortcut.is_empty():
 		hint = Label.new()
-		hint.text = preload("res://scenes/WorkspacePrefix.gd").key_label(model.get_item_accelerator(index))
+		hint.name = "ShortcutHint"
+		hint.text = shortcut
 		hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hint.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 		hint.add_theme_font_size_override("font_size", DesktopText.size(12))
@@ -307,9 +360,8 @@ func _content_width() -> float:
 		var font := row.get_theme_font("font")
 		var width := font.get_string_size(row.text, HORIZONTAL_ALIGNMENT_LEFT, -1, row.get_theme_font_size("font_size")).x
 		if row.icon != null: width += row.get_theme_constant("icon_max_width") + row.get_theme_constant("h_separation")
+		# The right margin already reserves the shortcut and its gap.
 		width += row.get_theme_stylebox("normal").get_minimum_size().x
-		for hint in row.get_children():
-			if hint is Label and hint.name != &"SubtabNumber": width += _hint_width(hint) + 24
 		widest = maxf(widest, width)
 	return ceilf(widest)
 
@@ -332,7 +384,8 @@ func _cancel() -> void:
 	contact = -2
 	dragging = false
 	pressed_row = -1
-	_highlight(-1)
+	# The row whose submenu is open stays marked, as in OS menus.
+	_highlight(flyout_row)
 
 func _pointer(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
@@ -368,7 +421,11 @@ func _pointer(event: InputEvent) -> void:
 		surface.accept_event()
 	elif event is InputEventMouseMotion and event.device != -1:
 		if contact == -1: _move(event.position)
-		elif contact == -2: _highlight(_row_at(event.position + surface.position))
+		elif contact == -2:
+			var row := _row_at(event.position + surface.position)
+			# The row whose submenu is open stays marked between rows.
+			_highlight(row if row >= 0 or flyout_row < 0 else flyout_row)
+			if not touch: _hover(row)
 
 func _begin(id: int, point: Vector2) -> void:
 	contact = id
@@ -385,6 +442,14 @@ func _move(point: Vector2) -> void:
 	if dragging:
 		_highlight(-1)
 		scroll.elastic_touch_move(Vector2(0, point.y - last.y))
+	elif pressed_row >= 0 and _row_at(point + surface.position) != pressed_row:
+		# A finger that leaves its row cancels the press: sliding back does
+		# not re-arm it (GPUI context_menu.rs touch_step). A mouse press
+		# shows again on return, as desktop buttons do.
+		if contact >= 0: pressed_row = -1
+		_highlight(-1)
+	elif pressed_row >= 0:
+		_highlight(pressed_row)
 	last = point
 
 func _finish(point: Vector2, canceled: bool) -> void:
@@ -406,6 +471,9 @@ func _activate(row: int) -> void:
 		return
 	if model.is_item_disabled(index): return
 	var submenu := model.get_item_submenu_node(index)
+	if submenu != null and not touch:
+		_open_flyout(row)
+		return
 	if submenu != null:
 		stack.append(model)
 		model = submenu
@@ -417,7 +485,7 @@ func _activate(row: int) -> void:
 	if model.is_item_checkable(index): close = model.hide_on_checkable_item_selection
 	if model.get_item_multistate_max(index) > 0: close = model.hide_on_state_item_selection
 	var command_model := model
-	if close: hide()
+	if close: _root().hide()
 	command_model.id_pressed.emit(command_model.get_item_id(index))
 	if is_instance_valid(command_model): command_model.index_pressed.emit(index)
 	if not close and visible: _build()
@@ -425,18 +493,18 @@ func _activate(row: int) -> void:
 func _key(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed: return
 	if event.keycode == KEY_ESCAPE:
-		hide()
+		if parent_menu != null: _return_to_parent()
+		else: hide()
 	elif event.keycode in [KEY_UP, KEY_DOWN]:
-		var direction := -1 if event.keycode == KEY_UP else 1
-		var next := selected
-		for attempt in buttons.size():
-			next = posmod(next + direction, buttons.size())
-			if not buttons[next].disabled:
-				_highlight(next)
-				scroll.ensure_control_visible(buttons[next])
-				break
+		_step(-1 if event.keycode == KEY_UP else 1)
 	elif event.keycode == KEY_LEFT and not stack.is_empty(): _activate(0)
-	elif event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_RIGHT]: _activate(selected)
+	elif event.keycode == KEY_LEFT and parent_menu != null: _return_to_parent()
+	elif event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_RIGHT]:
+		var row := selected
+		_activate(row)
+		# A submenu opened from the keyboard starts on its first command.
+		# Deferred past the submenu's first refit, which clears its rows.
+		if row >= 0 and row == flyout_row: flyout._step.call_deferred(1)
 	else:
 		for row in indices.size():
 			var index := indices[row]
@@ -449,8 +517,72 @@ func _key(event: InputEvent) -> void:
 		return
 	set_input_as_handled()
 
+func _step(direction: int) -> void:
+	var next := selected
+	for attempt in buttons.size():
+		next = posmod(next + direction, buttons.size())
+		if not buttons[next].disabled:
+			_highlight(next)
+			scroll.ensure_control_visible(buttons[next])
+			return
+
+## Opens the row's submenu beside it, replacing any other open submenu.
+func _open_flyout(row: int) -> void:
+	var submenu := model.get_item_submenu_node(indices[row])
+	if row == flyout_row and is_instance_valid(flyout) and flyout.model == submenu: return
+	_close_flyout()
+	if not is_instance_valid(flyout):
+		flyout = get_script().new()
+		flyout.touch = touch
+		flyout.parent_menu = self
+		flyout.popup_hide.connect(_flyout_closed)
+		# A child popup keeps this one open, as nested PopupMenus do.
+		add_child(flyout)
+	flyout_row = row
+	_highlight(row)
+	flyout.bottom_inset = bottom_inset
+	# Pixels like `position`: the first submenu row lines up with this row.
+	# Layout offsets, not a global rect, so a detached menu (unit tests) works.
+	var top := surface.position.y + scroll.position.y + rows.position.y + buttons[row].position.y - background.content_margin_top
+	flyout.present(submenu, Vector2(position) + Vector2(size.x, top * content_scale_factor))
+
+func _close_flyout() -> void:
+	flyout_row = -1
+	if is_instance_valid(flyout) and flyout.visible: flyout.hide()
+
+## The submenu closed itself (Esc, Left, or a click back on this menu).
+func _flyout_closed() -> void:
+	var row := flyout_row
+	flyout_row = -1
+	if row >= 0 and visible: _highlight(row)
+
+func _return_to_parent() -> void:
+	hide()
+	if parent_menu.visible and not parent_menu.has_focus(): parent_menu.grab_focus()
+
+## The outermost menu of a desktop submenu chain.
+func _root() -> Window:
+	var menu = self
+	while menu.parent_menu != null: menu = menu.parent_menu
+	return menu
+
+func _hover(row: int) -> void:
+	if row == hovered: return
+	hovered = row
+	if row < 0 or not is_inside_tree(): return
+	get_tree().create_timer(HOVER_DELAY).timeout.connect(_hover_settled.bind(row))
+
+func _hover_settled(row: int) -> void:
+	if hovered != row or not visible or row >= indices.size() or indices[row] < 0: return
+	if model.get_item_submenu_node(indices[row]) != null: _open_flyout(row)
+	elif flyout_row >= 0:
+		_close_flyout()
+		if not has_focus(): grab_focus()
+
 func _closed() -> void:
 	pending = false
+	hovered = -1
+	_close_flyout()
 	_cancel()
 	if opening != null: opening.kill()
 	if is_instance_valid(model): model.popup_hide.emit()

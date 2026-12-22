@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod copy;
+pub mod prompt_selection;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -49,7 +50,20 @@ impl QuickPreferences {
         self.pattern()?;
         Ok(())
     }
-    fn pattern(&self) -> Result<fancy_regex::Regex> {
+    fn pattern(&self) -> Result<std::rc::Rc<fancy_regex::Regex>> {
+        // A workspace attaches many mirrors with the same local settings.
+        // Cache just the last successful compilation on the frontend thread.
+        thread_local! {
+            static LAST: std::cell::RefCell<Option<(QuickPreferences, std::rc::Rc<fancy_regex::Regex>)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        if let Some(regex) = LAST.with_borrow(|last| {
+            last.as_ref()
+                .filter(|(key, _)| key.defaults == self.defaults && key.patterns == self.patterns)
+                .map(|(_, regex)| regex.clone())
+        }) {
+            return Ok(regex);
+        }
         let mut sources = self.patterns.clone();
         if self.defaults {
             sources.extend(
@@ -58,12 +72,14 @@ impl QuickPreferences {
                     .map(|s| s.to_string()),
             );
         }
-        Ok(fancy_regex::Regex::new(&if sources.is_empty() {
+        let regex = std::rc::Rc::new(fancy_regex::Regex::new(&if sources.is_empty() {
             "(?!)".into()
         } else {
             format!("(?m)(?:{})", sources.join("|"))
         })
-        .context("Invalid Quick Select pattern")?)
+        .context("Invalid Quick Select pattern")?);
+        LAST.set(Some((self.clone(), regex.clone())));
+        Ok(regex)
     }
 }
 
@@ -80,13 +96,19 @@ pub struct Controller {
     /// how many copies it made, so automation can tell repeated texts apart.
     copied: Option<String>,
     copies: u64,
-    /// Copy mode asked for the output held since it froze the screen.
+    /// Copy mode or Quick Select asked for the output held since freezing the screen.
     refresh: bool,
     /// Output is waiting behind copy mode; its status line says so.
     pub held_output: bool,
     /// Copy-mode overlay state at the last operation, for automation.
     view: Value,
     held: BTreeSet<String>,
+    /// The displayed top row is partly scrolled off (a fractional scroll
+    /// the VT's whole-row viewport rounds up to). The caller sets it
+    /// before `start`; `start` consumes it.
+    pub(crate) viewport_clipped: bool,
+    /// Explicit navigation supersedes an animation even at a scroll boundary.
+    pub(crate) viewport_requested: bool,
 }
 #[derive(Default)]
 pub struct Effect {
@@ -110,8 +132,13 @@ impl Controller {
         match action {
             "cancel" => self.cancel(),
             "ignore" => {}
+            "refresh" if self.quick.is_some() => self.refresh = true,
             "copy" | "accept" => {
-                result.copy = Some(selected(vt)?);
+                result.copy = if let Some(q) = &self.quick {
+                    q.current.and_then(|i| q.matches.get(i)).and_then(|m| m.select_text(vt))
+                } else {
+                    Some(selected(vt)?)
+                };
                 if action == "accept" {
                     self.cancel();
                 }
@@ -132,26 +159,13 @@ impl Controller {
                     self.navigation.search(vt, &query);
                 }
             }
-            "next" | "previous" if self.quick.is_some() => {
-                let q = self.quick.as_mut().unwrap();
-                if !q.matches.is_empty() {
-                    let delta = if action == "next" { 1 } else { -1 };
-                    let next = (q.current.unwrap_or(0) as isize + delta)
-                        .rem_euclid(q.matches.len() as isize)
-                        as usize;
-                    q.current = Some(next);
-                    if let Some((p, _)) = q.matches[next].bounds() {
-                        vt.scroll_viewport(ScrollViewport::Row(p.y as usize));
-                    }
-                }
+            "next" | "down" | "previous" | "up" if self.quick.is_some() => {
+                let delta = if matches!(action, "next" | "down") { 1 } else { -1 };
+                step_quick(self.quick.as_mut().unwrap(), vt, delta);
             }
             "next" | "previous" => self.navigation.step(if action == "next" { 1 } else { -1 }),
             "page_up" | "page_down" if self.quick.is_some() => {
-                vt.scroll_viewport(ScrollViewport::Delta(if action == "page_up" {
-                    -(vt.rows()? as isize)
-                } else {
-                    vt.rows()? as isize
-                }));
+                page_quick(self.quick.as_mut().unwrap(), vt, action == "page_up")?;
             }
             // Cursor actions belong to copy mode, which routes them itself.
             _ => {}
@@ -164,33 +178,71 @@ impl Controller {
     pub fn active(&self) -> bool {
         self.navigation.active || self.quick.is_some() || self.copy.is_some()
     }
-    /// Copy mode reads a still screen, as tmux copy mode does.
+    /// Copy mode and Quick Select read a still screen, as tmux copy mode does.
     pub fn frozen(&self) -> bool {
+        self.copy.is_some() || self.quick.is_some()
+    }
+    /// Whether Vim copy mode (including its interactive search prompt) is open.
+    pub fn copy_active(&self) -> bool {
         self.copy.is_some()
     }
     /// Apply configured Neovim `iskeyword` rules (comma-joined) to copy mode.
+    /// Invalid rules fall back to Neovim's defaults.
     pub fn set_iskeyword(&mut self, rules: &str) {
         if self.iskeyword.0.as_deref() == Some(rules) {
             return;
         }
-        if let Ok(keyword) = IsKeyword::parse(rules) {
-            if let Some(copy) = self.copy.as_mut() {
-                copy.set_iskeyword(keyword.clone());
+        match IsKeyword::parse(rules) {
+            Ok(keyword) => {
+                if let Some(copy) = self.copy.as_mut() {
+                    copy.set_iskeyword(keyword.clone());
+                }
+                self.iskeyword = (Some(rules.into()), keyword);
             }
-            self.iskeyword = (Some(rules.into()), keyword);
+            Err(_) => self.reset_iskeyword(),
         }
     }
-    /// Whether copy mode asked to apply held output (its `r` key).
+    /// Restore Neovim's default `iskeyword` rules for copy mode.
+    pub fn reset_iskeyword(&mut self) {
+        if self.iskeyword.0.is_none() {
+            return;
+        }
+        let keyword = IsKeyword::default();
+        if let Some(copy) = self.copy.as_mut() {
+            copy.set_iskeyword(keyword.clone());
+        }
+        self.iskeyword = (None, keyword);
+    }
+    /// Whether a frozen mode asked to apply held output.
     pub fn take_refresh(&mut self) -> bool {
         std::mem::take(&mut self.refresh)
     }
-    /// After held output was applied: copy mode re-reads the screen it started
-    /// on, or closes when the application switched screens meanwhile.
-    pub fn refresh_copy(&mut self, vt: &mut Terminal<'_, '_>) {
+    /// After held output was applied: copy mode and Quick Select re-read the
+    /// screen they started on, or close when the application switched screens.
+    pub fn refresh_frozen(&mut self, vt: &mut Terminal<'_, '_>) {
         match self.copy.as_mut() {
             Some(copy) if copy.screen() == vt.active_screen().ok() => copy.refresh(vt),
             Some(_) => self.end_copy(vt),
             None => {}
+        }
+        if let Some(screen) = self.quick.as_ref().map(|q| q.screen) {
+            if Some(screen) == vt.active_screen().ok() {
+                self.quick = self
+                    .quick_preferences
+                    .pattern()
+                    .ok()
+                    .and_then(|pattern| {
+                        QuickSelect::find(
+                            vt,
+                            pattern.as_ref(),
+                            false,
+                            &self.quick_preferences.alphabet,
+                        )
+                        .ok()
+                    });
+            } else {
+                self.quick = None;
+            }
         }
         self.sync_view(vt);
     }
@@ -291,6 +343,10 @@ impl Controller {
     }
     /// Paint copy mode into the viewport snapshot (rows from the VT viewport).
     pub fn decorate(&self, vt: &Terminal<'_, '_>, frame: &mut Frame, rows: u16) {
+        // The terminal's own cursor hides while quick select labels the screen.
+        if self.quick.is_some() {
+            frame.cursor.clear();
+        }
         if let Some(copy) = &self.copy {
             let selection = selection_rows(vt).unwrap_or_default();
             copy::decorate(copy, vt, frame, rows, &selection, &self.copy_status().unwrap_or_default());
@@ -341,15 +397,25 @@ impl Controller {
         command: &str,
         query: &str,
     ) -> Result<Effect> {
-        if command == "copy_mode" {
-            // Godot start_copy: reopening keeps the current copy mode.
+        let clipped = std::mem::take(&mut self.viewport_clipped);
+        self.viewport_requested = matches!(command,
+            "previous_prompt" | "next_prompt" | "scroll_top" | "scroll_bottom" | "scroll_page_up" | "scroll_page_down"
+        );
+        // An interactive search starts at the copy-mode prompt. A supplied
+        // query below selects text directly for callers that already have it.
+        let open_search = command == "search" && query.is_empty();
+        if command == "copy_mode" || open_search {
             self.cancel_transient();
-            if self.copy.is_none() {
+            let fresh = self.copy.is_none();
+            if fresh {
                 let cursor = (vt.cursor_x()?, vt.cursor_y()?);
                 self.copy = Some(CopyMode::new(vt, cursor));
             }
             if let Some(copy) = self.copy.as_mut() {
                 copy.set_iskeyword(self.iskeyword.1.clone());
+                if open_search {
+                    copy.open_search(vt, false, fresh);
+                }
             }
             self.sync_view(vt);
             return Ok(Effect::default());
@@ -362,7 +428,7 @@ impl Controller {
             "quick_select" => {
                 self.quick = Some(QuickSelect::find(
                     vt,
-                    &self.quick_preferences.pattern()?,
+                    self.quick_preferences.pattern()?.as_ref(),
                     false,
                     &self.quick_preferences.alphabet,
                 )?);
@@ -374,10 +440,13 @@ impl Controller {
                 }
             }
             "previous_prompt" | "next_prompt" => {
-                graffitty_terminal_core::protocol::jump_prompt(
-                    vt,
-                    if command == "previous_prompt" { -1 } else { 1 },
-                );
+                let previous = command == "previous_prompt";
+                // A prompt half scrolled off the top is the previous one:
+                // the whole-row viewport already starts at it, so stay and
+                // let the caller's rounding bring it fully into view.
+                if !(previous && clipped && top_is_prompt(vt)?) {
+                    graffitty_terminal_core::protocol::jump_prompt(vt, if previous { -1 } else { 1 });
+                }
             }
             "scroll_page_up" => vt.scroll_viewport(ScrollViewport::Delta(-(vt.rows()? as isize))),
             "scroll_page_down" => vt.scroll_viewport(ScrollViewport::Delta(vt.rows()? as isize)),
@@ -500,22 +569,10 @@ impl Controller {
                     q.input.pop();
                 }
                 _ if ctrl && lower == "u" => q.input.clear(),
-                "ArrowUp" | "ArrowDown" | "Enter" | "PageUp" | "PageDown" => {
-                    if let Some(current) = q.current.filter(|_| !q.matches.is_empty()) {
-                        let direction = if matches!(key, "ArrowUp" | "Enter" | "PageUp") {
-                            -1
-                        } else {
-                            1
-                        };
-                        let next = (current as isize + direction)
-                            .rem_euclid(q.matches.len() as isize)
-                            as usize;
-                        q.current = Some(next);
-                        if let Some((p, _)) = q.matches[next].bounds() {
-                            vt.scroll_viewport(ScrollViewport::Row(p.y as usize));
-                        }
-                    }
+                "ArrowUp" | "ArrowDown" | "Enter" => {
+                    step_quick(q, vt, if key == "ArrowDown" { 1 } else { -1 });
                 }
+                "PageUp" | "PageDown" => page_quick(q, vt, key == "PageUp")?,
                 _ if !ctrl && !alt && !meta && key.chars().count() == 1 => {
                     result = self.text(vt, key)?
                 }
@@ -544,14 +601,60 @@ impl Controller {
         Ok((true, result))
     }
 }
+fn step_quick(q: &mut QuickSelect, vt: &mut Terminal<'_, '_>, delta: isize) {
+    if q.matches.is_empty() {
+        return;
+    }
+    let current = q.current.unwrap_or(0).min(q.matches.len() - 1);
+    let next = (current as isize + delta).rem_euclid(q.matches.len() as isize) as usize;
+    q.current = Some(next);
+    if let Some((p, _)) = q.matches[next].bounds() {
+        vt.scroll_viewport(ScrollViewport::Row(p.y as usize));
+    }
+}
+fn page_quick(q: &mut QuickSelect, vt: &mut Terminal<'_, '_>, up: bool) -> Result<()> {
+    if q.matches.is_empty() {
+        return Ok(());
+    }
+    let current = q.current.unwrap_or(0).min(q.matches.len() - 1);
+    let top = vt.scrollbar()?.offset;
+    let page = vt.rows()? as u64;
+    let next = if up {
+        q.matches
+            .iter()
+            .position(|m| {
+                m.bounds().is_some_and(|(s, _)| {
+                    (s.y as u64) > top.saturating_sub(page) && (s.y as u64) < top
+                })
+            })
+            .unwrap_or(current.saturating_sub(1))
+    } else {
+        q.matches
+            .iter()
+            .position(|m| {
+                m.bounds()
+                    .is_some_and(|(s, _)| s.y as u64 >= top.saturating_add(page))
+            })
+            .unwrap_or(current)
+    };
+    q.current = Some(next);
+    if let Some((p, _)) = q.matches[next].bounds() {
+        vt.scroll_viewport(ScrollViewport::Row(p.y as usize));
+    }
+    Ok(())
+}
 pub fn selected(vt: &Terminal<'_, '_>) -> Result<String> {
     let Some(mut formatter) = Formatter::new_selection(vt)? else { return Ok(String::new()) };
-    formatter.set_unwrap(true)?.set_trim(true)?;
+    // Godot's Terminal.copy_selection: soft-wrapped rows keep their line breaks.
+    formatter.set_unwrap(false)?.set_trim(true)?;
     let bytes = formatter.format_alloc(None)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 /// Selected cells per viewport row: `[row, start, inclusive end]`.
 fn selection_rows(vt: &Terminal<'_, '_>) -> Result<Vec<[u16; 3]>> {
+    if vt.selection()?.is_none() {
+        return Ok(Vec::new());
+    }
     let mut render = RenderState::new()?;
     let view = render.update(vt)?;
     let mut iterator = RowIterator::new()?;
@@ -571,7 +674,7 @@ pub fn viewport_decorations(
     tools: &Controller,
     visible_rows: u16,
     columns: u16,
-    extra_row: bool,
+    frame_rows: usize,
 ) -> Result<(Vec<[u16; 3]>, Vec<(u16, u16, u16, String)>)> {
     let offset = vt.scrollbar()?.offset;
     let copy = tools
@@ -579,11 +682,17 @@ pub fn viewport_decorations(
         .as_ref()
         .map(|copy| (copy.flash_active(), copy.cursor_viewport(vt)));
     let mut spans = selection_rows(vt)?;
-    if extra_row {
-        vt.scroll_viewport(ScrollViewport::Delta(1));
-        for [row, start, end] in selection_rows(vt)? {
-            if row == visible_rows.saturating_sub(1) {
-                spans.push([visible_rows, start, end]);
+    // The pane remainder and scroll translation can expose two more rows.
+    // Follow the actual frame, including a partial row at integer scroll.
+    let extra = frame_rows.saturating_sub(usize::from(visible_rows))
+        .min(usize::from(visible_rows)) as u16;
+    if extra > 0 && vt.selection()?.is_some() {
+        vt.scroll_viewport(ScrollViewport::Delta(extra as isize));
+        let tail = selection_rows(vt);
+        vt.scroll_viewport(ScrollViewport::Row(offset as usize));
+        for [row, start, end] in tail? {
+            if row >= visible_rows - extra {
+                spans.push([row.saturating_add(extra), start, end]);
             }
         }
     }
@@ -601,7 +710,7 @@ pub fn viewport_decorations(
             .map(|q| {
                 q.segments(
                     offset,
-                    visible_rows.saturating_add(u16::from(extra_row)),
+                    visible_rows.saturating_add(extra),
                     columns,
                 )
             })
@@ -610,9 +719,80 @@ pub fn viewport_decorations(
     Ok((spans, labels))
 }
 
+/// Whether the viewport's top row starts an OSC 133 prompt.
+fn top_is_prompt(vt: &Terminal<'_, '_>) -> Result<bool> {
+    Ok(graffitty_terminal_core::protocol::starts_prompt(vt, vt.scrollbar()?.offset as u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five OSC 133 commands in a 3-row grid; the viewport's top at `row`.
+    fn prompts_at(row: usize) -> (Terminal<'static, 'static>, Vec<usize>) {
+        let mut vt = graffitty_terminal_core::new_vt(20, 3, 1024 * 1024).unwrap();
+        for i in 0..5 {
+            vt.vt_write(format!("\x1b]133;A\x07$ \x1b]133;B\x07cmd{i}\r\n\x1b]133;C\x07out{i}\r\n\x1b]133;D;0\x07").as_bytes());
+        }
+        let rows = graffitty_terminal_core::protocol::prompt_rows(&vt);
+        vt.scroll_viewport(ScrollViewport::Row(rows[row]));
+        (vt, rows)
+    }
+
+    fn top(vt: &Terminal<'_, '_>) -> usize {
+        vt.scrollbar().unwrap().offset as usize
+    }
+
+    /// A fractional scroll rounds the viewport up to the
+    /// prompt half hidden at the top. Previous Prompt shows that prompt
+    /// instead of skipping to the one before it.
+    #[test]
+    fn previous_prompt_snaps_to_a_prompt_clipped_at_the_top() {
+        let (mut vt, rows) = prompts_at(3);
+        let mut tools = Controller::default();
+        tools.viewport_clipped = true;
+        tools.start(&mut vt, "previous_prompt", "").unwrap();
+        assert_eq!(top(&vt), rows[3], "the clipped prompt stays at the top");
+        assert!(!tools.viewport_clipped, "start consumes the flag");
+        // Fully shown now: the next press steps back one prompt.
+        tools.start(&mut vt, "previous_prompt", "").unwrap();
+        assert_eq!(top(&vt), rows[2]);
+    }
+
+    #[test]
+    fn a_clipped_row_that_is_not_a_prompt_steps_back_as_before() {
+        let (mut vt, rows) = prompts_at(3);
+        vt.scroll_viewport(ScrollViewport::Delta(1));
+        assert!(!rows.contains(&top(&vt)));
+        let mut tools = Controller::default();
+        tools.viewport_clipped = true;
+        tools.start(&mut vt, "previous_prompt", "").unwrap();
+        assert_eq!(top(&vt), rows[3]);
+        // Next Prompt is unaffected by the clipped top.
+        let (mut vt, rows) = prompts_at(1);
+        tools.viewport_clipped = true;
+        tools.start(&mut vt, "next_prompt", "").unwrap();
+        assert_eq!(top(&vt), rows[2]);
+    }
+    #[test]
+    fn quick_patterns_reuse_compilation_across_panes_and_revalidate_settings() {
+        use std::rc::Rc;
+        let mut settings = QuickPreferences::default();
+        let first = settings.pattern().unwrap();
+        settings.alphabet = "xy".into();
+        assert!(Rc::ptr_eq(&first, &settings.pattern().unwrap()));
+        settings.alphabet = "xx".into();
+        assert!(settings.validate().is_err());
+        settings.alphabet = "xy".into();
+        settings.defaults = false;
+        let empty = settings.pattern().unwrap();
+        assert!(!Rc::ptr_eq(&first, &empty));
+        settings.patterns.push("(".into());
+        assert!(settings.validate().is_err());
+        settings.patterns.clear();
+        assert!(Rc::ptr_eq(&empty, &settings.pattern().unwrap()));
+    }
+
     #[test]
     fn custom_quick_patterns_and_alphabet_drive_real_vt_matches() {
         let mut vt = vt();
@@ -688,6 +868,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(controller.navigation.query.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn interactive_find_accepts_the_first_match_at_its_start_cell() {
+        let mut vt = vt();
+        vt.vt_write(b"echo 4242\r\n4242\r\n");
+        let mut tools = Controller::default();
+        tools.start(&mut vt, "search", "").unwrap();
+        tools.text(&mut vt, "4242").unwrap();
+        assert_eq!(tools.mode(), Some("search"));
+        assert!(tools.status().contains("[1/2]"));
+        let (handled, _) = tools.key(&mut vt, &json!({"action":"key","key":"Enter"})).unwrap();
+        assert!(handled);
+        assert_eq!(tools.mode(), Some("copy_mode"));
+        assert_eq!(tools.view["cursor"], json!([5, 0, false]));
     }
 
     #[test]
@@ -782,6 +977,67 @@ mod tests {
         assert!(c.view["cursor"][1].as_u64().is_some_and(|row| row < 4));
     }
     #[test]
+    fn selection_covers_every_visible_bottom_row_during_scroll() {
+        use graffitty_terminal_core::vt::{
+            selection::Selection,
+            terminal::{Point, PointCoordinate},
+        };
+        let mut vt = vt();
+        for _ in 0..12 {
+            vt.vt_write(b"selected text\r\n");
+        }
+        let tools = Controller::default();
+        for (scroll, height, count) in [(3., 4., 0), (3., 4.5, 1), (2.25, 4.75, 2)] {
+            vt.scroll_viewport(ScrollViewport::Bottom);
+            vt.scroll_viewport(ScrollViewport::Delta(-(f32::ceil(scroll) as isize)));
+            let top = vt.scrollbar().unwrap().offset;
+            let at = |x, row| vt.grid_ref(Point::Screen(PointCoordinate {
+                x, y: top as u32 + row,
+            })).unwrap();
+            let selection = Selection::new(at(3, 5), at(0, 2), false);
+            vt.set_selection(Some(&selection)).unwrap();
+            let extra = crate::mirror::extra_rows(height, 4, scroll);
+            assert_eq!(extra, count);
+            let (spans, _) = viewport_decorations(&mut vt, &tools, 4, 24, 4 + extra).unwrap();
+            assert_eq!(vt.scrollbar().unwrap().offset, top);
+            assert_eq!(spans.len(), 2 + count, "{spans:?}");
+            if count == 2 {
+                assert_eq!(spans.last(), Some(&[5, 0, 3]));
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_then_clearing_selection_retires_every_highlighted_row() {
+        use graffitty_terminal_core::vt::{
+            selection::Selection,
+            terminal::{Point, PointCoordinate},
+        };
+        for (scroll, rows) in [(0, 4), (6, 5)] {
+            let mut vt = vt();
+            for _ in 0..16 {
+                vt.vt_write(b"abcdefghijklmnop\r\n");
+            }
+            vt.scroll_viewport(ScrollViewport::Delta(-scroll));
+            let top = vt.scrollbar().unwrap().offset as u32;
+            let tools = Controller::default();
+            let cell = |x, row| Point::Screen(PointCoordinate { x, y: top + row });
+            let a = vt.grid_ref(cell(1, 0)).unwrap();
+            let b = vt.grid_ref(cell(6, rows as u32 - 1)).unwrap();
+            vt.set_selection(Some(&Selection::new(a, b, false))).unwrap();
+            let spans = viewport_decorations(&mut vt, &tools, 4, 24, rows).unwrap().0;
+            assert_eq!(spans.len(), rows);
+            let a = vt.grid_ref(cell(2, 1)).unwrap();
+            let b = vt.grid_ref(cell(4, 1)).unwrap();
+            vt.set_selection(Some(&Selection::new(a, b, false))).unwrap();
+            assert_eq!(viewport_decorations(&mut vt, &tools, 4, 24, rows).unwrap().0, vec![[1, 2, 4]]);
+            vt.set_selection(None).unwrap();
+            assert!(viewport_decorations(&mut vt, &tools, 4, 24, rows).unwrap().0.is_empty());
+            assert_eq!(vt.scrollbar().unwrap().offset as u32, top);
+        }
+    }
+
+    #[test]
     fn fractional_bottom_row_keeps_selection_and_quick_label() {
         use graffitty_terminal_core::vt::{
             selection::Selection,
@@ -805,10 +1061,166 @@ mod tests {
             .unwrap();
         vt.set_selection(Some(&Selection::new(a, b, false)))
             .unwrap();
-        let (spans, labels) = viewport_decorations(&mut vt, &c, 4, 24, true).unwrap();
+        let (spans, labels) = viewport_decorations(&mut vt, &c, 4, 24, 5).unwrap();
         assert!(spans.contains(&[4, 0, 3]), "{spans:?}");
         assert!(labels.iter().any(|(row, _, _, _)| *row == 4), "{labels:?}");
     }
+    #[test]
+    fn quick_select_accept_copies_the_current_match() {
+        let mut vt = vt();
+        vt.vt_write(b"https://example.test\r\n");
+        let mut c = Controller::default();
+        c.start(&mut vt, "quick_select", "").unwrap();
+        let effect = c.modal_action(&mut vt, "accept").unwrap();
+        assert_eq!(effect.copy.as_deref(), Some("https://example.test"));
+        assert!(c.quick.is_none());
+    }
+
+    #[test]
+    fn quick_select_refresh_modal_action_requests_held_output_refresh() {
+        let mut vt = vt();
+        vt.vt_write(b"https://example.test\r\n");
+        let mut c = Controller::default();
+        c.start(&mut vt, "quick_select", "").unwrap();
+        let (consumed, effect) = c
+            .key(
+                &mut vt,
+                &json!({"action":"key_press","key":"r","ctrl":true,"modal_action":"refresh"}),
+            )
+            .unwrap();
+        assert!(consumed);
+        assert!(effect.copy.is_none() && !effect.paste);
+        assert_eq!(c.mode(), Some("quick_select"));
+        assert!(c.take_refresh());
+        assert!(!c.take_refresh());
+
+        c.start(&mut vt, "search", "example").unwrap();
+        c.modal_action(&mut vt, "refresh").unwrap();
+        assert!(!c.take_refresh());
+    }
+
+    #[test]
+    fn quick_select_page_actions_and_fallback_keys_update_current_match() {
+        let mut vt = graffitty_terminal_core::new_vt(32, 4, 1024 * 1024).unwrap();
+        let lines = [
+            "https://page0a.test", // 0
+            "https://page0b.test", // 1
+            "pad",                 // 2
+            "pad",                 // 3
+            "pad",                 // 4
+            "https://page1.test",  // 5
+            "pad",                 // 6
+            "pad",                 // 7
+            "pad",                 // 8
+            "pad",                 // 9
+            "pad",                 // 10
+            "https://page2a.test", // 11
+            "https://page2b.test", // 12
+            "pad",                 // 13
+            "https://page3.test",  // 14
+            "pad",                 // 15
+            "pad",                 // 16
+            "pad",                 // 17
+        ];
+        vt.vt_write(lines.join("\r\n").as_bytes());
+        let mut c = Controller::default();
+        c.start(&mut vt, "quick_select", "").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(5));
+        assert_eq!(top(&vt), 14);
+
+        c.modal_action(&mut vt, "page_up").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(3));
+        assert_eq!(top(&vt), 11);
+        let copied = c.modal_action(&mut vt, "copy").unwrap();
+        assert_eq!(copied.copy.as_deref(), Some("https://page2a.test"));
+
+        c.modal_action(&mut vt, "next").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(4));
+        assert_eq!(top(&vt), 12);
+
+        // Fallback PageUp/PageDown keys without modal_action also page matches.
+        vt.scroll_viewport(ScrollViewport::Bottom);
+        c.start(&mut vt, "quick_select", "").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(5));
+        c.key(&mut vt, &json!({"action":"key","key":"PageUp"})).unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(3));
+        assert_eq!(top(&vt), 11);
+        c.key(&mut vt, &json!({"action":"key","key":"PageUp"})).unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(2));
+        assert_eq!(top(&vt), 5);
+        c.key(&mut vt, &json!({"action":"key","key":"PageUp"})).unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(1));
+        assert_eq!(top(&vt), 1);
+        c.key(&mut vt, &json!({"action":"key","key":"PageUp"})).unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(0));
+        assert_eq!(top(&vt), 0);
+
+        c.key(&mut vt, &json!({"action":"key","key":"PageDown"})).unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(2));
+        assert_eq!(top(&vt), 5);
+        c.modal_action(&mut vt, "page_down").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(3));
+        assert_eq!(top(&vt), 11);
+        let accepted = c.modal_action(&mut vt, "accept").unwrap();
+        assert_eq!(accepted.copy.as_deref(), Some("https://page2a.test"));
+        assert!(c.quick.is_none());
+    }
+
+    #[test]
+    fn quick_select_up_and_down_modal_actions_step_matches() {
+        let mut vt = graffitty_terminal_core::new_vt(32, 4, 1024 * 1024).unwrap();
+        let lines = [
+            "https://first.test",
+            "pad",
+            "pad",
+            "pad",
+            "https://second.test",
+            "pad",
+            "pad",
+            "pad",
+            "https://third.test",
+        ];
+        vt.vt_write(lines.join("\r\n").as_bytes());
+        let mut c = Controller::default();
+        c.start(&mut vt, "quick_select", "").unwrap();
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(2));
+
+        let (consumed, effect) = c
+            .key(
+                &mut vt,
+                &json!({"action":"key_press","key":"k","modal_action":"up"}),
+            )
+            .unwrap();
+        assert!(consumed);
+        assert!(effect.copy.is_none() && !effect.paste);
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(1));
+        assert_eq!(c.quick.as_ref().unwrap().input, "");
+        assert_eq!(top(&vt), 4);
+
+        let (consumed, _) = c
+            .key(
+                &mut vt,
+                &json!({"action":"key_press","key":"j","modal_action":"down"}),
+            )
+            .unwrap();
+        assert!(consumed);
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(2));
+
+        let (consumed, _) = c
+            .key(
+                &mut vt,
+                &json!({"action":"key_press","key":"j","modal_action":"down"}),
+            )
+            .unwrap();
+        assert!(consumed);
+        assert_eq!(c.quick.as_ref().unwrap().current, Some(0));
+        assert_eq!(top(&vt), 0);
+
+        let effect = c.modal_action(&mut vt, "accept").unwrap();
+        assert_eq!(effect.copy.as_deref(), Some("https://first.test"));
+        assert!(c.quick.is_none());
+    }
+
     #[test]
     fn quick_select_reuses_labels_and_uppercase_paste() {
         let mut vt = vt();
@@ -841,6 +1253,7 @@ mod tests {
         c.start(&mut vt, "copy_mode", "").unwrap();
         assert_eq!(c.mode(), Some("copy_mode"));
         assert!(c.frozen());
+        assert!(c.copy_active());
         assert_eq!(keys(&mut c, &mut vt, "ggwviwy").copy.as_deref(), Some("beta"));
         assert!(!c.active() && c.copied.as_deref() == Some("beta"));
         c.start(&mut vt, "copy_mode", "").unwrap();
@@ -867,6 +1280,9 @@ mod tests {
         c.start(&mut vt, "copy_mode", "").unwrap();
         c.set_iskeyword("@,48-57,_,192-255,.");
         assert_eq!(keys(&mut c, &mut vt, "ggwyiw").copy.as_deref(), Some("beta.gamma"));
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        c.reset_iskeyword();
+        assert_eq!(keys(&mut c, &mut vt, "ggwyiw").copy.as_deref(), Some("beta"));
         c.start(&mut vt, "copy_mode", "").unwrap();
         keys(&mut c, &mut vt, "ggviw");
         let (_, effect) = c
@@ -915,5 +1331,239 @@ mod tests {
         let at = cell(&frame, label["row"].as_u64().unwrap() as usize,
             label["column"].as_u64().unwrap() as u16).unwrap();
         assert_eq!((at.2.as_str(), at.4.as_str()), (label["label"].as_str().unwrap(), "#ffcc33"));
+    }
+
+    #[test]
+    fn copy_mode_flash_dims_truecolor_rows_keeps_readable_match_contrast_and_restores_on_miss() {
+        fn parse_rgb(hex: &str) -> [u8; 3] {
+            let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap();
+            [(value >> 16) as u8, (value >> 8) as u8, value as u8]
+        }
+        fn contrast(fg: &str, bg: &str) -> f32 {
+            let lum = |hex: &str| {
+                let lin = |c: u8| {
+                    let c = f32::from(c) / 255.;
+                    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+                };
+                let [r, g, b] = parse_rgb(hex);
+                0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+            };
+            let (a, b) = (lum(fg), lum(bg));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        }
+        let cell = |frame: &Frame, row: usize, column: u16| {
+            frame.lines[row].iter().find(|cell| cell.0 == column).cloned().unwrap()
+        };
+
+        let mut vt = graffitty_terminal_core::new_vt(40, 6, 100).unwrap();
+        vt.vt_write(
+            b"\x1b[38;2;255;40;40mneedle\r\n\
+              \x1b[38;2;40;255;40mhaystack\r\n\
+              \x1b[38;2;40;40;255mneedle\x1b[0m\r\n",
+        );
+
+        let original = graffitty_terminal_core::screen::snapshot(&vt, 40, 6, false).unwrap();
+        assert_eq!(cell(&original, 0, 0).3, "#ff2828");
+        assert_eq!(cell(&original, 1, 0).3, "#28ff28");
+        assert_eq!(cell(&original, 2, 0).3, "#2828ff");
+
+        let mut c = Controller::default();
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        keys(&mut c, &mut vt, "s");
+        assert_eq!(c.mode(), Some("search"));
+        assert_eq!(c.view["flash_active"], true);
+
+        // Before typing, every colored row is dimmed to neutral gray with faint flag set.
+        let mut dimmed = graffitty_terminal_core::screen::snapshot(&vt, 40, 6, false).unwrap();
+        let default_bg = dimmed.background.clone();
+        c.decorate(&vt, &mut dimmed, 6);
+        for (row, len) in [(0usize, 6u16), (1, 8), (2, 6)] {
+            for col in 0..len {
+                let ch = cell(&dimmed, row, col);
+                let [r, g, b] = parse_rgb(&ch.3);
+                assert!(r == g && g == b, "row {row} col {col} must dim to neutral gray, got {}", ch.3);
+                assert_eq!(ch.4, default_bg);
+                assert!(ch.5 & 4 != 0, "row {row} col {col} must set faint flag while dimmed");
+            }
+        }
+
+        // Typing "needle" preserves original red/blue ink with readable contrast backing,
+        // keeps nonmatching green text gray, and assigns two distinct jump labels.
+        keys(&mut c, &mut vt, "needle");
+        let mut matches = graffitty_terminal_core::screen::snapshot(&vt, 40, 6, false).unwrap();
+        c.decorate(&vt, &mut matches, 6);
+        for col in 0..6u16 {
+            let red = cell(&matches, 0, col);
+            assert_eq!((red.3.as_str(), red.4.as_str(), red.5 & 4), ("#ff2828", "#12161e", 0));
+            assert!(contrast(&red.3, &red.4) > 4.5, "red match contrast must exceed 4.5");
+
+            let blue = cell(&matches, 2, col);
+            assert_eq!((blue.3.as_str(), blue.4.as_str(), blue.5 & 4), ("#2828ff", "#e6ebf5", 0));
+            assert!(contrast(&blue.3, &blue.4) > 4.5, "dark blue match needs light backing for >4.5 contrast");
+        }
+        for col in 0..8u16 {
+            let hay = cell(&matches, 1, col);
+            let [r, g, b] = parse_rgb(&hay.3);
+            assert!(r == g && g == b && hay.5 & 4 != 0, "nonmatching row 1 must stay dimmed gray");
+        }
+        let labels = c.view["labels"].as_array().unwrap();
+        assert_eq!(labels.len(), 2, "both matches must have jump labels: {labels:?}");
+        let l0 = labels[0]["label"].as_str().unwrap();
+        let l1 = labels[1]["label"].as_str().unwrap();
+        assert_ne!(l0, l1, "jump labels must be distinct");
+        for label in labels {
+            let at = cell(
+                &matches,
+                label["row"].as_u64().unwrap() as usize,
+                label["column"].as_u64().unwrap() as u16,
+            );
+            assert_eq!((at.2.as_str(), at.3.as_str(), at.4.as_str()), (label["label"].as_str().unwrap(), "#000000", "#ffcc33"));
+        }
+
+        // A mismatching character immediately exits Flash and restores all three rows' ANSI colors.
+        keys(&mut c, &mut vt, "!");
+        assert_eq!(c.mode(), Some("copy_mode"));
+        assert_eq!(c.view["flash_active"], false);
+        let mut restored = graffitty_terminal_core::screen::snapshot(&vt, 40, 6, false).unwrap();
+        c.decorate(&vt, &mut restored, 6);
+        for (row, len, expected_fg) in [(0usize, 6u16, "#ff2828"), (1, 8, "#28ff28"), (2, 6, "#2828ff")] {
+            for col in 0..len {
+                let ch = cell(&restored, row, col);
+                assert_eq!((ch.3.as_str(), ch.5 & 4), (expected_fg, 0), "row {row} col {col} must restore original ink");
+            }
+        }
+    }
+
+    #[test]
+    fn godot_copy_mode_hangul_jamo_wordmotion_flash_and_surround_prompts() {
+        fn press(c: &mut Controller, vt: &mut Terminal<'_, '_>, seq: &str) -> Effect {
+            let mut last = Effect::default();
+            for ch in seq.chars() {
+                let (consumed, effect) = c
+                    .key(vt, &json!({"action": "key", "key": ch.to_string()}))
+                    .unwrap();
+                assert!(consumed, "copy-mode key {ch:?} must not leak to the PTY");
+                if effect.copy.is_some() {
+                    last = effect;
+                }
+            }
+            last
+        }
+
+        let mut vt = graffitty_terminal_core::new_vt(40, 6, 100).unwrap();
+        vt.vt_write(b"alpha beta.gamma\r\nsecond line\r\n");
+        let mut c = Controller::default();
+
+        // Hangul layout jamo keys ("ㅏㅛㅛ" -> "kyy") resolve via physical QWERTY positions.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ㅏㅛㅛ").copy.as_deref(), Some("second line"));
+        assert!(!c.active());
+
+        // Reset screen for iskeyword, visual surround, Space wordmotion, Hangul find, Flash, and surround operators.
+        vt.vt_write("\x1bcfoo-bar camelCase 한글 까치 가방\r\nfoo.bar foo+bar\r\n".as_bytes());
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggyiw").copy.as_deref(), Some("foo"));
+
+        c.set_iskeyword("@,48-57,_,192-255,-");
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggviwS\"").copy.as_deref(), Some("\"foo-bar\""));
+        assert!(!c.active());
+
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggviwS(").copy.as_deref(), Some("( foo-bar )"));
+        assert!(!c.active());
+
+        // Escape cancels surround wrapping while keeping the visual selection intact.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggviwS");
+        let (consumed, _) = c.key(&mut vt, &json!({"action": "key", "key": "Escape"})).unwrap();
+        assert!(consumed);
+        assert_eq!(press(&mut c, &mut vt, "y").copy.as_deref(), Some("foo-bar"));
+
+        // Space wordmotion splits configured keywords and camelCase.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "gg wyi w").copy.as_deref(), Some("bar"));
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggw wyi w").copy.as_deref(), Some("Case"));
+
+        // Hangul jamo sequence "ㅎㅎ3ㄹㄱㅍㅑㅈㅛ" ("gg3frviwy") finds r -> 글 -> 까 and copies "까치".
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ㅎㅎ3ㄹㄱㅍㅑㅈㅛ").copy.as_deref(), Some("까치"));
+
+        // Flash s: Hangul commit, two-set continuation reservation, literal punctuation, cancel, miss, and ys.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggs");
+        assert_eq!(c.mode(), Some("search"));
+        assert_eq!(c.view["flash_active"], true);
+        c.text(&mut vt, "한글").unwrap();
+        let (consumed, _) = c.key(&mut vt, &json!({"action": "key", "key": "Enter"})).unwrap();
+        assert!(consumed);
+        assert_eq!(press(&mut c, &mut vt, "viwy").copy.as_deref(), Some("한글"));
+
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggs");
+        c.text(&mut vt, "gk").unwrap();
+        let hangul_labels = c.view["labels"].as_array().unwrap().clone();
+        assert_eq!(hangul_labels.len(), 1);
+        assert_ne!(hangul_labels[0]["label"].as_str().unwrap().to_ascii_lowercase(), "s");
+        c.text(&mut vt, "s").unwrap();
+        c.key(&mut vt, &json!({"action": "key", "key": "Enter"})).unwrap();
+        assert_eq!(press(&mut c, &mut vt, "viwy").copy.as_deref(), Some("한글"));
+
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggs");
+        c.text(&mut vt, "foo.").unwrap();
+        let labels = c.view["labels"].as_array().unwrap().clone();
+        assert_eq!(labels.len(), 1);
+        assert_eq!((labels[0]["row"].as_u64(), labels[0]["column"].as_u64()), (Some(1), Some(4)));
+        let label = labels[0]["label"].as_str().unwrap().to_owned();
+        assert_ne!(label.to_ascii_lowercase(), "b");
+        c.text(&mut vt, &label).unwrap();
+        assert_eq!(c.mode(), Some("copy_mode"));
+        assert_eq!(press(&mut c, &mut vt, "yiW").copy.as_deref(), Some("foo.bar"));
+
+        // Escape cancels s and restores the original cursor; a miss also exits s and restores the cursor.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggs");
+        c.text(&mut vt, "한").unwrap();
+        c.key(&mut vt, &json!({"action": "key", "key": "Escape"})).unwrap();
+        assert_eq!(c.mode(), Some("copy_mode"));
+        assert_eq!(press(&mut c, &mut vt, "yiw").copy.as_deref(), Some("foo-bar"));
+
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggs");
+        c.text(&mut vt, "없").unwrap();
+        assert_eq!(c.mode(), Some("copy_mode"));
+        assert_eq!(c.view["flash_active"], false);
+        assert_eq!(press(&mut c, &mut vt, "yiw").copy.as_deref(), Some("foo-bar"));
+
+        // ys + flash label, ySiw], ySS), cs]{, cst", and VS< tag prompt.
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggys");
+        c.text(&mut vt, "camel").unwrap();
+        let targets = c.view["labels"].as_array().unwrap().clone();
+        assert_eq!(targets.len(), 1);
+        let jump = targets[0]["label"].as_str().unwrap().to_owned();
+        assert_eq!(c.text(&mut vt, &jump).unwrap().copy.as_deref(), Some("foo-bar"));
+
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggySiw]").copy.as_deref(), Some("[foo-bar]"));
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggySS)").copy.as_deref(), Some("(foo-bar camelCase 한글 까치 가방)"));
+
+        vt.vt_write(b"\x1bc[Hello] <em>x</em>\r\n");
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggcs]{").copy.as_deref(), Some("{ Hello }"));
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        assert_eq!(press(&mut c, &mut vt, "ggfxcst\"").copy.as_deref(), Some("\"x\""));
+        c.start(&mut vt, "copy_mode", "").unwrap();
+        press(&mut c, &mut vt, "ggVS<");
+        assert_eq!(c.mode(), Some("search"), "VS< opens a text prompt for tag entry");
+        let tag_effect = c.text(&mut vt, "p class=\"important\">").unwrap();
+        assert_eq!(
+            tag_effect.copy.as_deref(),
+            Some("<p class=\"important\">\n  [Hello] <em>x</em>\n</p>"),
+        );
+        assert!(!c.active());
     }
 }

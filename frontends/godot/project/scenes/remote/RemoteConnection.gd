@@ -92,12 +92,14 @@ var catalog_revision := -1
 var sessions_known := false
 var stops_when_empty := false
 var _selecting_session := -1
+# Replies already buffered behind session_closed. Later traffic must not delay closure.
+var _close_tail := -1
 ## This attachment came from automatic restoration, not a navigation command.
 var session_restored := false
 var namespace_ids := false
 var _mapped_topology_parts := {}
 var _main_view: Dictionary = {}
-const MAIN_ACTIVITY_MSEC := 1000
+static var MAIN_ACTIVITY_MSEC: int = SceneMainFollow.interval_ms()
 var _main_activity_at := -MAIN_ACTIVITY_MSEC
 var _core: RefCounted = ClassDB.instantiate("RemoteClientCore")
 var local_ids: Dictionary[int, int]:
@@ -174,6 +176,7 @@ func connect_shared(options: Dictionary) -> void:
 
 
 func _open() -> void:
+	_close_tail = -1
 	transport_generation += 1
 	_main_view.clear()
 	_subscribed.clear()
@@ -403,13 +406,15 @@ func _process_body(_dt: float) -> void:
 	# which held a tablet at one frame per rendered frame.
 	var receive_deadline := Time.get_ticks_usec() + 2000
 	var received_packets := 0
+	var receiving := socket
 	while socket != null and socket.get_available_packet_count() > 0:
-		if received_packets >= 32 or Time.get_ticks_usec() >= receive_deadline: break
+		if _close_tail == 0 or received_packets >= 32 or Time.get_ticks_usec() >= receive_deadline: break
 		received_packets += 1
 		var packet_started := Time.get_ticks_usec()
 		if socket.has_method("take_native_packet"):
 			var prepared: Dictionary = socket.take_native_packet()
 			if not prepared.is_empty():
+				if _close_tail > 0: _close_tail -= 1
 				if prepared.has("chromium_header"):
 					_receive_chromium(JSON.parse_string(prepared.chromium_header), prepared.data)
 					receive_deadline += Time.get_ticks_usec() - packet_started
@@ -423,6 +428,7 @@ func _process_body(_dt: float) -> void:
 		if scene_decoder != null and not scene_decoder.ready_for_packet():
 			break
 		var packet: PackedByteArray = socket.get_packet()
+		if _close_tail > 0: _close_tail -= 1
 		if socket is SecurePeer and not socket.failure.is_empty():
 			_connection_error(socket.failure)
 			return
@@ -474,6 +480,9 @@ func _process_body(_dt: float) -> void:
 		else:
 			_connection_error(str(decoded.error))
 			return
+	if _close_tail == 0 or (_close_tail > 0 and socket == null):
+		_close_tail = -1
+		_complete_session_close.call_deferred(receiving)
 	_receive_video_datagrams()
 	_acknowledge_chromium()
 
@@ -543,12 +552,17 @@ func _receive_video_datagrams() -> void:
 		_receive_chromium(decoded.header, decoded.payload)
 	# A frame lost beyond repair is acknowledged like one the decoder skipped:
 	# the owner may hold nothing newer, so no later frame would reveal it.
-	#
-	# The next frame's sequence gap then asks for a keyframe.
+	# Request recovery immediately: static pages may never send a later delta.
+	var recover := {}
 	var abandoned: PackedInt64Array = video_datagrams.take_abandoned()
 	for index in range(0, abandoned.size(), 2):
 		var session := int(abandoned[index])
 		_chromium_acks[session] = maxi(_chromium_acks.get(session, 0), int(abandoned[index + 1]))
+		var id := local_id(session)
+		if id in subscriptions: recover[id] = true
+	if not recover.is_empty():
+		_acknowledge_chromium()
+		for id in recover: reset_chromium_video(id)
 
 
 ## One cumulative acknowledgement per session and poll; the server's flow
@@ -644,6 +658,7 @@ func _receive(message: Dictionary) -> void:
 			# Retain the destination, not the previous socket's attachment.
 			if not workspace.is_empty(): preferred_session = workspace
 			workspace = str(message.get("workspace", ""))
+			_core.input_ready(not workspace.is_empty())
 			available_sessions = []
 			catalog_revision = -1
 			sessions_known = false
@@ -697,6 +712,7 @@ func _receive(message: Dictionary) -> void:
 			if not topology.tabs.is_empty(): changed.emit()
 			_restore_session()
 		"session_switched":
+			_close_tail = -1
 			# Save the outgoing view while its workspace and owner IDs still match.
 			session_restored = _selecting_session >= 0
 			session_switching.emit()
@@ -708,6 +724,7 @@ func _receive(message: Dictionary) -> void:
 			session_switch_side = -1.0 if leaving >= 0 and arriving >= 0 and arriving < leaving else 1.0
 			session_reattached = workspace.is_empty() and str(message.workspace) == _shown_session
 			workspace = str(message.workspace)
+			_core.input_selected(not workspace.is_empty())
 			_shown_session = workspace
 			preferred_session = workspace
 			_selecting_session = -1
@@ -724,10 +741,11 @@ func _receive(message: Dictionary) -> void:
 				frontend_generation += 1
 				socket.send_text(JSON.stringify({"type": "frontend_register", "generation": frontend_generation}))
 		"session_closed":
+			_core.input_selected(false)
 			# The shared client batches correlated replies after topology/events.
 			# Drain those acknowledgements before closing the packet queue, so a
 			# successful last-tab transfer cannot lose its own success response.
-			_complete_session_close.call_deferred(socket)
+			_close_tail = socket.get_available_packet_count()
 		"frontend_request":
 			_handle_frontend_request(message)
 		"update":
@@ -772,6 +790,7 @@ func _receive(message: Dictionary) -> void:
 		"ack", "error":
 			if _core.controller_complete(message): return
 			if message.get("request") == null: return
+			_core.input_replied(int(message.request))
 			if int(message.request) == _selecting_session:
 				_selecting_session = -1
 				# A session may close between discovery and selection. Keep the
@@ -842,6 +861,12 @@ func report_main_activity() -> void:
 	if send_action("main_view", -1, view) >= 0: _main_activity_at = now
 
 
+# A catalog may display the last terminal while reconnecting. Its input
+# must never wait in the control queue for a different session.
+func _input_blocked(kind: String) -> bool:
+	return kind in ["key", "text", "paste", "clipboard_reply"] and not _core.accepts_input()
+
+
 func send_action(kind: String, id: int, values: Dictionary = { }) -> int:
 	# Worker completions and GPU fallback requests can arrive after a tab switch.
 	# The owner only accepts scene requests for currently subscribed terminals.
@@ -851,7 +876,7 @@ func send_action(kind: String, id: int, values: Dictionary = { }) -> int:
 		terminal_asset_requests.append({"id": id, "values": values})
 		return -1
 	# Never replay input after reconnect: its delivery may already have happened.
-	if not connected:
+	if not connected or _input_blocked(kind):
 		return -1
 	sequence += 1
 	var message := values.duplicate()
@@ -868,6 +893,8 @@ func send_action(kind: String, id: int, values: Dictionary = { }) -> int:
 	if error != OK:
 		_network_failed(error_string(error))
 		return -1
+	if kind in ["session_switch", "session_new"]:
+		_core.input_switching(sequence)
 	return sequence
 
 
@@ -889,7 +916,7 @@ func send_key(id: int, event: InputEventKey) -> int:
 
 
 func send_input(id: int, data: PackedByteArray) -> void:
-	if not connected:
+	if not connected or not _core.accepts_input():
 		return
 	# Split large pastes, preserving order, without JSON/base64 expansion.
 	for start in range(0, data.size(), 65536):
@@ -1085,9 +1112,10 @@ func _restore_session() -> void:
 func request_action(kind: String, values: Dictionary = {}, timeout_msec: int = 10000) -> Dictionary:
 	var generation := transport_generation
 	var unavailable := {"type": "error", "code": "owner_unavailable", "message": "Session owner disconnected or timed out"}
+	if _input_blocked(kind): return unavailable
 	# Carried controls can be displayed before the destination session attaches.
 	# Keep their explicit UI actions pending until discovery/selection completes.
-	if url.begins_with("ws") and workspace.is_empty() and kind not in ["session_new", "session_switch", "session_rename", "session_kill", "resource_subscription", "font_asset", "controller_rpc", "storage_retry"]:
+	if url.begins_with("ws") and workspace.is_empty() and kind not in ["session_new", "session_switch", "session_rename", "session_kill", "resource_subscription", "font_asset", "controller_rpc", "storage_retry", "checkpoint_info", "checkpoint_save", "checkpoint_restore"]:
 		var selection_deadline := Time.get_ticks_msec() + timeout_msec
 		while generation == transport_generation and connected and workspace.is_empty() and (not sessions_known or _selecting_session >= 0) and Time.get_ticks_msec() < selection_deadline:
 			await get_tree().process_frame
@@ -1150,7 +1178,7 @@ func remote_call(id: int, method: String, params: Dictionary, canceled: Callable
 		replies[int(message.get("request", -1))] = message
 	acknowledged.connect(receive)
 	var request := send_action("rpc", id, { "method": method, "params": map_graph(params, false) })
-	var deadline := Time.get_ticks_msec() + (65000 if method == "dictation.transcribe" else (35000 if method in ["internal.terminal.demo_type", "terminal.press"] else 10000))
+	var deadline := Time.get_ticks_msec() + (35000 if method in ["internal.terminal.demo_type", "terminal.press"] else 10000)
 	while (
 		request >= 0 and connected and not replies.has(request) and Time.get_ticks_msec() < deadline
 		and not (canceled.is_valid() and canceled.call())
@@ -1292,17 +1320,6 @@ func dictation_stream(id: int, job: String, offset: int, audio: PackedByteArray)
 	if socket.send(Protocol.pack({"type":"rpc", "session":wire_id(id), "request":sequence,
 		"method":"dictation.live.append", "params":{"job":job,"offset":offset}}, audio)) != OK: return -1
 	return sequence
-
-func dictation_upload(id: int, job: String, audio: PackedByteArray, canceled: Callable) -> bool:
-	# Each binary packet stays below the protocol limit. One frame between chunks
-	# keeps large uploads from starving keyboard and terminal traffic.
-	for offset in range(0, audio.size(), 65536):
-		if not connected or canceled.call(): return false
-		sequence += 1
-		if socket.send(Protocol.pack({"type":"rpc", "session":wire_id(id), "request":sequence,
-			"method":"dictation.append", "params":{"job":job,"offset":offset}}, audio.slice(offset, offset+65536))) != OK: return false
-		await get_tree().process_frame
-	return true
 
 func set_chromium_viewports(sizes: Dictionary) -> void:
 	chromium_viewports = sizes.duplicate()

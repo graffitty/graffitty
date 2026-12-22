@@ -947,7 +947,8 @@ mod tests {
             }]
         );
     }
-    fn navigation_flick(g: &mut TouchNavigation, start: i64, contacts: i32) {
+    fn navigation_flick(g: &mut TouchNavigation, start: i64, contacts: i32) -> Vec2 {
+        let mut travel = Vec2::ZERO;
         let origin = |id| Vec2::new(id as f32 * 30., 100.);
         for id in 0..contacts {
             g.handle(
@@ -967,7 +968,10 @@ mod tests {
                     },
                     start + elapsed,
                 );
-                assert!(actions.iter().all(|a| matches!(a, Action::Scroll { .. })));
+                for action in actions {
+                    let Action::Scroll { delta, .. } = action else { panic!("drag produced a non-scroll action") };
+                    travel += delta;
+                }
             }
         }
         for id in 0..contacts {
@@ -979,6 +983,7 @@ mod tests {
                 start + 80,
             );
         }
+        travel
     }
 
     #[test]
@@ -986,10 +991,12 @@ mod tests {
         for contacts in [1, 3] {
             let mut g = TouchNavigation::default();
             g.set_drag_scroll(contacts == 1);
-            navigation_flick(&mut g, 0, contacts);
+            let travel = navigation_flick(&mut g, 0, contacts);
+            assert!((travel - Vec2::Y * 80.).length() < 0.01);
             let single = g.scroll.velocity().y;
             assert!(single > 900. && single < 1300., "{single}");
-            navigation_flick(&mut g, 180, contacts);
+            let boosted = navigation_flick(&mut g, 180, contacts);
+            assert!((boosted - travel).length() < 0.01, "only momentum accelerates");
             // Chromium's booster adds the gliding flick's launch velocity.
             assert!((g.scroll.velocity().y - 2. * single).abs() < 1., "{}", g.scroll.velocity());
             g.cancel();
@@ -1169,5 +1176,223 @@ mod tests {
             x
         }
         assert!((run(8) - run(33)).abs() < 0.01);
+    }
+    fn left_button(pressed: bool, position: Vec2, double: bool) -> Action {
+        Action::Button { button: Button::Left, pressed, position, double, canceled: false, held: pressed }
+    }
+    #[test]
+    fn a_jittery_terminal_tap_clicks_one_cell_and_a_quick_second_drag_selects_to_the_lift() {
+        let mut g = TouchNavigation::default();
+        g.set_drag_scroll(true);
+        let start = Vec2::new(50., 60.);
+        assert!(g.handle(Contact::Down { id: 0, position: start }, 0).1.is_empty());
+        for (now, x, y) in [(30, 54., 60.), (60, 46., 63.), (90, 52., 56.)] {
+            assert!(g.handle(Contact::Move { id: 0, position: Vec2::new(x, y) }, now).1.is_empty());
+            assert!(g.advance(now).is_empty());
+        }
+        assert!(g.advance(130).is_empty());
+        assert_eq!(g.handle(Contact::Up { id: 0, position: Vec2::new(55., 64.) }, 180).1,
+            [left_button(true, start, false), left_button(false, start, false)]);
+        let next = Vec2::new(52., 61.);
+        let end = Vec2::new(110., 100.);
+        let mut events = g.handle(Contact::Down { id: 0, position: next }, 280).1;
+        events.extend(g.handle(Contact::Move { id: 0, position: Vec2::splat(90.) }, 310).1);
+        events.extend(g.handle(Contact::Up { id: 0, position: end }, 350).1);
+        assert_eq!(events, [
+            left_button(true, next, true),
+            Action::Motion { position: end, relative: end - next },
+            left_button(false, end, false),
+        ]);
+    }
+
+    #[test]
+    fn lifting_after_a_missed_long_press_timer_neither_clicks_nor_arms_selection() {
+        let mut g = TouchNavigation::default();
+        g.set_drag_scroll(true);
+        let position = Vec2::new(50., 60.);
+        assert!(g.handle(Contact::Down { id: 0, position }, 0).1.is_empty());
+        assert!(g.handle(Contact::Up { id: 0, position }, 600).1.is_empty());
+        assert!(g.handle(Contact::Down { id: 0, position }, 650).1.is_empty());
+        let delta = Vec2::Y * 60.;
+        assert_eq!(g.handle(Contact::Move { id: 0, position: position + delta }, 800).1,
+            [Action::Scroll { anchor: position, delta, stage: ScrollStage::Began }]);
+    }
+
+    #[test]
+    fn a_tap_off_a_terminal_clicks_once_and_a_nearby_second_tap_doubles() {
+        let mut g = TouchNavigation::default();
+        let first = Vec2::new(100., 100.);
+        let mut out = g.handle(Contact::Down { id: 0, position: first }, 0).1;
+        out.extend(g.handle(Contact::Up { id: 0, position: first }, 40).1);
+        assert_eq!(out, [left_button(true, first, false), left_button(false, first, false)]);
+        assert!(g.advance(100).is_empty());
+        let second = Vec2::new(110., 100.);
+        let mut out = g.handle(Contact::Down { id: 1, position: second }, 200).1;
+        out.extend(g.handle(Contact::Up { id: 1, position: second }, 240).1);
+        // Only the press carries the repeat.
+        assert_eq!(out, [left_button(true, second, true), left_button(false, second, false)]);
+        // Past the repeat window, or too far away, a tap is a fresh click.
+        for (start, position) in [(1000, second), (1100, Vec2::new(200., 100.))] {
+            let mut out = g.handle(Contact::Down { id: 2, position }, start).1;
+            out.extend(g.handle(Contact::Up { id: 2, position }, start + 40).1);
+            assert_eq!(out, [left_button(true, position, false), left_button(false, position, false)]);
+        }
+    }
+    #[test]
+    fn two_workspace_fingers_never_click_and_a_parallel_drag_only_pans() {
+        let mut g = TouchNavigation::default();
+        // A two-finger tap: the second finger cancels the pending press.
+        let mut out = g.handle(Contact::Down { id: 0, position: Vec2::new(100., 100.) }, 0).1;
+        out.extend(g.handle(Contact::Down { id: 1, position: Vec2::new(200., 100.) }, 20).1);
+        out.extend(g.handle(Contact::Up { id: 0, position: Vec2::new(100., 100.) }, 60).1);
+        out.extend(g.handle(Contact::Up { id: 1, position: Vec2::new(200., 100.) }, 70).1);
+        assert_eq!(out, [Action::Canceled]);
+        // It arms no double click for a tap right after it.
+        let at = Vec2::new(100., 100.);
+        let mut out = g.handle(Contact::Down { id: 2, position: at }, 100).1;
+        out.extend(g.handle(Contact::Up { id: 2, position: at }, 140).1);
+        assert_eq!(out, [left_button(true, at, false), left_button(false, at, false)]);
+        // Fingers moving together pan the workspace without zooming it.
+        g.handle(Contact::Down { id: 3, position: Vec2::new(100., 100.) }, 1000);
+        assert_eq!(g.handle(Contact::Down { id: 4, position: Vec2::new(200., 100.) }, 1000).1, [Action::Canceled]);
+        assert!(g.advance(1000 + SCROLL_GRACE_MS).is_empty());
+        assert!(g.navigating());
+        let (mut zoom, mut pan) = (1f32, Vec2::ZERO);
+        for step in 1..=3 {
+            for id in [3, 4] {
+                let x = if id == 3 { 100. } else { 200. };
+                let position = Vec2::new(x, 100. + 10. * step as f32);
+                for action in g.handle(Contact::Move { id, position }, 1120 + step * 16 + id as i64).1 {
+                    match action {
+                        Action::Pinch { previous, center, factor } => {
+                            zoom *= factor;
+                            pan += center - previous;
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                }
+            }
+        }
+        assert!((zoom - 1.).abs() < 1e-4, "{zoom}");
+        assert!(pan.distance(Vec2::new(0., 30.)) < 1e-3, "{pan}");
+        let mut out = g.handle(Contact::Up { id: 3, position: Vec2::new(100., 130.) }, 1200).1;
+        out.extend(g.handle(Contact::Up { id: 4, position: Vec2::new(200., 130.) }, 1210).1);
+        out.extend(g.advance(1500));
+        assert!(out.is_empty(), "{out:?}");
+    }
+    /// One finger on a divider or dock edge, where it does not scroll.
+    fn divider_drag(g: &mut TouchNavigation, start: i64) -> Vec<Action> {
+        let end = Vec2::new(320., 300.);
+        let mut out = g.handle(Contact::Down { id: 5, position: Vec2::new(200., 300.) }, start).1;
+        out.extend(g.advance(start + PINCH_GRACE_MS));
+        out.extend(g.handle(Contact::Move { id: 5, position: Vec2::new(260., 300.) }, start + 150).1);
+        out.extend(g.handle(Contact::Move { id: 5, position: end }, start + 200).1);
+        out.extend(g.handle(Contact::Up { id: 5, position: end }, start + 250).1);
+        out
+    }
+    #[test]
+    fn a_pointer_resize_after_earlier_gestures_presses_drags_and_commits() {
+        let resize = vec![
+            left_button(true, Vec2::new(200., 300.), false),
+            Action::Motion { position: Vec2::new(260., 300.), relative: Vec2::new(60., 0.) },
+            Action::Motion { position: Vec2::new(320., 300.), relative: Vec2::new(60., 0.) },
+            left_button(false, Vec2::new(320., 300.), false),
+        ];
+        let mut g = TouchNavigation::default();
+        assert_eq!(divider_drag(&mut g, 0), resize);
+        // A terminal scroll that focus loss cancels.
+        g.set_drag_scroll(true);
+        g.handle(Contact::Down { id: 0, position: Vec2::ZERO }, 1000);
+        g.handle(Contact::Move { id: 0, position: Vec2::new(0., 30.) }, 1030);
+        g.advance(1000 + MOVING_GRACE_MS);
+        assert!(g.scrolling());
+        g.cancel();
+        g.set_drag_scroll(false);
+        assert_eq!(divider_drag(&mut g, 2000), resize);
+        // A long press on a terminal, which became a right click.
+        g.set_drag_scroll(true);
+        g.handle(Contact::Down { id: 0, position: Vec2::new(50., 50.) }, 3000);
+        g.advance(3000 + HOLD_MS);
+        assert!(g.long_pressed());
+        g.handle(Contact::Up { id: 0, position: Vec2::new(50., 50.) }, 3000 + HOLD_MS + 20);
+        g.set_drag_scroll(false);
+        assert_eq!(divider_drag(&mut g, 5000), resize);
+        // A pinch whose fingers lifted one at a time.
+        g.handle(Contact::Down { id: 0, position: Vec2::new(100., 100.) }, 6000);
+        g.handle(Contact::Down { id: 1, position: Vec2::new(200., 100.) }, 6010);
+        g.advance(6010 + SCROLL_GRACE_MS);
+        assert!(g.navigating());
+        g.handle(Contact::Move { id: 1, position: Vec2::new(260., 100.) }, 6200);
+        g.handle(Contact::Up { id: 1, position: Vec2::new(260., 100.) }, 6300);
+        g.handle(Contact::Up { id: 0, position: Vec2::new(100., 100.) }, 6310);
+        assert!(g.fingers().is_empty() && !g.held());
+        assert_eq!(divider_drag(&mut g, 7000), resize);
+    }
+    #[test]
+    fn a_lift_carrying_the_last_movement_never_clicks_where_the_finger_landed() {
+        // Off a terminal: a short drag that ends where the finger lifted.
+        let mut g = TouchNavigation::default();
+        let end = Vec2::new(30., 0.);
+        let mut out = g.handle(Contact::Down { id: 0, position: Vec2::ZERO }, 0).1;
+        out.extend(g.handle(Contact::Up { id: 0, position: end }, 40).1);
+        assert_eq!(
+            out,
+            [left_button(true, Vec2::ZERO, false), Action::Motion { position: end, relative: end }, left_button(false, end, false)]
+        );
+        // On a terminal: a scroll, never a press.
+        let mut g = TouchNavigation::default();
+        g.set_drag_scroll(true);
+        let mut out = g.handle(Contact::Down { id: 0, position: Vec2::ZERO }, 0).1;
+        out.extend(g.handle(Contact::Up { id: 0, position: Vec2::new(0., 30.) }, 40).1);
+        for frame in 1..1000 {
+            out.extend(g.advance(40 + frame * 16));
+        }
+        assert!(!out.iter().any(|a| matches!(a, Action::Button { .. })), "{out:?}");
+        assert_eq!(
+            out.first(),
+            Some(&Action::Scroll { anchor: Vec2::ZERO, delta: Vec2::new(0., 30.), stage: ScrollStage::Began })
+        );
+        let seen = stages(&out);
+        assert_eq!(seen.iter().filter(|stage| **stage == ScrollStage::Ended).count(), 1);
+        assert_eq!(seen.last(), Some(&ScrollStage::Ended));
+    }
+    #[test]
+    fn a_lone_list_contact_stays_with_the_list_then_a_workspace_tap_clicks_once() {
+        let mut arena = TouchArena::default();
+        // Scroll the list, then tap it: the list owns every event.
+        let list = [
+            down(0, 10.),
+            Contact::Move { id: 0, position: Vec2::new(10., -60.) },
+            Contact::Up { id: 0, position: Vec2::new(10., -60.) },
+            down(1, 10.),
+            Contact::Up { id: 1, position: Vec2::new(10., 0.) },
+        ];
+        for (step, event) in list.into_iter().enumerate() {
+            assert_eq!(arena.handle(event, Zone::Yielding, step as i64 * 40), Routed::default());
+        }
+        let at = Vec2::new(300., 0.);
+        let routed = arena.handle(down(2, 300.), Zone::Workspace, 300);
+        assert!(routed.workspace && routed.yielded.is_empty() && routed.actions.is_empty());
+        let routed = arena.handle(Contact::Up { id: 2, position: at }, Zone::Workspace, 340);
+        assert_eq!(routed.actions, [left_button(true, at, false), left_button(false, at, false)]);
+        assert!(arena.gesture.fingers().is_empty());
+    }
+    #[test]
+    fn a_platform_cancel_also_drops_surface_contacts() {
+        let mut arena = TouchArena::default();
+        arena.handle(down(0, 500.), Zone::Exclusive, 0);
+        arena.handle(down(1, 300.), Zone::Workspace, 10);
+        assert_eq!(
+            arena.handle(Contact::Cancel, Zone::Workspace, 20),
+            Routed { workspace: true, actions: vec![Action::Canceled], yielded: vec![] }
+        );
+        // A late release of the canceled control contact goes nowhere.
+        assert_eq!(arena.handle(Contact::Up { id: 0, position: Vec2::new(500., 0.) }, Zone::Workspace, 30), Routed::default());
+        // The next contact is first again, so it carries the emulated mouse.
+        arena.handle(down(2, 10.), Zone::Yielding, 40);
+        assert_eq!(
+            arena.handle(down(3, 300.), Zone::Workspace, 50).yielded,
+            [Yielded { id: 2, position: Vec2::new(10., 0.), mouse: true }]
+        );
     }
 }

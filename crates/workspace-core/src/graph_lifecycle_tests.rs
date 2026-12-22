@@ -4,7 +4,8 @@ fn fixture(provider: &str) -> Graph {
     let mut graph = Graph::default();
     for id in [1, 2] {
         graph.add(id, "Agent".into());
-        graph.dispatch(id, "agent.event", &json!({"provider":provider,"event":"SessionStart","pid":id,"session_id":format!("session-{id}")})).unwrap();
+        let transport = if provider == "antigravity" { "inbox" } else { "native" };
+        graph.dispatch(id, "agent.event", &json!({"provider":provider,"event":"SessionStart","pid":id,"transport":transport,"session_id":format!("session-{id}")})).unwrap();
     }
     for output in ["waiting", "error", "turn_completed"] {
         graph.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","from_port":output})).unwrap();
@@ -38,7 +39,7 @@ fn codex_osc_clears_busy_without_emitting_a_turn_completion() {
 
 #[test]
 fn every_provider_has_ordered_distinct_lifecycle_ports() {
-    for provider in ["claude", "codex", "pi", "opencode"] {
+    for provider in ["claude", "codex", "pi", "opencode", "antigravity"] {
         let graph = fixture(provider);
         let outputs = ports(&graph.nodes["t1"], true);
         assert_eq!(outputs.iter().map(|p| string(p, "id")).collect::<Vec<_>>(),
@@ -52,7 +53,7 @@ fn every_provider_has_ordered_distinct_lifecycle_ports() {
 
 #[test]
 fn waiting_is_transition_triggered_and_errors_are_not_completions() {
-    for provider in ["claude", "codex", "pi", "opencode"] {
+    for provider in ["claude", "codex", "pi", "opencode", "antigravity"] {
         let mut graph = fixture(provider);
         for event in ["PermissionRequest", "AwaitingInput", "PreToolUse", "AwaitingInput"] {
             graph.dispatch(1, "agent.event", &json!({"provider":provider,"event":event})).unwrap();
@@ -290,4 +291,107 @@ fn delayed_codex_failures_charge_the_routed_turn_even_after_a_retry() {
     graph.observe_agent(1, &scan);
     assert_eq!(graph.queues["t2"][2]["run_id"], b);
     assert_eq!((graph.runs[&a], graph.runs[&b]), (2, 2));
+}
+
+fn agy_event(graph: &mut Graph, id: u64, event: &str, fields: Value) -> Result<Value> {
+    let mut params = json!({"provider":"antigravity","event":event,"session_id":format!("session-{id}")});
+    params.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    graph.dispatch(id, "agent.event", &params)
+}
+
+#[test]
+fn antigravity_start_requires_an_explicit_session_and_inbox() {
+    let mut graph = Graph::default();
+    graph.add(1, "Agent".into());
+    for fields in [json!({}), json!({"transport":"native"}), json!({"transport":"inbox","session_id":null}),
+        json!({"transport":"inbox","session_id":""}), json!({"transport":"inbox","kind":"custom"})] {
+        assert!(agy_event(&mut graph, 1, "SessionStart", fields.clone()).is_err(), "{fields}");
+        assert_eq!(graph.nodes["t1"]["provider"], "shell");
+    }
+    let reply = agy_event(&mut graph, 1, "SessionStart", json!({"transport":"inbox","pid":1})).unwrap();
+    assert_eq!(reply["transport"], "inbox");
+    assert_eq!(graph.nodes["t1"]["kind"], "agent");
+    assert_eq!(graph.nodes["t1"]["status"], "idle");
+}
+
+#[test]
+fn antigravity_acks_a_message_and_completes_its_run_with_the_exact_response() {
+    let mut graph = fixture("antigravity");
+    graph.dispatch(2, "graph.connect", &json!({"from":"t2","to":"t1","send":true})).unwrap();
+    let sent = graph.dispatch(2, "graph.send", &json!({"to":"t1","text":"review"})).unwrap();
+    let inbox = graph.dispatch(1, "graph.inbox", &json!({})).unwrap();
+    let event = &inbox["events"][0];
+    assert_eq!(event["event_id"], sent["event_id"]);
+    assert_eq!(event["source_agent"], "Antigravity");
+    let prompt = json!({"prompt":message_prompt(event)});
+    agy_event(&mut graph, 1, "UserPromptSubmit", prompt.clone()).unwrap();
+    assert_eq!(graph.nodes["t1"]["status"], "busy");
+    assert_eq!(graph.nodes["t1"]["run_id"], sent["run_id"]);
+    assert_eq!(graph.queues["t1"].len(), 1, "only the wrapper's ack removes the message");
+    graph.dispatch(1, "graph.ack", &json!({"event_id":event["event_id"]})).unwrap();
+    assert!(graph.queues["t1"].is_empty());
+
+    let response = "  Reviewed.\n\n```rust\nlet x = 1;\n```\n";
+    let stop = json!({"text":response,"completion_id":"turn-1","outcome":"completed"});
+    for _ in 0..2 { agy_event(&mut graph, 1, "Stop", stop.clone()).unwrap(); }
+    assert_eq!(graph.nodes["t1"]["status"], "idle");
+    assert_eq!(graph.nodes["t1"]["attention"]["kind"], "completed");
+    assert_eq!(graph.queues["t2"].len(), 1, "a repeated Stop is one completion");
+    let done = &graph.queues["t2"][0];
+    assert_eq!((&done["type"], &done["text"], &done["run_id"]),
+        (&json!("turn.completed"), &json!(response), &sent["run_id"]));
+    assert_eq!(done["sessions"][0]["provider"], "antigravity");
+    assert_eq!(done["sessions"][0]["id"], "session-1");
+
+    // The same reply to a new prompt is a new turn.
+    agy_event(&mut graph, 1, "UserPromptSubmit", json!({"prompt":"again"})).unwrap();
+    agy_event(&mut graph, 1, "Stop", json!({"text":response,"completion_id":"turn-2"})).unwrap();
+    assert_eq!(graph.queues["t2"].len(), 2);
+    assert_ne!(graph.queues["t2"][1]["run_id"], sent["run_id"]);
+}
+
+#[test]
+fn antigravity_osc_status_joins_hooks_without_duplicate_outputs() {
+    let mut graph = fixture("antigravity");
+    let report = |state| json!({"app":"antigravity","state":state});
+    agy_event(&mut graph, 1, "UserPromptSubmit", json!({"prompt":"go"})).unwrap();
+    graph.observe_program_status(1, Some(&report("working")));
+    graph.observe_program_status(1, Some(&report("blocked")));
+    assert_eq!(graph.nodes["t1"]["status"], "waiting");
+    agy_event(&mut graph, 1, "PermissionRequest", json!({})).unwrap();
+    assert_eq!(graph.queues["t2"].len(), 1);
+    assert_eq!(graph.queues["t2"][0]["source_port"], "waiting");
+    graph.observe_program_status(1, Some(&report("working")));
+    // The program can report idle just before the wrapper sends the response.
+    graph.observe_program_status(1, Some(&report("idle")));
+    assert_eq!(graph.nodes["t1"]["status"], "idle");
+    assert_eq!(graph.queues["t2"].len(), 1, "a status report has no response to deliver");
+    agy_event(&mut graph, 1, "Stop", json!({"text":"done","completion_id":"turn-1"})).unwrap();
+    assert_eq!(graph.queues["t2"].len(), 2);
+    assert_eq!(graph.queues["t2"][1]["source_port"], "turn_completed");
+}
+
+#[test]
+fn antigravity_registration_survives_scans_and_rejects_other_conversations() {
+    let mut graph = fixture("antigravity");
+    graph.dispatch(2, "graph.connect", &json!({"from":"t2","to":"t1","send":true})).unwrap();
+    graph.dispatch(2, "graph.send", &json!({"to":"t1","text":"queued"})).unwrap();
+    for scan in [json!({"provider":"shell","status":"unintegrated"}), json!({"status":"offline"}),
+        json!({"provider":"antigravity","pid":1,"status":"unknown"})] {
+        graph.observe_agent(1, &scan);
+        assert_eq!(graph.nodes["t1"]["transport"], "inbox");
+        assert_eq!(graph.nodes["t1"]["status"], "idle");
+    }
+    // The shared server keeps the environment of the pane that started it.
+    assert!(agy_event(&mut graph, 1, "Stop",
+        json!({"session_id":"elsewhere","detached":true,"text":"not ours"})).is_err());
+    assert_eq!(graph.nodes["t1"]["session_id"], "session-1");
+    // Registering again after a lost reply keeps the queue; a new conversation clears it.
+    let start = json!({"transport":"inbox","pid":1});
+    agy_event(&mut graph, 1, "SessionStart", start.clone()).unwrap();
+    assert_eq!(graph.queues["t1"].len(), 1);
+    agy_event(&mut graph, 1, "SessionStart", json!({"transport":"inbox","pid":1,"session_id":"next"})).unwrap();
+    assert!(graph.queues.get("t1").is_none_or(Vec::is_empty));
+    agy_event(&mut graph, 1, "SessionEnd", json!({"session_id":"next"})).unwrap();
+    assert_eq!(graph.nodes["t1"]["status"], "offline");
 }

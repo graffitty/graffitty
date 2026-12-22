@@ -191,6 +191,10 @@ class LastSessionShutdownTests(unittest.TestCase):
             self.assertEqual([p["id"] for p in first.sync()["panes"]], [tab])
             first.action("close", tab)
             first.until(lambda m: m.get("type") == "session_closed")
+            # A delayed request must not reach the surviving session.
+            first.send({"type": "history", "session": sibling["id"], "request": 901})
+            rejected = first.until(lambda m: m.get("request") == 901)
+            self.assertEqual(rejected["error"]["code"], "no_session")
             self.assertEqual([s["name"] for s in json.loads(self.cli(owner, "session", "list", "--json"))], ["B"])
             # A detached live pane keeps the daemon alive without observers.
             time.sleep(.2)
@@ -219,6 +223,80 @@ class LastSessionShutdownTests(unittest.TestCase):
             finally:
                 peer.socket.close()
             self.assert_stopped(owner, panes)
+
+    def test_detached_session_retains_canonical_layout_modes_rect_and_shell_across_reconnect(self):
+        with self.owner() as owner, contextlib.ExitStack() as stack:
+            first = Peer(owner.local, "main")
+            stack.callback(first.socket.close)
+            self.assertTrue(first.topology.get("authoritative_layout"))
+            pane = first.topology["panes"][0]
+            self.assertGreater(pane["pid"], 0)
+            self.watch_panes(owner, [pane])
+            tab = pane["tab"]
+            state = first.topology["workspace_state"]
+            initial_revision = state["revision"]
+            layout = json.loads(json.dumps(state["layout"]["tabs"][str(tab)]))
+            layout["enabled"] = False
+            layout["physics"] = False
+            layout["windows"][0]["rect"] = [123.0, 145.0, 640.0, 380.0]
+
+            reply = first.action(
+                "workspace_edit",
+                expected_revision=initial_revision,
+                edit={"op": "tab", "tab": tab, "layout": layout, "settings": None},
+            )
+            self.assertEqual(reply["type"], "ack", reply)
+            stale = first.action(
+                "workspace_edit",
+                expected_revision=initial_revision,
+                edit={"op": "tab", "tab": tab, "layout": layout, "settings": None},
+            )
+            self.assertEqual(stale["type"], "error", stale)
+
+            def wait_marker(client, marker):
+                deadline = time.monotonic() + 10
+                while True:
+                    client.send({"type": "history", "session": pane["id"]})
+                    text = client.until(lambda m: m.get("type") == "history")["text"]
+                    if marker in text:
+                        return text
+                    self.assertLess(time.monotonic(), deadline, f"{marker} missing from history")
+                    time.sleep(.02)
+
+            first_cmd = (
+                "Write-Output ('OWNER_FIRST_' + 'MARKER')\r"
+                if os.name == "nt"
+                else "printf 'OWNER_%s_MARKER\\n' FIRST\n"
+            )
+            self.assertEqual(first.action("text", pane["id"], text=first_cmd)["type"], "ack")
+            wait_marker(first, "OWNER_FIRST_MARKER")
+            first.socket.close()
+
+            time.sleep(.2)
+            self.assertIsNone(owner.process.poll())
+
+            again = Peer(owner.local, "main")
+            stack.callback(again.socket.close)
+            self.assertTrue(again.topology.get("authoritative_layout"))
+            self.assertEqual(again.topology["panes"][0]["pid"], pane["pid"])
+            self.assertEqual(again.topology["panes"][0]["id"], pane["id"])
+            saved = again.topology["workspace_state"]["layout"]["tabs"][str(tab)]
+            self.assertFalse(saved["enabled"])
+            self.assertFalse(saved["physics"])
+            self.assertEqual(saved["windows"][0]["rect"], [123.0, 145.0, 640.0, 380.0])
+            wait_marker(again, "OWNER_FIRST_MARKER")
+
+            second_cmd = (
+                "Write-Output ('OWNER_SECOND_' + 'MARKER')\r"
+                if os.name == "nt"
+                else "printf 'OWNER_%s_MARKER\\n' SECOND\n"
+            )
+            self.assertEqual(again.action("text", pane["id"], text=second_cmd)["type"], "ack")
+            wait_marker(again, "OWNER_SECOND_MARKER")
+            again.socket.close()
+
+            self.cli(owner, "session", "kill", "-t", "main")
+            self.assert_stopped(owner, [pane])
 
 
 if __name__ == "__main__":

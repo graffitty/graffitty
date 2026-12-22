@@ -1,4 +1,4 @@
-# Graffitty Terminal Emulator
+# Graffitty (Graph TTY)
 
 <p align="center">
   <img width="1920" height="768" alt="graffitty-wide-1mb" src="https://github.com/user-attachments/assets/14a92c6d-c0de-4b4c-9fe7-ab058b714779" />
@@ -9,27 +9,40 @@
 </p>
 
 
-Wide terminal workspace with graph-based agent orchestration.
+Graffitty takes its name from Graph Terminal. It’s a wide terminal workspace with graph-based agent orchestration.
 
 [main-demo-github.webm](https://github.com/user-attachments/assets/13afc461-ac6b-46b1-a795-aa307b60efa7)
 
 - **Tiling window manager, and wide workspace**: the main view is tiled, but zoom out to use floating windows to stash or organize them however you like
 - **Truly cross-platform**: Supports Windows, Linux, macOS, Android, and iOS. Use all machines you have to run agents and view them on mobile.
 - **Remote workspace**: Any PC or mobile client can attach to remote computers
-- **Chromium**: Let agents use Chromium, and see them in an **actual** Chromium window
+- **Chromium**: Watch and interact with the same browser your agents are using, directly inside your workspace.
 - **Graph-based agent orchestration**: connect agents based on events, not their own memory. The graph protocol allows you to send signals to any terminal
 - **Custom 3D background**: Use [bistro-world](https://github.com/graffitty/bistro-world) or make any 3D world like that on your own
 - **Resource monitor**: every terminal shows CPU, RAM usage
 
+## Why Graffitty?
+
+In *Iron Man*, Tony Stark asks JARVIS to visualize his ideas across a vast holographic workspace. In 2027, AI can already do much of that visualization for us. Graffitty gives us the workspace to spread out the results, connect AI agents visually, and direct them by touch or voice.
+
+## Architecture
+
+- **Rust** keeps terminal sessions running and routes messages between agents.
+- **GPUI + wgpu** render the workspace on desktop and mobile.
+- **Bevy + Lua** power 3D worlds like [Bistro](https://github.com/graffitty/bistro-world).
+- **Chromium** displays web pages alongside terminals.
+
 ## Install
 
-### Linux & macOS
+### macOS & Linux
 
 ```sh
 curl -fsSL https://graffitty.com/install.sh | sh
 ```
 
-Installs to `~/.local/share/graffitty` on Linux and `/Applications/Graffitty.app` on macOS.
+Installs to `/Applications/Graffitty.app` on macOS and `~/.local/share/graffitty` on Linux.
+
+On macOS, you can also install Graffitty using the DMG from [Releases](https://github.com/graffitty/graffitty/releases/latest).
 
 ### Windows
 
@@ -37,7 +50,7 @@ Installs to `~/.local/share/graffitty` on Linux and `/Applications/Graffitty.app
 powershell -c "irm https://graffitty.com/install.ps1 | iex"
 ```
 
-Installs to `%LOCALAPPDATA%\Programs\Graffitty`.
+Installs versioned releases under `%USERPROFILE%\.graffitty\packages\standalone\releases\<version>-<unique>` and links `%LOCALAPPDATA%\Programs\Graffitty` as the stable path.
 
 ### Update
 
@@ -45,17 +58,17 @@ Installs to `%LOCALAPPDATA%\Programs\Graffitty`.
 gft self update
 ```
 
+Updates the running server and reopens windows while terminals keep running. Use `gft self update --install-only` to switch later.
+
 ### Android
 
 Download the APK from [Releases](https://github.com/graffitty/graffitty/releases).
 
 ### iOS
 
-1. Download the unsigned IPA from [Releases](https://github.com/graffitty/graffitty/releases).
-2. Connect your iPhone or iPad by USB to a Mac, Linux PC or Windows PC. Trust the computer when prompted, then use [iLoader](https://iloader.app/) to sign and install the IPA with your Apple ID.
-3. On the device, enable **Settings → Privacy & Security → Developer Mode** and trust your Apple ID under **Settings → General → VPN & Device Management**.
-
-With a free Apple ID, re-sign and reinstall every **7 days**.
+1. Install [TestFlight](https://apps.apple.com/app/testflight/id899247664) on your iPhone or iPad.
+2. Open the [Graffitty invitation](https://testflight.apple.com/join/bhMwkkEg) on that device. Tap **Accept**, then **Install**.
+3. If TestFlight asks for a code, skip the prompt and [open the invitation again](https://testflight.apple.com/join/bhMwkkEg).
 
 ### Remote server
 
@@ -94,11 +107,13 @@ integration connects that CLI to your workspace.
 For example, preview and apply Claude integration:
 
 ```sh
-# claude, codex, opencode, pi
+# claude, codex, opencode, pi, agy
 gft integrate agent claude  # preview only
 gft integrate agent claude --apply
 gft integrate agent claude --status
 ```
+
+For [Antigravity](https://docs.graffitty.com/agents/antigravity/), wrap the CLI with `alias agy='gft agent run agy'`.
 
 See [agent integration](https://docs.graffitty.com/agents/agent-setup/) for provider details,
 custom config locations and removal, and [the agent graph](https://docs.graffitty.com/agents/connect-agents/)

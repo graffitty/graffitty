@@ -8,17 +8,24 @@ use serde_json::json;
 
 const SIZE: (f32, f32) = (900.0, 400.0);
 
-fn host() -> Mods {
-    let mut mods = Mods::new(Options {
+fn options() -> Options {
+    Options {
         state_dir: None,
         log: Box::new(|level, message| panic!("{level}: {message}")),
         translate: Box::new(str::to_owned),
-    })
-    .unwrap();
+    }
+}
+
+fn host() -> Mods {
+    let mut mods = Mods::new(options()).unwrap();
+    set_theme(&mut mods);
+    mods
+}
+
+fn set_theme(mods: &mut Mods) {
     mods.set_theme(json!({"chrome": "#202126", "foreground": "#e4e4e7", "dim": "#8b93a1", "muted": "#a2a4ae",
         "idle": "#8b93a1", "border": "#42444d", "hover": "#303238", "accent": "#c6a0f6", "input": "#ffffff2e",
         "popover": "#24262c", "selected": "#303238", "raised": "#303238", "background": "#202126", "surface": "#202126"}));
-    mods
 }
 
 fn folder() -> std::path::PathBuf {
@@ -53,7 +60,7 @@ fn center(h: &Hit) -> (f32, f32) {
 
 fn press(mods: &mut Mods, copy: u64, from: (f32, f32), to: (f32, f32)) {
     mods.pointer(copy, PointerEvent::Move { x: from.0, y: from.1 });
-    mods.pointer(copy, PointerEvent::Down { x: from.0, y: from.1, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: from.0, y: from.1, button: Button::Left, click_count: 1 });
     if from != to {
         mods.pointer(copy, PointerEvent::Move { x: (from.0 + to.0) / 2.0, y: to.1 });
         mods.pointer(copy, PointerEvent::Move { x: to.0, y: to.1 });
@@ -106,6 +113,25 @@ fn texts(mods: &Mods, copy: u64) -> String {
 }
 
 #[test]
+fn separate_window_runtimes_follow_the_same_sort() {
+    let shared = std::rc::Rc::new(std::cell::RefCell::new(graffitty_mods::host::SharedStore::load(None)));
+    let window = || {
+        let mut mods = Mods::with_shared_store(options(), shared.clone()).unwrap();
+        set_theme(&mut mods);
+        publish(&mut mods);
+        let copy = mods.load(&folder(), json!({})).unwrap();
+        let hits = frame(&mut mods, copy);
+        (mods, copy, hits)
+    };
+    let (mut first, first_copy, hits) = window();
+    let (mut second, second_copy, _) = window();
+    let cpu = center(&hit(&hits, "col-cpu"));
+    press(&mut first, first_copy, cpu, cpu);
+    assert!(second.needs_frame(second_copy));
+    assert_eq!(order(&frame(&mut second, second_copy)), ["c", "b", "a", "d"]);
+}
+
+#[test]
 fn horizontal_thumb_drags_and_stops_on_release() {
     let mut mods = host();
     publish(&mut mods);
@@ -137,7 +163,7 @@ fn header_drag_survives_leave_and_resize_has_directional_cursor() {
     assert_eq!(mods.pointer(copy, PointerEvent::Move { x: handle.0, y: handle.1 }).cursor,
         graffitty_mods::Cursor::ResizeHorizontal);
     let pid = center(&hit(&hits, "col-pid"));
-    mods.pointer(copy, PointerEvent::Down { x: pid.0, y: pid.1, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: pid.0, y: pid.1, button: Button::Left, click_count: 1 });
     mods.pointer(copy, PointerEvent::Move { x: pid.0 - 20.0, y: pid.1 });
     mods.pointer(copy, PointerEvent::Leave);
     mods.pointer(copy, PointerEvent::Move { x: 8.0, y: -30.0 });
@@ -147,7 +173,7 @@ fn header_drag_survives_leave_and_resize_has_directional_cursor() {
     assert_eq!(columns(&frame(&mut mods, copy))[0], "pid", "leaving must not commit the old drop position");
     assert!(texts(&mods, copy).contains("#procs"));
     let handle = center(&hit(&frame(&mut mods, copy), "resize-memory"));
-    mods.pointer(copy, PointerEvent::Down { x: handle.0, y: handle.1, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: handle.0, y: handle.1, button: Button::Left, click_count: 1 });
     mods.pointer(copy, PointerEvent::Leave);
     assert_eq!(mods.pointer(copy, PointerEvent::Move { x: handle.0 + 10.0, y: -30.0 }).cursor,
         graffitty_mods::Cursor::ResizeHorizontal);
@@ -307,7 +333,7 @@ fn dragging_a_header_previews_the_move() {
     let cpu = hit(&hits, "col-cpu").rect;
     let from = center(&hit(&hits, "col-pid"));
     mods.pointer(copy, PointerEvent::Move { x: from.0, y: from.1 });
-    mods.pointer(copy, PointerEvent::Down { x: from.0, y: from.1, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: from.0, y: from.1, button: Button::Left, click_count: 1 });
     let to = (cpu.x + 5.0, from.1);
     mods.pointer(copy, PointerEvent::Move { x: to.0, y: to.1 });
     mods.frame(copy, SIZE, &mut MonospaceMeasure).unwrap();
@@ -361,7 +387,7 @@ fn title_drag_scrolls_at_edges_until_hidden_columns_are_reachable() {
     press(&mut mods, copy, resize, (resize.0 + 900.0, resize.1));
     let hits = frame_at(&mut mods, copy, size);
     let y = center(&hit(&hits, "col-title")).1;
-    mods.pointer(copy, PointerEvent::Down { x: 40.0, y, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: 40.0, y, button: Button::Left, click_count: 1 });
     mods.pointer(copy, PointerEvent::Move { x: 495.0, y });
     // No further pointer movement: holding the edge must continue scrolling.
     advance(&mut mods, 3000.0);
@@ -370,7 +396,7 @@ fn title_drag_scrolls_at_edges_until_hidden_columns_are_reachable() {
     assert_eq!(columns(&hits).last().unwrap(), "title");
     let right_offset = hit(&hits, "columns").scroll_x.unwrap().offset;
     assert!(right_offset > 100.0, "table actually scrolled, not just reordered");
-    mods.pointer(copy, PointerEvent::Down { x: 450.0, y, button: Button::Left });
+    mods.pointer(copy, PointerEvent::Down { x: 450.0, y, button: Button::Left, click_count: 1 });
     mods.pointer(copy, PointerEvent::Move { x: 5.0, y });
     advance(&mut mods, 3000.0);
     mods.pointer(copy, PointerEvent::Up { x: 5.0, y, button: Button::Left });
@@ -574,4 +600,138 @@ fn sideways_gestures_over_a_scrolling_list_move_the_columns() {
     let hits = frame_at(&mut mods, copy, NARROW);
     assert_eq!(hit(&hits, "col-cpu").rect.x, cpu);
     assert!(hit(&hits, "rows").scroll.unwrap().offset > 70.0);
+}
+
+/// Mirrors `resource_monitor_touch_smoke.gd` at phone dimensions (320x300):
+/// a phased sideways slide over a row scrolls `col-memory` >100 px without
+/// focusing a pane, sliding past the left edge springs `col-memory` back to
+/// its initial x position, and a held-header drag of `col-cpu` before
+/// `col-title` reorders columns without scrolling `columns.scroll_x`.
+#[test]
+fn phone_panel_sideways_scroll_springback_and_held_header_reorder() {
+    const PHONE: (f32, f32) = (320.0, 300.0);
+    let mut mods = host();
+    publish(&mut mods);
+    let copy = mods.load(&folder(), json!({})).unwrap();
+    let hits = frame_at(&mut mods, copy, PHONE);
+
+    assert!(hit(&hits, "columns").rect.w > 0.0 && hit(&hits, "columns").rect.h > 0.0);
+    assert!(hit(&hits, "col-session").rect.w < 1.0, "last column starts clipped offscreen");
+    let ram_x = hit(&hits, "col-memory").rect.x;
+    let title_x = hit(&hits, "col-title").rect.x;
+    let row = center(&hit(&hits, "row-a"));
+
+    // 1. Finger sliding left by (-200, -10) over a row scrolls columns >100 px without focusing.
+    for step in 0..6 {
+        advance(&mut mods, 16.0);
+        let time = Some(NOW.with(|n| n.get()) / 1000.0);
+        let gesture = Some(ScrollGesture { began: step == 0, ended: false, momentum: false, time, hold_end: false });
+        mods.pointer(copy, PointerEvent::Wheel { x: row.0, y: row.1, dx: 200.0 / 6.0, dy: 10.0 / 6.0, gesture });
+    }
+    let time = Some(NOW.with(|n| n.get()) / 1000.0);
+    mods.pointer(copy, PointerEvent::Wheel {
+        x: row.0,
+        y: row.1,
+        dx: 0.0,
+        dy: 0.0,
+        gesture: Some(ScrollGesture { began: false, ended: true, momentum: false, time, hold_end: false }),
+    });
+    let hits = frame_at(&mut mods, copy, PHONE);
+    let moved = ram_x - hit(&hits, "col-memory").rect.x;
+    assert!(moved > 100.0, "sideways slide scrolled columns by {moved} px");
+    assert!(mods.take_requests().is_empty(), "a sideways slide must not focus a pane");
+
+    // 2. Sliding right by +400 px past the left edge stretches, then springs back to `ram_x`.
+    for step in 0..6 {
+        advance(&mut mods, 16.0);
+        let time = Some(NOW.with(|n| n.get()) / 1000.0);
+        let gesture = Some(ScrollGesture { began: step == 0, ended: false, momentum: false, time, hold_end: false });
+        mods.pointer(copy, PointerEvent::Wheel { x: row.0, y: row.1, dx: -400.0 / 6.0, dy: 0.0, gesture });
+    }
+    let time = Some(NOW.with(|n| n.get()) / 1000.0);
+    mods.pointer(copy, PointerEvent::Wheel {
+        x: row.0,
+        y: row.1,
+        dx: 0.0,
+        dy: 0.0,
+        gesture: Some(ScrollGesture { began: false, ended: true, momentum: false, time, hold_end: false }),
+    });
+    let hits = frame_at(&mut mods, copy, PHONE);
+    assert!((hit(&hits, "col-memory").rect.x - ram_x).abs() < 0.5, "col-memory sprang back to {ram_x}");
+    assert_eq!(hit(&hits, "columns").scroll_x.unwrap().offset, 0.0);
+    assert!(mods.take_requests().is_empty());
+
+    // 3. Held-header drag (the PointerEvent sequence emitted after MOD_HOLD):
+    //    drag `col-cpu` before `col-title` without scrolling the columns.
+    let cpu = center(&hit(&hits, "col-cpu"));
+    let title = hit(&hits, "col-title").rect;
+    press(&mut mods, copy, cpu, (title.x + 2.0, cpu.1));
+    let hits = frame_at(&mut mods, copy, PHONE);
+    assert!(hit(&hits, "col-cpu").rect.x < hit(&hits, "col-title").rect.x, "col-cpu moved before col-title");
+    assert!((hit(&hits, "col-cpu").rect.x - title_x).abs() < 1.0, "held drag did not scroll columns");
+    assert_eq!(columns(&hits)[0], "cpu");
+    assert_eq!(hit(&hits, "columns").scroll_x.unwrap().offset, 0.0);
+    assert!(mods.take_requests().is_empty());
+}
+
+/// Mirrors `resource_monitor_smoke.gd`: initial table headers/rows/totals,
+/// live sample updates re-rendering rows and totals, closed pane removal,
+/// row click focusing its pane, and idle frame stability.
+#[test]
+fn live_sample_updates_closed_panes_focus_and_idle_stability() {
+    let mut mods = host();
+    mods.publish("pane_resources", json!([{"server": "", "local": true, "session": "main", "rows": [
+        row("a", "t1", "Pane t1", Some(12.0), Some(1 << 20), Some(2), 123),
+        row("b", "t2", "Pane t2", Some(12.0), Some(1 << 20), Some(2), 124),
+    ]}]));
+    let copy = mods.load(&folder(), json!({})).unwrap();
+    let hits = frame(&mut mods, copy);
+    assert_eq!(order(&hits), ["a", "b"]);
+    let initial = texts(&mods, copy);
+    for needle in [
+        "Title", "CPU", "RAM", "#procs", "PID", "Server", "Session",
+        "Pane t1", "Pane t2", "12%", "1M", "123", "This Computer",
+        "Total · 2 panes", "24%", "2M", "4",
+    ] {
+        assert!(initial.contains(needle), "{needle} missing in {initial}");
+    }
+
+    // Live CPU sample update re-renders both rows and the pinned totals row.
+    mods.publish("pane_resources", json!([{"server": "", "local": true, "session": "main", "rows": [
+        row("a", "t1", "Pane t1", Some(30.0), Some(1 << 20), Some(2), 123),
+        row("b", "t2", "Pane t2", Some(30.0), Some(1 << 20), Some(2), 124),
+    ]}]));
+    assert!(mods.needs_frame(copy), "updated samples mark the view dirty");
+    frame(&mut mods, copy);
+    let updated = texts(&mods, copy);
+    assert!(updated.contains("30%") && updated.contains("60%"), "{updated}");
+
+    // Closing a pane removes its row and recalculates totals.
+    mods.publish("pane_resources", json!([{"server": "", "local": true, "session": "main", "rows": [
+        row("a", "t1", "Pane t1", Some(30.0), Some(1 << 20), Some(2), 123),
+    ]}]));
+    assert!(mods.needs_frame(copy), "pane removal marks the view dirty");
+    let hits = frame(&mut mods, copy);
+    assert_eq!(order(&hits), ["a"]);
+    let closed = texts(&mods, copy);
+    assert!(!closed.contains("Pane t2"), "closed pane left the table: {closed}");
+    assert!(closed.contains("Total · 1 pane") && closed.contains("30%") && closed.contains("1M"), "{closed}");
+
+    // Clicking the remaining row emits FocusPane for t1.
+    let row_hit = center(&hit(&hits, "row-a"));
+    press(&mut mods, copy, row_hit, row_hit);
+    let requests = mods.take_requests();
+    assert!(
+        matches!(&requests[..], [Request::Run { name, args, .. }] if name == "FocusPane" && *args == json!({"host": 7, "key": "t1"})),
+        "{requests:?}"
+    );
+
+    // Settle past the post-click scrollbar idle timeout (1200 ms) and fade-out (280 ms),
+    // then verify idle ticks do not re-dirty the settled view or emit requests.
+    advance(&mut mods, 1600.0);
+    frame(&mut mods, copy);
+    assert!(!mods.needs_frame(copy));
+    advance(&mut mods, 650.0);
+    assert!(!mods.needs_frame(copy), "idle panel does not schedule extra renders");
+    assert!(mods.take_requests().is_empty());
 }

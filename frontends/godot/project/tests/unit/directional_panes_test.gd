@@ -90,11 +90,11 @@ func test_prefix_e_resizes_once_without_typing_into_the_terminal() -> void:
 	var prefix := Prefix.new()
 	prefix.host = host
 	prefix.settings = Settings.PrefixSettings.new()
-	expect(prefix.settings.bindings[KEY_E] == "ResizeToFitMain" and prefix.settings.validate().is_empty(), "Prefix E is a valid default resize action")
+	expect(prefix.settings.bindings[KEY_E] == "ResizePaneToFitMainView" and prefix.settings.validate().is_empty(), "Prefix E is a valid default resize action")
 	for key in [KEY_E, KEY_Q]:
 		if key == KEY_Q:
 			prefix.settings.bindings.erase(KEY_E)
-			prefix.settings.bindings[KEY_Q] = "ResizeToFitMain"
+			prefix.settings.bindings[KEY_Q] = "ResizePaneToFitMainView"
 		expect(prefix.handle(key_event(prefix.settings.key)), "Prefix arms")
 		expect(prefix.handle(key_event(prefix.settings.key, false)), "Prefix release is consumed")
 		expect(prefix.handle(key_event(key)) and not prefix.active, "Resize consumes and disarms prefix")

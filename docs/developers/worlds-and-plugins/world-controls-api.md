@@ -1,5 +1,8 @@
 # World controls API
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Choose one presentation level. Start with [World UI API](world-ui-api.md).
 
 | Need | Use |
@@ -39,7 +42,7 @@ skins it; exported paths bind authored controls without extra signal glue.
 | `split_right_button_path` | Optional extra control to split the focused pane right; default controls live on each pane |
 | `split_down_button_path` | Optional extra control to split the focused pane down; default controls live on each pane |
 | `overview_button_path` | Button to show the surrounding stash space |
-| `main_button_path` | Button to return to the main area |
+| `main_button_path` | Button to return to Main View |
 
 Empty paths use defaults. `show_tab_strip` and `show_workspace_controls` hide
 chrome independently. Custom controls retain parent/layout. The underlying

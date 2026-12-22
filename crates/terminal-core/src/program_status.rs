@@ -231,7 +231,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Providers that register hooks or plugins and own their graph identity.
-pub const INTEGRATED: [&str; 4] = ["pi", "claude", "codex", "opencode"];
+pub const INTEGRATED: [&str; 5] = ["pi", "claude", "codex", "opencode", "antigravity"];
 
 /// herdr-app's `match` aliases from defaults/programs.json: reported `app` → agent key.
 const ALIASES: [(&str, &str); 3] = [("claude-code", "claude"), ("agy", "antigravity"), ("github-copilot", "copilot")];
@@ -261,6 +261,9 @@ mod tests {
         assert_eq!(agent_key("", "github-copilot"), Some("copilot"));
         assert_eq!(agent_key("shell", " my-agent "), Some("my-agent"));
         assert_eq!(agent_key("codex", "cargo"), Some("codex"));
+        // Registered, Antigravity keeps its pane without a report or during a child's.
+        assert_eq!(agent_key("antigravity", ""), Some("antigravity"));
+        assert_eq!(agent_key("antigravity", "cargo"), Some("antigravity"));
         assert_eq!(agent_key("shell", ""), None);
     }
 

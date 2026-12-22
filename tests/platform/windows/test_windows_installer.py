@@ -60,6 +60,15 @@ class WindowsInstallerTest(unittest.TestCase):
     def test_complete_bundle(self):
         installer.validate_bundle(self.bundle)
 
+    def test_release_excludes_regression_binaries(self):
+        for name in ("GraffittyRuntime.exe", "libgraffitty.windows.x86_64.dll"):
+            with self.subTest(name=name):
+                path = self.bundle / name
+                path.write_bytes(b"MZ")
+                with self.assertRaisesRegex(ValueError, "Unexpected development"):
+                    installer.validate_bundle(self.bundle)
+                path.unlink()
+
     def test_missing_native_dependency(self):
         (self.bundle / "tools/gft.exe").unlink()
         with self.assertRaisesRegex(ValueError, "Incomplete Windows bundle"):

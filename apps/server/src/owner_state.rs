@@ -62,8 +62,26 @@ impl Transcript {
 
 const VERSION: u32 = 1;
 
+pub fn restore_pending(
+    graph: &mut graffitty_workspace_core::graph::Graph,
+    queues: std::collections::BTreeMap<String, Vec<serde_json::Value>>,
+    handed_over: &std::collections::HashSet<String>,
+) {
+    for (target, events) in queues {
+        if !handed_over.contains(&target) || !graph.nodes.contains_key(&target) { continue; }
+        for event in events {
+            let Some(source) = event["source"].as_str() else { continue; };
+            if !handed_over.contains(source) { continue; }
+            graph.restore_pending_event(&target, event);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct OwnerState {
+    /// Carry metadata written by another compatible owner through a handoff.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     pub version: u32,
     pub epoch: String,
     /// The private runtime directory holding the IPC endpoint.
@@ -73,6 +91,10 @@ pub struct OwnerState {
     pub next_chromium: u64,
     pub tab_titles: HashMap<u64, String>,
     pub sessions: Vec<SavedSession>,
+    /// Only the final planned handover includes pages. The adopting server
+    /// immediately rewrites the private registry without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chromiums: Vec<crate::chromium::Handover>,
     pub workspaces: crate::session_registry::Registry,
     #[serde(default)]
     pub activity_revision: u64,
@@ -83,9 +105,15 @@ pub struct OwnerState {
     pub agent_attention: HashMap<u64, graffitty_workspace_core::graph::AttentionState>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub transcripts: HashMap<u64, Transcript>,
+    /// Native queue tracking for adopted terminals only. Never part of a user checkpoint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codex_deliveries: Vec<crate::native_delivery::Saved>,
     /// Connections and advertised ports for graphs with live wiring.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub wiring: HashMap<String, std::sync::Arc<serde_json::Value>>,
+    /// Pending deliveries belong to live holders, not recovery checkpoints.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pending_graph: HashMap<String, std::collections::BTreeMap<String, Vec<serde_json::Value>>>,
     /// Optional application metadata; terminals can exist without any filetrees.
     #[serde(default)]
     pub filetrees: crate::filetree::SavedFiletrees,
@@ -96,10 +124,16 @@ pub struct OwnerState {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct SavedSession {
+    /// Carry metadata written by another compatible owner through a handoff.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
     pub id: u64,
     pub tab: u64,
     pub workspace: String,
     pub shell: String,
+    pub checkpoint_shell: Option<graffitty_protocol::spawn::CheckpointShell>,
+    #[serde(default)]
+    pub interactive_shell: Option<bool>,
     pub token: String,
     pub pinned_title: String,
     pub builtin_title: String,
@@ -198,6 +232,7 @@ pub fn clear(descriptor: &Path) {
 impl OwnerState {
     pub fn new(epoch: &str, runtime: &Path, next: u64, next_chromium: u64, tab_titles: &HashMap<u64, String>) -> Self {
         Self {
+            extra: Default::default(),
             version: VERSION,
             epoch: epoch.into(),
             runtime: runtime.into(),
@@ -205,11 +240,14 @@ impl OwnerState {
             next_chromium,
             tab_titles: tab_titles.clone(),
             sessions: Vec::new(),
+            chromiums: Vec::new(),
             workspaces: Default::default(),
             activity_revision: 0,
             catalog_revision: 0,
             agent_attention: HashMap::new(),
             wiring: HashMap::new(),
+            codex_deliveries: Vec::new(),
+            pending_graph: HashMap::new(),
             transcripts: HashMap::new(),
             filetrees: Default::default(),
             last_viewed: None,
@@ -222,6 +260,89 @@ mod tests {
     use super::*;
     use graffitty_workspace_core::graph::{ActivityClock, Graph, NodeSettings};
     use serde_json::json;
+
+    use std::collections::{BTreeMap, HashSet};
+
+    #[test]
+    fn live_pending_delivery_survives_once_without_replaying_finished_work() {
+        let mut original = Graph::default();
+        for id in 1..=2 {
+            original.add(id, format!("Pane {id}"));
+            original.dispatch(id, "agent.event", &json!({"provider":"claude","event":"SessionStart"})).unwrap();
+        }
+        original.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        for text in ["pending", "taken", "submitted"] {
+            original.dispatch(1, "graph.send", &json!({"to":"t2","text":text})).unwrap();
+        }
+        let active = original.queues["t2"][0]["event_id"].as_str().unwrap().to_owned();
+        original.push_started(&active);
+        assert!(!original.awaiting_delivery(&active));
+        original.push_finished(&active);
+        assert!(original.awaiting_delivery(&active));
+        let taken = original.queues["t2"][1]["event_id"].clone();
+        let submitted = original.queues["t2"][2]["event_id"].clone();
+        original.dispatch(2, "graph.ack", &json!({"event_id":taken})).unwrap();
+        original.dispatch(2, "graph.ack", &json!({"event_id":submitted,"status":"submitted"})).unwrap();
+        let mut saved = OwnerState::new("owner", Path::new("."), 3, first_chromium(), &HashMap::new());
+        saved.wiring.insert("main".into(), original.owner_wiring().unwrap());
+        saved.pending_graph.insert("main".into(), original.queues.clone());
+        let mut cancelled = original.queues["t2"][0].clone();
+        cancelled["source_port"] = json!("disconnected");
+        saved.pending_graph.get_mut("main").unwrap().get_mut("t2").unwrap().push(cancelled);
+        let saved: OwnerState = serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+        let mut adopted = Graph::default();
+        for id in 1..=2 { adopted.add(id, format!("Pane {id}")); }
+        let ids = adopted.nodes.keys().map(|key| (key.clone(), key.clone())).collect();
+        adopted.restore_checkpoint(&saved.wiring["main"], &ids).unwrap();
+        assert!(adopted.queues.is_empty(), "recovery checkpoint never replays work");
+        restore_pending(&mut adopted, saved.pending_graph["main"].clone(), &HashSet::from(["t1".into(), "t2".into()]));
+        assert_eq!(adopted.queues["t2"].len(), 1);
+        assert_eq!(adopted.queues["t2"][0]["text"], "pending");
+        assert!(adopted.allowed(&adopted.queues["t2"][0]));
+        let events = adopted.dispatch(2, "graph.take", &json!({})).unwrap();
+        assert_eq!(events["events"].as_array().unwrap().len(), 1);
+        assert!(adopted.dispatch(2, "graph.take", &json!({})).unwrap()["events"].as_array().unwrap().is_empty());
+        let mut missing = Graph::default();
+        for id in 1..=2 { missing.add(id, "Pane".into()); }
+        missing.restore_checkpoint(&saved.wiring["main"], &ids).unwrap();
+        restore_pending(&mut missing, BTreeMap::from([("t2".into(), original.queues["t2"].clone())]), &HashSet::from(["t2".into()]));
+        assert!(missing.queues.is_empty(), "a missing source holder cannot replay work");
+    }
+
+    #[test]
+    fn restored_pending_events_register_in_journal_for_native_tracking_and_delete() {
+        let mut original = Graph::default();
+        for id in 1..=2 {
+            original.add(id, format!("Pane {id}"));
+            original.dispatch(id, "agent.event", &json!({"provider":"codex","event":"SessionStart"})).unwrap();
+        }
+        original.dispatch(1, "graph.connect", &json!({"from":"t1","to":"t2","send":true})).unwrap();
+        let first = original.dispatch(1, "graph.send", &json!({"to":"t2","text":"first"})).unwrap()["event_id"].as_str().unwrap().to_owned();
+        let second = original.dispatch(1, "graph.send", &json!({"to":"t2","text":"second"})).unwrap()["event_id"].as_str().unwrap().to_owned();
+        let wiring = original.owner_wiring().unwrap();
+        let pending = original.queues.clone();
+
+        let mut adopted = Graph::default();
+        for id in 1..=2 { adopted.add(id, format!("Pane {id}")); }
+        let ids = adopted.nodes.keys().map(|key| (key.clone(), key.clone())).collect();
+        adopted.restore_checkpoint(&wiring, &ids).unwrap();
+        let handed_over = HashSet::from(["t1".into(), "t2".into()]);
+        restore_pending(&mut adopted, pending.clone(), &handed_over);
+        // Duplicate replay is ignored once registered in the journal.
+        restore_pending(&mut adopted, pending, &handed_over);
+        assert_eq!(adopted.queues["t2"].len(), 2);
+        assert_eq!(adopted.journal_snapshot()["pending"], 2);
+
+        adopted.dispatch(2, "graph.ack", &json!({"event_id":first,"status":"queued in Codex"})).unwrap();
+        assert!(adopted.native_pending(&first));
+        let edge = adopted.edges["t1/send>t2/in"].clone();
+        adopted.dispatch(1, "graph.queue.delete", &json!({
+            "from":"t1","from_port":edge["from_port"],"to":"t2","to_port":edge["to_port"],
+            "created_revision":edge["created_revision"],"pending":true,"event_ids":[second]
+        })).unwrap();
+        assert!(adopted.queues["t2"].is_empty());
+        assert_eq!(adopted.journal_snapshot()["pending"], 1);
+    }
 
     #[test]
     fn transcript_recovery_checks_the_process_start_and_conversation() {
@@ -283,6 +404,39 @@ mod tests {
         empty.as_object_mut().unwrap().remove("agent_attention");
         let empty: OwnerState = serde_json::from_value(empty).unwrap();
         assert!(empty.agent_attention.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// A restart writes the wiring to the owner file and the next owner reads
+    /// it back for the same pane IDs: every wire keeps its options.
+    #[test]
+    fn owner_state_round_trip_keeps_wires_and_pane_ids() {
+        let directory = std::env::temp_dir().join(format!("gft-wiring-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let descriptor = directory.join("server.json");
+        let mut graph = Graph::default();
+        for id in [310, 283] {
+            graph.add(id, format!("Pane {id}"));
+            graph.observe_agent(id, &json!({"provider":"codex","status":"idle"}));
+        }
+        graph.dispatch(310, "graph.connect", &json!({"from":"t310","to":"t283","send":true,"contains":"review"})).unwrap();
+        graph.dispatch(283, "graph.connect", &json!({"from":"t283","to":"t310","turn_completed":true,"muted":true})).unwrap();
+        let mut state = OwnerState::new("test-owner", &directory, 311, graffitty_protocol::pane_id::CHROMIUM_BASE + 1, &HashMap::new());
+        state.wiring.insert("main".into(), graph.owner_wiring().unwrap());
+        save(&descriptor, &state).unwrap();
+        let loaded = load(&descriptor).unwrap();
+        assert_eq!(loaded.next, 311, "new panes never reuse an adopted pane's ID");
+        let mut adopted = Graph::default();
+        for id in [310, 283] { adopted.add(id, format!("Adopted {id}")); }
+        let ids = adopted.nodes.keys().map(|key| (key.clone(), key.clone())).collect();
+        adopted.restore_checkpoint(&loaded.wiring["main"], &ids).unwrap();
+        let edges = adopted.checkpoint()["edges"].as_array().unwrap().clone();
+        assert_eq!(edges.len(), 2);
+        let edge = |from: &str| edges.iter().find(|e| e["from"] == from).unwrap().clone();
+        assert_eq!((edge("t310")["to"].clone(), edge("t310")["send"].clone(), edge("t310")["contains"].clone()),
+            (json!("t283"), json!(true), json!("review")));
+        assert_eq!((edge("t283")["to"].clone(), edge("t283")["turn_completed"].clone(), edge("t283")["muted"].clone()),
+            (json!("t310"), json!(true), json!(true)));
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -179,6 +179,13 @@ pub struct Workers {
 }
 
 impl Workers {
+    /// A queue add may already have succeeded while its reply awaits polling.
+    pub fn codex_adds(&self) -> impl Iterator<Item = &Value> {
+        self.active.iter().filter_map(|(key, context)| {
+            (key.starts_with("deliver:") && context["target"]["provider"] == "codex").then_some(context)
+        })
+    }
+
     pub fn new(
         parent: &Path,
         settings: crate::settings::Workers,

@@ -62,4 +62,30 @@ func play() -> void:
 	root.get_texture().get_image().save_png(directory.path_join("effects-dialog-bottom.png"))
 	dialog.canceled.emit()
 	await process_frame
-	check(host.active_terminal().get_shell_pid() == pid, "Effect edits preserve original shell PID")
+	var fx = host.world.fx_cfg
+	var typing := str(fx.behavior.active_state)
+	for zoom in [2.0, 2.5]:
+		# Start from an authored zoom, without values from an earlier Apply.
+		if host.world.has_meta("effects_camera_settings"): host.world.remove_meta("effects_camera_settings")
+		fx.set_option("state." + typing, "camera.zoom", zoom)
+		fx.set_option("scene.camera", "zoom_mode", "adaptive")
+		dialog = await open_settings()
+		if not check(dialog != null and dialog.zoom_mode.selected == 1, "Effects opens in Adaptive mode with saved zoom %s" % zoom): return
+		check(is_equal_approx(float(dialog.fields.maximum.text), zoom), "Adaptive dialog shows saved typing zoom %s" % zoom)
+		dialog.get_ok_button().pressed.emit()
+		await process_frame
+		check(dialog.status.text == "Effects applied to this window.", "Adaptive Apply accepts saved zoom %s: %s" % [zoom, dialog.status.text])
+		check(is_equal_approx(fx.states[typing]["camera.zoom"], zoom), "Adaptive Apply preserves saved zoom %s" % zoom)
+		if zoom <= 2.0:
+			dialog.zoom_mode.select(0)
+			dialog.zoom_mode.item_selected.emit(0)
+			dialog.get_ok_button().pressed.emit()
+			await process_frame
+			check(fx.scene.camera.zoom_mode == "typing", "Dialog applies Typing mode with saved zoom %s" % zoom)
+		else:
+			# The dialog limits edited typing zoom to 2; authored worlds may exceed it.
+			fx.set_option("scene.camera", "zoom_mode", "typing")
+		check(is_equal_approx(fx.frame(typing)["camera.zoom"], zoom), "Typing mode restores saved zoom %s" % zoom)
+		dialog.canceled.emit()
+		await process_frame
+	check(host.active_terminal().get_shell_pid() == pid,"Effect edits preserve original shell PID")

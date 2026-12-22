@@ -3,7 +3,7 @@ use crate::{options::NewSession, transport};
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -11,6 +11,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub(crate) fn descriptor() -> Result<PathBuf> {
     graffitty_graph_protocol::local_server_descriptor()
+}
+
+/// A crashed server can leave a descriptor behind, but releases its lock.
+pub(crate) fn server_running() -> Result<bool> {
+    Ok(graffitty_session_transport::server_holds_lock(&descriptor()?.with_extension("lock"))?)
 }
 
 pub(crate) fn context() -> Result<(String, String)> {
@@ -56,15 +61,10 @@ pub fn restart_server(relaunch: bool) -> Result<()> {
     if let Ok(command) = serde_json::from_value::<Vec<String>>(result["command"].clone())
         && !command.is_empty()
     {
-        let lock = descriptor()?.with_extension("lock");
+        let command = resolved_restart_command(command, std::env::current_exe().ok().as_deref());
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            let free = fs::OpenOptions::new().read(true).write(true).open(&lock).is_ok_and(|file| {
-                let free = fs2::FileExt::try_lock_exclusive(&file).is_ok();
-                let _ = fs2::FileExt::unlock(&file);
-                free
-            });
-            if free {
+            if !server_running()? {
                 break;
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -152,6 +152,10 @@ fn spawn_independent(command: &mut Command) -> std::io::Result<std::process::Chi
 pub(crate) fn spawn_server(command: &[String]) -> Result<()> {
     let (program, arguments) = command.split_first().ok_or("Empty server command")?;
     let path = descriptor()?;
+    // The caller waits for the winning owner. Leave its handover files intact.
+    if graffitty_session_transport::server_holds_lock(&path.with_extension("lock"))? {
+        return Ok(());
+    }
     let parent = path.parent().ok_or("Missing descriptor directory")?;
     let log = fs::OpenOptions::new().create(true).append(true).open(parent.join("server.log"))?;
     let mut server = Command::new(program);
@@ -201,7 +205,7 @@ pub fn capture_checkpoint() -> Result<Value> {
     call("session.checkpoint", json!({}))
 }
 
-fn start_server() -> Result<()> {
+pub(crate) fn start_server() -> Result<()> {
     let path = descriptor()?;
     // Do not replace or terminate an existing owner.
     if let Ok(bytes) = fs::read(&path) {
@@ -222,9 +226,10 @@ fn start_server() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
     }
-    let binary = std::env::var_os("GRAFFITTY_SERVER")
-        .map(PathBuf::from)
-        .unwrap_or(std::env::current_exe()?);
+    let binary = match std::env::var_os("GRAFFITTY_SERVER") {
+        Some(path) => PathBuf::from(path),
+        None => graffitty_platform::install::stable_path(&std::env::current_exe()?),
+    };
     let log = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -348,5 +353,177 @@ pub fn new(args: NewSession) -> Result<()> {
         Ok(())
     } else {
         attach(name)
+    }
+}
+
+/// Resolves the server binary in a `server.restart` command while keeping all
+/// recorded flags and arguments intact.
+fn resolved_restart_command(command: Vec<String>, current_exe: Option<&Path>) -> Vec<String> {
+    resolved_restart_command_with(
+        command,
+        current_exe,
+        graffitty_platform::install::restart_executable,
+        graffitty_platform::install::stable_path,
+    )
+}
+
+fn resolved_restart_command_with(
+    mut command: Vec<String>,
+    current_exe: Option<&Path>,
+    resolve_restart: impl FnOnce(&Path, &Path) -> PathBuf,
+    resolve_stable: impl FnOnce(&Path) -> PathBuf,
+) -> Vec<String> {
+    if let Some(program) = command.first_mut() {
+        let recorded = Path::new(program.as_str());
+        let resolved = match current_exe {
+            Some(cli) => resolve_restart(recorded, cli),
+            None => resolve_stable(recorded),
+        };
+        *program = resolved.to_string_lossy().into_owned();
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn create_dir_link(link: &Path, target: &Path) {
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn create_dir_link(link: &Path, target: &Path) {
+        if let Some(parent) = link.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed for {}", link.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_command_updates_managed_server_and_keeps_flags_and_unmanaged_servers() {
+        let root = tempfile::tempdir().unwrap();
+        let installs = root.path().join("installs");
+        for version in ["0.1.0", "0.2.0"] {
+            fs::create_dir_all(installs.join(version).join("tools")).unwrap();
+            fs::write(installs.join(version).join("tools/gft"), version).unwrap();
+        }
+        std::os::unix::fs::symlink("0.2.0", installs.join("current")).unwrap();
+
+        let old_server = installs.join("0.1.0/tools/gft");
+        let new_cli = installs.join("0.2.0/tools/gft");
+        let flags = [
+            "server".to_owned(),
+            "--connection".to_owned(),
+            "/tmp/server.json".to_owned(),
+            "--auth-file".to_owned(),
+            "/tmp/auth.json".to_owned(),
+        ];
+
+        let mut managed = vec![old_server.to_string_lossy().into_owned()];
+        managed.extend(flags.iter().cloned());
+        let resolved = resolved_restart_command(managed, Some(&new_cli));
+        assert_eq!(resolved[0], installs.join("current/tools/gft").to_string_lossy().as_ref());
+        assert_eq!(&resolved[1..], &flags);
+
+        let unmanaged_bin = root.path().join("dev/gft");
+        fs::create_dir_all(unmanaged_bin.parent().unwrap()).unwrap();
+        fs::write(&unmanaged_bin, "dev").unwrap();
+        let mut unmanaged = vec![unmanaged_bin.to_string_lossy().into_owned()];
+        unmanaged.extend(flags.iter().cloned());
+        let resolved_unmanaged = resolved_restart_command(unmanaged, Some(&new_cli));
+        assert_eq!(resolved_unmanaged[0], unmanaged_bin.to_string_lossy().as_ref());
+        assert_eq!(&resolved_unmanaged[1..], &flags);
+    }
+
+    #[test]
+    fn restart_command_updates_windows_standalone_and_keeps_flags_and_unmanaged_servers() {
+        let root = tempfile::tempdir().unwrap();
+        let local_app_data = root.path().join("LocalAppData");
+        let standalone = root.path().join(".graffitty/packages/standalone");
+        let releases = standalone.join("releases");
+        let prev = releases.join("0.0.16-aaa");
+        let legacy = releases.join("legacy-deadbeef");
+        let active = releases.join("0.0.17-bbb");
+        for dir in [&prev, &legacy, &active] {
+            fs::create_dir_all(dir.join("tools")).unwrap();
+            fs::write(dir.join("tools/gft.exe"), "gft").unwrap();
+        }
+        let current = standalone.join("current");
+        let programs = local_app_data.join("Programs/Graffitty");
+        create_dir_link(&current, &active);
+        create_dir_link(&programs, &active);
+
+        let new_cli = active.join("tools/gft.exe");
+        let expected = programs.join("tools/gft.exe");
+        let flags = [
+            "server".to_owned(),
+            "--connection".to_owned(),
+            "/tmp/server.json".to_owned(),
+            "--auth-file".to_owned(),
+            "/tmp/auth.json".to_owned(),
+        ];
+
+        let resolve_cmd = |program: &Path, cli: Option<&Path>, local: Option<&Path>| {
+            let mut cmd = vec![program.to_string_lossy().into_owned()];
+            cmd.extend(flags.iter().cloned());
+            resolved_restart_command_with(
+                cmd,
+                cli,
+                |r, c| graffitty_platform::install::restart_executable_with(r, c, local, true),
+                |r| graffitty_platform::install::stable_path_with(r, local, true),
+            )
+        };
+
+        for recorded in [
+            prev.join("tools/gft.exe"),
+            legacy.join("tools/gft.exe"),
+            releases.join("0.0.15-removed/tools/gft.exe"),
+            current.join("tools/gft.exe"),
+            programs.join("tools/gft.exe.old-1234-abcd"),
+            programs.join("tools/gft.exe"),
+        ] {
+            let resolved = resolve_cmd(&recorded, Some(&new_cli), Some(&local_app_data));
+            assert_eq!(
+                resolved[0],
+                expected.to_string_lossy().as_ref(),
+                "recorded {}",
+                recorded.display()
+            );
+            assert_eq!(&resolved[1..], &flags);
+        }
+
+        // Without current_exe, managed releases still normalize via stable_path_with.
+        let resolved_no_cli = resolve_cmd(&prev.join("tools/gft.exe"), None, Some(&local_app_data));
+        assert_eq!(resolved_no_cli[0], expected.to_string_lossy().as_ref());
+        assert_eq!(&resolved_no_cli[1..], &flags);
+
+        // Without Programs\Graffitty linked, fall back to standalone\current.
+        let other_local = root.path().join("OtherLocalAppData");
+        let resolved_fallback = resolve_cmd(&prev.join("tools/gft.exe"), Some(&new_cli), Some(&other_local));
+        assert_eq!(resolved_fallback[0], current.join("tools/gft.exe").to_string_lossy().as_ref());
+        assert_eq!(&resolved_fallback[1..], &flags);
+
+        // Unmanaged dev and Godot regression servers keep their own binary and flags.
+        let dev_server = root.path().join("dev/target/debug/gft.exe");
+        let godot_server = local_app_data.join("Programs/Graffitty Godot/tools/gft.exe");
+        for server in [&dev_server, &godot_server] {
+            fs::create_dir_all(server.parent().unwrap()).unwrap();
+            fs::write(server, "other").unwrap();
+            let resolved = resolve_cmd(server, Some(&new_cli), Some(&local_app_data));
+            assert_eq!(resolved[0], server.to_string_lossy().as_ref());
+            assert_eq!(&resolved[1..], &flags);
+        }
     }
 }

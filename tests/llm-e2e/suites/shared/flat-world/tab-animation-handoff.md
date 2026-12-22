@@ -2,15 +2,25 @@
 
 ## Prepare config and tabs
 
-1. Launch from the repository root:
+1. Save this TOML overlay to a temporary file (for example `tab-animation-handoff.toml`):
+
+   ```toml
+   [effects.camera]
+   zoom = 1.0
+
+   [effects.sheet]
+   typing_shape = "flat"
+   ```
+
+2. Launch from the repository root with that overlay:
 
    ```sh
    mise run dev -- --world=color --bg=#101822 --shell=/bin/sh --tabs=2 \
-     --config=tests/llm-e2e/suites/godot/flat-world/tab-animation-handoff.conf
+     --config=PATH/tab-animation-handoff.toml
    ```
 
-2. In each tab, run `printf 'HANDOFF ALIGNMENT 0123456789\nSECOND LINE 0123456789\n'`.
-3. Return to the first tab and wait for the animation to finish.
+3. In each tab, run `printf 'HANDOFF ALIGNMENT 0123456789\nSECOND LINE 0123456789\n'`.
+4. Return to the first tab and wait for the animation to finish.
 
 ## Switch tabs
 

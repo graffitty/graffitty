@@ -2,7 +2,7 @@ required_frontends = ["godot"]
 
 name = "per-tab-camera-view"
 instructions = "per-tab-camera-view.md"
-goal = "Tabs remember independent navigation zoom and pan; tab-switch flights land smoothly at each destination's saved view, including repeated and interrupted switches and a tab-local Main Area reset."
+goal = "Tabs remember independent navigation zoom and pan; tab-switch flights land smoothly at each destination's saved view, including repeated and interrupted switches and a tab-local Main View reset."
 verify = "visual_continuity"
 tool_budget = 140
 turn_timeout_seconds = 420

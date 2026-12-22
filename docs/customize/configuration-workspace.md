@@ -6,15 +6,39 @@ see [Configuration](configuration.md) for its location.
 ## Choose a world
 
 Pick a world under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World**. Flat 2D and Flat 3D come with the app.
-On desktop, the menu also lists installed worlds, including
+The menu also lists installed worlds, including
 [Bistro](#install-the-bistro-world) and [other downloaded worlds](#add-a-downloaded-world). To open
 one every time, [set the default world](#set-the-default-world).
+
+> [!NOTE]
+> **Changed in 0.0.16:** worlds are Lua folders with an `init.lua`. Worlds
+> made for earlier releases (a `.pck` and a `.json`) no longer load. Install
+> the world's 0.0.16 release instead.
 
 ## Install the Bistro world
 
 [Bistro](https://github.com/graffitty/bistro-world) is an official world made
 by the Graffitty project: a night-time Paris street and café with your panes
-placed through the scene (about 400 MB).
+placed through the scene. The download size appears on the installation card.
+
+Open **View → World → Install…** on macOS, Windows or Linux, or
+**Settings → Install Worlds** on Android or iOS. Choose **Install** next
+to Bistro. **Remove** deletes it again. The card reads Bistro's
+published `world.json` at `https://cdn.graffitty.com/worlds/bistro/world.json`
+for its version, download and thumbnail. The card shows the available version
+before download and the installed version afterward. The thumbnail is kept on the device,
+so the card still shows it offline after one visit online.
+
+Choose **View → World → Bistro** to open Night directly. Worlds with two or
+more presets show a submenu. All presets share one installation. On any installed card, tap **world.json** to read the file
+inside the installed archive. Tap again to collapse it.
+
+On supported GPUs, Graffitty converts world textures to BC or ETC2 on first
+use. It keeps up to 1 GiB of converted textures in the app cache across
+worlds. Clearing the cache makes the next load rebuild them from the installed
+files. No download is needed.
+
+**Desktop command line:** to manage a separate folder installation, run
 
 ```sh
 gft world install bistro
@@ -25,50 +49,126 @@ This downloads the latest release into the `worlds` folder (see
 the release's `SHA256SUMS`. Add `--version <tag>` for a specific release.
 Restart Graffitty and choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Bistro**.
 
-App updates don't update Bistro. To update it, run the same command again and
-restart; it replaces the whole `bistro` folder.
+On desktop, `gft self update` and the installer check for a newer Bistro
+release even when the app is current. They only update an installed copy
+with a known version. Personal worlds stay untouched.
+
+If the version is unknown, back up any local changes before running
+`gft world install bistro`. It replaces the entire `bistro` folder.
 
 ## Add a downloaded world
 
-A downloaded world is a folder named after the world's id, holding
-`<id>.pck` and `<id>.json` side by side. Graffitty lists every world it finds
-in the `worlds` folder of its data directory:
+A downloaded world is a folder named after the world's id, holding an
+`init.lua` script. Most worlds also bring their scenery, such as `<id>.mesh`,
+and any other files the script reads. On desktop, Graffitty lists every world
+folder with an `init.lua` in the `worlds` folder of its data directory:
 
 ```text
 ~/.local/share/graffitty/worlds/
 └── <id>/
-    ├── <id>.pck
-    └── <id>.json
+    ├── init.lua
+    └── <id>.mesh
 ```
 
 If `XDG_DATA_HOME` is set, use `$XDG_DATA_HOME/graffitty/worlds` instead
 (see [Desktop file locations](configuration.md#desktop-file-locations)).
 
-1. Download the world's zip. Pick the release made for your Graffitty version.
-2. Extract it into the `worlds` folder.
+1. Download the world's ZIP. Pick the release made for your Graffitty version.
+2. Extract it into the `worlds` folder, so its script sits at `worlds/<id>/init.lua`.
 3. Restart Graffitty and choose the world under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World**.
 
-Only install worlds from sources you trust: a world runs scripts inside
-Graffitty.
+Only install worlds from sources you trust. On desktop, a world's `init.lua`
+runs with the same trust as your own files.
 
 App updates don't update downloaded worlds. To update one, delete its folder,
-extract the new zip, and restart. Always replace the `.pck` and `.json`
-together.
+extract the new ZIP, and restart. Replace the whole folder, never single files.
 
 To remove a world, delete its folder and any `path` line naming it (see
 [Set the default world](#set-the-default-world)). If a world fails to load,
 Graffitty falls back to its built-in world.
 
+### Import a world
+
+The installer opens personal worlds from ZIP or tar.zst files, offline or by link. Scripts imported through the dialog run in a sandbox. If a configured desktop folder uses the same ID, that folder takes precedence.
+
+1. Open **View → World → Install…** on desktop or **Settings → Install Worlds** on mobile. Find **Personal worlds**.
+2. Pick one:
+   - **Import ZIP / tar.zst**, then the archive. Works offline.
+   - **Import URL**, then the `https://` link to a world's published
+     `world.json`. A preview shows its name, version, download size and
+     thumbnail. Confirm to download the archive.
+   - **Import URL**, then the `https://` link to the ZIP or tar.zst itself.
+
+   For an encrypted ZIP, enter its password and tap **Install**. You can
+   retry without downloading again. **Cancel** discards the temporary copy.
+   The app does not save the password. Use a ZIP when you need a password.
+3. Choose the world under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World**.
+
+- The archive holds one top folder with `world.json`, `init.lua` and a GFT1
+  landscape named `<id>.mesh`. The folder's own name does not matter.
+- `world.json` sets `id`, `name`, `version` and `engines.graffitty`:
+
+  ```json
+  {"id": "harbor", "name": "Harbor", "version": "1.0.0", "engines": {"graffitty": "*"}}
+  ```
+
+  - `id` is the install key: 1–48 lowercase letters, digits or inner
+    hyphens. `bistro`, `flat-2d` and `flat-3d` are taken. The app never asks for an id.
+  - `name` is the text the menus show.
+  - `engines.graffitty` is an npm-style range, such as `*` or `>=0.0.16`.
+  - An optional `thumbnail` names a JPG, PNG or WebP file beside
+    `world.json`. It defaults to `thumbnail.jpg`, and a missing file is skipped.
+  - An optional `presets` list offers variants of the world, such as
+    `{"id": "night", "name": "Night", "entry": "init.lua"}`. The first is the
+    default. Each `entry` is a `.lua` file in the same folder; `init.lua`
+    stays required.
+- The script runs in a restricted Lua environment. An import never replaces
+  an installed world: remove the old one first.
+
+To make one, see [Author a world in Lua](../developers/worlds-and-plugins/authoring-a-world.md)
+and [Publish a personal world](../developers/worlds-and-plugins/publishing-a-world.md).
+
+### Keep worlds in other folders
+
+Add trusted search directories to `client.toml`. Worlds can run scripts when opened.
+
+```toml
+[world]
+runtime_dirs = ["%(data)/custom-worlds", "~/worlds"]
+```
+
+- Each entry is a root folder. Graffitty checks only direct subfolders named
+  `<root>/<id>/` holding an `init.lua`. Listing a world never runs its script.
+- Roots are searched in the order listed, then the standard `worlds` folder.
+  If two folders hold the same id, the first one found wins.
+- Worlds found this way appear under **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World** and can be named by id
+  (see [World values](#world-values)).
+- Entries may start with `~/` or `%(data)`. A relative entry resolves beside
+  the `client.toml` that sets it. An empty entry or a `.pck` path is a
+  configuration error.
+- A later `--config` file that sets `runtime_dirs` replaces the whole list.
+  Repeat any earlier roots you still want.
+
 ## Set the default world
 
-Set `path` in `client.toml` to the world Graffitty opens with, then restart:
+Graffitty remembers the last world and preset you chose on this device.
+If an update removes that preset, Graffitty opens the same world's default
+preset. A world that gains presets opens its first one.
+An explicit `[world] path` in `client.toml` takes priority over that choice.
+Remove the key to resume following the menu. Automatic power switches do
+not change the saved choice.
+
+If loading the same world is interrupted twice in a row, Graffitty starts
+in Flat 2D. Select the world manually to retry. Your files stay intact.
+
+To always start in Flat 2D, set this in `client.toml` and restart:
 
 ```toml
 [world]
 path = "flat-2d"
 ```
 
-Graffitty opens in Flat 2D by default on every platform. Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Flat 3D** for depth effects, or set `path = "flat-3d"` to start there each time.
+A fresh install opens in Flat 2D. Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Flat 3D** for depth effects, or set `path = "flat-3d"` to start there each time.
 
 For an installed world, use its id. For example, to start in Bistro:
 
@@ -77,11 +177,31 @@ For an installed world, use its id. For example, to start in Bistro:
 path = "bistro"
 ```
 
-A value without `/` or a `.pck` suffix names an installed world by id. To load
-a pack from somewhere else, give its path instead, for example
-`"%(data)/worlds/bistro/bistro.pck"` (see
-[Paths in client.toml](configuration.md#paths-in-clienttoml)). Tune a world's
+To load a world from somewhere else, give its folder instead. Tune a world's
 panes under `[worlds.<id>]` in [World settings](world-settings.md).
+
+### World values
+
+`[world] path`, `[power] battery_world` and `external_world`, and `SwitchWorld`
+menu items all name a world the same way:
+
+| Value | Example | Loads |
+| --- | --- | --- |
+| Built-in world | `"flat-2d"`, `"flat-3d"` | Flat 2D or Flat 3D |
+| Installed world id | `"bistro"` | The first `bistro/` folder found in [`runtime_dirs`](#keep-worlds-in-other-folders), then in `worlds/` |
+| World preset | `"bistro/night"` | That preset of the installed world (when no folder with that relative path exists beside `client.toml`) |
+| World folder | `"~/worlds/my-world"` | `init.lua` inside that folder |
+
+- A bare value without `/` or `\` is a world id. A two-segment `<world>/<preset>` value selects a preset unless that relative folder exists beside `client.toml`.
+- Other values with `/` (or `\` on Windows), including `./`, `../`, `~/`, `%(data)/` and trailing `/`, are folder paths.
+- The folder's name is the world id. It must hold an `init.lua`.
+- A world folder you name this way keeps its id ahead of any folder found in
+  [`runtime_dirs`](#keep-worlds-in-other-folders) or `worlds/`.
+- Folder paths may use `~/` and `%(data)`. A relative folder such as
+  `"./worlds/my-world"` (or an existing `"worlds/my-world"`) resolves beside the `client.toml` that sets it (see
+  [Paths in client.toml](configuration.md#paths-in-clienttoml)).
+- A path ending in `.pck` is a configuration error: Graffitty reports it and
+  does not start. Use the world's folder instead.
 
 ## Adjust pane spacing
 
@@ -101,7 +221,7 @@ Set gap or corner radius to `0` for no gap or square corners.
 
 - Pinch, or **Cmd+scroll** on macOS / **Ctrl+scroll** elsewhere, to zoom.
 - Right-button drag to pan.
-- Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Main Area** to reset framing.
+- Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Fit to Main View** to reset framing.
 
 Each tab remembers its view. Rename panes and tabs with `gft pane rename`
 and `gft tab rename`; omit the name to resume automatic titles.

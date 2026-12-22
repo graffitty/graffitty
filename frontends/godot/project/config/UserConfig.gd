@@ -42,7 +42,7 @@ static func remember(args: PackedStringArray, choice: Dictionary) -> void:
 	if not error.is_empty(): push_warning("Could not remember %s: %s" % [choice, error])
 
 
-## The client.toml [terminal.effects] shape of a TerminalConfig's effects.
+## The client.toml [effects.terminal] shape of a TerminalConfig's effects.
 static func terminal_effects_table(effects: RefCounted) -> Dictionary:
 	var trail = effects.cursor_trail
 	var result := {
@@ -126,7 +126,7 @@ static func validate_startup(args: PackedStringArray) -> PackedStringArray:
 		errors.append(str(result.error))
 		return errors
 	var terminal := TerminalConfig.new()
-	apply_terminal(terminal, _section(args, "terminal"))
+	_apply_client_terminal(terminal, args)
 	errors.append_array(terminal.validate())
 	for path in terminal.compiled_font_paths():
 		if not path.is_empty() and not FileAccess.file_exists(path):
@@ -145,12 +145,20 @@ static func validate_startup(args: PackedStringArray) -> PackedStringArray:
 
 static func terminal_config(args: PackedStringArray):
 	var config := TerminalConfig.new()
-	apply_terminal(config, _section(args, "terminal"))
+	_apply_client_terminal(config, args)
 	var errors: PackedStringArray = config.validate()
 	if errors.is_empty():
 		return config
 	push_warning("Invalid terminal configuration; using defaults: " + "; ".join(errors))
 	return TerminalConfig.new()
+
+
+static func _apply_client_terminal(config: TerminalConfig, args: PackedStringArray) -> void:
+	apply_terminal(config, _section(args, "terminal"))
+	var effects = _section(args, "effects").get("terminal")
+	if effects is Dictionary:
+		for group in effects:
+			_apply_effect(config.effects.get(group), effects[group])
 
 
 ## Set TerminalConfig fields from a client.toml [terminal] table.
@@ -161,14 +169,15 @@ static func apply_terminal(config: TerminalConfig, values: Dictionary) -> void:
 			"background":
 				for field in value:
 					config.background.set(field, TerminalConfig._color(value[field]) if field == "color" else value[field])
-			"effects":
-				for group in value:
-					_apply_effect(config.effects.get(group), value[group])
 			"palette":
 				config.palette = PackedColorArray(Array(value).map(func(color): return TerminalConfig._color(color)))
 			"palette_overrides":
 				for index in value:
 					config.palette_overrides[int(index)] = TerminalConfig._color(value[index])
+			"mouse_bindings":
+				config.mouse_bindings.clear()
+				for item in value:
+					config.mouse_bindings.append(TerminalConfig.MouseBinding.new(int(item.button), str(item.action), int(item.modifiers)))
 			"symbol_maps":
 				config.symbol_maps.clear()
 				for item in value:
@@ -242,6 +251,10 @@ static func terminal_key_conditions(args: PackedStringArray) -> Dictionary:
 static func touch_config(args: PackedStringArray) -> Dictionary:
 	var touch := _section(args, "touch")
 	return {"keys": Array(touch.get("keys", [])), "buttons": Array(touch.get("buttons", [])), "scroll_fingers": int(touch.get("scroll_fingers", 1))}
+
+
+static func desktop_mic(args: PackedStringArray) -> bool:
+	return _section(args, "dictation").get("desktop_mic", true)
 
 
 static func prefix_config(args: PackedStringArray) -> Settings.PrefixSettings:
@@ -325,6 +338,18 @@ static func _window(args: PackedStringArray):
 
 static func world_path(args: PackedStringArray) -> String:
 	return str(_section(args, "world").get("path", ""))
+
+
+## `[world] runtime_dirs`: extra folders of installed worlds, in order. The
+## shared config already expanded `~`, `%(kind)` and relative paths; they are
+## used as given.
+static func world_runtime_dirs(args: PackedStringArray) -> PackedStringArray:
+	var value = _section(args, "world").get("runtime_dirs", [])
+	var roots := PackedStringArray()
+	if value is Array:
+		for root in value:
+			roots.append(str(root))
+	return roots
 
 
 ## The `[worlds.<name>]` table, or {} when not configured.

@@ -51,7 +51,7 @@ textures/vram_compression/import_etc2_astc=true
     (project / ".godot").mkdir()
     (project / ".godot/extension_list.cfg").write_text("res://addons/graffitty/graffitty.gdextension\n")
     presets = (SOURCE / "export_presets.cfg").read_text()
-    presets = presets.replace("com.graffitty.client", PACKAGE).replace("tests/*,", "")
+    presets = presets.replace("com.graffitty.client.godot", PACKAGE).replace("tests/*,", "")
     # The disposable app uses default icons and has no production asset dependencies.
     presets = "\n".join(line for line in presets.splitlines() if not line.startswith("launcher_icons/"))
     (project / "export_presets.cfg").write_text(presets)

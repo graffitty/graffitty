@@ -16,7 +16,7 @@ external_world = "flat-3d"
 ```
 
 This selects **Flat 2D on battery** and **Flat 3D on external power**, at startup
-and whenever the power source changes. Either value can also be an installed world id, such as `"bistro"`, or a world path.
+and whenever the power source changes. Either value can also be an installed world id, such as `"bistro"`, or a world folder (see [world values](configuration-workspace.md#world-values)).
 Running terminals survive the switch.
 
 For startup selection only, disable following changes:

@@ -45,12 +45,19 @@ float ink_view_depth(vec2 source_uv) {
 	return dot(ink_depth_plane, vec3(1.0, displayed));
 }
 
+#include "res://scenes/glass_edge.gdshaderinc"
+uniform vec2 tile_glass = vec2(1.0, 0.0);
+uniform vec4 tile_cover = vec4(0.0);
+
 void fragment() {
 	// Derivatives are undefined after a discard; measure coverage first.
 	float coverage = pane_corner_coverage();
 	vec2 uv = (UV-texture_region.xy)/texture_region.zw;
+	// Convert pane units to UV before discard. Raster density changes in half steps.
+	vec2 tile_unit = fwidth(uv) / max(fwidth(pane_position), vec2(0.000001));
 	if (any(lessThan(uv,vec2(0.0))) || any(greaterThan(uv,vec2(1.0)))) { discard; }
 	vec4 ink = texture(TEXTURE, uv);
+	#include "res://scenes/tile_defocus.gdshaderinc"
 	ink *= title_ink_coverage(UV.y);
 	if (defocus_weight > 0.0 && defocus_strength > 0.0) {
 		float depth = ink_view_depth(ink_sheet_rect.xy + UV * ink_sheet_rect.zw);

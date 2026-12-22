@@ -145,7 +145,8 @@ class CliTests(unittest.TestCase):
                                    ("gft integrate ", "agent"),
                                    ("gft integrate agent ", "claude"),
                                    ("gft integrate completion ", "install"),
-                                   ("gft integrate completion install ", "zsh")):
+                                   ("gft integrate completion install ", "zsh"),
+                                   ("gft server restart --", "--relaunch")):
                 with self.subTest(shell=shell, line=line):
                     result = run("__complete_word__", "--shell", shell,
                                  "--line", line, env={"PATH": ""})
@@ -450,11 +451,15 @@ class CliTests(unittest.TestCase):
             ("skill", "chromium"),
             ("pane", "run", "--help"),
             ("pane", "place", "--help"),
+            ("server", "restart", "--help"),
         ]:
             with self.subTest(args=args):
                 result = run(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(result.stdout)
+        restart_help = run("server", "restart", "--help").stdout
+        self.assertIn("--relaunch", restart_help)
+        self.assertEqual(run("server", "restart", "--not-a-flag").returncode, 2)
         chromium = run("skill", "chromium").stdout
         self.assertIn("Graffitty", chromium)
         self.assertIn("gft chromium new", chromium)
@@ -607,8 +612,6 @@ class CliTests(unittest.TestCase):
                 [
                     "--path",
                     str(root),
-                    "--log-file",
-                    str(root / "state/graffitty/graffitty.log"),
                     "--main-pack",
                     str(root / "terminal.pck"),
                     "--",
@@ -665,8 +668,6 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(
                     result.stdout.splitlines(),
                     [
-                        "--log-file",
-                        str(Path(tmp) / "state/graffitty/graffitty.log"),
                         "--",
                     ],
                 )

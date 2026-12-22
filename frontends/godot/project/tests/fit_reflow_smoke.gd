@@ -1,7 +1,8 @@
 extends SceneTree
 ## Cmd+Enter onto a reflowed Main View: the screen holds its frame until the
-## server's layout_applied for the fit's claim, then the live reflowed
-## workspace animates from the old main area's rectangle to its fitted one.
+## server's layout_applied for the fit's claim, then the held frame follows
+## the focused pane at one uniform scale and fades out over the live
+## reflowed workspace. Nothing is stretched per axis or rendered again.
 ##
 ## Same stand-in host as dock_slide_backdrop_smoke.gd: Flat 2D's world
 ## viewport with its background on layer -1 and the workspace on layer 0.
@@ -98,8 +99,7 @@ func at(image: Image, point: Vector2) -> Color:
 ## Waits for the hold to end; returns the milliseconds it took.
 func until_resumed(transition: Control, resumes: Array) -> int:
 	var started := Time.get_ticks_msec()
-	for i in 200:
-		if resumes[0] > 0: break
+	while resumes[0] == 0 and Time.get_ticks_msec() - started < 2000:
 		await process_frame
 	return Time.get_ticks_msec() - started
 
@@ -118,10 +118,9 @@ func run() -> void:
 	world.background_2d.texture = wallpaper()
 	var rendering := DisplayServer.get_name() != "headless"
 	var view: Control = host.workspace_view
-	check(Transition.screen_rect(view, NEW) == NEW, "The overlay measures the main area where the camera draws it")
-	# The stretch's source: overlay point p shows c + (p - c) / scale.
-	var source := Transition.stretch_source(Rect2(100, 50, 200, 100), Vector2(0.5, 2.0), Vector2(800, 460))
-	check(source.position.is_equal_approx(Vector2(200 - 200 / 0.5, 100 - 100 / 2.0)) and source.size.is_equal_approx(Vector2(1600, 230)), "The stretch scales the workspace about the main area's centre")
+	# Overlay point o shows the held frame at captured + (o - live) / scale.
+	var source := Transition.capture_source(Vector2(300, 200), Vector2(250, 180), 2.0, Vector2(0, 40), Vector2(800, 460))
+	check(source.position.is_equal_approx(Vector2(300 - 250 / 2.0, 200 - 140 / 2.0)) and source.size.is_equal_approx(Vector2(400, 230)), "The held frame scales uniformly about the registered point")
 
 	for silent in [false, true]:
 		var description := " (server silent)" if silent else ""
@@ -164,27 +163,35 @@ func run() -> void:
 			check(resumes[0] == 1 and waited >= 50 and Transition.fit_timeouts == timeouts + 1 and Transition.hold_timeouts == dock_timeouts, "Without layout_applied the hold ends after HOLD_SECONDS and is counted as a fit's (%d ms)" % waited)
 		else:
 			check(resumes[0] == 1 and waited < 90 and Transition.fit_timeouts == timeouts, "The fit resumes on layout_applied (%d ms)" % waited)
-		check(not transition.holding() and transition._workspace.render_target_update_mode == SubViewport.UPDATE_ALWAYS, "Resumed, the overlay shows the live reflowed workspace" + description)
-		# The camera put the reflowed area's centre where the old one was; the
-		# stretch restores the old shape at the start.
-		transition.area = NEW
-		transition.factor = OLD.size / NEW.size
+		check(not transition.holding() and transition._workspace.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+				"Resumed, the overlay keeps the held frame without rendering it again" + description)
+		check(transition._main.material.shader == preload("res://scenes/fit_capture_fade.gdshader") and not transition._backdrop.visible,
+				"Resumed, the held frame fades over the live workspace" + description)
+		# The camera put the focused pane's top-left (here the area's) where
+		# the held frame shows it, at the same scale: the held frame registers
+		# its old corner on the new one and keeps the scale.
+		transition.anchor = NEW.position
+		transition.captured_point = OLD.position
+		transition.captured_scale = 1.0
 		transition.sample(0.0)
-		if rendering:
-			var first := await frame()
-			check(pixel_error(at(first, Vector2(OLD.position.x + 6, OLD.get_center().y)), Color(0, 1, 0)) < 0.03, "The first animated frame shows the reflow over the old area's left edge" + description)
-			check(pixel_error(at(first, Vector2(175, 290)), Color(0, 1, 0)) > 0.3, "The reflowed area starts no wider than the old one" + description)
-		transition.sample(0.5)
-		var half: Vector4 = transition._main.material.get_shader_parameter("source_rect")
-		transition.sample(1.0)
-		var done: Vector4 = transition._main.material.get_shader_parameter("source_rect")
+		var first: Vector4 = transition._main.material.get_shader_parameter("source_rect")
 		var viewport_size := root.get_visible_rect().size
-		var identity := Vector4(BOUNDS.position.x / viewport_size.x, BOUNDS.position.y / viewport_size.y, BOUNDS.size.x / viewport_size.x, BOUNDS.size.y / viewport_size.y)
-		check(done.is_equal_approx(identity), "At the end of the animation nothing is stretched" + description)
-		check(half.z > done.z + 0.0001 and half.z < identity.z * NEW.size.x / OLD.size.x - 0.0001, "Midway the stretch is between the old shape and none" + description)
+		var expected := Transition.capture_source(OLD.position, NEW.position, 1.0, BOUNDS.position, BOUNDS.size)
+		check(first.is_equal_approx(Vector4(expected.position.x / viewport_size.x, expected.position.y / viewport_size.y,
+				expected.size.x / viewport_size.x, expected.size.y / viewport_size.y)), "The first animated frame registers the held corner on the live one" + description)
+		check(is_equal_approx(first.z * viewport_size.x / BOUNDS.size.x, first.w * viewport_size.y / BOUNDS.size.y), "The held frame keeps its aspect: glyphs never stretch" + description)
+		check(is_equal_approx(float(transition._main.material.get_shader_parameter("opacity")), 1.0) and transition._main.visible, "The held frame starts opaque" + description)
+		if rendering:
+			var shown := await frame()
+			check(pixel_error(at(shown, Vector2(175, 290)), Color(1, 0, 1)) < 0.03, "The first animated frame shows the held frame at the registered corner" + description)
+		transition.sample(Transition.FADE_WEIGHT * .5)
+		var half := float(transition._main.material.get_shader_parameter("opacity"))
+		check(half > 0.0 and half < 1.0, "Midway through the fade the held frame is translucent (%.2f)" % half + description)
+		transition.sample(Transition.FADE_WEIGHT)
+		check(is_zero_approx(float(transition._main.material.get_shader_parameter("opacity"))) and not transition._main.visible, "By FADE_WEIGHT the held frame is gone" + description)
 		if rendering:
 			var last := await frame()
-			check(pixel_error(at(last, Vector2(175, 290)), Color(0, 1, 0)) < 0.03, "The last frame shows the reflowed area at its fitted size" + description)
+			check(pixel_error(at(last, Vector2(175, 290)), Color(0, 1, 0)) < 0.03, "The last frame shows the live reflowed area" + description)
 		transition.queue_free()
 		await process_frame
 	host.queue_free()

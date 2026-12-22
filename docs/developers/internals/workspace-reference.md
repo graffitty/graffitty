@@ -3,6 +3,54 @@
 Use [Tabs and panes](../../everyday-use/workspaces.md) for controls or [Command line](../../everyday-use/cli.md)
 for everyday commands. This page covers layout, identity, and state ownership.
 
+## Frontend boundaries
+
+Keep portable behavior in Rust so every frontend can reuse it.
+
+| Owner | Responsibility |
+| --- | --- |
+| `workspace-core` | Workspace state, layout operations, graph rules and status strip placement |
+| `scene-core` | Camera motion, pane transforms, stacking, hit testing and graph geometry |
+| `terminal-core` | Terminal cells, cursor boundaries and text run grouping |
+| `workspace-renderer` | Projecting pane rectangles into the viewport, visibility, title fitting and cache eviction |
+| Frontend adapters | Font measurement, input events, native controls, GPU resources and drawing |
+
+Pass logical coordinates and plain data into the shared crates. Supply font
+measurements through a callback. Keep engine handles in the adapter, including
+when a generic cache holds them. Camera motion changes placement and visibility.
+Reuse a cached label while its content, font and logical width stay the same.
+
+### Terminal text runs
+
+Keep a cursor cell separate from its neighbors even when the cursor blinks off.
+Use `terminal-core::text_runs` for this rule. Adapters also split runs at font,
+decoration and effect boundaries. A retained row can reuse its text across
+camera changes while the terminal frame, fonts and decorations stay unchanged.
+Recompute screen positions and blink visibility when drawing.
+
+### Pane transforms and picking
+
+1. Keep the resting rectangle for layout, physics and wire routing.
+2. Advance `scene-core::pane_zoom::PaneZoom` once per animation tick. Use
+   its current pose for drawing and its landing rectangle for camera framing.
+   Apply the final identity pose when a pane leaves the animation.
+3. Supply visible panes in sibling order to `scene-core::pane_frame::PaneFrame`.
+   Apply pixel snapping once when sampling the controls. Reuse the stack and
+   inverse transforms across camera moves and terminal updates. Refresh them
+   when membership, order, size or the sheet transform changes.
+   Higher z values come forward. Equal values keep their sibling order.
+4. Map the pointer back to the sheet before picking. A status strip follows
+   the displayed pane and hides when a higher pane covers its header anchor.
+   Use the navigation scale to decide when the compact header appears.
+
+Run `cargo test -p graffitty-scene-core -p graffitty-workspace-renderer -p graffitty-terminal-core` for
+portable rules. The Godot workspace smoke test starts in Flat 3D so it can
+verify switching to Flat 2D as well.
+
+```sh
+godot --headless --path frontends/godot/project --script tests/workspace_updates_smoke.gd -- --plugin=flat-3d
+```
+
 ## Window and pane geometry
 
 Layout changes affect grids; view-only operations do not.
@@ -10,7 +58,7 @@ Layout changes affect grids; view-only operations do not.
 | Area | Rule |
 | --- | --- |
 | Display scaling | Logical UI size; backing-pixel terminal composition |
-| Main area | New tabs tile within the last chosen Main View size |
+| Main View | New tabs tile within the last chosen Main View size |
 | Stashes | Stay outside Main and do not participate in tiling |
 | Chromium viewport | Follows its content area; native visible windows keep their own bounds |
 | Terminal grid | Changes with content-area size or font settings |
@@ -43,12 +91,14 @@ ordered stream. It follows the edit's reply and the resized scene of every
 subscribed terminal the edit resized, so its arrival means the client already
 has the reflowed workspace. An edit that resizes nothing gets it at once; a
 refused edit gets none. Cmd+B holds the frame on screen until this message
-for the window's own edit arrives (at most 100 ms), then slides the docks over
-the reflowed workspace. A fit (Cmd+Enter, Fit to Main Area, double-click)
+for the window's own edit arrives (at most 300 ms), then slides the docks over
+the reflowed workspace. A fit (Cmd+Enter, Fit to Main View, double-click)
 that lands on Main View with a new area for this window does the same: it
 claims on its first frame, holds until that claim's `layout_applied`, then
-animates the camera over the reflowed workspace, stretched per axis from the
-old main area's rectangle to the fitted one (`FitReflowTransition.gd`). The
+animates the camera over the reflowed workspace. The camera starts with the
+focused pane's top-left where the held frame showed it, at the same scale;
+the held frame follows it at one scale and fades out, so glyphs never stretch
+(`FitReflowTransition.gd`). The
 shared form lives in
 `crates/protocol/src/layout.rs`.
 
@@ -110,7 +160,7 @@ Every send and retry replays them on the owner's current layout.
   was closed, or the result would fail the owner's validation (for example a
   route through a deleted reroute). The user sees the reason; the rest of the
   edit still applies.
-- **Latest input wins:** focus, and the Main View area a claim sets.
+- **Latest input wins:** focus, and Main View area a claim sets.
 - **Only sent values count as this client's.** A value it only queued (and
   coalesced away) never reached the owner, so an owner holding it got it from
   someone else: a conflict.
@@ -193,8 +243,9 @@ gft tiling status
 | `move` | Server | Reinsert the focused tile beside a geometric neighbor |
 | `join-with` | Server | Group the focused tile and neighbor with opposite orientation |
 | `balance-sizes` | Server | Reset nested sibling proportions |
+| `expand-pane-to-main-view` | Server | Toggle expansion of the focused tile while preserving the split tree. Selecting another pane clears expansion |
 | `focus` | Window | Focus a geometric tiled neighbor in this window |
-| `view` | Window | Show Main or Overview in this window |
+| `view` | Window | Show Main View or Overview in this window |
 
 **Window operations** change one window's view. They need:
 

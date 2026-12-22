@@ -24,7 +24,16 @@ static func close(menu: PopupMenu) -> void:
 ## PopupMenu can color one item's text, so such menus are always app-drawn.
 static func mark_danger(menu: PopupMenu, index: int) -> void:
 	menu.set_item_icon_modulate(index, preload("res://scenes/UIAccent.gd").DANGER)
-	menu.set_item_metadata(index, {"danger": true})
+	var data: Dictionary = menu.get_item_metadata(index) if menu.get_item_metadata(index) is Dictionary else {}
+	data.danger = true
+	menu.set_item_metadata(index, data)
+
+
+static func set_hint(menu: PopupMenu, index: int, hint: String) -> void:
+	var data: Dictionary = menu.get_item_metadata(index) if menu.get_item_metadata(index) is Dictionary else {}
+	if data.get("hint", "") == hint: return
+	data.hint = hint
+	menu.set_item_metadata(index, data)
 
 
 static func is_danger(menu: PopupMenu, index: int) -> bool:
@@ -38,8 +47,8 @@ static func has_danger(menu: PopupMenu) -> bool:
 	return false
 
 
-static func open(menu: PopupMenu) -> void:
-	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls() and not has_danger(menu):
+static func open(menu: PopupMenu, app_drawn := false) -> void:
+	if not app_drawn and not preload("res://scenes/input/InteractionProfile.gd").touch_controls() and not has_danger(menu):
 		menu.popup()
 		return
 	apply(menu)
@@ -61,13 +70,14 @@ static func open(menu: PopupMenu) -> void:
 	touch.request_present(menu, Vector2(menu.position))
 
 static func open_button(button: MenuButton) -> void:
-	if not preload("res://scenes/input/InteractionProfile.gd").touch_controls():
-		button.show_popup()
-		return
 	button.about_to_popup.emit()
 	var menu := button.get_popup()
-	menu.position = Vector2i(button.get_global_transform_with_canvas() * Vector2(0, button.size.y))
-	open(menu)
+	var at := button.get_global_transform_with_canvas() * Vector2(0, button.size.y)
+	if preload("res://scenes/input/PointerPopup.gd").embedder_of(menu) == null:
+		at = preload("res://scenes/ScreenSpace.gd").of(button, Vector2(0, button.size.y))
+	menu.position = Vector2i(at)
+	open(menu, true)
+
 static func apply(menu: PopupMenu) -> void:
 	if not is_instance_valid(menu) or menu.has_node("PopupChrome"): return
 	var chrome := new()

@@ -8,7 +8,7 @@ authentication and host-key checks. For user setup, see [remote access](../../re
 Graffitty reuses a running Graffitty server that holds the SSH connection descriptor’s lock. To start a server, it looks for
 an installed `gft` in the standard installer locations. Any version is used:
 the client does not compare versions and takes both ends to speak the same protocol.
-A released client therefore does not upgrade a host; run `gft self update` there.
+A released client therefore does not upgrade a host; run `gft self update` there to update the server and hand off live sessions.
 A host older than 0.0.5 cannot start its server this way and must be updated first.
 
 | Remote platform | Installer location |

@@ -5,6 +5,7 @@
 # Set GRAFFITTY_VERSION to a release tag (e.g. v0.1.0); default: latest.
 # Rerunning installs the published archive, even for the same tag.
 # Set GRAFFITTY_INSTALL_SKIP_IF_EXISTS=1 to skip a matching installed archive SHA-256.
+# Set GRAFFITTY_HANDOFF=1 to restart the running server after installation.
 # Set GRAFFITTY_NO_DESKTOP=1 to skip Start menu and Explorer integration.
 # Set GRAFFITTY_RELEASES to where releases are listed: an https URL or a local
 # directory; default: https://graffitty.com/releases. The layout there:
@@ -223,7 +224,7 @@
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Staging)
         $payload = Join-Path $Staging 'Graffitty'
-        foreach ($relative in @('Graffitty.exe', 'GraffittyRuntime.exe', 'tools\gft.exe', 'tools\gft-gui.cmd')) {
+        foreach ($relative in @('Graffitty.exe', 'tools\gft.exe', 'tools\gft-gui.cmd')) {
             if (-not (Test-Path -LiteralPath (Join-Path $payload $relative) -PathType Leaf)) {
                 throw "The downloaded archive holds no $relative."
             }
@@ -231,58 +232,88 @@
         return $payload
     }
 
-    # The first installed file that a running program still holds open, if any.
-    # Windows cannot replace such a file, so this is checked before copying.
-    function Find-GraffittyLockedFile {
-        param([string]$Payload, [string]$Destination)
-        foreach ($file in [IO.Directory]::GetFiles($Payload, '*', 'AllDirectories')) {
-            $relative = $file.Substring($Payload.Length).TrimStart('\')
-            $target = Join-Path $Destination $relative
-            if (-not [IO.File]::Exists($target)) { continue }
+    function Get-GraffittyReleaseTarget([string]$Link, [string]$Root) {
+        $item = Get-Item -LiteralPath $Link -Force -ErrorAction SilentlyContinue
+        if (-not $item) { return $null }
+        if ($item.LinkType -ne 'Junction') { throw "Not a Graffitty junction: $Link" }
+        $target = [IO.Path]::GetFullPath([string](@($item.Target)[0]))
+        if ((Split-Path $target -Parent) -ine $Root -or
+            -not [IO.File]::Exists((Join-Path $target 'tools\gft.exe')) -or
+            ([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to redirect an unmanaged junction: $Link"
+        }
+        return $target
+    }
+
+    # Rename prepared links. Never recursively remove a junction or its target.
+    function Set-GraffittyRelease([string]$Root, [string]$Release, [string]$Current, [string]$Destination) {
+        $nonce = [Guid]::NewGuid().ToString('N')
+        $previous = Get-GraffittyReleaseTarget $Current $Root
+        $legacy = $false
+        $existing = Get-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+        if ($existing -and -not ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if ($previous -or -not [IO.File]::Exists((Join-Path $Destination 'Graffitty.exe')) -or
+                -not [IO.File]::Exists((Join-Path $Destination 'tools\gft.exe'))) {
+                throw "Refusing to move an unknown installation: $Destination"
+            }
+            $legacy = $true
+            $previous = Join-Path $Root "legacy-$nonce"
+        } elseif ($existing) {
+            $visible = Get-GraffittyReleaseTarget $Destination $Root
+            if ($previous -and $visible -ine $previous) { throw 'Graffitty installation links disagree.' }
+            $previous = $visible
+        }
+        $links = @($Current, $Destination)
+        $saved = @{}
+        $activated = @()
+        try {
+            foreach ($link in $links) {
+                New-Item -ItemType Junction -Path "$link.new-$nonce" -Target $Release | Out-Null
+            }
+            foreach ($link in $links) {
+                if ([IO.Directory]::Exists($link)) {
+                    $backup = if ($legacy -and $link -eq $Destination) { $previous } else { "$link.old-$nonce" }
+                    [IO.Directory]::Move($link, $backup)
+                    $saved[$link] = $backup
+                }
+                [IO.Directory]::Move("$link.new-$nonce", $link)
+                $activated += $link
+            }
+        } catch {
+            foreach ($link in @($Destination, $Current)) {
+                if ($activated -contains $link) { [IO.Directory]::Delete($link) }
+                if ($saved.ContainsKey($link)) { [IO.Directory]::Move($saved[$link], $link) }
+            }
+            throw "Could not switch Graffitty releases. If the previous installation is in use, close it and retry. $_"
+        } finally {
+            foreach ($link in $links) {
+                if ([IO.Directory]::Exists("$link.new-$nonce")) { [IO.Directory]::Delete("$link.new-$nonce") }
+            }
+        }
+        foreach ($backup in $saved.Values) {
+            if ($backup -ne $previous) { [IO.Directory]::Delete($backup) }
+        }
+        return $previous
+    }
+
+    function Remove-GraffittyOldReleases([string]$Root, [string]$Active, [string]$Previous) {
+        foreach ($dir in Get-ChildItem -LiteralPath $Root -Directory -Force) {
+            if ($dir.FullName -in @($Active, $Previous) -or
+                $dir.Name -notmatch '^v?\d+\.\d+\.\d+[a-zA-Z0-9.+-]*-[0-9a-f]{32}$' -or
+                ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                -not [IO.File]::Exists((Join-Path $dir.FullName '.archive-sha256'))) { continue }
+            # A holder may still be executing in this release. Check before
+            # removing anything, and retry locked releases on a later update.
             try {
-                [IO.File]::Open($target, 'Open', 'ReadWrite', 'None').Dispose()
-            } catch {
-                return $relative
-            }
-        }
-        return $null
-    }
-
-    function Copy-GraffittyPayload {
-        param([string]$Payload, [string]$Destination)
-        foreach ($file in [IO.Directory]::GetFiles($Payload, '*', 'AllDirectories')) {
-            $target = Join-Path $Destination $file.Substring($Payload.Length).TrimStart('\')
-            [IO.Directory]::CreateDirectory((Split-Path $target)) | Out-Null
-            [IO.File]::Copy($file, $target, $true)
-        }
-        Remove-GraffittyStaleFiles $Payload $Destination
-    }
-
-    # Deletes what an earlier version installed and this one no longer ships:
-    # an external pack that would shadow the embedded one, a gft-gui program
-    # that would be found before the gft-gui script, plugins and libraries the
-    # new version dropped, and files an earlier upgrade moved aside (*.old-*).
-    #
-    # Only the install directory is touched. Settings, sessions, passwords and
-    # worlds live in other directories and are never read or changed here.
-    # Kept: unins*, which the Windows app list of an installer-made copy still
-    # points at. A file a running program holds stays until a later install.
-    function Remove-GraffittyStaleFiles {
-        param([string]$Payload, [string]$Destination)
-        $root = $Destination.TrimEnd('\') + '\'
-        foreach ($file in [IO.Directory]::GetFiles($Destination, '*', 'AllDirectories')) {
-            $relative = $file.Substring($root.Length)
-            if ([IO.File]::Exists((Join-Path $Payload $relative))) { continue }
-            if ($relative -notmatch '\\' -and $relative -like 'unins*') { continue }
-            try { [IO.File]::Delete($file) } catch { }
-        }
-        # Deepest first, so a directory emptied above goes with its parents.
-        $directories = [IO.Directory]::GetDirectories($Destination, '*', 'AllDirectories') |
-            Sort-Object -Property Length -Descending
-        foreach ($directory in $directories) {
-            if ([IO.Directory]::GetFileSystemEntries($directory).Length -eq 0) {
-                try { [IO.Directory]::Delete($directory) } catch { }
-            }
+                $busy = $false
+                foreach ($file in Get-ChildItem -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop) {
+                    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { $busy = $true; break }
+                    if (-not $file.PSIsContainer) {
+                        [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None').Dispose()
+                    }
+                }
+                if (-not $busy) { [IO.Directory]::Delete($dir.FullName, $true) }
+            } catch { Write-Verbose "Retaining $dir until a later update." }
         }
     }
 
@@ -331,6 +362,16 @@
         & ([ScriptBlock]::Create($text)) -Executable (Join-Path $Destination 'Graffitty.exe')
     }
 
+    function Update-GraffittyWorlds($tool, $release) {
+        if ($release -match '^v?0\.0\.([0-9]|1[0-5])$') { return }
+        try {
+            & $tool internal update worlds | Out-Host
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not update Bistro.' }
+        } catch {
+            Write-Warning "Could not update Bistro. $_"
+        }
+    }
+
     function Install-Graffitty {
         Get-GraffittyPlatform
         $releases = Get-GraffittyReleases
@@ -338,11 +379,15 @@
         $asset = 'graffitty-windows-x64.zip'
         $destination = Join-Path $env:LOCALAPPDATA 'Programs\Graffitty'
         $temporary = Join-Path ([IO.Path]::GetTempPath()) ('graffitty-install-' + [Guid]::NewGuid().ToString('N'))
-        # Unpack beside the destination: the same drive, and a short path.
-        $staging = Join-Path (Split-Path $destination) ('.graffitty-install-' + [Guid]::NewGuid().ToString('N'))
+        $standalone = Join-Path $env:USERPROFILE '.graffitty\packages\standalone'
+        $root = Join-Path $standalone 'releases'
+        $current = Join-Path $standalone 'current'
+        $nonce = [Guid]::NewGuid().ToString('N')
+        $staging = Join-Path $root ".staging-$nonce"
+        $release = Join-Path $root "$tag-$nonce"
         $gft = Join-Path $destination 'tools\gft.exe'
         $receipt = Join-Path $destination '.archive-sha256'
-        $parked = $false
+        $handoff = $env:GRAFFITTY_HANDOFF -eq '1'
         $installLock = $null
         New-Item -ItemType Directory -Path $temporary | Out-Null
         try {
@@ -352,76 +397,54 @@
             # its address, so the file may be stored anywhere, under any name.
             Save-GraffittyFile "$releases/$tag.txt" $listing
             $entry = Get-GraffittyReleaseEntry $listing $asset $releases
-            # Serialize the receipt check, file copies and running-session handoff.
+            # Serialize the receipt check, link switch and running-session handoff.
             $lockPath = Join-Path $env:LOCALAPPDATA '.graffitty-install.lock'
             [IO.Directory]::CreateDirectory($env:LOCALAPPDATA) | Out-Null
             $installLock = [IO.FileStream]::new([string]$lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, [int]4096, [IO.FileOptions]::DeleteOnClose)
-            if ($env:GRAFFITTY_INSTALL_SKIP_IF_EXISTS -eq '1' -and
-                [IO.File]::Exists($gft) -and [IO.File]::Exists((Join-Path $destination 'Graffitty.exe')) -and
-                [IO.File]::Exists($receipt) -and [IO.File]::ReadAllText($receipt).Trim() -eq $entry.Hash -and
-                -not [IO.File]::Exists((Get-GraffittyParkedRecord))) {
+            [IO.Directory]::CreateDirectory($root) | Out-Null
+            [IO.Directory]::CreateDirectory((Split-Path $destination)) | Out-Null
+            $active = Get-GraffittyReleaseTarget $current $root
+            if ($env:GRAFFITTY_INSTALL_SKIP_IF_EXISTS -eq '1' -and $active -and
+                (Get-GraffittyReleaseTarget $destination $root) -eq $active -and
+                [IO.File]::Exists((Join-Path $destination 'Graffitty.exe')) -and
+                [IO.File]::Exists($receipt) -and [IO.File]::ReadAllText($receipt).Trim() -eq $entry.Hash) {
                 Write-Host "Graffitty $tag is already installed (archive SHA-256 matches)."
-                return
-            }
-            Write-Host "Downloading Graffitty $tag..."
-            Save-GraffittyFile $entry.Address $archive -Progress
-            Assert-GraffittyChecksum $entry.Hash $asset $archive
-            Write-Host 'Unpacking...'
-            New-Item -ItemType Directory -Path $staging -Force | Out-Null
-            $payload = Expand-GraffittyArchive $archive $staging
-            # Windows cannot replace the files of a running Graffitty. So the
-            # installed gft first saves a checkpoint, closes the windows,
-            # leaves the terminals running in their holder processes and moves
-            # aside the files a holder still runs from.
-            # A previous install may have parked the server and exited before finish.
-            $parked = [IO.File]::Exists((Get-GraffittyParkedRecord))
-            if ((Test-Path -LiteralPath $gft -PathType Leaf) -and (Test-GraffittyServerRunning)) {
-                $code = Invoke-GraffittyTool $gft @('internal', 'update', 'prepare')
-                # 0 = done, 2 = this gft is too old to know the command (carry
-                # on without it), anything else = failed.
-                if ($code -eq 0) {
-                    $parked = Test-Path -LiteralPath (Get-GraffittyParkedRecord) -PathType Leaf
-                } elseif ($code -ne 2) {
-                    throw 'Graffitty is running and could not hand over its terminals. Nothing was changed. Close Graffitty, then run this again.'
+            } else {
+                Write-Host "Downloading Graffitty $tag..."
+                Save-GraffittyFile $entry.Address $archive -Progress
+                Assert-GraffittyChecksum $entry.Hash $asset $archive
+                New-Item -ItemType Directory -Path $staging | Out-Null
+                $payload = Expand-GraffittyArchive $archive $staging
+                $chromium = Join-Path $payload 'chromium-windows'
+                if (Test-Path -LiteralPath $chromium -PathType Container) {
+                    $code = Invoke-GraffittyTool (Join-Path $env:SystemRoot 'System32\icacls.exe') `
+                        @(('"' + $chromium + '"'), '/grant', '*S-1-15-2-2:(OI)(CI)(RX)', '/T', '/Q')
+                    if ($code -ne 0) { throw 'Could not configure the Chromium sandbox runtime.' }
                 }
+                [IO.File]::WriteAllText((Join-Path $payload '.archive-sha256'), $entry.Hash.ToLowerInvariant())
+                [IO.Directory]::Move($payload, $release)
+                $previous = Set-GraffittyRelease $root $release $current $destination
+                Remove-GraffittyOldReleases $root $release $previous
+                if ($env:GRAFFITTY_NO_DESKTOP -ne '1') {
+                    New-GraffittyShortcut (Join-Path $destination 'Graffitty.exe')
+                    Register-GraffittyContextMenu $destination
+                }
+                Add-GraffittyPath (Join-Path $destination 'tools')
+                Write-Host "Graffitty $tag is installed at $destination."
             }
-            $locked = Find-GraffittyLockedFile $payload $destination
-            if ($locked) {
-                throw "$locked is in use by a running program. Nothing was changed. Close Graffitty, then run this again."
+            Update-GraffittyWorlds $gft $tag
+            if ($handoff -or [IO.File]::Exists((Get-GraffittyParkedRecord))) {
+                if ((Invoke-GraffittyTool $gft @('internal', 'update', 'finish')) -ne 0) {
+                    throw 'Graffitty is installed, but server handoff failed. Retry with gft internal update finish.'
+                }
+            } elseif (Test-GraffittyServerRunning) {
+                Write-Host 'The running server was left in place. To switch now, run gft server restart --relaunch.'
             }
-            Write-Host 'Installing Graffitty for the current user...'
-            # An interrupted in-place copy must never advertise the old build.
-            if ([IO.File]::Exists($receipt)) { [IO.File]::Delete($receipt) }
-            Copy-GraffittyPayload $payload $destination
-            # Chromium's least-privileged app containers need read and execute
-            # access to the runtime. Unpacking an archive does not grant it.
-            $chromium = Join-Path $destination 'chromium-windows'
-            if (Test-Path -LiteralPath $chromium -PathType Container) {
-                $code = Invoke-GraffittyTool (Join-Path $env:SystemRoot 'System32\icacls.exe') `
-                    @(('"' + $chromium + '"'), '/grant', '"*S-1-15-2-2:(OI)(CI)(RX)"', '/T', '/Q')
-                if ($code -ne 0) { throw 'Could not configure the Chromium sandbox runtime.' }
-            }
-            if ($env:GRAFFITTY_NO_DESKTOP -ne '1') {
-                New-GraffittyShortcut (Join-Path $destination 'Graffitty.exe')
-                Register-GraffittyContextMenu $destination
-            }
-            Add-GraffittyPath (Join-Path $destination 'tools')
-            [IO.File]::WriteAllText($receipt, $entry.Hash.ToLowerInvariant())
-            Write-Host "Graffitty $tag is installed at $destination."
             Write-Host 'Open a new terminal to use gft and gft-gui.'
         } finally {
-            # Also after a failure: if Graffitty was closed for the upgrade,
-            # start the installed server, which takes over the running
-            # terminals, and reopen the windows.
-            try {
-                if ($parked -and (Test-Path -LiteralPath $gft -PathType Leaf)) {
-                    Invoke-GraffittyTool $gft @('internal', 'update', 'finish') | Out-Null
-                }
-            } finally {
-                if ($installLock) { $installLock.Dispose() }
-                Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            if ($installLock) { $installLock.Dispose() }
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 

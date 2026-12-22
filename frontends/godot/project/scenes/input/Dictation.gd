@@ -8,6 +8,8 @@ const Provider := preload("res://scenes/input/DictationTranscriber.gd")
 const Capture := preload("res://scenes/input/DictationCapture.gd")
 const FloatingButtons := preload("res://scenes/input/FloatingButtons.gd")
 const Icons := preload("res://scenes/PaneIcons.gd")
+signal mic_changed
+var desktop := false
 var host: Node
 var floating: Node
 var button := Button.new()
@@ -45,10 +47,16 @@ var dispatched := false
 var submit_when_done := false
 var generation := 0
 var press_started := -1
+## Bumped on every press, release and cancel: a pending hint check from an
+## earlier press finds it changed and does nothing.
+var press_serial := 0
 var press_finger := -1
 var press_stopping := false
 var swipe_enter := false
 var send_enter := false
+var keyboard_stop := false
+var deferred_enter: InputEventKey
+var held_keys := {}
 var press_position := Vector2.ZERO
 var mic_position := Vector2.ZERO
 ## The pressed microphone as drawn: its slide track lines up with it.
@@ -56,9 +64,22 @@ var mic_drawn := Rect2()
 ## Whether the floating microphone button is shown (client.toml `[touch] buttons`).
 var show_button := true
 
+## The host owns the recorder even with the status line hidden or disabled.
+static func for_desktop(terminal_host: Node) -> Node:
+	if not is_instance_valid(terminal_host.desktop_dictation):
+		var controller := new()
+		controller.desktop = true
+		controller.host = terminal_host
+		terminal_host.desktop_dictation = controller
+		terminal_host.add_child(controller)
+		terminal_host.layout_root.visibility_changed.connect(controller._workspace_visibility_changed)
+	return terminal_host.desktop_dictation
+
+func _workspace_visibility_changed() -> void:
+	if bar.visible and not host.layout_root.is_visible_in_tree(): discard()
+
 func _ready() -> void:
 	name = "Dictation"
-	capture.live = true
 	add_child(capture)
 	capture.pcm.connect(func(pcm):
 		if is_instance_valid(active_client): active_client.accept(pcm))
@@ -69,7 +90,16 @@ func _ready() -> void:
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	button.custom_minimum_size = Vector2(48, 48)
 	button.focus_mode = Control.FOCUS_NONE
-	if floating != null and not show_button:
+	if desktop:
+		# The mod paints the resting icon. Only draw a moving copy during a drag.
+		button.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		button.custom_minimum_size = Vector2.ZERO
+		button.expand_icon = true
+		button.flat = true
+		button.hide()
+		overlay.add_child(track)
+		overlay.add_child(button)
+	elif floating != null and not show_button:
 		# `[touch] buttons` omits the microphone: dictation stays available
 		# without its floating button.
 		button.hide()
@@ -205,41 +235,85 @@ func _bar_focus() -> Control:
 func _claim_keyboard() -> void:
 	if is_instance_valid(host): host.dictation_preview = bar if owns_keyboard() else null
 
+## Hold, tap-to-latch and slide decisions are shared with GPUI
+## (`graffitty_scene_core::mic_gesture` through `MicGesture`).
 func _press() -> void:
-	if capture.draining or dispatched: return
+	_begin_press(button.get_global_mouse_position(), SlideTrack.drawn_rect(button))
+
+func _begin_press(point: Vector2, bounds: Rect2) -> void:
+	var begin: String = MicGesture.press(capture.draining, dispatched, bar.visible)
+	if begin == "ignore": return
 	press_started = Time.get_ticks_msec()
-	press_position = button.get_global_mouse_position()
-	mic_position = button.global_position
-	mic_drawn = SlideTrack.drawn_rect(button)
-	press_stopping = bar.visible
-	if not bar.visible:
-		target = host.pane_focus
-		server_owner = PaneAddress.id(target)
-		server_connection = host.session_backend.connection
-		if host.is_chromium_pane(target): server_owner = host.chromiums[server_owner].tab_id
-		if "owners" in server_connection: server_connection = server_connection.owners.get(server_owner)
-		server_epoch = server_connection.epoch if is_instance_valid(server_connection) else ""
-		host.prefix_commands.cancel()
-		chromium_tab = ""
-		if host.is_chromium_pane(target): chromium_tab = host.chromiums[PaneAddress.id(target)].primary_target_id
-		bar.show()
-		start()
-	slide_hint.visible = capture.recording
+	press_position = point
+	mic_position = bounds.position if desktop else button.global_position
+	mic_drawn = bounds
+	if desktop:
+		button.size = bounds.size
+		button.global_position = mic_position
+	press_stopping = begin == "stop"
+	slide_hint.hide()
+	if begin == "record": _start_recording()
+	# "< Slide to cancel" waits for a continuous hold (FloatingButtons.HOLD_MS),
+	# Stop presses too: a quick tap never flashes it. Capture already started.
+	press_serial += 1
+	_show_slide_hint_after_hold(press_serial)
 	_refresh()
 	_layout_bar()
 
+func _show_slide_hint_after_hold(serial: int) -> void:
+	if not is_inside_tree(): return
+	await get_tree().create_timer(FloatingButtons.HOLD_MS / 1000.0).timeout
+	_show_held_slide_hint(serial)
+
+## The one-shot hold check: only the same press, still held and recording.
+func _show_held_slide_hint(serial: int) -> void:
+	if serial != press_serial or press_started < 0 or not capture.recording: return
+	slide_hint.visible = true
+	_layout_hint()
+
+## A shortcut has no hold duration. Capture startup can outlast a quick tap.
+func toggle_hands_free() -> void:
+	if press_started >= 0: return
+	match MicGesture.press(capture.draining, dispatched, bar.visible):
+		"record":
+			_start_recording()
+			_refresh()
+			_layout_bar()
+		"stop":
+			send_enter = false
+			_finish_and_send()
+
+func _start_recording() -> void:
+	target = host.pane_focus
+	server_owner = PaneAddress.id(target)
+	server_connection = host.session_backend.get("connection")
+	if host.is_chromium_pane(target): server_owner = host.chromiums[server_owner].tab_id
+	if is_instance_valid(server_connection) and "owners" in server_connection: server_connection = server_connection.owners.get(server_owner)
+	server_epoch = server_connection.epoch if is_instance_valid(server_connection) else ""
+	host.prefix_commands.cancel()
+	chromium_tab = ""
+	if host.is_chromium_pane(target): chromium_tab = host.chromiums[PaneAddress.id(target)].primary_target_id
+	bar.show()
+	start()
+
 func _drag(delta: Vector2) -> bool:
 	if press_started < 0: return false
-	var upward := floating != null and -delta.y > absf(delta.x) and delta.y < 0
-	var distance := maxf(0, -delta.y if upward else -delta.x)
-	var threshold := 80.0
-	swipe_enter = upward and distance >= threshold
-	button.global_position = mic_position + (Vector2.UP if upward else Vector2.LEFT) * minf(distance, threshold)
-	slide_hint.modulate.a = 1.0 - minf(distance / threshold, 1.0)
+	# The status-bar microphone's track is shorter, with a smaller ↵.
+	var shape: Dictionary = MicGesture.track(desktop, mic_drawn.size.y, mic_drawn.position.y)
+	var slid: Dictionary = MicGesture.slide(delta, desktop or floating != null, shape.travel)
+	# A quick press's jitter leaves the button (and the desktop's held copy)
+	# unshown; once it slid, it follows until it is back in place.
+	var follows: bool = slid.moves_button or button.global_position != mic_position
+	var offset: Vector2 = slid.offset if follows else Vector2.ZERO
+	if desktop: button.visible = offset != Vector2.ZERO
+	swipe_enter = slid.enter
+	button.global_position = mic_position + offset
+	if shape.badge: button.global_position.y = maxf(0.0, button.global_position.y)
+	slide_hint.modulate.a = slid.hint_alpha
 	# The track shows once the finger rises (never on a tap); sliding toward
 	# cancel fades it.
-	track.follow(mic_drawn, distance if upward else 0.0, swipe_enter, 1.0 if upward else 1.0 - minf(distance / threshold, 1.0))
-	if not upward and distance >= threshold:
+	track.follow(mic_drawn, slid.track_rise, swipe_enter, slid.track_fade, shape.travel, shape.icon, shape.badge)
+	if slid.cancel:
 		# FloatingButtons owns cancellation and the animated return to its anchor.
 		if floating == null: discard()
 		return true
@@ -247,15 +321,17 @@ func _drag(delta: Vector2) -> bool:
 
 func _release() -> void:
 	if press_started < 0: return
-	send_enter = swipe_enter
-	var should_stop := send_enter or press_stopping or Time.get_ticks_msec() - press_started >= 350
+	var lifted: Dictionary = MicGesture.lift(press_stopping, swipe_enter, Time.get_ticks_msec() - press_started)
+	send_enter = lifted.enter
 	_reset_gesture()
 	_refresh()
-	if should_stop: _finish_and_send()
+	if lifted.stop: _finish_and_send()
 
 func _reset_gesture() -> void:
+	if desktop: button.hide()
 	if press_started >= 0 and floating == null: button.global_position = mic_position
 	press_started = -1
+	press_serial += 1
 	swipe_enter = false
 	press_finger = -1
 	press_stopping = false
@@ -273,8 +349,39 @@ func _button_input(event: InputEvent) -> void:
 			press_position = button.get_global_transform_with_canvas() * event.position
 		button.accept_event()
 
+func _clear_keyboard_stop() -> void:
+	keyboard_stop = false
+	deferred_enter = null
+
+func _recording_key(event: InputEventKey) -> bool:
+	if not event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE]: return false
+	if not event.pressed or event.echo:
+		var held := held_keys.has(event.keycode)
+		if not event.pressed: held_keys.erase(event.keycode)
+		return held
+	held_keys.erase(event.keycode)
+	if not bar.visible or event.get_modifiers_mask() != 0: return false
+	var focus := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if focus is LineEdit or (focus is TextEdit and focus != preview): return false
+	var command := MicGesture.recording_key(capture.recording, keyboard_stop, dispatched, event.keycode == KEY_ESCAPE)
+	if command == "pass": return false
+	held_keys[event.keycode] = true
+	match command:
+		"insert":
+			keyboard_stop = true
+			send_enter = false
+			_reset_gesture()
+			_finish_and_send()
+		"cancel": discard()
+		"defer_enter": deferred_enter = event.duplicate()
+		"consume": deferred_enter = null
+	return true
+
 func _input(event: InputEvent) -> void:
-	if floating == null and press_started >= 0:
+	if event is InputEventKey and _recording_key(event):
+		get_viewport().set_input_as_handled()
+		return
+	if not desktop and floating == null and press_started >= 0:
 		if event is InputEventScreenDrag and event.index == press_finger:
 			_drag(event.position - press_position)
 		elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and press_finger == -1:
@@ -285,7 +392,10 @@ func _input(event: InputEvent) -> void:
 			if event.canceled: discard()
 			else: _release()
 	if not bar.visible: return
-	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and owns_keyboard():
+	if desktop and event is InputEventKey and owns_keyboard() and host.bindings.direct_action(event.get_keycode_with_modifiers()) == "ToggleDictation":
+		if event.pressed and not event.echo: toggle_hands_free()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and owns_keyboard():
 		discard()
 		get_viewport().set_input_as_handled()
 	elif (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed and _bar_focus() != null and not bar.get_global_rect().has_point(event.position):
@@ -320,9 +430,9 @@ func start() -> void:
 		_fit_preview())
 	client.failed.connect(func(message):
 		if current != generation: return
-		# The server's text tells the reader to edit server files, which a
-		# phone user cannot do; the key dialog follows.
-		_error("%s\n%s" % [tr(KEY_STATUS), tr(MOVE_HINT)] if key_offered else message)
+		if key_offered:
+			message = tr(KEY_STATUS) if desktop else "%s\n%s" % [tr(KEY_STATUS), tr(MOVE_HINT)]
+		_error(message)
 		key_offered = false)
 	client.key_needed.connect(func():
 		if current == generation: _offer_key_settings())
@@ -377,16 +487,20 @@ func _maybe_send() -> void:
 	if preview.text.strip_edges().is_empty(): discard()
 	else: send()
 
-## A phone or tablet cannot edit the server's key: show where to save one here.
+## Offer the same client-side key and model settings on both frontends.
 func _offer_key_settings() -> void:
-	if not OS.has_feature("mobile"): return
+	if not desktop and not OS.has_feature("mobile"): return
 	key_offered = true
 	# The first tap of a double-tap and hold (which moves the button) also
 	# starts dictation. A dialog opened now would take the second tap, so wait
 	# until the button has been left alone for longer than a double-tap.
 	var current := generation
 	var idle_since := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - idle_since <= FloatingButtons.DOUBLE_TAP_MS + 50:
+	if desktop:
+		# Let the provider failure release capture before the dialog takes focus.
+		await get_tree().process_frame
+		if current != generation or not is_inside_tree(): return
+	while not desktop and Time.get_ticks_msec() - idle_since <= FloatingButtons.DOUBLE_TAP_MS + 50:
 		await get_tree().process_frame
 		# Moving the button discards the failed recording: nothing to explain.
 		if current != generation or not is_inside_tree(): return
@@ -396,12 +510,15 @@ func _offer_key_settings() -> void:
 	key_settings.reason = KEY_REASON
 	add_child(key_settings)
 	key_settings.popup_centered()
-	key_settings.close_requested.connect(key_settings.queue_free)
+	key_settings.close_requested.connect(key_settings.hide)
 	key_settings.visibility_changed.connect(func():
-		if is_instance_valid(key_settings) and not key_settings.visible: key_settings.queue_free())
+		if is_instance_valid(key_settings) and not key_settings.visible:
+			key_settings.queue_free()
+			if desktop and current == generation and failed and preview.text.is_empty(): discard())
 
 
 func _error(message: String) -> void:
+	_clear_keyboard_stop()
 	failed = true
 	send_enter = false
 	submit_when_done = false
@@ -420,6 +537,7 @@ func _refresh() -> void:
 	button.disabled = capture.draining or dispatched
 	preview.editable = not capture.is_busy() and not dispatched
 	status.visible = not status.text.is_empty()
+	if desktop: mic_changed.emit()
 	_fit_preview()
 	_layout_bar.call_deferred()
 
@@ -465,11 +583,20 @@ func send() -> void:
 	if response.has("error"):
 		_error("Delivery was not confirmed. Check the pane before sending again; your draft is preserved.")
 		return
+	var follow := deferred_enter
 	discard()
-	if is_instance_valid(host): host.focus_pane(destination)
+	if not is_instance_valid(host): return
+	if follow != null and host.pane_focus == destination and host.is_terminal_pane(destination) and host.sessions.has(id) and host.session_backend.connection == connection:
+		var vp: SubViewport = host.sessions[id].vp
+		vp.push_input(follow, true)
+		var up := follow.duplicate() as InputEventKey
+		up.pressed = false
+		vp.push_input(up, true)
+	host.focus_pane(destination)
 
 
 func discard() -> void:
+	_clear_keyboard_stop()
 	generation += 1
 	send_enter = false
 	_reset_gesture()
@@ -488,10 +615,12 @@ func discard() -> void:
 	_refresh()
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED:
+	if what == NOTIFICATION_APPLICATION_PAUSED or (desktop and what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and bar.visible):
+		held_keys.clear()
+		_clear_keyboard_stop()
 		submit_when_done = false
 		stop()
 
 func _exit_tree() -> void:
 	if is_instance_valid(active_client): active_client.cancel()
-	if is_instance_valid(button): button.queue_free()
+	if not desktop and is_instance_valid(button): button.queue_free()

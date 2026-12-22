@@ -351,6 +351,8 @@ impl Drop for Tunnel {
 }
 fn gui_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(executable);
+    #[cfg(target_os = "linux")]
+    graffitty_platform::process_env::sanitize_gui_loader(&mut command);
     command.env_remove(LAUNCH_READY).stdin(Stdio::null());
     #[cfg(unix)]
     {
@@ -365,25 +367,43 @@ fn gui_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+fn resolved_executable(exe: PathBuf) -> std::io::Result<PathBuf> {
+    let linked = std::fs::symlink_metadata(&exe)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    if linked {
+        dunce::canonicalize(&exe)
+    } else {
+        Ok(exe)
+    }
+}
+
+fn bundled_launcher(exe: &Path) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    if parent.join("../../../MacOS/Graffitty").is_file() && parent.join("gft-gui").is_file() {
+        return Some(parent.join("gft-gui"));
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let launcher = parent
+            .join("..")
+            .join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
+        if launcher.is_file() {
+            return Some(launcher);
+        }
+    }
+    None
+}
+
 fn launch_client(path: &Path) -> Result<Child, Error> {
-    let exe = std::env::current_exe()?;
-    let parent = exe.parent().ok_or("No executable parent")?;
-    if parent.join("../../../MacOS/GraffittyRuntime").is_file() && parent.join("gft-gui").is_file() {
-        return Ok(gui_command(parent.join("gft-gui"))
+    let exe = resolved_executable(std::env::current_exe()?)?;
+    if let Some(launcher) = bundled_launcher(&exe) {
+        return Ok(gui_command(launcher)
             .arg("--")
             .arg(format!("--remote-connections={}", path.display()))
             .spawn()?);
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let launcher = parent.join("..").join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
-        if launcher.is_file() {
-            return Ok(gui_command(launcher)
-                .arg("--")
-                .arg(format!("--remote-connections={}", path.display()))
-                .spawn()?);
-        }
-    }
+    let parent = exe.parent().ok_or("No executable parent")?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let bundled = parent.join("GraffittyRuntime").is_file();
     let root = if bundled {
@@ -619,5 +639,33 @@ mod tests {
             assert!(validate_ssh_destination(s).is_err());
         }
         assert!(validate_ssh_destination("user@build-server").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_macos_cli_resolves_bundle_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Graffitty.app/Contents");
+        let macos = app.join("MacOS");
+        let tools = app.join("Resources/graffitty/tools");
+        let bin = dir.path().join("local/bin");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        File::create(macos.join("Graffitty")).unwrap();
+        let gft = tools.join("gft");
+        File::create(&gft).unwrap();
+        std::os::unix::fs::symlink("gft", tools.join("gft-gui")).unwrap();
+        let link = bin.join("gft");
+        std::os::unix::fs::symlink(&gft, &link).unwrap();
+
+        let resolved = resolved_executable(link).unwrap();
+        let expected_tools = dunce::canonicalize(&tools).unwrap();
+        assert_eq!(resolved, expected_tools.join("gft"));
+        assert_eq!(bundled_launcher(&resolved), Some(expected_tools.join("gft-gui")));
+
+        let regular = bin.join("gft-dev");
+        File::create(&regular).unwrap();
+        assert_eq!(resolved_executable(regular.clone()).unwrap(), regular);
     }
 }

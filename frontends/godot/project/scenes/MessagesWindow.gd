@@ -22,7 +22,8 @@ func default_dock_row() -> String:
 func _ready() -> void:
 	title = tr("Graffitty messages")
 	persistence_key = "messages"
-	background_opacity = 0.8
+	background_opacity = 0.7
+	docked_background_opacity = 0.7
 	var application := get_node_or_null("/root/TerminalApplication")
 	if application != null:
 		for host in application.hosts:

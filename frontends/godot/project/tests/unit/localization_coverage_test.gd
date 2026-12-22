@@ -5,6 +5,7 @@ const CATALOG := "res://config/localization.json"
 ## App UI text that stays the same in every language.
 const LITERAL := {
 	"Graffitty": "product name",
+	"Graffitty Godot": "regression app name",
 	"graffitty-2fa": "default authenticator profile",
 	"30m": "duration syntax example",
 	"30s, 5m, 1h": "duration syntax examples",

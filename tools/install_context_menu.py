@@ -35,7 +35,7 @@ def linux_files(data, command):
     menu = ("[Desktop Entry]\nType=Service\nMimeType=inode/directory;\n"
             "X-KDE-Protocols=file\nActions=open;\nX-KDE-Priority=TopLevel\n"
             "\n[Desktop Action open]\nName=Open in Graffitty\n"
-            f"Icon=utilities-terminal\nExec={desktop_quote(str(helper))} %F\n")
+            f"Icon=graffitty\nExec={desktop_quote(str(helper))} %F\n")
     return {
         helper: (script, 0o755),
         data / "kio/servicemenus/dev.graffitty.open-folder.desktop": (menu.encode(), 0o755),
@@ -48,9 +48,9 @@ def default_launcher(platform):
     tools = Path(__file__).resolve().parent
     exported = tools.parent / "gft-gui"
     if exported.is_file():
-        return exported, True
+        return exported
     found = shutil.which("gft-gui")
-    return Path(found) if found else None, False
+    return Path(found) if found else None
 
 
 def main():
@@ -62,14 +62,12 @@ def main():
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("macOS includes a native Finder Service; Windows uses the installer contextmenu task")
-    default, exported = default_launcher(sys.platform)
-    launcher = args.launcher or default
-    exported = args.exported or (args.launcher is None and exported)
+    launcher = args.launcher or default_launcher(sys.platform)
     if not args.uninstall and (launcher is None or not launcher.is_file()
                                or not os.access(launcher, os.X_OK)):
         parser.error("Cannot find an executable launcher; pass --launcher /path/to/gft-gui")
     command = [str(launcher.absolute())] if launcher else []
-    if exported:
+    if args.exported:
         command.append("--")
     home = Path.home()
     data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share"))

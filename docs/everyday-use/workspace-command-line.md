@@ -8,7 +8,11 @@ Press **prefix, :** to run an action or jump to a tab, pane or session.
 
 | Type | Result |
 | --- | --- |
-| `split right` | Find `SplitRight` |
+| `NewPaneRight` | Split to the right |
+| `ExpandPaneToMainView` | [Expand or restore the focused tile](workspaces.md#expand-a-tile) |
+| `BalanceTileSizes` | Divide each split evenly |
+| `FitToPane` | Frame the focused pane |
+| `FitToMainView` | Frame Main View |
 | `2` | Select the second tab |
 | `2.1` | Select its first pane |
 | `t12` | Select pane ID 12, in any window |

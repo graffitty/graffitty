@@ -86,3 +86,250 @@ fn only_switches_are_interactive_so_a_compact_band_drags_from_the_rest() {
     assert!(!mods.interactive_at(copy, r.x + r.w / 2.0, r.y + r.h / 2.0), "a label is a drag area");
     assert!(!mods.interactive_at(copy, 2.0, 2.0), "the line's padding is a drag area");
 }
+
+#[test]
+fn session_id_keeps_its_text_key_with_or_without_a_name() {
+    let mut mods = host();
+    let copy = mods.load(&folder(), json!({"width": 1400})).unwrap();
+    for name in [Some("work"), None] {
+        mods.publish("session", json!({"id": "$1", "name": name}));
+        let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+        assert!(frame.draws.iter().any(|draw| matches!(draw, Draw::Text { key, text, .. }
+            if key == "session-id/0" && text == "$1")));
+    }
+}
+
+#[test]
+fn desktop_mic_precedes_prefix_and_reserves_the_press_even_at_narrow_widths() {
+    let mut mods = host();
+    mods.publish("prefix", json!({"available":true, "active":false, "key":"Ctrl+B"}));
+    mods.publish("session", session(json!({})));
+    let copy = mods.load(&folder(), json!({})).unwrap();
+    for width in [240., 1400.] {
+        for (desktop, active, disabled) in [(false,false,false), (true,false,false), (true,true,false), (true,true,true)] {
+            mods.set_props(copy, json!({"width":width, "desktop_mic":desktop, "mic_active":active, "mic_disabled":disabled}));
+            let frame = mods.frame(copy, (width, 28.), &mut MonospaceMeasure).unwrap();
+            let mic = frame.hits.iter().find(|h| h.key == "status-mic");
+            assert_eq!(mic.is_some(), desktop);
+            if let Some(hit) = mic {
+                let r = hit.rect;
+                let prefix = frame.hits.iter().find(|h| h.key == "prefix").unwrap().rect;
+                assert!(r.x >= 0. && r.x + r.w <= prefix.x && prefix.x + prefix.w <= width);
+                let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
+                assert!(mods.interactive_at(copy, x, y));
+                let label = if active { "Stop and send" } else { "Dictation" };
+                assert_eq!(mods.tooltip(copy, x, y).as_deref(), Some(label));
+            }
+        }
+    }
+}
+
+#[test]
+fn desktop_mic_tooltip_is_the_short_label_plus_the_configured_shortcut() {
+    let mut mods = host();
+    mods.publish("prefix", json!({"available":true, "active":false, "key":"Ctrl+B"}));
+    mods.publish("session", session(json!({})));
+    let copy = mods.load(&folder(), json!({})).unwrap();
+    for (shortcut, active, expected) in [
+        (json!("⌘D"), false, "Dictation ⌘D"),
+        (json!("Ctrl+Shift+D"), false, "Dictation Ctrl+Shift+D"),
+        (json!("Ctrl+B, D"), false, "Dictation Ctrl+B, D"),
+        (json!(""), false, "Dictation"),
+        (json!(null), false, "Dictation"),
+        (json!("⌘D"), true, "Stop and send"),
+    ] {
+        mods.set_props(copy, json!({"width":1400., "desktop_mic":true, "mic_active":active, "mic_disabled":false, "mic_shortcut":shortcut}));
+        let frame = mods.frame(copy, (1400., 28.), &mut MonospaceMeasure).unwrap();
+        let r = frame.hits.iter().find(|h| h.key == "status-mic").unwrap().rect;
+        assert_eq!(mods.tooltip(copy, r.x + r.w / 2., r.y + r.h / 2.).as_deref(), Some(expected));
+    }
+}
+
+/// Mirrors `status_line_band_touch_smoke.gd` at the shared `status-line` mod
+/// boundary: in a compact mobile bar, `camera.zoom` is interactive and toggles
+/// via `ToggleEffect`, while the visible `agents` count label is passive
+/// (`interactive_at == false`) and emits no action when clicked.
+#[test]
+fn camera_zoom_switch_toggles_on_click_while_agents_label_stays_passive() {
+    use graffitty_mods::{PointerEvent, Request, engine::Button};
+
+    let mut mods = host();
+    mods.publish("session", session(json!({})));
+    mods.publish("agents", json!([{"id": "a1", "status": "idle"}]));
+    let copy = mods.load(&folder(), json!({"width": 390.0})).unwrap();
+    let frame = mods.frame(copy, (390.0, 28.0), &mut MonospaceMeasure).unwrap();
+
+    let zoom = frame.hits.iter().find(|h| h.key == "camera.zoom").expect("camera.zoom switch").rect;
+    let (zx, zy) = (zoom.x + zoom.w / 2.0, zoom.y + zoom.h / 2.0);
+    assert!(mods.interactive_at(copy, zx, zy), "camera.zoom switch must be interactive");
+
+    let agents = frame.hits.iter().find(|h| h.key == "agents").expect("agents label").rect;
+    assert!(agents.w > 0.0 && agents.h > 0.0, "agents label has non-zero hit area");
+    let (ax, ay) = (agents.x + agents.w / 2.0, agents.y + agents.h / 2.0);
+    assert!(!mods.interactive_at(copy, ax, ay), "agents label must remain passive drag target");
+
+    // Clicking the switch requests `ToggleEffect` for `camera.zoom`.
+    mods.pointer(copy, PointerEvent::Move { x: zx, y: zy });
+    mods.pointer(copy, PointerEvent::Down { x: zx, y: zy, button: Button::Left, click_count: 1 });
+    mods.pointer(copy, PointerEvent::Up { x: zx, y: zy, button: Button::Left });
+    let requests = mods.take_requests();
+    assert!(
+        matches!(
+            requests.as_slice(),
+            [Request::Run { copy: owner, name, args }]
+                if *owner == copy && name == "ToggleEffect" && *args == json!({"effect": "camera.zoom"})
+        ),
+        "unexpected requests: {requests:?}"
+    );
+
+    // Clicking the passive `agents` label emits no request.
+    mods.pointer(copy, PointerEvent::Move { x: ax, y: ay });
+    mods.pointer(copy, PointerEvent::Down { x: ax, y: ay, button: Button::Left, click_count: 1 });
+    mods.pointer(copy, PointerEvent::Up { x: ax, y: ay, button: Button::Left });
+    assert!(mods.take_requests().is_empty());
+}
+
+/// Mirrors `status_line_smoke.gd` status-bar layout and switch assertions:
+/// no resource readout, zero agents hides the chip, only `camera.zoom` has a
+/// switch (icon-only at both wide and narrow widths with its tooltip intact),
+/// and at 360 px all five desktop items fit left-to-right without overlap.
+#[test]
+fn zero_agents_hides_chip_and_360px_fits_all_five_items_without_overlap() {
+    let mut mods = host();
+    let one_blocked = json!([{
+        "id": "a", "key": "t1", "title": "One", "provider": "pi",
+        "status": "blocked", "section": "Needs you"
+    }]);
+    mods.publish("agents", one_blocked.clone());
+    mods.publish("prefix", json!({"available": true, "active": false, "key": "Ctrl+A"}));
+    mods.publish("session", json!({
+        "id": "$3", "name": "api", "server": "shared://local", "local": true, "connected": true
+    }));
+
+    let copy = mods
+        .load(&folder(), json!({"width": 1400.0, "desktop_mic": true, "mic_shortcut": "⌘D"}))
+        .unwrap();
+    fn texts(frame: &graffitty_mods::Frame) -> Vec<&str> {
+        frame.draws.iter().filter_map(|d| match d {
+            Draw::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect()
+    }
+
+    // Wide bar: session name/id, agent count + needs you, no resource readout,
+    // and only `camera.zoom` as an icon-only effect switch.
+    let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+    let wide = texts(&frame);
+    assert!(!wide.contains(&"12%") && !wide.contains(&"1M"), "no resource readout: {wide:?}");
+    assert!(wide.contains(&"api") && wide.contains(&"$3"), "session name and id: {wide:?}");
+    assert!(wide.contains(&"1 agent") && wide.contains(&"· 1 needs you"), "agent counts: {wide:?}");
+    assert!(!wide.contains(&"Adaptive zoom effect"), "switch stays icon-only at full width: {wide:?}");
+    let keys: Vec<&str> = frame.hits.iter().map(|h| h.key.as_str()).collect();
+    assert!(keys.contains(&"session") && keys.contains(&"camera.zoom"), "{keys:?}");
+    assert!(!keys.contains(&"camera.tilt") && !keys.contains(&"pane_zoom"), "{keys:?}");
+    let session_hit = frame.hits.iter().find(|h| h.key == "session").unwrap().rect;
+    assert_eq!(
+        mods.tooltip(copy, session_hit.x + session_hit.w / 2.0, session_hit.y + session_hit.h / 2.0).as_deref(),
+        Some("This Computer"),
+    );
+    let zoom_hit = frame.hits.iter().find(|h| h.key == "camera.zoom").unwrap().rect;
+    assert_eq!(
+        mods.tooltip(copy, zoom_hit.x + zoom_hit.w / 2.0, zoom_hit.y + zoom_hit.h / 2.0).as_deref(),
+        Some("Adaptive zoom effect"),
+    );
+
+    // Disabling `camera.zoom` re-renders cleanly and preserves the concise tooltip.
+    mods.publish("effects", json!({"disabled": ["camera.zoom"]}));
+    let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+    let zoom_hit = frame.hits.iter().find(|h| h.key == "camera.zoom").expect("zoom switch stays clickable").rect;
+    assert_eq!(
+        mods.tooltip(copy, zoom_hit.x + zoom_hit.w / 2.0, zoom_hit.y + zoom_hit.h / 2.0).as_deref(),
+        Some("Adaptive zoom effect"),
+    );
+    mods.publish("effects", json!({"disabled": []}));
+
+    // Zero agents hides the entire chip rather than rendering "0 agents".
+    mods.publish("agents", json!([]));
+    let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+    assert!(!frame.hits.iter().any(|h| h.key == "agents"), "zero agents hides chip");
+    assert!(!texts(&frame).contains(&"0 agents"), "zero agents omits label");
+
+    // Phone-width 360 px bar: all five items stay ordered, non-overlapping, and inside 360 px.
+    mods.publish("agents", one_blocked);
+    mods.publish("session", json!({
+        "id": "$1", "name": "graffitty-dev", "server": "shared://local", "local": true, "connected": true
+    }));
+    mods.set_props(copy, json!({"width": 360.0, "desktop_mic": true, "mic_shortcut": "⌘D"}));
+    let frame = mods.frame(copy, (360.0, 28.0), &mut MonospaceMeasure).unwrap();
+    let mut previous_end = 0.0_f32;
+    for id in ["session", "agents", "status-mic", "prefix", "camera.zoom"] {
+        let rect = frame
+            .hits
+            .iter()
+            .find(|h| h.key == id)
+            .unwrap_or_else(|| panic!("missing {id} at 360 px"))
+            .rect;
+        assert!(rect.w > 0.0 && rect.h > 0.0, "{id} must have positive area: {rect:?}");
+        assert!(
+            rect.x >= previous_end - 0.5 && rect.x + rect.w <= 360.5,
+            "{id} overlaps or overflows 360 px (prev_end={previous_end}, rect={rect:?})",
+        );
+        previous_end = previous_end.max(rect.x + rect.w);
+    }
+    let narrow = texts(&frame);
+    assert!(narrow.contains(&"1") && narrow.contains(&"· 1"), "compact agent counts: {narrow:?}");
+    assert!(
+        !narrow.contains(&"Adaptive zoom effect") && !narrow.iter().any(|t| t.starts_with("Prefix")),
+        "narrow switches stay icon/keycap-only: {narrow:?}",
+    );
+    let zoom_hit = frame.hits.iter().find(|h| h.key == "camera.zoom").unwrap().rect;
+    assert_eq!(
+        mods.tooltip(copy, zoom_hit.x + zoom_hit.w / 2.0, zoom_hit.y + zoom_hit.h / 2.0).as_deref(),
+        Some("Adaptive zoom effect"),
+    );
+
+    // Widening again keeps the effect switch icon-only.
+    mods.set_props(copy, json!({"width": 1400.0, "desktop_mic": true, "mic_shortcut": "⌘D"}));
+    let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+    assert!(!texts(&frame).contains(&"Adaptive zoom effect"), "wide again remains icon-only");
+}
+
+/// Mirrors `status_line_smoke.gd` prefix switch checks: renders only the chord
+/// keycap (no "Prefix ..." label text), names the prefix in its tooltip, and
+/// emits `TogglePrefix` on arm and cancel without emitting `ToggleEffect`.
+#[test]
+fn prefix_switch_shows_keycap_tooltip_and_toggles_without_touching_effects() {
+    use graffitty_mods::{PointerEvent, Request, engine::Button};
+
+    let mut mods = host();
+    mods.publish("session", session(json!({})));
+    mods.publish("prefix", json!({"available": true, "active": false, "key": "Ctrl+A"}));
+    let copy = mods.load(&folder(), json!({"width": 1400.0})).unwrap();
+
+    for active in [false, true] {
+        mods.publish("prefix", json!({"available": true, "active": active, "key": "Ctrl+A"}));
+        let frame = mods.frame(copy, (1400.0, 28.0), &mut MonospaceMeasure).unwrap();
+        let shown: Vec<&str> = frame.draws.iter().filter_map(|d| match d {
+            Draw::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        }).collect();
+        assert!(shown.contains(&"Ctrl+A"), "active={active}: keycap text missing: {shown:?}");
+        assert!(!shown.iter().any(|t| t.starts_with("Prefix")), "active={active}: keycap must not show label: {shown:?}");
+        let rect = frame.hits.iter().find(|h| h.key == "prefix").expect("prefix hit").rect;
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        assert!(mods.interactive_at(copy, x, y));
+        assert_eq!(mods.tooltip(copy, x, y).as_deref(), Some("Prefix Ctrl+A"));
+
+        mods.pointer(copy, PointerEvent::Move { x, y });
+        mods.pointer(copy, PointerEvent::Down { x, y, button: Button::Left, click_count: 1 });
+        mods.pointer(copy, PointerEvent::Up { x, y, button: Button::Left });
+        let requests = mods.take_requests();
+        assert!(
+            matches!(
+                requests.as_slice(),
+                [Request::Run { copy: owner, name, .. }] if *owner == copy && name == "TogglePrefix"
+            ),
+            "active={active}: expected only TogglePrefix, got {requests:?}",
+        );
+    }
+}

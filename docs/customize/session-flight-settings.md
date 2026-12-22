@@ -21,15 +21,4 @@ fly_dense_count = 1200
 
 Set both ratios to **0** for dust only, or **1** for whole letters only.
 
-## In an effect preset
-
-The example above is TOML for `client.toml`. A `.conf` effect preset loaded with
-`--config=path/to/effects.conf` uses the following section instead:
-
-```ini
-[scene.session_switch]
-effect = "fly_away_and_in"
-fly_ratio_sparse = 0.5
-fly_ratio_dense = 0.1
-fly_dense_count = 1200
-```
+Add this table to `client.toml`, or pass a TOML overlay with `--config=PATH.toml`.

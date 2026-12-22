@@ -5,7 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export GRAFFITTY_VERSION="$1" GRAFFITTY_NO_DESKTOP=1
 # The installer's desktop update handoff must leave live servers alone.
-export GRAFFITTY_SERVER_DESCRIPTOR="$tmp/server.json"
+export GRAFFITTY_HANDOFF=0 GRAFFITTY_SERVER_DESCRIPTOR="$tmp/server.json"
 case "$3" in
     https://*) export GRAFFITTY_RELEASES="$3" ;;
     *) export GRAFFITTY_RELEASES="$HOME/$3"

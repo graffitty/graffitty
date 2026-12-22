@@ -112,6 +112,36 @@ impl Drop for Boundary {
     }
 }
 
+fn is_boundary_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("godot-terminal-") else {
+        return false;
+    };
+    let Some((pid, seq)) = rest.split_once('-') else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && !seq.is_empty()
+        && seq.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn validate_boundary(path: &Path, self_cgroup: &Path) -> Result<(), String> {
+    let valid_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_boundary_name);
+    let isolated = !self_cgroup.starts_with(path);
+    let has_controllers =
+        path.join("cpu.stat").is_file() && path.join("memory.current").is_file();
+    if !valid_name || !isolated || !has_controllers {
+        return Err(
+            "Terminal has no private cgroup-v2 boundary; a delegated parent is required at launch"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) struct Backend {
     path: PathBuf,
 }
@@ -120,13 +150,8 @@ impl Backend {
     pub const MEMORY: &'static str = "Cgroup memory";
     pub fn new(pid: u32) -> Result<Self, String> {
         let path = membership(&pid.to_string())?;
-        let prefix = format!("godot-terminal-{}-", std::process::id());
-        if !path
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
-        {
-            return Err("Terminal has no private cgroup-v2 boundary; a delegated parent is required at launch".into());
-        }
+        let self_path = membership("self")?;
+        validate_boundary(&path, &self_path)?;
         Ok(Self { path })
     }
     pub fn sample(&mut self) -> Result<Reading, String> {
@@ -285,5 +310,38 @@ mod tests {
             (5000, 2000)
         );
         assert!(parse_cpu("usage_usec 7\n").is_err());
+    }
+    #[test]
+    fn adopted_boundary_validation_accepts_previous_server_and_rejects_shared_or_incomplete() {
+        let root = std::env::temp_dir().join(format!(
+            "gft-cgroup-validate-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let adopted = root.join(format!(
+            "godot-terminal-{}-0",
+            std::process::id().wrapping_add(1)
+        ));
+        let launcher = root.join("launcher");
+        let malformed = root.join("godot-terminal-notapid-0");
+        let incomplete = root.join("godot-terminal-99-1");
+        for dir in [&adopted, &launcher, &malformed, &incomplete] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for dir in [&adopted, &launcher, &malformed] {
+            fs::write(dir.join("cpu.stat"), "user_usec 0\nsystem_usec 0\n").unwrap();
+            fs::write(dir.join("memory.current"), "0\n").unwrap();
+        }
+        fs::write(incomplete.join("cpu.stat"), "user_usec 0\nsystem_usec 0\n").unwrap();
+
+        assert!(validate_boundary(&adopted, &launcher).is_ok());
+        assert!(validate_boundary(&adopted, &root).is_ok());
+        assert!(validate_boundary(&adopted, &adopted).is_err());
+        assert!(validate_boundary(&adopted, &adopted.join("child")).is_err());
+        assert!(validate_boundary(&launcher, &root).is_err());
+        assert!(validate_boundary(&malformed, &launcher).is_err());
+        assert!(validate_boundary(&incomplete, &launcher).is_err());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

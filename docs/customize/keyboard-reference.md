@@ -15,21 +15,23 @@ Platforms: `macos`, `windows`, `linux`, `android`, `ios`. Omitted platforms keep
 
 | Task | Action names |
 | --- | --- |
-| Tabs | `NewTab`, `NextTab`, `PreviousTab`, `SelectTab1`–`SelectTab9`, `OpenTabMenu`, `CloseTab` |
-| Panes | `SplitRight`, `SplitDown`, `SplitLeft`, `SplitUp`, `ClosePane`, `RenamePane` |
+| Tabs | `NewTab`, `NextTab`, `PreviousTab`, `SelectTab1`–`SelectTab9`, `ShowAllTabs`, `CloseTab` |
+| Panes | `NewPaneRight`, `NewPaneBelow`, `NewPaneLeft`, `NewPaneAbove`, `ClosePane`, `RenamePane` |
 | Focus | `FocusLeft`, `FocusDown`, `FocusUp`, `FocusRight` |
-| Fit panes | `FitPane`, `FitMainArea`, `ResizeToFitMain` |
+| Camera | `FitToPane`, `FitToMainView`, `FitToAllPanes`, `Overview` |
+| [Pane size](../everyday-use/workspaces.md#expand-a-tile) | `ExpandPaneToMainView`, `ResizePaneToFitMainView`, `BalanceTileSizes` |
 | Windows and sessions | `NewWindow`, `CloseWindow`, `NewSession`, `NextSession`, `PreviousSession`, `LastSession`, `SelectSession1`–`SelectSession9`, `CloseSession` |
+| [Start or stop dictation](../everyday-use/dictation.md) | `ToggleDictation` |
 | Agents | `NextAgent`, `PreviousAgent` |
 | Side panels | `ToggleSidePanels`, `ToggleFiletree`, `ToggleFiletreeFocus`, `StatusLine` |
 | Browser | `NewChromium` |
-| Copy and search | `Copy`, `Paste`, `Search`, `QuickSelect`, `CopyMode`, `CopyLastOutput` |
+| Copy and search | `Copy`, `Paste`, `Find`, `QuickSelect`, `CopyMode`, `CopyLastOutput` |
 | Prompts | `PreviousPrompt`, `NextPrompt` |
 | Scroll | `ScrollPageUp`, `ScrollPageDown`, `ScrollTop`, `ScrollBottom` |
 | Font size | `IncreaseFontSize`, `DecreaseFontSize`, `ResetFontSize` |
 | Effects | `SettleEffects`, `ReleaseEffectHolds` |
-| Checkpoints | `SaveCheckpoint`, `SaveCheckpointAndQuit` |
-| Diagnostics | `ShowPaneStatus`, `ShowResourceMonitor`, `ShowMessages`, `ShowNotifications`, `ShowInfo` |
+| Checkpoints | `SaveCheckpoint` |
+| Diagnostics | `PaneStatus`, `ResourceMonitor`, `Messages`, `Notifications`, `Info` |
 
 `CloseTab` closes the active tab and its panes. `CloseSession` asks before
 ending the active session and all its tabs.
@@ -80,7 +82,7 @@ ScrollTop = { key = "Shift+Home", when = "!alt_screen" }
 
 | Action | Extra fields |
 | --- | --- |
-| `SwitchWorld` | `path`: `"flat-2d"`, `"flat-3d"`, an installed world id, or a plugin path |
+| `SwitchWorld` | `path`: `"flat-2d"`, `"flat-3d"`, an installed world id, or a world folder. See [world values](configuration-workspace.md#world-values) |
 | `SetWorldSetting` | `world`: world id; `setting`: dotted key in `[worlds.<id>]`; `value`: string, number or boolean. See [world settings from the menu](world-settings.md#change-a-world-setting-from-the-menu) |
 | `NewChromium` | Optional `url` and browser `profile` |
 | `SetEffectsProfile` | `profile`: effects profile name |

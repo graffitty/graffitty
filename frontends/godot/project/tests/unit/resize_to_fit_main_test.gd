@@ -93,30 +93,41 @@ func test_resize_to_fit_main_menu_targets_clicked_free_pane_without_rejoining() 
 		pane.free()
 		host.free()
 
+func _matches_row(menu: PopupMenu, id: int, label: String, hint: String) -> bool:
+	var index := menu.get_item_index(id)
+	var data: Variant = menu.get_item_metadata(index)
+	var actual: String = data.get("hint", "") if data is Dictionary else ""
+	return menu.get_item_text(index) == label and actual == hint
+
+
 func test_resize_to_fit_main_menu_hint_follows_prefix_rebinding() -> void:
 	var host := fixture()
 	var pane := Pane.new()
 	pane.host = host
-	pane.title_menu.add_item("Resize to fit main view", 7)
+	pane.title_menu.add_item("Resize pane to fit Main View", 7)
 	pane.title_menu.add_item("Close pane", 0)
 	pane._update_title_menu_hints()
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(0)) == "Close pane (Ctrl+Shift+W)", "Close shows Android client binding, not Meta W")
+	expect(_matches_row(pane.title_menu, 0, "Close pane", "Ctrl+Shift+W"), "Close shows Android client binding, not Meta W")
 	host.close_hint = "Ctrl+Q"
 	pane._update_title_menu_hints()
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(0)) == "Close pane (Ctrl+Q)", "Close hint follows custom bindings")
+	expect(_matches_row(pane.title_menu, 0, "Close pane", "Ctrl+Q"), "Close hint follows custom bindings")
 	host.close_hint = ""
 	pane._update_title_menu_hints()
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(0)) == "Close pane", "Unbound Close has no misleading shortcut")
-	var hint: String = host.prefix_commands.shortcut_label("ResizeToFitMain")
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(7)) == "Resize to fit main view (%s)" % hint, "Menu shows the default prefix sequence")
-	host.prefix_commands.settings.key = KEY_B | KEY_MASK_CTRL
-	host.prefix_commands.settings.bindings = {KEY_Q: "ResizeToFitMain"}
+	expect(_matches_row(pane.title_menu, 0, "Close pane", ""), "Unbound Close has no misleading shortcut")
+	var hint: String = host.prefix_commands.shortcut_label("ResizePaneToFitMainView")
+	expect(_matches_row(pane.title_menu, 7, "Resize pane to fit Main View", hint), "Menu shows the default prefix sequence")
+	pane.header.tiled = true
 	pane._update_title_menu_hints()
-	hint = host.prefix_commands.shortcut_label("ResizeToFitMain")
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(7)) == "Resize to fit main view (%s)" % hint, "Menu reflects remapped prefix and action")
+	expect(_matches_row(pane.title_menu, 7, "Balance tile sizes", hint), "Tiled menus name the balance operation")
+	pane.header.tiled = false
+	host.prefix_commands.settings.key = KEY_B | KEY_MASK_CTRL
+	host.prefix_commands.settings.bindings = {KEY_Q: "ResizePaneToFitMainView"}
+	pane._update_title_menu_hints()
+	hint = host.prefix_commands.shortcut_label("ResizePaneToFitMainView")
+	expect(_matches_row(pane.title_menu, 7, "Resize pane to fit Main View", hint), "Menu reflects remapped prefix and action")
 	host.prefix_commands.settings.key = KEY_NONE
 	pane._update_title_menu_hints()
-	expect(pane.title_menu.get_item_text(pane.title_menu.get_item_index(7)) == "Resize to fit main view", "Disabled prefix has no misleading hint")
+	expect(_matches_row(pane.title_menu, 7, "Resize pane to fit Main View", ""), "Disabled prefix has no misleading hint")
 	pane.free()
 	host.free()
 
@@ -138,4 +149,83 @@ func test_resize_to_fit_main_ignores_missing_hidden_and_busy_panes() -> void:
 	host.layout_transaction = true
 	view.resize_to_fit_main()
 	expect(host.session_backend.edits.is_empty(), "No edits interrupt a gesture, transaction, or invalid target")
+	host.free()
+
+
+func test_expanded_tile_keeps_covered_status_readable_and_inert() -> void:
+	var host := fixture()
+	var view := host.workspace_view
+	view._main_tiles.assign(["t1", "t2"])
+	view._expansion_key = "t1"
+	view._expansion_blur = 1.0
+	var strip := Control.new()
+	view.canvas_root.add_child(strip)
+	view.status_strips["t2"] = strip
+	view._update_strip_depth("t2")
+	expect(strip.visible and strip.get_parent() is CanvasGroup, "Covered status stays on the sheet with its own blur")
+	# The strip holds no Expand, so it stays inert. The covered pane's own header
+	# keeps only Expand live: tests/pane_header_covered_input_smoke.gd routes real
+	# taps through it, and checks the body, empty header and Close stay blocked.
+	expect(strip.mouse_behavior_recursive == Control.MOUSE_BEHAVIOR_DISABLED, "The covered strip cannot take input")
+	view._expansion_blur = 0.0
+	view._update_strip_depth("t2")
+	expect(strip.get_parent() == view.canvas_root, "Restoring the layout removes the filter")
+	host.free()
+
+
+# Expand moved from t1 to the covered t2: t1 frosts and t2 clears on the shared
+# edge progress. Each matches a plain Expand or restore at the same coverage.
+func test_moved_expand_keeps_depth_continuous_for_both_sheets() -> void:
+	var host := fixture()
+	var view := host.workspace_view
+	var core := Layout._core()
+	view._main_tiles.assign(["t1", "t2", "t3"])
+	view._expanded_tile = "t2"
+	view._expansion_key = "t2"
+	view._expansion_previous = "t1"
+	view._swap_depths = {"t1": 0.0, "t2": 1.0}
+	view._expansion_blur = 1.0
+	view._expansion_started_usec = 1
+	view._expansion_fraction = 0.0
+	expect(view._background_depth("t1") == 0.0 and view._background_depth("t2") == 1.0 and view._background_depth("t3") == 1.0,
+		"The first frame keeps every tile's depth")
+	expect(view.animating_expansion("t1") and view.animating_expansion("t2") and not view.animating_expansion("t3") and not view.animating_expansion(""),
+		"Both sheets hold their grids while they move")
+	var strip := Control.new()
+	view.canvas_root.add_child(strip)
+	view.status_strips["t2"] = strip
+	view._update_strip_depth("t2")
+	expect(strip.get_parent() is CanvasGroup and strip.mouse_behavior_recursive == Control.MOUSE_BEHAVIOR_INHERITED,
+		"The new sheet's status keeps its filter on the first frame and takes input")
+	var frosting := 0.0
+	var clearing := 1.0
+	var steady := true
+	for step in range(1, 21):
+		var progress := step / 20.0
+		view._expansion_fraction = progress
+		var frosted: float = view._background_depth("t1")
+		var cleared: float = view._background_depth("t2")
+		steady = steady and frosted > frosting and cleared < clearing
+		steady = steady and is_equal_approx(frosted, core.expansion_fade(progress, 0.0, true))
+		steady = steady and is_equal_approx(cleared, core.expansion_fade(progress, 1.0, false))
+		steady = steady and view._background_depth("t3") == 1.0
+		frosting = frosted
+		clearing = cleared
+	expect(steady, "Depth follows coverage in both directions and never jumps")
+	expect(frosting == 1.0 and clearing == 0.0, "The last frame lands at the resting depths")
+	view._expansion_started_usec = -1
+	view._expansion_previous = ""
+	view._swap_depths = {}
+	expect(view._background_depth("t1") == 1.0 and view._background_depth("t2") == 0.0, "Landing keeps the same depths")
+	host.free()
+
+
+func test_balance_command_uses_main_tiles_even_with_floating_focus() -> void:
+	var host := fixture()
+	var view := host.workspace_view
+	view._main_tiles.assign(["t1", "t2", "t3"])
+	host.pane_focus = "outside"
+	view.balance_tile_sizes()
+	expect(is_equal_approx(view.pane_rects.t1.size.x, view.pane_rects.t2.size.x), "Balance targets the tiled split")
+	expect(host.pane_focus == "outside", "Balancing preserves focus")
 	host.free()

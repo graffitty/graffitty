@@ -193,7 +193,7 @@ func play() -> void:
 	else:
 		root.size = original
 	await hold(0.5)
-	await view_menu("Fit to Main Area")
+	await view_menu("Fit to Main View")
 	await say("Turn tiling off and back on without replacing any shell")
 	var before: Dictionary = view.pane_rects.duplicate()
 	await toggle_tiling()

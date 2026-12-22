@@ -1,5 +1,8 @@
 # Shared terminal effects
 
+> [!NOTE]
+> Godot regression reference. For Graffitty 0.0.16, [author worlds in Lua](authoring-a-world.md).
+
 Inherit the world kit to get effects automatically. Use the custom-renderer
 example when replacing terminal presentation.
 

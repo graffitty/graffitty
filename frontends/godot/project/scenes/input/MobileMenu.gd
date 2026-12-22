@@ -4,8 +4,6 @@ signal expanded_changed(value: bool)
 const Icons := preload("res://scenes/PaneIcons.gd")
 const Popups := preload("res://scenes/PopupChrome.gd")
 const GROUP_ICONS := {"Shell": "square-terminal", "Edit": "square-pen", "View": "eye", "Sessions": "panels-top-left", "Help": "circle-help"}
-const COLLAPSED_WIDTH := 60.0
-const HEIGHT := 44.0
 var buttons := HBoxContainer.new()
 var expand_button := Button.new()
 var collapse_button := Button.new()
@@ -71,7 +69,7 @@ func _ready() -> void:
 	# Godot visits later siblings first for _input. The icon strip must see
 	# drag and lift before the floating control consumes a captured touch.
 	move_child(mover, 0)
-	mover.add_surface("menu", self, Vector2(.5, 0), {
+	mover.add_surface("menu", self, Vector2.ZERO, {
 		expand_button: set_expanded.bind(true),
 		collapse_button: set_expanded.bind(false),
 		self: Callable(),
@@ -150,10 +148,12 @@ func set_expanded(value: bool, animate := true) -> void:
 	expand_button.hide()
 	expanded_changed.emit(value)
 	if animate and is_inside_tree():
+		mover.follow_settle("menu")
 		motion = create_tween()
-		motion.tween_method(_set_progress, progress, 1.0 if value else 0.0, .24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		motion.tween_method(_set_progress, progress, 1.0 if value else 0.0, MobileMenuLayout.expand_seconds()).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		motion.tween_callback(_settled)
 	else:
+		mover._stop_return("menu")
 		_set_progress(1.0 if value else 0.0)
 		_settled()
 
@@ -163,7 +163,7 @@ func _settled() -> void:
 
 func _set_progress(value: float) -> void:
 	progress = value
-	surface.bg_color = Color(.055, .055, .065, lerpf(.10, .30, value))
+	surface.bg_color = Color(.055, .055, .065, lerpf(.10, .92, value))
 	surface.border_color = Color(1, 1, 1, lerpf(.08, .16, value))
 	surface.shadow_color = Color(0, 0, 0, lerpf(.10, .22, value))
 	row.modulate.a = value
@@ -172,12 +172,15 @@ func _set_progress(value: float) -> void:
 
 func reflow() -> void:
 	if not is_inside_tree(): return
+	# Widths and height are scene-core's `mobile_menu`, shared with GPUI.
 	var available := get_viewport().get_visible_rect().size.x
-	var width := minf(buttons.get_child_count() * 44.0 + 64.0, maxf(COLLAPSED_WIDTH, available - 24.0))
-	row.size = Vector2(width - 16.0, 44)
-	size = Vector2(lerpf(COLLAPSED_WIDTH, width, progress), HEIGHT)
+	var layout: Dictionary = MobileMenuLayout.reflow(buttons.get_child_count(), available, progress)
+	row.size = Vector2(layout.row, layout.height)
+	row.position = Vector2.ZERO
+	expand_button.position = Vector2.ZERO
+	size = Vector2(layout.width, layout.height)
 	if mover.entries.has("menu"):
 		mover.top_inset = maxf(0, top - mover.MARGIN)
 		mover.layout()
 	else:
-		position = Vector2(maxf(0, (available - size.x) / 2), top)
+		position = Vector2(mover.MARGIN, maxf(top, mover.MARGIN))

@@ -17,6 +17,7 @@ var key := ''
 var header: PaneHeader
 var progress := preload("res://scenes/PaneProgress.gd").new()
 var title_menu := PopupMenu.new()
+var chromium_toolbar_menu: PopupMenu
 var chromium_context_menu: PopupMenu
 var hyperlink_context_menu: PopupMenu
 var _hyperlink_source: Control
@@ -29,11 +30,18 @@ var chromium_restart_button: Button
 var chromium_reload_button: Button
 var chromium_close_button: Button
 var handle: Label
+var header_row := Control.new()
 var body := Control.new()
 var in_drag_preview := false
 var texture := TextureRect.new()
 var chrome: Control
 var find_bar: PanelContainer
+var presentation_mode := false
+var presentation_exit_pill: Button
+var _presentation_policy: ChromiumPresentationPolicy
+var _presentation_timer: Timer
+var _esc_exited_hold := false
+var _presentation_clock: Callable = Time.get_ticks_msec
 var _title_source: Node
 var _chromium_source: Node
 var compact_header := false
@@ -52,8 +60,8 @@ var _drag_monitor: Window
 var _monitor_pointer := Vector2.INF
 ## Shift-drag: releasing over this window's own content detaches it as well.
 var _detach := false
-## Seconds the drag pointer has rested in the view's edge band.
-var _edge_pan_held := 0.0
+## Dwell clock for panning while the drag pointer rests at the view's edge.
+var _edge_pan: RefCounted = ClassDB.instantiate("SceneEdgePan")
 var _layout_extent := Vector2i.ZERO
 var _layout_font := -1
 var _layout_padding := Vector4(-1, -1, -1, -1)
@@ -83,6 +91,7 @@ func _init(header_scene: PackedScene = DefaultHeader) -> void:
 func _ready() -> void:
 	set_process(false)
 	get_window().focus_exited.connect(_stop_edge_pan)
+	get_window().focus_exited.connect(_cancel_presentation_focus)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 	var style := StyleBoxFlat.new()
@@ -103,7 +112,6 @@ func _ready() -> void:
 	# Keep the body reservation fixed. The header floats over it and scales
 	# with the readable title (WorkspaceView), so its icons stay in proportion
 	# to the title at every zoom, without resizing the VT.
-	var header_row := Control.new()
 	header_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	header_row.custom_minimum_size.y = 30
 	column.add_child(header_row)
@@ -145,6 +153,7 @@ func _ready() -> void:
 	_ensure_content_kind()
 	tree_exiting.connect(func():
 		if host.moving_window: return
+		if is_instance_valid(chromium_toolbar_menu): chromium_toolbar_menu.queue_free()
 		if is_instance_valid(chromium_context_menu): chromium_context_menu.queue_free()
 		if is_instance_valid(hyperlink_context_menu): hyperlink_context_menu.queue_free())
 	body.resized.connect(_resize_terminal_preview)
@@ -204,6 +213,8 @@ func _ensure_content_kind() -> void:
 		body.add_child(chrome)
 		chrome.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 		chrome.close_session_requested.connect(_confirm_chromium_close)
+		chrome.set_presentation_supported(true)
+		chrome.menu_requested.connect(_show_chromium_toolbar_menu)
 		texture.offset_top = 84
 		chromium_frozen_overlay = ColorRect.new()
 		chromium_frozen_overlay.name = "FrozenChromiumOverlay"
@@ -223,6 +234,13 @@ func _ensure_content_kind() -> void:
 		find_bar.resized.connect(_place_find_bar)
 		body.resized.connect(_place_find_bar)
 		chrome.find_requested.connect(_find_requested)
+		_presentation_policy = ChromiumPresentationPolicy.new()
+		_presentation_timer = Timer.new()
+		_presentation_timer.one_shot = true
+		_presentation_timer.timeout.connect(_on_presentation_timeout)
+		add_child(_presentation_timer)
+		_build_presentation_exit_pill()
+		body.resized.connect(_place_presentation_pill)
 	_sync_corner_clip()
 
 
@@ -243,6 +261,311 @@ func _focus_chromium_page() -> void:
 	if host.pane_focus == key and texture.is_visible_in_tree():
 		texture.focus_mode = Control.FOCUS_ALL
 		texture.grab_focus()
+
+
+static func _presentation_svg_texture(svg: String, logical_size: int) -> Texture2D:
+	var image := Image.new()
+	if image.load_svg_from_string(svg, float(logical_size) * 2.0 / 24.0) != OK:
+		return null
+	var tex := ImageTexture.create_from_image(image)
+	tex.set_size_override(Vector2i(logical_size, logical_size))
+	return tex
+
+
+func _pill_style(bg: Color, border := Color(1, 1, 1, 0.18)) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(18)
+	style.corner_detail = 16
+	style.anti_aliasing = true
+	style.content_margin_left = 14
+	style.content_margin_right = 14
+	style.content_margin_top = 6
+	style.content_margin_bottom = 6
+	style.shadow_color = Color(0, 0, 0, 0.35)
+	style.shadow_size = 8
+	style.shadow_offset = Vector2(0, 2)
+	return style
+
+
+func _build_presentation_exit_pill() -> void:
+	presentation_exit_pill = Button.new()
+	presentation_exit_pill.name = "PresentationExitPill"
+	presentation_exit_pill.text = "Exit presentation mode" if preload("res://scenes/input/InteractionProfile.gd").touch_controls() else "Exit presentation mode (hold Esc)"
+	presentation_exit_pill.icon = _presentation_svg_texture(ChromiumPresentationPolicy.exit_fullscreen_icon_svg(), 14)
+	presentation_exit_pill.focus_mode = Control.FOCUS_NONE
+	presentation_exit_pill.mouse_filter = Control.MOUSE_FILTER_STOP
+	presentation_exit_pill.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	presentation_exit_pill.clip_text = true
+	presentation_exit_pill.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	presentation_exit_pill.add_theme_font_size_override("font_size", DesktopText.size(13))
+	presentation_exit_pill.add_theme_constant_override("h_separation", 8)
+	presentation_exit_pill.add_theme_color_override("font_color", Color("f0f4fa"))
+	presentation_exit_pill.add_theme_color_override("font_hover_color", Color.WHITE)
+	presentation_exit_pill.add_theme_color_override("font_pressed_color", Color.WHITE)
+	presentation_exit_pill.add_theme_stylebox_override("normal", _pill_style(Color(0.08, 0.095, 0.125, 0.9)))
+	presentation_exit_pill.add_theme_stylebox_override("hover", _pill_style(Color(0.14, 0.17, 0.22, 0.95), Color(1, 1, 1, 0.28)))
+	presentation_exit_pill.add_theme_stylebox_override("pressed", _pill_style(Color(0.19, 0.22, 0.29, 0.98), Color(1, 1, 1, 0.32)))
+	presentation_exit_pill.add_theme_stylebox_override("focus", _pill_style(Color(0.14, 0.17, 0.22, 0.95), Color("88afff")))
+	presentation_exit_pill.visible = false
+	presentation_exit_pill.pressed.connect(exit_presentation_mode)
+	presentation_exit_pill.mouse_exited.connect(_presentation_pill_mouse_exited)
+	body.add_child(presentation_exit_pill)
+
+
+func _show_chromium_toolbar_menu() -> void:
+	if not host.is_chromium_pane(key): return
+	host.focus_pane(key)
+	if not is_instance_valid(chromium_toolbar_menu):
+		chromium_toolbar_menu = PopupMenu.new()
+		chromium_toolbar_menu.name = "ChromiumToolbarMenu"
+		chromium_toolbar_menu.prefer_native_menu = false
+		chromium_toolbar_menu.id_pressed.connect(_chromium_toolbar_menu_action.call_deferred)
+		host.add_child(chromium_toolbar_menu)
+		preload("res://scenes/PopupChrome.gd").apply(chromium_toolbar_menu)
+	chromium_toolbar_menu.clear()
+	var fullscreen_icon := _presentation_svg_texture(ChromiumPresentationPolicy.fullscreen_icon_svg(), 16)
+	chromium_toolbar_menu.add_icon_item(Icons.menu_icon(chromium_toolbar_menu, fullscreen_icon), tr("Presentation mode"), 0)
+	chrome.add_options(chromium_toolbar_menu)
+	preload("res://scenes/input/PointerPopup.gd").open(chromium_toolbar_menu)
+
+
+func _chromium_toolbar_menu_action(id: int) -> void:
+	if id == 0:
+		toggle_presentation_mode()
+	elif chrome != null:
+		chrome.options_action(id)
+
+
+func toggle_presentation_mode() -> void:
+	set_presentation_mode(not presentation_mode)
+
+
+func exit_presentation_mode() -> void:
+	set_presentation_mode(false)
+
+
+func set_presentation_mode(enabled: bool) -> void:
+	_ensure_content_kind()
+	if not host.is_chromium_pane(key) or _presentation_policy == null:
+		return
+	var tr_result: Dictionary = _presentation_policy.enter() if enabled else _presentation_policy.exit()
+	if not tr_result.get("presentation_changed", false):
+		return
+	_esc_exited_hold = false
+	_apply_presentation_transition(tr_result, false)
+
+
+func _apply_presentation_transition(tr_result: Dictionary, release_held_input: bool) -> void:
+	if _presentation_policy == null:
+		return
+	var changed := bool(tr_result.get("presentation_changed", false))
+	var pill_changed := bool(tr_result.get("pill_changed", false))
+	presentation_mode = _presentation_policy.is_active()
+	if changed:
+		if presentation_mode and chrome != null:
+			if chrome.address.has_focus(): chrome.address.release_focus()
+			chrome._hide_suggestions()
+			chrome.info.hide()
+			if chrome.navigation != null and chrome.navigation.menu != null:
+				chrome.navigation.menu.hide()
+			if is_instance_valid(chromium_toolbar_menu):
+				preload("res://scenes/PopupChrome.gd").close(chromium_toolbar_menu)
+		header_row.visible = not presentation_mode
+		header.visible = not presentation_mode
+		if chrome != null:
+			chrome.visible = not presentation_mode
+		texture.offset_top = 0.0 if presentation_mode else 84.0
+		_place_find_bar()
+		_sync_corner_clip()
+		header_changed.emit()
+		_resize_chromium_preview.call_deferred()
+		if presentation_mode:
+			_focus_chromium_page()
+		elif release_held_input:
+			_release_chromium_input()
+	if changed or pill_changed:
+		_sync_presentation_pill()
+	_sync_presentation_timer()
+
+
+func _sync_presentation_pill() -> void:
+	if presentation_exit_pill == null or _presentation_policy == null:
+		return
+	var frame := _presentation_policy.pill_frame(int(_presentation_clock.call()))
+	var shown := frame.x > 0.0
+	presentation_exit_pill.modulate.a = frame.x
+	if frame.y > 0.0 and is_inside_tree() and not get_tree().process_frame.is_connected(_sync_presentation_pill):
+		get_tree().process_frame.connect(_sync_presentation_pill, CONNECT_ONE_SHOT)
+	if presentation_exit_pill.visible != shown:
+		presentation_exit_pill.visible = shown
+	if shown:
+		_place_presentation_pill()
+
+
+func _place_presentation_pill() -> void:
+	if presentation_exit_pill == null or not presentation_exit_pill.visible:
+		return
+	presentation_exit_pill.reset_size()
+	var minimum := presentation_exit_pill.get_combined_minimum_size()
+	var touch := preload("res://scenes/input/InteractionProfile.gd").touch_controls()
+	# clip_text removes the label from the minimum size. Measure its translation
+	# before clamping the pill to a narrow pane.
+	var font := presentation_exit_pill.get_theme_font("font")
+	var font_size := presentation_exit_pill.get_theme_font_size("font_size")
+	var label := presentation_exit_pill.tr(presentation_exit_pill.text)
+	var text_width := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var width := minf(ceilf(minimum.x + text_width + 8.0), maxf(40.0, body.size.x - 16.0))
+	var height := maxf(minimum.y, 44.0 if touch else 34.0)
+	presentation_exit_pill.size = Vector2(width, height)
+	presentation_exit_pill.position = Vector2((body.size.x - width) * 0.5, lerpf(-height, 10.0, presentation_exit_pill.modulate.a))
+
+
+func covers_presentation_pill(canvas_point: Vector2) -> bool:
+	if presentation_exit_pill == null or not presentation_exit_pill.is_visible_in_tree():
+		return false
+	var local: Vector2 = presentation_exit_pill.get_global_transform().affine_inverse() * (
+		host.workspace_view.canvas_root.get_global_transform() * canvas_point
+	)
+	return Rect2(Vector2.ZERO, presentation_exit_pill.size).has_point(local)
+
+
+func _pointer_over_presentation_pill() -> bool:
+	if presentation_exit_pill == null or not presentation_exit_pill.is_visible_in_tree():
+		return false
+	return Rect2(Vector2.ZERO, presentation_exit_pill.size).has_point(presentation_exit_pill.get_local_mouse_position())
+
+
+func _presentation_pill_mouse_exited() -> void:
+	if presentation_mode and not Rect2(Vector2.ZERO, texture.size).has_point(texture.get_local_mouse_position()):
+		_presentation_pointer_left()
+
+
+func _presentation_pointer_moved(local: Vector2, pane_size: Vector2, now_ms := -1) -> void:
+	if not presentation_mode or _presentation_policy == null:
+		return
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	var tr_result: Dictionary = _presentation_policy.pointer_moved(local, pane_size, now)
+	_apply_presentation_transition(tr_result, false)
+	_sync_presentation_timer(now)
+
+
+func _presentation_pointer_left(now_ms := -1) -> void:
+	if not presentation_mode or _presentation_policy == null:
+		return
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	var tr_result: Dictionary = _presentation_policy.pointer_left(now)
+	_apply_presentation_transition(tr_result, false)
+	_sync_presentation_timer(now)
+
+
+func presentation_touch_down(touch_id: int, local: Vector2, pane_size: Vector2) -> bool:
+	if not presentation_mode or _presentation_policy == null:
+		return false
+	return _presentation_policy.touch_down(touch_id, local, pane_size)
+
+
+func presentation_touch_move(touch_id: int, local: Vector2, now_ms := -1) -> bool:
+	if not presentation_mode or _presentation_policy == null:
+		return false
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	var tr_result: Dictionary = _presentation_policy.touch_move(touch_id, local, now)
+	_sync_presentation_pill()
+	_apply_presentation_transition(tr_result, false)
+	_sync_presentation_timer(now)
+	return bool(tr_result.get("touch_revealed", false))
+
+
+func presentation_touch_up(touch_id: int) -> bool:
+	if _presentation_policy == null:
+		return false
+	var consumed := _presentation_policy.is_touch_consumed(touch_id)
+	_presentation_policy.touch_up(touch_id)
+	_sync_presentation_pill()
+	return consumed
+
+
+func presentation_touch_cancel() -> void:
+	if _presentation_policy != null:
+		_presentation_policy.touch_cancel_all()
+		_sync_presentation_pill()
+
+
+func handle_presentation_escape(event: InputEventKey, now_ms := -1) -> bool:
+	if not host.is_chromium_pane(key) or _presentation_policy == null or event.keycode != KEY_ESCAPE:
+		return false
+	if not presentation_mode:
+		if _esc_exited_hold:
+			if not event.pressed:
+				_esc_exited_hold = false
+			return true
+		return false
+	if find_bar != null and find_bar.visible and find_bar.field.has_focus():
+		return false
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	var has_mods: bool = event.ctrl_pressed or event.alt_pressed or event.meta_pressed or event.shift_pressed
+	if event.pressed:
+		var tr_result: Dictionary = _presentation_policy.escape_down(event.echo, has_mods, now)
+		if tr_result.get("exited", false):
+			_apply_presentation_transition(tr_result, true)
+			_esc_exited_hold = true
+			return true
+		if tr_result.get("pill_changed", false):
+			_sync_presentation_pill()
+		_sync_presentation_timer(now)
+		return false
+	_presentation_policy.escape_up()
+	_sync_presentation_timer(now)
+	return false
+
+
+func _cancel_presentation_focus() -> void:
+	if _presentation_policy == null:
+		return
+	_presentation_policy.focus_lost()
+	_esc_exited_hold = false
+	_sync_presentation_timer()
+
+
+func _on_presentation_timeout() -> void:
+	tick_presentation()
+
+
+func tick_presentation(now_ms := -1) -> void:
+	if _presentation_policy == null or not presentation_mode:
+		return
+	if _presentation_policy.is_esc_held():
+		var window := get_window() if is_inside_tree() else null
+		if host.pane_focus != key or not is_visible_in_tree() or (window != null and not window.has_focus()):
+			_presentation_policy.focus_lost()
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	var tr_result: Dictionary = _presentation_policy.tick(now)
+	if tr_result.get("exited", false):
+		_apply_presentation_transition(tr_result, true)
+		_esc_exited_hold = true
+	else:
+		_apply_presentation_transition(tr_result, false)
+		_sync_presentation_timer(now)
+
+
+func _sync_presentation_timer(now_ms := -1) -> void:
+	if _presentation_timer == null or _presentation_policy == null or not is_inside_tree():
+		return
+	var deadline: int = _presentation_policy.next_deadline_ms()
+	if deadline < 0:
+		_presentation_timer.stop()
+		return
+	var now: int = now_ms if now_ms >= 0 else int(_presentation_clock.call())
+	_presentation_timer.start(maxf(0.001, float(deadline - now) / 1000.0))
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
+		_cancel_presentation_focus()
+	elif what == NOTIFICATION_TRANSLATION_CHANGED and presentation_exit_pill != null and presentation_exit_pill.visible:
+		_place_presentation_pill()
 
 
 ## The texture's material cuts it to this pane's rounded rectangle.
@@ -334,10 +657,49 @@ static func navigation_raster_region(view: Rect2, full: Rect2, previous := Rect2
 	return Rect2(view.position.clamp(full.position, full.end - extent), extent)
 
 
-func _resize_terminal_preview() -> void:
+## Lays the column out again at the pane's size now. Godot re-anchors and
+## re-sorts a control only when its size moves past an approximate compare
+## (1e-5 relative): a tile whose last slide frame stopped that close to its
+## rest (783.996 -> 784) kept its body sorted at the slide size, truncated
+## (BoxContainer sorts in whole pixels), so its terminal rested 1 px short.
+func settle_layout() -> void:
+	var column := body.get_parent() as Container
+	if column == null or not column.is_inside_tree(): return
+	column.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	column.notification(Container.NOTIFICATION_SORT_CHILDREN)
+
+
+## Open the grid once at its destination. On collapse, keep the larger
+## grid until landing. The moving body clips the ink at its normal pitch.
+func prepare_expansion(destination: Vector2) -> void:
+	if not host.is_terminal_pane(key) or _layout_extent == Vector2i.ZERO: return
+	var target := Vector2i((body.size + destination - size).round())
+	if target.x > _layout_extent.x or target.y > _layout_extent.y:
+		_resize_terminal_preview(target)
+
+
+func _map_terminal_region(display: Vector2) -> void:
+	if not _layout_region.has_area() or display.x <= 0 or display.y <= 0: return
+	var origin := _layout_region.position / display
+	var extent := _layout_region.size / display
+	RenderUpdates.uniform(texture.material, "texture_region", Vector4(origin.x, origin.y, extent.x, extent.y))
+
+
+func _resize_terminal_preview(destination := Vector2i.ZERO) -> void:
 	if not in_drag_preview and (not visible or not host.presentation_active): return
 	_ensure_content_kind()
 	if not host.is_terminal_pane(key) or host.world == null:
+		return
+	var preparing := destination != Vector2i.ZERO
+	if not preparing and host.workspace_view.animating_expansion(key) and _layout_extent != Vector2i.ZERO:
+		_map_terminal_region(body.size)
+		return
+	# Mid-slide (WorkspaceView.tile_slide) the grid keeps its size at 1x,
+	# anchored at the shown top-left: clipped as the tile shrinks, the tile's
+	# background beyond it as it grows. It resizes once, on landing: a resize
+	# sent at the start would reflow when the server answers, mid-slide.
+	if not preparing and host.workspace_view.sliding_tile(key) and _layout_extent != Vector2i.ZERO:
+		_map_terminal_region(body.size)
 		return
 	var id := PaneAddress.id(key)
 	# A landscape IME can leave one valid terminal row. Retain its new crop
@@ -347,7 +709,7 @@ func _resize_terminal_preview() -> void:
 	var pair: Dictionary = host.sessions[id]
 	if not pair.vp.is_connected("render_budget_changed", _resize_terminal_preview):
 		pair.vp.connect("render_budget_changed", _resize_terminal_preview, CONNECT_DEFERRED)
-	var extent := Vector2i(body.size.round())
+	var extent := destination if preparing else Vector2i(body.size.round())
 	var font_size: int = int(pair.term.get_meta("pane_font_size", host.world.term_font_size))
 	var padding := terminal_content_padding(host.world.terminal_window.padding)
 	if pair.term.get_live_font_size() != font_size:
@@ -358,7 +720,9 @@ func _resize_terminal_preview() -> void:
 	# The same texel density as the canvas, so zoomed text stays sharp.
 	var pane_scale: float = self.scale.x
 	var screen: float = host.workspace_view.screen_density()
-	var scale: float = host.workspace_view.raster_density(host.workspace_view.canvas_scale() * pane_scale, screen)
+	# A held camera's content scale (WorkspaceView.sheet_scale) draws it larger or smaller.
+	var content_scale: float = host.workspace_view.drawn_sheet_scale()
+	var scale: float = host.workspace_view.raster_density(host.workspace_view.canvas_scale() * content_scale * pane_scale, screen)
 	var full := Rect2(Vector2.ZERO, Vector2(extent))
 	var origin: Vector2 = host.workspace_view.terminal_origin(key)
 	# The texture can be supersampled or budget-limited. Snap the grid to the
@@ -369,11 +733,13 @@ func _resize_terminal_preview() -> void:
 		if not is_equal_approx(window_scale, roundf(window_scale)): density = window_scale * pane_scale
 		var grid_origin := origin + Vector2(padding.x, padding.y) * pane_scale
 		pair.term.set_pixel_grid(density, grid_origin * window_scale if density > 0.0 else Vector2.ZERO)
+	# The canvas's crop of the sheet, in layout pixels, then in this terminal's.
 	var region: Rect2 = host.workspace_view.raster_region
+	region = Rect2(host.workspace_view.layout_from_sheet(region.position), region.size / content_scale)
 	region.position = (region.position - origin) / pane_scale
 	region.size /= pane_scale
 	var hold_targets: bool = host.workspace_view.holding_navigation_render_targets()
-	if pair.vp.get_meta("terminal_capture_active", false) or ViewportUpdates.is_transition_live(pair.vp):
+	if preparing or pair.vp.get_meta("terminal_capture_active", false) or ViewportUpdates.is_transition_live(pair.vp):
 		# Both frozen captures and live arrivals need the destination's complete
 		# geometry, even when it is outside the travelling camera's current crop.
 		#
@@ -404,6 +770,7 @@ func _resize_terminal_preview() -> void:
 		and scale == _layout_scale and region == _layout_region and hold_targets == _layout_held
 		and pair.vp.size == raster
 	):
+		_map_terminal_region(Vector2(extent))
 		return
 	_layout_extent = extent
 	_layout_font = font_size
@@ -424,15 +791,7 @@ func _resize_terminal_preview() -> void:
 		Vector2(0, crop_scale.y),
 		-region.position * crop_scale,
 	)
-	RenderUpdates.uniform(texture.material,
-		'texture_region',
-		Vector4(
-			region.position.x / extent.x,
-			region.position.y / extent.y,
-			region.size.x / extent.x,
-			region.size.y / extent.y,
-		),
-	)
+	_map_terminal_region(body.size if preparing else Vector2(extent))
 	pair.term.position = Vector2(padding.x, padding.y)
 	pair.term.size = (Vector2(extent) - Vector2(padding.x + padding.z, padding.y + padding.w)).max(Vector2.ONE)
 	# A crop transform changes pixels even when the PTY and target size stay still.
@@ -445,7 +804,7 @@ func _sync_terminal_grid() -> void:
 		host.session_backend.sync_pane_grid(host, key)
 
 
-var _title_layout_cache: Dictionary = {}
+var _title_layout_cache := PaneTitleCache.new()
 
 
 ## Header geometry in pane coordinates, independent of transient pane zoom.
@@ -462,39 +821,8 @@ func title_handle_rect() -> Rect2:
 func title_for_label(label: Label) -> String:
 	if host == null or not host.is_terminal_pane(key):
 		return handle.text
-	var title := _original_title()
-	var signature := [title, label.size.x, label.get_theme_font("font"), label.get_theme_font_size("font_size"), label.get_theme_stylebox("normal").get_minimum_size()]
-	var slot := label.get_instance_id()
-	if _title_layout_cache.has(slot) and _title_layout_cache[slot].signature == signature:
-		return _title_layout_cache[slot].text
-	var colon := title.find(":")
-	if colon >= 0 and "@" in title.left(colon):
-		var suffix := title.substr(colon + 1)
-		if suffix.begins_with("/") or suffix.begins_with("~"):
-			title = suffix
-	var full := title
-	if title.begins_with("/") or title.begins_with("~"):
-		var budget := maxf(0, label.size.x - label.get_theme_stylebox("normal").get_minimum_size().x)
-		full = fit_path_title(title, label.get_theme_font("font"), label.get_theme_font_size("font_size"), budget)
-	_title_layout_cache[slot] = {"signature": signature, "text": full}
-	return full
-
-
-## `title` as is if it fits `budget`, else "…" and its longest tail that fits
-## (at least one character). Binary search: a shorter tail is never wider, so
-## this measures log(n) strings instead of one per dropped character.
-static func fit_path_title(title: String, font: Font, font_size: int, budget: float) -> String:
-	if title.length() <= 1 or font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
-		return title
-	var low := 1
-	var high := title.length() - 1
-	while low < high:
-		var middle := (low + high) >> 1
-		if font.get_string_size("…" + title.substr(middle), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= budget:
-			high = middle
-		else:
-			low = middle + 1
-	return "…" + title.substr(low)
+	var budget := maxf(0, label.size.x - label.get_theme_stylebox("normal").get_minimum_size().x)
+	return _title_layout_cache.fit(_original_title(), label.get_theme_font("font"), label.get_theme_font_size("font_size"), budget)
 
 
 func _original_title() -> String:
@@ -698,8 +1026,32 @@ func _refresh_chromium_content() -> void:
 		find_bar.refresh()
 
 
+## `dimmed` fades the pane by the part `cover` hides. It is set for covered
+## tiles and for a new Expand sheet still clearing from under the old one.
+func set_expansion_blur(glass: Vector2, covered: bool, cover: Rect2, dimmed := covered) -> void:
+	mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED if covered else Control.MOUSE_BEHAVIOR_INHERITED
+	# Its visible Expand stays live and moves the expansion to this pane.
+	header.set_covered(covered)
+	var content := _page_material if _page_material != null else texture.material as ShaderMaterial
+	# Land exactly on zero so the shader skips all blur samples at rest.
+	if content != null and content.get_shader_parameter("tile_glass") != glass:
+		content.set_shader_parameter("tile_glass", glass)
+	if content != null and glass.y > 0.0:
+		RenderUpdates.uniform(content, "tile_cover", Vector4(cover.position.x, cover.position.y, cover.size.x, cover.size.y))
+	var overlap := 0.0
+	if dimmed:
+		var frame := Rect2(Vector2.ZERO, size)
+		overlap = frame.intersection(cover).get_area() / maxf(1.0, frame.get_area())
+	modulate.a = lerpf(1.0, glass.x, overlap)
+
+
 func _header_action(action: StringName) -> void:
+	if action in [&"filetree", &"chromium", &"split_right", &"split_down"]:
+		var tree: Dictionary = host.workspace_layout.tab(host.workspace_layout.active).get("tree", {})
+		if tree.get("expanded", "") == key:
+			host.workspace_view.toggle_expansion(key)
 	match action:
+		&"expand": host.workspace_view.toggle_expansion(key)
 		&"filetree":
 			host.focus_pane(key)
 			host.prefix_commands.filetree.toggle(host, true)
@@ -769,7 +1121,7 @@ func begin_header_drag(sheet_point: Vector2, detach := false) -> void:
 	_detach = detach
 	_drag_monitor = host.get_window()
 	_transfer = false
-	_edge_pan_held = 0.0
+	_edge_pan.reset()
 	host.workspace_view.wake_pane_physics()
 	host.focus_pane(key)
 	if host.is_chromium_pane(key):
@@ -795,7 +1147,10 @@ func _update_title_menu_hints() -> void:
 	# refresh. Never append new actions after the destructive final group.
 	title_menu.clear()
 	_title_menu_item(5, "Rename Pane…", "RenamePane")
-	_title_menu_item(7, "Resize to fit main view", "ResizeToFitMain")
+	if header.tiled:
+		_title_menu_item(7, "Balance tile sizes", "BalanceTileSizes")
+	else:
+		_title_menu_item(7, "Resize pane to fit Main View", "ResizePaneToFitMainView")
 	title_menu.add_separator()
 	if host.is_terminal_pane(key):
 		# Arrows mark the side the new pane takes; the header keeps plain icons.
@@ -816,9 +1171,11 @@ func _update_title_menu_hints() -> void:
 func _title_menu_item(id: int, source_text: String, action: String, icon: Texture2D = null) -> void:
 	var label := tr(source_text)
 	var hint: String = host.shortcut_text(action)
-	if not hint.is_empty(): label = "%s (%s)" % [label, hint]
+	if action == "BalanceTileSizes" and hint.is_empty():
+		hint = host.shortcut_text("ResizePaneToFitMainView")
 	if icon == null: title_menu.add_item(label, id)
 	else: title_menu.add_icon_item(Icons.menu_icon(title_menu, icon), label, id)
+	preload("res://scenes/PopupChrome.gd").set_hint(title_menu, title_menu.get_item_index(id), hint)
 	# The host owns shortcut dispatch; this menu only displays current bindings.
 	title_menu.set_item_shortcut_disabled(title_menu.get_item_index(id), true)
 
@@ -889,6 +1246,24 @@ func grab_offset() -> Vector2:
 	return _grab_offset
 
 
+## Keeps a window moved by a held pointer under that pointer as the sheet is
+## drawn now. A Cmd+B slide moves Main View's sheet (drawn_sheet_offset) under
+## a pointer that holds still, and a motion is mapped with the sheet as it was
+## before this frame's slide step. WorkspaceView.refresh() calls this once the
+## frame's sheet offset is set; the drop preview follows the reflowed area.
+func follow_held_pointer() -> void:
+	if not _pressed or not _dragging or _transfer or _resizing: return
+	var view: Control = host.workspace_view
+	var point: Vector2 = view.layout_point(view.pointer_screen)
+	if not point.is_finite(): return
+	var rect: Rect2 = view.reachable_rect(key, Rect2(point - _grab_offset, _start_rect.size), view.visible_canvas_rect())
+	rect = host.workspace_layout.clamp_window_position(rect)
+	# set_window_rect()'s minimum: preview the rectangle it keeps, as _drag_to() does.
+	rect.size = rect.size.max(Vector2(320, 200))
+	view.set_window_rect(key, rect)
+	view.preview_window_move(key, rect, point, {}, {}, _drag_started_outside_main)
+
+
 ## Native window focus can interrupt the source viewport's mouse stream. Keep
 ## the original press alive across local moves and transfers until physical up.
 func _poll_monitor_pointer() -> void:
@@ -931,7 +1306,7 @@ func _drag_to(screen: Vector2, delta: Vector2) -> void:
 	var local: bool = not _detach and hit == host \
 			and host.workspace_layout.active == host.workspace_layout.containing(key) \
 			and not app._within_bar(host, screen) \
-			and preload("res://scenes/session/SessionPanelDrag.gd").hit(app, screen, host).is_empty()
+			and preload("res://scenes/session/SessionPanelDrag.gd").hit(app, screen, host, host.workspace_layout.containing(key)).is_empty()
 	if local:
 		if _transfer:
 			app.release_pane_drag()
@@ -972,7 +1347,37 @@ static func touch_resize_edges(point: Vector2, extent: Vector2, units: Vector2) 
 	return Vector2(side.x if distance.x <= inside.x else 0, side.y if distance.y <= inside.y else 0)
 
 
+## Presentation gives the whole top strip to the exit pull-down: no top,
+## upper corner or side grip resizes above `reserved`. Lower edges still do.
+static func presentation_resize_edges(edges: Vector2, y: float, reserved: float) -> Vector2:
+	return Vector2.ZERO if y < reserved else edges
+
+
 func _edge_at(point: Vector2, touch := false) -> Vector2:
+	var edges := _frame_edge_at(point, touch)
+	if not presentation_mode or edges == Vector2.ZERO:
+		return edges
+	return presentation_resize_edges(edges, point.y, _presentation_top_reserve(touch))
+
+
+## Whether a pane-local point lies in the top strip presentation keeps for
+## its exit pull-down, where no resize grip or tiling divider may start.
+func reserves_presentation_top(local: Vector2, touch := false) -> bool:
+	return presentation_mode and local.y < _presentation_top_reserve(touch)
+
+
+## The shared touch band in pane units. Touch measures it on the view like
+## MobilePointer feeds presentation_touch_down, so both agree at any zoom.
+func _presentation_top_reserve(touch: bool) -> float:
+	var view: Control = host.workspace_view if "workspace_view" in host else null
+	if touch and is_instance_valid(view) and view.has_method("view_point"):
+		var shown := absf(view.view_point(position + size).y - view.view_point(position).y)
+		if shown > 0.0:
+			return ChromiumPresentationPolicy.touch_top_height(shown) * size.y / shown
+	return ChromiumPresentationPolicy.touch_top_height(size.y)
+
+
+func _frame_edge_at(point: Vector2, touch := false) -> Vector2:
 	var group: Dictionary = host.workspace_layout.tab(host.workspace_layout.containing(key))
 	var tree: Dictionary = group.get("tree", { })
 	if tree.get("tiling", false) and not host.workspace_layout.find(tree, key).get("stashed", false) and not host.workspace_layout.find(tree, key).get("graph_floating", false):
@@ -996,7 +1401,7 @@ func _edge_at(point: Vector2, touch := false) -> Vector2:
 		if not links.editing or not links.wire_layer.visible or host.pane_focus != key or key not in links.tools.selection():
 			return Vector2.ZERO
 		# The selected outline is painted on the sheet and scales with the pane.
-		var shadow := maxf(1.0, roundf(links.tools.SELECTION_GLOW_WIDTH * scale.x))
+		var shadow := maxf(1.0, roundf(links.tools.glow_width * scale.x))
 		var outside := Vector2.ONE * shadow / scale.abs()
 		if not Rect2(-outside, size + outside * 2.0).has_point(point):
 			return Vector2.ZERO
@@ -1040,6 +1445,7 @@ func _resize_rect(delta: Vector2) -> Rect2:
 
 
 func _release_chromium_input() -> void:
+	_cancel_presentation_focus()
 	if is_instance_valid(host.touch_keybar): host.touch_keybar.cancel_pointer(key)
 	if host.is_chromium_pane(key):
 		var chromium: Node = host.chromiums.get(PaneAddress.id(key))
@@ -1054,6 +1460,10 @@ func _content_pointer_entered() -> void:
 
 
 func _content_pointer_exited() -> void:
+	if host.is_chromium_pane(key):
+		if presentation_mode and not _pointer_over_presentation_pill():
+			_presentation_pointer_left()
+		return
 	if not host.is_terminal_pane(key): return
 	var pair: Dictionary = host.sessions.get(PaneAddress.id(key), {})
 	if not pair.is_empty(): ViewportInput.set_pointer_inside(pair.vp, false)
@@ -1066,6 +1476,13 @@ func _content_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 		host.focus_pane(key)
 	if host.is_chromium_pane(key):
+		if (
+			presentation_mode
+			and event is InputEventMouseMotion
+			and not bool(event.get_meta("direct_touch", false))
+			and host.get("pointer_can_hover") != false
+		):
+			_presentation_pointer_moved(event.position, texture.size)
 		var chromium: Node = host.chromiums.get(PaneAddress.id(key))
 		if chromium != null:
 			texture.focus_mode = Control.FOCUS_ALL
@@ -1078,10 +1495,11 @@ func _content_input(event: InputEvent) -> void:
 			return
 	else:
 		var pair: Dictionary = host.sessions.get(PaneAddress.id(key), { })
-		# The terminal's layout is the body's size, so body pixels are its pixels.
+		# The animated body clips the grid, so pointer coordinates stay in terminal units.
 		if not pair.is_empty() and (event is InputEventMouse or event is InputEventGesture):
 			var forwarded: InputEvent = event.duplicate()
-			forwarded.position = pair.vp.canvas_transform * event.position
+			var grid_position: Vector2 = event.position
+			forwarded.position = pair.vp.canvas_transform * grid_position
 			if event.has_meta("touch_travel"):
 				# The canvas measured the finger's travel; the terminal moves its
 				# rows exactly that far, so it needs it in its own pixels.
@@ -1098,7 +1516,7 @@ func _content_input(event: InputEvent) -> void:
 			ViewportInput.set_pointer_inside(pair.vp, true)
 			pair.vp.push_input(forwarded, true)
 			if pair.has("term"):
-				texture.mouse_default_cursor_shape = pair.term.get_cursor_shape(event.position - pair.term.position)
+				texture.mouse_default_cursor_shape = pair.term.get_cursor_shape(grid_position - pair.term.position)
 			if disabled: ViewportInput.set_disabled(pair.vp, true)
 	texture.accept_event()
 
@@ -1167,6 +1585,7 @@ func _confirm_chromium_close() -> void:
 	)
 	dialog.canceled.connect(dialog.queue_free)
 	dialog.popup_centered(Vector2i(440, 140))
+	dialog.get_ok_button().grab_focus()
 
 
 ## Finish a monitor-slot handoff before the regular cross-window drop logic.
@@ -1201,7 +1620,8 @@ func _drop_subtab() -> bool:
 	var connection: Node = host.session_backend.connection
 	var held: Dictionary = app._pane_group_drop_rectangles(zone.rect)
 	for member: String in plan.incoming:
-		var rect: Rect2 = held.get(member, zone.rect)
+		# Held where shown: a sliding receiver keeps it without the remaining shift.
+		var rect: Rect2 = receiver.workspace_view.laid_rect(held.get(member, zone.rect))
 		var wire_key := PaneAddress.key(connection.wire_id(PaneAddress.id(member)))
 		rectangles[wire_key] = [rect.position.x, rect.position.y, rect.size.x, rect.size.y]
 	var placement := {"restore_main": _drag_started_outside_main and area.has_point(point),
@@ -1218,6 +1638,7 @@ func _drop_subtab() -> bool:
 
 
 func _input(event: InputEvent) -> void:
+	if mouse_behavior_recursive == Control.MOUSE_BEHAVIOR_DISABLED and not (_pressed or _resizing): return
 	var sheet_position: Vector2 = get_viewport().canvas_transform.affine_inverse() * event.position if event is InputEventMouse else Vector2.ZERO
 	# Hovering another tab hides this window mid-drag; its release must still land.
 	if not is_visible_in_tree() and not (_pressed or _resizing):
@@ -1279,7 +1700,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _stop_edge_pan() -> void:
-	_edge_pan_held = 0.0
+	_edge_pan.reset()
 	set_process(false)
 
 
@@ -1295,15 +1716,9 @@ func _process_body(dt: float) -> void:
 		_stop_edge_pan()
 		return
 	var view: Control = host.workspace_view
-	var push: Vector2 = view.edge_pan_push()
-	if push == Vector2.ZERO:
-		_edge_pan_held = 0.0
-		return
 	# Dwell, then ease into scrolling. Never catch up with a jump after a stall.
-	var previous := _edge_pan_held
-	_edge_pan_held += minf(dt, .05)
-	var travel: float = view.edge_pan_travel(_edge_pan_held) - view.edge_pan_travel(previous)
-	if travel <= 0.0 or not view.edge_pan(key, push * travel):
+	var pixels: Vector2 = view.advance_edge_pan(_edge_pan, dt)
+	if pixels == Vector2.ZERO or not view.edge_pan(key, pixels):
 		return
 	# The pointer stays put on screen while the canvas beneath it moves.
 	_drag_to(view.pointer_screen, view.layout_point(view.pointer_screen) - _press)
@@ -1352,6 +1767,11 @@ func still_copy(live_content := false) -> Control:
 	# Retain custom drawing (notably Chromium's toolbar background), as well
 	# as independent shader/style state, before the live session is replaced.
 	var page_sources: Array = [_chromium_source] if not live_content and is_instance_valid(_chromium_source) else []
+	# The copy mirrors the live title's mod. Titles stay hidden while a switch
+	# flies, so publish the current text first; otherwise the arrival shows no
+	# title and it pops in when the live sheet returns.
+	var live_title := get_node_or_null("PaneTitle")
+	if live_title != null and live_title.has_method("publish"): live_title.publish()
 	var copy: Control = preload("res://scenes/RetainedPresentation.gd").control(self, page_sources)
 	copy.position = Vector2.ZERO
 	copy.scale = Vector2.ONE
@@ -1361,7 +1781,7 @@ func still_copy(live_content := false) -> Control:
 	# The leaving tab may already be hidden when its retained frame is captured.
 	var title := copy.get_node_or_null("PaneTitle") as Label
 	if title != null:
-		title.visible = size.y >= title.position.y + title.size.y * title.scale.y
+		title.visible = not presentation_mode and size.y >= title.position.y + title.size.y * title.scale.y
 	if not live_content and not host.is_terminal_pane(key) and not video_layer:
 		return copy
 	# Copies get names of their own; the tree keeps its shape.

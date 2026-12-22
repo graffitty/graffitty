@@ -56,6 +56,13 @@ static func height(target: Window) -> float:
 	return bar.bar_height() if is_instance_valid(bar) else 0.0
 
 
+## End any in-flight custom titlebar drag so topology recovery can move the window.
+static func cancel_drag(target: Window) -> void:
+	if not is_instance_valid(target) or not target.has_meta(META): return
+	var bar: Control = target.get_meta(META)
+	if is_instance_valid(bar): bar._finish()
+
+
 func _ready() -> void:
 	name = "MacDialogTitle"
 	mouse_filter = MOUSE_FILTER_STOP
