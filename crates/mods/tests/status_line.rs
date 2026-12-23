@@ -29,7 +29,7 @@ fn session(video: serde_json::Value) -> serde_json::Value {
 
 fn folder() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods/status-line")
+        .join("../../frontends/gpui/mods/status-line")
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn desktop_mic_tooltip_is_the_short_label_plus_the_configured_shortcut() {
     }
 }
 
-/// Mirrors `status_line_band_touch_smoke.gd` at the shared `status-line` mod
+/// Status line band touch at the shared `status-line` mod
 /// boundary: in a compact mobile bar, `camera.zoom` is interactive and toggles
 /// via `ToggleEffect`, while the visible `agents` count label is passive
 /// (`interactive_at == false`) and emits no action when clicked.
@@ -189,7 +189,7 @@ fn camera_zoom_switch_toggles_on_click_while_agents_label_stays_passive() {
     assert!(mods.take_requests().is_empty());
 }
 
-/// Mirrors `status_line_smoke.gd` status-bar layout and switch assertions:
+/// Status line status-bar layout and switch assertions:
 /// no resource readout, zero agents hides the chip, only `camera.zoom` has a
 /// switch (icon-only at both wide and narrow widths with its tooltip intact),
 /// and at 360 px all five desktop items fit left-to-right without overlap.
@@ -294,7 +294,7 @@ fn zero_agents_hides_chip_and_360px_fits_all_five_items_without_overlap() {
     assert!(!texts(&frame).contains(&"Adaptive zoom effect"), "wide again remains icon-only");
 }
 
-/// Mirrors `status_line_smoke.gd` prefix switch checks: renders only the chord
+/// Status line prefix switch checks: renders only the chord
 /// keycap (no "Prefix ..." label text), names the prefix in its tooltip, and
 /// emits `TogglePrefix` on arm and cancel without emitting `ToggleEffect`.
 #[test]

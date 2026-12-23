@@ -82,7 +82,7 @@ class ContextMenuTest(unittest.TestCase):
         command, result = self.capture()
         directory = self.root / '한글 space " $(touch INJECTED) `id` % newline\nfolder'
         directory.mkdir()
-        source = ROOT / "frontends/godot/extension/src/folder_services_macos.mm"
+        source = ROOT / "frontends/gpui/src/folder_services_macos.mm"
         harness = self.root / "service.mm"
         harness.write_text('#import "' + str(source) + '"\n' + r'''
 int main(int argc, char **argv) {
@@ -148,13 +148,10 @@ int main(int argc, char **argv) {
                      "sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')")
         data = self.root / "data"
         env = {**os.environ, "XDG_DATA_HOME": str(data)}
-        # Only explicit regression exports require the Godot separator.
         script = bundle / "tools/install_context_menu.py"
         subprocess.run([sys.executable, "-c", bootstrap, str(script)], env=env, check=True)
         helper = data / "graffitty/open-folder"
         self.assertIn(shlex.quote(str(launcher.resolve())) + ' --cwd=', helper.read_text())
-        subprocess.run([sys.executable, "-c", bootstrap, str(script), "--exported"], env=env, check=True)
-        self.assertIn(shlex.join([str(launcher.resolve()), "--"]) + ' --cwd=', helper.read_text())
         subprocess.run([sys.executable, "-c", bootstrap, str(script), "--uninstall"],
                        env=env, check=True)
         self.assertFalse(helper.exists())

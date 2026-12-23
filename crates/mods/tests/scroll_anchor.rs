@@ -71,7 +71,7 @@ fn agent_row(id: &str, section: &str, status: &str, session: &str) -> Value {
 #[test]
 fn agents_panel_mid_drag_stabilizes_row_across_insertions_shrink_and_transient_empty() {
     let mut mods = host();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/agents");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/agents");
     let make_agents = |range: std::ops::Range<usize>, extra_working: usize| -> Value {
         let mut rows = Vec::new();
         for i in 0..extra_working {
@@ -170,7 +170,7 @@ fn agents_panel_mid_drag_stabilizes_row_across_insertions_shrink_and_transient_e
 #[test]
 fn sessions_panel_mid_glide_survives_transient_empty_and_shrinking_rows() {
     let mut mods = host();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/sessions");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/sessions");
     let make_sessions = |ids: std::ops::Range<usize>| -> Value {
         let items: Vec<Value> = ids
             .map(|i| json!({"id": format!("${i}"), "name": format!("Session {i}"), "viewing": i == 0}))
@@ -328,7 +328,7 @@ fn transient_shrink_restores_unless_user_scrolls_replacement_rows() {
     assert_eq!(list_offset(&stayed, "list"), 30.0);
 }
 
-/// Mirrors `list_touch_scroll_smoke.gd` against the real `agents` mod and
+/// List touch scroll against the real `agents` mod and
 /// shared `ScrollMotion`: 120-row drag & glide, brake-without-tap, 50 ms
 /// sparse-move flick, visible-row tap focusing once, return to top without
 /// overshoot, and short flick gliding through an agent status refresh.
@@ -338,7 +338,7 @@ fn agents_list_drag_flick_brake_sparse_tap_top_and_status_refresh() {
     use graffitty_scene_core::{fling::ScrollMotion, glam::Vec2};
 
     let mut mods = host();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/agents");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/agents");
     let mut rows: Vec<Value> = (0..120)
         .map(|i| agent_row(&format!("test-{i}"), "Idle", "idle", ""))
         .collect();

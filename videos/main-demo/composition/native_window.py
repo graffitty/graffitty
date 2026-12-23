@@ -64,7 +64,7 @@ def compose(root: Path, take: Path, capture: dict, timeline_time):
     # live page. The first capture can be inactive while automation runs.
     native["active_chrome_frame"] = active_chrome(root, take)
     chrome_height = 174 * scale
-    # Keep the same pointer geometry/scale as the Godot replay. The video
+    # Keep the same pointer geometry/scale as the recorded replay. The video
     # contains the actual macOS controls, address bar, and Chrome tab strip.
     html = f'''    <!-- native-window:start -->
     <div id="native-chromium" style="position:absolute;inset:0;transform:translateY(56px);pointer-events:none">

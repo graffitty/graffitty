@@ -1,6 +1,6 @@
 //! Panes and graph reroute bends another client or the server moved ease in
-//! from their old place over 0.15 s (cubic ease-out), as Godot's
-//! WorkspaceView.animate_shared_move; wires and links follow them.
+//! from their old place over 0.15 s (cubic ease-out); wires and links
+//! follow them.
 use super::*;
 use graffitty_workspace_core::tiling::TabLayout;
 use std::time::Instant;

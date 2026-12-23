@@ -1,0 +1,9 @@
+name = "rubber-band"
+instructions = "rubber-band.md"
+goal = "A terminal pulled past either end of its scrollback stretches under the fingers and springs back on release, as Chromium's rubber band does."
+verify = "visual_continuity"
+tool_budget = 70
+turn_timeout_seconds = 180
+[[stages]]
+name = "Pull, release and bounce"
+tools = []

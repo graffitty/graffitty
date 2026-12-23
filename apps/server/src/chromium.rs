@@ -1736,9 +1736,9 @@ impl Cdp {
         }).collect();
         let selected_id = ids[self.selected];
         let mut state = json!({"tabs":tabs,"chromiumId":selected_id,"capturedPageId":selected_id,"nativeVisible":false,"contextMenu":self.context_menu,"findResult":self.find_result,"captureTransport":if cfg!(target_os="macos"){"iosurface"}else if cfg!(windows){"d3d-shared-texture"}else{"vulkan-opaque-fd"}, "pid":self.chromium_pid, "profile":self.profile, "temporaryProfile":self.temporary_profile, "primaryTargetId":self.targets[self.selected], "runtimeDirectory":self.runtime_directory(),"sessionId":self.session_id,"windowId":self.window_id});
-        // Chromium chrome Back/Forward availability for the attached page
-        // (Godot ChromiumChrome reads can_go_back/can_go_forward). History is
-        // chromium-side state; a page between sessions simply reports neither.
+        // Back/Forward availability for the attached page, which clients read as
+        // can_go_back/can_go_forward. History is chromium-side state; a page
+        // between sessions simply reports neither.
         if self.page_crashed && let Some(tab) = state["tabs"].get_mut(self.selected) {
             tab["crashed"] = json!(true);
         }

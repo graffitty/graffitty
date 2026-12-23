@@ -1,0 +1,4 @@
+name = "android-apk-runtime"
+goal = "Verify native Android taps, reachable dialogs, pane fit and real Gboard editing/commit in the connected Android app."
+instructions = "android-apk-runtime.md"
+runtime = "android"

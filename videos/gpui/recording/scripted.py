@@ -263,7 +263,7 @@ def capture(gpui: Path, script: dict, evidence: Path, *, plugin: str | None = No
     new_private_folder(evidence)
     if str(ROOT / "tests/gpui") not in sys.path:
         sys.path.insert(0, str(ROOT / "tests/gpui"))
-    import screen_checks as checks
+    import quiet_server as checks
 
     script_path = evidence / "script.json"
     script_path.write_text(json.dumps(script, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

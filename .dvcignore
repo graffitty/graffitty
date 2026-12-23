@@ -2,7 +2,6 @@
 # the performance. Learn more at
 # https://dvc.org/doc/user-guide/dvcignore
 
-/frontends/godot/extension/target/
 **/__pycache__/
 **/.DS_Store
 

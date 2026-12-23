@@ -351,7 +351,7 @@ pub fn select(records: &[Value], ports: &HashSet<u16>, home: &Path) -> Result<Va
 fn same_binding(found: &Value, target: &Value) -> bool {
     found["session_id"].is_string()
         && found["session_id"] == target["session_id"]
-        // Godot's JSON round trip converts integer ports into floating numbers.
+        // A JSON round trip can turn integer ports into floating numbers.
         // Every u16 port is exactly representable as f64; compare its value.
         && found["listener_port"].is_number()
         && found["listener_port"].as_f64() == target["listener_port"].as_f64()
@@ -380,7 +380,7 @@ pub fn verify(target: &Value, home: &Path, pid: i64) -> Result<Rpc> {
 mod tests {
     use super::*;
     #[test]
-    fn binding_survives_godot_json_numbers_without_accepting_changed_identity() {
+    fn binding_survives_float_json_numbers_without_accepting_changed_identity() {
         let found = json!({"session_id":"thread-a", "listener_port":50985});
         let round_trip: Value =
             serde_json::from_str(r#"{"session_id":"thread-a","listener_port":50985.0}"#).unwrap();

@@ -36,8 +36,19 @@ pub struct PanePhysics {
     last_area: Rect,
     pair_checks: usize,
     idle_age: f32,
+    /// The pane placed last: see [`Self::hold`].
+    held: Option<String>,
 }
 impl PanePhysics {
+    /// `key` was placed last. Other movable panes give way to it; it gives
+    /// way only to fixed ones, such as the tiles it covers.
+    pub fn hold(&mut self, key: Option<&str>) {
+        if self.held.as_deref() != key {
+            self.active.extend(self.held.take());
+            self.held = key.map(Into::into);
+            self.active.extend(self.held.clone());
+        }
+    }
     pub fn indexed(&self) -> &Rectangles {
         &self.indexed
     }
@@ -192,8 +203,9 @@ impl PanePhysics {
                 } else {
                     None
                 };
-                for (id, direction) in [(&key, -1.), (&other, 1.)] {
-                    if movable.contains_key(id) {
+                for (id, against, direction) in [(&key, &other, -1.), (&other, &key, 1.)] {
+                    let holds = self.held.as_ref() == Some(id) && movable.contains_key(against);
+                    if movable.contains_key(id) && !holds {
                         forces.entry(id.clone()).and_modify(|(sum, single)| {
                             *sum += push * direction;
                             *single = None;
@@ -323,6 +335,36 @@ mod tests {
         assert_eq!(physics.pair_checks(), 0);
         physics.reset();
         assert!(physics.velocities().is_empty());
+    }
+    #[test]
+    fn the_pane_placed_last_yields_to_tiles_but_not_to_other_floating_panes() {
+        let rect = |x, y, w, h| Rect { position: Vec2::new(x, y), size: Vec2::new(w, h) };
+        let area = rect(170., 50., 1510., 1012.);
+        let tile = rect(171., 50., 751., 1012.);
+        // Placed outside Main View, over the corner of the first tile.
+        let placed = rect(-111., 794., 498., 1012.);
+        let other = rect(-500., 900., 400., 300.);
+        let overlaps = |a: Rect, b: Rect| (a.end().min(b.end()) - a.position.max(b.position)).min_element() > 0.;
+        let run = |start: Rectangles, held: &str| {
+            let movable = start.keys().filter(|key| *key != "tile").map(|key| (key.clone(), Placement::Stashed)).collect();
+            let (mut rects, mut physics) = (start, PanePhysics::default());
+            for _ in 0..600 {
+                physics.hold(Some(held));
+                rects = physics.step(&rects, &movable, area, 1. / 60., |_, r| r);
+            }
+            assert!(physics.sleeping());
+            rects
+        };
+        let rects = run(IndexMap::from([("tile".into(), tile), ("placed".into(), placed), ("other".into(), other)]), "placed");
+        assert_eq!(rects["tile"], tile);
+        assert!(!overlaps(rects["placed"], tile), "{:?}", rects["placed"]);
+        assert!(!overlaps(rects["other"], rects["placed"]));
+        // Clear of the tiles, it does not move at all.
+        let clear = rect(-700., 100., 400., 300.);
+        let near = rect(-600., 350., 400., 300.);
+        let rects = run(IndexMap::from([("tile".into(), tile), ("placed".into(), clear), ("other".into(), near)]), "placed");
+        assert_eq!(rects["placed"], clear);
+        assert!(!overlaps(rects["other"], clear));
     }
     #[test]
     fn overview_collisions_do_not_pull_floating_panes_back_into_main() {
@@ -599,7 +641,7 @@ mod tests {
 
     #[test]
     fn floating_left_filetree_with_40px_overlap_separates_left_without_intersecting_source() {
-        // Mirrors filetree_smoke.gd: source centered in viewport, floating filetree placed
+        // Filetree: source centered in viewport, floating filetree placed
         // left of source with 40 px overlap; 1.5 s of 60 Hz physics separates them cleanly.
         let area = Rect {
             position: Vec2::ZERO,

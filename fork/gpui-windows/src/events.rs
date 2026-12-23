@@ -214,6 +214,11 @@ impl WindowsWindowInner {
                 + boarder_offset.width_offset.get();
             minmax_info.ptMinTrackSize.y = min_size.height.scale(scale_factor).as_f32() as i32
                 + boarder_offset.height_offset.get();
+            // A hidden desktop has a small screen, and Windows keeps windows within it.
+            #[cfg(feature = "e2e")]
+            {
+                minmax_info.ptMaxTrackSize = POINT { x: 8192, y: 8192 };
+            }
         }
         Some(0)
     }
@@ -875,9 +880,9 @@ impl WindowsWindowInner {
         self.state.scale_factor.set(new_scale_factor);
         self.state.border_offset.update(handle).log_err();
 
-        self.state
-            .direct_manipulation
-            .set_scale_factor(new_scale_factor);
+        if let Some(manipulation) = &self.state.direct_manipulation {
+            manipulation.set_scale_factor(new_scale_factor);
+        }
 
         if is_maximized {
             // Get the monitor and its work area at the new DPI
@@ -1345,7 +1350,9 @@ impl WindowsWindowInner {
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        if let Some(manipulation) = &self.state.direct_manipulation {
+            manipulation.on_pointer_hit_test(wparam);
+        }
         None
     }
 
@@ -1367,9 +1374,10 @@ impl WindowsWindowInner {
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
-        self.state.direct_manipulation.update();
-
-        let events = self.state.direct_manipulation.drain_events();
+        let events = self.state.direct_manipulation.as_ref().map(|manipulation| {
+            manipulation.update();
+            manipulation.drain_events()
+        }).unwrap_or_default();
         if !events.is_empty() {
             if let Some(mut func) = self.state.callbacks.input.take() {
                 for event in events {
@@ -1398,6 +1406,7 @@ impl WindowsWindowInner {
             force_render,
             signal_at,
             signal_source,
+            presentation_can_wait: false,
         });
 
         self.state.callbacks.request_frame.set(Some(request_frame));

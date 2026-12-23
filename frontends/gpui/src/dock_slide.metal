@@ -1,9 +1,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Godot's dock_workspace_scale.gdshader: the final main area, stretched into
-// the area the sliding docks leave free. Elsewhere only the backdrop shows,
-// as Godot's dock_backdrop.gdshader draws it: never the live final layout.
+// dock_workspace_scale: the final main area, stretched into the area the
+// sliding docks leave free. Elsewhere only the backdrop shows: never the live
+// final layout.
 struct SlideVertex {
     float4 position [[position]];
 };

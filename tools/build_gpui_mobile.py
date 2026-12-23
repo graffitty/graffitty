@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the experimental GPUI mobile clients.
+"""Build the GPUI mobile clients.
 
   uv run --no-project tools/build_gpui_mobile.py ios [--device] [--release]
   uv run --no-project tools/build_gpui_mobile.py android [--release]
@@ -11,7 +11,6 @@ Outputs go to build/gpui-mobile/. See docs/developers/build-and-run/gpui-mobile.
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import plistlib
@@ -31,6 +30,10 @@ ANDROID_PACKAGE = "com.graffitty.client"
 NDK_VERSION = "28.1.13356709"
 ANDROID_API = 28
 ANDROID_TARGET_SDK = 36
+MIN_IOS = "16.0"
+# Catalog messages (English source text) shown in the system permission prompts.
+LOCAL_NETWORK_MESSAGE = "Graffitty uses your local network to connect to the Graffitty servers you add, so you can view and control your terminals."
+MICROPHONE_MESSAGE = "Graffitty records from the microphone only while you dictate, and sends the audio to your configured dictation service to turn it into text."
 
 
 def run(*args, **kwargs):
@@ -106,9 +109,11 @@ def simulator_link_args(xcent, der):
     ]
 
 
-def cargo_options(release):
+def cargo_options(release, e2e=False):
     """Every package enables `world-preview`; worlds themselves are only
     downloaded at run time, never bundled."""
+    if e2e:
+        return ["--profile", "e2e", "--features", "world-preview,e2e"]
     flags = ["--release"] if release else []
     flags.extend(["--features", "world-preview"])
     return flags
@@ -173,18 +178,7 @@ def build_version():
     return re.search(r'(?m)^version = "([^"]+)"', text).group(1)
 
 
-def godot_ios_build():
-    """The Godot iOS build script, which owns the permission prompt catalog."""
-    spec = importlib.util.spec_from_file_location(
-        "build_ios", ROOT / "tools/build_ios.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def info_plist(platform, *, release=False):
-    ios = godot_ios_build()
     return INFO_PLIST.format(
         bundle=BUNDLE_ID,
         name="Graffitty",
@@ -192,20 +186,27 @@ def info_plist(platform, *, release=False):
         version=build_version(),
         build=str(int(os.environ.get("GRAFFITTY_IOS_BUILD_NUMBER", "1"))),
         platform=platform,
-        local_network=escape(ios.LOCAL_NETWORK_MESSAGE),
-        microphone=escape(ios.MICROPHONE_MESSAGE),
+        local_network=escape(LOCAL_NETWORK_MESSAGE),
+        microphone=escape(MICROPHONE_MESSAGE),
     )
 
 
+def permission_strings(catalog, locale):
+    """The localized system-permission prompts for one locale (InfoPlist.strings text)."""
+    local_network = catalog["messages"][LOCAL_NETWORK_MESSAGE][locale]
+    microphone = catalog["messages"][MICROPHONE_MESSAGE][locale]
+    return ('NSLocalNetworkUsageDescription = ' + json.dumps(local_network, ensure_ascii=False) + ';\n'
+            + 'NSMicrophoneUsageDescription = ' + json.dumps(microphone, ensure_ascii=False) + ';\n')
+
+
 def localize_permissions(app):
-    """The permission prompts in every app language, shared with the Godot client."""
-    ios = godot_ios_build()
-    catalog = json.loads((ios.PROJECT / "config/localization.json").read_text())
+    """The permission prompts in every app language."""
+    catalog = json.loads((ROOT / "crates/client-core/localization.json").read_text(encoding="utf-8"))
     for locale in catalog["locales"]:
         folder = app / f"{locale}.lproj"
         folder.mkdir()
         (folder / "InfoPlist.strings").write_text(
-            ios.permission_strings(catalog, locale)
+            permission_strings(catalog, locale), encoding="utf-8"
         )
 
 
@@ -220,7 +221,7 @@ def ios_build_env():
         RUSTC=rustup_rustc(),
         # Info.plist's MinimumOSVersion; rustc's default (iOS 10) leaves
         # QuickJS's ___chkstk_darwin unresolved at link time.
-        IPHONEOS_DEPLOYMENT_TARGET=godot_ios_build().MIN_IOS,
+        IPHONEOS_DEPLOYMENT_TARGET=MIN_IOS,
     )
     # make -e passes generic flags to both minilua and the iOS VM.
     # cc-rs selects the SDK from the Rust target and keeps target-specific flags.
@@ -262,16 +263,64 @@ def ios_app(device):
     return OUT / ("ios-device.noindex" if device else "ios-simulator.noindex") / "Graffitty.app"
 
 
-# The Godot client's app icon (project.godot config/icon) and launch screen
-# (tools/build_ios.py LAUNCH_STORYBOARD: the wall stretched full-screen, the
-# logo centred at 288 pt), compiled by Xcode's asset and storyboard tools.
-IOS_ICON = ROOT / "frontends/godot/project/assets/branding/exports/graffitty-icon.png"
-IOS_LOGO = ROOT / "frontends/godot/project/assets/branding/exports/graffitty-icon-android-foreground.png"
+# The app icon and launch screen (the wall stretched full-screen, the logo
+# centred at 288 pt), compiled by Xcode's asset and storyboard tools.
+IOS_ICON = ROOT / "assets/branding/exports/graffitty-icon.png"
+IOS_LOGO = ROOT / "assets/branding/exports/graffitty-icon-android-foreground.png"
+IOS_WALL = ROOT / "assets/branding/exports/graffitty-icon-android-background.png"
+LAUNCH_LOGO_POINTS = 288  # Android's launch cover draws the logo at 288dp.
+LAUNCH_STORYBOARD = """<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="16097" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
+    <device id="retina6_1" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="16087"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="EHf-IW-A2E">
+            <objects>
+                <viewController id="01J-lp-oVM" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
+                        <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFill" clipsSubviews="YES" image="LaunchWall" translatesAutoresizingMaskIntoConstraints="NO" id="gW1-wa-LL0">
+                                <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
+                            </imageView>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="@SPLASH_IMAGE@" translatesAutoresizingMaskIntoConstraints="NO" id="tjZ-vn-Lsv">
+                                <rect key="frame" x="63" y="304" width="@LOGO@" height="@LOGO@"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="@LOGO@" id="lW0-0a-007"/>
+                                    <constraint firstAttribute="height" constant="@LOGO@" id="lH0-0a-008"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" red="0.02" green="0.02" blue="0.03" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="gW1-wa-LL0" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="wTp-0a-001"/>
+                            <constraint firstItem="gW1-wa-LL0" firstAttribute="bottom" secondItem="Ze5-6b-2t3" secondAttribute="bottom" id="wBt-0a-002"/>
+                            <constraint firstItem="gW1-wa-LL0" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="wLd-0a-003"/>
+                            <constraint firstItem="gW1-wa-LL0" firstAttribute="trailing" secondItem="Ze5-6b-2t3" secondAttribute="trailing" id="wTr-0a-004"/>
+                            <constraint firstItem="tjZ-vn-Lsv" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="lCx-0a-005"/>
+                            <constraint firstItem="tjZ-vn-Lsv" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" id="lCy-0a-006"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="LaunchWall" width="432" height="432"/>
+        <image name="@SPLASH_IMAGE@" width="216" height="216"/>
+    </resources>
+</document>
+""".replace("@LOGO@", str(LAUNCH_LOGO_POINTS))
 
 
 def ios_artwork(app, device, env):
     """Compiles the icon and launch screen into `app` and names them in its Info.plist."""
-    ios = godot_ios_build()
     stage = app.parent / "artwork"
     if stage.exists():
         shutil.rmtree(stage)
@@ -280,7 +329,7 @@ def ios_artwork(app, device, env):
     logo_name = "SplashImage"
     for name, source, contents in (
         ("AppIcon.appiconset", IOS_ICON, {"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icon.png"}]}),
-        ("LaunchWall.imageset", ROOT / "frontends/godot/project" / ios.LAUNCH_WALL, {"images": [{"idiom": "universal", "filename": "icon.png"}]}),
+        ("LaunchWall.imageset", IOS_WALL, {"images": [{"idiom": "universal", "filename": "icon.png"}]}),
         (f"{logo_name}.imageset", IOS_LOGO, {"images": [{"idiom": "universal", "filename": "icon.png"}]}),
     ):
         folder = catalog / name
@@ -293,14 +342,14 @@ def ios_artwork(app, device, env):
     partial = stage / "icon-info.plist"
     run(
         "xcrun", "actool", catalog, "--compile", app, "--platform", platform,
-        "--minimum-deployment-target", "16.0", *devices, "--app-icon", "AppIcon",
+        "--minimum-deployment-target", MIN_IOS, *devices, "--app-icon", "AppIcon",
         "--output-partial-info-plist", partial, "--errors", "--warnings", env=env,
     )
     storyboard = stage / "Launch Screen.storyboard"
-    storyboard.write_text(ios.launch_storyboard(logo_name))
+    storyboard.write_text(LAUNCH_STORYBOARD.replace("@SPLASH_IMAGE@", logo_name))
     run(
         "xcrun", "ibtool", "--compile", app / "Launch Screen.storyboardc", storyboard,
-        "--minimum-deployment-target", "16.0", *devices, "--errors", "--warnings", env=env,
+        "--minimum-deployment-target", MIN_IOS, *devices, "--errors", "--warnings", env=env,
     )
     plist = app / "Info.plist"
     merged = plistlib.loads(plist.read_bytes())
@@ -341,10 +390,9 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-# The Godot client's launcher icon and launch screen (tools/android_launch.py):
-# the wall with the logo in the middle until the app draws, which then fades
+# The launcher icon and launch screen: the wall with the logo in the middle until the app draws, which then fades
 # the same artwork out (servers/home.rs, launch_cover).
-BRANDING = ROOT / "frontends/godot/project/assets/branding/exports"
+BRANDING = ROOT / "assets/branding/exports"
 # A launcher can animate the adaptive background independently on resume.
 # Keep the mark on the wall, at the same scale as the original icon layers.
 ICON = """<?xml version="1.0" encoding="utf-8"?>
@@ -359,6 +407,7 @@ ICON = """<?xml version="1.0" encoding="utf-8"?>
   <monochrome android:drawable="@mipmap/icon_monochrome" />
 </adaptive-icon>
 """
+# GraffittyActivity gives it square bounds, so `fill` keeps the wall's shape.
 LAUNCH = """<?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
   <item><bitmap android:src="@mipmap/icon_background" android:gravity="fill" /></item>
@@ -375,9 +424,8 @@ THEME = """<?xml version="1.0" encoding="utf-8"?>
   </style>
 </resources>
 """
-# Android 12+ would draw its own launch screen, a color and an icon only. As
-# Godot's launch theme (tools/android_launch.py): a translucent activity has
-# no system splash. The native cover stays over the surface until GPUI
+# Android 12+ would draw its own launch screen, a color and an icon only. A
+# translucent activity has no system splash. The native cover stays over the surface until GPUI
 # presents the home screen and GraffittyActivity restores opacity.
 SPLASH = """
     <item name="android:windowIsTranslucent">true</item>"""
@@ -473,17 +521,21 @@ def rustc_wrapper():
         shutil.copy2(library, expected)
 
 
-def android_manifest(release):
+def android_manifest(release, e2e=False):
     code = os.environ.get("GRAFFITTY_ANDROID_VERSION_CODE", "1")
     if not re.fullmatch(r"[0-9]{1,10}", code) or not 1 <= int(code) <= 2_147_483_647:
         raise ValueError("GRAFFITTY_ANDROID_VERSION_CODE must be an integer from 1 to 2147483647")
+    if e2e:
+        # Its own package: it never replaces or reads an installed client.
+        return MANIFEST.format(package=ANDROID_PACKAGE + ".e2e", version=quoteattr(build_version()),
+                               code=int(code), debuggable="true", label="Graffitty (Test)")
     return MANIFEST.format(package=ANDROID_PACKAGE, version=quoteattr(build_version()),
                            code=int(code), debuggable=str(not release).lower(),
                            label="Graffitty" if release else "Graffitty (Debug)")
 
 
 def android(args):
-    manifest_xml = android_manifest(args.release)
+    manifest_xml = android_manifest(args.release, args.e2e)
     sdk = android_sdk()
     ndk = Path(os.environ.get("ANDROID_NDK_HOME", sdk / "ndk" / NDK_VERSION))
     host = "darwin-x86_64" if sys.platform == "darwin" else "linux-x86_64"
@@ -519,16 +571,17 @@ def android(args):
         "graffitty-gpui",
         "--target",
         "aarch64-linux-android",
-        *cargo_options(args.release),
+        *cargo_options(args.release, args.e2e),
         env=env,
     )
     library = (
         Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         / "aarch64-linux-android"
-        / profile_dir(args.release)
+        / ("e2e" if args.e2e else profile_dir(args.release))
         / "graffitty-gpui"
     )
-    stage = OUT / "android"
+    out = ROOT / "build/gpui-e2e-android" if args.e2e else OUT
+    stage = out / "android"
     if stage.exists():
         shutil.rmtree(stage)
     (stage / "lib/arm64-v8a").mkdir(parents=True)
@@ -580,7 +633,7 @@ def android(args):
         sys.exit(
             f"Missing debug keystore {keystore}; set GRAFFITTY_GPUI_DEBUG_KEYSTORE"
         )
-    output = OUT / "graffitty-gpui.apk"
+    output = out / "graffitty-gpui.apk"
     run(
         tools / "apksigner",
         "sign",
@@ -598,18 +651,14 @@ def android(args):
     print(output)
 
 
-# The activity (GPUI's) and the terminal editor it hosts (shared with the
-# Godot client, which builds the same sources through its Android plugin).
-JAVA_SOURCES = (
-    ROOT / "frontends/gpui/android/src",
-    ROOT / "frontends/godot/android/src/com/graffitty/input",
-)
+# The activity and the terminal editor it hosts.
+JAVA_SOURCES = ROOT / "frontends/gpui/android/src"
 
 
 def java_classes(stage, android_jar, tools):
     """Compiles the activity's Java into `classes.dex`."""
     classes = stage / "classes"
-    sources = sorted(str(p) for root in JAVA_SOURCES for p in Path(root).rglob("*.java"))
+    sources = sorted(str(p) for p in JAVA_SOURCES.rglob("*.java"))
     mobile = ROOT / "fork/gpui-mobile/src/android/java/dev/gpui/mobile"
     sources.extend(str(mobile / name) for name in ("GpuiPathPicker.java", "GpuiPlatformView.java"))
     env = java_env()
@@ -650,7 +699,14 @@ def main():
         action="store_true",
         help="iOS: build for devices instead of the Simulator",
     )
+    parser.add_argument(
+        "--e2e",
+        action="store_true",
+        help="Android: build the scripted test app, a separate package",
+    )
     args = parser.parse_args()
+    if args.e2e and (args.platform != "android" or args.release):
+        parser.error("--e2e builds the Android test app only")
     (ios if args.platform == "ios" else android)(args)
 
 

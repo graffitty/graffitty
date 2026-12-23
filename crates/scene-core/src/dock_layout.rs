@@ -1,9 +1,6 @@
-//! Shared dock band and sidebar column geometry (`ListDockSpace.gd` and GPUI `dock.rs`).
+//! Shared dock band and sidebar column geometry.
 //!
-//! Pure Rust (no GPU, GPUI or Godot dependencies). Both frontends convert their
-//! framework rects/arrays at the boundary and share the exact same band sizing,
-//! sidebar column clamping, fold widths, row positioning and weighted cell
-//! partitioning.
+//! Pure Rust (no GPU or GPUI dependencies).
 
 /// Distance a splitter reaches into the adjacent panel.
 pub fn edge_reach(touch: bool) -> f32 {
@@ -401,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_one_two_and_three_row_bands_match_godot_rects() {
+    fn desktop_one_two_and_three_row_bands_match_reference_rects() {
         let area = Rect::new(0.0, 38.0, 1440.0, 862.0);
         let gap = 8.0;
         // Left sidebar 300 px + 8 px gap = 308; band x = 316, width = 1116.
@@ -524,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_column_rects_match_godot_on_desktop_narrow_and_touch_windows() {
+    fn sidebar_column_rects_match_reference_on_desktop_narrow_and_touch_windows() {
         let gap = 8.0;
         let desktop_center = center_minimum(false);
         let touch_center = center_minimum(true);
@@ -599,9 +596,9 @@ mod tests {
         assert_eq!(sidebar_remember_expanded(50.0, 60.0, 300.0, 1.0), 300.0);
     }
 
-    /// Mirrors `list_docking_smoke.gd` gap sweep (`0.0`, `8.0`, `24.0`):
-    /// outer sidebar margins, stacked cell spacing, bottom margin, and width
-    /// limits all scale exactly with the configured tiling gap including zero.
+    /// Gap sweep (`0.0`, `8.0`, `24.0`): outer sidebar margins, stacked cell
+    /// spacing, bottom margin, and width limits all scale exactly with the
+    /// configured tiling gap including zero.
     #[test]
     fn sidebar_columns_and_insets_hold_across_zero_default_and_large_gaps() {
         let area = Rect::new(0.0, 32.0, 1280.0, 768.0);

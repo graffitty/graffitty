@@ -1,4 +1,4 @@
-//! Godot's TabStrip open/close motion for workspace tabs.
+//! TabStrip open/close motion for workspace tabs.
 //!
 //! When the tab count changes, every tab's width tweens to the new size over
 //! 0.2 s (ease-out quad): a new tab grows from 16 pt and a closed one stays as

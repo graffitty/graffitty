@@ -1,6 +1,6 @@
 // GPU-generated pixels -> OPAQUE_FD -> second Vulkan device -> diagnostic readback.
 // This test alone reads pixel bytes back; the production path uses a compute shader.
-#include "../../../frontends/godot/extension/src/chromium_gpu_linux.cpp"
+#include "../../native/linux_vulkan_receiver.h"
 #include "../../../apps/server/chromium/linux_gpu_sender.h"
 #include <cassert>
 #include <thread>

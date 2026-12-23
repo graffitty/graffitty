@@ -288,7 +288,7 @@ fn enclosing_identity(exe: &std::path::Path) -> Option<String> {
 fn notification_override<'a>(main: Option<&str>, packaged: Option<&'a str>) -> Option<&'a str> {
     match packaged {
         Some(id) => (main != Some(id)).then_some(id),
-        None if matches!(main, Some("com.graffitty.app" | "com.graffitty.app.godot")) => None,
+        None if main == Some("com.graffitty.app") => None,
         None => Some("com.graffitty.app"),
     }
 }
@@ -315,7 +315,6 @@ fn notification_helper_uses_the_enclosing_apps_identity() {
 #[test]
 fn notification_helper_preserves_unbundled_fallback() {
     assert_eq!(notification_override(Some("com.graffitty.app"), None), None);
-    assert_eq!(notification_override(Some("com.graffitty.app.godot"), None), None);
     assert_eq!(notification_override(None, None), Some("com.graffitty.app"));
     assert_eq!(notification_override(Some("other.app"), None), Some("com.graffitty.app"));
 }

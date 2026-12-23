@@ -1,0 +1,4 @@
+name = "android-connections-scroll"
+goal = "Connect eight workspaces, open Connections by touch, scroll its constrained list, detach the bottom row and preserve the original connection."
+instructions = "android-connections-scroll.md"
+runtime = "android"

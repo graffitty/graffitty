@@ -75,7 +75,7 @@ class BistroMaterialTests(unittest.TestCase):
 
 
 class BistroViewsTests(unittest.TestCase):
-    def test_views_follow_visit_order_and_godot_front_facing_pose(self):
+    def test_views_follow_visit_order_and_front_facing_pose(self):
         views = export.destination_views(scene(destination(0, 1, TURNED), destination(1, 0, FACING)))
         self.assertEqual(len(views), 2)
         # visit_order 0 first: facing screen at (0, 1.5, -3), eye 2.5 along +Z.
@@ -148,10 +148,9 @@ class BistroViewsTests(unittest.TestCase):
             export.camera_document(None, [])
 
     @unittest.skipUnless(BISTRO_WORLD.is_file(), "needs ../bistro-world checkout")
-    def test_bistro_world_matches_godot_front_facing_views(self):
-        # Godot 4.7 headless on the v0.0.2 bistro.pck: host front_facing_view applied
-        # to each ViewPose, visit order. Eye = camera origin, target = screen centre.
-        godot = [
+    def test_bistro_world_matches_front_facing_views(self):
+        # Reference poses measured from the v0.0.2 world, in visit order. Eye = camera origin, target = screen centre.
+        expected_views = [
             ((-15.0, 2.4, -8.0), (-12.7639, 2.4, -6.882)),
             ((-14.0, 2.4, 5.0), (-11.8709, 2.4, 3.6898)),
             ((8.1424, 2.774, -6.5938), (8.072, 2.774, -4.6238)),
@@ -163,14 +162,14 @@ class BistroViewsTests(unittest.TestCase):
             ((25.0, 2.2, -64.0), (24.0246, 2.2, -61.6981)),
         ]
         views = export.destination_views(BISTRO_WORLD.read_text())
-        self.assertEqual(len(views), len(godot))
-        for view, (eye, target) in zip(views, godot):
+        self.assertEqual(len(views), len(expected_views))
+        for view, (eye, target) in zip(views, expected_views):
             for actual, expected in zip(view["eye"] + view["target"], eye + target):
                 self.assertAlmostEqual(actual, expected, delta=1e-4)
 
-    def test_fov_x_is_godots_keep_width_horizontal_fov(self):
-        # Camera3D.get_camera_projection() for fov 65, keep_aspect 0, measured in Godot:
-        # vertical fov per viewport. GPUI's vertical_fov(fov_x, aspect) must reproduce it.
+    def test_fov_x_is_the_keep_width_horizontal_fov(self):
+        # Camera3D.get_camera_projection() for fov 65, keep_aspect 0, as measured:
+        # vertical fov per viewport. The app's vertical_fov(fov_x, aspect) must reproduce it.
         view = export.destination_views(scene(destination(0, 0, FACING)))[0]
         measured = {(1920, 1080): 39.43049, (1024, 768): 51.07719, (1000, 1000): 65.0, (1080, 2340): 108.15558}
         for (w, h), fov_y in measured.items():

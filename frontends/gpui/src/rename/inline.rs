@@ -1,5 +1,5 @@
-//! Godot's SessionNameEdit: Rename from a Sessions panel row's menu edits
-//! the name in place, over the row's name.
+//! SessionNameEdit: Rename from a Sessions panel row's menu edits the
+//! name in place, over the row's name.
 use super::*;
 
 /// The Sessions panel row whose context menu is open, by window: (session
@@ -17,7 +17,7 @@ impl Desktop {
 
     /// SessionContextMenu Rename: in place when the menu came from that
     /// session's row in a docked or inline-floating Sessions panel rendered in
-    /// this window; native floating panel windows fall back to Godot's dialog.
+    /// this window; native floating panel windows fall back to the dialog.
     pub(super) fn rename_from_menu(&mut self, target: WorkspaceTarget, cx: &mut Context<Self>) {
         let me = cx.entity_id();
         let row = cx.default_global::<RowMenus>().0.remove(&me);

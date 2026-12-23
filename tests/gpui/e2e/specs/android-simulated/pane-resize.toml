@@ -1,0 +1,4 @@
+name = "pane-resize"
+goal = "Apply three different pane sizes through the client resize command; verify authoritative server grids and unchanged neighbor grids."
+instructions = "pane-resize.md"
+record_client = true

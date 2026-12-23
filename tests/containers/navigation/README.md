@@ -20,5 +20,5 @@ server all belong to the container. No host home or tmux socket is mounted.
 The test presses real keys through Neovim and tmux, installs tmux-graffitty via
 TPM, and checks editor splits, tmux panes, edge handoff, zoom, two clients,
 copy mode and managed Fyler. A frontend protocol observer acknowledges and
-records navigation requests. Godot's separate UI replays cover spatial focus,
-camera reveal and typing effects; this container test does not render Godot.
+records navigation requests. This container test does not render the app, so it
+does not cover spatial focus, camera reveal or typing effects.

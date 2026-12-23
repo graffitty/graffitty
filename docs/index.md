@@ -12,6 +12,7 @@
 | --- | --- |
 | Arrange terminals and browser panes | [Tabs and panes](everyday-use/workspaces.md) |
 | Learn the keyboard controls | [Keyboard shortcuts](start-here/shortcuts.md) |
+| Fix a common problem or raise the terminal limit | [FAQ](start-here/faq.md) |
 | Keep work running and return later | [Sessions](everyday-use/sessions.md) |
 | Save a layout to reopen later | [Checkpoints](everyday-use/checkpoints.md) |
 | Copy a path or URL without the mouse | [Quick Select](everyday-use/quick-select.md) |

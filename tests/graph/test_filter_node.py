@@ -19,7 +19,7 @@ import termios
 import time
 import unittest
 
-from test_parallel_node import ROOT, rpc, wait, stop
+from test_parallel_node import GRAPH_HOST, ROOT, rpc, wait, stop
 
 
 class FilterIntegration(unittest.TestCase):
@@ -28,7 +28,7 @@ class FilterIntegration(unittest.TestCase):
         self.folder = Path(self.directory.name)
         self.logs = []
         self.processes = []
-        self.host = self.start(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"), "--script", "tests/jev_node_host.gd"], {"JEV_TEST_DIRECTORY":str(self.folder)})
+        self.host = self.start([*GRAPH_HOST, str(self.folder)])
         wait(lambda: (self.folder / "ready.json").exists())
         self.endpoint = json.loads((self.folder / "ready.json").read_text())["socket"]
         self.env = {"GRAFFITTY_SOCKET":self.endpoint, "GRAFFITTY_TOKEN":"3"}

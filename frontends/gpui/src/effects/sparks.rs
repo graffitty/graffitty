@@ -1,8 +1,8 @@
 //! Flat-world incandescent particles. Integrate the same 120 Hz substeps as TerminalParticles2D.
 use super::*;
 
-/// Flat 3D lens parameters for per-particle depth-of-field blur
-/// (`TerminalParticles.gd` / `terminal_particles.gdshader`).
+/// Flat 3D lens parameters for per-particle depth-of-field
+/// blur.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Lens {
     pub focus_depth: f32,
@@ -29,11 +29,20 @@ pub(super) struct Instance {
     pub size_age_seed_unit: [f32; 4],
     pub tint: [f32; 4],
 }
+impl Instance {
+    /// From pane coordinates to the world canvas.
+    pub(super) fn project(&mut self, origin: [f32; 2], zoom: f32) {
+        for axis in 0..2 {
+            self.position_velocity[axis] = origin[axis] + self.position_velocity[axis] * zoom;
+        }
+        self.size_age_seed_unit[3] *= zoom;
+    }
+}
 pub(super) struct Ember {
     updated: Instant,
     position: [f32; 2],
-    /// Out-of-plane depth offset from the wall in world-local logical pixels
-    /// (negative moves toward the camera, matching `TerminalParticles.gd`).
+    /// Out-of-plane depth offset from the wall in world-local logical
+    /// pixels.
     z: f32,
     velocity: [f32; 3],
     age: f32,
@@ -93,7 +102,7 @@ impl Ember {
     pub(super) fn retint(&mut self, tint: Rgba) {
         self.tint = tint;
     }
-    pub(super) fn advance(&mut self, now: Instant, lens: Option<Lens>) -> Option<Instance> {
+    pub(super) fn advance(&mut self, now: Instant, lens: Option<Lens>, zoom: f32) -> Option<Instance> {
         let mut remaining = now.duration_since(self.updated).as_secs_f32().min(0.25);
         self.updated = now;
         while remaining > 0. {
@@ -131,14 +140,14 @@ impl Ember {
         tint[3] = (1. - age)
             * (0.8 + 0.2 * (self.angle * 3.).sin())
             * (-1.3863 * self.distance / 380.).exp();
-        // Match `terminal_particles.gdshader:20-25`: thin-lens CoC from 3D depth.
+        // Match `terminal_particles`: thin-lens CoC from 3D depth.
         let blur = lens
             .filter(|l| l.blur_radius > 0. && l.world_per_px > 0.)
             .map_or(0., |l| {
                 let focus = l.focus_depth.max(0.051);
-                let depth = (focus + self.z * l.world_per_px).max(0.01);
+                let depth = (focus + self.z * zoom * l.world_per_px).max(0.01);
                 let screen_blur = ((1. - focus / depth).abs() * l.blur_radius).min(16.);
-                (screen_blur * (depth / focus) / self.unit.max(1e-4)).clamp(0., 16.)
+                (screen_blur * (depth / focus) / (self.unit * zoom).max(1e-4)).clamp(0., 16.)
             });
         Some(Instance {
             position_velocity: [
@@ -178,13 +187,11 @@ mod tests {
         settings.effects = serde_json::from_value(serde_json::json!({
             "terminal": {"typing_particles": {"amount": 8}}
         })).unwrap();
-        let origin = [17., 29.];
         let burst = |ratio: f32| {
             let mut fx = TerminalFx::default();
             fx.select(1);
             fx.seed = 731;
             let cell = [10. * ratio, 26. * ratio];
-            fx.projection = Some(([origin[0] - cell[0] * 0.5, origin[1] - cell[1] * 0.5], 1.));
             fx.pulse_at(1, Some(&frame), cell, &settings, Some(' '), None, Some([0, 0]));
             assert_eq!(fx.embers.len(), 8);
             (fx.ripple.last_key.unwrap(), fx.embers)
@@ -197,13 +204,13 @@ mod tests {
                 for tick in 0..5 {
                     let elapsed = Duration::from_secs_f32(tick as f32 / 60.);
                     for (a, b) in reference.iter_mut().zip(&mut scaled) {
-                        let normal = a.advance(start + elapsed, lens).unwrap();
-                        let large = b.advance(scaled_start + elapsed, lens).unwrap();
+                        let normal = a.advance(start + elapsed, lens, 1.).unwrap();
+                        let large = b.advance(scaled_start + elapsed, lens, 1.).unwrap();
                         let proportional = |x: f32, y: f32| {
                             assert!((x * ratio - y).abs() < 0.0001, "frame {tick}: {x} × {ratio} vs {y}");
                         };
-                        for (axis, offset) in origin.into_iter().enumerate() {
-                            proportional(normal.position_velocity[axis] - offset, large.position_velocity[axis] - offset);
+                        for axis in 0..2 {
+                            proportional(normal.position_velocity[axis], large.position_velocity[axis]);
                         }
                         proportional(a.z, b.z);
                         for i in 0..3 {
@@ -221,19 +228,33 @@ mod tests {
     }
 
     #[test]
+    fn a_flying_spark_follows_the_camera() {
+        let start = Instant::now();
+        let mut ember = Ember::new(start, [100., 50.], None, 1., 1., super::rgb(0xffffff), || 0.5);
+        let local = ember.advance(start + Duration::from_millis(50), None, 1.).unwrap();
+        for (origin, zoom) in [([0., 0.], 1.), ([-60., 20.], 1.5)] {
+            let mut shown = local;
+            shown.project(origin, zoom);
+            assert_eq!(shown.position_velocity[0], origin[0] + local.position_velocity[0] * zoom);
+            assert_eq!(shown.position_velocity[1], origin[1] + local.position_velocity[1] * zoom);
+            assert_eq!(shown.size_age_seed_unit[3], local.size_age_seed_unit[3] * zoom);
+        }
+    }
+
+    #[test]
     fn flat_3d_ember_integrates_z_and_computes_dof_blur() {
         let start = Instant::now();
         let mut ember = Ember::new(start, [100., 100.], None, 1., 1., super::rgb(0xffffff), || 0.5);
         assert_eq!(ember.z, 0.);
         let lens = Lens { focus_depth: 32., blur_radius: 12., world_per_px: 0.0125 };
         // At birth (z == 0), blur is 0; after 100 ms in flight, z < 0 produces DoF blur > 0.
-        let at_birth = ember.advance(start, Some(lens)).unwrap();
+        let at_birth = ember.advance(start, Some(lens), 1.).unwrap();
         assert_eq!(unpack_blur(at_birth.size_age_seed_unit[2]), 0.);
-        let in_flight = ember.advance(start + Duration::from_millis(120), Some(lens)).unwrap();
+        let in_flight = ember.advance(start + Duration::from_millis(120), Some(lens), 1.).unwrap();
         assert!(ember.z < 0., "ember flies toward camera: z={}", ember.z);
         assert!(unpack_blur(in_flight.size_age_seed_unit[2]) > 0.);
         // Without a Flat 3D lens, blur stays 0.
-        let flat_2d = ember.advance(start + Duration::from_millis(130), None).unwrap();
+        let flat_2d = ember.advance(start + Duration::from_millis(130), None, 1.).unwrap();
         assert_eq!(unpack_blur(flat_2d.size_age_seed_unit[2]), 0.);
     }
 }

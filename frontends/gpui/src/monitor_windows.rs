@@ -29,9 +29,9 @@ struct GroupState {
     following: BTreeMap<WindowId, String>,
     /// In-flight `session_switch` follow tickets per window: `(ticket, target_workspace, attempt)`.
     follow_tickets: BTreeMap<WindowId, (u64, String, (String, u64))>,
-    /// Last failed `session_switch` follow attempt per window (`(workspace, catalog_revision)`),
-    /// matching `MonitorSubtabs.gd:failed_follows`, to retry after disconnect/catalog changes
-    /// without spinning on permanent rejections.
+    /// Last failed `session_switch` follow attempt per window (`(workspace,
+    /// catalog_revision)`):failed_follows`, to retry after disconnect/catalog changes without
+    /// spinning on permanent rejections.
     failed_follows: BTreeMap<WindowId, (String, u64)>,
     /// Newly opened or following secondary windows awaiting their initial workspace
     /// topology sync so they adopt `active_family` without pushing `pending_monitor_family_tab`
@@ -40,7 +40,7 @@ struct GroupState {
     /// Connected group windows whose workspace was cleared by `session_closed`
     /// and are awaiting primary's `follow_session` switch.
     closed_peers: std::collections::BTreeSet<WindowId>,
-    /// Next periodic reconcile / disconnected-peer follow check (`MonitorSubtabs.gd:379-380`).
+    /// Next periodic reconcile / disconnected-peer follow check.
     next_reconcile: Option<std::time::Instant>,
     /// In-flight `subtab_positions` resize on primary during session switch:
     /// `(ticket, target_workspace, expected_revision, needed_slots)`.
@@ -165,10 +165,9 @@ impl GroupState {
         }
     }
 
-    /// Handle a rejected `subtab_positions` resize on primary during a session
-    /// switch. Records `failed_resize` only while workspace, connection, and
-    /// revision are still unchanged (matching `MonitorSubtabs.gd:_update_session:180-191`)
-    /// so stale or disconnected errors never poison `failed_resize` or wedge
+    /// Handle a rejected `subtab_positions` resize on primary during a session switch.
+    /// Records `failed_resize` only while workspace, connection, and revision are still
+    /// unchanged so stale or disconnected errors never poison `failed_resize` or wedge
     /// `switching_session`.
     fn handle_resize_error(
         &mut self,
@@ -235,8 +234,8 @@ pub(super) struct Member {
 }
 
 
-/// Reconcile window slot assignments so every slot is `< slot_count` and unique,
-/// matching `MonitorSubtabs.gd:_read_layout` lines 287-298.
+/// Reconcile window slot assignments so every slot is `< slot_count` and
+/// unique:_read_layout` lines 287-298.
 fn reconcile_slots(order: &[WindowId], slots: &mut BTreeMap<WindowId, usize>, slot_count: usize) {
     if slot_count == 0 {
         return;
@@ -350,16 +349,6 @@ impl Member {
             .copied()
             .find(|&h| AnyWindowHandle::from(h) == active)
     }
-
-
-
-
-    /// Borrow-safe lookup of a peer window's active tab.
-    pub(super) fn peer_tab(&self, handle: WindowHandle<Desktop>, cx: &App) -> Option<u64> {
-        let weak = self.group.borrow().entities.get(&handle.window_id())?.clone();
-        weak.upgrade()?.try_read(cx)?.tab
-    }
-
 
 
 
@@ -527,10 +516,9 @@ impl Member {
         });
     }
 
-    /// Godot's `close_view`: a closed window leaves the mode and the surviving
-    /// windows keep their assigned subtab slots (`MonitorSubtabs.gd:202, 213-220`);
-    /// if the primary closed, the first surviving window is promoted to primary;
-    /// with one window left the mode stops.
+    /// `close_view`: a closed window leaves the mode and the surviving windows keep
+    /// their assigned subtab slots; if the primary closed, the first surviving
+    /// window is promoted to primary; with one window left the mode stops.
     pub fn close_view(&self, closed: AnyWindowHandle, cx: &mut App) {
         let closed_id = closed.window_id();
         let (remaining, was_primary, handles) = {
@@ -809,9 +797,9 @@ impl Desktop {
         Ok(true)
     }
 
-    /// Handle `session_switched` / reconnect restore on a Multi-Monitor window
-    /// (`MonitorSubtabs.gd:_session_changed:107-122`), preventing stale or
-    /// reconnecting secondaries from hijacking the group away from primary.
+    /// Handle `session_switched` / reconnect restore on a Multi-Monitor
+    /// window, preventing stale or reconnecting secondaries from hijacking the
+    /// group away from primary.
     pub(super) fn monitor_session_switched(&mut self, restored: bool, cx: &mut Context<Self>) {
         let Some(member) = self.monitor.clone() else {
             return;
@@ -899,8 +887,8 @@ impl Desktop {
         }
     }
 
-    /// Retry temporarily disconnected or lagging peers during `follow_session`
-    /// (`MonitorSubtabs.gd:_follow_windows:146-151`).
+    /// Retry temporarily disconnected or lagging peers during
+    /// `follow_session`.
     fn follow_monitor_peers(&mut self, cx: &mut Context<Self>) {
         let Some(member) = self.monitor.clone() else {
             return;
@@ -1009,7 +997,7 @@ impl Desktop {
     }
 
     /// Reconcile any peer window whose displayed tab/empty_slot drifted away
-    /// from `(group.active_family, slot)` (`MonitorSubtabs.gd:392-400`).
+    /// from `(group.active_family, slot)`.
     fn reconcile_monitor_peers(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(member) = self.monitor.clone() else {
             return false;
@@ -1149,8 +1137,7 @@ impl Desktop {
             return Ok(changed);
         }
 
-        // 1b. Periodically retry temporarily disconnected peers during `follow_session`
-        // (`MonitorSubtabs.gd:_follow_windows:146-151`, 150 ms cadence).
+        // 1b. Periodically retry temporarily disconnected peers during `follow_session`.
         let now = std::time::Instant::now();
         let due_reconcile = member
             .group
@@ -1323,7 +1310,7 @@ impl Desktop {
                     }
                 }
             }
-            // 5. Periodically reconcile any out-of-sync peers (`MonitorSubtabs.gd:392-400`).
+            // 5. Periodically reconcile any out-of-sync peers.
             if due_reconcile {
                 changed |= self.reconcile_monitor_peers(cx);
             }
@@ -1754,24 +1741,6 @@ impl Desktop {
             });
         }).detach();
         Ok(true)
-    }
-
-    /// Smoke fixture: exercise a failed expansion after the first new native window opens.
-    pub(super) fn check_monitor_rollback(&mut self, cx: &mut Context<Self>) -> Result<()> {
-        let group = self.monitor.as_ref().unwrap().group.clone();
-        let original = group.borrow().windows.clone();
-        let count = original.len();
-        let mut opened = false;
-        let result = self.show_monitor_windows_using(count + 2, cx, |ui, display, cx| {
-            anyhow::ensure!(!opened, "fixture failed to open second new monitor window");
-            opened = true;
-            ui.new_window(display, cx)
-        });
-        anyhow::ensure!(result.unwrap_err().to_string() == "fixture failed to open second new monitor window");
-        let g = group.borrow();
-        anyhow::ensure!(g.windows == original && g.window_count == count && g.slots.len() == count,
-            "Failed resize changed the existing group");
-        Ok(())
     }
 
     fn show_monitor_windows_using(
@@ -2249,9 +2218,9 @@ mod tests {
         );
     }
 
-    /// Mirrors `monitor_subtabs.gd` slot swap preservation, 3-window middle
-    /// close (remaining windows keep slots 0 and 2), duplicate slot collision
-    /// repair, and subscript title formatting (`1₁`, `1₂`, `5₂`).
+    /// Slot swap preservation, 3-window middle close (remaining windows keep
+    /// slots 0 and 2), duplicate slot collision repair, and subscript title
+    /// formatting (`1₁`, `1₂`, `5₂`).
     #[test]
     fn swapped_slots_survive_reconcile_toggle_and_middle_or_primary_close() {
         let (w0, w1, w2) = (WindowId::from(10), WindowId::from(20), WindowId::from(30));
@@ -2278,10 +2247,10 @@ mod tests {
         assert_eq!(titled_label(4, 1, "agent"), "5₂\u{a0}\u{a0}agent");
     }
 
-    /// Mirrors `monitor_subtabs.gd` `verify_session_switch` / `verify_remote_reattach`:
-    /// secondary disconnect clears only secondary follow state while preserving
-    /// primary's in-flight resize; closing an unrelated session marks the peer
-    /// without clearing the group's active session; closing during teardown is a no-op.
+    /// `verify_session_switch` / `verify_remote_reattach`: secondary disconnect clears
+    /// only secondary follow state while preserving primary's in-flight resize; closing
+    /// an unrelated session marks the peer without clearing the group's active session;
+    /// closing during teardown is a no-op.
     #[test]
     fn session_switch_close_and_offline_peer_reattach_state_machine() {
         let (primary, secondary) = (WindowId::from(1), WindowId::from(2));

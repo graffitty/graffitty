@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte>=0.8,<1"]
 # ///
-"""Parallel image/log controls over a real PTY and Godot graph socket."""
+"""Parallel image/log controls over a real PTY and graph socket."""
 import fcntl
 import os
 import pty
@@ -63,7 +63,7 @@ class ParallelLogIntegration(unittest.TestCase):
         self.stream = pyte.ByteStream(self.screen)
         self.resize(100, 32)
         node = self.start(
-            [str(ROOT / "dist/bin/gft"), "node", "parallel", "--name", "Review join"],
+            [os.environ.get("GRAFFITTY_TEST_CLI", str(ROOT / "dist/bin/gft")), "node", "parallel", "--name", "Review join"],
             {**self.env, "TERM": "xterm-256color"}, stdin=slave, stdout=slave, stderr=slave,
         )
         self.node = node

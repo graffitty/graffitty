@@ -663,8 +663,12 @@ mod pty {
         if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
             return;
         }
-        // Below Darwin's OPEN_MAX; requesting an unlimited soft limit fails there.
-        let target = limit.rlim_cur.max(limit.rlim_max.min(8192));
+        // Several files per terminal. Darwin has fewer terminals and refuses
+        // more than its OPEN_MAX.
+        let wanted = if cfg!(target_os = "macos") { 8192 } else {
+            4 * graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER as libc::rlim_t
+        };
+        let target = limit.rlim_cur.max(limit.rlim_max.min(wanted));
         if target != limit.rlim_cur {
             limit.rlim_cur = target;
             if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
@@ -684,7 +688,7 @@ mod pty {
                 pixel_width: spec.pixel_width,
                 pixel_height: spec.pixel_height,
             })
-            .map_err(io::Error::other)?;
+            .map_err(|e| io::Error::other(format!("the system has no free terminal device: {e}")))?;
         let mut cmd = CommandBuilder::from_argv(spec.argv.iter().map(Into::into).collect());
         cmd.env_clear();
         for (key, value) in &spec.env {

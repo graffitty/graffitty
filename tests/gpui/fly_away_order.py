@@ -3,7 +3,7 @@
 # dependencies = ["Pillow>=12,<13", "numpy>=2", "websocket-client"]
 # ///
 """Fly Away arrival in GPUI: the graph wire draws sharp over its blurred
-selection glow and under the panes, as Godot's TabTransition2D does.
+selection glow and under the panes.
 
 Quiet: a private server, the workspace bench's hidden window and offscreen
 GPU readback. No display link, presentation or Screen Recording; nothing is
@@ -12,9 +12,7 @@ shown or focused. Build first (terminal-bench feature, release):
     cargo build --release -p graffitty-gpui --features terminal-bench   # wgpu
     uv run tests/gpui/fly_away_order.py --evidence <new directory>
 
-Add --no-default-features to the build for native Metal. --godot <dir> prints
-Godot's graph-order.json (tests/godot/test_session_effects.py --case
-graph-order) beside GPUI's result.
+Add --no-default-features to the build for native Metal.
 """
 import argparse
 import json
@@ -30,7 +28,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 
 # Two panes in Beta with a gap the wire crosses, next to the focus glow.
 RECTS = [[100, 100, 530, 292], [760, 100, 530, 292]]
@@ -596,7 +594,7 @@ def handoff_graph(folder, assembled, live):
     return scores, failures
 
 
-def verify(folder, godot=None, renderer=None):
+def verify(folder, renderer=None):
     record = json.loads((folder / "fly-away-order.json").read_text())
     failures = check_record(record["shots"])
     failures.extend(resized_handoff(record.get("resized")))
@@ -622,8 +620,6 @@ def verify(folder, godot=None, renderer=None):
     summary = dict(resized_unmatched=grid_pixels, resized=record.get("resized"), handoff_unmatched=handoff, colors=colors, retirement=retire_metrics, renderer=record["renderer"], order=order_metrics, mid_order=mid_metrics, blur=blur_metrics,
                    composite=composite_metrics, kept_zoomed=record["kept_zoomed"], graph_retained=graph_retained,
                    failures=failures + order_failures + mid_failures + blur_failures + composite_failures + retire_failures)
-    if godot:
-        summary["godot"] = json.loads((Path(godot) / "graph-order.json").read_text())
     (folder / "fly-away-order-result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     if summary["failures"]:
@@ -641,14 +637,13 @@ def main():
     parser.add_argument("--world", choices=("flat-2d", "flat-3d"), default="flat-2d")
     parser.add_argument("--gpui", type=Path, default=checks.ROOT / "target/release/graffitty-gpui")
     parser.add_argument("--evidence", type=Path, required=True)
-    parser.add_argument("--godot", type=Path, help="Godot graph-order evidence directory")
     parser.add_argument("--renderer", choices=("wgpu", "metal"), default="wgpu", help="renderer the binary must report")
     parser.add_argument("--verify-only", action="store_true", help="re-check an existing evidence directory")
     args = parser.parse_args()
     os.environ.setdefault("GRAFFITTY_TEST_SERVER", str(checks.ROOT / "target/release/gft"))
     if not args.verify_only:
         run(args.gpui.resolve(), args.evidence.resolve(), args.world, native_lens=args.native_lens)
-    verify(args.evidence.resolve(), args.godot, args.renderer)
+    verify(args.evidence.resolve(), args.renderer)
 
 
 if __name__ == "__main__":

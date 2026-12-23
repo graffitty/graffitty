@@ -78,7 +78,7 @@ def main():
             deadline = time.monotonic() + 600
             while server.poll() is None and not stopping and not (out / 'stop').exists():
                 if (out / 'kill').exists():
-                    groups = list(Path(env['GODOT_RESOURCE_CGROUP_PARENT']).glob(f'godot-terminal-{server.pid}-*'))
+                    groups = list(Path(env['GRAFFITTY_RESOURCE_CGROUP_PARENT']).glob(f'graffitty-terminal-{server.pid}-*'))
                     server.kill()
                     crashed = True
                     break
@@ -94,8 +94,8 @@ def main():
                 while any(g.exists() and 'populated 1' in (g / 'cgroup.events').read_text() for g in groups) and time.monotonic() < deadline: time.sleep(.1)
                 for group in groups:
                     if group.exists(): group.rmdir()
-            parent = Path(env['GODOT_RESOURCE_CGROUP_PARENT'])
-            leaked = [p.name for p in parent.glob(f'godot-terminal-{server.pid}-*')]
+            parent = Path(env['GRAFFITTY_RESOURCE_CGROUP_PARENT'])
+            leaked = [p.name for p in parent.glob(f'graffitty-terminal-{server.pid}-*')]
             (out / 'cleanup.json').write_text(json.dumps({'exit': server.returncode, 'crashed': crashed, 'leaked_cgroups': leaked, 'crash_empty_groups_removed': len(groups)}))
             web.shutdown(); web.server_close()
             assert not leaked

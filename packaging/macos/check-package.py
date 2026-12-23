@@ -11,26 +11,18 @@ app = pathlib.Path(sys.argv[1]).resolve()
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 assert info["CFBundleExecutable"] == "Graffitty"
 identifier = info["CFBundleIdentifier"]
-assert identifier in {"com.graffitty.app", "com.graffitty.app.godot"}
-godot = identifier.endswith(".godot")
-name = "Graffitty Godot" if godot else "Graffitty"
-assert info["CFBundleName"] == info["CFBundleDisplayName"] == name
+assert identifier == "com.graffitty.app"
+assert info["CFBundleName"] == info["CFBundleDisplayName"] == "Graffitty"
 assert info["NSServices"] == [{
-    "NSMenuItem": {"default": f"Open in {name}"},
+    "NSMenuItem": {"default": "Open in Graffitty"},
     "NSMessage": "openFolders",
-    "NSPortName": name,
+    "NSPortName": "Graffitty",
     "NSSendTypes": ["NSFilenamesPboardType"],
     "NSSendFileTypes": ["public.folder"],
     "NSRequiredContext": {"NSApplicationIdentifier": "com.apple.finder"},
 }], "Missing or incorrect Finder Service declaration"
 root = app / "Contents/Resources/graffitty"
-if godot:
-    assert (app / "Contents/Resources/GraffittyRuntime.pck").resolve() == root / "terminal.pck"
-    assert (app / "Contents/Frameworks/addons").resolve() == root / "addons"
-else:
-    assert (app / "Contents/MacOS/gft").resolve() == root / "tools/gft"
-    assert not (app / "Contents/MacOS/GraffittyRuntime").exists()
-    assert not (root / "terminal.pck").exists()
+assert (app / "Contents/MacOS/gft").resolve() == root / "tools/gft"
 
 
 # A valid ad hoc signature on the server still loses Keychain grants on rebuild.
@@ -51,7 +43,6 @@ if not app_rule.startswith("#"):
                     str(root / "tools/gft")], check=True)
 
 for name in [
-    *(["terminal.pck", "addons/graffitty/bin/libgraffitty.macos.dylib"] if godot else []),
     "tools/gft-gui",
     "tools/gft",
     "skills/terminal-chromium/SKILL.md",
@@ -77,13 +68,6 @@ assert (
     root / "chromium-host-path.txt"
 ).read_text().strip() == "Chromium GPU Host.app/Contents/MacOS/probe"
 assert (app / "Contents/Resources/Graffitty.icns").read_bytes()[:4] == b"icns"
-if godot:
-    subprocess.run(
-        [str(app / "Contents/MacOS/Graffitty"), "--help"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-    subprocess.run([str(app / "Contents/MacOS/GraffittyRuntime"), "--version"], check=True)
 subprocess.run([str(root / "tools/gft"), "node", "parallel", "--help"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([str(root / "tools/gft-gui"), "--help"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([str(root / "tools/gft"), "server", "--help"], check=True, stdout=subprocess.DEVNULL)

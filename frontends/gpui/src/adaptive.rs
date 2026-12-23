@@ -97,7 +97,7 @@ pub struct Camera {
     /// Where the lens focuses: the cursor, window coordinates at rest.
     focus: Vec2,
     /// Pre-toggle dock insets held while zoomed out / navigated so toggling
-    /// side panels never moves an active typing camera (`CameraDockHold.gd`).
+    /// side panels never moves an active typing camera.
     held_docks: graffitty_scene_core::main_detent::DockHold,
     /// Keys and IME edits so far: the next one ends a typing frame hold.
     keys: u64,
@@ -106,7 +106,7 @@ pub struct Camera {
 }
 
 /// What a typing frame was aimed for: its key, pane, tab, sheet size and
-/// navigation (scale, offset). Any change ends a hold (`TypingFrameHold.gd`).
+/// navigation (scale, offset). Any change ends a hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FrameContext {
     key: u64,
@@ -244,7 +244,7 @@ fn cursor_outside(cursor: Vec2, cell: Vec2, visible: [f32; 4]) -> bool {
         || high.y > visible[1] + visible[3] + 0.5
 }
 
-/// Godot's presets/flat.conf `[state.typing]` (Mild), the frame a client.toml
+/// The presets/flat.conf `[state.typing]` (Mild), the frame a client.toml
 /// without these keys types with; shake comes from Effects.FRAME_DEFAULTS.
 pub(super) const TYPING_ZOOM: f64 = 1.15;
 const TYPING_TILT_DEG: f64 = 4.;
@@ -252,7 +252,7 @@ const TYPING_DRIFT_PX: f64 = 2.;
 const TYPING_DRIFT_SPEED: f64 = 0.7;
 const TYPING_SHAKE_PX: f64 = 0.;
 const TYPING_SHAKE_SECONDS: f64 = 0.18;
-/// Godot's presets/flat.conf `[scene.camera]` / `[scene.lighting]` (Mild) defaults
+/// The presets/flat.conf `[scene.camera]` / `[scene.lighting]` (Mild) defaults
 /// used when the active `"world"` profile leaves optics keys unset.
 const DOF_BLUR_TINT: u32 = 0x6f5fa8;
 const DOF_BLUR_TINT_STRENGTH: f64 = 0.85;
@@ -260,7 +260,7 @@ const LIGHTING_STRENGTH: f64 = 0.6;
 const LIGHTING_MINIMUM: f64 = 0.0;
 const LIGHTING_MAXIMUM: f64 = 1.4;
 const LIGHTING_COLOR: u32 = 0xfff0dc;
-/// Godot's Effects.gd `[scene.camera]` defaults for decay and zoom sensitivity.
+/// Effects `[scene.camera]` defaults for decay and zoom sensitivity.
 const CAMERA_DECAY: f64 = 0.8;
 const CAMERA_ZOOM_SENSITIVITY: f64 = 0.15;
 
@@ -290,10 +290,10 @@ fn normalized_linear_tint(color: Rgba) -> [f32; 3] {
     rgb_lin.map(|c| c / luminance)
 }
 
-/// Resolves `(strength, minimum, maximum)` for [`InkLens`].
-/// Personal 3D landscapes apply `[worlds.<id>.lighting]` over `[effects.lighting]`
-/// (mirroring Godot's `TerminalWorld.gd:505-506`); when a personal landscape
-/// leaves a channel at its default, an explicit `[effects.lighting]` value applies.
+/// Resolves `(strength, minimum, maximum)` for [`InkLens`]. Personal 3D landscapes
+/// apply `[worlds.<id>.lighting]` over `[effects.lighting]`; when a personal
+/// landscape leaves a channel at its default, an explicit `[effects.lighting]`
+/// value applies.
 fn resolve_lighting_params(
     personal_landscape: bool,
     landscape: &graffitty_world_core::scenery::Lighting,
@@ -383,7 +383,7 @@ impl Camera {
     }
     /// Side panels toggled while zoomed out: keep the pre-toggle dock insets
     /// for the typing camera until the next keystroke, navigation, tab switch,
-    /// or return to Main View (`CameraDockHold.gd`).
+    /// or return to Main View.
     pub(super) fn hold_docks(&mut self, tab: u64, view: (f32, f32, f32), insets: [f32; 4]) {
         self.held_docks.hold(true, insets, view, Some(tab));
     }
@@ -563,7 +563,7 @@ fn ink_lens_focus_range(
 }
 
 impl Desktop {
-    /// Configured `effects.camera.zoom_sensitivity` (Effects.gd default: `0.15`).
+    /// Configured `effects.camera.zoom_sensitivity`.
     #[allow(dead_code)]
     pub(super) fn camera_zoom_sensitivity(&self) -> f32 {
         self.settings
@@ -575,7 +575,7 @@ impl Desktop {
             .max(0.) as f32
     }
 
-    /// Configured `effects.camera.decay` (Effects.gd default: `0.8`).
+    /// Configured `effects.camera.decay`.
     #[allow(dead_code)]
     pub(super) fn camera_decay(&self) -> f32 {
         self.settings
@@ -626,7 +626,12 @@ impl Desktop {
             return Some(InkLens::tilted_fixture());
         }
         let cfg = &self.settings.settings;
-        let view = &self.adaptive;
+        let full = window.viewport_size();
+        // The pose the wall draws this frame, not only the typing camera's.
+        let view = self.wall_pose(
+            Vec2::new(full.width.into(), (f32::from(full.height) - self.chrome_height()).max(1.)).max(Vec2::ONE),
+            dock_shift,
+        );
         // EffectControl.weight: the lens eases out and back in with its effects.
         let weight = self.effect_weight("camera.dof") * self.effect_weight("lighting");
         if !ink_lens_active(
@@ -641,7 +646,6 @@ impl Desktop {
         let effects = cfg.effects.as_ref();
         let camera = effects.and_then(|e| e.camera.as_ref());
         let lighting = effects.and_then(|e| e.lighting.as_ref());
-        let full = window.viewport_size();
         let size = canvas_size(Vec2::new(full.width.into(), full.height.into()), 0.)?;
         let (extent, _) = wall_extent(size);
         let base = flat_base_frame(size, dock_shift);
@@ -664,7 +668,9 @@ impl Desktop {
         let slope = Vec2::new(extent.x * forward.x, -extent.y * forward.y) / size;
         let depth0 = -pose.translation.dot(forward) - slope.dot(size * 0.5);
         let (focus, range) =
-            ink_lens_focus_range(size, depth0, slope, view.focus, resolved, transitioning);
+            // A leaning wall on its way to the next tab still has its focus point.
+            ink_lens_focus_range(size, depth0, slope, (view.focus - view.offset) / view.zoom.max(0.001) + tab_bar, resolved,
+                transitioning && !self.flat_lens.follows_pose());
         let tint = camera
             .and_then(|c| c.dof_blur_tint.as_ref())
             .and_then(|c| Rgba::try_from(c.as_str()).ok())
@@ -693,7 +699,7 @@ impl Desktop {
                 .unwrap_or(DOF_BLUR_TINT_STRENGTH)
                 .clamp(0., 1.) as f32,
             zoom,
-            offset: self.adaptive.offset,
+            offset: view.offset,
             tab_bar: self.tab_bar_height(),
         })
     }
@@ -744,7 +750,8 @@ impl Desktop {
         let idle = effects
             .and_then(|s| s.behavior.as_ref()?.idle_after)
             .unwrap_or(1.5);
-        // Godot advances both the camera and its idle timer by at most 50 ms per frame.
+        // Graffitty advances both the camera and its idle timer by at most 50 ms per
+        // frame.
         let elapsed = bench_step.unwrap_or_else(|| now.duration_since(last).as_secs_f64().min(0.05));
         self.adaptive.last = Some(now);
         // A step that crosses `idle_after` types until the crossing and idles
@@ -842,6 +849,11 @@ impl Desktop {
             sheet: sheet_size,
             navigation: (nav_scale, nav_offset),
         };
+        // Dragging a dock's edge is no toggle: the camera follows live, so the
+        // cursor stays in view while the area shrinks.
+        if self.docks.resizing() {
+            self.adaptive.frame_hold.clear();
+        }
         let held = self.adaptive.frame_hold.begin(
             typing,
             context,
@@ -980,9 +992,9 @@ impl Desktop {
                 && layout.windows.iter().any(|w| w.key == key && w.in_main());
             let mut cell = Vec2::ZERO;
             let mut content = if main {
-                // Godot's _adaptive_main_rect: typing pane zoom draws a
-                // full-width or full-height tile past Main's edges. Frame that
-                // drawn footprint, at the size the animation lands on.
+                // _adaptive_main_rect: typing pane zoom draws a full-width or
+                // full-height tile past Main's edges. Frame that drawn
+                // footprint, at the size the animation lands on.
                 let mut bounds = area;
                 for win in layout.windows.iter().filter(|w| w.in_main()) {
                     if let (Some(pane), Some(rect)) = (pane_id::parse(&win.key), self.pane_rects.get(&win.key))
@@ -1333,15 +1345,15 @@ mod tests {
     }
 
     #[test]
-    fn a_magnified_full_width_tile_is_framed_clear_of_the_docks_like_godot() {
-        // Godot's 1600 × 958 sheet with a 48 px left dock and a 36 px status
-        // bar, typing in the lower of two stacked full-width tiles. Main plus
-        // that tile's landing footprint, as _adaptive_main_rect merges them.
+    fn a_magnified_full_width_tile_is_framed_clear_of_the_docks_like_reference() {
+        // The 1600 × 958 sheet with a 48 px left dock and a 36 px status bar,
+        // typing in the lower of two stacked full-width tiles. Main plus that
+        // tile's landing footprint, as _adaptive_main_rect merges them.
         let full = Vec2::new(1600., 958.);
         let visible = [48., 0., 1552., 922.];
         let content = [-20.8, 0., 1689.6, 922.];
         let (center, zoom) = adaptive_frame(full, visible, content, Vec2::new(9., 18.), 3., 1.);
-        // Godot's capture drew the 1536 px upper tile 1412 px wide.
+        // The capture drew the 1536 px upper tile 1412 px wide.
         assert!((zoom - 1552. / 1689.6).abs() < 0.0005, "{zoom}");
         let offset = full * 0.5 - center * zoom;
         let left = content[0] * zoom + offset.x;
@@ -1519,7 +1531,7 @@ mod tests {
         }
 
         // Showing a sidebar over the cursor leaves TypingCamera pan, zoom and tilt
-        // bit-for-bit identical to a steady run with no toggle (`camera_dock_hold_test.gd`).
+        // bit-for-bit identical to a steady run with no toggle.
         let visible_of = |[l, r, t, b]: [f32; 4]| {
             [l, t + tab_bar, (viewport.x - l - r).max(1.), (viewport.y - tab_bar - t - b).max(1.)]
         };
@@ -1587,6 +1599,20 @@ mod tests {
         assert!(!hold.begin(true, hold_context(2), false, shown, false));
         let after = live_aim(&mut hold, 1.02, -5.);
         assert_eq!(hold.aim(after), after);
+    }
+
+    /// Every frame of an edge drag clears the hold first.
+    #[test]
+    fn dragging_a_dock_edge_while_typing_aims_live() {
+        let mut hold = super::FrameHold::default();
+        assert!(!hold.begin(true, hold_context(1), false, [0., 0., 120., 0.], false));
+        for top in [130., 145., 160.] {
+            hold.clear();
+            assert!(!hold.begin(true, hold_context(1), false, [0., 0., top, 0.], false));
+            let live = live_aim(&mut hold, 1.05, top);
+            assert_eq!(hold.aim(live), live);
+        }
+        assert!(!hold.begin(true, hold_context(1), false, [0., 0., 160., 0.], false), "nor after it is let go");
     }
 
     /// Typing while navigated, Cmd+B rebases navigation with the view on
@@ -2094,7 +2120,7 @@ mod tests {
 
     #[test]
     fn adaptive_three_phase_focus_filetree_idle_converges_without_reversals_or_snap() {
-        // Mirrors Godot adaptive_projection_smoke.gd (focus -> filetree -> idle).
+        // (focus -> filetree -> idle).
         let sheet = Vec2::new(1280., 760.);
         let visible = [0., 0., sheet.x, sheet.y];
         let nav_scale = 2.0_f32;
@@ -2159,8 +2185,8 @@ mod tests {
 
     #[test]
     fn manual_takeover_holds_flat_2d_and_flat_3d_through_idle_until_typing_resumes() {
-        // Mirrors Godot adaptive_projection_smoke.gd::check_manual_takeover across
-        // Flat 2D & Flat 3D, Main & Overview, and pan / zoom / pinch actions.
+        // Across Flat 2D & Flat 3D, Main & Overview, and pan / zoom / pinch
+        // actions.
         use graffitty_scene_core::adaptive_projection::{flat_canvas_point, flat_screen_point};
 
         let sheet = Vec2::new(1280., 760.);
@@ -2343,8 +2369,7 @@ mod tests {
 
     #[test]
     fn settle_effects_gate_and_cancel_typing_return_smoothly_in_typing_and_adaptive_modes() {
-        // Mirrors Godot adaptive_projection_smoke.gd::check_prefix_settle for both
-        // `typing` and `adaptive` zoom modes across Flat 2D and Flat 3D.
+        // For both `typing` and `adaptive` zoom modes across Flat 2D and Flat 3D.
         use crate::effects::control::{Expire, Gate, resolve};
 
         let viewport = Vec2::new(1280., 800.);
@@ -2528,11 +2553,11 @@ mod tests {
         assert_eq!(camera.typing_camera.zoom, 1.);
     }
 
-    /// Mirrors Godot `flat_2d_smoke.gd` L55–79: Flat 2D key input advances typing
-    /// state (`keys`), switching to `EffectZoomMode::Typing` + manual pinch zoom
-    /// (`1.5x`) reaches scale `> 1.4` without a residual 3D wall, pan enters
-    /// navigation and `Navigation::default()` restores Main View, and returning
-    /// to adaptive zoom mode eases back to rest cleanly.
+    /// L55–79: Flat 2D key input advances typing state (`keys`), switching to
+    /// `EffectZoomMode::Typing` + manual pinch zoom (`1.5x`) reaches scale `>
+    /// 1.4` without a residual 3D wall, pan enters navigation and
+    /// `Navigation::default()` restores Main View, and returning to adaptive zoom
+    /// mode eases back to rest cleanly.
     #[test]
     fn flat_2d_typing_zoom_mode_pinch_zoom_and_adaptive_restore() {
         use crate::framing::{FrameMode, Navigation};
@@ -2622,12 +2647,12 @@ mod tests {
         assert_eq!((camera.zoom(), camera.offset()), (1.0, Vec2::ZERO));
     }
 
-    /// Mirrors Godot `flat_3d_dock_slide_navigated_smoke.gd` (`judge_release` +
-    /// `return_to_main`): after Cmd+B during zoomed-out typing, the next key
-    /// releases BOTH `held_docks` and `frame_hold` so the typing camera frames
-    /// the live docks' visible rect, while `MainSize` keeps the pre-toggle held
-    /// layout area (no early reflow) across subsequent zoomed-out Cmd+B toggles
-    /// until `FitToMainView` releases the layout hold and claims the live area.
+    /// (`judge_release` + `return_to_main`): after Cmd+B during zoomed-out
+    /// typing, the next key releases BOTH `held_docks` and `frame_hold` so the
+    /// typing camera frames the live docks' visible rect, while `MainSize`
+    /// keeps the pre-toggle held layout area (no early reflow) across
+    /// subsequent zoomed-out Cmd+B toggles until `FitToMainView` releases the
+    /// layout hold and claims the live area.
     #[test]
     fn navigated_typing_next_key_releases_camera_hold_while_keeping_layout_until_fit_to_main() {
         use crate::framing::{FrameMode, MainSize, Navigation, rebase_navigation_for_frame};
@@ -2791,14 +2816,13 @@ mod tests {
         );
     }
 
-    /// Mirrors `sidebar_toggle_typing_phone_smoke.gd`: a second client claims a
-    /// portrait phone Main area (`480x860`), this desktop window stays in
-    /// `FollowServer` mode so typing never reclaims it, and continuous typing
-    /// (every 30 ms for 600 ms before `Cmd+B` and 500 ms through the dock slide)
-    /// engages `FrameHold` on `Cmd+B`, releases it on the next keystroke
-    /// mid-slide, and keeps the typing camera's lean, corner and 100 px scale
-    /// free of resets (`tilt` kept >= 50%) and single-frame jumps (`< 24 px`)
-    /// across the toggle frame and through settle.
+    /// A second client claims a portrait phone Main area (`480x860`), this
+    /// desktop window stays in `FollowServer` mode so typing never reclaims it,
+    /// and continuous typing (every 30 ms for 600 ms before `Cmd+B` and 500 ms
+    /// through the dock slide) engages `FrameHold` on `Cmd+B`, releases it on
+    /// the next keystroke mid-slide, and keeps the typing camera's lean, corner
+    /// and 100 px scale free of resets (`tilt` kept >= 50%) and single-frame
+    /// jumps (`< 24 px`) across the toggle frame and through settle.
     #[test]
     fn follow_server_phone_letterbox_continuous_typing_across_dock_slide_keeps_smooth_tilt_and_scale() {
         use graffitty_scene_core::main_detent::fit_in_insets;
@@ -2965,12 +2989,12 @@ mod tests {
         assert_eq!(checked_post_toggle_frames, 60);
     }
 
-    /// Mirrors `typing_effects_focus_smoke.gd` L44-75 across `adaptive::Camera`
-    /// (`EffectZoomMode::Typing`, `camera.zoom = 1.25`, `idle_after = 10.0`,
-    /// `enter = 0.2`, `leave = 0.8`) and `typing_pane::Animation` (`1.1x`):
-    /// losing focus cancels activity without a synchronous snap, returning to
-    /// the original pane well before `idle_after` decays monotonically to exact
-    /// rest without reactivating, and new typing explicitly reactivates both.
+    /// L44-75 across `adaptive::Camera` (`EffectZoomMode::Typing`, `camera.zoom
+    /// = 1.25`, `idle_after = 10.0`, `enter = 0.2`, `leave = 0.8`) and
+    /// `typing_pane::Animation` (`1.1x`): losing focus cancels activity without
+    /// a synchronous snap, returning to the original pane well before
+    /// `idle_after` decays monotonically to exact rest without reactivating,
+    /// and new typing explicitly reactivates both.
     #[test]
     fn focus_loss_cancels_without_snapping_returns_monotonically_and_new_typing_reactivates() {
         use crate::typing_pane::{Animation, amount};
@@ -3110,10 +3134,10 @@ mod tests {
         assert!(camera.typing_camera.zoom > 1.05);
     }
 
-    /// Mirrors `typing_effects_focus_smoke.gd` L82-108: the first Hangul
-    /// preedit `"ㅎ"` wakes sparks, pane zoom, and the typing camera together
-    /// once; a duplicate `"ㅎ"` notification adds no further activity; and
-    /// composing sends nothing to the terminal mirror.
+    /// L82-108: the first Hangul preedit `"ㅎ"` wakes sparks, pane zoom, and
+    /// the typing camera together once; a duplicate `"ㅎ"` notification adds
+    /// no further activity; and composing sends nothing to the terminal
+    /// mirror.
     #[test]
     fn ime_preedit_starts_sparks_pane_zoom_and_typing_camera_once_without_pty_output() {
         use crate::effects::TerminalFx;

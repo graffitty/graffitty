@@ -41,7 +41,7 @@ pub fn icons_width(full: f32) -> f32 {
 }
 
 /// Expansion progress `elapsed` into a move from `from` toward `target`
-/// (0 or 1), eased cubic out, as Godot's TRANS_CUBIC / EASE_OUT tween.
+/// (0 or 1), eased cubic out.
 pub fn progress(from: f32, target: f32, elapsed: Duration) -> f32 {
     let t = (elapsed.as_secs_f32() / EXPAND.as_secs_f32()).min(1.);
     from + (target - from) * (1. - (1. - t).powi(3))

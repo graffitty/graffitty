@@ -1,5 +1,5 @@
-//! Godot's SelectableText for GPUI: read-only text that selects like a
-//! terminal and copies the selection (GE-13).
+//! Read-only text that selects like a terminal and copies the
+//! selection (GE-13).
 //!
 //! - Mouse: a press, double press or triple press selects by character,
 //!   word or line; dragging extends by that unit. Right click opens Copy /
@@ -15,7 +15,7 @@ use super::*;
 use graffitty_terminal_core::text_words::{self, Position};
 use std::time::{Duration, Instant};
 
-/// The text views that select like Godot's SelectableText.
+/// The text views that select.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum TextView {
     Messages,
@@ -300,7 +300,7 @@ fn byte(text: &str, (line, column): Position) -> usize {
     text.len()
 }
 
-/// The span a press at `at` selects: Godot's SelectableText._span.
+/// The span a press at `at` selects: SelectableText._span.
 fn span(text: &str, at: Position, unit: Unit, boundaries: &[char]) -> (Position, Position) {
     let content: Vec<char> = text.split('\n').nth(at.0).unwrap_or("").chars().collect();
     let (start, end) = match unit {
@@ -357,6 +357,16 @@ pub(super) fn intercepts_shell_action(action: graffitty_client_config::bindings:
 /// A window position to a byte index of the laid-out text.
 type Index = Rc<dyn Fn(Point<Pixels>) -> usize>;
 
+/// Where a selection starts to show. The start of a wrapped line has the same
+/// index as the end of the line above it, which the layout answers with; the
+/// `next` character tells which line the first selected one is on.
+fn start_tip(tip: Point<Pixels>, next: Option<Point<Pixels>>, left: Pixels) -> Point<Pixels> {
+    match next {
+        Some(next) if next.y > tip.y => point(left, next.y),
+        _ => tip,
+    }
+}
+
 pub(super) fn selection_handles<T: 'static>(
     layout: TextLayout,
     text: Rc<str>,
@@ -368,10 +378,13 @@ pub(super) fn selection_handles<T: 'static>(
     let hit_layout = layout.clone();
     let radius = px(touch_selection::RADIUS);
     let target_size = px(touch_selection::TARGET);
+    let first = text.get(range.clone()).and_then(|selected| selected.chars().next()).filter(|&c| c != '\n');
     canvas(move |bounds, win, _| {
-        [range.start, range.end].map(|index| {
-            let tip = layout.position_for_index(index)?;
-            let end = index == range.end;
+        [false, true].map(|end| {
+            let mut tip = layout.position_for_index(if end { range.end } else { range.start })?;
+            if let Some(first) = first.filter(|_| !end) {
+                tip = start_tip(tip, layout.position_for_index(range.start + first.len_utf8()), layout.bounds().left());
+            }
             let x = if end { tip.x + radius } else { tip.x - radius };
             let center = point(x.clamp(bounds.left() + radius, bounds.right().max(bounds.left() + radius * 2.) - radius),
                                tip.y + layout.line_height() + radius);
@@ -540,7 +553,7 @@ impl Desktop {
     pub(super) fn selectable_element(&self, view: TextView, id: impl Into<ElementId>, text: String, cx: &Context<Self>) -> Stateful<Div> {
         let mut styled = StyledText::new(text.clone());
         if let Some(range) = self.selectable_ref(view).and_then(|s| s.selected(&text)) {
-            // UIAccent.SELECTION, Godot's selection colour for text views.
+            // UIAccent.SELECTION, the selection colour for text views.
             styled = styled.with_highlights([(
                 range,
                 HighlightStyle { background_color: Some(rgb(0x68408d).into()), ..Default::default() },
@@ -834,6 +847,16 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Contact, HOLD, SLOP, Selectable, Unit, overshoot};
+
+    #[test]
+    fn a_selection_from_a_wrapped_line_shows_its_handle_on_that_line() {
+        use gpui::{point, px};
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        // The end of the line above has the same index as the wrapped line's start.
+        assert_eq!(super::start_tip(at(300., 10.), Some(at(18., 30.)), px(10.)), at(10., 30.));
+        assert_eq!(super::start_tip(at(40., 10.), Some(at(48., 10.)), px(10.)), at(40., 10.));
+        assert_eq!(super::start_tip(at(40., 10.), None, px(10.)), at(40., 10.));
+    }
 
     #[test]
     fn drags_past_either_edge_overshoot() {

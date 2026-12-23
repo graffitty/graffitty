@@ -1,4 +1,5 @@
-//! Content-addressed font files. Godot owns UI/requests; Rust owns validation and IO.
+//! Content-addressed font files. Graffitty owns UI/requests; Rust owns validation and
+//! IO.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

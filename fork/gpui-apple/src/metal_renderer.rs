@@ -182,7 +182,7 @@ pub struct MetalRenderer {
 }
 
 /// Graffitty: paths filled with `linear_light_fill`, rasterized and
-/// composited in linear light, as Godot's HDR 2D canvas blends them.
+/// composited in linear light.
 struct LinearPaths {
     rasterization: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     sprites: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,

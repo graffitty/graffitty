@@ -134,9 +134,13 @@ impl Connection {
         use sha2::{Digest, Sha256};
         ensure!(transport.is_remote(), "Expected an authenticated network transport");
         let identity: String = Sha256::digest(url.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
-        let hostname = transport.remote_hostname().to_owned();
+        // Signing in read the ready message: the window learns who the server
+        // is and what it offers here, and picks its session afterwards.
+        let mut ready = transport.remote_ready().clone();
+        ready["workspace"] = json!("");
+        ready["created"] = json!(false);
         let mut client = Client::new(transport);
-        client.queue(vec![Event::Ready(json!({"hostname": hostname, "workspace": ""}))]);
+        client.queue(vec![Event::Ready(ready)]);
         Ok(Self {
             client,
             // A remote window needs a distinct state directory and has no local IPC descriptor.

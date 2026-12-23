@@ -73,8 +73,8 @@ inline void buffer_support(VkPhysicalDevice physical) {
     if ((props.externalMemoryProperties.externalMemoryFeatures & required) != required)
         throw std::runtime_error("Vulkan OPAQUE_FD storage buffers cannot be shared on this GPU");
 }
-// Used only on the owning thread; Godot callers must be on its render thread.
-// Wait before destroying borrowed CEF resources, even on a slow GPU.
+// Used only on the owning thread; Graffitty callers must be on its render
+// thread. Wait before destroying borrowed CEF resources, even on a slow GPU.
 class Commands {
     VkDevice device_ = VK_NULL_HANDLE;
     VkCommandPool pool_ = VK_NULL_HANDLE;

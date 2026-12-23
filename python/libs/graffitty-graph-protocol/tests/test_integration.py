@@ -1,4 +1,4 @@
-"""Opt-in: both SDKs against the real Rust graph through the existing UI fixture.
+"""Opt-in: both SDKs against the real Rust graph.
 
 Build gft, graph_fixture and the Rust uppercase example first, then:
 GRAFFITTY_SDK_INTEGRATION=1 uv run --directory python/libs/graffitty-graph-protocol pytest tests/test_integration.py
@@ -20,7 +20,7 @@ import pytest
 from graffitty_graph_protocol import Client, InputPort, Manifest, Output, Session
 
 ROOT = Path(__file__).resolve().parents[4]
-pytestmark = pytest.mark.skipif(os.environ.get("GRAFFITTY_SDK_INTEGRATION") != "1", reason="Requires built Graffitty/Godot fixtures")
+pytestmark = pytest.mark.skipif(os.environ.get("GRAFFITTY_SDK_INTEGRATION") != "1", reason="Requires built Graffitty fixtures")
 
 
 def wait(check, processes):
@@ -77,8 +77,7 @@ def test_real_graph_round_trip_and_lifecycle(tmp_path, language):
         processes.append(process)
         return process
     try:
-        host = start(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"),
-                      "--script", "tests/jev_node_host.gd"], JEV_TEST_DIRECTORY=str(tmp_path))
+        host = start([sys.executable, str(ROOT / "tests/support/graph_host.py"), str(tmp_path)])
         wait(lambda: (tmp_path / "ready.json").exists(), processes)
         endpoint = json.loads((tmp_path / "ready.json").read_text())["socket"]
         def rpc(token, method, **params):

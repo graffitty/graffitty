@@ -17,8 +17,9 @@ impl InputDelivery {
         let data = &data[..data.len().min(LIMIT.saturating_sub(self.bytes))];
         if data.is_empty() { return; }
         self.bytes += data.len();
-        // Godot emits one Unicode event per committed codepoint. Keep all of
-        // those codepoints together, but never append a physical key to them.
+        // Graffitty emits one Unicode event per committed codepoint. Keep all
+        // of those codepoints together, but never append a physical key to
+        // them.
         if let Some((last, kind)) = self.batches.back_mut() && *kind == commit {
             last.extend_from_slice(data);
         } else {

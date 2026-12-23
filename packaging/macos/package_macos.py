@@ -9,14 +9,11 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
-import zipfile
 
 from bundle_dylibs import bundle as bundle_dylibs, macho
+from sign_gpui import sign
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-from mise_tasks import require_godot  # noqa: E402
 
 
 def verify_mach_objects(output: pathlib.Path) -> None:
@@ -40,21 +37,15 @@ def ensure_chromium_executables(staged_host: pathlib.Path) -> None:
         binary.chmod(binary.stat().st_mode | 0o100)
 
 
-def assemble(godot: pathlib.Path | None, output: pathlib.Path) -> None:
+def assemble(output: pathlib.Path) -> None:
     dist = ROOT / "dist"
     host_relative = pathlib.Path((dist / "chromium-host-path.txt").read_text().strip())
     if host_relative.is_absolute() or ".." in host_relative.parts:
         raise SystemExit("Invalid chromium host path")
     host = dist / host_relative.parents[2]
     gpui = ROOT / "target/release/graffitty-gpui"
-    binaries = [gpui] if godot is None else [
-        godot,
-        dist / "terminal.pck",
-        dist / "tools/gft-gui",
-        dist / "addons/graffitty/bin/libgraffitty.macos.dylib",
-    ]
     for path in [
-        *binaries,
+        gpui,
         dist / "tools/gft",
         dist / "filetree/manifest.json",
         host / "Contents/MacOS/probe",
@@ -78,19 +69,9 @@ def assemble(godot: pathlib.Path | None, output: pathlib.Path) -> None:
     runtime = resources / "graffitty"
     macos.mkdir(parents=True)
     runtime.mkdir(parents=True)
-    if godot is None:
-        shutil.copy2(gpui, macos / "Graffitty")
-        (macos / "gft").symlink_to("../Resources/graffitty/tools/gft")
-    else:
-        shutil.copy2(godot, macos / "GraffittyRuntime")
-        # The bundle executable is gft under the name it launches the app by.
-        shutil.copy2(dist / "tools/gft", macos / "Graffitty")
+    shutil.copy2(gpui, macos / "Graffitty")
+    (macos / "gft").symlink_to("../Resources/graffitty/tools/gft")
     shutil.copy2(ROOT / "assets/branding/exports/graffitty.icns", resources / "Graffitty.icns")
-    if godot is not None:
-        shutil.copy2(dist / "terminal.pck", runtime / "terminal.pck")
-        # Official release templates discover the pack by executable name and
-        # reject --path/--main-pack overrides.
-        (resources / "GraffittyRuntime.pck").symlink_to("graffitty/terminal.pck")
     tools = runtime / "tools"
     tools.mkdir()
     for name in ["gft", "install_shell_integration.py"]:
@@ -101,39 +82,27 @@ def assemble(godot: pathlib.Path | None, output: pathlib.Path) -> None:
     shutil.copytree(dist / "skills", runtime / "skills", symlinks=True)
     # Read-only bundled filetree (tools/build_filetree_runtime.py), found beside tools/gft.
     shutil.copytree(dist / "filetree", runtime / "filetree", symlinks=True)
-    if godot is not None:
-        addon = runtime / "addons/graffitty/bin"
-        addon.mkdir(parents=True)
-        shutil.copy2(dist / "addons/graffitty/bin/libgraffitty.macos.dylib", addon)
-        frameworks = output / "Contents/Frameworks"
-        frameworks.mkdir()
-        (frameworks / "addons").symlink_to("../Resources/graffitty/addons", target_is_directory=True)
     staged_host = runtime / "Chromium GPU Host.app"
     shutil.copytree(host, staged_host, symlinks=True)
     ensure_chromium_executables(staged_host)
     (runtime / "chromium-host-path.txt").write_text(
         "Chromium GPU Host.app/Contents/MacOS/probe\n"
     )
-    if godot is not None:
-        shutil.copy2(
-            ROOT / "packaging/macos/check-package.py", runtime / "tools/check-package.py"
-        )
-    name = "Graffitty Godot" if godot else "Graffitty"
     info = {
         "CFBundleExecutable": "Graffitty",
-        "CFBundleIdentifier": "com.graffitty.app.godot" if godot else "com.graffitty.app",
-        "CFBundleName": name,
-        "CFBundleDisplayName": name,
+        "CFBundleIdentifier": "com.graffitty.app",
+        "CFBundleName": "Graffitty",
+        "CFBundleDisplayName": "Graffitty",
         "CFBundleIconFile": "Graffitty.icns",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.0.16",
-        "CFBundleVersion": "16",
+        "CFBundleShortVersionString": "0.0.17",
+        "CFBundleVersion": "17",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSServices": [{
-            "NSMenuItem": {"default": f"Open in {name}"},
+            "NSMenuItem": {"default": "Open in Graffitty"},
             "NSMessage": "openFolders",
-            "NSPortName": name,
+            "NSPortName": "Graffitty",
             "NSSendTypes": ["NSFilenamesPboardType"],
             "NSSendFileTypes": ["public.folder"],
             "NSRequiredContext": {"NSApplicationIdentifier": "com.apple.finder"},
@@ -144,7 +113,6 @@ def assemble(godot: pathlib.Path | None, output: pathlib.Path) -> None:
     licenses = resources / "Licenses"
     licenses.mkdir()
     for path in [
-        *([godot.parent.parent / "Resources/GodotLicense.txt"] if godot else []),
         ROOT / "fork/cef/artifacts/macos-arm64/sdk/LICENSE.txt",
         ROOT / "licenses/godotty-MIT.txt",
         ROOT / "fork/portable-pty/LICENSE",
@@ -159,75 +127,13 @@ def assemble(godot: pathlib.Path | None, output: pathlib.Path) -> None:
         shutil.copy2(ROOT / name, licenses / f"Graffitty-{name}.txt")
     # Resolve developer-installed dylibs on staged copies before signing.
     bundle_dylibs(output)
-    if godot is None:
-        from sign_gpui import sign
-        sign(output, os.environ["GRAFFITTY_MACOS_SIGN_IDENTITY"])
-        verify_mach_objects(output)
-        return
-    # Resources are sealed as data. Sign the server itself first so Keychain
-    # can recognize it across upgrades made with the same certificate.
-    identity = os.environ.get("GRAFFITTY_MACOS_SIGN_IDENTITY") or "-"
-    subprocess.run([
-        "codesign", "--force", "--sign", identity, "--identifier",
-        "com.graffitty.app.godot.gft", str(tools / "gft"),
-    ], check=True)
-    # Preserve the stock runtime's permissions; CEF helpers are already signed by build.sh.
-    signed = subprocess.run(
-        ["codesign", "-d", "--entitlements", "-", "--xml", str(godot)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    permissions = plistlib.loads(signed.stdout) if signed.stdout.strip() else {}
-    permissions["com.apple.security.cs.allow-jit"] = True
-    permissions["com.apple.security.cs.disable-library-validation"] = True
-    permissions["com.apple.security.device.audio-input"] = True
-    entitlements = plistlib.dumps(permissions)
-    with tempfile.NamedTemporaryFile(suffix=".plist") as file:
-        file.write(entitlements)
-        file.flush()
-        subprocess.run(
-            [
-                "codesign",
-                "--force",
-                "--deep",
-                "--sign",
-                # A fixed identity keeps macOS privacy grants (Screen Recording,
-                # Accessibility) across rebuilds; ad hoc signatures lose them.
-                identity,
-                "--options",
-                "runtime",
-                "--entitlements",
-                file.name,
-                str(output),
-            ],
-            check=True,
-        )
-    subprocess.run(
-        ["codesign", "--verify", "--deep", "--strict", str(output)], check=True
-    )
+    sign(output, os.environ["GRAFFITTY_MACOS_SIGN_IDENTITY"])
     verify_mach_objects(output)
     print(output)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    runtime = parser.add_mutually_exclusive_group()
-    runtime.add_argument("--godot", type=pathlib.Path, help="Explicit runtime binary")
-    runtime.add_argument("--template", type=pathlib.Path, help="Godot macos.zip export template; selects the release runtime")
     parser.add_argument("--output", required=True, type=pathlib.Path)
     args = parser.parse_args()
-    if args.template:
-        with tempfile.TemporaryDirectory(prefix="graffitty-release-template-") as directory:
-            with zipfile.ZipFile(args.template) as archive:
-                name = "macos_template.app/Contents/MacOS/godot_macos_release.arm64"
-                binary = pathlib.Path(directory) / "GodotRelease"
-                binary.write_bytes(archive.read(name))
-                binary.chmod(0o755)
-            require_godot(binary, "macos")
-            assemble(binary, args.output.resolve())
-    elif args.godot:
-        runtime_binary = args.godot.resolve()
-        require_godot(runtime_binary, "macos")
-        assemble(runtime_binary, args.output.resolve())
-    else:
-        assemble(None, args.output.resolve())
+    assemble(args.output.resolve())

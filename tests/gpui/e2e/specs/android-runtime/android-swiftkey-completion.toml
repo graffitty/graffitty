@@ -1,0 +1,5 @@
+name = "android-swiftkey-completion"
+goal = "Accept a Korean zsh suggestion with SwiftKey’s Right Arrow while the last syllable is composing."
+instructions = "android-swiftkey-completion.md"
+runtime = "android"
+physical_device = true

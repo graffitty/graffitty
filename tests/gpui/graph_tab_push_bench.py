@@ -56,7 +56,7 @@ import time
 from PIL import Image, ImageDraw
 
 import graph_pulse_pixels
-import screen_checks as checks
+import quiet_server as checks
 
 DEFAULT_EDGES = (10, 100, 300)
 DEFAULT_PANES = 12

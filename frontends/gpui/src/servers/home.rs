@@ -1,6 +1,6 @@
-//! The phone and tablet home screen, as Godot's `RemoteManager` builds it
-//! over `ServerBrowserPage`: the touch logo with its "Touch to start" bubble
-//! (`ServerStart`), the shared server list, and Connection / Settings tabs.
+//! The phone and tablet home screen: the touch logo with its "Touch to
+//! start" bubble (`ServerStart`), the shared server list, and Connection /
+//! Settings tabs.
 //!
 //! - Launch signs in to every saved server and opens the last one (UI-09, UI-12).
 //! - Each connected server has its own window; one signing in stays behind
@@ -390,7 +390,8 @@ impl Chooser {
             }),
         };
         chooser.reload(None);
-        // Godot draws the page edge to edge: no black status-bar band.
+        // Graffitty draws the page edge to edge: no black status-bar
+        // band.
         #[cfg(target_os = "ios")]
         {
             window.set_safe_area_color(rgb(BACKGROUND));

@@ -23,8 +23,8 @@ enum CaptureKind {
     Tracked,
 }
 
-/// A terminal drag that owns the pointer until release, even outside its pane
-/// (Godot's Terminal keeps receiving motion while a button is held).
+/// A terminal drag that owns the pointer until release, even outside its
+/// pane.
 #[derive(Clone, Copy)]
 pub(super) struct Capture {
     pub(super) surface: Surface,
@@ -126,7 +126,7 @@ fn unmodified(m: Modifiers) -> bool {
 
 /// The action a terminal press runs: its binding, except that Shift+left
 /// selects locally whatever it is bound to while no unbypassed program
-/// tracks the mouse (Godot's `force_selection`).
+/// tracks the mouse.
 fn pointer_action<'a>(bound: Option<&'a str>, button: MouseButton, mods: Modifiers, tracking: bool) -> Option<&'a str> {
     if !tracking && button == MouseButton::Left && mods.shift {
         return Some("select");
@@ -163,7 +163,7 @@ fn open_hyperlink(ui: &mut Desktop, uri: &str, cx: &mut Context<Desktop>) {
     {
         return;
     }
-    // terminal_config.gd: custom hyperlink_handler runs without a shell.
+    // terminal_config: custom hyperlink_handler runs without a shell.
     let handler = ui
         .settings
         .settings
@@ -223,14 +223,13 @@ pub(super) fn right_press_moved(ui: &mut Desktop, pressed: Option<MouseButton>, 
         return;
     }
     if !press.dragging && moved(press.at, pos) {
-        // The first step pans by the whole travel so far, as Godot's.
+        // The first step pans by the whole travel so far.
         press.dragging = true;
         ui.pan = Some((MouseButton::Right, press.at));
     }
 }
 
-/// A right release: a press that never dragged reaches its target now, as
-/// Godot forwards the held press and its release together.
+/// A right release: a press that never dragged reaches its target now.
 pub(super) fn right_press_released(ui: &mut Desktop, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Desktop>) {
     ui.right_release_handled = false;
     if e.button != MouseButton::Right {
@@ -474,7 +473,7 @@ impl Surface {
             return Ok(());
         }
         // A graph drag (wire, waypoint, reconnect) owns the button until
-        // release; crossing a terminal must not start a selection, as in Godot.
+        // release; crossing a terminal must not start a selection.
         if ui.graph.drag.is_some() && action != input::MouseAction::Press {
             return Ok(());
         }
@@ -515,7 +514,8 @@ impl Surface {
             .touch
             .pointer_modifiers(mods, matches!(action, input::MouseAction::Release));
         let config = ui.settings.settings.terminal.as_ref();
-        // The masks match TerminalConfig.MouseBinding in the Godot client.
+        // The masks match TerminalConfig.MouseBinding in the Graffitty
+        // client.
         let mask = modifier_mask(mods);
         let bypass = config
             .and_then(|t| t.mouse_bypass_modifiers)
@@ -742,6 +742,10 @@ impl Surface {
                 }
                 return Ok(());
             }
+            // A drag that began on a title or another control selects nothing here.
+            if action != input::MouseAction::Press && !local_selection {
+                return Ok(());
+            }
         } else {
             return Ok(());
         }
@@ -766,14 +770,25 @@ impl Surface {
         let Some(m) = ui.mirrors.get_mut(&self.id) else {
             return Ok(());
         };
-        // Godot's MouseGeometry.viewport_coord: a point past the grid takes
-        // its nearest cell, so a drag beyond an edge still extends.
-        let viewport = VtPoint::Viewport(viewport_cell(x, y, [cw, ch], m.columns, m.rows));
-        m.vt.scroll_viewport(ScrollViewport::Delta(-(m.scroll.ceil() as isize)));
+        // MouseGeometry.viewport_coord: a point past the grid takes its
+        // nearest cell, so a drag beyond an edge still extends. Scrolled
+        // back, the pane also shows rows below the grid's last one.
+        let back = m.scroll.ceil();
+        let shown = ui.frames.get(&self.id).map_or(0, |frame| frame.lines.len());
+        let below = rows_below(y, ch, m.rows, shown, back as usize);
+        let viewport = VtPoint::Viewport(viewport_cell(x, y - below as f32 * ch as f32, [cw, ch], m.columns, m.rows));
+        m.vt.scroll_viewport(ScrollViewport::Delta(below as isize - back as isize));
         let mut scroll_from = None;
         let result = (|| -> Result<()> {
             if action == input::MouseAction::Release {
                 ui.selection_scroll = None;
+                // A pinch took the finger: its drag selected nothing.
+                if local_selection && raw_pos == crate::direct_touch::abandoned() {
+                    m.selection_extend = None;
+                    m.selection_gesture = None;
+                    m.vt.set_selection(None)?;
+                    return Ok(());
+                }
                 if local_selection && m.selection_extend.take().is_some() {
                     selection::copy(m, ui.copy_on_select, cx)?;
                 } else if local_selection && let Some(gesture) = &mut m.selection_gesture {
@@ -887,9 +902,9 @@ impl Surface {
         Ok(())
     }
 
-    /// Godot's wheel routing for programs that own the screen: copy mode
-    /// scrolls the frozen screen, a terminal tracking the mouse gets vertical
-    /// and horizontal wheel reports, and the alternate screen with alternate
+    /// The wheel routing for programs that own the screen: copy mode scrolls
+    /// the frozen screen, a terminal tracking the mouse gets vertical and
+    /// horizontal wheel reports, and the alternate screen with alternate
     /// scroll gets arrow keys. Anything else scrolls the local scrollback in
     /// the pane's own handler.
     fn wheel(&self, ui: &mut Desktop, event: &ScrollEvent, cx: &mut Context<Desktop>) -> Result<()> {
@@ -922,7 +937,8 @@ impl Surface {
             return Ok(());
         }
         cx.stop_propagation();
-        // Rows toward older output, as in the local scroll and Godot.
+        // Rows toward older output, as in the local scroll and
+        // Graffitty.
         let (rows, cols, precise) = match event.delta {
             ScrollDelta::Lines(d) if cfg!(target_os = "macos") => (
                 if d.y != 0. { d.y.signum() * d.y.abs().max(1.) * 3. } else { 0. },
@@ -936,8 +952,9 @@ impl Surface {
                 true,
             ),
         };
-        // Godot carries the fraction between events, restarts it after 250 ms
-        // or a reversal, and lets the first small precise step move one line.
+        // Graffitty carries the fraction between events, restarts it after 250
+        // ms or a reversal, and lets the first small precise step move one
+        // line.
         let now = std::time::Instant::now();
         let lines = accumulate_wheel(&mut ui.wheel_pending, self.id, rows * multiplier, precise, now);
         let h_lines = if tracking && cols != 0. {
@@ -1168,6 +1185,43 @@ fn mouse_key_table_action(
 }
 
 impl Desktop {
+    /// A turn of a wheel direction bound to an action. A trackpad acts once
+    /// for each whole row of travel. A wheel notch acts once, and scrolls as
+    /// far as an unbound notch.
+    pub(super) fn run_wheel_binding(&mut self, id: u64, name: &str, delta: ScrollDelta, cx: &mut Context<Self>) -> Result<()> {
+        let scrolls = matches!(name, "scroll_up" | "scroll_down");
+        let times = match delta {
+            ScrollDelta::Pixels(d) => {
+                let vertical = d.y != px(0.);
+                let rows = f32::from(if vertical { d.y } else { d.x }) / graffitty_scene_core::scroll::PIXELS_PER_ROW as f32
+                    * self.scroll_multiplier as f32;
+                let now = std::time::Instant::now();
+                if vertical {
+                    accumulate_wheel(&mut self.wheel_pending, id, rows, false, now)
+                } else {
+                    WHEEL_X_PENDING.with(|pending| accumulate_wheel(&mut pending.borrow_mut(), id, rows, false, now))
+                }.abs()
+            }
+            ScrollDelta::Lines(d) if scrolls => {
+                let lines = if d.y != 0. { d.y.abs() } else { d.x.abs() };
+                let rows = if cfg!(target_os = "macos") { lines.max(1.) * 3. } else { lines };
+                rows * self.scroll_multiplier as f32
+            }
+            ScrollDelta::Lines(_) => 1.,
+        };
+        if scrolls {
+            if times > 0. && let Some(m) = self.mirrors.get_mut(&id) {
+                m.scroll += if name == "scroll_up" { times } else { -times };
+                self.refresh(id)?;
+            }
+            return Ok(());
+        }
+        for _ in 0..times as usize {
+            self.run_mouse_binding(id, name, cx)?;
+        }
+        Ok(())
+    }
+
     pub fn run_mouse_binding(&mut self, id: u64, name: &str, cx: &mut Context<Self>) -> Result<()> {
         use graffitty_client_config::bindings::Action::*;
         if mouse_key_table_action(&mut self.key_bindings, id, name) {
@@ -1216,8 +1270,15 @@ impl Desktop {
     }
 }
 
+/// How many rows below the grid's last one `y` is on, among the `shown` rows
+/// of a pane scrolled `back` rows.
+fn rows_below(y: f32, cell: u32, rows: u16, shown: usize, back: usize) -> usize {
+    let row = (y / cell.max(1) as f32).max(0.) as usize;
+    (row + 1).saturating_sub(rows.into()).min(shown.saturating_sub(rows.into())).min(back)
+}
+
 /// The viewport cell under (`x`, `y`) in terminal pixels, clamped to the
-/// grid as Godot's `MouseGeometry.viewport_coord` clamps it.
+/// grid.
 fn viewport_cell(x: f32, y: f32, cell: [u32; 2], columns: u16, rows: u16) -> PointCoordinate {
     PointCoordinate {
         x: (x / cell[0].max(1) as f32).clamp(0., f32::from(columns.saturating_sub(1))) as u16,
@@ -1356,6 +1417,18 @@ mod capture_tests {
     }
 
     #[test]
+    fn rows_below_the_grid_are_selectable_only_while_shown() {
+        use super::rows_below;
+        let below = |y, shown, back| rows_below(y, 20, 10, shown, back);
+        assert_eq!(below(199., 12, 5), 0, "the grid's own last row");
+        assert_eq!(below(201., 12, 5), 1);
+        assert_eq!(below(221., 12, 5), 2);
+        assert_eq!(below(900., 12, 5), 2, "a drag past the pane keeps the last shown row");
+        assert_eq!(below(221., 12, 0), 0, "at the bottom nothing follows the grid");
+        assert_eq!(below(-5., 12, 5), 0);
+    }
+
+    #[test]
     fn a_held_drag_routes_outside_its_pane_until_the_button_is_gone() {
         let selecting = Some((7, MouseButton::Left, true));
         for (kind, local) in [(CaptureKind::LocalSelection, selecting), (CaptureKind::Tracked, None)] {
@@ -1440,7 +1513,7 @@ mod link_click_tests {
         assert!(!left_click_opens_link(&defaults, ctrl_shift, bypass, false));
     }
 
-    /// Godot's `force_selection`: with no unbypassed tracking program,
+    /// `force_selection`: with no unbypassed tracking program,
     /// Shift+left selects whatever it is bound to; other buttons, and a
     /// tracking program's Shift+left, keep their bindings.
     #[test]

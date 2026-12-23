@@ -94,8 +94,8 @@ class Fixture:
             self.server.kill()
             self.server.wait(timeout=10)
         self.log.close()
-        parent = Path(self.env.get("GODOT_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
-        cleanup = {"exit": self.server.returncode, "leaked_cgroups": [p.name for p in parent.glob(f"godot-terminal-{self.server.pid}-*")]}
+        parent = Path(self.env.get("GRAFFITTY_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
+        cleanup = {"exit": self.server.returncode, "leaked_cgroups": [p.name for p in parent.glob(f"graffitty-terminal-{self.server.pid}-*")]}
         self.save("cleanup.json", cleanup)
         if not error:
             assert cleanup == {"exit": 0, "leaked_cgroups": []}, cleanup

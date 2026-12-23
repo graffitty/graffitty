@@ -2,15 +2,17 @@
 //! - macOS: verify peer PID and import IOSurfaces on the window's Metal device (`mach-iosurface-v1`).
 //! - Windows: verify peer PID and import NT-shared D3D11 textures (`d3d-shared-nt-v1`).
 use super::*;
+#[cfg(any(target_os = "windows", test))]
+use crate::browser::clip_to_pane;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "macos")]
+#[cfg(native_metal)]
 use core_foundation::base::TCFType;
-#[cfg(target_os = "macos")]
+#[cfg(native_metal)]
 use core_video::pixel_buffer::{CVPixelBuffer, CVPixelBufferRef};
 #[cfg(target_os = "macos")]
 use graffitty_chromium_video::shared_gpu::Receiver;
@@ -24,7 +26,7 @@ use graffitty_chromium_video::shared_gpu::{D3d11Received, D3d11Receiver, d3d11_h
 #[cfg(target_os = "windows")]
 use std::sync::atomic::AtomicU64;
 
-/// RemoteChromiumSession.gd: retry `chromium_gpu_confirm` for up to 4.5 s while
+/// RemoteChromiumSession: retry `chromium_gpu_confirm` for up to 4.5 s while
 /// the server confirms the GPU proof.
 const CONFIRM_WINDOW: Duration = Duration::from_millis(4500);
 const CONFIRM_RETRY: Duration = Duration::from_millis(80);
@@ -34,6 +36,7 @@ unsafe extern "C" {
     fn gft_surface_renderer(view: *mut c_void) -> *mut c_void;
     fn gft_surface_device(renderer: *mut c_void) -> *mut c_void;
     fn gft_surface_renderer_release(renderer: *mut c_void);
+    #[cfg(native_metal)]
     fn gft_surface_picture(renderer: *mut c_void, texture: *mut c_void) -> CVPixelBufferRef;
 }
 
@@ -74,31 +77,6 @@ struct FrameData {
     image: Arc<gpui::RenderImage>,
     width: f32,
     height: f32,
-}
-
-/// Computes `(visible_bounds, corner_radii)` for Windows `paint_image` where
-/// `image_bounds` is the full page rect and `clip` is `(pane_bounds, radius)`.
-/// Only corners of `visible_bounds` that meet `pane_bounds`'s corners get
-/// rounded (bottom corners under the toolbar), without cropping the top of the page.
-#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-fn windows_clipped_image(
-    image_bounds: Bounds<Pixels>,
-    clip: (Bounds<Pixels>, Pixels),
-) -> (Bounds<Pixels>, gpui::Corners<Pixels>) {
-    let visible = image_bounds.intersect(&clip.0);
-    let r = clip.1;
-    let touches = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= 1.;
-    let touches_top = touches(visible.origin.y, clip.0.origin.y);
-    let touches_bottom = touches(visible.bottom(), clip.0.bottom());
-    let touches_left = touches(visible.origin.x, clip.0.origin.x);
-    let touches_right = touches(visible.right(), clip.0.right());
-    let corners = gpui::Corners {
-        top_left: if touches_top && touches_left { r } else { px(0.) },
-        top_right: if touches_top && touches_right { r } else { px(0.) },
-        bottom_right: if touches_bottom && touches_right { r } else { px(0.) },
-        bottom_left: if touches_bottom && touches_left { r } else { px(0.) },
-    };
-    (visible, corners)
 }
 
 /// Captured snapshot of a pane's active GPU surface for Push/Pull tab
@@ -152,7 +130,7 @@ impl SurfaceSnapshot {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, win, _| {
-                        let (visible, corners) = windows_clipped_image(bounds, clip);
+                        let (visible, corners) = clip_to_pane(bounds, clip);
                         let _ = win.paint_image(visible, bounds, corners, image.clone(), 0, false);
                     },
                 )
@@ -233,7 +211,17 @@ pub struct Gpu {
     activated: Vec<u64>,
 }
 
+/// How many pictures were imported, for test scripts.
+#[cfg(all(windows, feature = "e2e"))]
+pub static IMPORTED: AtomicU64 = AtomicU64::new(0);
+
 impl Gpu {
+    /// The latest imported frame's number, width and height, for test scripts.
+    #[cfg(all(windows, feature = "e2e"))]
+    pub fn imported(&self, id: u64) -> Option<(u64, f32, f32)> {
+        self.streams.get(&id)?.frame.as_ref().map(|(sequence, frame)| (*sequence, frame.width, frame.height))
+    }
+
     pub fn has_frame(&self, id: u64) -> bool {
         self.streams.get(&id).is_some_and(|stream| stream.frame.is_some())
     }
@@ -271,16 +259,13 @@ impl Gpu {
             let RawWindowHandle::AppKit(raw) = h.as_raw() else {
                 return None;
             };
-            if video::encoded_test() {
-                return None;
-            }
             let ptr = unsafe { gft_surface_renderer(raw.ns_view.as_ptr()) };
             (!ptr.is_null()).then(|| Arc::new(Renderer(ptr)))
         });
         #[cfg(target_os = "windows")]
         let _ = window;
         #[cfg(target_os = "windows")]
-        let adapter_luid = (!video::encoded_test()).then(d3d11_hardware_luid).flatten();
+        let adapter_luid = d3d11_hardware_luid();
         Self {
             #[cfg(target_os = "macos")]
             renderer,
@@ -440,6 +425,8 @@ impl Gpu {
                             }
                             Ok(Some(D3d11Received::Frame { bgra, width, height, sequence })) => {
                                 if let Some(raster) = image::RgbaImage::from_raw(width, height, bgra) {
+                                    #[cfg(feature = "e2e")]
+                                    IMPORTED.fetch_add(1, Ordering::Relaxed);
                                     let render = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(raster)]));
                                     mail.lock().unwrap().frame = Some((
                                         sequence,
@@ -716,21 +703,7 @@ impl Gpu {
         Ok(changed)
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn painted(&self, id: u64) -> Option<(Bounds<Pixels>, CVPixelBuffer)> {
-        let s = self.streams.get(&id)?;
-        let (n, bounds) = s.painted.get()?;
-        let (seq, frame) = s.frame.as_ref()?;
-        if *seq != n { return None; }
-        #[cfg(native_metal)]
-        let image = frame.clone();
-        #[cfg(not(native_metal))]
-        let image = frame.fixture_picture(self.renderer.as_ref()?)?;
-        Some((bounds, image))
-    }
-
-    /// The page, cut to `clip`'s rounded rectangle (its pane) as Godot's
-    /// pane_content shader cuts it.
+    /// The page, cut to `clip`'s rounded rectangle (its pane).
     pub fn picture(&self, id: u64, clip: (Bounds<Pixels>, Pixels)) -> Option<(f32, f32, AnyElement)> {
         let s = self.streams.get(&id)?;
         #[cfg(target_os = "macos")]
@@ -771,7 +744,7 @@ impl Gpu {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, win, _| {
-                        let (visible, corners) = windows_clipped_image(bounds, clip);
+                        let (visible, corners) = clip_to_pane(bounds, clip);
                         let painted = win.paint_image(visible, bounds, corners, image.clone(), 0, false).is_ok();
                         reject_unpainted(painted, &mail, &wake);
                     },
@@ -812,7 +785,7 @@ impl Gpu {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, win, _| {
-                        let (visible, corners) = windows_clipped_image(bounds, clip);
+                        let (visible, corners) = clip_to_pane(bounds, clip);
                         let _ = win.paint_image(visible, bounds, corners, image.clone(), 0, false);
                     },
                 )
@@ -825,7 +798,7 @@ impl Gpu {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mail, reject_unpainted, windows_clipped_image};
+    use super::{Mail, clip_to_pane, reject_unpainted};
     use gpui::{Bounds, Corners, point, px, size};
     use std::sync::Mutex;
 
@@ -843,10 +816,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_clipped_image_rounds_only_bottom_corners_under_toolbar_without_cropping_top() {
+    fn a_page_rounds_only_bottom_corners_under_toolbar_without_cropping_top() {
         let pane = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
         let page = Bounds::new(point(px(10.), px(104.)), size(px(800.), px(516.)));
-        let (visible, corners) = windows_clipped_image(page, (pane, px(12.)));
+        let (visible, corners) = clip_to_pane(page, (pane, px(12.)));
         assert_eq!(visible, page);
         assert_eq!(
             corners,
@@ -860,7 +833,7 @@ mod tests {
 
         // Letterboxed page inside pane does not round interior edges.
         let letterboxed = Bounds::new(point(px(60.), px(104.)), size(px(700.), px(516.)));
-        let (vis_lb, corners_lb) = windows_clipped_image(letterboxed, (pane, px(12.)));
+        let (vis_lb, corners_lb) = clip_to_pane(letterboxed, (pane, px(12.)));
         assert_eq!(vis_lb, letterboxed);
         assert_eq!(corners_lb, Corners::default());
     }

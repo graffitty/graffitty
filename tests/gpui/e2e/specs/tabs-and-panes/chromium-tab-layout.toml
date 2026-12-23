@@ -1,0 +1,5 @@
+name = "chromium-tab-layout"
+goal = "Chromium's new-tab button stays clickable through overflow, and browser-focused workspace tabs animate in both Flat renderers."
+instructions = "chromium-tab-layout.md"
+verify = "visual_continuity"
+turn_timeout_seconds = 300

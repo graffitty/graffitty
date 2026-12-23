@@ -1,9 +1,9 @@
-//! Direct touch on the workspace, as Godot's `MobilePointer`.
+//! Direct touch on the workspace.
 //!
 //! Every contact has one owner while it is down:
-//! - **Workspace:** `scene-core`'s `TouchArena`, the recognizer Godot uses.
-//!   It turns contacts into pointer presses, terminal scrolling, panning
-//!   and pinch zoom.
+//! - **Workspace:** `scene-core`'s `TouchArena`, the recognizer Graffitty
+//!   uses. It turns contacts into pointer presses, terminal scrolling,
+//!   panning and pinch zoom.
 //! - **Surface:** chrome the contact landed on (tab bar, docks, menus).
 //!   GPUI's own touch recognizer drives it. Floating buttons and strip keys
 //!   read their raw contacts in [`crate::touch`].
@@ -21,9 +21,9 @@ use std::{cell::RefCell, time::{Duration, Instant}};
 /// How often held contacts and flings advance (long press, pinch grace, momentum).
 const TICK: Duration = Duration::from_millis(8);
 
-/// View → Terminal Touch Scrolling (Godot's `terminal_touch_scroll_fingers`):
-/// how many fingers scroll a terminal. With one (the default) a finger drag
-/// scrolls; with three, one finger selects text and three fingers scroll.
+/// View → Terminal Touch Scrolling: how many fingers scroll a terminal. With
+/// one (the default) a finger drag scrolls; with three, one finger selects
+/// text and three fingers scroll.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = view, no_json)]
 pub(crate) struct TerminalTouchScrolling(pub u8);
@@ -46,8 +46,8 @@ pub(crate) struct DirectTouch {
     /// Pane-header buttons. Away from the fitted zoom the header keeps its
     /// size while the body shrinks, so buttons cover terminal rows.
     control_surfaces: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    /// Docked panel lists drawn this frame (Godot's `touch_yield` group).
-    /// Hitboxes, so whatever is drawn over a list keeps its touches.
+    /// Docked panel lists drawn this frame. Hitboxes, so whatever is
+    /// drawn over a list keeps its touches.
     pub(crate) yield_surfaces: Rc<RefCell<Vec<Hitbox>>>,
     /// The pane the last workspace gesture started on (MobilePointer.scroll_target).
     scroll_target: Option<String>,
@@ -90,7 +90,7 @@ impl DirectTouch {
         self.stalled |= self.momentum;
     }
 
-    /// A key press ends the fling, as Godot's `MobilePointer._input` (GE-10).
+    /// A key press ends the fling, as `MobilePointer._input` (GE-10).
     pub(crate) fn stop_fling(&mut self) {
         self.arena.gesture.stop_scroll();
     }
@@ -370,6 +370,8 @@ impl Desktop {
         let routed = self.direct_touch.arena.handle(contact, zone, now);
         for taken in &routed.yielded {
             window.cancel_touch(gpui::TouchId(taken.id as u64));
+            // A docked list keeps its own finger, and would never see it lift.
+            self.cancel_mod_touch(gpui::TouchId(taken.id as u64), window, cx);
         }
         if !routed.workspace && e.phase == TouchPhase::Started && self.direct_touch.arena.gesture.fingers().is_empty() {
             let ended = self.direct_touch.stop_fling_now(now);
@@ -552,8 +554,8 @@ fn pointer_input(left: &mut Option<Point<Pixels>>, action: &Action) -> std::iter
     events.into_iter().flatten()
 }
 
-/// Delivers synthesized input after the touch that caused it, as Godot's
-/// `call_deferred`: the window is still dispatching the touch.
+/// Delivers synthesized input after the touch that caused it: the window
+/// is still dispatching the touch.
 fn dispatch(window: &Window, cx: &mut App, event: PlatformInput) {
     window.defer(cx, move |window, cx| {
         SYNTHESIZING_TOUCH.with(|flag| flag.set(true));
@@ -713,6 +715,21 @@ mod tests {
         assert_eq!(left_ups(&out), vec![point_of(end)]);
         assert_eq!(left_release(point_of(end), 1, false), LeftRelease::Commit);
         assert_eq!(left, None);
+    }
+
+    #[test]
+    fn a_pinch_over_a_page_releases_its_press_outside_the_page() {
+        // The page sees every release that `abandoned` marks at (-1, -1)
+        // (`Desktop::browser_view`), so the pressed link is not clicked.
+        let down = |id, x| Some(Contact::Down { id, position: Vec2::new(x, 300.) });
+        let up = |id, x| Some(Contact::Up { id, position: Vec2::new(x, 300.) });
+        let (tap, _) = replay(&[(0, down(0, 200.)), (PINCH_GRACE_MS, None), (150, up(0, 200.))]);
+        assert_eq!(left_ups(&tap), vec![point_of(Vec2::new(200., 300.))], "one finger clicks where it lifts");
+        let (pinch, left) = replay(&[(0, down(0, 200.)), (PINCH_GRACE_MS, None), (200, down(1, 400.)), (400, up(0, 200.)), (420, up(1, 400.))]);
+        let ups = left_ups(&pinch);
+        assert_eq!((ups, left), (vec![abandoned()], None));
+        // No window has this point, so the page's own area never takes the release.
+        assert!(f32::from(abandoned().x) < 0. && f32::from(abandoned().y) < 0.);
     }
 
     #[test]
@@ -954,16 +971,15 @@ mod tests {
     }
 
     /// Covers the `DirectTouch` gesture/pointer synthesis layer of
-    /// `workspace.gd::pinch_selection_guard`:
+    /// `pinch_selection_guard`:
     /// - One-finger scroll mode scrolls a terminal without starting a left press.
     /// - Three-finger scroll mode starts a left press on one-finger drags, and a second
     ///   finger arriving on the same frame as grace expiry, right after movement, or 200 ms
     ///   into a drag releases that press once off-window at `abandoned()`, transitions to
     ///   pinch zoom, and synthesizes no further pressed pointer events after lift.
     ///
-    /// Note: terminal selection clearing and clipboard preservation on an `abandoned()`
-    /// release are not exercised here (that depends on `pointer.rs` honoring `abandoned()`
-    /// on `MouseAction::Release`).
+    /// `pointer.rs` then clears the selection without copying it; the end-to-end
+    /// case `android-simulated/direct-touch` checks that.
     #[test]
     fn pinch_cancels_three_finger_mode_selection_and_one_finger_mode_scrolls_instead() {
         let touch_surfaces = super::DirectTouch::default();

@@ -1,0 +1,4 @@
+name = "android-native-input"
+goal = "Exercise actual Android touch delivery, installed IME typing and Back in the production connection form."
+instructions = "android-native-input.md"
+runtime = "android"

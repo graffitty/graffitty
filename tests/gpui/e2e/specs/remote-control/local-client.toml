@@ -1,0 +1,10 @@
+name = "local-client"
+instructions = "local-client.md"
+goal = "A separate client authenticates, renders terminal cells, controls a shared PTY and dimensions, and reconnects without changing desktop tab/focus or restarting shells."
+verify = "state"
+tool_budget = 100
+turn_timeout_seconds = 120
+
+[[stages]]
+name = "Authenticated connection and shared terminal state"
+tools = []

@@ -1,7 +1,6 @@
-//! Touch selection in a terminal, as Godot's `TouchSelection.gd`: when a
-//! selection made by touch ends, a translucent copy pill floats clear of it,
-//! beside the end the finger last moved, and teardrop handles sit at both
-//! ends.
+//! Touch selection in a terminal: when a selection made by touch ends, a
+//! translucent copy pill floats clear of it, beside the end the finger last
+//! moved, and teardrop handles sit at both ends.
 //!
 //! - Tapping the pill copies the selection and clears it. Nothing raises the
 //!   keyboard or resizes.
@@ -252,16 +251,14 @@ fn drag(m: &mut Mirror, anchor: &TrackedGridRef, end: bool, rectangle: bool, tip
     })();
     m.vt.scroll_viewport(ScrollViewport::Bottom);
     // Only an edge tick's whole rows move the view; a smooth scroll's
-    // fraction stays, so the row under the finger stays put (Godot keeps
-    // `scroll_fraction`).
+    // fraction stays, so the row under the finger stays put.
     m.scroll = (m.scroll + result?).max(0.);
     Ok(())
 }
 
 /// The handles' visible box (window pixels): the pane's rows as laid out,
 /// not as drawn. `shift_rows` (a smooth scroll's fraction and the elastic
-/// pull) moves the drawn rows and `origin` with them, but not the pane, as
-/// Godot's `_visible_rect` uses the fixed terminal box.
+/// pull) moves the drawn rows and `origin` with them, but not the pane.
 fn visible_clip(origin: [f32; 2], shift_rows: f32, cell: [f32; 2], [columns, rows]: [u16; 2], tab_bar: f32, screen: [f32; 2]) -> [f32; 4] {
     let pane_top = origin[1] - shift_rows * cell[1];
     let left = origin[0].max(0.);
@@ -272,7 +269,7 @@ fn visible_clip(origin: [f32; 2], shift_rows: f32, cell: [f32; 2], [columns, row
 }
 
 /// Copy mode and Quick Select keep their own selection: no touch handles or
-/// pill over them (Godot's `touch_selection` is empty then).
+/// pill over them.
 fn tools_own_selection(m: &Mirror) -> bool {
     m.tools.frozen() || m.tools.mode() == Some("quick_select")
 }
@@ -789,7 +786,7 @@ mod tests {
     }
 
     /// r74 #1: a drag mid smooth scroll keeps the fraction; an edge tick
-    /// moves exactly one row (Godot `touch_selection_drag`).
+    /// moves exactly one row.
     #[test]
     fn dragging_a_handle_mid_scroll_keeps_the_row_under_it() {
         let mut m = mirror();

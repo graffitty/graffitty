@@ -1,4 +1,4 @@
-//! Shared Chromium presentation mode policy across frontends (Godot and GPUI).
+//! Chromium presentation mode policy.
 //!
 //! Presentation mode hides the pane title, browser tabs, and address/navigation
 //! toolbar inside the same pane, independently of "Expand to Main View" and OS
@@ -187,7 +187,7 @@ struct TouchReveal {
     pull: f32,
 }
 
-/// Per-pane presentation state machine shared by Godot and GPUI.
+/// Per-pane presentation state machine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresentationState {
     active: bool,

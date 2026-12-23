@@ -47,6 +47,7 @@ gft session attach -t work
 - Outside Graffitty, it opens a window for that session.
 - Use the session's name or its `$ID` from the listing. Quote IDs, for example `-t '$12'`.
 - `gft session list --json` prints session records for scripts.
+- The last line shows the terminals in use and [the limit](../start-here/faq.md#how-many-terminals-can-i-open).
 
 In the **Sessions** panel, right-click a session and choose **Rename Session**
 to edit its name in place. Press **Enter** or click outside the field to save. Press **Esc** to cancel.

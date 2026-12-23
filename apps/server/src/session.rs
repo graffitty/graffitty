@@ -631,7 +631,6 @@ impl Session {
             // inherited. Only capability/session identities are scrubbed;
             // explicit overrides already reject every reserved CODEX_* key.
             if key.starts_with("GRAFFITTY_")
-                || key == "GODOT_AGENT_SOCKET"
                 || key == "CODEX_THREAD_ID"
                 || key == "CODEX_SESSION_ID"
             {
@@ -1925,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn reflow_godot_prompt_resize() {
+    fn reflow_multi_step_prompt_resize() {
         replay_prompt_resize(&[
             (33, 8, b"\r\x1b[K1234567890abcdefghijABCDEFGHIJ>xy \r"),
             (30, 9, b"\r\x1b[K\x1b[A1234567890abcdefghijABCDEFGHIJ>\r>xy"),

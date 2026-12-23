@@ -5,7 +5,7 @@ archive, validate it, then publish the download command.
 
 ## Build a release
 
-Build the Chromium host and file tree runtime first. In a PowerShell session with Zig and the Windows build tools on PATH, stage the release app and pack it. Reserve `prepare_bundle.py --godot <engine>` for regression runs.
+Build the Chromium host and file tree runtime first. In a PowerShell session with Zig and the Windows build tools on PATH, stage the release app and pack it.
 
 ```powershell
 $env:GRAFFITTY_BUILD_VERSION = '0.0.16'
@@ -109,4 +109,4 @@ bundle. It is kept for a later release channel and is **not published**:
 
 See [Windows builds](windows-build.md) for runtime development and platform checks.
 
-The Start menu opens the GUI-subsystem launcher `Graffitty.exe`. Godot and its embedded pack live in `GraffittyRuntime.exe`. Both files belong in the installer and ZIP. See [GPU startup](../internals/gpu-startup.md).
+The Start menu opens `Graffitty.exe`, which starts without a console window.

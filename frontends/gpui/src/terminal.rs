@@ -37,7 +37,7 @@ thread_local! {
     static BLINK_WAKE: std::cell::RefCell<std::collections::HashMap<EntityId, std::time::Instant>> = Default::default();
 }
 
-/// Godot's terminal options for the cursor and text
+/// The terminal options for the cursor and text
 /// (TerminalConfig.compiled_advanced, extension options.rs), plus this
 /// frame's blink phases.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,9 +57,8 @@ pub struct Look {
     pub cursor_on: bool,
     /// SGR 5 text shows in this phase.
     pub text_on: bool,
-    /// Dim an exited pane in linear light, as Godot's HDR terminal viewport
-    /// does. Off by default; turn it on only for panes painted to the window
-    /// outside Flat 3D (see `exited_dim`).
+    /// Dim an exited pane in linear light. Off by default; turn it on only
+    /// for panes painted to the window outside Flat 3D (see `exited_dim`).
     pub linear_dim: bool,
 }
 
@@ -78,9 +77,9 @@ impl Default for Look {
     }
 }
 
-/// The exited pane's 55% black cover. Godot paints it in its HDR terminal
-/// viewport, so white keeps 45% of its light (179/255). A Normal quad keeps
-/// 45% of the sRGB value instead (115/255). Alpha is `0.55 + 0.45·a` either way.
+/// The exited pane's 55% black cover. Graffitty paints it in its HDR terminal
+/// viewport, so white keeps 45% of its light (179/255). A Normal quad keeps 45%
+/// of the sRGB value instead (115/255). Alpha is `0.55 + 0.45·a` either way.
 /// Flat 3D captures panes into transparent wall textures. There a LinearLight
 /// quad marks the whole capture linear, and the wall pass would then decode
 /// every translucent cell without unpremultiplying. So `linear` stays off.
@@ -132,8 +131,8 @@ fn paint_exited(
     let _ = line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
 }
 
-/// The cursor and text phases `elapsed` seconds into a blink cycle:
-/// Godot's terminal turns text every 0.5 s and the cursor every `period`.
+/// The cursor and text phases `elapsed` seconds into a blink cycle: The
+/// terminal turns text every 0.5 s and the cursor every `period`.
 pub fn blink_phases(elapsed: f32, period: f32) -> (bool, bool, f32) {
     let cursor_on = elapsed % (period * 2.) < period;
     let text_on = elapsed % 1. < 0.5;
@@ -196,8 +195,9 @@ pub(crate) fn cursor_x_span(
     let style = look.shape.filter(|_| focused).unwrap_or(frame.cursor_style);
     let hollow = !focused || style >= 7;
     if !hollow && matches!(style, 5 | 6) {
-        // Godot: a beam uses the configured thickness or the font's underline
-        // thickness (at least 1 px), centred on the cell's left edge.
+        // Graffitty: a beam uses the configured thickness or the font's
+        // underline thickness (at least 1 px), centred on the cell's left
+        // edge.
         let beam = (if look.beam > 0. { look.beam } else { underline_thickness.round() }).max(1.);
         let shift = -((beam + 1.) / 2.).floor() * scale;
         Some((shift, beam * scale))
@@ -206,7 +206,7 @@ pub(crate) fn cursor_x_span(
     }
 }
 
-/// A key press restarts the blink cycle with the cursor shown, as Godot's terminal does.
+/// A key press restarts the blink cycle with the cursor shown.
 pub fn restart_blink() {
     BLINK_EPOCH.set(Some(std::time::Instant::now()));
 }
@@ -257,13 +257,6 @@ pub fn foreground<R>(paint: impl FnOnce() -> R) -> R {
     result
 }
 
-/// The Flat comparison's logical glyph grid (`GRAFFITTY_TEST_LOGICAL_GLYPH_GRID`),
-/// read once: every pane asks on every frame.
-fn logical_glyph_grid() -> bool {
-    static GRID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GRID.get_or_init(|| std::env::var_os("GRAFFITTY_TEST_LOGICAL_GLYPH_GRID").is_some())
-}
-
 /// Offline A/B only (`terminal_bench::DirectText`): a macOS terminal-bench
 /// build paints terminals on shipped Android's direct path. False elsewhere.
 #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
@@ -285,18 +278,21 @@ const fn bench_motion_density() -> bool {
     false
 }
 
-// The viewport already chose a half-step strike. Dividing by the zoom
-// and multiplying back can land just above that step and make the next
-// ceil pick a larger font for a single frame.
+/// The glyph strike for text at `density` device pixels per point: half steps,
+/// rounded up so text stays sharp. A view just above a step keeps that step:
+/// the next one is up to a quarter larger, and its heavier stems would change
+/// back at once as a zoom comes to rest.
+pub(super) fn glyph_strike(density: f32) -> f32 {
+    let steps = density * 2.;
+    // Under half a step, so that a strike always chooses itself again.
+    let above = (steps * 0.02).min(0.4);
+    ((steps - above).ceil() * 0.5).max(1.)
+}
+
+/// The density that draws text at `glyph_strike` under a zoom of `scale`.
+/// A viewport that already chose its strike keeps it.
 fn glyph_density(scale: f32, backing: f32) -> f32 {
-    let steps = backing * scale * 2.;
-    let nearest = steps.round();
-    let steps = if (steps - nearest).abs() <= 2. * f32::EPSILON * steps {
-        nearest
-    } else {
-        steps.ceil()
-    };
-    steps.max(2.) / (2. * scale)
+    glyph_strike(backing * scale) / scale
 }
 
 // Round only the moving mask up to a two-device-pixel step. The line
@@ -391,7 +387,6 @@ pub fn surface_rows(
 ) -> impl IntoElement {
     #[cfg(not(retained_ink))]
     let _ = (workspace, pane_fill);
-    let logical_grid = logical_glyph_grid();
     let moving_masks = (cfg!(all(target_os = "android", not(retained_ink))) || bench_motion_density())
         && workspace.navigating;
     canvas(
@@ -406,10 +401,6 @@ pub fn surface_rows(
             let bounds = Bounds::new(grid_origin + offset, bounds.size);
             let projected_scale = scale;
             let draw_grid = |rows: std::ops::Range<usize>, fx: &super::effects::Paint, bounds: Bounds<Pixels>, scale: f32, window: &mut Window, cx: &mut App| {
-                #[cfg(debug_assertions)]
-                if frame.cursor.as_slice() == [24, 7] && std::env::var_os("GRAFFITTY_TEST_TRAIL_MS").is_some() {
-                    eprintln!("Trail cell {} {}", f32::from(bounds.left()) + 16. * cell[0] * scale, f32::from(bounds.top()) + 7. * cell[1] * scale);
-                }
                 let layers = graphics.as_deref().map(Vec::as_slice).unwrap_or_default();
                 let graphics_plane = graphics_plane.map(|plane| super::graphics::raster_projection(
                     plane, scale / projected_scale, shift_rows * cell[1] * scale,
@@ -417,7 +408,7 @@ pub fn surface_rows(
                 super::graphics::paint(layers, true, bounds, scale, graphics_plane, window);
                 let [cw, ch] = cell.map(|n| n * scale);
                 let font_px = px(frame.font_size as f32 * scale);
-                let motion_density = (moving_masks && font_px > px(0.) && !logical_grid)
+                let motion_density = (moving_masks && font_px > px(0.))
                     .then(|| moving_density(font_px.into(), window.scale_factor()));
                 // terminal-bench A/B evidence: only the direct branch reaches here then.
                 #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
@@ -447,21 +438,8 @@ pub fn surface_rows(
                 let paint_text = |text: SharedString, flags: u8, wide: bool, ink: Rgba, x: Pixels, y: Pixels, window: &mut Window, cx: &mut App, outline: bool| {
                     // Only a shape cache miss needs the run and its face.
                     let run = |color: Rgba, strike: Option<Hsla>| text_run(&fonts, &text, flags, wide, color, strike, rule_thick);
-                    #[cfg(debug_assertions)]
-                    if focused && text.starts_with("Flat 2D fixture")
-                        && std::env::var_os("GRAFFITTY_TEST_STRIP_LABEL").is_some()
-                    {
-                        let dir = std::path::PathBuf::from(std::env::var_os("GRAFFITTY_TEST_EVIDENCE").unwrap());
-                        let projected = grid_origin + (point(x, y) - bounds.origin) * (projected_scale / scale);
-                        let trace = serde_json::json!({
-                            "cell": [f32::from(projected.x), f32::from(projected.y)],
-                            "baseline": cell_baseline.map(|b| f32::from(projected.y) + b * projected_scale),
-                            "size": frame.font_size, "pitch": cell, "scale": projected_scale, "family": fonts.family.as_ref(),
-                        });
-                        std::fs::write(dir.join("gpui-first-cell.json"), trace.to_string()).unwrap();
-                    }
-                    // Godot's text outline: the glyphs in the outline colour
-                    // around them, drawn first.
+                    // The text outline: the glyphs in the outline colour around
+                    // them, drawn first.
                     let halo = look.outline.filter(|_| outline).map(|(width, color)| {
                         let run = run(color, Some(color.into()));
                         (window.text_system().shape_line(text.clone(), font_px, &[run], Some(px(cw))), width)
@@ -490,9 +468,9 @@ pub fn surface_rows(
                     };
                     if let Some(density) = motion_density {
                         let _ = window.with_glyph_mask_density(density, paint);
-                    } else if logical_grid || (cfg!(target_os = "macos") && !bench_direct_text()) {
+                    } else if cfg!(target_os = "macos") && !bench_direct_text() {
                         // The terminal viewport allocates its glyph strike in half-step sheet densities.
-                        let density = glyph_density(scale, if logical_grid { 1. } else { window.scale_factor() });
+                        let density = glyph_density(scale, window.scale_factor());
                         let _ = window.with_glyph_mask_density(density, paint);
                     } else {
                         let _ = paint(window);
@@ -607,15 +585,6 @@ pub fn surface_rows(
                         );
                         let x = bounds.left() + px(*col as f32 * cw + scale * shift[0]);
                         let y = y + px(scale * shift[1]);
-                        #[cfg(debug_assertions)]
-                        if row == 7 && *col == 15 && glyph == "x"
-                            && (std::env::var_os("GRAFFITTY_TEST_SAME_FRAME").is_some()
-                                || std::env::var_os("GRAFFITTY_TEST_RIPPLE_1100").is_some())
-                        {
-                            window.request_animation_frame();
-                            eprintln!("Same-frame cell {} {} {} {} {}", f32::from(x), f32::from(y),
-                                window.scale_factor(), scale, cell_baseline.unwrap_or_default());
-                        }
                         if x >= bounds.right() {
                             break;
                         }
@@ -650,7 +619,7 @@ pub fn surface_rows(
                             ink.a = 0.55;
                         }
                         // Box drawing, blocks, braille and powerline glyphs are
-                        // geometry, as in Godot: font glyphs leave seams between cells.
+                        // geometry: font glyphs leave seams between cells.
                         let drew_text = if text.is_empty() {
                             false
                         } else {
@@ -717,7 +686,8 @@ pub fn surface_rows(
                     let hollow = !focused || style >= 7;
                     let (beam_shift, width) = cursor_x_span(&frame, focused, look, underline_thickness, scale, cell_width)
                         .unwrap_or((0., cell_width));
-                    // Godot: an underline is the font's underline thickness unless set, at least 1 px.
+                    // Graffitty: an underline is the font's underline thickness unless set, at
+                    // least 1 px.
                     let height = if !hollow && matches!(style, 3 | 4) {
                         ((if look.underline > 0. { look.underline } else { underline_thickness.round() }).max(1.) * scale).min(ch)
                     } else {
@@ -850,10 +820,10 @@ pub fn surface_rows(
     .size_full()
 }
 
-/// Paint Godot's Quick Select overlay onto `frame`: green bold matches on
-/// black across `start..end` (including blank cells omitted from snapshots),
-/// and yellow labels on black across `start..(start + label.len())` even when
-/// the label extends past `end` or covers spaces or wide cells.
+/// Paint the Quick Select overlay onto `frame`: green bold matches on black
+/// across `start..end` (including blank cells omitted from snapshots), and
+/// yellow labels on black across `start..(start + label.len())` even when the
+/// label extends past `end` or covers spaces or wide cells.
 pub(crate) fn paint_quick_select(frame: &mut Frame, labels: &[(u16, u16, u16, String)]) {
     if labels.is_empty() || frame.columns == 0 {
         return;
@@ -943,8 +913,8 @@ pub(crate) fn paint_quick_select(frame: &mut Frame, labels: &[(u16, u16, u16, St
 
 /// Apply the terminal options for copy mode and Quick Select to `mirror`:
 /// `iskeyword`, `quick_select_patterns`, `quick_select_defaults` and
-/// `quick_select_alphabet` (Godot's terminal_config compiled_advanced).
-/// Invalid or omitted options restore the defaults, as the config check reports them.
+/// `quick_select_alphabet`. Invalid or omitted options restore the defaults, as the
+/// config check reports them.
 pub fn apply_tools(
     mirror: &mut graffitty_client_core::mirror::Mirror,
     config: Option<&graffitty_client_config::config::TerminalSection>,
@@ -1137,27 +1107,22 @@ mod look_tests {
         assert!(!tile(" ", 0));
     }
 
-    #[test]
-    fn the_logical_glyph_grid_is_read_once_from_the_environment() {
-        let first = super::logical_glyph_grid();
-        assert_eq!(first, std::env::var_os("GRAFFITTY_TEST_LOGICAL_GLYPH_GRID").is_some());
-        assert_eq!(super::logical_glyph_grid(), first);
-    }
 
     #[test]
     fn zoom_round_trip_keeps_the_viewport_glyph_strike() {
         for backing in [1., 1.5, 2., 2.625, 3.] {
-            for step in 1000..=40000 {
+            for step in 1000..=160000 {
                 let zoom = step as f32 / 10000.;
-                let native = ((backing * zoom * 2.).ceil() * 0.5).max(1.);
+                let native = super::glyph_strike(backing * zoom);
                 let local = native / zoom * zoom / backing;
                 let strike = super::glyph_density(local, backing) * local;
                 assert!((strike - native).abs() < 1e-5, "{backing}x at {zoom}");
             }
         }
-        // Genuine zoom changes still cross to the next strike.
-        let zoom = 1.0001;
-        assert!((super::glyph_density(zoom, 2.) * zoom - 2.5).abs() < 1e-5);
+        // A zoom that comes to rest at 1x from above already has its strike.
+        for (zoom, strike) in [(1., 2.), (1.0001, 2.), (1.019, 2.), (1.03, 2.5), (1.25, 2.5), (0.99, 2.)] {
+            assert_eq!(super::glyph_strike(2. * zoom), strike, "{zoom}");
+        }
     }
 
     #[test]
@@ -1440,10 +1405,10 @@ mod look_tests {
         assert!(!after(false, true) && !after(false, false), "a live pane has no cover");
     }
 
-    // Each composite's blend over an opaque window pixel, against Godot's HDR
+    // Each composite's blend over an opaque window pixel, against the HDR
     // viewport: `Color(0, 0, 0, 0.55)` over the ink in linear light.
     #[test]
-    fn linear_dimming_matches_godot_where_the_normal_cover_is_darker() {
+    fn linear_dimming_matches_reference_where_the_normal_cover_is_darker() {
         fn lin(c: f32) -> f32 {
             if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
         }
@@ -1454,14 +1419,14 @@ mod look_tests {
         let a = 0.55_f32;
         assert_eq!(super::exited_dim(true), gpui::linear_light_fill(gpui::Rgba { r: 0., g: 0., b: 0., a }));
         // White text and the default `#282c34` background's red channel.
-        for (under, godot, normal) in [(1.0_f32, 179_u8, 115_u8), (40. / 255., 25, 18)] {
-            let godot_light = srgb(lin(under) * (1. - 0.55));
+        for (under, reference, normal) in [(1.0_f32, 179_u8, 115_u8), (40. / 255., 25, 18)] {
+            let reference_light = srgb(lin(under) * (1. - 0.55));
             // fs_linear_quad: decode the target, add premultiplied linear black, encode.
             let linear_light = srgb(lin(under) * (1. - a));
             // fs_quad on the non-sRGB surface: blend the encoded bytes.
             let normal_quad = under * (1. - a);
-            assert_eq!(byte(godot_light), godot, "{under}");
-            assert_eq!(byte(linear_light), godot, "{under}");
+            assert_eq!(byte(reference_light), reference, "{under}");
+            assert_eq!(byte(linear_light), reference, "{under}");
             assert_eq!(byte(normal_quad), normal, "{under}");
         }
     }

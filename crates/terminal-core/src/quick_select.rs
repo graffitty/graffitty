@@ -1,7 +1,7 @@
 //! WezTerm-compatible default Quick Select matching and label assignment.
 //! Pattern order and label algorithm adapted from WezTerm (MIT, Copyright
 //! 2018-present Wez Furlong); label algorithm originally tmux-thumbs (MIT,
-//! Copyright 2019 Ferran Basora). See third-party/quick-select-LICENSE.
+//! Copyright 2019 Ferran Basora). See quick-select-LICENSE.
 use libghostty_vt::screen::{CellWide, Screen, TrackedGridRef};
 use libghostty_vt::terminal::{Point, PointCoordinate, PointSpace};
 use libghostty_vt::{Error, Terminal};

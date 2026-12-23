@@ -1,8 +1,9 @@
-//! Closes the keyboard after the app returns, as Graffitty's Godot client
-//! (`AndroidKeyboardInsets`): Android delivers the resume before window
-//! focus, and a hide issued between them can detach the editor without
-//! dismissing the IME's old surface. Once both the resume and the focus have
-//! arrived, the keyboard is hidden up to three times, 250 ms apart.
+//! Closes the keyboard after the app returns, as Graffitty's Graffitty
+//! client (`AndroidKeyboardInsets`): Android delivers the resume before
+//! window focus, and a hide issued between them can detach the editor
+//! without dismissing the IME's old surface. Once both the resume and the
+//! focus have arrived, the keyboard is hidden up to three times, 250 ms
+//! apart.
 use std::time::{Duration, Instant};
 
 /// AndroidKeyboardInsets' retry timer.

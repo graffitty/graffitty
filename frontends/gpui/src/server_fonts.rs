@@ -1,14 +1,13 @@
-//! The server's terminal fonts on every platform, as Godot's `ServerFonts.gd`.
+//! The server's terminal fonts on every platform.
 //!
 //! - Each manifest face is ready when bundled (same bytes), already loaded,
 //!   installed on this desktop, the local owner's own file (`font_path`),
 //!   cached, or downloaded with `font_asset` into the verified cache
 //!   (`client_core::font_cache`).
 //! - Terminals draw with the bundled font until the regular face is ready;
-//!   other faces join as they arrive (Godot's `ready` before `complete`).
+//!   other faces join as they arrive.
 //! - One download per face across all server windows.
 //! - Settings shows the cache size and clears it (`status`, `clear`).
-pub(crate) mod ownership_replay;
 use super::*;
 use base64::Engine as _;
 use graffitty_client_core::font_cache::{CacheStats, FontCache, FontHash};
@@ -28,19 +27,19 @@ const MAX_CHUNK: usize = if cfg!(any(target_os = "ios", target_os = "android")) 
 const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Fonts built into the app. A server face with the same bytes needs no
-/// download (mirrors `frontends/godot/extension/src/font_assets.rs`).
+/// download.
 pub(crate) const BUNDLED_FONTS: &[&[u8]] = &[
-    include_bytes!("../fonts/GodotOpenSansSemiBold.ttf"),
-    include_bytes!("../../godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"),
-    include_bytes!("../../godot/extension/fonts/JetBrainsMonoNerdFont-Bold.ttf"),
-    include_bytes!("../../godot/extension/fonts/JetBrainsMonoNerdFont-Italic.ttf"),
-    include_bytes!("../../godot/extension/fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"),
-    include_bytes!("../../godot/extension/fonts/NotoEmoji-Regular.ttf"),
-    include_bytes!("../../godot/extension/fonts/JuliaMono-Regular.ttf"),
+    include_bytes!("../fonts/OpenSansSemiBold.ttf"),
+    include_bytes!("../../../fonts/JetBrainsMonoNerdFont-Regular.ttf"),
+    include_bytes!("../../../fonts/JetBrainsMonoNerdFont-Bold.ttf"),
+    include_bytes!("../../../fonts/JetBrainsMonoNerdFont-Italic.ttf"),
+    include_bytes!("../../../fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"),
+    include_bytes!("../../../fonts/NotoEmoji-Regular.ttf"),
+    include_bytes!("../../../fonts/JuliaMono-Regular.ttf"),
     // Core Text cannot draw Noto Color Emoji's CBDT bitmaps; Apple Color Emoji
     // takes its place on macOS and iOS.
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    include_bytes!("../../godot/extension/fonts/NotoColorEmoji.ttf"),
+    include_bytes!("../../../fonts/NotoColorEmoji.ttf"),
 ];
 
 /// One manifest slot.
@@ -58,6 +57,8 @@ struct Face {
     /// Per-face variation axes from `faces[slot]["variations"]`.
     variations: Vec<(String, f32)>,
     symbol_range: Option<(u32, u32)>,
+    /// The file's weight and style, for a style slot configured by path.
+    own: Option<(FontWeight, FontStyle)>,
 }
 
 /// The server's font set: slots, OpenType features, variation axes and ligatures.
@@ -102,7 +103,8 @@ fn manifest(value: &Value) -> Result<Manifest, &'static str> {
         return Err(INVALID);
     }
     let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let primary = text(&config["family"]).filter(|_| config["paths"].as_array().is_none_or(Vec::is_empty));
+    let by_path = config["paths"].as_array().is_some_and(|paths| !paths.is_empty());
+    let primary = text(&config["family"]).filter(|_| !by_path);
     let fallbacks: Vec<_> = config["fallbacks"].as_array().into_iter().flatten().filter_map(text).collect();
     let maps: Vec<_> = config["symbol_maps"].as_array().into_iter().flatten().filter_map(|m| text(&m["family"])).collect();
     let mut faces = Vec::new();
@@ -146,6 +148,13 @@ fn manifest(value: &Value) -> Result<Manifest, &'static str> {
             features: face_features,
             variations: face_variations,
             symbol_range,
+            own: if by_path && slot < 4 {
+                let weight = face["weight"].as_u64().and_then(|w| u16::try_from(w).ok()).ok_or(INVALID_FACE)?;
+                let italic = face["italic"].as_bool().ok_or(INVALID_FACE)?;
+                Some((FontWeight(f32::from(weight)), if italic { FontStyle::Italic } else { FontStyle::Normal }))
+            } else {
+                None
+            },
         });
     }
     let features = parse_features(&config["features"]);
@@ -213,9 +222,13 @@ fn font_set_with_standin(manifest: &Manifest, resolved: &[Option<SharedString>],
             family,
             features: merge_features(&manifest.features, face.map_or(&[], |f| f.features.as_slice())),
             variations: merge_variations(&manifest.variations, face.map_or(&[], |f| f.variations.as_slice())),
+            own: face.and_then(|f| f.own),
         }
     };
-    let regular = spec(0, at(0).unwrap_or_else(|| STAND_IN.into()));
+    let mut regular = spec(0, at(0).unwrap_or_else(|| STAND_IN.into()));
+    if at(0).is_none() {
+        regular.own = None;
+    }
     let styles = [
         regular.clone(),
         at(1).map_or_else(|| regular.clone(), |name| spec(1, name)),
@@ -364,7 +377,7 @@ struct Job {
     running: bool,
     complete: bool,
     failed_at: Option<Instant>,
-    /// Each slot's family once its face is ready (Godot's `resolved`).
+    /// Each slot's family once its face is ready.
     resolved: Vec<Option<SharedString>>,
     progress: Progress,
     /// The window's server and the window itself, so the server list can
@@ -1102,6 +1115,37 @@ mod tests {
         assert!(fonts.primary().features.0.contains(&("liga".into(), 0)));
     }
 
+    /// `paths` picks files, not styles of a family: a bold file in the regular
+    /// slot draws bold, and a regular file in the bold slot does not.
+    #[test]
+    fn a_file_in_a_style_slot_keeps_its_own_weight_and_style() {
+        use gpui::{FontStyle, FontWeight};
+        let a = "a".repeat(64);
+        let mut set = listing(&[a.as_str(); 15]);
+        for slot in 11..15 {
+            set["faces"][slot]["symbol_range"] = json!([57344, 63743]);
+        }
+        for (slot, weight, italic) in [(0, 700, false), (1, 400, false), (2, 400, false), (3, 400, true)] {
+            set["faces"][slot]["weight"] = json!(weight);
+            set["faces"][slot]["italic"] = json!(italic);
+        }
+        let look = |set: &Value, bold, italic| {
+            let face = font_set(&manifest(set).unwrap(), &vec![Some("Mono".into()); 15]).face("a", false, bold, italic);
+            (face.weight, face.style)
+        };
+        assert_eq!(look(&set, true, false), (FontWeight::BOLD, FontStyle::Normal), "a family still picks by style");
+        set["config"]["paths"] = json!(["bold.ttf", "regular.ttf", "regular.ttf", "italic.ttf"]);
+        assert_eq!(look(&set, false, false), (FontWeight::BOLD, FontStyle::Normal));
+        assert_eq!(look(&set, true, false), (FontWeight::NORMAL, FontStyle::Normal));
+        assert_eq!(look(&set, false, true), (FontWeight::NORMAL, FontStyle::Normal));
+        assert_eq!(look(&set, true, true), (FontWeight::NORMAL, FontStyle::Italic));
+        let fonts = font_set(&manifest(&set).unwrap(), &vec![Some("Mono".into()); 15]);
+        assert_eq!(fonts.primary().weight, FontWeight::BOLD);
+        assert_eq!(font_set(&manifest(&set).unwrap(), &vec![None; 15]).primary().weight, FontWeight::NORMAL, "the stand-in");
+        set["faces"][0]["weight"] = Value::Null;
+        assert!(manifest(&set).is_err());
+    }
+
     #[test]
     fn bundled_files_name_the_stand_in() {
         assert_eq!(family_of(BUNDLED_FONTS[1], 0).as_deref(), Some(STAND_IN));
@@ -1179,7 +1223,7 @@ mod tests {
 
     #[test]
     fn chunks_must_match_the_request() {
-        let face = Face { hash: FontHash::of(b"0123456789"), bytes: 10, index: 0, names: vec![], features: vec![], variations: vec![], symbol_range: None };
+        let face = Face { hash: FontHash::of(b"0123456789"), bytes: 10, index: 0, names: vec![], features: vec![], variations: vec![], symbol_range: None, own: None };
         let data = base64::engine::general_purpose::STANDARD.encode(b"01234");
         let reply = |offset: u64, total: u64| json!({"font_asset": {"sha256": face.hash.as_str(), "offset": offset, "total": total, "data": data}});
         assert_eq!(chunk(&reply(0, 10), &face, 0).as_deref(), Some(&b"01234"[..]));
@@ -1203,9 +1247,9 @@ mod tests {
         store.added_files.insert(hash.clone());
         store.loaded.insert((hash.clone(), 0), "Family Zero".into());
         store.loaded.insert((hash.clone(), 1), "Family One".into());
-        let f0 = Face { hash: hash.clone(), bytes: 14, index: 0, names: vec![], features: vec![], variations: vec![], symbol_range: None };
-        let f1 = Face { hash: hash.clone(), bytes: 14, index: 1, names: vec![], features: vec![], variations: vec![], symbol_range: None };
-        let f2 = Face { hash, bytes: 14, index: 2, names: vec![], features: vec![], variations: vec![], symbol_range: None };
+        let f0 = Face { hash: hash.clone(), bytes: 14, index: 0, names: vec![], features: vec![], variations: vec![], symbol_range: None, own: None };
+        let f1 = Face { hash: hash.clone(), bytes: 14, index: 1, names: vec![], features: vec![], variations: vec![], symbol_range: None, own: None };
+        let f2 = Face { hash, bytes: 14, index: 2, names: vec![], features: vec![], variations: vec![], symbol_range: None, own: None };
         assert_eq!(store.ready(&f0).as_deref(), Some("Family Zero"));
         assert_eq!(store.ready(&f1).as_deref(), Some("Family One"));
         assert!(store.ready(&f2).is_none());

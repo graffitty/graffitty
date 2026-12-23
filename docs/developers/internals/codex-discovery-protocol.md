@@ -86,8 +86,7 @@ configuration/managed requirements. It is not a Graffitty fallback or a claimed 
 
 | Check | Coverage |
 | --- | --- |
-| `tests/agents/codex_hooks_e2e.py daemon --graph` | Unwrapped TUI, daemon discovery and direct delivery, draft preservation, resume guidance |
-| `local`, `overrides` variants | PID/session discovery, unavailable delivery, native exit behavior |
+| `tests/agents/codex_hooks_e2e.py [local\|overrides\|daemon]` | Installed hooks, startup overrides and daemon behavior against a mock model |
 | Socket-pair units | Metadata-only selected-server requests, subagent exclusion |
 | Identity units | inode ownership, lsof parsing, origins, ambiguous matches |
 | `tests/agents/test_agent_context.py` | Real owner/CLI, stale environment, exact thread/PID match, duplicates, closure, capabilities |

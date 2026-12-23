@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import socket
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -336,18 +335,6 @@ class TerminalOwnerApiTests(unittest.TestCase):
         self.assertEqual(done["error"]["code"], "workspace_closed")
         self.assertLess(done["error"]["keys_sent"], len("remaining"))
         self.assertEqual(self.rpc("terminal.pid", peer=observer, pane=sibling)["type"], "ack")
-
-    @unittest.skipUnless(shutil.which("godot"), "Godot is required for frontend integration")
-    def test_godot_routes_rpc_to_owner_and_only_observes_input(self):
-        env = dict(self.env, GRAFFITTY_SERVER=str(self.owner.binary), GRAFFITTY_SERVER_DESCRIPTOR=str(self.owner.descriptor))
-        result = subprocess.run(["godot", "--headless", "--path", ROOT / "frontends/godot/project",
-                                 "--script", "res://tests/terminal_owner_api_smoke.gd"],
-                                env=env, text=True, capture_output=True, timeout=45)
-        output = result.stdout + result.stderr
-        self.assertEqual(result.returncode, 0, output)
-        self.assertNotIn("SCRIPT ERROR", output)
-        self.assertNotIn("FAIL ", output)
-        self.eventually(lambda: self.received() == "한🙂".encode() + b"\x1bb\x08c")
 
 
 if __name__ == "__main__":

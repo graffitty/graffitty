@@ -118,9 +118,9 @@ struct Channel {
         return 1;
     }
 };
-// Imports transition on a dedicated queue, created once per Godot device:
-// creating a queue, allocator, list and fence for every frame cost about
-// 29 ms and held local chromium panes near 21 fps.
+// Imports transition on a dedicated queue, created once: creating a queue,
+// allocator, list and fence for every frame cost about 29 ms and held
+// local chromium panes near 21 fps.
 struct Transitions {
     ID3D12Device *device = nullptr;
     ComPtr<ID3D12CommandQueue> queue;
@@ -150,8 +150,8 @@ struct Receiver {
     ComPtr<ID3D12Resource> imported;
     Transitions transitions;
 };
-// Each copy completes on the dedicated queue before exposing the resource.
-// Godot's deferred destruction keeps imported source storage alive afterwards.
+// Each copy completes on the dedicated queue before exposing the resource. The
+// deferred destruction keeps imported source storage alive afterwards.
 bool execute(Transitions &transitions, ID3D12Device *device, ID3D12Resource *source, unsigned char *proof) {
     if (!transitions.prepare(device) || FAILED(transitions.allocator->Reset()) ||
         FAILED(transitions.commands->Reset(transitions.allocator.Get(), nullptr))) return false;

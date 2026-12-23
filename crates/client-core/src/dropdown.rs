@@ -1,4 +1,4 @@
-//! Where a dropdown list floats beside its button (Godot's OptionButton popup).
+//! Where a dropdown list floats beside its button.
 //!
 //! - It drops below the button at the button's width.
 //! - It flips above when it does not fit below and there is more room above.

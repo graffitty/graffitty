@@ -143,15 +143,9 @@ def main():
             assert time.monotonic() < deadline, f"Timed out waiting for {what}"
             time.sleep(.2)
 
-    def windows(previous=False):
-        """Process ids of the installed app's windows.
-
-        With `previous`, also match a Godot app from before 0.0.16. Its
-        `Contents/MacOS/Graffitty` launcher replaces itself with
-        `Contents/MacOS/GraffittyRuntime`, which runs the window.
-        """
-        name = "Graffitty(Runtime)?" if previous else "Graffitty"
-        found = subprocess.run(["pgrep", "-f", "^" + re.escape(str(app / "Contents/MacOS")) + "/" + name + "( |$)"],
+    def windows():
+        """Process ids of the installed app's windows."""
+        found = subprocess.run(["pgrep", "-f", "^" + re.escape(str(app / "Contents/MacOS/Graffitty")) + "( |$)"],
                                capture_output=True, text=True).stdout.split()
         return {int(pid) for pid in found}
 
@@ -211,7 +205,7 @@ def main():
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pane = wait(lambda: next(iter(programs()), None), "the terminal's program")
         wait(lambda: sessions()[0]["attached"], "the window to show its session")
-        opened = wait(lambda: windows(previous=bool(arguments.previous_app)), "the app's window")
+        opened = wait(windows, "the app's window")
         old_id = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"]
         for pid in opened:
             shown = running_bundle(pid)
@@ -247,7 +241,7 @@ def main():
         assert "gft server restart --relaunch" in staged_only, staged_only
         assert plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleIdentifier"] == "com.graffitty.app"
         assert json.loads(descriptor.read_text())["pid"] == server, "default install restarted the server"
-        assert windows(previous=bool(arguments.previous_app)) == opened, "default install touched the running window"
+        assert windows() == opened, "default install touched the running window"
         # Opting into handoff runs `gft internal update finish` even when the archive SHA-256 already matches.
         local_archive.rename(parked_archive)
         try:
@@ -296,7 +290,7 @@ def main():
         assert command_links() == updated_links, "a skipped install leaves the command links alone"
         print("PASS the window reopened on the same session, from the updated bundle, and released the install lock")
     finally:
-        for pid in windows(previous=True):
+        for pid in windows():
             os.kill(pid, signal.SIGKILL)
         for pid in subprocess.run(["pgrep", "-f", str(root)], capture_output=True, text=True).stdout.split():
             if int(pid) != os.getpid():

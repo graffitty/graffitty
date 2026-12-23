@@ -1,8 +1,6 @@
-"""Two production Windows GPUI launches separated by natural owner shutdown.
+"""Two production Windows launches separated by natural owner shutdown.
 
-Mirrors `frontends/godot/project/tests/windows_relaunch_smoke.gd` +
-`tests/platform/windows/windows_relaunch_e2e.py` against `graffitty-gpui.exe`
-without `--smoke-test` or `--isolated`, exercising the real connect-or-start
+Runs `graffitty-gpui.exe` without `--isolated`, exercising the real connect-or-start
 path, isolated `GRAFFITTY_SERVER_DESCRIPTOR`, single usable PowerShell/cmd
 shell, voluntary exit on `exit\\r`, natural owner shutdown with descriptor
 removal, absence of reconnect-loop restart over 5 seconds, and fresh owner and
@@ -31,8 +29,7 @@ sys.path[:0] = [
 ]
 
 from test_session_transfer import Peer, _wait_history
-from windows_relaunch_e2e import ProcessHandle
-from windows_smoke import (
+from windows_desktop import (
     build_isolated_env,
     kill_owned_pid_tree,
     prepare_short_temp_dir,
@@ -45,6 +42,40 @@ STARTUP_ERROR_MARKERS = (
     "Cannot connect to Graffitty session server:",
     "Configuration error:",
 )
+
+
+class ProcessHandle:
+    """Keep the original process identity through exit; never probe with kill(0)."""
+    def __init__(self, pid):
+        self.pid = pid
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.api.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self.api.OpenProcess.restype = wintypes.HANDLE
+        self.api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self.api.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        self.api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        self.api.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.api.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.handle = self.api.OpenProcess(0x100000 | 0x1000 | 1, False, pid)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not self.api.GetProcessTimes(self.handle, *(ctypes.byref(value) for value in times)):
+            self.api.CloseHandle(self.handle)
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.birth = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+    def exited(self, timeout_ms=0):
+        result = self.api.WaitForSingleObject(self.handle, timeout_ms)
+        if result not in (0, 258):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result == 0
+
+    def cleanup(self):
+        if not self.exited():
+            self.api.TerminateProcess(self.handle, 1)
+            self.exited(5000)
+        self.api.CloseHandle(self.handle)
 
 
 def _shell_command(shell: str, cycle: int) -> tuple[str, str]:

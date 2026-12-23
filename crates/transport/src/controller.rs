@@ -668,7 +668,7 @@ mod tests {
         );
     }
 
-    /// Mirrors `remote_controller_smoke.gd` controller isolation: two attached
+    /// Remote controller controller isolation: two attached
     /// servers (`alpha`, `beta`) with identical wire pane ID (`t1`) route each
     /// call only to the selected bridge, forward hidden-session position
     /// targets verbatim, reject partial aliases fail-closed, isolate single-

@@ -1489,7 +1489,7 @@ mod tests {
         text_system.add_fonts(vec![
             Cow::Borrowed(OPEN_SANS),
             Cow::Borrowed(include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Bold.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-Bold.ttf"
             )),
         ])?;
         assert_eq!(
@@ -1520,10 +1520,10 @@ mod tests {
 
     /// Family "Open Sans", weight 600. Proportional, 2048 units per em.
     const OPEN_SANS: &[u8] =
-        include_bytes!("../../../frontends/gpui/fonts/GodotOpenSansSemiBold.ttf");
+        include_bytes!("../../../frontends/gpui/fonts/OpenSansSemiBold.ttf");
     /// Family "JetBrainsMono Nerd Font". Monospace, 600 of 1000 units per em.
     const JETBRAINS_MONO: &[u8] = include_bytes!(
-        "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+        "../../../fonts/JetBrainsMonoNerdFont-Regular.ttf"
     );
 
     /// gpui maps `.ZedSans` to "IBM Plex Sans" and `.ZedMono` to "Lilex"
@@ -1635,7 +1635,7 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf")
+                    .join("../../fonts/JetBrainsMonoNerdFont-Regular.ttf")
             });
         let bytes = match std::fs::read(&path) {
             std::result::Result::Ok(bytes) => bytes,
@@ -2616,13 +2616,13 @@ mod tests {
         // server_fonts.rs slot order (slot 4 before slot 6).
         text_system.add_fonts(vec![
             Cow::Borrowed(include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-Regular.ttf"
             )),
             Cow::Borrowed(include_bytes!(
-                "../../../frontends/godot/extension/fonts/NotoEmoji-Regular.ttf"
+                "../../../fonts/NotoEmoji-Regular.ttf"
             )),
             Cow::Borrowed(include_bytes!(
-                "../../../frontends/godot/extension/fonts/NotoColorEmoji.ttf"
+                "../../../fonts/NotoColorEmoji.ttf"
             )),
         ])?;
         let mut primary = gpui::font("JetBrainsMono Nerd Font");

@@ -4,10 +4,9 @@
 //! The Cmd+B model (`dock_slide`): the fit's first frame still shows the
 //! view on screen and keeps an image of it. The claim goes out that frame;
 //! the image stays until the server's `layout_applied` for that edit (or
-//! `HOLD_LIMIT`). Then the camera animates as Godot's `_animate_inspection`
-//! over the live, reflowed workspace, which is stretched per axis so the new
-//! main area starts exactly where the old one was on screen and grows or
-//! shrinks into its fitted rectangle.
+//! `HOLD_LIMIT`). Then the camera animates, reflowed workspace, which is
+//! stretched per axis so the new main area starts exactly where the old one
+//! was on screen and grows or shrinks into its fitted rectangle.
 use super::dock_slide::{Freeze, HOLD_LIMIT, Scaling, Shown, Step};
 use super::*;
 use std::time::Instant;
@@ -140,7 +139,7 @@ impl Desktop {
         let (Some(tab), Some((painted, shown))) = (self.tab, self.painted_tab) else { return };
         let Some(area) = self.tab_area(tab) else { return };
         if let Some(id) = fallback.filter(|id| self.framing == framing::FrameMode::Pane(*id)) {
-            // The deliberate view before the fit, as Godot's navigation camera.
+            // The deliberate view before the fit.
             let (scale, x, y) = self.fit_projection(window, area, self.previous_framing);
             let stable = self.previous_navigation.project(scale, x, y);
             self.pane_fit_fallback(id, window, area, stable);
@@ -449,14 +448,13 @@ mod tests {
         assert_eq!(scaling.sample_point([1., 33.]), None);
     }
 
-    /// Mirrors Godot `flat_3d_dock_slide_smoke.gd` (`DOCK_SLIDE_HANDOFF=1`):
-    /// with a remote client owning an opposite-aspect Main area (`REMOTE_AREA`),
-    /// zoomed-out Cmd+B keeps the camera pinned and holds layout; `FitToMainView`
-    /// while the owner is active has its claim refused and returns to the exact
-    /// starting letterboxed Main View with unit stretch; once the owner goes quiet,
-    /// `FitToMainView` holds the captured frame (`identity` scaling) until
-    /// `layout_applied` arrives and then releases with zero corner jump onto the
-    /// local Main area.
+    /// (`DOCK_SLIDE_HANDOFF=1`): with a remote client owning an opposite-aspect
+    /// Main area (`REMOTE_AREA`), zoomed-out Cmd+B keeps the camera pinned and
+    /// holds layout; `FitToMainView` while the owner is active has its claim
+    /// refused and returns to the exact starting letterboxed Main View with unit
+    /// stretch; once the owner goes quiet, `FitToMainView` holds the captured frame
+    /// (`identity` scaling) until `layout_applied` arrives and then releases with
+    /// zero corner jump onto the local Main area.
     #[test]
     fn remote_owner_handoff_refused_then_accepted_keeps_corners_continuous_and_holds_frame() {
         use crate::framing::{FrameMode, MainSize, Navigation, SizeOwner, rebase_navigation_for_frame};
@@ -580,9 +578,9 @@ mod tests {
         assert_eq!(factor_at(factor, 1.), [1., 1.], "stretch relaxes completely at landing");
     }
 
-    /// Mirrors `fit_reflow_smoke.gd` workspace bounds below the tab bar:
-    /// hold capture and stretch stay within `[0, 40, 800, 460]`, never sample
-    /// tab-bar chrome (`y < 40`), and register `NEW` corners onto `OLD`.
+    /// Workspace bounds below the tab bar: hold capture and stretch stay
+    /// within `[0, 40, 800, 460]`, never sample tab-bar chrome (`y < 40`),
+    /// and register `NEW` corners onto `OLD`.
     #[test]
     fn fit_reflow_frame_stays_below_tab_bar_and_never_samples_chrome() {
         const BOUNDS: [f32; 4] = [0., 40., 800., 460.];

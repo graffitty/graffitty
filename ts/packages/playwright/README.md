@@ -127,7 +127,7 @@ From a repository checkout:
 cd ts/packages/playwright
 npm ci
 npm test              # build and unit tests
-npm run test:e2e      # real Graffitty + Chromium on macOS; requires godot, node and bun
+npm run test:e2e      # real Graffitty + Chromium on macOS; requires node and bun
 ```
 
 To try a local build in another project, run `npm run build`, then

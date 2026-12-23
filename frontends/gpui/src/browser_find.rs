@@ -14,7 +14,7 @@ pub(super) struct PaneFind {
 
 #[derive(Default)]
 pub struct Find {
-    /// Per-pane open find bars (Godot: each WorkspacePane owns a ChromiumFindBar).
+    /// Per-pane open find bars.
     pub(super) panes: BTreeMap<u64, PaneFind>,
     /// The pane whose find bar currently has keyboard focus.
     pub focused: Option<u64>,
@@ -35,6 +35,18 @@ impl Find {
 
     pub(super) fn history(&self, id: Option<u64>) -> &crate::address_field::History {
         id.and_then(|id| self.panes.get(&id)).map_or(&self.empty_history, |p| &p.history)
+    }
+
+    /// Bars to close: their pane shows another page now (`true`), or is gone
+    /// (`false`). `page` gives a live pane's page.
+    fn stale(&self, page: impl Fn(u64) -> Option<Option<u64>>) -> Vec<(u64, bool)> {
+        self.panes
+            .iter()
+            .filter_map(|(&id, pane)| match page(id) {
+                None => Some((id, false)),
+                Some(page) => (pane.open && page != pane.page).then_some((id, true)),
+            })
+            .collect()
     }
 
     pub(super) fn entry_mut(&mut self, id: u64) -> (&mut crate::address_field::Field, &mut crate::address_field::History) {
@@ -178,9 +190,9 @@ impl Desktop {
         }
         Ok(true)
     }
-    /// Godot's ChromiumFindBar: the top-right of the page, 360 pt wide (less
-    /// in a narrow pane, which also drops the arrows), field, "active/count",
-    /// a divider, then Previous, Next and Close. Sizes scale with the pane.
+    /// ChromiumFindBar: the top-right of the page, 360 pt wide (less in a
+    /// narrow pane, which also drops the arrows), field, "active/count", a
+    /// divider, then Previous, Next and Close. Sizes scale with the pane.
     pub fn find_bar(&self, id: u64, top: f32, body_width: f32, scale: f32, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = &self.pane_meta(id)["state"];
         let Some(pane_find) = self.find.panes.get(&id).filter(|p| p.open && p.page == state["chromiumId"].as_u64()) else {
@@ -331,22 +343,7 @@ impl Desktop {
     /// ChromiumFindBar.refresh: find state belongs to one page, so selecting
     /// another tab closes that pane's bar and stops finding.
     pub fn sync_find(&mut self, cx: &mut Context<Self>) {
-        let stale: Vec<(u64, bool)> = self
-            .find
-            .panes
-            .iter()
-            .filter_map(|(&id, pane)| {
-                let alive = self.metadata.contains_key(&id);
-                if !alive {
-                    return Some((id, false));
-                }
-                if !pane.open {
-                    return None;
-                }
-                let page = self.metadata.get(&id).and_then(|m| m["state"]["chromiumId"].as_u64());
-                (page != pane.page).then_some((id, true))
-            })
-            .collect();
+        let stale = self.find.stale(|id| self.metadata.get(&id).map(|m| m["state"]["chromiumId"].as_u64()));
         for (id, alive) in stale {
             if alive {
                 let result = self.close_find(id, cx);
@@ -366,7 +363,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{FindClickAction, focus_find_field_actions, is_passthrough_shortcut};
+    use super::{Find, FindClickAction, PaneFind, focus_find_field_actions, is_passthrough_shortcut};
     use gpui::{Keystroke, Modifiers};
 
     fn key(name: &str, modifiers: Modifiers) -> Keystroke {
@@ -375,6 +372,19 @@ mod tests {
             key: name.into(),
             key_char: None,
         }
+    }
+
+    #[test]
+    fn another_page_closes_only_that_panes_find_bar() {
+        let mut find = Find::default();
+        for (id, open, page) in [(1, true, 10), (2, true, 20), (3, false, 30), (4, false, 40)] {
+            find.panes.insert(id, PaneFind { open, page: Some(page), ..Default::default() });
+        }
+        let same = |id: u64| Some(Some(id * 10));
+        assert_eq!(find.stale(same), []);
+        assert_eq!(find.stale(|id| if id == 1 || id == 3 { Some(Some(99)) } else { same(id) }), [(1, true)], "a closed bar stays closed");
+        assert_eq!(find.stale(|id| if id == 2 { Some(None) } else { same(id) }), [(2, true)], "its last page is gone");
+        assert_eq!(find.stale(|id| if id == 4 { None } else { same(id) }), [(4, false)], "its pane is gone");
     }
 
     #[test]

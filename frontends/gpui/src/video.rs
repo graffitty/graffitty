@@ -10,13 +10,12 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-/// Pictures decoded between two UI frames are shown on consecutive frames
-/// instead of replacing each other (Godot `ChromiumVideoDecoder::PRESENTATION_QUEUE`).
+/// Pictures decoded between two UI frames are shown on consecutive frames instead of
+/// replacing each other.
 const PRESENTATION_QUEUE: usize = 2;
-/// Bounded packet queue to the decoder worker (Godot `chromium_video.rs`).
+/// Bounded packet queue to the decoder worker.
 const PACKET_QUEUE: usize = 32;
-/// Retry transient hardware decoder allocation failures before rejecting a codec
-/// (Godot `RemoteChromiumSession.gd`: `VIDEO_START_ATTEMPTS` / `VIDEO_START_RETRY_MSEC`).
+/// Retry transient hardware decoder allocation failures before rejecting a codec.
 const VIDEO_START_ATTEMPTS: u32 = 3;
 const VIDEO_START_RETRY_MS: u64 = 250;
 
@@ -65,17 +64,6 @@ fn decoder_implementation(codec: Codec) -> Option<&'static str> {
 }
 
 pub fn configure(options: &mut AttachOptions) {
-    // The basic browser smoke case exercises PNG. Both video cases use negotiation.
-    if std::env::args().any(|a| a == "--smoke-test")
-        && !std::env::args().any(|a| {
-            matches!(
-                a.as_str(),
-                "--test-chromium-encoded" | "--test-chromium-gpu"
-            )
-        })
-    {
-        return;
-    }
     #[cfg(target_os = "android")]
     let codecs = android_decoders()
         .iter()
@@ -93,8 +81,30 @@ pub fn configure(options: &mut AttachOptions) {
     }
 }
 
-pub fn encoded_test() -> bool {
-    std::env::args().any(|a| a == "--test-chromium-encoded")
+/// What a Chromium frame's `format` says its bytes are.
+#[derive(Debug, PartialEq)]
+pub enum Format {
+    Png,
+    /// The server could not make video; the frame carries a message instead.
+    Error,
+    Encoded(Codec),
+    Unsupported(String),
+}
+
+impl Format {
+    pub fn of(header: &Value) -> Self {
+        match header["format"].as_str() {
+            Some("png") => Self::Png,
+            Some("error") => Self::Error,
+            Some(name) => Codec::parse(name).map_or_else(|| Self::Unsupported(name.to_owned()), Self::Encoded),
+            None => Self::Unsupported("unknown".into()),
+        }
+    }
+}
+
+/// The message of an `error` frame.
+fn error_text(header: &Value) -> String {
+    header["error"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chromium video error").to_owned()
 }
 
 #[derive(Clone)]
@@ -201,6 +211,23 @@ impl Stream {
         }
         self.last_reset = Some(now);
         true
+    }
+
+    /// Counts a decoder that did not start. Returns how long to wait before
+    /// the next attempt, or `None` after the last one: the caller then rejects
+    /// the codec, and the next codec starts with a clean count.
+    fn start_failed(&mut self, now: Instant, reason: &str) -> Option<Duration> {
+        self.waiting_key = true;
+        self.start_failures = self.start_failures.saturating_add(1);
+        if self.start_failures >= VIDEO_START_ATTEMPTS {
+            self.start_failures = 0;
+            self.retry_at = None;
+            self.error = Some(reason.to_owned());
+            return None;
+        }
+        let delay = Duration::from_millis(VIDEO_START_RETRY_MS * u64::from(self.start_failures));
+        self.retry_at = Some(now + delay);
+        Some(delay)
     }
 
     fn ack_up_to(&mut self, id: u64, frame: u64) -> Option<PendingAck> {
@@ -558,11 +585,7 @@ impl Desktop {
         datagram_held_ms: u64,
     ) -> Result<String> {
         let frame = header["frame"].as_u64().unwrap_or(0);
-        let message = header["error"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Chromium video error")
-            .to_owned();
+        let message = error_text(header);
         self.ack_unsubmitted(session, frame, Instant::now(), datagram_held_ms)?;
         let stream = self.video.entry(session).or_default();
         stream.error = Some(message.clone());
@@ -641,34 +664,22 @@ impl Desktop {
     }
 
     fn video_start_failed(&mut self, id: u64, codec: Codec, reason: &str) -> Result<()> {
-        let (attempts, flush) = {
-            let stream = self.video.entry(id).or_default();
-            stream.start_failures = stream.start_failures.saturating_add(1);
-            let flush = stream.drop_worker(id);
-            stream.waiting_key = true;
-            (stream.start_failures, flush)
-        };
+        let stream = self.video.entry(id).or_default();
+        let flush = stream.drop_worker(id);
+        let retry = stream.start_failed(Instant::now(), reason);
+        let attempts = stream.start_failures;
         if let Some(ack) = flush {
             self.send_video_ack(ack)?;
         }
-        if attempts >= VIDEO_START_ATTEMPTS {
-            if let Some(stream) = self.video.get_mut(&id) {
-                stream.start_failures = 0;
-                stream.retry_at = None;
-                stream.error = Some(reason.to_owned());
-            }
+        let Some(delay) = retry else {
             self.browser_notice.insert(id, reason.to_owned());
             self.browser_info.insert(id);
             return self.reject_video(id, codec);
-        }
+        };
         eprintln!(
             "[chromium video] {} decoder did not start ({reason}); retrying ({attempts})",
             codec.name()
         );
-        let delay = Duration::from_millis(VIDEO_START_RETRY_MS * u64::from(attempts));
-        if let Some(stream) = self.video.get_mut(&id) {
-            stream.retry_at = Some(Instant::now() + delay);
-        }
         let wake = self.video_wake.clone();
         let _ = std::thread::Builder::new()
             .name("GPUI browser video retry".into())
@@ -812,10 +823,45 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would shadow `#[test]` with `gpui::test`.
-    use super::{Stream, parse_android_decoder_probe, release, release_all};
+    use super::{Format, Stream, error_text, parse_android_decoder_probe, release, release_all};
     use graffitty_chromium_video::Codec;
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_decoder_that_never_starts_is_retried_twice_then_given_up() {
+        let mut stream = Stream { waiting_key: false, ..Default::default() };
+        let now = Instant::now();
+        for (attempt, delay) in [(1, 250), (2, 500)] {
+            let delay = Duration::from_millis(delay);
+            assert_eq!(stream.start_failed(now, "No decoder"), Some(delay), "attempt {attempt}");
+            assert_eq!(stream.retry_at, Some(now + delay));
+            assert!(stream.waiting_key && stream.error.is_none(), "nothing is shown while it retries");
+        }
+        assert_eq!(stream.start_failed(now, "No decoder"), None);
+        assert_eq!(stream.error.as_deref(), Some("No decoder"), "the reason is shown");
+        assert_eq!((stream.start_failures, stream.retry_at), (0, None));
+        assert!(stream.waiting_key);
+        // The next codec has all its attempts.
+        assert_eq!(stream.start_failed(now, "Busy"), Some(Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn only_video_needs_a_video_header() {
+        use serde_json::json;
+        for format in ["png", "error"] {
+            // Neither has an epoch, a sequence or a size.
+            let header = json!({"type": "chromium", "session": 7, "frame": 1, "format": format});
+            assert!(!matches!(Format::of(&header), Format::Encoded(_) | Format::Unsupported(_)), "{format}");
+            assert!(serde_json::from_value::<super::Header>(header).is_err());
+        }
+        assert_eq!(Format::of(&json!({"format": "hevc"})), Format::Encoded(Codec::Hevc));
+        for (header, name) in [(json!({"format": "vp9"}), "vp9"), (json!({"format": "H264"}), "H264"), (json!({}), "unknown"), (json!({"format": 1}), "unknown")] {
+            assert_eq!(Format::of(&header), Format::Unsupported(name.into()));
+        }
+        assert_eq!(error_text(&json!({"format": "error", "error": "Decoder unavailable"})), "Decoder unavailable");
+        assert_eq!(error_text(&json!({"format": "error", "error": ""})), "Chromium video error");
+    }
 
     #[test]
     fn missing_reference_burst_requests_one_reset_and_permits_a_later_retry() {

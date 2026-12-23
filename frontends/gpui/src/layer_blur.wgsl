@@ -1,12 +1,11 @@
 // Full-resolution separable 5-tap Gaussian blur pass over `region` (horizontal
-// then vertical), matching Godot's `tab_scatter_2d.gdshader` normalized 1D
-// weights, half-radius physical-pixel spacing and smoothstep(0.45, 1.25,
+// then vertical), half-radius physical-pixel spacing and smoothstep(0.45, 1.25,
 // depth_blur) ramp against the sharp sample.
 //
-// Godot draws the sheet as its own quad, so this pass only reads and writes the
-// sheet (`clip`): taps outside it read zero, taps inside clamp to its edge
-// texels, and output pixels whose own sample is outside it stay transparent.
-// The capture texture beside the sheet (overflowing panes, other layers) never
+// Graffitty draws the sheet as its own quad, so this pass only reads and writes
+// the sheet (`clip`): taps outside it read zero, taps inside clamp to its edge
+// texels, and output pixels whose own sample is outside it stay transparent. The
+// capture texture beside the sheet (overflowing panes, other layers) never
 // bleeds in, and no blur halo spreads past a zoomed-out sheet's edge.
 
 struct Params {

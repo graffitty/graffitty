@@ -6,7 +6,6 @@ mod failure;
 mod key;
 mod stream_pause;
 pub(crate) use stream_pause::Stream;
-pub(crate) mod strip_replay;
 
 fn modifiers(m: Modifiers) -> u8 {
     u8::from(m.alt) + 2 * u8::from(m.control) + 4 * u8::from(m.platform) + 8 * u8::from(m.shift)
@@ -83,6 +82,30 @@ fn editing_command(k: &Keystroke) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Computes `(visible_bounds, corner_radii)` for a browser page's `paint_image` where
+/// `image_bounds` is the full page rect and `clip` is `(pane_bounds, radius)`.
+/// Only corners of `visible_bounds` that meet `pane_bounds`'s corners get
+/// rounded (bottom corners under the toolbar), without cropping the top of the page.
+pub(crate) fn clip_to_pane(
+    image_bounds: Bounds<Pixels>,
+    clip: (Bounds<Pixels>, Pixels),
+) -> (Bounds<Pixels>, gpui::Corners<Pixels>) {
+    let visible = image_bounds.intersect(&clip.0);
+    let r = clip.1;
+    let touches = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= 1.;
+    let touches_top = touches(visible.origin.y, clip.0.origin.y);
+    let touches_bottom = touches(visible.bottom(), clip.0.bottom());
+    let touches_left = touches(visible.origin.x, clip.0.origin.x);
+    let touches_right = touches(visible.right(), clip.0.right());
+    let corners = gpui::Corners {
+        top_left: if touches_top && touches_left { r } else { px(0.) },
+        top_right: if touches_top && touches_right { r } else { px(0.) },
+        bottom_right: if touches_bottom && touches_right { r } else { px(0.) },
+        bottom_left: if touches_bottom && touches_left { r } else { px(0.) },
+    };
+    (visible, corners)
 }
 
 impl Desktop {
@@ -181,9 +204,11 @@ impl Desktop {
         }
         let focus = self.focus.clone();
         let entity = cx.entity();
+        // Like a terminal, a page leaves a phone's keyboard to its button: the
+        // page keeps the focus while links and other buttons are tapped.
         Some(
             canvas(|_, _, _| (), move |bounds, (), window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity).raises_keyboard(false), cx);
             })
             .absolute()
             .size_full()
@@ -217,8 +242,6 @@ impl Desktop {
             gpu_override.or_else(|| self.gpu.picture(id, pane))
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = pane;
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let gpu: Option<(f32, f32, AnyElement)> = if stale { None } else { gpu_override };
         let Some((width, height, picture)) = gpu.or_else(|| {
             if stale {
@@ -240,6 +263,7 @@ impl Desktop {
                         img(image.clone())
                             .size_full()
                             .object_fit(ObjectFit::Contain)
+                            .rounded_b(pane.1)
                             .into_any_element(),
                     )
                 }
@@ -254,8 +278,9 @@ impl Desktop {
                     canvas(
                         |_, _, _| (),
                         move |rect, _, window, _| {
+                            let (visible, corners) = clip_to_pane(rect, pane);
                             if window
-                                .paint_image(rect, rect, Default::default(), image.clone(), 0, false)
+                                .paint_image(visible, rect, corners, image.clone(), 0, false)
                                 .is_ok()
                             {
                                 bounds.set(Some(rect));
@@ -353,6 +378,11 @@ impl Desktop {
                         if button != MouseButton::Left {
                             ui.click_pane(id, cx);
                             ui.focus.focus(window, cx);
+                            // Keep the press from panes behind, but still let it pan the workspace.
+                            if ui.on_canvas(e.position, window) && !ui.switching_camera() {
+                                ui.pan = Some((button, e.position));
+                            }
+                            cx.stop_propagation();
                         }
                         ui.address = Default::default();
                         ui.find.focused = None;
@@ -397,12 +427,11 @@ impl Desktop {
                         if !ui.browser_input.holds(id, bit) {
                             return;
                         }
-                        let (x, y) = if e.position == crate::direct_touch::abandoned() {
+                        let canceled = e.position == crate::direct_touch::abandoned();
+                        if canceled {
                             ui.browser_motion.remove(&id);
-                            (-1., -1.)
-                        } else {
-                            coords(ui.unproject_wall(e.position))
-                        };
+                        }
+                        let (x, y) = if canceled { OUTSIDE_PAGE } else { coords(ui.unproject_wall(e.position)) };
                         ui.browser_input.button(id, bit, false, (x, y));
                         let mods=modifiers(ui.touch.pointer_modifiers(e.modifiers,true));
                         let r = ui.flush_browser_motion(id).and_then(|_| {
@@ -434,6 +463,9 @@ impl Desktop {
         }))
     }
 }
+
+/// Where a canceled press is released: outside the viewport, so no link is clicked.
+const OUTSIDE_PAGE: (f32, f32) = (-1., -1.);
 
 /// Canonical non-empty, non-zero page identifier from Chromium chrome-state.
 fn page_id_value(value: &Value) -> Option<String> {
@@ -526,7 +558,7 @@ mod wheel_tests {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px};
 
     #[test]
-    fn wheels_trackpads_and_fingers_scroll_like_godot() {
+    fn wheels_trackpads_and_fingers_scroll_like_reference() {
         let notch = ScrollEvent { delta: ScrollDelta::Lines(point(0., 1.5)), ..Default::default() };
         assert_eq!(wheel_delta(&notch, [2., 2.]), [-0., -120.]);
         let trackpad = ScrollEvent { delta: ScrollDelta::Pixels(point(px(3.), px(-4.))), ..Default::default() };
@@ -747,6 +779,83 @@ pub struct Address {
     suggestions: Vec<(String, String)>,
     suggestion: Option<usize>,
     query: u64,
+}
+
+impl Address {
+    /// Whether `query` is still the latest question from pane `id`'s field.
+    fn asks(&self, id: u64, query: u64) -> bool {
+        self.query == query && self.pane == Some(id)
+    }
+
+    /// Lists the answer to `query`, unless the text changed or the field closed since.
+    fn answered(&mut self, id: u64, query: u64, rows: impl FnOnce() -> Vec<(String, String)>) -> bool {
+        if !self.asks(id, query) {
+            return false;
+        }
+        self.suggestions = rows();
+        self.suggestion = None;
+        true
+    }
+
+    /// Up and Down go around the list; the first press starts at its near end.
+    fn step_suggestion(&mut self, forward: bool) {
+        let rows = self.suggestions.len();
+        if rows == 0 {
+            return;
+        }
+        self.suggestion = Some(match self.suggestion {
+            Some(i) if forward => (i + 1) % rows,
+            Some(i) => (i + rows - 1) % rows,
+            None if forward => 0,
+            None => rows - 1,
+        });
+    }
+
+    fn hide_suggestions(&mut self) {
+        self.query += 1;
+        self.suggestions.clear();
+        self.suggestion = None;
+    }
+}
+
+#[cfg(test)]
+mod address_list_tests {
+    use super::Address;
+
+    fn rows(n: usize) -> Vec<(String, String)> {
+        (0..n).map(|i| (format!("https://example.com/{i}"), format!("Page {i}"))).collect()
+    }
+
+    #[test]
+    fn an_answer_to_an_older_text_is_ignored() {
+        let mut address = Address { pane: Some(1), query: 4, ..Default::default() };
+        assert!(!address.answered(1, 3, || rows(2)), "the text changed since");
+        assert!(!address.answered(2, 4, || rows(2)), "another pane's field");
+        assert!(address.suggestions.is_empty());
+        address.suggestion = Some(1);
+        assert!(address.answered(1, 4, || rows(2)));
+        assert_eq!((address.suggestions.len(), address.suggestion), (2, None));
+        // Escape hides the list; an answer still on its way must not reopen it.
+        address.hide_suggestions();
+        assert!(!address.answered(1, 4, || rows(2)));
+        assert!(address.suggestions.is_empty());
+        address = Default::default();
+        assert!(!address.answered(1, 0, || rows(2)), "the field closed");
+    }
+
+    #[test]
+    fn up_and_down_go_around_the_list() {
+        let mut address = Address { suggestions: rows(3), ..Default::default() };
+        let mut walk = |forward| { address.step_suggestion(forward); address.suggestion };
+        assert_eq!([true, true, true, true].map(&mut walk), [Some(0), Some(1), Some(2), Some(0)]);
+        assert_eq!([false, false].map(&mut walk), [Some(2), Some(1)]);
+        address.suggestion = None;
+        address.step_suggestion(false);
+        assert_eq!(address.suggestion, Some(2), "Up starts at the last row");
+        let mut empty = Address::default();
+        empty.step_suggestion(true);
+        assert_eq!(empty.suggestion, None);
+    }
 }
 
 /// A pressed Chromium page tab: a drag once the pointer moves 6 pt.
@@ -1019,7 +1128,7 @@ impl Desktop {
         if matches!(action, "tab-new" | "tab-navigate") {
             self.browser_notice.remove(&id);
         }
-        // RemoteChromiumSession.gd: grant foreground activation to Chrome's PID
+        // RemoteChromiumSession: grant foreground activation to Chrome's PID
         // before handing off to a native Windows Chrome window.
         #[cfg(target_os = "windows")]
         if action == "chrome-native"
@@ -1346,12 +1455,7 @@ impl Desktop {
             "escape" => self.address = Default::default(),
             "down" | "up" if rows > 0 => {
                 let forward = k.key == "down";
-                self.address.suggestion = Some(match self.address.suggestion {
-                    Some(i) if forward => (i + 1) % rows,
-                    Some(i) => (i + rows - 1) % rows,
-                    None if forward => 0,
-                    None => rows - 1,
-                });
+                self.address.step_suggestion(forward);
             }
             "enter" if let Some(i) = self.address.suggestion => self.accept_suggestion(id, i, cx)?,
             // ChromiumChrome: empty text keeps the field focused.
@@ -1498,9 +1602,7 @@ impl Desktop {
     }
 
     fn hide_suggestions(&mut self) {
-        self.address.query += 1;
-        self.address.suggestions.clear();
-        self.address.suggestion = None;
+        self.address.hide_suggestions();
     }
 
     /// ChromiumChrome._query_history: ask the page's profile 80 ms after the
@@ -1511,7 +1613,7 @@ impl Desktop {
         cx.spawn(async move |ui, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
             let _ = ui.update(cx, |ui, cx| {
-                if ui.address.query != query || ui.address.pane != Some(id) {
+                if !ui.address.asks(id, query) {
                     return;
                 }
                 let text = ui.address.field.text.clone();
@@ -1527,12 +1629,9 @@ impl Desktop {
                     std::time::Duration::from_secs(3),
                     cx,
                     move |ui, result, cx| {
-                        if ui.address.query != query || ui.address.pane != Some(id) {
-                            return;
+                        if ui.address.answered(id, query, || result.map(|r| suggestions(&r)).unwrap_or_default()) {
+                            cx.notify();
                         }
-                        ui.address.suggestions = result.map(|r| suggestions(&r)).unwrap_or_default();
-                        ui.address.suggestion = None;
-                        cx.notify();
                     },
                 );
                 if request.is_err() {
@@ -1597,10 +1696,10 @@ impl Desktop {
         }
     }
 
-    /// Godot's ChromiumChrome: a tab strip with the tab-list menu, connected
-    /// tabs and a new-tab button, then Back, Forward, Reload, the address
-    /// field, Open in Chrome and More options. Sizes are sheet
-    /// points, scaled with the pane like Godot's chrome.
+    /// ChromiumChrome: a tab strip with the tab-list menu, connected tabs
+    /// and a new-tab button, then Back, Forward, Reload, the address field,
+    /// Open in Chrome and More options. Sizes are sheet points, scaled with
+    /// the pane.
     pub fn browser_bar(&self, id: u64, width: f32, scale: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let owner = self.strip_owner;
         let s = |v: f32| px(v * scale);
@@ -1615,8 +1714,8 @@ impl Desktop {
                 .unwrap_or_else(|| div().into_any_element())
         };
         let sheet_width = width / scale;
-        // Godot TabStrip: 8 pt margins, the 28 pt menu button and an 8 pt gap
-        // before the tabs, then an 8 pt gap and the 28 pt new-tab button.
+        // TabStrip: 8 pt margins, the 28 pt menu button and an 8 pt gap before
+        // the tabs, then an 8 pt gap and the 28 pt new-tab button.
         let available = (sheet_width - 16. - 36. - 36.).max(0.);
         let now = std::time::Instant::now();
         // TabStrip.commit_drag: a dropped order shows until Chromium reports it.
@@ -1742,7 +1841,7 @@ impl Desktop {
                     .id(("page-menu", id))
                     .role(Role::Button)
                     .aria_label(self.label("Show all tabs"))
-                    // Godot TabStripNavigation: the action name is not expanded.
+                    // TabStripNavigation: the action name is not expanded.
                     .tooltip(hint(format!("{} (:ShowAllTabs)", self.label("Show all tabs"))))
                     .absolute()
                     .left(s(8.))
@@ -1918,10 +2017,6 @@ impl Desktop {
                         })),
             );
         }
-        let close_probe = cx.try_global::<smoke::BrowserCloseProbe>()
-            .filter(|probe| probe.owner == owner && probe.pane == id)
-            .filter(|_| !browser_tabs::with_strip(owner, id, |strip| strip.active(now)))
-            .map(|probe| probe.page);
         // The dragged tab paints last, over the others.
         let mut painted = order.clone();
         painted.sort_by_key(|&i| drag.is_some_and(|d| pages[i]["id"].as_u64() == Some(d.page)));
@@ -1948,16 +2043,6 @@ impl Desktop {
                 tab_body(snapshot, width, width, Some(group.clone()), cx)
                     .id(group.clone())
                     .when(dragged, |d| d.occlude())
-                    .when(index == 0 && cx.has_global::<strip_replay::Target>(), |d| d.child(
-                        canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                            if let Some(target) = cx.try_global::<strip_replay::Target>()
-                                && target.owner == owner && target.pane == id && target.page == page_id
-                                && window.content_mask().bounds.contains(&bounds.center())
-                            {
-                                target.bounds.set(Some(bounds));
-                            }
-                        }).absolute().inset_0()
-                    ))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
                         // TabStrip._tab_input: the press selects the tab, so a
                         // dragged tab is the selected one.
@@ -1983,7 +2068,7 @@ impl Desktop {
                             drop: visual_slot,
                         });
                     }))
-                    // Godot ChromiumTabStrip._update_icon: title, then URL.
+                    // ChromiumTabStrip._update_icon: title, then URL.
                     .tooltip(hint(format!("{}\n{}",
                         page["title"].as_str().map_or_else(|| self.label("New tab"), str::to_owned),
                         page["url"].as_str().unwrap_or_default())))
@@ -2010,16 +2095,6 @@ impl Desktop {
                     .active(|d| d.bg(gpui::white().opacity(0.16)))
                             .when(!shows_close, |d| d.opacity(0.).group_hover(group.clone(), |d| d.opacity(1.)))
                             .child(icon("close", 1., cx))
-                            .when(close_probe == Some(page_id), |d| d.child(
-                                canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                                    if let Some(probe) = cx.try_global::<smoke::BrowserCloseProbe>()
-                                        && (probe.owner, probe.pane, probe.page) == (owner, id, page_id)
-                                        && window.content_mask().bounds.contains(&bounds.center())
-                                    {
-                                        probe.bounds.set(Some(bounds));
-                                    }
-                                }).absolute().inset_0()
-                            ))
                             // The × is its own button: no select, no drag.
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |ui, _, _, cx| {
@@ -2079,8 +2154,8 @@ impl Desktop {
                 .role(Role::Button)
                 .aria_label(self.label("New tab"))
                 .absolute()
-                // Godot TabStrip.place_plus: a 32 pt round action half an
-                // action gap after the last tab.
+                // TabStrip.place_plus: a 32 pt round action half an action gap
+                // after the last tab.
                 .left(s(tabs_left + plus_edge - 3. + 5.))
                 .top(s(9.))
                 .size(s(32.))
@@ -2268,11 +2343,6 @@ impl Desktop {
                     cx.notify();
                 }
             }));
-        let info_open = self.browser_info_open(id);
-        let info_text = self.browser_info_text(id);
-        // ChromiumChrome.info autowraps: the chrome grows a line at a time.
-        let lines = if info_open { info_lines(&info_text, (width - 16. * scale).max(1.), 11. * scale, window) } else { 1 };
-        INFO_LINES.with_borrow_mut(|known| known.insert(id, lines));
         let nav = div()
             .flex()
             .flex_none()
@@ -2307,29 +2377,37 @@ impl Desktop {
                     ui.open_browser_toolbar_menu(id, point(at.x, at.y + px(14. * scale)), cx);
                     cx.stop_propagation();
                 })));
-        let mut bar = div().flex().flex_col().flex_none().w_full().child(strip).child(nav);
-        if info_open {
-            // WorkspacePane.gd: texture.offset_top stays fixed at 84; the info
-            // line draws over the top of the page without resizing Chromium.
-            bar = bar.child(div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(s(STRIP_HEIGHT + NAVIGATION_HEIGHT + 2.))
-                .h(s(INFO_HEIGHT * lines as f32))
-                .bg(rgb(TOOLBAR))
-                .px(s(8.))
-                .text_size(s(11.))
-                .line_height(s(INFO_HEIGHT))
-                .text_color(rgb(0xd9e1ef))
-                .whitespace_normal()
-                .overflow_hidden()
-                .child(info_text));
-        }
-        bar
+        div().flex().flex_col().flex_none().w_full().child(strip).child(nav)
     }
 
-    /// Godot's primary_page_id: the first page this session reported.
+    /// The line under the address field, `top` px below the pane's top. The pane
+    /// draws it after the page: it covers the page without resizing Chromium.
+    pub fn browser_info_line(&self, id: u64, top: f32, width: f32, scale: f32, window: &Window) -> Option<Stateful<Div>> {
+        if !self.browser_info_open(id) {
+            return None;
+        }
+        let s = |v: f32| px(v * scale);
+        let text = self.browser_info_text(id);
+        // ChromiumChrome.info autowraps: it grows a line at a time.
+        let lines = info_lines(&text, (width - 16. * scale).max(1.), 11. * scale, window);
+        Some(div()
+            .id(("browser-info", id))
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(top))
+            .h(s(INFO_HEIGHT * lines as f32))
+            .bg(rgb(TOOLBAR))
+            .px(s(8.))
+            .text_size(s(11.))
+            .line_height(s(INFO_HEIGHT))
+            .text_color(rgb(0xd9e1ef))
+            .whitespace_normal()
+            .overflow_hidden()
+            .child(text))
+    }
+
+    /// primary_page_id: the first page this session reported.
     fn browser_primary(&self, id: u64) -> i64 {
         let current = self.pane_meta(id)["state"]["chromiumId"].as_i64().unwrap_or(-1);
         let mut primary = self.browser_primary.borrow_mut();
@@ -2372,7 +2450,7 @@ impl Desktop {
         self.browser_info_summary(id)
     }
 
-    /// Godot's info line: presentation, session and agent tab, sandbox state.
+    /// The info line: presentation, session and agent tab, sandbox state.
     fn browser_info_summary(&self, id: u64) -> String {
         let state = &self.pane_meta(id)["state"];
         let mode = self.label(if state["nativeVisible"] == true { "Native window open" } else { "Embedded" });
@@ -2387,7 +2465,7 @@ impl Desktop {
     }
 
     /// The chrome above the page, in sheet points: strip, navigation row,
-    /// and Godot's 2 pt gap before the page (info line overlays the page).
+    /// and the 2 pt gap before the page (info line overlays the page).
     pub fn browser_chrome_height(&self, _id: u64) -> f32 {
         STRIP_HEIGHT + NAVIGATION_HEIGHT + 2.
     }
@@ -2447,11 +2525,6 @@ mod page_size_tests {
     }
 }
 
-thread_local! {
-    /// Each pane's info line count at its last layout.
-    static INFO_LINES: std::cell::RefCell<BTreeMap<u64, usize>> = Default::default();
-}
-
 /// The lines `text` wraps to (Label's AUTOWRAP_WORD_SMART) in `width`.
 fn info_lines(text: &str, width: f32, size: f32, window: &Window) -> usize {
     let run = TextRun { len: text.len(), font: window.text_style().font(), color: rgb(0xd9e1ef).into(), background_color: None, underline: None, strikethrough: None };
@@ -2470,10 +2543,10 @@ const INFO_HEIGHT: f32 = 16.;
 const FONT_SIZE: f32 = 13.;
 const FIELD_LINE_RATIO: f32 = 1.4;
 const ADDRESS_PADDING: f32 = 6.;
-/// Godot's disabled icon modulation over the toolbar, as measured.
+/// The disabled icon modulation over the toolbar, as measured.
 const DISABLED_ICON: f32 = 0.41;
 
-/// A Godot tooltip: shown after Godot's default 0.5 s, GPUI's own delay.
+/// A tooltip shown after 0.5 s, GPUI's own delay.
 pub(super) fn hint(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     move |_, cx| cx.new(|_| status::Hint(text.clone())).into()
 }
@@ -2482,7 +2555,7 @@ fn chrome_ink() -> graffitty_mods::Color {
     graffitty_mods::Color { r: 0xd9 as f32 / 255., g: 0xe1 as f32 / 255., b: 0xef as f32 / 255., a: 1. }
 }
 
-/// Godot ChromiumChrome.icon: 16 pt outline icons, 1.4 pt round strokes.
+/// ChromiumChrome.icon: 16 pt outline icons, 1.4 pt round strokes.
 fn chrome_icon(kind: &str) -> String {
     let path = match kind {
         "plus" => r#"<path d="M8 3v10M3 8h10"/>"#,
@@ -2518,9 +2591,9 @@ fn error_text(error: &Value) -> String {
     }
 }
 
-/// The info-line notice Godot shows for `action` failing with an error:
-/// navigation reports its error, a new tab that never became ready asks to
-/// try again. Other commands report through the messages panel.
+/// The info-line notice Graffitty shows for `action` failing with an
+/// error: navigation reports its error, a new tab that never became ready
+/// asks to try again. Other commands report through the messages panel.
 fn notice_for(action: &str) -> impl Fn(&anyhow::Error) -> Option<String> + 'static {
     let action = action.to_owned();
     move |error| match action.as_str() {
@@ -2539,7 +2612,7 @@ mod notice_tests {
     use serde_json::json;
 
     #[test]
-    fn failed_navigation_and_new_tabs_show_godot_notices() {
+    fn failed_navigation_and_new_tabs_show_reference_notices() {
         assert_eq!(error_text(&json!({"message": "Blocked scheme"})), "Blocked scheme");
         assert_eq!(error_text(&json!({})), "Chromium could not open the address");
         assert_eq!(error_text(&json!("Bad URL")), "Bad URL");
@@ -2569,7 +2642,7 @@ mod suggestion_tests {
     }
 
     #[test]
-    fn suggestions_show_title_then_url_like_godot() {
+    fn suggestions_show_title_then_url_like_reference() {
         let rows = super::suggestions(&json!({"matches": [
             {"url": "https://example.com/", "title": " Example "},
             {"url": "https://bare.example/", "title": ""},
@@ -2662,7 +2735,7 @@ mod page_drag_tests {
         };
         use std::time::{Duration, Instant};
 
-        // Mirrors browser_bar() at sheet_width = 550 pt (chromium_tab_overflow_smoke.gd).
+        // Mirrors browser_bar() at sheet_width = 550 pt.
         let sheet_width = 550.;
         let tabs_left = 44.;
         let available = sheet_width - 16. - 36. - 36.;
@@ -3092,8 +3165,7 @@ mod page_drag_tests {
         }
     }
 
-    /// Mirrors `tab_placement_test.gd::test_chromium_swaps_at_half_overlap_from_any_grab_point`
-    /// through the GPUI `PageDrag` adapter across grab points and sheet scales.
+    /// Through the GPUI `PageDrag` adapter across grab points and sheet scales.
     #[test]
     fn page_drag_swaps_at_half_overlap_from_any_grab_point() {
         use gpui::{MouseButton, point, px};
@@ -3155,8 +3227,8 @@ fn show_native_button(
         && state["error"].as_str().is_none_or(str::is_empty)
 }
 
-/// Godot's _fit_navigation: buttons leave, least needed first, so the
-/// address field (at least 100 pt) stays inside a narrow pane.
+/// _fit_navigation: buttons leave, least needed first, so the address
+/// field (at least 100 pt) stays inside a narrow pane.
 fn fit_navigation(native: bool, sheet_width: f32) -> [bool; 5] {
     let mut shown = [native, true, true, true, true]; // native, forward, back, reload, menu
     for step in 0..shown.len() {

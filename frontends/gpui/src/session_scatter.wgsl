@@ -59,8 +59,8 @@ fn piece_vertex(v: Piece) -> Out {
     return out;
 }
 
-// cell_shatter.gdshader sample_piece: never borrow a neighbouring run's ink.
-// `at` and `bounds` are in texels.
+// cell_shatter sample_piece: never borrow a neighbouring run's ink. `at` and
+// `bounds` are in texels.
 fn sample_piece(at: vec2<f32>, bounds: vec4<f32>, chunked: bool) -> vec4<f32> {
     var uv = at;
     if (chunked) {

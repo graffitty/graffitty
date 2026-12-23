@@ -1,8 +1,6 @@
 use graffitty_platform::process_cwd;
 use graffitty_graph_protocol::{Client as GraphClient, read_message, MAX_REQUEST, MAX_MESSAGE};
 use graffitty_session_transport::local_json as transport;
-#[cfg(any(windows, target_os = "linux", test))]
-mod gpu_startup;
 mod remote;
 mod put;
 mod navigator;
@@ -45,7 +43,6 @@ mod secrets;
 
 use options::{App, GuiApp, NodeCommand, WorkspaceCommand};
 use serde_json::{Value, json};
-use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -238,58 +235,6 @@ fn mcp() -> io::Result<()> {
     Ok(())
 }
 
-fn startup_pack(pack: PathBuf) -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.as_ref().map(|p| p.join(".config")));
-    let Some(config) = config else {
-        return Ok(pack);
-    };
-    let settings = config.join("graffitty/override.cfg");
-    if !settings.is_file() {
-        return Ok(pack);
-    }
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(|p| p.join(".cache")))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Cannot locate startup cache"))?;
-    let pack = pack.canonicalize()?;
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    pack.hash(&mut hash);
-    settings.hash(&mut hash);
-    let directory = cache
-        .join("graffitty/startup")
-        .join(format!("{:016x}", hash.finish()));
-    std::fs::create_dir_all(&directory)?;
-    for (name, target) in [("terminal.pck", &pack), ("override.cfg", &settings)] {
-        let link = directory.join(name);
-        if std::fs::read_link(&link).ok().as_ref() == Some(target) {
-            continue;
-        }
-        // Never replace an unrelated regular file in the cache.
-        if link.symlink_metadata().is_ok() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("Unexpected startup cache entry: {}", link.display()),
-            ));
-        }
-        match platform::symlink_file(target, &link) {
-            Ok(()) => (),
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists
-                    && std::fs::read_link(&link).ok().as_ref() == Some(target) =>
-            {
-                ()
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(directory.join("terminal.pck"))
-}
-
 fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
     if let Some(cwd) = cwd {
         let path = match std::fs::canonicalize(&cwd) {
@@ -303,8 +248,7 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
         };
         args.push(format!("--cwd={}", path.display()));
     }
-    // Find the bundle from the executable's path. Development builds
-    // live in `dist/bin/` and packaged builds in `tools/`.
+    // Find the bundle from the executable's path; packaged builds live in `tools/`.
     //
     // Follow symlinks such as `~/.local/bin/gft` into the installed bundle.
     // Keep the launch path when the executable is a regular file.
@@ -316,124 +260,34 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
         Err(e) => return e,
     };
     let parent = exe.parent().unwrap();
-    let bundled = parent.file_name().is_some_and(|name| name == "MacOS")
-        && parent.join("GraffittyRuntime").is_file();
-    let root = if bundled {
-        parent.parent().unwrap().join("Resources/graffitty")
-    } else if parent.ends_with("dist/bin") {
-        parent.parent().unwrap().parent().unwrap().to_path_buf()
-    } else {
-        parent.parent().unwrap().to_path_buf()
-    };
-    #[cfg(target_os = "macos")]
-    if parent.ends_with("Contents/Resources/graffitty/tools") {
-        let macos = root.parent().unwrap().parent().unwrap().join("MacOS");
-        let entry = macos.join("Graffitty");
-        if entry.is_file() && !macos.join("GraffittyRuntime").exists() {
-            return Process::new(entry)
-                .env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
-                .args(args).exec();
-        }
+    let directory = std::env::current_dir().unwrap_or_else(|_| parent.to_path_buf());
+    if let Some(app) = bundled_app(parent) {
+        let mut command = Process::new(app);
+        #[cfg(target_os = "linux")]
+        graffitty_platform::process_env::sanitize_gui_loader(&mut command);
+        return command.env("GRAFFITTY_INITIAL_PWD", directory).args(args).exec();
     }
-    // Packaged shortcuts and CLI launches use the same supervised entry point.
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let entry = root.join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
-        if entry.is_file() {
-            let mut command = Process::new(entry);
-            #[cfg(target_os = "linux")]
-            graffitty_platform::process_env::sanitize_gui_loader(&mut command);
-            return command.env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
-                .arg("--").args(args).exec();
-        }
-    }
-    // Development installs are real binaries in ~/.local/bin. Keep their
-    // source checkout discoverable without changing the caller's PATH.
-    let root = if !root.join("frontends/godot/project/project.godot").is_file()
-        && !root.join("project.godot").is_file()
-        && !root.join("terminal.pck").is_file()
-        && !bundled
-    {
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-        if checkout.join("frontends/godot/project/project.godot").is_file() && checkout.join("mise.toml").is_file() {
-            checkout.to_path_buf()
-        } else { root }
-    } else { root };
-    let project = if root.join("frontends/godot/project/project.godot").is_file() {
-        root.join("frontends/godot/project")
-    } else { root.clone() };
-    #[cfg(windows)]
-    if project.join("project.godot").is_file() {
-        let godot = std::env::var_os("GRAFFITTY_GODOT").unwrap_or_else(|| "godot.exe".into());
-        return Process::new(godot).arg("--path").arg(&project).arg("res://scenes/terminal.tscn").arg("--").args(args).exec();
-    }
-    if project.join("project.godot").is_file() && root.join("mise.toml").is_file() {
+    // A development build opens the app from the source checkout it came from.
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    if checkout.join("frontends/gpui/Cargo.toml").is_file() && checkout.join("mise.toml").is_file() {
         let mut dev = Process::new("mise");
         #[cfg(target_os = "linux")]
         graffitty_platform::process_env::sanitize_gui_loader(&mut dev);
         return dev
-            .env("GRAFFITTY_INITIAL_PWD", std::env::current_dir().unwrap_or_else(|_| root.clone()))
-            .arg("--cd").arg(&root).args(["run", "dev", "--"]).args(args).exec();
+            .env("GRAFFITTY_INITIAL_PWD", directory)
+            .arg("--cd").arg(checkout).args(["run", "dev", "--"]).args(args).exec();
     }
-    let pack = root.join("terminal.pck");
-    if !pack.is_file() {
-        return io::Error::new(
-            io::ErrorKind::NotFound,
-            "Cannot find a source checkout or terminal.pck; run mise run dev to install the development launcher",
-        );
-    }
-    let godot = std::env::var_os("GRAFFITTY_GODOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if bundled {
-                parent.join("GraffittyRuntime")
-            } else if root.join("../../MacOS/GraffittyRuntime").is_file() {
-                root.join("../../MacOS/GraffittyRuntime")
-            } else if cfg!(target_os = "macos") {
-                PathBuf::from("/Applications/Godot.app/Contents/MacOS/Godot")
-            } else {
-                PathBuf::from("godot")
-            }
-        });
-    let packaged_runtime = bundled || root.join("../../MacOS/GraffittyRuntime").is_file();
-    let pack = match if packaged_runtime { Ok(pack) } else { startup_pack(pack) } {
-        Ok(path) => path,
-        Err(error) => return error,
+    io::Error::new(io::ErrorKind::NotFound, "Cannot find the Graffitty app beside gft or a source checkout")
+}
+
+/// The app that ships with the `gft` in `tools`, its bundle's tools folder.
+pub(crate) fn bundled_app(tools: &Path) -> Option<PathBuf> {
+    let app = if cfg!(target_os = "macos") {
+        tools.join("../../../MacOS/Graffitty")
+    } else {
+        tools.join("..").join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" })
     };
-    let mut command = Process::new(godot);
-    #[cfg(target_os = "linux")]
-    graffitty_platform::process_env::sanitize_gui_loader(&mut command);
-    let mut initial_directory = std::env::current_dir().unwrap_or_else(|_| root.clone());
-    #[cfg(target_os = "macos")]
-    if packaged_runtime {
-        // LaunchServices starts Finder/Dock apps at / with a system-only PATH.
-        // Keep a CLI caller's directory and PATH priority; explicit --cwd is
-        // still passed to the frontend and takes precedence over this default.
-        if bundled && initial_directory == Path::new("/") {
-            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_dir()) {
-                initial_directory = home;
-            }
-        }
-        let mut paths: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-        let home_bin = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
-        for path in home_bin.into_iter().chain([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]) {
-            if !paths.contains(&path) { paths.push(path); }
-        }
-        if let Ok(path) = std::env::join_paths(paths) { command.env("PATH", path); }
-    }
-    command.env("GRAFFITTY_INITIAL_PWD", initial_directory).current_dir(&root);
-    if !packaged_runtime {
-        command.arg("--path").arg(&root);
-    }
-    // DiagnosticService appends and rotates the shared log. Godot truncates
-    // --log-file before a secondary launch can hand off to the running app.
-    if !packaged_runtime {
-        command.arg("--main-pack").arg(pack);
-    }
-    command
-        .arg("--")
-        .args(args)
-        .exec()
+    app.is_file().then_some(app)
 }
 
 fn installer_exit(command: &str, result: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
@@ -469,17 +323,6 @@ fn main() -> ExitCode {
         && group == "agent" && action == "run" && provider == "agy" && !args.is_empty()
     {
         return agy::run(args);
-    }
-    #[cfg(any(windows, target_os = "linux"))]
-    if argv.get(1).is_some_and(|arg| arg == "internal") && argv.get(2).is_some_and(|arg| arg == "gpu-start") {
-        let result = std::env::current_exe().and_then(|exe| {
-            let root = exe.parent().and_then(Path::parent).ok_or_else(|| io::Error::other("Missing bundle directory"))?;
-            gpu_startup::launch(root, &argv[3..])
-        });
-        match result {
-            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-            Err(error) => { eprintln!("GPU startup: {error}"); return ExitCode::FAILURE; }
-        }
     }
     if argv.get(1).is_some_and(|arg| arg == "--power-state" || arg == "--power-monitor") {
         return integration::exit(power_monitor::run(argv[1] == "--power-monitor"));
@@ -636,7 +479,7 @@ fn main() -> ExitCode {
         },
         WorkspaceCommand::World(args) => match args.command {
             options::WorldCommand::Install(args) => {
-                installer_exit("gft world install", installer::world_install(&args.id, args.version.as_deref()))
+                installer_exit("gft world install", installer::world_install(&args.id))
             }
         },
         WorkspaceCommand::Mcp => match mcp() {

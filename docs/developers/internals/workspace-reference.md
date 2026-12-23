@@ -44,12 +44,7 @@ Recompute screen positions and blink visibility when drawing.
    Use the navigation scale to decide when the compact header appears.
 
 Run `cargo test -p graffitty-scene-core -p graffitty-workspace-renderer -p graffitty-terminal-core` for
-portable rules. The Godot workspace smoke test starts in Flat 3D so it can
-verify switching to Flat 2D as well.
-
-```sh
-godot --headless --path frontends/godot/project --script tests/workspace_updates_smoke.gd -- --plugin=flat-3d
-```
+portable rules.
 
 ## Window and pane geometry
 
@@ -97,8 +92,7 @@ that lands on Main View with a new area for this window does the same: it
 claims on its first frame, holds until that claim's `layout_applied`, then
 animates the camera over the reflowed workspace. The camera starts with the
 focused pane's top-left where the held frame showed it, at the same scale;
-the held frame follows it at one scale and fades out, so glyphs never stretch
-(`FitReflowTransition.gd`). The
+the held frame follows it at one scale and fades out, so glyphs never stretch. The
 shared form lives in
 `crates/protocol/src/layout.rs`.
 
@@ -176,15 +170,6 @@ Every send and retry replays them on the owner's current layout.
   latest layout. A divider whose tiles name a pane the owner closed ends
   the drag and says so.
 
-## World author opt-in
-
-`TerminalSpace.tscn` supplies tiling, Main framing, stashes, and drag previews.
-Basic kits do not install it automatically; a world opts in by including it.
-Other worlds return `unsupported_layout`.
-
-See [World UI API](../worlds-and-plugins/world-controls-api.md#optional-complete-terminal-space).
-Configure spacing under [tiling defaults](../../customize/configuration-workspace.md#adjust-pane-spacing).
-
 ## Starting directories
 
 Use the first available directory:
@@ -239,7 +224,7 @@ gft tiling status
 | `status` | Server | The tab's shared layout: mode, split tree, focused pane, pane rectangles |
 | `layout` | Server | Change the tab's root mode/orientation; multiple choices toggle |
 | `split` | Server | Choose the next insertion direction; does not create a pane |
-| `new-window` | Server | Open a pane beside the focused one |
+| `new-window` | Server | Open a pane beside the focused one. The window that `focus` would use moves its keyboard there |
 | `move` | Server | Reinsert the focused tile beside a geometric neighbor |
 | `join-with` | Server | Group the focused tile and neighbor with opposite orientation |
 | `balance-sizes` | Server | Reset nested sibling proportions |

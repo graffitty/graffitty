@@ -1,4 +1,5 @@
-//! Keep installs alive across settings dialogs and separate from Godot packs.
+//! Keep installs alive across settings dialogs and separate from Graffitty
+//! packs.
 use graffitty_world_installer::Installer;
 use std::{
     path::PathBuf,

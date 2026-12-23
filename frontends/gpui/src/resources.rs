@@ -33,11 +33,25 @@ impl Cache {
         &self.groups
     }
 }
+/// Windows that show what whole computers use (`Desktop::system_usage`).
+#[derive(Default)]
+pub struct SystemUsageReaders(pub std::collections::HashMap<EntityId, AnyWindowHandle>);
+impl Global for SystemUsageReaders {}
+
 pub fn notify_monitors(cx: &mut App) {
     let readers = cx
         .try_global::<Monitors>()
         .map(|m| m.0.clone())
         .unwrap_or_default();
+    redraw(readers, cx);
+}
+
+pub fn notify_system_usage_readers(cx: &mut App) {
+    let readers = cx.try_global::<SystemUsageReaders>().map(|readers| readers.0.clone()).unwrap_or_default();
+    redraw(readers, cx);
+}
+
+fn redraw(readers: std::collections::HashMap<EntityId, AnyWindowHandle>, cx: &mut App) {
     for (id, handle) in readers {
         cx.notify(id);
         cx.defer(move |cx| {
@@ -128,7 +142,7 @@ pub(super) fn window_closed(id: EntityId, cx: &mut App) {
     if cx.has_global::<StaleChecks>() { cx.global_mut::<StaleChecks>().0.remove(&id); }
 }
 
-/// Per-window active Chromium resource trackers (ChromiumResourceMonitor.gd).
+/// Per-window active Chromium resource trackers.
 /// Kept alongside `Desktop::resource_samples` so `Event::Resources` clearing
 /// terminal samples does not drop Chromium snapshots.
 #[derive(Default)]
@@ -1203,7 +1217,7 @@ mod stale_tests {
         assert_eq!(localized[0].rows[0].title, "파일 뷰어");
     }
 
-    /// Covers the pure pieces of `status_strip_events_smoke.gd`'s session-rebind
+    /// Covers the pure pieces of the session-rebind
     /// monitor isolation: creating a replacement `ChromiumTracker` mints a
     /// strictly newer epoch with a clean `"starting"` snapshot, and bumping the
     /// resource revision invalidates cached `Cache::refresh` groups when samples

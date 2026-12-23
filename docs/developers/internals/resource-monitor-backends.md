@@ -26,7 +26,7 @@ close-out, full lifecycle trace, aggregate I/O, or undiscovered-memory bound is 
 
 A `/bin/sh` bootstrap joins the private cgroup before shell exec without changing
 PGIDs. Require delegated CPU/memory controllers; optionally set
-`GODOT_RESOURCE_CGROUP_PARENT`. Missing delegation reports unavailable without
+`GRAFFITTY_RESOURCE_CGROUP_PARENT`. Missing delegation reports unavailable without
 blocking terminal use. No root escalation, controller modification, or RSS fallback.
 Remove only empty groups; survivors retain their group.
 
@@ -45,17 +45,6 @@ Retain kernel commit readings after exit instead of forcing zero.
 
 ## Validation
 
-### Browser adapter
-
-```sh
-godot --headless --path frontends/godot/project --script tests/run.gd -- chromium_resource_monitor
-godot --path frontends/godot/project --script tests/chromium_resource_monitor_smoke.gd -- --shell=/bin/sh
-# Add --benchmark after -- for the macOS idle off/on/paused CPU comparison.
-```
-
-Live browser checks were exercised on macOS; Windows browser-host integration
-still needs its own runtime check. Idle browser CPU includes more than sampler cost.
-
 ### Native workload accounting
 
 ```sh
@@ -65,11 +54,10 @@ cargo test
 
 ```powershell
 cargo test --manifest-path crates/platform/resource-monitor/Cargo.toml
-cargo check --manifest-path frontends/godot/extension/Cargo.toml
 ```
 
 Recorded Windows build `10.0.26200.9278`: four integration and three shared unit
-tests passed; extension cargo check passed with Rust 1.94.0/Zig 0.15.2.
+tests passed.
 Coverage includes commit/release/peak, exited-child CPU, isolation, nested jobs,
 surviving descendants, pause/resume/reset/removal, and invalid post-spawn PIDs.
 It does not certify every Windows version or parent-job policy.

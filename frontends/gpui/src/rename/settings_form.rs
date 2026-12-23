@@ -1,5 +1,5 @@
-//! Appearance and Fonts dialogs: every field of Godot's
-//! TerminalAppearanceSettings and TerminalFontSettings, one caption per row.
+//! Appearance and Fonts dialogs: every field of TerminalAppearanceSettings
+//! and TerminalFontSettings, one caption per row.
 use super::*;
 use graffitty_client_config::config::{BackgroundSection, Color, CursorBlink, CursorShape, TerminalSection};
 
@@ -8,7 +8,7 @@ pub(super) enum Kind {
     Text,
     /// A colour as `#RRGGBB` or `#RRGGBBAA`, with a swatch.
     Color,
-    /// Godot's OptionButton: one of these names, shown capitalized.
+    /// OptionButton: one of these names, shown capitalized.
     Choice(&'static [&'static str]),
     Check,
     /// The Fonts dialog's complete JSON document.
@@ -53,7 +53,7 @@ fn row(key: &'static str, caption: &'static str, kind: Kind, value: impl Into<St
 }
 
 fn number(value: f64) -> String {
-    // Godot's String.num(value, 4).
+    // String.num(value, 4).
     let text = format!("{:.4}", value);
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
@@ -401,35 +401,6 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn replay_appearance_edit(&mut self, win: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        self.open_appearance();
-        self.editor.as_mut().unwrap().text = "#123456".into();
-        self.switch_form_field(1, win, cx);
-        self.editor.as_mut().unwrap().text = "0.4".into();
-        self.submit_editor(win, cx)?;
-        self.dismiss_editor();
-        self.focus.focus(win, cx);
-        Ok(())
-    }
-
-    /// Exercise the checkbox and Apply callbacks before the owner reply is polled.
-    pub(crate) fn smoke_pending_font(&mut self, win: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        self.open_fonts();
-        self.set_form_value(0, "true".into(), win, cx);
-        self.submit_editor(win, cx)?;
-        let Some(Editor { target: EditTarget::Form(Form { purpose: Purpose::Fonts { pending: Some(ticket), .. }, .. }), .. }) = &self.editor
-            else { anyhow::bail!("Advanced Fonts did not submit a request") };
-        let ticket = *ticket;
-        let requests = self.requests.clone();
-        self.set_form_value(0, "false".into(), win, cx);
-        self.submit_editor(win, cx)?;
-        let Some(Editor { target: EditTarget::Form(form), .. }) = &self.editor
-            else { anyhow::bail!("Fonts closed before the owner replied") };
-        anyhow::ensure!(form.advanced() && matches!(form.purpose, Purpose::Fonts { pending: Some(t), .. } if t == ticket));
-        anyhow::ensure!(self.requests == requests, "Repeated Apply sent another request");
-        Ok(())
-    }
-
     pub(super) fn form_reply(&mut self, id: u64, failure: Option<String>) -> bool {
         let failure = failure.map(|message| self.label(&message));
         let Some(Editor { target: EditTarget::Form(Form { purpose: Purpose::Fonts { pending, .. }, status, .. }), .. }) = &mut self.editor else { return false };
@@ -496,8 +467,8 @@ impl Desktop {
         Ok(())
     }
 
-    /// Godot's set_colors on every terminal: the new theme reaches each
-    /// mirror and each subscribed terminal on the server.
+    /// set_colors on every terminal: the new theme reaches each mirror
+    /// and each subscribed terminal on the server.
     pub(crate) fn reapply_terminal_themes(&mut self) -> Result<()> {
         let ids: Vec<u64> = self.mirrors.keys().copied().collect();
         for id in ids {
@@ -509,7 +480,7 @@ impl Desktop {
         self.flush_terminal_themes()
     }
 
-    /// The rows: a caption column and its control, Godot's two-column grid.
+    /// The rows: a caption column and its control, the two-column grid.
     pub(super) fn form_panel(&self, form: &Form, input: Div, cx: &mut Context<Self>) -> Div {
         let mut input = Some(input);
         let mut grid = div().flex().flex_col().gap(px(6.));
@@ -591,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_lists_every_godot_field_and_validates_ranges() {
+    fn appearance_lists_every_reference_field_and_validates_ranges() {
         let form = Form::appearance(None, &BackgroundSection::default());
         assert_eq!(form.rows.len(), 14 + 16);
         assert_eq!(form.rows[1].value, "0.85");

@@ -1,0 +1,4 @@
+name = "android-agent-attention"
+goal = "List a real server agent in the production Android client and play attention audio with a silent audio driver, releasing native output afterward."
+instructions = "android-agent-attention.md"
+runtime = "android"

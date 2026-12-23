@@ -24,7 +24,7 @@ fn main() {
         let mut adapter = cc::Build::new();
         adapter.file("src/apple_decode.m").flag("-fobjc-arc");
         if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
-            // iOS 16 is the minimum (tools/build_ios.py sets it). The adapter
+            // iOS 16 is the minimum (tools/build_gpui_mobile.py sets it). The adapter
             // guards newer APIs (the iOS 17 hardware-decoder keys) with
             // @available; fail on any unguarded API newer than the target.
             if std::env::var_os("IPHONEOS_DEPLOYMENT_TARGET").is_none() {

@@ -73,30 +73,8 @@ impl FrameData {
                 wgpu::TextureUses::RESOURCE,
             )
         };
-        #[cfg(debug_assertions)]
-        if std::env::var_os("GRAFFITTY_TEST_IOSURFACE").is_some() {
-            eprintln!(
-                "Imported Chromium IOSurface on wgpu {}x{}",
-                size.width, size.height
-            );
-        }
         *cached = Some((device.clone(), texture.clone()));
         Some(texture)
-    }
-
-    // The existing browser smoke test reads chroma from a two-plane buffer.
-    pub(super) fn fixture_picture(&self, renderer: &Renderer) -> Option<CVPixelBuffer> {
-        unsafe {
-            let raw = self
-                .surface
-                .metal_texture(gft_surface_device(renderer.0))
-                .ok()?;
-            let image = gft_surface_picture(renderer.0, raw);
-            if image.is_null() {
-                return None;
-            }
-            Some(CVPixelBuffer::wrap_under_create_rule(image))
-        }
     }
 }
 

@@ -195,7 +195,7 @@ impl Draft {
     }
 }
 
-/// terminal_config.gd's mouse actions: the pointer's own, the terminal
+/// terminal_config's mouse actions: the pointer's own, the terminal
 /// ACTIONS, `send_text:`, and `activate_key_table:<name>` for configured
 /// key tables.
 fn valid_action(
@@ -236,14 +236,10 @@ impl Desktop {
         id: String,
         label: String,
         active: bool,
-        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         div()
-            .id(SharedString::from(id.clone()))
+            .id(SharedString::from(id))
             .relative()
-            .when(cx.has_global::<smoke::mouse_binding::Probe>(), |d| {
-                d.child(smoke::mouse_binding::control_bounds(id))
-            })
             .cursor_pointer()
             .rounded_sm()
             .px(px(5.))
@@ -260,7 +256,7 @@ impl Desktop {
         change: impl Fn(&mut Draft) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.binding_button(id, label, active, cx)
+        self.binding_button(id, label, active)
             .on_click(cx.listener(move |ui, _, _, cx| {
                 if let Some(editor) = ui.editor.as_mut() {
                     if let Some(draft) = editor.bindings.as_mut() {
@@ -293,7 +289,6 @@ impl Desktop {
         div()
             .id(SharedString::from(id.clone()))
             .relative()
-            .when(cx.has_global::<smoke::mouse_binding::Probe>(), |d| d.child(smoke::mouse_binding::control_bounds(id)))
             .cursor_text()
             .overflow_hidden()
             .p(px(5.))
@@ -343,7 +338,7 @@ impl Desktop {
                 row = row.child(field);
             }
             row = row.child(
-                self.binding_button(format!("remove-{i}"), self.label("Remove"), false, cx)
+                self.binding_button(format!("remove-{i}"), self.label("Remove"), false)
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         if let Some(editor) = ui.editor.as_mut()
                             && let Some(draft) = editor.bindings.as_mut()
@@ -402,7 +397,7 @@ mod modifier_tests {
     use super::{ALT, CTRL, Draft, META, MouseBinding, SHIFT, Slot, modifiers_text, parse_modifiers};
 
     #[test]
-    fn modifiers_round_trip_like_godot() {
+    fn modifiers_round_trip_like_reference() {
         assert_eq!(modifiers_text(SHIFT | CTRL | META), "Ctrl+Shift+Meta");
         assert_eq!(parse_modifiers(" ctrl + SHIFT "), Some(CTRL | SHIFT));
         assert_eq!(parse_modifiers(""), Some(0));
@@ -431,7 +426,7 @@ mod modifier_tests {
     }
 
     #[test]
-    fn unknown_actions_are_refused_like_godot() {
+    fn unknown_actions_are_refused_like_reference() {
         let mut draft = Draft::new(vec![MouseBinding { button: 1, modifiers: 0, action: "select".into() }]);
         let mut speed = String::from("1");
         assert!(draft.switch(&mut speed, Slot::Action(0)));

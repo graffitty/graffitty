@@ -1,13 +1,13 @@
 //! The Main View outline and the selected pane's glow, in sheet units.
 //!
-//! Godot is the reference:
-//! - Main View: `WorkspaceView.gd` `boundary` StyleBoxFlat, a 4-unit border in
+//! Graffitty is the reference:
+//! - Main View: `WorkspaceView` `boundary` StyleBoxFlat, a 4-unit border in
 //!   [`TINT`] on the sheet, faded by `overview_fade`.
-//! - Selection glow: `GraphWorkspaceTools.gd` `selection_glow` StyleBoxFlat
+//! - Selection glow: `GraphWorkspaceTools` `selection_glow` StyleBoxFlat
 //!   shadow, [`GLOW_WIDTH`] wide at [`GLOW_ALPHA`] and scaled with the pane.
 //!
-//! Each renderer draws these its own way: Godot through StyleBoxFlat, GPUI wgpu
-//! through its outer-glow quad, GPUI native through stroked bands.
+//! Each renderer draws these its own way: wgpu through its outer-glow quad,
+//! native Metal through stroked bands.
 
 /// The outline and glow colour, sRGB `0xRRGGBB`.
 pub const TINT: u32 = 0x8ecaff;
@@ -67,11 +67,11 @@ mod tests {
     }
 
     #[test]
-    fn spec_matches_the_godot_style_boxes() {
-        // WorkspaceView.gd: Color("8ecaff"), set_border_width_all(4).
+    fn spec_matches_the_reference_style_boxes() {
+        // WorkspaceView: Color("8ecaff"), set_border_width_all(4).
         assert_eq!(tint_bytes(), [0x8e, 0xca, 0xff]);
         assert_eq!(MAIN_VIEW_WIDTH, 4.0);
-        // GraphWorkspaceTools.gd: shadow_size 9, Color("8ecaff", 0.85).
+        // GraphWorkspaceTools: shadow_size 9, Color("8ecaff", 0.85).
         assert_eq!(GLOW_WIDTH, 9.0);
         assert_eq!(GLOW_ALPHA, 0.85);
     }
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_glow_width_rounds_like_godot() {
+    fn whole_glow_width_rounds_like_reference() {
         // roundi rounds half away from zero, as f32::round does.
         assert_eq!(whole_glow_width(1.0), 9.0);
         assert_eq!(whole_glow_width(0.5), 5.0);
@@ -115,8 +115,8 @@ mod tests {
 
     #[test]
     fn zoomed_pane_glow_width_and_overview_fade_scale_together() {
-        // Matches typing_pane_zoom_test.gd: 1.1x typing zoom -> shadow_size 10,
-        // and overview_fade = 0.5 scales GLOW_ALPHA (0.85) to 0.425 at the edge.
+        // 1.1x typing zoom -> shadow_size 10, and overview_fade = 0.5 scales
+        // GLOW_ALPHA (0.85) to 0.425 at the edge.
         assert_eq!(whole_glow_width(1.1), 10.0);
         let faded = 0.5 * glow_alpha(0.0, GLOW_WIDTH * 1.1);
         assert!((faded - 0.425).abs() < 1e-6, "got {faded}");

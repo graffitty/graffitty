@@ -2,9 +2,8 @@
 //!
 //! The workspace takes its final, reflowed layout at 1x from the toggle on:
 //! glyphs never squeeze or re-expand. Its top-left rides the docks' moving
-//! inner corner (`motion::dock_slide_framing`, shared with Godot), so the
-//! panes beside the docks glide rather than jump. Only the final dock
-//! reservation reaches the server.
+//! inner corner, so the panes beside the docks glide rather than jump. Only
+//! the final dock reservation reaches the server.
 //!
 //! A half-updated workspace never reaches the screen. The toggle's first
 //! frame still lays out what the screen shows and keeps an image of it. The
@@ -36,7 +35,7 @@ static HOLD_TIMEOUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// One frame of the workspace's slide, in window points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Scaling {
-    /// The workspace below the tab bar (Godot's `ListDockSpace.bounds`).
+    /// The workspace below the tab bar.
     pub frame: [f32; 4],
     /// The main area the workspace is laid out for: what it shows.
     pub source: [f32; 4],
@@ -271,8 +270,8 @@ pub(super) enum SlideScroll {
 /// (Ctrl off macOS) between the docks' edges on screen (`visual`) zooms the
 /// workspace; any other scroll stays stopped. Behind a held frame the zoom
 /// waits: applied now, it would show only when the hold lets go, as a jump.
-/// `canvas_scroll` applies the rest of Godot's `navigation_gesture`, such as
-/// a terminal taking the modified wheel.
+/// `canvas_scroll` applies the rest of `navigation_gesture`, such as a
+/// terminal taking the modified wheel.
 pub(super) fn slide_scroll(event: &ScrollEvent, held: bool, frame: [f32; 4], visual: [f32; 4]) -> SlideScroll {
     let [x, y, w, h] = main_rect(frame, visual);
     let (px, py) = (f32::from(event.position.x), f32::from(event.position.y));
@@ -599,10 +598,10 @@ mod render {
         texture
     }
 
-    /// The workspace with the source rectangle stretched into dest,
-    /// and the premultiplied `backdrop` around it. Like Godot's
-    /// `dock_workspace_scale.gdshader` and `dock_backdrop.gdshader`, it
-    /// replaces the pixels it covers, alpha included.
+    /// The workspace with the source rectangle stretched into dest, and
+    /// the premultiplied `backdrop` around it. Like
+    /// `dock_workspace_scale` and `dock_backdrop`, it replaces the
+    /// pixels it covers, alpha included.
     pub fn stretch(source: &TextureRef, commands: &CommandBufferRef, scaling: Scaling, backdrop: [f32; 4], backing: f32) -> Option<Texture> {
         thread_local! {
             static PIPELINES: RefCell<BTreeMap<u64, Option<RenderPipelineState>>> = RefCell::default();
@@ -976,7 +975,7 @@ pub(super) fn resting_placement(
 /// Main View's projection on this frame of a dock slide from `start` to
 /// `target`, the docks' edges now at `edges`, and its placement against
 /// them. `fit` frames `area` beside the target docks; `from` is the
-/// placement the slide began from. Shared with Godot through
+/// placement the slide began from. Shared with Graffitty through
 /// `motion::dock_slide_framing`.
 pub(super) fn sliding_main_projection(
     fit: (f32, f32, f32),
@@ -1229,10 +1228,10 @@ impl Desktop {
         self.record_resize_anchor(win);
     }
 
-    /// Godot's DockVisibilityTransition for this frame: the docks' visual
-    /// insets and how the workspace layer shows, while a slide lasts.
-    /// `shown` is the docks' reservation while shown.
-    /// `now` is the frame's time, shared with its fit.
+    /// DockVisibilityTransition for this frame: the docks' visual insets
+    /// and how the workspace layer shows, while a slide lasts. `shown` is
+    /// the docks' reservation while shown. `now` is the frame's time,
+    /// shared with its fit.
     pub(super) fn dock_slide_frame(&mut self, window: &mut Window, shown: [f32; 4], now: Instant) -> Option<([f32; 4], Option<Shown>)> {
         let hold = self.docks.slide.as_ref().map_or(dock::SlideHold::Off, dock::Slide::hold);
         let mut visual = if shown == [0.; 4] { None } else {
@@ -1911,16 +1910,16 @@ mod tests {
     }
 
     #[test]
-    fn main_rect_matches_godot() {
+    fn main_rect_matches_reference() {
         assert_eq!(main_rect([0., 32., 1280., 688.], [228., 0., 0., 36.]), [228., 32., 1052., 652.]);
         // Never collapses below one point.
         assert_eq!(main_rect([0., 0., 100., 100.], [80., 40., 0., 0.]), [80., 0., 1., 100.]);
     }
 
-    /// Godot's dock_slide_gesture_test: mid-slide, a zoom over the workspace
-    /// between the moving docks passes the mouse stop; a plain scroll and one
-    /// over the moving docks do not. Behind a held frame the zoom waits
-    /// instead of being lost, and only a zoom waits.
+    /// dock_slide_gesture_test: mid-slide, a zoom over the workspace between
+    /// the moving docks passes the mouse stop; a plain scroll and one over
+    /// the moving docks do not. Behind a held frame the zoom waits instead of
+    /// being lost, and only a zoom waits.
     #[test]
     fn a_zoom_between_the_moving_docks_passes_the_slide_s_mouse_stop() {
         use super::SlideScroll::{Defer, Stop, Zoom};
@@ -2959,8 +2958,8 @@ mod tests {
         assert!(!continues_zoom(&moved, &finger), "another device");
     }
 
-    /// Godot's dock_slide_backdrop_smoke (overview): toggling docks outside
-    /// Main View (or while dragging a pane) never freezes or captures the
+    /// Overview: toggling docks outside Main
+    /// View (or while dragging a pane) never freezes or captures the
     /// workspace; only the docks slide.
     #[test]
     fn overview_slide_never_freezes_or_captures() {
@@ -2997,10 +2996,10 @@ mod tests {
         assert!(slide.moves_workspace() && slide.holding());
     }
 
-    /// Godot's dock_slide_edges_smoke (primary screen): on the Cmd+B `capture`
-    /// path, a primary-screen shell's `reflowed -> cleared -> redrawn` sequence
-    /// during a slide stays covered across clears through landing until the
-    /// prompt returns, and a stuck clear expires at `HOLD_LIMIT`.
+    /// Primary screen: on the Cmd+B `capture` path, a
+    /// primary-screen shell's `reflowed -> cleared -> redrawn` sequence during
+    /// a slide stays covered across clears through landing until the prompt
+    /// returns, and a stuck clear expires at `HOLD_LIMIT`.
     #[test]
     fn cmd_b_slide_covers_primary_screen_clear_until_prompt_returns() {
         let reflowed = |columns, resizes| LiveGrid { needs_repaint: false, ..live(columns, 31, resizes, false) };
@@ -3057,12 +3056,12 @@ mod tests {
         assert!(held.shown(1).is_none(), "stuck clear hands off at HOLD_LIMIT");
     }
 
-    /// Mirrors `sidebar_toggle_mid_gesture_smoke.gd`: at 50% progress of a live
-    /// Cmd+B hide slide (`held == false`), 6 consecutive Cmd+trackpad pixel
-    /// zoom events (`delta = -50`) each pass `slide_scroll` as `Zoom`, apply
-    /// `exp(-50 * 0.0024)` exactly once (±0.5%), shrink total scale `<= 0.9x`,
-    /// keep content under the pointer within `<= 2.0 px` on every gesture and
-    /// remaining slide frame, and leave the pane corner settled within `<= 1.0 px`.
+    /// At 50% progress of a live Cmd+B hide slide (`held == false`), 6 consecutive
+    /// Cmd+trackpad pixel zoom events (`delta = -50`) each pass `slide_scroll` as
+    /// `Zoom`, apply `exp(-50 * 0.0024)` exactly once (±0.5%), shrink total scale
+    /// `<= 0.9x`, keep content under the pointer within `<= 2.0 px` on every
+    /// gesture and remaining slide frame, and leave the pane corner settled within
+    /// `<= 1.0 px`.
     #[test]
     fn mid_slide_trackpad_zoom_applies_each_step_once_and_pins_content_under_pointer() {
         use super::{SlideScroll, main_rect, slide_scroll};
@@ -3230,14 +3229,14 @@ mod tests {
         assert!((factor / step_ratio - 1.).abs() <= STEP_TOLERANCE);
     }
 
-    /// Mirrors `sidebar_toggle_jump_smoke.gd` and `sidebar_slide_curve.gd`:
-    /// straight Cmd+B `hide` and `show` under 120 Hz pacing with a 53 ms hitch
-    /// keep both top-left and bottom-right pane corners within `1.0 px` of the
-    /// analytic `DockSlide` smoothstep curve at every frame's `SlideClock` time,
-    /// move monotonically on both axes, preserve 1× horizontal and vertical
-    /// terminal scale (`<= 1.0 px` per 100 px), keep Main View's drawn area
-    /// synced to the docks' visual edges (`area_error <= 1.0 px`), bound clock
-    /// lag within `160 ms`, and show zero `settle_drift` once the slide ends.
+    /// And `sidebar_slide_curve`: straight Cmd+B `hide` and `show` under 120 Hz
+    /// pacing with a 53 ms hitch keep both top-left and bottom-right pane
+    /// corners within `1.0 px` of the analytic `DockSlide` smoothstep curve at
+    /// every frame's `SlideClock` time, move monotonically on both axes,
+    /// preserve 1× horizontal and vertical terminal scale (`<= 1.0 px` per 100
+    /// px), keep Main View's drawn area synced to the docks' visual edges
+    /// (`area_error <= 1.0 px`), bound clock lag within `160 ms`, and show zero
+    /// `settle_drift` once the slide ends.
     #[test]
     fn straight_cmd_b_slide_follows_analytic_smoothstep_curve_with_bounded_clock_and_area_sync() {
         use crate::dock::{Slide, SlideHold, SlideStart};

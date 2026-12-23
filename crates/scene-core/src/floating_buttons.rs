@@ -37,7 +37,7 @@ impl Rect {
     fn grow(&self, by: f32) -> Self {
         Self { x: self.x - by, y: self.y - by, w: self.w + 2. * by, h: self.h + 2. * by }
     }
-    /// Godot's Rect2.intersects: touching edges do not count.
+    /// Rect2.intersects: touching edges do not count.
     fn intersects(&self, other: &Self) -> bool {
         self.x < other.end()[0] && other.x < self.end()[0] && self.y < other.end()[1] && other.y < self.end()[1]
     }
@@ -166,7 +166,6 @@ pub fn solve<Id: Clone>(homes: &[(Id, Rect)], reference: [f32; 2], canvas: [f32;
     result
 }
 
-/// The solver cases floating_buttons_smoke.gd exercises in Godot.
 #[cfg(test)]
 mod tests {
     use super::*;

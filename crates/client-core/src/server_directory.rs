@@ -1,5 +1,5 @@
 //! Shared remote server list ordering and connect-order policy
-//! (`DesktopServers.gd`, `RemoteManager.gd`, `RemoteViewState.gd`, and GPUI `servers.rs`).
+//! (`servers.rs`).
 //!
 //! Pure Rust (no UI, network, credential store, or retry timer dependencies).
 //! Persistence and on-disk reordering stay in `graffitty_transport::client`;

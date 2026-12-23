@@ -1,18 +1,17 @@
 // Snowy Hill snow and rain weather overlay.
 //
-// Snow mirrors `../snowy-hill-world/world/SnowWeather.gd`, `Weather.gd`,
-// and `snow.gdshader`:
+// Snow mirrors `../snowy-hill-world/world/SnowWeather`, `Weather`, and
+// `snow`:
 // - World-anchored particles (`local_coords = false`) wrapped smoothly into the
 //   horizon-aligned 36x18x36 m volume 18 m ahead of the camera so camera yaw,
 //   pitch, and translation flights produce true 3D perspective parallax.
 // - Each flake keeps the volume of the 1/30 s emitter step it spawned in
 //   (`EmitterHistory`), so a flying camera leaves older flakes behind.
-// - Divergence-free spatially coherent 3D eddy turbulence (`div = 0`) matching
-//   `Weather.gd`'s turbulent drift over a 12 s lifetime.
+// - Divergence-free spatially coherent 3D eddy turbulence (`div = 0`).
 // - Thin-lens circle-of-confusion blur (`0.408248 = 1/sqrt(6)`), energy conservation
 //   (`lit^2 / effective^2`), focal-plane cutoff (`depth / focus_distance`), low-energy
 //   culling (`blur_px > 11 * lit`), and 4-slice prefiltered mipmapped crystal sampling.
-// Rain mirrors `Weather.gd::KINDS["rain"]`.
+//   Rain::KINDS["rain"]`.
 
 struct Uniforms {
     // [width, height, time, opacity]
@@ -93,8 +92,8 @@ fn culled_vertex() -> VertexOut {
 }
 
 // Divergence-free, periodic 3D eddy displacement (`div(eddy) == 0`) over the
-// `(box_x, box_y, box_z)` volume scaled by `turbulence_scale` (`Weather.gd:139`)
-// so neighboring flakes drift in coherent gusts without clumping or seams.
+// `(box_x, box_y, box_z)` volume scaled by `turbulence_scale` so neighboring
+// flakes drift in coherent gusts without clumping or seams.
 fn snow_eddy(
     p: vec3<f32>,
     box_size: vec3<f32>,
@@ -160,8 +159,8 @@ fn vs_main(
     let age = fract(time / lifetime + r0);
     let t = age * lifetime;
 
-    // The level box this flake spawned in (`SnowWeather.gd:29-32`). At rest
-    // every step holds the current box.
+    // The level box this flake spawned in. At rest every step holds the
+    // current box.
     let emitter = emitter_at(t);
     let ahead_xz = vec2<f32>(cos(emitter.w), sin(emitter.w));
     let horiz_right_xz = vec2<f32>(-ahead_xz.y, ahead_xz.x);
@@ -182,13 +181,12 @@ fn vs_main(
     let vy0 = -cos(spread) * vel;
     let vz0 = sin(spread) * sin(azimuth) * vel;
 
-    // World-anchored spawn height inside the spawn box, `box_center_y ± box_y/2`
-    // (`SnowWeather.gd:32`, `Weather.gd:185`), falling continuously over `lifetime`
-    // without artificial Y-wrap dilution.
+    // World-anchored spawn height inside the spawn box, `box_center_y ± box_y/2`,
+    // falling continuously over `lifetime` without artificial Y-wrap dilution.
     let spawn_y = box_center_y + wrap_sym(base_y - box_center_y, box_y);
 
-    // Weather.gd applies gravity without drag. A flake keeps falling below
-    // the volume until its lifetime expires, even as the camera moves.
+    // Weather applies gravity without drag. A flake keeps falling below the
+    // volume until its lifetime expires, even as the camera moves.
     var p_world = vec3<f32>(
         base_x + vx0 * t,
         spawn_y + vy0 * t + 0.5 * gravity * t * t,
@@ -234,7 +232,7 @@ fn vs_main(
         let focus_distance = max(u.lens.x, 0.05);
         let blur_radius = max(u.lens.y, 0.0);
 
-        // Exact `snow.gdshader:31-55`.
+        // Exact `snow`.
         let true_px = (world_scale / world_per_pixel) * 0.5;
         var radius_px = max(true_px, u.detail.x * 0.5);
         if (!dof_enabled) {
@@ -340,7 +338,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         let angle = input.params.y;
         let base_layer = i32(round(input.params.z));
 
-        // Exact `snow.gdshader:68-86`.
+        // Exact `snow`.
         let q_raw = input.uv * support_px;
         let c = cos(angle);
         let s = sin(angle);
@@ -368,7 +366,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
         if (out_alpha <= 0.00001) {
             discard;
         }
-        // Godot's linear tone mapper scales the unshaded flake by the
+        // The linear tone mapper scales the unshaded flake by the
         // world's exposure, like the scenery it blends over.
         let albedo_lin = clamp(
             crystal.rgb / max(crystal.a, 0.00001),

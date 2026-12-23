@@ -42,12 +42,12 @@ impl Desktop {
             }
             MenuCommand::OpenPanel(name) => {
                 if name.is_empty() {
-                    // HostActions.gd: empty name warns in Messages.
+                    // Empty name warns in Messages.
                     self.messages.warn("OpenPanel needs a mod name".into());
                 } else if let Some(index) = self.docks.panel_id(name) {
                     self.toggle_panel(index, cx);
                 } else {
-                    // PanelWindow.gd: non-panel/disabled mod warns in Messages.
+                    // Non-panel/disabled mod warns in Messages.
                     self.messages.warn(format!("Mod {name} is not a dockable panel"));
                 }
             }

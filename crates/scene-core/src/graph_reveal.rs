@@ -1,9 +1,8 @@
 //! Session transitions draw each graph wire from its output toward its input
-//! and retract it toward the output (Godot's `GraphStroke` `connected`).
+//! and retract it toward the output.
 //!
 //! `connected` is the drawn share of every wire, `0..=1`. Markers keep the
-//! share of the wire where they sit and show only once that much is drawn
-//! (Godot's `GraphWireLayer.marker_fraction`).
+//! share of the wire where they sit and show only once that much is drawn.
 use crate::wire_gpu::Stroke;
 use glam::Vec2;
 

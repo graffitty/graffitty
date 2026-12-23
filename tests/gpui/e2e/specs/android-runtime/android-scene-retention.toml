@@ -1,0 +1,4 @@
+name = "android-scene-retention"
+goal = "Freeze a remote scene in copy mode, apply held output on exit, and restore an inactive tab without producing new output."
+instructions = "android-scene-retention.md"
+runtime = "android"

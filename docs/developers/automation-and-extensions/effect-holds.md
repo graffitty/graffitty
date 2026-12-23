@@ -76,5 +76,4 @@ Inside tmux, wrap the sequence in DCS passthrough.
 Unknown effect names or malformed sequences are ignored.
 
 The server shares holds with connected clients. Holds do not rewrite world
-settings or profiles. For implementation checks, use
-`tests/godot/test_session_effects.py --case adaptive`.
+settings or profiles.

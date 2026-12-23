@@ -21,6 +21,19 @@ pub(super) fn last_origin(display: Bounds<Pixels>, size: Size<Pixels>) -> Point<
           display.top() + (display.size.height - size.height))
 }
 
+/// Where a window goes to stay inside a display's `usable` area, shrunk only
+/// when it is larger. `None` while the display reports no usable area.
+#[cfg(any(test, not(any(target_os = "android", target_os = "ios"))))]
+fn reachable(bounds: Bounds<Pixels>, usable: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    if usable.size.width <= px(0.) || usable.size.height <= px(0.) {
+        return None;
+    }
+    let size = bounds.size.min(&usable.size);
+    let last = last_origin(usable, size);
+    let origin = point(bounds.origin.x.clamp(usable.left(), last.x), bounds.origin.y.clamp(usable.top(), last.y));
+    Some(Bounds::new(origin, size))
+}
+
 /// Keep surviving desktop windows reachable after a monitor is removed or rearranged.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn observe_displays(cx: &App) {
@@ -34,13 +47,9 @@ pub(super) fn observe_displays(cx: &App) {
                     if !window.is_visible() || window.is_maximized() || window.is_fullscreen() { return }
                     let Some(display) = current_display(window, cx).or_else(|| cx.primary_display()) else { return };
                     let bounds = window.bounds();
-                    let usable = display.visible_bounds();
-                    if usable.size.width <= px(0.) || usable.size.height <= px(0.) { return }
-                    let size = bounds.size.min(&usable.size);
-                    let last = last_origin(usable, size);
-                    let origin = point(bounds.origin.x.clamp(usable.left(), last.x), bounds.origin.y.clamp(usable.top(), last.y));
-                    if size != bounds.size { window.resize(size); }
-                    if origin != bounds.origin { window.move_window_to(origin); }
+                    let Some(fitted) = reachable(bounds, display.visible_bounds()) else { return };
+                    if fitted.size != bounds.size { window.resize(fitted.size); }
+                    if fitted.origin != bounds.origin { window.move_window_to(fitted.origin); }
                 });
             }
         });
@@ -73,6 +82,11 @@ pub(super) fn layout_path(cx: &App) -> Option<&std::path::Path> {
         return None;
     }
     cx.try_global::<commands::RememberedFile>()?.0.as_deref()
+}
+
+/// The app-wide panel layout, as last saved.
+pub(super) fn saved_docks(cx: &App) -> Option<crate::dock::Preferences> {
+    graffitty_client_config::remembered::Layout::read(layout_path(cx)?).docks?.try_into().ok()
 }
 
 /// Tab IDs are server-local. Keep descriptor paths out of the settings file.
@@ -601,6 +615,32 @@ mod tests {
     use super::{Bounds, CheckpointFrame, WindowBounds, checkpoint_frame, detach_grab_points, last_origin, point, px, size};
     use serde_json::json;
 
+    /// A second display goes away: its windows come back onto the one left.
+    #[test]
+    fn a_window_from_a_removed_display_comes_back_whole() {
+        let area = |x: f32, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        // The menu bar takes 25 points of the display that is left.
+        let left = area(0., 25., 1440., 875.);
+        for (window, expected) in [
+            // It was on a display to the right, to the left, above and below.
+            (area(2000., 200., 900., 600.), area(540., 200., 900., 600.)),
+            (area(-1500., 200., 900., 600.), area(0., 200., 900., 600.)),
+            (area(100., -900., 900., 600.), area(100., 25., 900., 600.)),
+            (area(100., 1400., 900., 600.), area(100., 300., 900., 600.)),
+            // Larger than the display: it shrinks to fit.
+            (area(1600., 0., 2560., 1400.), left),
+            (area(1600., 100., 2560., 600.), area(0., 100., 1440., 600.)),
+            // Already in reach: nothing moves.
+            (area(200., 100., 900., 600.), area(200., 100., 900., 600.)),
+        ] {
+            let fitted = super::reachable(window, left).unwrap();
+            assert_eq!(fitted, expected, "{window:?}");
+            assert_eq!(super::reachable(fitted, left), Some(fitted), "a second notice moves nothing");
+        }
+        // A display that is still waking reports no area. Windows stay put.
+        assert_eq!(super::reachable(area(2000., 0., 900., 600.), area(0., 0., 0., 0.)), None);
+    }
+
     #[test]
     fn one_display_separates_local_and_remote_tabs() {
         let local = super::window_key("local/server.json".as_ref(), "display");
@@ -680,7 +720,7 @@ mod tests {
         // Its centre on the second display picks that display.
         let saved = json!({"position": [3200., 400.], "size": [1600., 1000.], "scale_factor": 2., "mode": 0});
         assert_eq!(checkpoint_frame(&saved, &displays()).unwrap().display, RIGHT);
-        // A Godot checkpoint at scale 1 reads the same way.
+        // A Graffitty checkpoint at scale 1 reads the same way.
         let saved = json!({"position": [1500., 100.], "size": [800., 600.], "mode": 0});
         assert_eq!(
             checkpoint_frame(&saved, &displays()),
@@ -689,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn modes_follow_godot_window_mode() {
+    fn modes_follow_reference_window_mode() {
         let frame = |mode| checkpoint_frame(&json!({"position": [0, 50], "size": [800, 600], "mode": mode}), &displays()).unwrap().window;
         let bounds = rect(0., 50., 800., 600.);
         assert_eq!(frame(json!(0)), WindowBounds::Windowed(bounds));
@@ -788,9 +828,9 @@ mod tests {
         );
     }
 
-    /// Mirrors `window_scale_test.gd` negative-origin fractional-DPI monitors
-    /// (`1.25`, `1.5`, `1.75` at `(-1920, -90)`): restoring a saved frame picks
-    /// the negative-origin display and preserves logical dimensions without drift.
+    /// Negative-origin fractional-DPI monitors (`1.25`, `1.5`, `1.75` at `(-1920,
+    /// -90)`): restoring a saved frame picks the negative-origin display and
+    /// preserves logical dimensions without drift.
     #[test]
     fn negative_origin_display_preserves_fractional_dpi_geometry() {
         for scale in [1.25_f32, 1.5, 1.75] {

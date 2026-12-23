@@ -93,8 +93,8 @@ def serve(args):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=10)
-            cgroups = Path(env.get("GODOT_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
-            leaked = [str(p) for p in cgroups.glob(f"godot-terminal-{process.pid}-*")]
+            cgroups = Path(env.get("GRAFFITTY_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
+            leaked = [str(p) for p in cgroups.glob(f"graffitty-terminal-{process.pid}-*")]
             (directory / "cleanup.json").write_text(json.dumps({
                 "pid": process.pid, "exit": process.returncode, "leaked_cgroups": leaked}))
 

@@ -1,0 +1,4 @@
+name = "android-close-nearest"
+goal = "Close the focused pane among distant and nearby neighbors; focus and pan to the nearest survivor without zoom or typing effects."
+instructions = "android-close-nearest.md"
+runtime = "android"

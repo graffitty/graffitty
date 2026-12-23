@@ -59,7 +59,7 @@ The single finished film is `videos/artifacts/main-demo/main-demo.webm`.
 - Play all recorded footage at 1×. Adjust input and pause timing in the replay
   before capture. Preserve animation settling and direct pointer approaches.
 - Record with the app in English and the status-line mod hidden. Use private
-  recorder configurations, real local shells and deterministic agent fixtures.
+  configurations, real local shells and deterministic agent fixtures.
 - Use the current chapter, narration, music and subtitle sources in this
   composition. Keep chapter titles in sentence case and shortcut labels clear
   of the footage.

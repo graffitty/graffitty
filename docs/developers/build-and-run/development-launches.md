@@ -24,9 +24,8 @@ already presenting that server, or restores a checkpoint there, then exits.
 
 - The running app holds `<name>.lock` and publishes `<name>.json` (socket,
   token, pid; mode 0600) beside the server's `server.json`.
-- `<name>` is `app` or `dev-app` for GPUI and `godot-app` or `godot-dev-app` for Godot, so a
-  development launch never opens its window in the installed app.
-- Test scripts run with `--script` never take part.
+- `<name>` is `app` for the installed app and `dev-app` for a development launch,
+  so a development launch never opens its window in the installed app.
 
 See `crates/graph-protocol/src/application.rs`.
 
@@ -45,20 +44,3 @@ the new build. This works on macOS, Linux and Windows. The standalone scripts an
 `gft self update --install-only` leave running sessions alone by default.
 `gft self update` runs [the handoff](packaging.md#upgrades-keep-terminals-running)
 automatically after installation.
-
-## Reload GDScript
-
-Requires a debug Godot build.
-
-```sh
-mise run dev:build
-mise run dev -- --reload
-```
-
-| Change | Needed |
-| --- | --- |
-| GDScript methods | Reloaded automatically; member values stay |
-| `_init`, `_ready`, control construction, shaders or assets | Restart the client |
-| Rust or native code | Rebuild |
-
-To enable reload for an existing client: detach its windows, launch with `--reload`, then reattach with `--workspace=NAME --attach-session`.

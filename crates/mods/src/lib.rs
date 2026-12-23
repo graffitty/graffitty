@@ -6,7 +6,7 @@
 //! - Tracked reads refresh a view only when data it read changes.
 //! - Button callbacks call `run(action)`.
 //!
-//! Rust uses taffy to lay out the result as a [`layout::Frame`]. Godot
+//! Rust uses taffy to lay out the result as a [`layout::Frame`]. Graffitty
 //! paints its draw list with native primitives and uses its hit regions for
 //! input. The mod script runs in the Rust host.
 pub mod engine;

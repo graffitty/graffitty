@@ -3,6 +3,7 @@
 pub(crate) mod askpass;
 mod deploy;
 mod hosts;
+mod password;
 mod recovery;
 mod release;
 mod terminal;
@@ -378,60 +379,22 @@ fn resolved_executable(exe: PathBuf) -> std::io::Result<PathBuf> {
     }
 }
 
-fn bundled_launcher(exe: &Path) -> Option<PathBuf> {
-    let parent = exe.parent()?;
-    if parent.join("../../../MacOS/Graffitty").is_file() && parent.join("gft-gui").is_file() {
-        return Some(parent.join("gft-gui"));
-    }
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let launcher = parent
-            .join("..")
-            .join(if cfg!(windows) { "Graffitty.exe" } else { "gft-gui" });
-        if launcher.is_file() {
-            return Some(launcher);
-        }
-    }
-    None
-}
-
 fn launch_client(path: &Path) -> Result<Child, Error> {
     let exe = resolved_executable(std::env::current_exe()?)?;
-    if let Some(launcher) = bundled_launcher(&exe) {
-        return Ok(gui_command(launcher)
-            .arg("--")
-            .arg(format!("--remote-connections={}", path.display()))
-            .spawn()?);
-    }
     let parent = exe.parent().ok_or("No executable parent")?;
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bundled = parent.join("GraffittyRuntime").is_file();
-    let root = if bundled {
-        parent.join("../Resources/graffitty")
-    } else if checkout.join("frontends/godot/project/project.godot").is_file() {
-        checkout.join("frontends/godot/project")
-    } else {
-        parent.join("..")
+    let mut command = match crate::bundled_app(parent) {
+        Some(app) => gui_command(app),
+        // A development build opens the app from its source checkout.
+        None => {
+            let mut dev = gui_command("mise");
+            dev.arg("--cd").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).args(["run", "dev", "--"]);
+            dev
+        }
     };
-    let runtime = std::env::var_os("GRAFFITTY_GODOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if bundled {
-                parent.join("GraffittyRuntime")
-            } else {
-                PathBuf::from("godot")
-            }
-        });
-    let mut command = gui_command(runtime);
-    command.arg("--path").arg(&root);
-    if !root.join("project.godot").is_file() {
-        command.arg("--main-pack").arg(root.join("terminal.pck"));
-    }
-    command
-        .arg("res://scenes/terminal.tscn")
-        .arg("--")
-        .arg(format!("--remote-connections={}", path.display()));
-    Ok(command.spawn()?)
+    Ok(command
+        .env("GRAFFITTY_INITIAL_PWD", std::env::current_dir()?)
+        .arg(format!("--remote-connections={}", path.display()))
+        .spawn()?)
 }
 // Keep interactive OpenSSH prompts on the invoking TTY during setup. After
 // the desktop takes its lease, only the tunnel owner needs to keep running.
@@ -462,6 +425,15 @@ fn start_gui_owner() -> Result<(), Error> {
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn wait_ready(port: u16) -> Result<(), Error> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if Instant::now() >= deadline { return Err("SSH tunnel did not become ready".into()); }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
 }
 
 pub fn run(command: RemoteCommand) -> Result<(), Error> {
@@ -499,7 +471,7 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
         if stdio { println!("{}", json!({"status": "Checking SSH connection…"})); }
         #[cfg(unix)]
         if let Some(owner) = _prompts.as_mut() { owner.open_master(&host, &running)?; }
-        let descriptor = prepare(&host, server_binary.as_deref().map(Path::new))?;
+        let mut descriptor = prepare(&host, server_binary.as_deref().map(Path::new))?;
         let remote = remote_port(&descriptor)?;
         if stdio { println!("{}", json!({"status": "Opening SSH tunnel…"})); }
         let mut tunnel = Tunnel::new(&host, remote, #[cfg(unix)] _prompts.as_mut())?;
@@ -512,13 +484,13 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
         }
         let url = format!("ws://127.0.0.1:{}", tunnel.port);
         let identity = format!("ssh:{host}");
+        if descriptor["token"] == "" && password::can_ask(&host, stdio, no_gui) {
+            wait_ready(tunnel.port)?;
+            descriptor["token"] = password::ask(&host, &url)?.into();
+        }
         if no_gui && let Some(alias) = &alias {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while std::net::TcpStream::connect(("127.0.0.1", tunnel.port)).is_err() {
-                if Instant::now() >= deadline { return Err("SSH tunnel did not become ready".into()); }
-                thread::sleep(Duration::from_millis(25));
-            }
-            if descriptor["token"] == "" { return Err("This server requires its configured password; connect through the GUI".into()); }
+            wait_ready(tunnel.port)?;
+            if descriptor["token"] == "" { return Err("This server has its own password. Run this command in a terminal to enter it".into()); }
             let authenticated = graffitty_transport::authenticate(&url, descriptor["token"].as_str().ok_or("Missing server password")?, None)
                 .map_err(|e| e.to_string())?;
             let graffitty_transport::Authentication::Connected(transport) = authenticated else {
@@ -557,6 +529,10 @@ pub fn run(command: RemoteCommand) -> Result<(), Error> {
         Some(launch_client(&path)?)
     };
     eprintln!("SSH tunnels are active. Closing the client detaches; server shells keep running.");
+    // Without a terminal to ask in, or with a password saved in the app.
+    for connection in connections.iter().filter(|c| !no_gui && c["token"] == "") {
+        eprintln!("{} has its own password. Graffitty uses the saved one or asks for it; the connection is not finished until then.", connection["name"].as_str().unwrap_or("The server"));
+    }
     let mut desktop_attached = false;
     let mut handed_over = false;
     while running.load(std::sync::atomic::Ordering::Relaxed) {
@@ -641,9 +617,9 @@ mod tests {
         assert!(validate_ssh_destination("user@build-server").is_ok());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
-    fn symlinked_macos_cli_resolves_bundle_launcher() {
+    fn symlinked_macos_cli_resolves_bundled_app() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("Graffitty.app/Contents");
         let macos = app.join("MacOS");
@@ -655,14 +631,14 @@ mod tests {
         File::create(macos.join("Graffitty")).unwrap();
         let gft = tools.join("gft");
         File::create(&gft).unwrap();
-        std::os::unix::fs::symlink("gft", tools.join("gft-gui")).unwrap();
         let link = bin.join("gft");
         std::os::unix::fs::symlink(&gft, &link).unwrap();
 
         let resolved = resolved_executable(link).unwrap();
         let expected_tools = dunce::canonicalize(&tools).unwrap();
         assert_eq!(resolved, expected_tools.join("gft"));
-        assert_eq!(bundled_launcher(&resolved), Some(expected_tools.join("gft-gui")));
+        assert_eq!(crate::bundled_app(&expected_tools), Some(expected_tools.join("../../../MacOS/Graffitty")));
+        assert_eq!(crate::bundled_app(&bin), None);
 
         let regular = bin.join("gft-dev");
         File::create(&regular).unwrap();

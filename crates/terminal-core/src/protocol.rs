@@ -258,15 +258,13 @@ pub fn prompt_rows(vt: &Terminal<'_, '_>) -> Vec<usize> {
         .collect()
 }
 
-/// Check a single row without scanning the entire scrollback.
+/// Check a single row without scanning the entire scrollback. A wrapped prompt
+/// starts on its first row only. A prompt may itself start on a wrapped row:
+/// zsh's first line of spaces wraps in a pane narrower than it believes.
 pub fn starts_prompt(vt: &Terminal<'_, '_>, y: u32) -> bool {
-    vt.grid_ref(Point::Screen(PointCoordinate { x: 0, y }))
-        .ok()
-        .and_then(|r| r.row().ok())
-        .is_some_and(|r| {
-            r.semantic_prompt().ok() == Some(RowSemanticPrompt::Prompt)
-                && !r.is_wrap_continuation().unwrap_or(false)
-        })
+    let row = |y| vt.grid_ref(Point::Screen(PointCoordinate { x: 0, y })).ok().and_then(|r| r.row().ok());
+    let prompt = |y| row(y).is_some_and(|r| r.semantic_prompt().ok() == Some(RowSemanticPrompt::Prompt));
+    prompt(y) && (y == 0 || !row(y).is_some_and(|r| r.is_wrap_continuation().unwrap_or(false)) || !prompt(y - 1))
 }
 
 pub fn jump_prompt(vt: &mut Terminal<'_, '_>, direction: i64) -> bool {

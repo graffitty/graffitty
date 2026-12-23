@@ -267,12 +267,11 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
 }
 
 fn load_layer(instance_id: u32) -> LayerParams {
-    var c = instance_cursor(instance_id * 28u);
+    var c = instance_cursor(instance_id * 24u);
     return LayerParams(
         read_bounds(&c), read_bounds(&c), read_bounds(&c),
         vec4<f32>(read_vec2_f32(&c), read_vec2_f32(&c)),
         read_vec2_f32(&c), read_f32(&c), read_f32(&c),
-        vec4<f32>(read_vec2_f32(&c), read_vec2_f32(&c)),
         vec4<f32>(read_vec2_f32(&c), read_vec2_f32(&c)),
     );
 }

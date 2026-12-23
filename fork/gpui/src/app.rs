@@ -963,6 +963,9 @@ pub struct App {
         FxHashMap<EntityId, FxHashMap<WindowId, WindowInvalidator>>,
     pub(crate) tracked_entities: FxHashMap<WindowId, FxHashSet<EntityId>>,
     pub(crate) current_window_by_entity: FxHashMap<EntityId, WindowId>,
+    /// Graffitty: each window's root view. Another window may read a root
+    /// while it draws; the root still belongs to its own window.
+    pub(crate) window_by_root: FxHashMap<EntityId, WindowId>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     pub(crate) inspector_renderer: Option<crate::InspectorRenderer>,
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1057,6 +1060,7 @@ impl App {
                 tracked_entities: FxHashMap::default(),
                 window_invalidators_by_entity: FxHashMap::default(),
                 current_window_by_entity: FxHashMap::default(),
+                window_by_root: FxHashMap::default(),
                 event_listeners: SubscriberSet::new(),
                 release_listeners: SubscriberSet::new(),
                 keystroke_observers: SingleSubscriberSet::new(),
@@ -1624,6 +1628,7 @@ impl App {
                     cx.window_update_stack.push(id);
                     let root_view = build_root_view(&mut window, cx);
                     cx.window_update_stack.pop();
+                    cx.window_by_root.insert(root_view.entity_id(), id);
                     window.root.replace(root_view.into());
                     window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
 
@@ -2228,6 +2233,7 @@ impl App {
                 self.event_listeners.remove(&entity_id);
                 self.window_invalidators_by_entity.remove(&entity_id);
                 self.current_window_by_entity.remove(&entity_id);
+                self.window_by_root.remove(&entity_id);
                 for release_callback in self.release_listeners.remove(&entity_id) {
                     release_callback(entity.as_mut(), self);
                 }
@@ -2347,7 +2353,8 @@ impl App {
         entity_id: EntityId,
         f: impl FnOnce(&mut Window, &mut App) -> R,
     ) -> Option<R> {
-        let window_id = *self.current_window_by_entity.get(&entity_id)?;
+        let window_id = *self.window_by_root.get(&entity_id)
+            .or_else(|| self.current_window_by_entity.get(&entity_id))?;
         self.update_window_id(window_id, |_, window, cx| f(window, cx))
             .ok()
     }
@@ -3282,6 +3289,7 @@ impl App {
                     cx.end_platform_drag(window_id);
                     cx.window_handles.remove(&window_id);
                     cx.windows.remove(window_id);
+                    cx.window_by_root.retain(|_, root| *root != window_id);
                     if let Some(tracked) = cx.tracked_entities.remove(&window_id) {
                         for entity_id in tracked {
                             if let Some(windows) =
@@ -3779,6 +3787,37 @@ mod test {
         cx.to_async().refresh();
 
         assert_eq!(render_count.get(), render_count_before_refresh + 1);
+    }
+
+    /// Reads another window's root while it draws, as a list of windows does.
+    struct Reader(crate::Entity<RenderCounter>);
+
+    impl Render for Reader {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.read(cx);
+            Empty
+        }
+    }
+
+    #[gpui::test]
+    fn a_root_read_by_another_window_keeps_its_own(cx: &mut TestAppContext) {
+        let counter = |_: &mut Window, _: &mut Context<RenderCounter>| RenderCounter(Default::default());
+        let own = cx.add_window(counter);
+        let root = own.root(cx).unwrap();
+        let other = cx.add_window(|_, _| Reader(root.clone()));
+        cx.run_until_parked();
+        other.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+        let found = |cx: &mut TestAppContext, root: &crate::Entity<RenderCounter>|
+            root.downgrade().update_in(cx, |_, window, _| window.window_handle().window_id()).ok();
+        assert_eq!(found(cx, &root), Some(own.window_id()));
+
+        let next = own.update(cx, |_, window, cx| window.replace_root(cx, counter)).unwrap();
+        other.update(cx, |reader, window, _| { reader.0 = next.clone(); window.refresh(); }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(found(cx, &next), Some(own.window_id()));
+        own.update(cx, |_, window, _| window.remove_window()).unwrap();
+        assert_ne!(found(cx, &next), Some(own.window_id()));
     }
 
     #[gpui::test]

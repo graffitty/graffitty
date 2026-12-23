@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../godot/project");
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 pub(super) const PANE_STATUS: usize = 3;
 pub(super) const RESOURCE_MONITOR: usize = 4;
 /// The built-in mods; configured `[mods.X]` panels follow, in dock order
@@ -91,6 +91,36 @@ impl ModFinger {
         let p = position - self.scroll_origin;
         [f32::from(p.x) / self.scroll_zoom, f32::from(p.y) / self.scroll_zoom]
     }
+
+    /// A held finger drags what it pressed.
+    fn drag_to(&mut self, [x, y]: [f32; 2]) -> PointerEvent {
+        self.wandered |= (x - self.start[0]).hypot(y - self.start[1]) > 8.;
+        PointerEvent::Move { x, y }
+    }
+
+    /// What the mod sees when the finger leaves: a tap is a left click, a
+    /// still long press a right click, a held drag ends where it is.
+    fn lift(&self, canceled: bool) -> Vec<PointerEvent> {
+        let ([x, y], [last_x, last_y]) = (self.start, self.last);
+        let mut events = match (self.held, canceled) {
+            (true, true) => vec![PointerEvent::Cancel { x: last_x, y: last_y }],
+            (true, false) if self.wandered => vec![PointerEvent::Up { x: last_x, y: last_y, button: Button::Left }],
+            (true, false) => vec![
+                PointerEvent::Cancel { x, y },
+                PointerEvent::Move { x, y },
+                PointerEvent::Down { x, y, button: Button::Right, click_count: 1 },
+                PointerEvent::Up { x, y, button: Button::Right },
+            ],
+            (false, false) if !self.dragged && !self.braked => vec![
+                PointerEvent::Move { x, y },
+                PointerEvent::Down { x, y, button: Button::Left, click_count: 1 },
+                PointerEvent::Up { x, y, button: Button::Left },
+            ],
+            _ => return Vec::new(),
+        };
+        events.push(PointerEvent::Leave);
+        events
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +151,15 @@ impl ModTouch {
         self.recognizer_stopped |= recognizer_glide;
         let close = close_at.map(|[x, y]| PointerEvent::Wheel { x, y, dx: 0., dy: 0., gesture: mod_touch_phase(false, true, true, now_secs) });
         Some((own_glide || recognizer_glide, close))
+    }
+
+    /// The finger rested for `MOD_HOLD`: it presses. A later finger, or one
+    /// that already scrolls, does not.
+    fn hold(&mut self, serial: u64) -> Option<[PointerEvent; 2]> {
+        let finger = self.finger.as_mut().filter(|f| f.serial == serial && !f.dragged && !f.held)?;
+        finger.held = true;
+        let [x, y] = finger.start;
+        Some([PointerEvent::Move { x, y }, PointerEvent::Down { x, y, button: Button::Left, click_count: 1 }])
     }
 
     /// Whether a recognizer scroll reaches the mod. The stopped glide's end
@@ -194,11 +233,11 @@ fn mod_entry_path(entry: &str) -> PathBuf {
 /// `res://` entry; `None` for every other mod or entry.
 fn builtin_mod_source(name: &str, entry: &str) -> Option<&'static str> {
     const SOURCES: [&str; 5] = [
-        include_str!("../../godot/project/mods/agents/main.js"),
-        include_str!("../../godot/project/mods/sessions/main.js"),
-        include_str!("../../godot/project/mods/status-line/main.js"),
-        include_str!("../../godot/project/mods/pane-status/main.js"),
-        include_str!("../../godot/project/mods/resource-monitor/main.js"),
+        include_str!("../mods/agents/main.js"),
+        include_str!("../mods/sessions/main.js"),
+        include_str!("../mods/status-line/main.js"),
+        include_str!("../mods/pane-status/main.js"),
+        include_str!("../mods/resource-monitor/main.js"),
     ];
     let index = NAMES.iter().position(|builtin| *builtin == name)?;
     (entry == format!("res://mods/{name}/main.js")).then(|| SOURCES[index])
@@ -273,8 +312,6 @@ struct StripPayloadKey {
     cpu_bits: Option<u64>,
     memory_bits: Option<u64>,
     agent: Option<Value>,
-    #[cfg(debug_assertions)]
-    test_label: bool,
 }
 
 impl StripPayloadKey {
@@ -288,8 +325,6 @@ impl StripPayloadKey {
                 if mib >= 1024. { format!("{:.1}G", mib / 1024.) } else { format!("{mib:.0}M") }
             },
         );
-        #[cfg(debug_assertions)]
-        let (cpu, memory) = if self.test_label { ("0%".to_owned(), "7M".to_owned()) } else { (cpu, memory) };
         let label = self.numbered.map_or_else(|| key.to_owned(), |i| format!(".{} ({key})", i + 1));
         json!({"label": label, "cpu": cpu, "memory": memory, "agent": self.agent})
     }
@@ -330,21 +365,21 @@ pub struct Panels {
     /// Each pane's last strip frame, reused while its payload and mod copies
     /// stay unchanged and clean.
     strip_frames: BTreeMap<u64, CachedStrip>,
-    /// Each strip's last placement and its owner's frame then, as Godot's
-    /// `_status_placements`: a strip stays where it was while that still fits.
+    /// Each strip's last placement and its owner's frame then: a strip stays
+    /// where it was while that still fits.
     placements: BTreeMap<String, ([f32; 4], [f32; 4])>,
     /// Last displayed strip appearance in canvas/sheet coordinates:
     /// `(canvas_rect, natural_size, alpha)`, so a new or interrupted fit
     /// begins from the exact displayed geometry and fractional opacity.
     last_strips: BTreeMap<String, ([f32; 4], [f32; 2], f32)>,
     last_strips_tab: Option<u64>,
-    /// Active status-strip motion during a `FitMotion` (Godot's `_status_motion`).
+    /// Active status-strip motion during a `FitMotion`.
     strip_motion: Option<StripFitMotion>,
-    /// One tab-menu copy per visible menu row, as Godot's `ModTabRows`.
+    /// One tab-menu copy per visible menu row.
     tab_rows: Vec<u64>,
     command_rows: Vec<u64>,
     touch_faces: Vec<u64>,
-    /// One pane-header copy per subscribed pane, as Godot's `PaneHeader`.
+    /// One pane-header copy per subscribed pane.
     headers: BTreeMap<u64, u64>,
     host: Result<Mods, String>,
     /// Each mod's name: [`NAMES`], then the configured panels.
@@ -416,8 +451,8 @@ fn write_declarations(data: &Path) -> std::io::Result<()> {
     std::fs::write(path, graffitty_mods::DECLARATIONS)
 }
 
-/// A hit target inside a Sessions panel during a pane or tab drag
-/// (Godot's `SessionPanelDrag.hit`).
+/// A hit target inside a Sessions panel during a pane or tab
+/// drag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionDropTarget {
     pub server: String,
@@ -442,8 +477,8 @@ pub(crate) fn set_sessions_drop_hint(target: Option<SessionDropTarget>, cx: &mut
     }
 }
 
-/// Matches a Sessions panel hit key against `groups` and `source_server`
-/// (Godot's `SessionPanelDrag.hit`).
+/// Matches a Sessions panel hit key against `groups` and
+/// `source_server`.
 pub(crate) fn classify_sessions_hits<'a, I>(
     hits: I,
     source_server: &str,
@@ -525,17 +560,8 @@ impl Panels {
         self.host.as_ref().ok()?.shared_value(key)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(super) fn resource_table_state(&self) -> Value {
-        self.shared_value("resource-monitor.table").unwrap_or_default()
-    }
-
-    pub(super) fn measured_width(&self, index: usize) -> Pixels {
-        self.measured_bounds(index).size.width
-    }
-
     /// The Sessions panel drop target under `point`, if `point` falls inside
-    /// the Sessions panel's measured bounds (Godot's `SessionPanelDrag.hit`).
+    /// the Sessions panel's measured bounds.
     pub(super) fn session_drop_at(
         &self,
         point: Point<Pixels>,
@@ -557,17 +583,6 @@ impl Panels {
         Some(target)
     }
 
-    pub(super) fn agent_row_at(&self, point: Point<Pixels>) -> Option<String> {
-        let bounds = self.bounds[0].get();
-        if !bounds.contains(&point) { return None; }
-        let local = (point - bounds.origin) / self.zooms[0].get();
-        let copy = *self.copies[0].as_ref().ok()?;
-        self.host.as_ref().ok()?.hits(copy).into_iter().rev()
-            .find(|hit| hit.key.starts_with("ag-") && hit.handlers.iter().any(|h| h.0 == "on_click")
-                && hit.rect.contains(local.x.into(), local.y.into()))
-            .map(|hit| hit.key)
-    }
-
     /// Where the mod drew element `key`, in window points.
     pub(super) fn hit_rect(&self, index: usize, key: &str) -> Option<Bounds<Pixels>> {
         let host = self.host.as_ref().ok()?;
@@ -578,49 +593,6 @@ impl Panels {
         Some(Bounds::new(origin, size(px(rect.w * zoom), px(rect.h * zoom))))
     }
 
-    pub(super) fn hit_center(&self, index: usize, key: &str) -> Option<Point<Pixels>> {
-        let host = self.host.as_ref().ok()?;
-        let copy = *self.copies[index].as_ref().ok()?;
-        let rect = host.hits(copy).into_iter().find(|h| h.key == key)?.rect;
-        let zoom = self.zooms[index].get();
-        Some(
-            self.bounds[index].get().origin
-                + point(px((rect.x + rect.w / 2.) * zoom), px((rect.y + rect.h / 2.) * zoom)),
-        )
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(super) fn panel_sample(&mut self, index: usize, keys: [&str; 2], win: &Window) -> Option<Value> {
-        let copy = *self.copies[index].as_ref().ok()?;
-        let host = self.host.as_mut().ok()?;
-        let bounds = self.bounds[index].get();
-        let frame = host
-            .frame(
-                copy,
-                (bounds.size.width.into(), bounds.size.height.into()),
-                &mut Measure(win.text_system(), None),
-            )
-            .ok()?;
-        let selected_color = Color::parse("#303238", &Default::default())?;
-        let mut rows = Vec::new();
-        let mut selected = Vec::new();
-        for key in keys {
-            let r = frame.hits.iter().find(|hit| hit.key == key)?.rect;
-            rows.push([
-                f32::from(bounds.origin.x) + r.x,
-                f32::from(bounds.origin.y) + r.y,
-                r.w,
-                r.h,
-            ]);
-            selected.push(frame.draws.iter().any(|draw| matches!(draw, Draw::Rect {rect,color,..} if *rect == r && *color == selected_color)));
-        }
-        let first = frame.hits.iter().find(|h| h.key == keys[0])?.rect;
-        let accent = Color::parse("#c6a0f6", &Default::default())?;
-        let insertion = frame.draws.iter().any(|draw| matches!(draw, Draw::Rect {rect,color,..}
-            if *color == accent && rect.y == first.y && rect.x == first.x && rect.w == first.w && rect.h == 2.));
-        Some(
-            json!({"texts":host.texts(copy),"rows":rows,"selected":selected,"insertion":insertion,"width":f32::from(bounds.size.width)}),
-        )
-    }
     pub(super) fn set_language(&mut self, choice: &str) {
         self.language.set(localization::effective(None, choice));
         self.invalidate_text();
@@ -798,21 +770,17 @@ pub(super) fn with_agents<T>(f: impl FnOnce(&mut agents::Agents) -> T) -> T {
 }
 
 /// Agents.refresh_body's hosts: this window, then one window for each other
-/// server, with the row-ID prefix that routes a click back to it.
-/// Each source says whether its window is the active one (Godot's `looking`).
+/// server, with the row-ID prefix that routes a click back to it. Each source
+/// says whether its window is the active one.
 pub(super) fn agent_sources<'a>(ui: &'a Desktop, cx: &'a App) -> Vec<(String, &'a Desktop, bool)> {
     let active = cx.active_window().map(|w| w.window_id());
     // Every row ID names its server's window group, so the one app-wide
     // list (and its saved pins) sees the same agent alike from each window.
     let mut sources = vec![(format!("{}{SERVER_MARK}", ui.session_group()), ui, active == Some(ui.host_window.window_id()))];
-    for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()) {
-        if handle.window_id() == ui.host_window.window_id() {
-            continue;
-        }
-        // Opening a peer can paint it while the source desktop is applying Monitor Arrange.
-        let Some(other) = handle.try_read(cx) else { continue };
+    // Opening a peer can paint it while the source desktop is applying Monitor Arrange.
+    for (handle, other) in ui.other_desktops(cx) {
         let prefix = format!("{}{SERVER_MARK}", other.session_group());
-        let looking = active == Some(handle.window_id());
+        let looking = !other.background_server && active == Some(handle.window_id());
         match sources.iter_mut().find(|(key, _, _)| *key == prefix) {
             // All windows on a server publish the same row IDs. Focus and
             // visibility must come from its active window on every redraw.
@@ -822,6 +790,29 @@ pub(super) fn agent_sources<'a>(ui: &'a Desktop, cx: &'a App) -> Vec<(String, &'
         }
     }
     sources
+}
+
+/// The row one step from the focused one, in the order the panel lists them.
+fn agent_step(rows: &Value, forward: bool) -> Option<String> {
+    let mut order: Vec<(&str, bool)> = Vec::new();
+    for row in rows.as_array().into_iter().flatten() {
+        if let Some(id) = row["id"].as_str() {
+            order.push((id, row["focused"] == true));
+        }
+        for sub in row["subs"].as_array().into_iter().flatten() {
+            if sub["kind"] == "agent" && let Some(id) = sub["row_id"].as_str() {
+                order.push((id, sub["focused"] == true));
+            }
+        }
+    }
+    let last = order.len().checked_sub(1)?;
+    let target = match (forward, order.iter().position(|(_, focused)| *focused)) {
+        (true, Some(i)) => if i < last { i + 1 } else { 0 },
+        (false, Some(i)) => if i > 0 { i - 1 } else { last },
+        (true, None) => 0,
+        (false, None) => last,
+    };
+    Some(order[target].0.to_owned())
 }
 
 fn agent_rows(model: &mut agents::Agents, sources: &[(String, &Desktop, bool)]) -> Value {
@@ -935,7 +926,6 @@ fn agent_rows(model: &mut agents::Agents, sources: &[(String, &Desktop, bool)]) 
 }
 
 pub(crate) mod overlay;
-mod strip_fill;
 mod strip_label;
 mod moving_labels;
 pub(super) use strip_label::Workspace;
@@ -943,7 +933,7 @@ fn is_status_label(key: &str) -> bool {
     matches!(key, "session-name/0" | "session-id/0") || key.starts_with("agents/")
 }
 pub(super) const STRIP_FONT: &str = "Open Sans";
-// Godot's UiFonts selects variations of the same bundled fallback face.
+// UiFonts selects variations of the same bundled fallback face.
 fn panel_embolden(spec: &graffitty_mods::FontSpec) -> f32 {
     match spec.weight {
         800.. => 1.,
@@ -1015,9 +1005,9 @@ fn keycap_outline(rect: Rect, origin: Rect, radius: f32, color: Color) -> AnyEle
     canvas(
         |_, _, _| (),
         move |bounds, _, win, _| {
-            // Godot's StyleBoxFlat, per physical pixel: a 1 pt band inside a
-            // rounded rectangle whose radius gains half the 1 pt antialiasing
-            // ring, with a quarter-point feather on both sides.
+            // StyleBoxFlat, per physical pixel: a 1 pt band inside a rounded
+            // rectangle whose radius gains half the 1 pt antialiasing ring,
+            // with a quarter-point feather on both sides.
             const FEATHER: f32 = 0.25;
             let step = 1. / win.scale_factor();
             let (w, h) = (rect.w, rect.h);
@@ -1095,8 +1085,8 @@ fn panel_grid_text(draw: &Draw, origin: Rect, window: &Window) -> Option<AnyElem
     let mut advance = panel_advance(&line, extra);
     let mut visible_prefix = text;
     if advance > px(rect.w) && *truncate {
-        // Godot's TRIM_ELLIPSIS: whole glyphs that fit, then "…" in the same
-        // face, so a cut line keeps the weight and place of a whole one.
+        // TRIM_ELLIPSIS: whole glyphs that fit, then "…" in the same face, so
+        // a cut line keeps the weight and place of a whole one.
         let ellipsis = panel_advance(&panel_glyph_line(window.text_system(), "…", font), extra);
         let glyphs: Vec<_> = line.runs.iter().flat_map(|run| &run.glyphs).collect();
         if glyphs.windows(2).any(|pair| pair[0].index > pair[1].index) {
@@ -1254,11 +1244,12 @@ impl graffitty_mods::TextMeasure for Measure<'_> {
         let line = self
             .0
             .shape_line(text.to_owned().into(), px(spec.size), &[run], None);
-        let width = f32::from(line.width);
-        let (width, line_height) = if self.1.is_some() {
-            (width.ceil(), f32::from(line.ascent + line.descent).ceil())
+        // A slot a fraction too narrow cuts text that has room, so round up.
+        let width = f32::from(line.width).ceil();
+        let line_height = if self.1.is_some() {
+            f32::from(line.ascent + line.descent).ceil()
         } else {
-            (width, spec.size * 1.3)
+            spec.size * 1.3
         };
         match max.filter(|v| *v > 0. && *v < width) {
             Some(w) => (w, line_height * (width / w).ceil()),
@@ -1316,11 +1307,11 @@ fn panel_icon(icon: PanelIcon, color: Color, cx: &App) -> Arc<gpui::RenderImage>
     })
 }
 
-/// A mod's SVG as Godot's mod view draws it: `currentColor` white, rasterized
-/// at device size in full color, then multiplied by the tint. Provider logos
-/// keep their own colors; monochrome icons take the tint. A `.png` path is
-/// decoded and scaled instead of rasterized. `grayscale`: desaturated, as
-/// Godot's `Image.adjust_bcs(1, 1, 0)` draws an offline agent's logo.
+/// A mod's SVG: `currentColor` white, rasterized at device size in full
+/// color, then multiplied by the tint. Provider logos keep their own colors;
+/// monochrome icons take the tint. A `.png` path is decoded and scaled
+/// instead of rasterized. `grayscale`: desaturated, as `Image.adjust_bcs(1,
+/// 1, 0)` draws an offline agent's logo.
 pub(super) fn svg_icon(
     path: &str,
     color: Color,
@@ -1363,8 +1354,8 @@ fn svg_icon_in(
                 } else {
                     AssetSource::load(&dock::Icons, path).ok()??
                 };
-                // A PNG logo (Codex's) is drawn as Godot's mod view draws a
-                // texture: scaled to the rect, then multiplied by the tint.
+                // A PNG logo (Codex's) is drawn: scaled to the rect, then
+                // multiplied by the tint.
                 let straight: Vec<[u8; 4]> = if path.to_ascii_lowercase().ends_with(".png") {
                     let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8();
                     image::imageops::resize(&decoded, pixels[0], pixels[1], image::imageops::FilterType::Triangle)
@@ -1398,7 +1389,7 @@ fn svg_icon_in(
                         ((u16::from(straight[i]) * u16::from(tint[i]) + 127) / 255) as u8
                     });
                     if grayscale {
-                        // Godot's Image.adjust_bcs luminance.
+                        // Image.adjust_bcs luminance.
                         let grey = (f32::from(r) * 0.3 + f32::from(g) * 0.59 + f32::from(b) * 0.11).round().min(255.) as u8;
                         (r, g, b) = (grey, grey, grey);
                     }
@@ -1448,8 +1439,8 @@ fn header_icon(draw: &Draw, header_scale: f32, display_scale: f32) -> Option<Hea
 
 /// Raster density for a pane status strip icon. Starts from the device pixels
 /// per layout point (display scale times the strip's zoom). Rounds up to the
-/// power-of-two buckets the metric icons use, as Godot does: 2, 4, 8, 16.
-/// A continuous zoom then reuses at most four rasters per icon.
+/// power-of-two buckets the metric icons use: 2, 4, 8, 16. A continuous zoom
+/// then reuses at most four rasters per icon.
 ///
 /// A resting strip on a display the bucket does not divide evenly (1.25x,
 /// 1.5x, 2.625x, 3x) takes the display's own pixels instead. A bucket there
@@ -1511,7 +1502,7 @@ fn mod_animation(window: &Window, animated: bool) {
 }
 
 /// Alpha of the halo just outside and inside a mod ring, matching the
-/// coverage Godot's one-pixel polyline feather leaves there.
+/// coverage the one-pixel polyline feather leaves there.
 const FEATHER_OUTER: f32 = 0.25;
 const FEATHER_INNER: f32 = 0.6;
 
@@ -1558,18 +1549,17 @@ fn painted(
                 radius,
             } => {
                 // Layout rounds each edge to whole pixels, so a 1.5 px ring
-                // arrives as 2 px on one side and 1 px on the other. Like
-                // Godot's mod_view, a circle with sides within a pixel of each
-                // other is one stroke at their mean width.
+                // arrives as 2 px on one side and 1 px on the other. A circle
+                // with sides within a pixel of each other is one stroke at
+                // their mean width.
                 let half = rect.w.min(rect.h) / 2.;
                 let mean = width.iter().sum::<f32>() / 4.;
                 if (rect.w - rect.h).abs() < 0.5 && half > 0. && radius.iter().all(|v| *v + 0.01 >= half)
                     && mean > 0. && width.iter().all(|w| (*w - mean).abs() <= 0.5)
                 {
-                    // Godot's antialiased polyline fades out over one device
-                    // pixel beyond each edge of the stroke; GPUI's quad edge
-                    // is sharp. Paint the stroke, then a faint one-pixel halo
-                    // outside and inside it, as Godot's feather leaves.
+                    // The stroke fades out over one device pixel beyond each edge;
+                    // GPUI's quad edge is sharp. Paint the stroke, then a faint
+                    // one-pixel halo outside and inside it.
                     let stroke = mean.min(half);
                     let color = ink(color);
                     parent = parent.child(slot(rect).child(gpui::canvas(|_, _, _| (), move |bounds, _, win, _| {
@@ -1735,8 +1725,87 @@ fn header_pointer(
 
 #[cfg(test)]
 mod touch_tests {
-    use super::{ModTouch, PointerEvent};
-    use gpui::TouchPhase;
+    use super::{ModFinger, ModTouch, PointerEvent};
+    use gpui::{TouchId, TouchPhase, point, px};
+
+    fn resting(serial: u64) -> ModTouch {
+        let finger = ModFinger {
+            id: TouchId(1), scroll_origin: point(px(0.), px(0.)), scroll_zoom: 1., start: [40., 60.], last: [40., 60.],
+            serial, dragged: false, held: false, braked: false, wandered: false,
+        };
+        ModTouch { finger: Some(finger), serial, ..ModTouch::default() }
+    }
+
+    /// The buttons that went down and up, and how the contact ended.
+    fn clicks(events: &[PointerEvent]) -> Vec<String> {
+        events.iter().filter_map(|event| Some(match event {
+            PointerEvent::Down { button, .. } => format!("{button:?} down"),
+            PointerEvent::Up { x, y, button } => format!("{button:?} up {x},{y}"),
+            PointerEvent::Cancel { .. } => "cancel".into(),
+            PointerEvent::Leave => "leave".into(),
+            _ => return None,
+        })).collect()
+    }
+
+    #[test]
+    fn a_quick_tap_clicks_and_never_opens_the_menu() {
+        let touch = resting(1);
+        assert_eq!(clicks(&touch.finger.unwrap().lift(false)), ["Left down", "Left up 40,60", "leave"]);
+        assert!(touch.finger.unwrap().lift(true).is_empty(), "a canceled tap does nothing");
+    }
+
+    #[test]
+    fn a_still_long_press_opens_the_menu_on_lift_without_a_click() {
+        let mut touch = resting(1);
+        assert_eq!(clicks(&touch.hold(1).unwrap()), ["Left down"], "the hold presses, and opens nothing yet");
+        assert!(touch.hold(1).is_none(), "one hold per finger");
+        let mut finger = touch.finger.unwrap();
+        // A finger is never perfectly still.
+        assert!(matches!(finger.drag_to([44., 63.]), PointerEvent::Move { x: 44., y: 63. }));
+        // The left press is canceled first, so it never becomes a click.
+        assert_eq!(clicks(&finger.lift(false)), ["cancel", "Right down", "Right up 40,60", "leave"]);
+        assert_eq!(clicks(&finger.lift(true)), ["cancel", "leave"], "a canceled hold opens nothing");
+    }
+
+    #[test]
+    fn a_held_finger_that_moves_drags_and_opens_no_menu() {
+        let mut touch = resting(1);
+        touch.hold(1).unwrap();
+        let mut finger = touch.finger.unwrap();
+        for at in [[60., 60.], [41., 60.]] {
+            finger.drag_to(at);
+            finger.last = at;
+        }
+        // Back near its start it is still a drag.
+        assert_eq!(clicks(&finger.lift(false)), ["Left up 41,60", "leave"]);
+    }
+
+    #[test]
+    fn a_scrolling_or_later_finger_is_no_long_press() {
+        let mut touch = resting(2);
+        assert!(touch.hold(1).is_none(), "the timer of an earlier finger");
+        touch.finger.as_mut().unwrap().dragged = true;
+        assert!(touch.hold(2).is_none(), "a scrolling finger");
+        assert!(touch.finger.unwrap().lift(false).is_empty());
+        touch.finger = None;
+        assert!(touch.hold(2).is_none(), "a lifted finger");
+    }
+
+    #[test]
+    fn stepping_through_agents_visits_a_child_between_its_neighbours() {
+        let rows = |focused: &str| serde_json::json!([
+            { "id": "t1", "focused": focused == "t1", "subs": [
+                { "kind": "shell", "row_id": "t9" },
+                { "kind": "agent", "row_id": "t3", "focused": focused == "t3" },
+            ] },
+            { "id": "t2", "focused": focused == "t2", "subs": [] },
+        ]);
+        for (from, next, previous) in [("t1", "t3", "t2"), ("t3", "t2", "t1"), ("t2", "t1", "t3"), ("", "t1", "t2")] {
+            assert_eq!(super::agent_step(&rows(from), true).as_deref(), Some(next), "forward from {from:?}");
+            assert_eq!(super::agent_step(&rows(from), false).as_deref(), Some(previous), "back from {from:?}");
+        }
+        assert_eq!(super::agent_step(&serde_json::json!([]), true), None);
+    }
 
     fn closes_glide(event: Option<PointerEvent>) -> bool {
         matches!(event, Some(PointerEvent::Wheel { dx, dy, gesture: Some(g), .. })
@@ -2151,6 +2220,7 @@ impl Desktop {
             host.publish("pane_resources", self.pane_resource_groups(cx));
         }
         if streams.panes_and_focus {
+            host.publish("system_usage", self.system_usage.clone());
             host.publish("panes", self.mod_panes());
             host.publish("focused", json!({"pane": self.pane.map(pane_id::address), "tab": self.tab}));
         }
@@ -2179,8 +2249,8 @@ impl Desktop {
             json!({"touch":self.touch.enabled,"platform":std::env::consts::OS,"active":window.is_window_active()}),
         );
         let mut props = json!(self.settings.mods[&name].props);
-        // Godot's ModView.set_zoom: the mod lays out in its own units and
-        // draws `zoom` times larger; pointer positions are divided back.
+        // ModView.set_zoom: the mod lays out in its own units and draws
+        // `zoom` times larger; pointer positions are divided back.
         let zoom = dock_index(index).map_or(1., |panel| self.docks.scales[panel]);
         let size = bounds.get().size / zoom;
         if streams.session_bar {
@@ -2394,8 +2464,8 @@ impl Desktop {
                 dx = dy;
                 dy = 0.;
             }
-            // Trackpad phases pull the list past its ends, as in Godot's
-            // mod view; the host's clock times them.
+            // Trackpad phases pull the list past its ends; the host's
+            // clock times them.
             let now = ui.mod_panels.get_mut().began.elapsed().as_secs_f64();
             ui.mod_event(
                 copy,
@@ -2486,9 +2556,7 @@ impl Desktop {
                     finger.last = [x, y];
                     claimed = true;
                     if finger.held {
-                        let travel = (x - finger.start[0]).hypot(y - finger.start[1]);
-                        finger.wandered = finger.wandered || travel > 8.;
-                        events.push(PointerEvent::Move { x, y });
+                        events.push(finger.drag_to([x, y]));
                     } else {
                         touch.momentum.track(Vec2::new(relative[0], relative[1]), now_ms);
                         let travel = (x - finger.start[0]).hypot(y - finger.start[1]);
@@ -2551,24 +2619,7 @@ impl Desktop {
                             });
                         }
                     }
-                    if finger.held {
-                        if canceled {
-                            events.push(PointerEvent::Cancel { x: finger.last[0], y: finger.last[1] });
-                        } else if !finger.wandered {
-                            events.push(PointerEvent::Cancel { x: finger.start[0], y: finger.start[1] });
-                            events.push(PointerEvent::Move { x: finger.start[0], y: finger.start[1] });
-                            events.push(PointerEvent::Down { x: finger.start[0], y: finger.start[1], button: Button::Right, click_count: 1 });
-                            events.push(PointerEvent::Up { x: finger.start[0], y: finger.start[1], button: Button::Right });
-                        } else {
-                            events.push(PointerEvent::Up { x: finger.last[0], y: finger.last[1], button: Button::Left });
-                        }
-                        events.push(PointerEvent::Leave);
-                    } else if !finger.dragged && !finger.braked && !canceled {
-                        events.push(PointerEvent::Move { x: finger.start[0], y: finger.start[1] });
-                        events.push(PointerEvent::Down { x: finger.start[0], y: finger.start[1], button: Button::Left, click_count: 1 });
-                        events.push(PointerEvent::Up { x: finger.start[0], y: finger.start[1], button: Button::Left });
-                        events.push(PointerEvent::Leave);
-                    }
+                    events.extend(finger.lift(canceled));
                 }
             }
         }
@@ -2646,17 +2697,15 @@ impl Desktop {
         win: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = {
+        let events = {
             let panels = self.mod_panels.get_mut();
             let Some(touch) = panels.touches.get_mut(&copy) else { return };
-            let Some(finger) = touch.finger.as_mut().filter(|f| f.serial == serial && !f.dragged && !f.held) else {
-                return;
-            };
-            finger.held = true;
-            finger.start
+            let Some(events) = touch.hold(serial) else { return };
+            events
         };
-        self.mod_event(copy, PointerEvent::Move { x: start[0], y: start[1] }, parent, win, cx);
-        self.mod_event(copy, PointerEvent::Down { x: start[0], y: start[1], button: Button::Left, click_count: 1 }, parent, win, cx);
+        for event in events {
+            self.mod_event(copy, event, parent, win, cx);
+        }
     }
 
     fn mod_mouse_handlers<E: InteractiveElement + ParentElement>(
@@ -2826,8 +2875,7 @@ impl Desktop {
         result.handled
     }
 
-    /// Runs a mod's requests. `smoke::remote_display` drives FocusAgent
-    /// through it to check cross-monitor routing.
+    /// Runs a mod's requests.
     pub(super) fn dispatch_mod_requests(
         &mut self, requests: Vec<graffitty_mods::Request>, pointer: Option<(u64, Option<AnyWindowHandle>)>,
         win: &mut Window, cx: &mut Context<Self>,
@@ -2916,28 +2964,6 @@ impl Desktop {
         }
     }
 
-    pub(super) fn install_mod_timer_probe(&mut self) -> Result<()> {
-        let host = self.mod_panels.get_mut().host.as_mut().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let source = r#"import {View, div} from 'graffitty-ui';
-            import {run} from 'graffitty';
-            export default class extends View {
-                render(cx) {
-                    if (!this.started) {
-                        this.started = true;
-                        run("NewPaneRight", {});
-                        const timer = cx.timer.every(800, cx => {
-                            cx.timer.cancel(timer);
-                            run("NewPaneBelow", {});
-                        });
-                    }
-                    return div();
-                }
-            }"#;
-        let copy = host.load_source("timer-smoke", source, Value::Null).map_err(anyhow::Error::msg)?;
-        host.frame(copy, (100., 100.), &mut graffitty_mods::MonospaceMeasure).map_err(anyhow::Error::msg)?;
-        Ok(())
-    }
-
     pub(super) fn tick_mods(&mut self) -> bool {
         let panels = self.mod_panels.get_mut();
         let now = panels.began.elapsed().as_secs_f64() * 1000.;
@@ -2986,27 +3012,10 @@ impl Desktop {
             let sources = agent_sources(self, cx);
             with_agents(|model| agent_rows(model, &sources))
         };
-        let mut order: Vec<(String, bool)> = Vec::new();
-        for row in rows.as_array().into_iter().flatten() {
-            if let Some(id) = row["id"].as_str() {
-                order.push((id.to_owned(), row["focused"] == true));
-            }
-            for sub in row["subs"].as_array().into_iter().flatten() {
-                if sub["kind"] == "agent" && let Some(id) = sub["row_id"].as_str() {
-                    order.push((id.to_owned(), sub["focused"] == true));
-                }
-            }
+        match agent_step(&rows, forward) {
+            Some(id) => self.focus_agent_row(&id, false, cx),
+            None => Ok(()),
         }
-        if order.is_empty() { return Ok(()); }
-        let last = order.len() - 1;
-        let target = match (forward, order.iter().position(|(_, focused)| *focused)) {
-            (true, Some(i)) => if i < last { i + 1 } else { 0 },
-            (false, Some(i)) => if i > 0 { i - 1 } else { last },
-            (true, None) => 0,
-            (false, None) => last,
-        };
-        let id = order.swap_remove(target).0;
-        self.focus_agent_row(&id, false, cx)
     }
 
     /// An agent row's `group<MARK>session/pane`: this window's server focuses
@@ -3036,6 +3045,9 @@ impl Desktop {
                 (ui.session_group() == group).then_some((h, ui.strip_owner, ui.connection_generation))
             })
         else {
+            if let Some(desktop) = crate::background_servers::find(&group, cx) {
+                cx.defer(move |cx| crate::background_servers::present(desktop, move |ui, _, _| ui.focus_agent(&address, fit), cx));
+            }
             return;
         };
         cx.defer(move |cx| {
@@ -3423,12 +3435,7 @@ impl Desktop {
             let own_depth = pane_id::parse(&key).and_then(|id| self.expansion.sheet_depth(id));
             let interactive = interactive && !blocked;
             animated |= frame.animated_text;
-            let Some(&pane) = rects.get(&key) else { continue };
-            let [px0, py0, ..] = if interactive { self.displayed_pane_rect(&key, pane, area) } else { pane };
-            let owner = [
-                ox + (px0 - area[0]) * scale,
-                oy + (py0 - area[1]) * scale + self.tab_bar_height(),
-            ];
+            if !rects.contains_key(&key) { continue; }
             let draw_scale = (w / frame.size.0.max(1.)).min(h / frame.size.1.max(1.)).max(0.01);
             let scaled = (draw_scale - 1.).abs() > 1e-3;
             let strip_tips: Vec<(usize, Rect, String)> = if interactive && !self.touch.enabled {
@@ -3444,65 +3451,13 @@ impl Desktop {
             } else {
                 Vec::new()
             };
-            #[cfg(debug_assertions)]
-            let (frame, replay) = {
-                let mut frame = frame;
-                let mut replay = None;
-                if key == "t2" && let Some(directory) = std::env::var_os("GRAFFITTY_TEST_WORKSPACE_LABEL") {
-                    let card = [x, y + self.tab_bar_height()];
-                    frame.draws.retain(|draw| {
-                        if let Draw::Text { text, color, .. } = draw && text == ".2 (t2)" {
-                            replay = Some(strip_fill::workspace_label(directory.as_ref(), *color, scale, card));
-                            return false;
-                        }
-                        true
-                    });
-                }
-                (frame, replay)
-            };
             let mut draws = frame
                 .draws
                 .into_iter()
                 .map(|d| if scaled { scale_draw(d, draw_scale) } else { d })
                 .peekable();
-            let mut content = div().absolute().inset_0();
-            let comparison = std::env::var("GRAFFITTY_TEST_STRIP_EDGE").ok();
-            if comparison.as_deref() == Some("indicator") {
-                continue;
-            }
-            if comparison.is_some() {
-                content = content.child(
-                    div()
-                        .absolute()
-                        .left(px(-12.))
-                        .top(px(-12.))
-                        .w(px(w + 24.))
-                        .h(px(h + 24.))
-                        .bg(rgb(0x505860)),
-                );
-            }
-            if cfg!(target_os = "macos")
-                && !scaled && !workspace.navigating
-                && comparison.as_deref() == Some("grid")
-                && let Some(Draw::Rect {
-                    rect,
-                    color,
-                    radius,
-                }) = draws.peek()
-                && rect.x == 0.
-                && rect.y == 0.
-                && rect.w == w
-                && rect.h == h
-                && radius.iter().all(|r| *r == radius[0] && *r > 0.)
-            {
-                let snapped = framing::snapped_card([x, y + self.tab_bar_height()], sheet_origin, scale);
-                content = content.child(strip_fill::card(*rect, radius[0], *color, scale, owner, snapped));
-                draws.next();
-            }
-            let use_strip_grid = cfg!(target_os = "macos");
-            #[cfg(debug_assertions)]
-            let use_strip_grid = use_strip_grid && std::env::var_os("GRAFFITTY_TEST_LABEL_DENSITY").is_none();
-            let grid = use_strip_grid && comparison.is_none();
+            let content = div().absolute().inset_0();
+            let grid = cfg!(target_os = "macos");
             let icon_density = strip_icon_density(win.scale_factor(), draw_scale);
             let filtered_draw = |draw: &Draw, origin: Rect| {
                 let card = [x, y + self.tab_bar_height()];
@@ -3546,19 +3501,15 @@ impl Desktop {
                 {
                     // During motion, painted() already draws these from the SVG atlas.
                     if workspace.navigating { return None; }
-                    return workspace.metric_icon(cx, card, draw, key == "t2");
+                    return workspace.metric_icon(cx, card, draw);
                 }
                 let Draw::Text { rect, .. } = draw else { return None };
                 let hit = frame.hits.iter().find(|hit| hit.rect == *rect
                     && matches!(hit.key.as_str(), "label" | "cpu" | "memory"))?;
-                workspace.label(win, [x, y + self.tab_bar_height()], draw, hit.rect, key == "t2" && hit.key == "label")
+                workspace.label(win, [x, y + self.tab_bar_height()], draw, hit.rect)
             };
             // Strip icons always take the display density; the grid also paints the rest.
             let filtered_draw: Option<&dyn Fn(&Draw, Rect) -> Option<AnyElement>> = Some(&filtered_draw);
-            #[cfg(debug_assertions)]
-            if let Some(label) = replay {
-                content = content.child(label);
-            }
             let mut strip = div()
                 .when(interactive, |d| d.cursor_move())
                 .when(alpha < 1., |d| d.opacity(alpha))
@@ -3630,6 +3581,26 @@ impl Desktop {
         }
         result.child(layer)
     }
+    /// Script-drawn buttons by name, for test scripts: each pane header's and
+    /// each panel's, in that surface's own layout units.
+    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    pub(super) fn test_hits(&self) -> Value {
+        let panels = self.mod_panels.borrow();
+        let Ok(host) = panels.host.as_ref() else { return Value::Null };
+        let list = |copy: u64| -> Vec<Value> {
+            host.hits(copy).into_iter().map(|hit| json!([hit.key, [hit.rect.x, hit.rect.y, hit.rect.w, hit.rect.h]])).collect()
+        };
+        let tips = |copy: u64| -> serde_json::Map<String, Value> {
+            host.hits(copy).into_iter().filter_map(|hit| Some((hit.key.to_string(), json!(hit.tooltip.as_ref()?)))).collect()
+        };
+        let headers: serde_json::Map<_, _> = panels.headers.iter().map(|(pane, &copy)| (format!("pane-header-{pane}"), json!(list(copy)))).collect();
+        let bodies: serde_json::Map<_, _> = panels.copies.iter().enumerate()
+            .filter_map(|(i, copy)| Some((format!("script-panel-{i}"), json!({
+                "name": panels.names.get(i), "zoom": panels.zooms.get(i).map_or(1., Cell::get), "hits": list(*copy.as_ref().ok()?), "tips": tips(*copy.as_ref().ok()?),
+            })))).collect();
+        json!({ "headers": headers, "panels": bodies })
+    }
+
     // Retire header copies once per desktop frame, including an empty tab.
     // Each copy may still be visible in an outgoing session or tab flight.
     pub(super) fn prune_pane_headers(&self) {
@@ -3678,7 +3649,7 @@ impl Desktop {
                 let loaded = match spec.entry.as_deref() {
                     Some("res://mods/pane-header/main.js") => host.load_source(
                         "pane-header",
-                        include_str!("../../godot/project/mods/pane-header/main.js"),
+                        include_str!("../mods/pane-header/main.js"),
                         props,
                     ),
                     Some(path) => host.load_entry("pane-header", &mod_entry_path(path), props),
@@ -3833,8 +3804,7 @@ impl Desktop {
         }
     }
 
-    /// Moves queued mod errors and warnings into Messages (Godot's logger
-    /// takes ModService's push_error and push_warning).
+    /// Moves queued mod errors and warnings into Messages.
     pub(super) fn drain_mod_reports(&mut self, cx: &mut Context<Self>) {
         let mut pending = std::mem::take(&mut self.mod_panels.get_mut().reports.borrow_mut().pending);
         pending.extend(crate::agent_sounds::drain_reports());
@@ -3873,6 +3843,7 @@ impl Desktop {
     /// (`mod_rows` and `host = "pane"` strips) so they match `ModService.publish_window`.
     fn publish_local_window_streams(&self, host: &mut Mods, active: bool) {
         host.publish("resources", self.pane_status_resources());
+        host.publish("system_usage", self.system_usage.clone());
         host.publish("panes", self.mod_panes());
         host.publish("focused", json!({"pane": self.pane.map(pane_id::address), "tab": self.tab}));
         host.publish(
@@ -3907,9 +3878,9 @@ impl Desktop {
     pub(super) fn mod_rows(&self, kind: RowMod, rows: &[(Value, [f32; 2])], win: &Window, cx: &App) -> Vec<Option<AnyElement>> {
         let grid = cfg!(target_os = "macos") && matches!(kind, RowMod::CommandLine | RowMod::TouchControls);
         let (name, source) = match kind {
-            RowMod::TouchControls => ("touch-controls", include_str!("../../godot/project/mods/touch-controls/main.js")),
-            RowMod::TabMenu => ("tab-menu", include_str!("../../godot/project/mods/tab-menu/main.js")),
-            RowMod::CommandLine => ("command-line", include_str!("../../godot/project/mods/command-line/main.js")),
+            RowMod::TouchControls => ("touch-controls", include_str!("../mods/touch-controls/main.js")),
+            RowMod::TabMenu => ("tab-menu", include_str!("../mods/tab-menu/main.js")),
+            RowMod::CommandLine => ("command-line", include_str!("../mods/command-line/main.js")),
         };
         let spec = self.settings.mods.get(name).filter(|s| s.enabled != Some(false));
         let custom_streams = spec
@@ -4100,8 +4071,6 @@ impl Desktop {
             numbered_index.entry(k.as_str()).or_insert(i);
         }
         let graph = self.connection.client.graph();
-        #[cfg(debug_assertions)]
-        let test_label = std::env::var_os("GRAFFITTY_TEST_STRIP_LABEL").is_some();
         // Each eligible pane's strip: its id and stacked size; the frame stays in `strip_frames`.
         let mut pane_sizes: BTreeMap<String, (u64, [f32; 2])> = BTreeMap::new();
         for key in displayed_rects.keys() {
@@ -4125,7 +4094,7 @@ impl Desktop {
                 let result = match spec.entry.as_deref() {
                     Some("res://mods/pane-strip/main.js") => host.load_source(
                         name,
-                        include_str!("../../godot/project/mods/pane-strip/main.js"),
+                        include_str!("../mods/pane-strip/main.js"),
                         props,
                     ),
                     Some(path) => host.load_entry(name, &mod_entry_path(path), props),
@@ -4158,8 +4127,6 @@ impl Desktop {
                 cpu_bits: cpu.map(f64::to_bits),
                 memory_bits: memory.map(f64::to_bits),
                 agent,
-                #[cfg(debug_assertions)]
-                test_label,
             };
             let clean = strip_frames
                 .get(&id)
@@ -4178,7 +4145,7 @@ impl Desktop {
                     .collect();
                 let single = fitted.len() == 1;
                 let stacked = fitted.into_iter().map(|(copy, entry, mut frame)| {
-                    // Godot's extent: a lone presenter is at least 44 points tall.
+                    // The extent: a lone presenter is at least 44 points tall.
                     if single
                         && frame.size.1 < 44.
                         && let Ok(tall) = host.frame(
@@ -4261,8 +4228,7 @@ impl Desktop {
                 });
                 keys.push(key.clone());
             }
-            let ports = if self.graph_editable(win)
-                && self.connection.client.graph().is_some_and(|g| !g.nodes.is_empty())
+            let ports = if self.connection.client.graph().is_some_and(|g| !g.nodes.is_empty())
                 && self.tab.is_some_and(|id| self.state.layout.tabs.contains_key(&id))
             {
                 self.socket_bounds_at(area, proj)
@@ -4474,7 +4440,7 @@ fn offset_draw(draw: Draw, dy: f32) -> Draw {
     }
 }
 
-/// A draw at `scale` times its layout size, as Godot's `ModView.set_zoom`.
+/// A draw at `scale` times its layout size.
 fn scale_draw(draw: Draw, s: f32) -> Draw {
     let r = |r: Rect| Rect { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s };
     let k = |v: [f32; 4]| v.map(|v| v * s);
@@ -4494,7 +4460,7 @@ fn scale_draw(draw: Draw, s: f32) -> Draw {
 }
 
 
-/// Godot's SessionLabel.name_of: the manual name, else the server's automatic name.
+/// SessionLabel.name_of: the manual name, else the server's automatic name.
 fn session_name(row: &Value) -> &str {
     ["name", "automatic_name"]
         .into_iter()
@@ -4509,7 +4475,7 @@ pub(super) fn session_row_key(group: &str, id: &str) -> String {
 }
 
 impl Desktop {
-    /// Godot's session group id: the avatar colour and saved row order key on it.
+    /// The session group id: the avatar colour and saved row order key on it.
     pub(super) fn session_group(&self) -> &str {
         if self.connection.client.is_remote() {
             self.remote_url.as_deref().unwrap_or(self.resource_server.as_str())
@@ -4593,7 +4559,7 @@ mod panel_data_tests {
 
     #[test]
     fn project_resources_resolve_independently_of_the_presenting_mod() {
-        let name = "scenes/icons/os-macos.svg";
+        let name = "icons/os-macos.svg";
         let expected = std::path::Path::new(super::ROOT).join(name);
         for root in [None, Some(std::path::Path::new("/unused-mod"))] {
             assert_eq!(super::resolve_mod_asset(&format!("res://{name}"), root), Some(expected.clone()));
@@ -4720,9 +4686,9 @@ mod session_row_tests {
         );
     }
 
-    /// Mirrors `session_panel_drag_test.gd` SSH group-id routing: SSH profile URLs
-    /// with schemes and hyphens round-trip through `session_row_key` and
-    /// `classify_sessions_hits` distinctly from sibling profiles and tunnel URLs.
+    /// SSH group-id routing: SSH profile URLs with schemes and hyphens round-trip
+    /// through `session_row_key` and `classify_sessions_hits` distinctly from
+    /// sibling profiles and tunnel URLs.
     #[test]
     fn ssh_profile_group_ids_roundtrip_through_session_row_keys_and_hit_classification() {
         use crate::pane_drag::{Release, release_target};
@@ -4817,8 +4783,6 @@ mod pane_mod_tests {
             cpu_bits: Some(12.5_f64.to_bits()),
             memory_bits: Some((8. * 1048576.0_f64).to_bits()),
             agent: None,
-            #[cfg(debug_assertions)]
-            test_label: false,
         };
         let copies = [(7_u64, Some("res://mods/pane-strip/main.js"))];
         let mut cached = CachedStrip {
@@ -4857,8 +4821,6 @@ mod pane_mod_tests {
             cpu_bits: Some(12.4_f64.to_bits()),
             memory_bits: Some((1536. * 1048576.0_f64).to_bits()),
             agent: None,
-            #[cfg(debug_assertions)]
-            test_label: false,
         };
         assert_eq!(
             payload.json("t3"),
@@ -4883,8 +4845,6 @@ mod pane_mod_tests {
             cpu_bits: Some(0.0_f64.to_bits()),
             memory_bits: Some((10. * 1048576.0_f64).to_bits()),
             agent: None,
-            #[cfg(debug_assertions)]
-            test_label: false,
         };
         assert_eq!(
             live_zero_numbered.json("t3"),
@@ -4900,8 +4860,6 @@ mod pane_mod_tests {
             cpu_bits: None,
             memory_bits: None,
             agent: None,
-            #[cfg(debug_assertions)]
-            test_label: false,
         };
         assert_eq!(
             unavailable.json("t8"),
@@ -4915,7 +4873,7 @@ mod pane_mod_tests {
         })
         .expect("init graffitty_mods host");
         host.set_theme(serde_json::json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
-        let source = include_str!("../../godot/project/mods/pane-strip/main.js");
+        let source = include_str!("../mods/pane-strip/main.js");
         let live_copy = host
             .load_source("pane-strip", source, serde_json::json!({"pane": "t3"}))
             .expect("load pane-strip for t3");
@@ -4933,12 +4891,12 @@ mod pane_mod_tests {
         assert!(!host.hits(unknown_copy).iter().any(|h| h.key == "agent"));
     }
 
-    /// Mirrors `status_strip_events_smoke.gd` across GPUI's `StripPayloadKey`,
-    /// `CachedStrip`, `agent_badge::badge`, and both bundled `pane-strip` and
-    /// `pane-status` mods: synchronous resource updates (`37%`/`128M` vs `37.0%`),
-    /// full agent transition lifecycle (`codex/busy` -> `codex/idle` ->
-    /// `claude/waiting` -> `codex/busy` -> detach), and hidden-strip retention of
-    /// a newer `61%`/`256M` sample before re-display.
+    /// Across GPUI's `StripPayloadKey`, `CachedStrip`, `agent_badge::badge`, and
+    /// both bundled `pane-strip` and `pane-status` mods: synchronous resource
+    /// updates (`37%`/`128M` vs `37.0%`), full agent transition lifecycle
+    /// (`codex/busy` -> `codex/idle` -> `claude/waiting` -> `codex/busy` ->
+    /// detach), and hidden-strip retention of a newer `61%`/`256M` sample before
+    /// re-display.
     #[test]
     fn pane_strip_and_pane_status_sync_resources_agent_lifecycle_detach_and_hidden_updates() {
         use super::{CachedStrip, StripPayloadKey};
@@ -4956,8 +4914,8 @@ mod pane_mod_tests {
         .expect("init graffitty_mods host");
         host.set_theme(json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
 
-        let strip_src = include_str!("../../godot/project/mods/pane-strip/main.js");
-        let status_src = include_str!("../../godot/project/mods/pane-status/main.js");
+        let strip_src = include_str!("../mods/pane-strip/main.js");
+        let status_src = include_str!("../mods/pane-status/main.js");
         let strip = host
             .load_source("pane-strip", strip_src, json!({"pane": "t1"}))
             .expect("load pane-strip");
@@ -4970,8 +4928,6 @@ mod pane_mod_tests {
             cpu_bits: Some(cpu.to_bits()),
             memory_bits: Some(mem.to_bits()),
             agent,
-            #[cfg(debug_assertions)]
-            test_label: false,
         };
         let make_monitor_payload = |cpu: f64, mem: f64, node: Option<&Node>| {
             let agent = node

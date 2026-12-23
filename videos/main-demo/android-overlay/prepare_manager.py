@@ -14,7 +14,7 @@ args = parser.parse_args()
 take = args.take.resolve()
 capture = json.loads((take / 'capture.json').read_text())
 assert not capture['failures']
-# The recorder now follows the shortened narration directly. Keep the complete
+# The take follows the shortened narration directly. Keep the complete
 # current take at 1x, including the real connection click and connected tail.
 beats = {b['action']:b['seconds'] for b in json.loads((take/'beats.json').read_text())}
 frames = capture['frames'] + 60

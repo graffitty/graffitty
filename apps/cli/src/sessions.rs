@@ -845,6 +845,18 @@ fn enrich(v: &mut Value, table: HashMap<i64, Process>) -> Result<()> {
 fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
+/// The file Windows can run for a saved program path. npm installs `pi`,
+/// `pi.cmd` and `pi.ps1` side by side; the first is a Unix shell script, which
+/// Windows hands to Git Bash in a window of its own.
+fn windows_program(program: &str) -> String {
+    let path = Path::new(program);
+    if !path.is_absolute() || path.extension().is_some() {
+        return program.into();
+    }
+    ["ps1", "exe", "cmd", "bat"].iter().map(|extension| path.with_extension(extension))
+        .find(|path| path.is_file())
+        .map_or_else(|| program.into(), |path| path.to_string_lossy().into_owned())
+}
 /// What a restored pane runs before it continues as the user's shell: a
 /// resumed agent or a relaunched node, with its own directory and variables.
 struct Relaunch {
@@ -919,7 +931,8 @@ impl Relaunch {
         if let Some(cwd) = &self.cwd {
             script += &format!("Push-Location -LiteralPath {} -ErrorAction SilentlyContinue\n", quote(cwd));
         }
-        let command: Vec<_> = self.command.iter().map(|arg| quote(arg)).collect();
+        let mut command: Vec<_> = self.command.iter().map(|arg| quote(arg)).collect();
+        command[0] = quote(&windows_program(&self.command[0]));
         script += &format!("try {{ & {} }} catch {{ Write-Host $_ }} finally {{\n", command.join(" "));
         if self.cwd.is_some() {
             script += "    Pop-Location -ErrorAction SilentlyContinue\n";
@@ -1301,6 +1314,8 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             if args.remote && !args.prepare_only {
                 return Err("--remote requires --prepare-only".into());
             }
+            let mut v = v;
+            v["source"] = json!(path.file_name().map(|name| name.to_string_lossy()));
             let prepared = prepare(v, &dir, trusted, args.remote)?;
             if args.prepare_only {
                 return Ok(json!({"prepared":prepared}));
@@ -1658,6 +1673,24 @@ mod tests {
         let (script, args) = relaunch().write(&run, &json!(3), &posix, false).unwrap();
         assert!(args.is_empty() && script.ends_with("pane-3.sh"));
         fs::remove_dir_all(run).unwrap();
+    }
+    #[test]
+    fn windows_restores_run_the_launcher_beside_a_unix_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let create = |name: &str| fs::write(path(name), "").unwrap();
+        create("pi");
+        assert_eq!(windows_program(&path("pi")), path("pi"), "nothing else to run");
+        create("pi.cmd");
+        assert_eq!(windows_program(&path("pi")), path("pi.cmd"));
+        create("pi.ps1");
+        assert_eq!(windows_program(&path("pi")), path("pi.ps1"));
+        // A chosen file, or a name the shell looks up itself, stays as saved.
+        assert_eq!(windows_program(&path("pi.cmd")), path("pi.cmd"));
+        assert_eq!(windows_program("pi"), "pi");
+        let relaunch = Relaunch { needs_shell_path: false, command: vec![path("pi"), "--session".into(), "a b".into()], cwd: None, env: vec![] };
+        assert!(relaunch.powershell().contains(&format!("& '{}' '--session' 'a b' }}", path("pi.ps1"))));
+        assert!(relaunch.sh("/bin/sh", &[], false).contains(&format!("exec '{}' '--session'", path("pi"))));
     }
     #[test]
     fn agents_resume_in_exactly_their_own_provider_locations() {

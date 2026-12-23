@@ -1,6 +1,6 @@
-// dock_slide.metal for wgpu: Godot's dock_workspace_scale.gdshader. The final
-// main area, stretched into the area the sliding docks leave free; elsewhere
-// only the backdrop shows (dock_backdrop.gdshader).
+// dock_slide.metal for wgpu: dock_workspace_scale. The final main area,
+// stretched into the area the sliding docks leave free; elsewhere only the
+// backdrop shows.
 
 struct SlideRects {
     frame: vec4<f32>,    // the workspace, in window points

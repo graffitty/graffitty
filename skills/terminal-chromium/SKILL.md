@@ -1,6 +1,6 @@
 ---
 name: terminal-chromium
-description: Create and automate Chromium surfaces beside an agent's terminal in a Godot terminal workspace using Graffitty. Use for local-app testing, page inspection, and chromium interaction within that workspace.
+description: Create and automate Chromium surfaces beside an agent's terminal in a Graffitty workspace. Use for local-app testing, page inspection, and chromium interaction within that workspace.
 ---
 
 # Workspace chromium
@@ -8,7 +8,7 @@ description: Create and automate Chromium surfaces beside an agent's terminal in
 This is a CLI-first skill. Use shell commands to
 control the app's native chromium API; no MCP server or registration is required.
 Do not launch a replacement Chrome with Playwright, Puppeteer, or agent-chromium:
-the chromium must remain owned by this workspace and visible in Godot. For
+the chromium must remain owned by this workspace and visible in Graffitty. For
 scripted Playwright work, attach to a workspace chromium with
 `@graffitty/playwright` (see below) instead.
 
@@ -52,7 +52,7 @@ development pages, not credentials or sensitive browsing.
 Creation does not switch top-level tabs or focus a native window. The chromium and
 terminal coexist within the owning tab. `chromium present --mode native` opens
 the same live session for human interaction; `--mode embedded` hides that window.
-Closing the native window preserves page state and resumes the Godot view.
+Closing the native window preserves page state and resumes the view in Graffitty.
 Detaching a tab in native Chromium creates another pane in the same session.
 Its connection points to the main chromium pane; the main pane connects to the
 terminal and owns the session status strip. Each window has its own target handle.

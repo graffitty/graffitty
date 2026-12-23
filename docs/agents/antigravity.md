@@ -15,7 +15,7 @@ gft integrate agent agy --status
 `--status` verifies the installation.
 
 If the `agy` server is already running, finish active turns, close its clients
-and run `agy server stop` so the next start loads the hooks.
+and run `gft agent run agy server stop` so the next start loads the hooks.
 
 ## 2. Set up the `agy` alias
 

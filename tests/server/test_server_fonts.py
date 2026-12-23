@@ -25,7 +25,7 @@ class ServerFontTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             # Explicit file proves server paths are resolved relative to TOML,
             # and clients can fetch that file without having the path installed.
-            source = ROOT / "frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+            source = ROOT / "fonts/JetBrainsMonoNerdFont-Regular.ttf"
             font = source.read_bytes()
             (config.parent / "private.ttf").write_bytes(font)
             config.write_text('[terminal]\nlogin_shell=false\n[terminal.font]\nsize=20\npaths=["private.ttf"]\n')

@@ -153,7 +153,7 @@ impl EffectField {
         }
     }
 
-    /// The bounds an apply checks, for Godot's "%s must be between %s and %s.".
+    /// The bounds an apply checks, for the "%s must be between %s and %s.".
     fn bounds(self) -> Option<(f64, f64)> {
         Some(match self {
             Self::TypingIntensity => (0., 1.),
@@ -297,8 +297,8 @@ pub struct Editor {
     pub(super) bindings: Option<mouse_bindings::Draft>,
     pub(super) message: Option<&'static str>,
     pub(super) text: String,
-    /// A sent session rename: like Godot's dialog, it stays open until the
-    /// server accepts the name.
+    /// A sent session rename:, it stays open until the server accepts the
+    /// name.
     renaming: Option<u64>,
     /// SessionNameEdit: the Sessions panel row it edits in place.
     row: Option<String>,
@@ -309,6 +309,15 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// The dialog's own message: a form keeps its result apart.
+    #[cfg(feature = "e2e")]
+    pub(super) fn shown_message(&self) -> Option<&str> {
+        match &self.target {
+            EditTarget::Form(form) => form.status.as_deref(),
+            _ => self.message,
+        }
+    }
+
     pub(super) fn input_field(&self) -> crate::address_field::Field {
         crate::address_field::Field { text: self.text.clone(), anchor: self.anchor, caret: self.caret, marked: None }
     }
@@ -426,8 +435,8 @@ fn resolve_session_shell(
     Ok(Some(shell))
 }
 
-/// Godot's message for a variable the session server sets itself; `%s` is
-/// the first such name in the environment text.
+/// The message for a variable the session server sets itself; `%s` is the
+/// first such name in the environment text.
 const PROTECTED_ENVIRONMENT: &str = "%s is managed by the session server.";
 
 fn protected_name(text: &str) -> Option<&str> {
@@ -464,7 +473,7 @@ fn multiline_field(field: &Editor, composition: &str) -> Div {
     for line in field.text.split('\n') {
         let start = range.start.saturating_sub(offset).min(line.len());
         let end = range.end.saturating_sub(offset).min(line.len());
-        let mut row = div().flex().min_h(px(18.)).child(line[..start].to_owned());
+        let mut row = div().flex().flex_none().min_h(px(18.)).child(line[..start].to_owned());
         if (offset..=offset + line.len()).contains(&range.start) && !composition.is_empty() {
             row = row.child(composition.to_owned());
         } else if start != end {
@@ -496,8 +505,8 @@ impl Desktop {
         };
         let Some(text) = text else { return };
         self.open_editor(EditTarget::Title(target), text.to_owned());
-        // Godot's Rename Session dialog puts the caret after the name; tab
-        // and pane titles start selected.
+        // The Rename Session dialog puts the caret after the name; tab and
+        // pane titles start selected.
         if let (WorkspaceTarget::Session(_), Some(field)) = (target, &mut self.editor) {
             field.anchor = field.caret;
         }
@@ -582,7 +591,7 @@ impl Desktop {
         }, count.to_string());
     }
 
-    /// Godot's Rename Session dialog: closes once the server renames the
+    /// The Rename Session dialog: closes once the server renames the
     /// session, or keeps the name and says it could not.
     pub(super) fn session_rename_reply(&mut self, id: u64, failed: bool) -> bool {
         let Some(field) = &mut self.editor else { return false };
@@ -1035,72 +1044,6 @@ impl Desktop {
         self.request(json!({"type":"rpc","session":owner,"method":method,"params":params}))
     }
 
-    pub(super) fn smoke_settings_input(&mut self, win: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        let tab = Keystroke::parse("tab")?;
-        let back = Keystroke::parse("shift-tab")?;
-        self.session_defaults();
-        self.switch_session_field(SessionField::Shell, win, cx);
-        for key in SessionField::ORDER {
-            let field = self.editor.as_ref().unwrap();
-            anyhow::ensure!(matches!(&field.target, EditTarget::SessionDefaults(draft) if draft.active == key),
-                "Tab skipped {}", key.label());
-            self.replace_text_in_range(Some(0..usize::MAX), key.label(), win, cx);
-            self.editor_key(&tab, input::KeyAction::Press, win, cx)?;
-        }
-        for key in SessionField::ORDER.into_iter().rev() {
-            self.editor_key(&back, input::KeyAction::Press, win, cx)?;
-            anyhow::ensure!(self.editor.as_ref().unwrap().text == key.label(), "Shift-Tab lost {}", key.label());
-        }
-        for mode in [EffectZoomMode::Adaptive, EffectZoomMode::Typing] {
-            for blur in [false, true] {
-                self.open_effects();
-                let EditTarget::Effects { zoom_mode, depth_blur, .. } = &mut self.editor.as_mut().unwrap().target
-                    else { anyhow::bail!("Effects dialog missing") };
-                *zoom_mode = mode;
-                *depth_blur = blur;
-                let rows = EffectField::ORDER.into_iter().filter(|key| key.editable(mode, blur));
-                for key in rows.clone() {
-                    anyhow::ensure!(matches!(&self.editor.as_ref().unwrap().target,
-                        EditTarget::Effects { active, .. } if *active == key), "Tab skipped {}", key.label());
-                    self.replace_text_in_range(Some(0..usize::MAX), key.label(), win, cx);
-                    self.editor_key(&tab, input::KeyAction::Press, win, cx)?;
-                }
-                for key in rows.rev() {
-                    self.editor_key(&back, input::KeyAction::Press, win, cx)?;
-                    anyhow::ensure!(self.editor.as_ref().unwrap().text == key.label(), "Shift-Tab lost {}", key.label());
-                }
-            }
-        }
-        self.terminal_bell();
-        self.replace_and_mark_text_in_range(Some(0..usize::MAX), "150", None, win, cx);
-        self.open_color_picker(color_picker::Target::Bell, true, Point::default(), win, cx);
-        self.replace_and_mark_text_in_range(None, "하", None, win, cx);
-        self.replace_text_in_range(None, "한", win, cx);
-        for key in ["backspace", "tab", "enter"] {
-            self.editor_key(&Keystroke::parse(key)?, input::KeyAction::Press, win, cx)?;
-        }
-        let field = self.editor.as_ref().unwrap();
-        anyhow::ensure!(field.color_picker_open() && field.text == "150" && self.composition.text.is_empty());
-        self.editor_key(&Keystroke::parse("escape")?, input::KeyAction::Press, win, cx)?;
-        anyhow::ensure!(self.editor.as_ref().is_some_and(|field| !field.color_picker_open()));
-        self.selection_preferences();
-        let bypass = self.editor.as_ref().unwrap().text.clone();
-        self.editor_key(&Keystroke::parse("tab")?, input::KeyAction::Press, win, cx)?;
-        anyhow::ensure!(matches!(self.editor.as_ref().unwrap().target, EditTarget::Selection { editing_bypass: false, .. }));
-        self.editor_key(&Keystroke::parse("shift-tab")?, input::KeyAction::Press, win, cx)?;
-        let field = self.editor.as_ref().unwrap();
-        anyhow::ensure!(matches!(field.target, EditTarget::Selection { editing_bypass: true, .. }) && field.text == bypass);
-        for key in [EffectField::BlazeDuration, EffectField::Duration, EffectField::Jaggedness, EffectField::CoreWidth, EffectField::GlowWidth] {
-            self.open_effects();
-            self.switch_effect_field(key, win, cx);
-            self.replace_text_in_range(Some(0..usize::MAX), "1e300", win, cx);
-            self.submit_editor(win, cx)?;
-            anyhow::ensure!(self.editor.as_ref().and_then(|field| field.message) == Some(key.label()),
-                "Effects accepted an unrenderable value for {}", key.label());
-        }
-        Ok(())
-    }
-
     pub fn editor_key(
         &mut self,
         k: &Keystroke,
@@ -1404,10 +1347,10 @@ impl Desktop {
             return inline;
         }
         let field = self.editor.as_ref().unwrap();
-        // Rename dialogs copy Godot's ConfirmationDialog: dark window, a
-        // focused field with a lilac ring, bordered buttons, OK first.
+        // Rename dialogs copy ConfirmationDialog: dark window, a focused
+        // field with a lilac ring, bordered buttons, OK first.
         let titled = matches!(field.target, EditTarget::Title(_));
-        // Godot's settings dialogs put their status line first; a title
+        // The settings dialogs put their status line first; a title
         // editor keeps its hint under the field.
         let message_label: Option<String> = match field.target {
             EditTarget::Effects { .. } | EditTarget::Bell { .. } | EditTarget::SessionDefaults(_) | EditTarget::Selection { .. } => field.message,
@@ -1452,7 +1395,7 @@ impl Desktop {
             // UIAccent: the edited field has the 2 pt accent focus ring.
             .when(!titled, |d| d.rounded(px(6.)).border_2().border_color(rgb(0xc6a0f6)))
             .when(titled, |d| d.items_center().min_h(px(34.)).px(px(4.)).rounded(px(4.)).bg(rgb(0x1e1f22))
-                .border(px(2.)).border_color(rgb(0xc6a0f6)).text_size(px(18.)))
+                .border(px(2.)).border_color(rgb(0xc6a0f6)).text_size(px(20.)))
             .child(field.text[..range.start].to_owned());
         if !self.composition.text.is_empty() {
             text = text.child(self.composition.text.clone());
@@ -1517,12 +1460,10 @@ impl Desktop {
             ),
             _ => (text, None),
         };
-        let probe_buttons = cx.has_global::<smoke::mouse_binding::Probe>();
         let button = |id: &'static str, label| {
             div()
                 .id(id)
                 .relative()
-                .when(probe_buttons, |d| d.child(smoke::mouse_binding::control_bounds(id.to_owned())))
                 .cursor_pointer()
                 .px(px(9.))
                 .py(px(4.))
@@ -1568,9 +1509,8 @@ impl Desktop {
                     .when(!titled, |panel| panel.children(message_label.clone()))
                     // Keep the title, validation message and actions visible
                     // while the user scrolls a long settings form.
-                    .child(div().id("editor-panel").min_h_0().overflow_y_scroll()
+                    .child(chrome::beside_bar(div().id("editor-panel"), scale).min_h_0().overflow_y_scroll()
                     .elastic_y(&self.lists.get("editor-panel", false))
-                    .child(crate::elastic::bar(self.lists.get("editor-panel", false)))
                     .flex().flex_col().gap(px(10. * scale))
                     .when(matches!(field.target, EditTarget::ScrollSpeed), |p| {
                         p.child(self.label("Applies to terminals in this window, including new panes."))
@@ -1611,7 +1551,6 @@ impl Desktop {
                         let mut tail = div().flex().flex_col().gap(px(8.)).child(modes);
                         if !cfg!(windows) {
                             tail = tail.child(chrome::check_row("session-login", draft.login, self.label("Login shell")).relative()
-                                .when(probe_buttons, |d| d.child(smoke::mouse_binding::control_bounds("session-login".into())))
                                 .on_click(cx.listener(|ui, _, _, cx| {
                                     if let Some(field) = &mut ui.editor
                                         && let EditTarget::SessionDefaults(draft) = &mut field.target {
@@ -1631,8 +1570,9 @@ impl Desktop {
                             if key == draft.active {
                                 fields = fields.child(active.take().unwrap());
                             } else {
+                                let lines = matches!(key, SessionField::Arguments | SessionField::Environment);
                                 fields = fields.child(div().id(("session-field", key as usize)).cursor_text()
-                                    .h(px(if matches!(key, SessionField::Arguments | SessionField::Environment) { 85. } else { 28. })).p(px(5.))
+                                    .when_else(lines, |d| d.h(px(85.)), |d| d.min_h(px(28.)).whitespace_nowrap()).p(px(5.))
                                     .bg(rgb(0x20242c)).overflow_hidden().child(draft.inactive[key as usize].clone())
                                     .on_click(cx.listener(move |ui, _, win, cx| {
                                         ui.switch_session_field(key, win, cx);
@@ -1807,23 +1747,21 @@ impl Desktop {
                     .when_some(field.bindings.as_ref(), |panel, draft| panel.child(self.binding_rows(draft, binding_text.take(), cx)).child(self.label(
                         "Actions include search, copy, paste, ignore, scroll_up, scroll_down, send_text:your text and activate_key_table:name.",
                     )))
-                    .when(titled, |panel| panel.children(message_label.clone())))
+                    .when(titled, |panel| panel.children(message_label.clone()))
+                    .child(crate::elastic::bar(self.lists.get("editor-panel", false))))
                     .child(
                         chrome::actions().flex_shrink_0()
                             .when(titled, |row| row.pt(px(16. * scale)))
                             .children({
-                                let probe = |b: Stateful<Div>, id: &'static str| {
-                                    b.relative().when(probe_buttons, |d| d.child(smoke::mouse_binding::control_bounds(id.to_owned())))
-                                };
-                                let cancel = probe(chrome::button_scaled("cancel-rename", self.label("Cancel"), true, false, scale), "cancel-rename").on_click(cx.listener(
+                                let cancel = chrome::button_scaled("cancel-rename", self.label("Cancel"), true, false, scale).relative().on_click(cx.listener(
                                     |ui, _, _, cx| {
                                         ui.dismiss_editor();
                                         cx.notify();
                                     },
                                 ));
-                                // A Fonts request in flight disables Apply, as Godot's OK button.
+                                // A Fonts request in flight disables Apply.
                                 let waiting = matches!(&field.target, EditTarget::Form(settings_form::Form { purpose: settings_form::Purpose::Fonts { pending: Some(_), .. }, .. }));
-                                let submit = probe(chrome::button_scaled("submit-editor", self.label(if titled { "Rename" } else { "Apply" }), !waiting, false, scale), "submit-editor").on_click(cx.listener(
+                                let submit = chrome::button_scaled("submit-editor", self.label(if titled { "Rename" } else { "Apply" }), !waiting, false, scale).relative().on_click(cx.listener(
                                     |ui, _, win, cx| {
                                         let r = ui.submit_editor(win, cx);
                                         ui.result(r, cx);
@@ -1875,7 +1813,7 @@ mod session_defaults_tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn protected_variables_are_named_like_godot() {
+    fn protected_variables_are_named_like_reference() {
         assert_eq!(super::parse_environment("A=1\nGRAFFITTY_X=2"), Err(super::PROTECTED_ENVIRONMENT));
         assert_eq!(super::protected_name("A=1\nGRAFFITTY_X=2"), Some("GRAFFITTY_X"));
         assert!(super::SessionField::ORDER[3] == super::SessionField::Environment);
@@ -1991,7 +1929,7 @@ mod effects_error_tests {
     use super::EffectField;
 
     #[test]
-    fn effect_errors_use_godot_wording() {
+    fn effect_errors_use_reference_wording() {
         let tr = |s: &str| s.to_owned();
         assert_eq!(EffectField::CameraRise.error("x", "0.1", tr), "Enter a finite number for Camera rise (seconds).");
         assert_eq!(EffectField::Count.error("2.5", "0.1", tr), "Particle count and delay must be whole numbers.");

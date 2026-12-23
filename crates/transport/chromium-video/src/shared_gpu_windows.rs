@@ -152,8 +152,7 @@ impl Receiver {
             _ => Err("Native GPU peer verification or D3D12 import failed".into()),
         }
     }
-    /// # Safety
-    /// destination must be a live Godot-owned ID3D12Resource.
+    /// # Safety destination must be a live owned ID3D12Resource.
     pub unsafe fn bind_lifetime(&self, destination: u64) -> bool {
         unsafe { gw_bind_lifetime(self.handle, destination) }
     }

@@ -1,0 +1,5 @@
+name = "android-chromium-hardware-backend"
+goal = "Verify hardware browser streaming, adaptive resolution, and native tabs on a physical Android client."
+instructions = "android-chromium-hardware-backend.md"
+runtime = "android"
+physical_device = true

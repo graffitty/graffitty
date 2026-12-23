@@ -1,0 +1,4 @@
+name = "view-per-tab"
+goal = "Keep distinct pan/zoom values in two tabs across repeated touch switches and topology updates, without creating duplicate PTYs."
+instructions = "view-per-tab.md"
+record_client = true

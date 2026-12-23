@@ -1,7 +1,6 @@
 """A test owns one explicit private session server; frontends only attach to it."""
 from __future__ import annotations
 import json, os, pathlib, shutil, socket, struct, subprocess, sys, tempfile, time, uuid
-from e2e_background import clear_background
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 STOP_RPC_TIMEOUT = 10.0
 STOP_WAIT_TIMEOUT = 10.0
@@ -252,18 +251,13 @@ class PrivateServer:
         self.env.update(GRAFFITTY_SERVER=str(self.binary), GRAFFITTY_SERVER_DESCRIPTOR=str(self.descriptor))
         self.log = (self.directory/'server.log').open('wb')
         try:
-            # The guard belongs to the Godot frontend. Inheriting it in the
-            # owner also injects it into PTY programs, including Apple binaries
-            # whose arm64e architecture cannot load the arm64 test library.
-            owner_env = self.env.copy()
-            clear_background(owner_env)
             command = [str(self.binary),"server", '--connection',str(self.descriptor),
                        '--auth-file',str(self.directory/'auth.json')]
             if self.config is not None: command += ['--config', str(self.config)]
             if self.listen is not None: command += ['--listen', self.listen]
             if self.shell is not None: command += ['--shell', self.shell]
             self.process = subprocess.Popen(command,
-                env=owner_env,stdin=subprocess.DEVNULL,stdout=self.log,stderr=subprocess.STDOUT)
+                env=self.env,stdin=subprocess.DEVNULL,stdout=self.log,stderr=subprocess.STDOUT)
             deadline=time.monotonic()+self.startup_timeout
             while time.monotonic()<deadline:
                 if self.process.poll() is not None: raise RuntimeError('Private E2E server exited; inspect '+str(self.directory/'server.log'))

@@ -1,7 +1,6 @@
-"""Export Godot world surface traversal routes into GPUI camera.json format.
+"""Export world surface traversal routes into camera.json format.
 
-Matches Godot's SpatialTerminalWorld.gd, TerminalWorld3D.gd, and scene-core's
-NavigationGraph (exact binary-heap Dijkstra tie policy and f64 costs).
+Matches scene-core's NavigationGraph (exact binary-heap Dijkstra tie policy and f64 costs).
 
 Routes are emitted as directed zero-based view index pairs with intermediate
 eye positions only:

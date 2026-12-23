@@ -1,0 +1,4 @@
+name = "per-tab-tiling"
+goal = "Switch repeatedly between independently tiled and floating tabs, preserving each layout and its live terminals."
+instructions = "per-tab-tiling.md"
+record_client = true

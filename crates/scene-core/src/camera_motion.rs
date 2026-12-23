@@ -1,4 +1,4 @@
-//! Camera flight state shared with Godot's `scenes/CameraMotion.gd`.
+//! Camera flight state shared with `scenes/CameraMotion`.
 //!
 //! The caller supplies displayed and destination frames, including saved framing
 //! and interactive effects. This component does not cap delta or choose routes.
@@ -20,9 +20,9 @@ pub struct CameraMotion {
     angular_velocity: Vec3,
     framing_velocity: Vec4,
     moving: bool,
-    // GDScript clocks are double precision; accumulating display deltas in f32
-    // can leave a 96-frame/60 Hz flight one frame short of its endpoint.
-    // Lens retargets restart interpolation without resetting the spatial clock.
+    // script clocks are double precision; accumulating display deltas in f32 can
+    // leave a 96-frame/60 Hz flight one frame short of its endpoint. Lens
+    // retargets restart interpolation without resetting the spatial clock.
     path_offset: f64,
     elapsed: f64,
     duration: f64,
@@ -211,8 +211,8 @@ impl CameraMotion {
         self.moving = true;
     }
 
-    /// Route time and its rate along the current spatial curve (Godot
-    /// CameraMotion._path_clock), including a re-timed on-path clock.
+    /// Route time and its rate along the current spatial curve,
+    /// including a re-timed on-path clock.
     pub fn path_clock(&self, t: f64) -> (f64, f64) {
         let duration = self.path_offset + self.duration;
         let t = if self.path_offset == 0. {
@@ -292,9 +292,8 @@ impl CameraMotion {
         )
     }
 
-    /// Retarget an endpoint along the current spatial curve, as in Godot's
-    /// `retarget_on_path`. Start at the incoming speed, brake, then retrace
-    /// the path.
+    /// Retarget an endpoint along the current spatial curve. Start at the
+    /// incoming speed, brake, then retrace the path.
     pub fn retarget_on_path(&mut self, destination: Frame, seconds: f32) -> bool {
         self.retarget_on_path_seconds(destination, f64::from(seconds))
     }
@@ -425,7 +424,7 @@ impl CameraMotion {
         if eye == self.points[endpoint] {
             let (from, rate) = self.path_clock(self.elapsed / self.duration);
             let end = self.clock.map_or(self.duration + self.path_offset, |c| c.to);
-            // Follow Godot's quintic retiming when it stays monotone. During
+            // Follow the quintic retiming when it stays monotone. During
             // braking or a fast approach, keep the original spatial timeline.
             if self.path_offset == 0.
                 && seconds >= 0.001
@@ -1189,7 +1188,7 @@ mod tests {
         );
     }
 
-    // The route and thresholds are Godot's tests/unit/routed_camera_test.gd.
+    // The route and thresholds are the tests/unit/routed_camera_test.
     #[test]
     fn tiny_final_leg_does_not_accelerate_at_the_inflection() {
         let mut motion = CameraMotion::new(at(Vec3::ZERO));
@@ -1348,7 +1347,8 @@ mod tests {
 
     #[test]
     fn lens_only_resize_keeps_the_route_clock_and_arrival_deadline() {
-        // Godot retarget_remaining: same eye, new frustum -> retarget_on_path.
+        // Graffitty retarget_remaining: same eye, new frustum ->
+        // retarget_on_path.
         let mut motion = CameraMotion::new(at(Vec3::ZERO));
         let mut destination = at(Vec3::new(40., 0., 10.));
         let route = [Vec3::new(10., 0., 0.), Vec3::new(30., 0., 10.)];

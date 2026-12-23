@@ -1,5 +1,4 @@
-//! The Servers window, as Godot's `DesktopServers.gd` builds it over
-//! `ServerBrowserPage`, `ServerCard` and `ServerEditor`: a logo header, the
+//! The Servers window, `ServerCard` and `ServerEditor`: a logo header, the
 //! connected count with Connect all, one card per saved server with a ⋯
 //! actions menu, "+ Add server", Done; an Add/Edit form; a removal
 //! confirmation; and the Telegram 2FA code dialog.
@@ -53,7 +52,7 @@ const BUTTON: u32 = 0x293847;
 const PRIMARY: u32 = 0x7544a1;
 const ACCENT: u32 = 0xc6a0f6;
 const DANGER: u32 = 0xff625c;
-/// Godot's default font colour.
+/// The default font colour.
 const TEXT: u32 = 0xdfdfdf;
 
 /// ServerEditor's stream options: (setting, caption, values).
@@ -242,7 +241,7 @@ impl Signing {
 }
 
 /// Persisted SSH connection logs and post-connect SSH status across
-/// Servers-window open/close cycles (matching Godot's hidden `DesktopServers`).
+/// Servers-window open/close cycles.
 #[derive(Default)]
 struct SshHistory {
     logs: BTreeMap<String, String>,
@@ -478,6 +477,8 @@ pub(super) fn open_verified_server(
     pending: Option<crate::sessions_panel::PendingAction>,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
+    // Leave the new connection as the only one to this server.
+    crate::background_servers::forget(&profile.url, cx);
     let display = pending.as_ref().map(|action| action.display(cx)).transpose()?.flatten();
     let connection = crate::commands::remote_connection(transport, &profile.url)?;
     let (handle, local_return) = match target.filter(|_| display.is_none()) {
@@ -743,7 +744,7 @@ pub(super) fn connections_path() -> Result<PathBuf> {
 
 /// What a network sign-in tells the server: display features only. A remote
 /// client never names or creates a session at sign-in; it reattaches the
-/// remembered or last session afterwards (Godot's RemoteClient).
+/// remembered or last session afterwards.
 fn sign_in_capabilities() -> serde_json::Map<String, Value> {
     let mut options = AttachOptions::default();
     video::configure(&mut options);
@@ -1075,7 +1076,7 @@ enum Typing {
 }
 
 impl Typing {
-    /// Secrets open the keyboard's password editor (Godot's SecretInput).
+    /// Secrets open the keyboard's password editor.
     fn kind(&self) -> gpui::TextInputKind {
         match self {
             #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -1407,8 +1408,8 @@ impl Desktop {
         let owner = cx.weak_entity();
         let parent = self.host_window.into();
         let current = self.remote_url.clone().filter(|_| self.connection.client.is_remote());
-        // DesktopServers.present: 840 x 620, at least 320 x 280.
-        let bounds = Bounds::centered(None, size(px(840.), px(620.)), cx);
+        // At least 320 x 280.
+        let bounds = Bounds::centered(None, size(px(if worlds { 640. } else { 840. }), px(620.)), cx);
         let handle = cx.open_window(
             WindowOptions {
                 #[cfg(target_os = "linux")]
@@ -1423,6 +1424,7 @@ impl Desktop {
                     let focus = cx.focus_handle();
                     focus.focus(window, cx);
                     let lists = crate::elastic::Lists::default();
+                    crate::dock::keep_dialog_size(window);
                     let mut chooser = Chooser {
                         owner,
                         parent,
@@ -1970,27 +1972,6 @@ impl Desktop {
 }
 
 impl Chooser {
-    /// Use isolated replay credentials without touching the user's keychain.
-    pub(super) fn replay_connect_all(&mut self, entries: Vec<remote_launch::Entry>, window: &mut Window, cx: &mut Context<Self>) {
-        self.entries.clear();
-        for entry in entries {
-            let mut profile = entry.saved_connection();
-            profile.remember = true;
-            self.passwords.insert(profile.url.clone(), ServerPassword::new(entry.password, true));
-            self.entries.push(profile);
-        }
-        self.more = self.entries.iter().map(|_| Rc::default()).collect();
-        self.cards = self.entries.iter().map(|_| Rc::default()).collect();
-        self.connect_all(window, cx);
-    }
-
-    /// A point inside the rendered server card, away from the overflow button.
-    pub(super) fn replay_card_center(&self, url: &str) -> Option<Point<Pixels>> {
-        let index = self.entries.iter().position(|entry| entry.url == url)?;
-        let bounds = self.cards.get(index)?.get();
-        (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| bounds.center())
-    }
-
     /// DesktopServers._refresh_list: saved servers, plus the unsaved
     /// connection this window's owner holds.
     fn reload(&mut self, current: Option<String>) {
@@ -2018,7 +1999,7 @@ impl Chooser {
             }
         }
         for (url, status) in &history.status {
-            if Self::connected(url, cx).is_none() && !self.attempts.contains_key(url) {
+            if !Self::is_connected(url, cx) && !self.attempts.contains_key(url) {
                 self.attempts.insert(url.clone(), (Attempt::Error, status.clone()));
             }
         }
@@ -2086,6 +2067,11 @@ impl Chooser {
         })
     }
 
+    /// Whether `url` is connected, in a window or behind one.
+    fn is_connected(url: &str, cx: &App) -> bool {
+        Self::connected(url, cx).is_some() || crate::background_servers::connected(url, cx)
+    }
+
     fn current(&self, url: &str, cx: &App) -> bool {
         if self.is_home() {
             return Self::connected(url, cx).is_some();
@@ -2095,7 +2081,7 @@ impl Chooser {
 
     /// DesktopServers._refresh_status's per-card state and status text.
     fn state(&self, entry: &SavedConnection, cx: &App) -> (&'static str, String) {
-        if Self::connected(&entry.url, cx).is_some() {
+        if Self::is_connected(&entry.url, cx) {
             // RemoteConnection's state while its fonts load (ServerFonts._report).
             let fonts = crate::server_fonts::progress(&entry.url, cx).status();
             return ("connected", fonts.map_or_else(|| self.label("Connected", cx), |status| self.status_text(&status, cx)));
@@ -2212,6 +2198,15 @@ impl Chooser {
                     cx.notify();
                 }
             });
+            Self::close(window);
+            return;
+        }
+        if !in_new_window && let Some(desktop) = crate::background_servers::find(&profile.url, cx) {
+            // A server behind a window comes back to it; a lost one dials now.
+            cx.defer(move |cx| crate::background_servers::present(desktop, |ui, _, _| {
+                if ui.messages.server_lost() { ui.resume_reconnect.set(true); }
+                Ok(())
+            }, cx));
             Self::close(window);
             return;
         }
@@ -2486,7 +2481,7 @@ impl Chooser {
                     && !ui.sign_ins.contains_key(&url);
                 let waiting = (placeholder || matches!(ui.attempts.get(&url), Some((Attempt::Error, _))))
                     && !ui.sign_ins.contains_key(&url)
-                    && Chooser::connected(&url, cx).is_none();
+                    && !Chooser::is_connected(&url, cx);
                 let due = cx.global::<SignInRetries>().due(&url, generation);
                 if placeholder && due {
                     // Never leave a spinner for a retry that does not run.
@@ -2845,7 +2840,12 @@ impl Chooser {
         if self.editor.as_ref().and_then(|e| e.editing.as_ref()).is_none_or(|e| e.url != profile.url) {
             self.edit(Some(profile), false, cx);
         }
-        if let Some(editor) = &mut self.editor { editor.session_action = action; }
+        if let Some(editor) = &mut self.editor {
+            editor.session_action = action;
+            // Only the password is missing: typing must not land in the address.
+            editor.focus = Some(3);
+            editor.status = "Enter the current password to reconnect. Your server address is already filled in.".into();
+        }
         cx.notify();
     }
 
@@ -3058,17 +3058,27 @@ impl Chooser {
         cx.notify();
     }
 
-    /// DesktopServers._disconnect: this window's server connection ends.
     /// DesktopServers._disconnect: a swapped-in window returns to the local
     /// session it came from; any other remote window closes.
-    fn disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn disconnect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.home.is_some() {
             self.disconnect_home(cx);
             return;
         }
         self.menu = None;
+        // One kept behind a window just ends. This list stays open.
+        if let Some(url) = self.entries.get(index).map(|e| e.url.clone())
+            && crate::background_servers::find(&url, cx).is_some()
+        {
+            cx.defer(move |cx| crate::background_servers::forget(&url, cx));
+            cx.notify();
+            return;
+        }
         let parent = self.parent;
+        if let Some(handle) = parent.downcast::<Desktop>() {
+            let _ = handle.update(cx, |ui, _, _| ui.disconnecting = true);
+        }
         let back = parent
             .downcast::<Desktop>()
             .and_then(|handle| handle.read(cx).ok().and_then(|d| Some((handle, d.local_return.clone()?, d.window_settings()))));
@@ -3096,7 +3106,7 @@ impl Chooser {
         let connected: Vec<String> = self
             .entries
             .iter()
-            .filter(|e| Self::connected(&e.url, cx).is_some())
+            .filter(|e| Self::is_connected(&e.url, cx))
             .map(|e| e.url.clone())
             .collect();
         let urls = server_directory::connect_order(&ordered, &connected);
@@ -3388,7 +3398,7 @@ fn logo() -> Img {
     img(ImageSource::Resource(Resource::Embedded("graffitty-logo.webp".into())))
 }
 
-/// Godot's Color.lightened / darkened.
+/// Color.lightened / darkened.
 fn lighten(color: Hsla, amount: f32) -> Hsla {
     let rgb = color.to_rgb();
     Hsla::from(Rgba { r: rgb.r + (1. - rgb.r) * amount, g: rgb.g + (1. - rgb.g) * amount, b: rgb.b + (1. - rgb.b) * amount, a: rgb.a })
@@ -3406,9 +3416,9 @@ fn card_action(id: impl Into<ElementId>, disabled: bool) -> Stateful<Div> {
         .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(rgba(0xffffff18))).active(|s| s.bg(rgba(0xffffff48))))
 }
 
-/// Godot's ScrollContainer follow_focus: a field that takes focus, or the
-/// form shrinking under the on-screen keyboard, scrolls the focused field
-/// into view. Only on those changes, so the user can still scroll it away.
+/// ScrollContainer follow_focus: a field that takes focus, or the form
+/// shrinking under the on-screen keyboard, scrolls the focused field into
+/// view. Only on those changes, so the user can still scroll it away.
 fn follow_focus(editor: &Editor, lists: &crate::elastic::Lists) -> impl IntoElement {
     let focus = editor.focus.map(|index| (index, editor.boxes[index].clone()));
     reveal_focus(lists.get("server-form", false).handle().clone(), focus, editor.followed.clone())
@@ -3452,11 +3462,11 @@ fn reveal_focus(handle: ScrollHandle, focus: Option<(usize, Rc<Cell<Bounds<Pixel
     .size_0()
 }
 
-/// Godot's default LineEdit: a dark fill, radius 3, 48 tall here, with a
-/// 2 pt accent ring while focused.
-/// SecretInput's eye, inside the field at its right edge: "Show password"
-/// masks, "Hide password" shows. The caller toggles on press and stops the
-/// press there, so the field's focus and caret stay put.
+/// The default LineEdit: a dark fill, radius 3, 48 tall here, with a 2 pt
+/// accent ring while focused. SecretInput's eye, inside the field at its
+/// right edge: "Show password" masks, "Hide password" shows. The caller
+/// toggles on press and stops the press there, so the field's focus and
+/// caret stay put.
 pub(crate) fn eye(id: impl Into<ElementId>, revealed: bool, tip: String) -> Stateful<Div> {
     div()
         .id(id)
@@ -4059,7 +4069,7 @@ impl Chooser {
         let width = (f32::from(window.viewport_size().width) - 24.).min(300.);
         let anchor = self.more[index].get();
         let at = point(anchor.right() - px(width), anchor.bottom());
-        let current = self.current(&entry.url, cx);
+        let current = self.current(&entry.url, cx) || crate::background_servers::find(&entry.url, cx).is_some();
         let removable = self.saved.contains(&entry.url);
         let row = |id: &'static str, label: String, disabled: bool| {
             card_action(id, disabled)
@@ -4096,7 +4106,7 @@ impl Chooser {
                 ui.edit(entry, true, cx);
             })))
             .child(row("server-disconnect", self.label("Disconnect", cx), !current).when(current, |d| {
-                d.on_click(cx.listener(|ui, _, window, cx| ui.disconnect(window, cx)))
+                d.on_click(cx.listener(move |ui, _, window, cx| ui.disconnect(index, window, cx)))
             }))
             .child(
                 row("server-remove", self.label("Remove", cx), !removable)
@@ -4384,7 +4394,7 @@ impl Chooser {
     }
 
     fn list_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let connected = self.entries.iter().filter(|e| Self::connected(&e.url, cx).is_some()).count();
+        let connected = self.entries.iter().filter(|e| Self::is_connected(&e.url, cx)).count();
         let status = self.error.clone().unwrap_or_else(|| {
             // RemoteManager._update_landing_status.
             if self.is_home() && self.entries.is_empty() {
@@ -4548,7 +4558,7 @@ impl Chooser {
                 })),
             );
         }
-        // Godot's CheckBox: a box that fills with a check.
+        // CheckBox: a box that fills with a check.
         body = body.child(
             div()
                 .id("server-remember")
@@ -4677,7 +4687,7 @@ impl Chooser {
         )
     }
 
-    /// Godot's ConfirmationDialog over the page, in DialogTheme's responsive chrome.
+    /// ConfirmationDialog over the page, in DialogTheme's responsive chrome.
     #[allow(clippy::too_many_arguments)]
     fn dialog(
         &self,
@@ -5284,8 +5294,8 @@ mod tests {
     }
 
     /// The home card's Offline text says "Retrying automatically…": exactly
-    /// the failures it shows for are retried, with Godot's backoff, and only
-    /// the newest failure's retry runs.
+    /// the failures it shows for are retried, with the backoff, and only the
+    /// newest failure's retry runs.
     #[test]
     fn interrupted_home_sign_ins_retry_with_backoff() {
         let refused = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
@@ -5399,15 +5409,16 @@ mod tests {
 
     #[test]
     fn recent_servers_follow_remote_view_state() {
-        // Godot's document: views and sessions survive; only the list changes.
-        let godot = r#"{"version":1.0,"connections":{"k":{"epoch":"e"}},"sessions":{"s":"main"},"recent_connections":["ws://a:7183","ws://b:7183","ws://a:7183","",3]}"#;
-        assert_eq!(recent_connections(godot), ["ws://a:7183", "ws://b:7183"], "unique, non-empty addresses only");
+        // The document: views and sessions survive; only the list changes.
+        let reference = r#"{"version":1.0,"connections":{"k":{"epoch":"e"}},"sessions":{"s":"main"},"recent_connections":["ws://a:7183","ws://b:7183","ws://a:7183","",3]}"#;
+        assert_eq!(recent_connections(reference), ["ws://a:7183", "ws://b:7183"], "unique, non-empty addresses only");
         let urls = ["ws://c:7183".to_string(), "ws://a:7183".to_string()];
-        let next: serde_json::Value = serde_json::from_str(&with_recent_connections(Some(godot), &urls)).unwrap();
+        let next: serde_json::Value = serde_json::from_str(&with_recent_connections(Some(reference), &urls)).unwrap();
         assert_eq!(next["connections"]["k"]["epoch"], "e");
         assert_eq!(next["sessions"]["s"], "main");
         assert_eq!(recent_connections(&next.to_string()), urls);
-        // At most server_directory::RECENT_LIMIT (four), shared with Godot.
+        // At most server_directory::RECENT_LIMIT (four), shared with
+        // Graffitty.
         let many = r#"{"version":1,"connections":{},"recent_connections":["1","2","3","4","5"]}"#;
         assert_eq!(recent_connections(many).len(), server_directory::RECENT_LIMIT);
         assert_eq!(server_directory::RECENT_LIMIT, 4);
@@ -5421,7 +5432,7 @@ mod tests {
         // Remember 5 -> keep newest 4 -> re-remember promotes -> forget removes, persisting views/sessions on disk.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("remote-views.json");
-        let mut doc = godot.to_owned();
+        let mut doc = reference.to_owned();
         let mut list = Vec::new();
         for url in ["ws://a:7183", "ws://b:7183", "ws://c:7183", "ws://d:7183", "ws://e:7183"] {
             list = server_directory::update_recent_connections(&list, url, true);
@@ -6173,6 +6184,13 @@ pub(super) fn return_home(
     settings: graffitty_client_config::config::Resolved,
     cx: &mut App,
 ) {
+    if let Some(home) = background_servers::find_behind(handle.into(), graffitty_client_core::sessions_list::LOCAL, cx)
+        && home.read(cx).connection.descriptor == descriptor
+        && !home.read(cx).messages.server_lost()
+    {
+        background_servers::present(home, |_, _, _| Ok(()), cx);
+        return;
+    }
     let Ok(origin) = handle.read(cx) else { return };
     let owner = origin.strip_owner;
     let isolated = origin.owns_server_at(&descriptor);

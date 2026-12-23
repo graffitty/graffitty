@@ -66,7 +66,6 @@ impl Workspace {
         card: [f32; 2],
         draw: &Draw,
         target: Rect,
-        trace: bool,
     ) -> Option<AnyElement> {
         let Draw::Text {
             rect,
@@ -95,7 +94,6 @@ impl Workspace {
             *color,
             1.,
             false,
-            trace.then_some("strip-ink"),
         )
     }
 
@@ -106,7 +104,6 @@ impl Workspace {
         text: SharedString,
         width: f32,
         scale: f32,
-        trace: bool,
     ) -> Option<AnyElement> {
         self.text(
             win,
@@ -118,7 +115,6 @@ impl Workspace {
             Color::rgba(1., 1., 1., 1.),
             scale,
             true,
-            trace.then_some("title-ink"),
         )
     }
 
@@ -133,7 +129,6 @@ impl Workspace {
         color: Color,
         magnification: f32,
         fit_ink: bool,
-        trace: Option<&str>,
     ) -> Option<AnyElement> {
         if !font_size.is_finite() || font_size <= 0. || !magnification.is_finite() || magnification <= 0. {
             return None;
@@ -179,26 +174,6 @@ impl Workspace {
                     px(font_size),
                     self.font_density(),
                 )?;
-                #[cfg(debug_assertions)]
-                if trace == Some("title-ink")
-                    && glyph.index == 0
-                    && std::env::var_os("GRAFFITTY_TEST_STRIP_LABEL").is_some()
-                    && let Some(dir) = std::env::var_os("GRAFFITTY_TEST_EVIDENCE")
-                {
-                    let dir = std::path::PathBuf::from(dir);
-                    std::fs::write(dir.join("title-first-glyph.alpha8"), &mask).ok()?;
-                    let metrics = [
-                        bounds.origin.x.0,
-                        bounds.origin.y.0,
-                        bounds.size.width.0,
-                        bounds.size.height.0,
-                    ];
-                    std::fs::write(
-                        dir.join("title-first-glyph.json"),
-                        serde_json::to_vec(&metrics).ok()?,
-                    )
-                    .ok()?;
-                }
                 if !mask.is_empty() {
                     glyphs.push((
                         [
@@ -222,7 +197,6 @@ impl Workspace {
             native / magnification,
             glyphs,
             None,
-            trace,
         )
     }
 
@@ -231,7 +205,6 @@ impl Workspace {
         cx: &App,
         card: [f32; 2],
         draw: &Draw,
-        trace: bool,
     ) -> Option<AnyElement> {
         let Draw::Svg {
             rect,
@@ -244,8 +217,8 @@ impl Workspace {
             return None;
         };
         let bytes: &[u8] = match path.as_str() {
-            "cpu.svg" => include_bytes!("../../../godot/project/assets/icons/cpu.svg"),
-            "ram.svg" => include_bytes!("../../../godot/project/assets/icons/ram.svg"),
+            "cpu.svg" => include_bytes!("../../../../assets/icons/cpu.svg"),
+            "ram.svg" => include_bytes!("../../../../assets/icons/ram.svg"),
             _ => return None,
         };
         if !rect.w.is_finite() || rect.w <= 0. || rect.w != rect.h {
@@ -259,8 +232,8 @@ impl Workspace {
             .min(16.);
         // The largest built-in metric texture is 256 px; scale it for larger slots.
         let side = (rect.w * density).round().clamp(1., 256.) as i32;
-        // The built-in 16-point slots use the same four raster densities as Godot.
-        // Retain straight RGBA, including zero RGB in transparent edge texels.
+        // The built-in 16-point slots use the same four raster densities. Retain
+        // straight RGBA, including zero RGB in transparent edge texels.
         type Texture = std::rc::Rc<image::RgbaImage>;
         thread_local! {
             static ICONS: std::cell::RefCell<std::collections::HashMap<(usize, i32), Texture>> = Default::default();
@@ -290,19 +263,6 @@ impl Workspace {
                     image::Rgba([p.red(), p.green(), p.blue(), p.alpha()])
                 })
             };
-            #[cfg(debug_assertions)]
-            let texture = if side == 64 && std::env::var_os("GRAFFITTY_TEST_ICON_REPLAY").is_some()
-            {
-                let dir = std::path::PathBuf::from(std::env::var_os("GRAFFITTY_TEST_EVIDENCE")?);
-                let stem = path.strip_suffix(".svg")?;
-                let saved = image::open(dir.join(format!("{stem}-{side}.png")))
-                    .ok()?
-                    .into_rgba8();
-                assert_eq!(saved.dimensions(), texture.dimensions());
-                saved
-            } else {
-                texture
-            };
             let texture = Texture::new(texture);
             cache.insert(key, texture.clone());
             Some(texture)
@@ -316,11 +276,6 @@ impl Workspace {
             side as f32 / rect.w,
             [([rect.x, rect.y], side, mask)],
             Some(&texture),
-            trace.then_some(if path == "cpu.svg" {
-                "cpu-ink"
-            } else {
-                "memory-ink"
-            }),
         )
     }
 
@@ -332,7 +287,6 @@ impl Workspace {
         native: f32,
         masks: impl IntoIterator<Item = ([f32; 2], usize, M)>,
         texture: Option<&image::RgbaImage>,
-        trace: Option<&str>,
     ) -> Option<AnyElement> {
         let zoom = self.zoom;
         let source = self.raster_per_window_point();
@@ -393,53 +347,12 @@ impl Workspace {
                 }
             }
         }
-        #[cfg(debug_assertions)]
-        if trace == Some("title-ink")
-            && let Some(path) = std::env::var_os("GRAFFITTY_TEST_REPLAY_TITLE")
-        {
-            let dir = std::path::PathBuf::from(path);
-            let info: Value =
-                serde_json::from_slice(&std::fs::read(dir.join("godot-title.json")).ok()?).ok()?;
-            let [left, top, w, h]: [i32; 4] = serde_json::from_value(info["crop"].clone()).ok()?;
-            if (left..left + w).contains(&lo[0]) && (top..top + h).contains(&lo[1]) {
-                let saved = std::fs::read(dir.join("title-control.alpha8")).ok()?;
-                for (index, alpha) in coverage.iter_mut().enumerate() {
-                    let x = lo[0] + (index % width) as i32 - left;
-                    let y = lo[1] + (index / width) as i32 - top;
-                    *alpha = if (0..w).contains(&x) && (0..h).contains(&y) {
-                        saved[(y * w + x) as usize]
-                    } else {
-                        0
-                    };
-                }
-                std::fs::write(
-                    dir.join("title-control-applied.json"),
-                    serde_json::to_vec(&lo).ok()?,
-                )
-                .ok()?;
-            }
-        }
-        #[cfg(debug_assertions)]
-        if let Some(name) = trace
-            && std::env::var_os("GRAFFITTY_TEST_STRIP_LABEL").is_some()
-        {
-            let dir = std::path::PathBuf::from(std::env::var_os("GRAFFITTY_TEST_EVIDENCE")?);
-            std::fs::write(dir.join(format!("{name}.alpha8")), &coverage).ok()?;
-            std::fs::write(
-                dir.join(format!("{name}.json")),
-                json!({"origin":lo,"size":[width,height],
-                "card":card,"region":self.region,"source":source,"density":self.font_density()})
-                .to_string(),
-            )
-            .ok()?;
-        }
-        let _ = trace;
         Some(
             canvas(
                 |_, _, _| (),
                 move |_, _, win, cx| {
                     let grid = framing::SheetGrid::new(win, zoom, anchor);
-                    // One quad per device pixel, as Godot draws the title.
+                    // One quad per device pixel.
                     let step = 1. / win.scale_factor().max(1.);
                     let density = win.scale_factor().max(1.);
                     let left = (card[0] + rect.x - 2.).floor();

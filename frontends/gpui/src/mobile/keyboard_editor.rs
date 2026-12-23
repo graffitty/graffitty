@@ -1,8 +1,7 @@
 //! Android keyboard images and SwiftKey's shared Ctrl/Alt/Shift.
 //!
 //! GPUI hands over what the activity's composing editor reports beyond
-//! text (`gpui::on_android_editor`). Each event goes to the front Desktop,
-//! as Godot's `AndroidTerminalIme.gd` does for its terminal.
+//! text (`gpui::on_android_editor`). Each event goes to the front Desktop.
 //!
 //! - Images upload to the terminal's server, then paste as a path (IN-09).
 //! - The keyboard and the touch key strip share one Ctrl/Alt/Shift

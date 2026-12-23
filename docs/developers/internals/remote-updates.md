@@ -49,16 +49,6 @@ spinners at the same phase each time, which would freeze their displayed titles.
 Merge by ID and refresh affected panes only. A delta does not advance topology
 generation; pending layout claims still wait for structural `topology`.
 
-## Client diagnostics
-
-Android and desktop `--render-stats` emit these engine-log records every
-30 seconds; Android uses logcat tag `godot`.
-
-| Record | Inspect |
-| --- | --- |
-| `[render-stats]` | Memory, nodes, draw calls, process time, and each live SubViewport's size, HDR, update mode, estimated bytes, CPU/GPU time |
-| `[frame-profile]` | Average elapsed milliseconds per frame and call counts for measured callbacks. Each mod reports layout and paint separately. Graph wires report under `GraphWireLayer._draw` when redrawn. |
-
 ## Fonts and health
 
 Prioritize font chunks while client pending data stays below 256 KiB, so output

@@ -46,7 +46,7 @@ On desktop you can also enter `ssh://user@remote-host` in **Sessions (<img class
 
 **Which port?** Only the SSH port (usually `22`) needs to be reachable from your client. When this command starts a Graffitty server, it opens a port on the remote computer’s loopback address (`127.0.0.1`). SSH carries your client’s traffic to the remote computer and forwards it to that local port. You can leave port `7183` closed in the firewall.
 
-**Which password?** Sign in to SSH as usual with your SSH key or account password. In temporary-password mode, `gft` retrieves the Graffitty password over SSH and supplies it to the server for you. A manually configured Graffitty password or a required verification code still applies. [SSH setup details](connection-settings.md#set-up-the-server-over-ssh)
+**Which password?** Sign in to SSH as usual with your SSH key or account password. In temporary-password mode, `gft` retrieves the Graffitty password over SSH and supplies it to the server for you. If you set a Graffitty password yourself, `gft` asks for it in the terminal. A required verification code still applies. [SSH setup details](connection-settings.md#set-up-the-server-over-ssh)
 
 ## Leave safely
 

@@ -20,6 +20,7 @@ graffitty-server = { path = "../server" }
 graffitty-protocol = { path = "../../crates/protocol" }
 graffitty-graph-protocol = { path = "../../crates/graph-protocol" }
 graffitty-workspace-core = { path = "../../crates/workspace-core" }
+graffitty-world-installer = { path = "../../crates/world-installer" }
 graffitty-platform = { path = "../../crates/platform" }
 graffitty-session-transport = { path = "../../crates/transport/ipc" }
 graffitty-transport = { path = "../../crates/transport" }
@@ -30,6 +31,7 @@ sha2 = "0.11.0"
 dunce = "1"
 libc = "0.2.190"
 fs2 = "0.4.3"
+rpassword = "7.5.4"
 ctrlc = { version = "3.5.2", features = ["termination"] }
 toml_edit = { version = "0.25.15", features = ["serde"] }
 similar = "3.2.0"

@@ -73,8 +73,8 @@ pub(super) fn show_status_strip(scale: f32) -> bool {
     HEIGHT * scale < 24.
 }
 
-/// Godot's pane title scale (`title_navigation_scale`): the title is drawn
-/// at `1 / navigation_zoom` on a canvas shown at `navigation_zoom`, so on
+/// The pane title scale (`title_navigation_scale`): the title is drawn at
+/// `1 / navigation_zoom` on a canvas shown at `navigation_zoom`, so on
 /// screen it keeps one size whatever the camera or the main area's fit, and
 /// only the typing camera magnifies it. `sheet`: the drawn sheet scale;
 /// `deliberate`: the same without typing magnification.
@@ -99,7 +99,7 @@ pub(super) fn row(width: f32, sheet_scale: f32, navigation_zoom: f32) -> [f32; 2
 pub(super) const ICONS: &[(&str, &[u8])] = &[
     (
         "folder-tree.svg",
-        include_bytes!("../../godot/project/scenes/icons/folder-tree.svg"),
+        include_bytes!("../icons/folder-tree.svg"),
     ),
     (
         "chromium-white.svg",
@@ -115,7 +115,7 @@ pub(super) const ICONS: &[(&str, &[u8])] = &[
     ),
     (
         "x.svg",
-        include_bytes!("../../godot/project/scenes/icons/x.svg"),
+        include_bytes!("../icons/x.svg"),
     ),
 ];
 
@@ -211,7 +211,7 @@ impl HeaderLayout {
     }
 }
 
-/// What the pane-header mod needs from the host, as Godot's `PaneHeader._sync`.
+/// What the pane-header mod needs from the host.
 pub(super) struct Header {
     pub width: f32,
     pub terminal: bool,
@@ -377,14 +377,6 @@ impl Desktop {
                 }),
             )
             .child(gpu_canvas::GpuCanvas::new(title_ink, TitlePaint(id)));
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let title = title.when(cx.try_global::<smoke::tear_off::Title>().is_some_and(|probe| probe.0 == id), |title| {
-            title.child(canvas(move |bounds, _, cx| {
-                if let Some(probe) = cx.try_global::<smoke::tear_off::Title>() {
-                    probe.1.set(Some(point(bounds.left() + (bounds.size.width / 2.).min(px(16.)), bounds.center().y)));
-                }
-            }, |_, _, _, _| {}).absolute().inset_0())
-        });
         // The mod lays out against the outer pane width. Anchor the whole
         // header there so losing a split border cannot move icons or hits.
         let [left, top, right, _] = border.map(|edge| px(-f32::from(edge)));
@@ -403,20 +395,6 @@ impl Desktop {
             .right(px(8. * sheet_scale))
             .h(px(HEIGHT * header_scale));
         if let Some(layout) = layout {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if let Some(probe) = cx.try_global::<smoke::HeaderButtonProbe>().filter(|probe| probe.pane == id) {
-                let button = layout.interactive.as_ref().and_then(|(_, frame)| {
-                    HeaderLayout::buttons(frame).find(|hit| hit.key == probe.action).map(|hit| hit.rect)
-                });
-                row = row.child(canvas(move |bounds, _, cx| {
-                    if let Some(probe) = cx.try_global::<smoke::HeaderButtonProbe>() {
-                        probe.title.set(Some(bounds.origin + point(px(16.), bounds.size.height / 2.)));
-                        probe.center.set(button.map(|r| bounds.origin + point(
-                            px((r.x + r.w / 2.) * header_scale), px((r.y + r.h / 2.) * header_scale),
-                        )));
-                    }
-                }, |_, _, _, _| {}).absolute().inset_0());
-            }
             if let Some((copy, frame)) = layout.interactive {
                 let buttons: Vec<_> = HeaderLayout::buttons(&frame).map(|hit| {
                     let r = hit.rect;
@@ -451,7 +429,9 @@ impl Desktop {
                                 d.tooltip(move |_, cx| cx.new(|_| status::Hint(tip.clone().into())).into())
                             })
                             .when_some(reverse, |d, reverse| {
-                                d.on_mouse_down(MouseButton::Right, cx.listener(move |ui, _, win, cx| {
+                                // Before the mod's element above, which takes every press.
+                                d.capture_any_mouse_down(cx.listener(move |ui, e: &MouseDownEvent, win, cx| {
+                                    if e.button != MouseButton::Right { return; }
                                     ui.retain_navigation_focus(ui.tab.map(|tab| (tab, id)));
                                     ui.pane = Some(id);
                                     ui.focus.focus(win, cx);
@@ -484,7 +464,7 @@ mod tests {
     }
 
     /// Cmd+B changes the main area's fit (and, once reflowed, possibly the
-    /// grid): the title keeps its on-screen size either way, as Godot's.
+    /// grid): the title keeps its on-screen size either way.
     #[test]
     fn title_size_ignores_the_main_area_fit() {
         use super::header_scale;
@@ -566,7 +546,7 @@ mod tests {
     fn covered_expand_uses_the_normal_toolbar_slot_without_replacing_close() {
         use super::{HEIGHT, Header, HeaderLayout};
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         for (touch, hovered) in [(true, false), (false, false), (false, true)] {
             let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false };
@@ -590,7 +570,7 @@ mod tests {
     fn chromium_header_omits_monitor_and_terminal_only_shortcuts() {
         use super::{HEIGHT, Header, HeaderLayout};
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         for (hovered, touch, tiled, expected) in [
             (true, false, true, &["expand", "close"][..]),
@@ -628,7 +608,7 @@ mod tests {
         use graffitty_mods::MonospaceMeasure;
 
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         for zoom in [0.82, 1., 1.17] {
             let scale = zoom * 1.1;
@@ -667,7 +647,7 @@ mod tests {
         };
         let props = pane_header_props(&header, false, false, false, "");
         let size = (header.width, HEIGHT);
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         // Leave alone clears hover while retaining the press. The control must
         // actually fire Close or a missed hit could make this test pass.
         for (moved, cancel) in [(false, false), (false, true), (true, true)] {
@@ -726,7 +706,7 @@ mod tests {
     fn title_only_fast_path_matches_real_pane_header_mod_bit_for_bit() {
         use super::{HEIGHT, Header, is_bundled_title_only, title_only_slot_width};
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host
             .load_source("pane-header", source, serde_json::json!({"part": "header"}))
             .expect("load bundled pane-header mod");
@@ -819,7 +799,7 @@ mod tests {
     fn interactive_and_narrow_headers_stay_on_mod_path() {
         use super::{HEIGHT, Header, is_bundled_title_only};
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host
             .load_source("pane-header", source, serde_json::json!({"part": "header"}))
             .expect("load bundled pane-header mod");
@@ -869,7 +849,7 @@ mod tests {
             translate: Box::new(str::to_owned),
         })
         .expect("init graffitty_mods host");
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         let mut measure = MonospaceMeasure;
 
@@ -941,7 +921,7 @@ mod tests {
         use graffitty_mods::{Draw, MonospaceMeasure};
 
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         let mut measure = MonospaceMeasure;
 
@@ -1015,16 +995,15 @@ mod tests {
         assert_eq!(exited.hits.iter().find(|h| h.key == "title").unwrap().rect.w, 400.);
     }
 
-    /// Mirrors `pane_header_covered_input_smoke.gd` (with GPUI's intentional
-    /// layout-preserving policy, UI-13): `covered_expand` scales only the
-    /// normal `expand` slot, stays strictly disjoint from `title`/`close`/other
-    /// toolbar buttons, hides when not expandable or title-only, and tracks
-    /// desktop hover reveal.
+    /// (with GPUI's intentional layout-preserving policy, UI-13):
+    /// `covered_expand` scales only the normal `expand` slot, stays strictly
+    /// disjoint from `title`/`close`/other toolbar buttons, hides when not
+    /// expandable or title-only, and tracks desktop hover reveal.
     #[test]
     fn covered_expand_slot_excludes_title_close_and_tracks_hover_and_expandability() {
         use super::{HEIGHT, Header, HeaderLayout};
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         let mut measure = graffitty_mods::MonospaceMeasure;
 
@@ -1137,12 +1116,12 @@ mod tests {
         }
     }
 
-    /// Mirrors `bistro_tab_arrival_smoke.gd` title-scale checks for GPUI's live
-    /// Push/Pull layer: during `14 -> 13` arrival (`0.4 < phase < 0.7`) and
-    /// departure, header logical layout width stays identical to settled (no
-    /// truncation jitter), header scale follows Push/Pull dolly proportionally
-    /// without cancelling it, and pre-handoff (`405 ms`) -> settled (`420 ms`)
-    /// converges monotonically to the resting non-zero projection within `< 0.25 px`.
+    /// Title-scale checks for GPUI's live Push/Pull layer: during `14 -> 13` arrival
+    /// (`0.4 < phase < 0.7`) and departure, header logical layout width stays
+    /// identical to settled (no truncation jitter), header scale follows Push/Pull
+    /// dolly proportionally without cancelling it, and pre-handoff (`405 ms`) ->
+    /// settled (`420 ms`) converges monotonically to the resting non-zero projection
+    /// within `< 0.25 px`.
     #[test]
     fn push_pull_arrival_keeps_header_layout_stable_and_lands_within_quarter_pixel() {
         use super::{HEIGHT, header_scale, row, title_band};
@@ -1266,9 +1245,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `window_scale_smoke.gd` width sweep (`1600 -> 533 -> 800`) and
-    /// narrow floating pane (`350 × 280`): pane header height and title drag slot
-    /// remain constant and readable (`>= 30 pt`) across window widths.
+    /// Width sweep (`1600 -> 533 -> 800`) and narrow floating pane (`350 × 280`):
+    /// pane header height and title drag slot remain constant and readable (`>=
+    /// 30 pt`) across window widths.
     #[test]
     fn header_height_and_title_slot_stay_readable_across_window_widths() {
         use super::{HEIGHT, Header, header_scale, row, title_band};
@@ -1276,7 +1255,7 @@ mod tests {
 
         assert!(HEIGHT >= 30.0);
         let mut host = test_mod_host();
-        let source = include_str!("../../godot/project/mods/pane-header/main.js");
+        let source = include_str!("../mods/pane-header/main.js");
         let copy = host
             .load_source("pane-header", source, serde_json::json!({"part": "header"}))
             .expect("load bundled pane-header mod");

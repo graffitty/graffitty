@@ -17,7 +17,7 @@ fn host() -> Mods {
 
 fn folder(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods")
+        .join("../../frontends/gpui/mods")
         .join(name)
 }
 
@@ -272,10 +272,10 @@ fn agent_rows_reveal_immediately_then_fit_once_in_both_layouts() {
     }
 }
 
-/// GPUI gives every connected row its own `away_id` (mod_panel.rs `agent_rows`),
-/// so a terminal, Chromium or file tree under an agent reveals on one click and
-/// fits on a double click exactly like an agent row. Only rows without one
-/// (the Godot regression host's `host_id` rows) fall back to `FocusPane`.
+/// Every connected row has its own `away_id` (mod_panel.rs `agent_rows`), so a
+/// terminal, Chromium or file tree under an agent reveals on one click and fits
+/// on a double click exactly like an agent row. Rows without one fall back to
+/// `FocusPane`.
 #[test]
 fn connected_resource_rows_reveal_then_fit_like_agent_rows() {
     use graffitty_mods::{engine::Button, PointerEvent, Request};

@@ -12,7 +12,7 @@ pub struct Catalog {
 pub fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| serde_json::from_str(include_str!(
-        "../../../frontends/godot/project/config/localization.json"
+        "../localization.json"
     )).expect("Invalid shared translation catalog"))
 }
 
@@ -45,10 +45,15 @@ pub fn effective(_server: Option<&str>, local: &str) -> &'static str {
     resolve(local, "")
 }
 
-pub fn text<'a>(language: &str, source: &'a str) -> Cow<'a, str> {
-    // Equivalent native chrome labels use the reference catalog without
-    // duplicating translations or translating terminal titles/user input.
-    let key = match source {
+/// Whether the catalog has translations of this app text.
+pub fn has(source: &str) -> bool {
+    catalog().messages.contains_key(key(source))
+}
+
+/// Equivalent native chrome labels use the reference catalog without
+/// duplicating translations or translating terminal titles/user input.
+fn key(source: &str) -> &str {
+    match source {
         "File" => "Shell",
         "Rendering" => "Settings",
         "New Terminal Tab" | "New Shell" => "New Terminal",
@@ -63,9 +68,12 @@ pub fn text<'a>(language: &str, source: &'a str) -> Cow<'a, str> {
         "Close all workspaces in this window? Running programs and unsaved chromium state will be lost." =>
             "Close all workspaces in this window? Running processes and unsaved chromium state will be lost.",
         _ => source,
-    };
+    }
+}
+
+pub fn text<'a>(language: &str, source: &'a str) -> Cow<'a, str> {
     if language == "en-US" { return Cow::Borrowed(source); }
-    catalog().messages.get(key).and_then(|message| message.get(language))
+    catalog().messages.get(key(source)).and_then(|message| message.get(language))
         .filter(|translated| !translated.is_empty())
         .map_or(Cow::Borrowed(source), |translated| Cow::Borrowed(translated.as_str()))
 }
@@ -80,6 +88,25 @@ mod tests {
             ("pt_PT", "pt-BR"), ("jp-JP", "ja"), ("no_NO", "nb"), ("zz_ZZ", "en-US")] {
             assert_eq!(resolve("auto", system), expected);
         }
+    }
+
+    #[test]
+    fn every_entry_is_complete_in_every_language() {
+        let catalog = catalog();
+        let mut wrong = Vec::new();
+        for (source, messages) in &catalog.messages {
+            for locale in catalog.locales.keys() {
+                let Some(text) = messages.get(locale).filter(|text| !text.trim().is_empty()) else {
+                    wrong.push(format!("{locale} is missing: {source}"));
+                    continue;
+                };
+                if ["%s", "%d"].iter().any(|mark| text.matches(mark).count() != source.matches(mark).count()) {
+                    wrong.push(format!("{locale} has other placeholders: {source}"));
+                }
+            }
+            wrong.extend(messages.keys().filter(|l| !catalog.locales.contains_key(*l)).map(|l| format!("{l} is no language: {source}")));
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
@@ -220,7 +247,7 @@ mod tests {
         assert_eq!(text("de", "Back"), "Zurück");
     }
 
-    /// Mirrors `responsive_dialogs_smoke.gd` and UI-05: every close/confirmation
+    /// Responsive dialogs and UI-05: every close/confirmation
     /// dialog title, warning message and action label has a non-empty translation
     /// across all supported locales.
     #[test]

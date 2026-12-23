@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Build an isolated snapshot of current source in a Linux baseline container.
-
-Builds the Graffitty (GPUI) release; `--godot-regression` builds the Godot
-regression bundle under its own names instead.
-"""
+"""Build an isolated snapshot of current source in a Linux baseline container."""
 import argparse
 import fcntl
 import os
@@ -21,10 +17,8 @@ def run(*args, **kwargs):
     subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 
-def outputs(arch, godot_regression=False):
+def outputs(arch):
     """The bundle folder and archive under dist/ (build_native.release)."""
-    if godot_regression:
-        return f"godot-linux-{arch}", f"graffitty-godot-linux-{arch}.tar.gz"
     return f"linux-{arch}", f"graffitty-linux-{arch}.tar.gz"
 
 
@@ -37,17 +31,13 @@ def main():
     p.add_argument("--check", action="store_true", help="Only native packaging tests")
     p.add_argument("--cache", type=Path, help="Build cache for this CPU (default: in the user cache folder)")
     p.add_argument("--fresh", action="store_true", help="Build everything from scratch, without the build cache")
-    p.add_argument("--godot-regression", action="store_true",
-                   help="Build the Godot regression bundle, never a release")
     args = p.parse_args()
     if not args.arch or args.jobs < 1:
         p.error("Choose a supported architecture and positive job count")
     if args.fresh and args.cache:
         p.error("--fresh builds without a cache; drop --cache")
-    if args.godot_regression and args.check:
-        p.error("--check runs the packaging tests only; drop --godot-regression")
     name = f"linux-{args.arch}"
-    folder, archive_name = outputs(args.arch, args.godot_regression)
+    folder, archive_name = outputs(args.arch)
     archive = ROOT / "dist" / archive_name
     output = ROOT / "dist" / folder
     if not args.check and (archive.exists() or output.exists()):
@@ -87,7 +77,7 @@ def main():
         if not args.check:
             # Explicit data-only DVC inputs; never copy cached native binaries.
             # The CEF SDK is pinned for the bundle's Chromium runtime.
-            inputs = ["assets", "apps/cli/assets", "frontends/godot/extension/fonts",
+            inputs = ["assets", "apps/cli/assets", "fonts",
                       f"fork/cef/artifacts/linux-{'x64' if args.arch == 'x86_64' else 'arm64'}"]
             for relative in inputs:
                 original = ROOT / relative
@@ -103,8 +93,6 @@ def main():
         (source / "dist" / archive_name).unlink(missing_ok=True)
     print(f"Build workspace: {work}", flush=True)
     extra = ["--check"] if args.check else []
-    if args.godot_regression:
-        extra.append("--godot-regression")
     # Toolchains, downloads and compiled objects persist between builds of this
     # CPU; the source is still a fresh snapshot every time.
     mounts = []

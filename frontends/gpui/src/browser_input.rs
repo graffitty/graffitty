@@ -1,11 +1,11 @@
 //! Buttons and keys held down on a Chromium page are released when the page
-//! loses focus or the app deactivates, as Godot's ChromiumSession
-//! release_input does: nothing stays stuck down in the page.
+//! loses focus or the app deactivates: nothing stays stuck down in the
+//! page.
 use super::*;
 
-/// Stable key identity across modifier state transitions (matching Godot's
-/// `pressed_keys[event.keycode]`): releasing Shift before a letter or OEM key
-/// still releases the entry inserted while Shift was held.
+/// Stable key identity across modifier state transitions: releasing Shift
+/// before a letter or OEM key still releases the entry inserted while Shift
+/// was held.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum HeldKey {
     Code(u64),
@@ -162,7 +162,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn held_buttons_and_keys_are_released_like_godot() {
+    fn held_buttons_and_keys_are_released_like_reference() {
         let mut input = Input::default();
         input.button(7, 1, true, (10., 20.));
         input.button(7, 2, true, (10., 20.));

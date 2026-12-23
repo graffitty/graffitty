@@ -3,7 +3,7 @@ use super::*;
 
 enum Phase {
     /// Wait for pending workspace layout edits to settle before sending the RPC
-    /// (`WorkspaceFiletree.gd`: `await backend.flush_workspace(host, id)`).
+    ///.
     Flushing { session: u64, focus_tree: bool },
     /// `filetree.toggle` RPC in flight.
     WaitingReply { ticket: u64 },
@@ -141,7 +141,7 @@ impl Desktop {
             if let Phase::WaitingReply { ticket } = toggle.phase {
                 let _ = self.connection.client.cancel_request(ticket);
             }
-            // WorkspaceFiletree.gd: confirm timeout posts an error in Messages.
+            // Confirm timeout posts an error in Messages.
             self.messages.record(self.label(
                 "The filetree's server did not confirm the pane layout. Check its connection and try again.",
             ));

@@ -1,12 +1,12 @@
-//! Graph undo/redo, as in Godot's GraphWorkspaceTools: one step per edit,
-//! covering wires, reroutes and pane geometry of the tab it was made in.
-//! The server owns the graph, so an edit's result is read back once its
-//! requests are answered and the snapshot settles.
+//! Graph undo/redo: one step per edit, covering wires, reroutes and pane
+//! geometry of the tab it was made in. The server owns the graph, so an
+//! edit's result is read back once its requests are answered and the
+//! snapshot settles.
 use super::*;
 use graffitty_protocol::graph::Edge;
 use graffitty_workspace_core::graph_history::{self, Entry as Step, TabSnap as Snap};
 use graffitty_workspace_core::tiling::{Node as Tiles, TabLayout, Window as Item};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// How long a finished edit keeps absorbing its own snapshot updates.
@@ -35,8 +35,17 @@ pub(crate) struct History {
     parked: Vec<Open>,
     restore: Option<Restore>,
     retry: Option<(Rc<Entry>, bool)>,
-    queued: Option<bool>,
+    /// Undo (true) and Redo presses waiting for the step before them.
+    queued: VecDeque<bool>,
+    /// The answered restore whose snapshot may still be on its way.
+    settling: Option<Settling>,
     open: Option<Open>,
+}
+
+struct Settling {
+    entry: Rc<Entry>,
+    backwards: bool,
+    deadline: Option<Instant>,
 }
 
 struct Restore {
@@ -123,10 +132,12 @@ impl History {
         let Some(restore) = self.restore.take_if(|r| r.tickets.is_empty()) else { return };
         if restore.failed {
             self.retry = Some((restore.entry, restore.backwards));
+            self.queued.clear();
             return;
         }
         self.retry = None;
         self.steps.commit(restore.backwards, |e| Rc::ptr_eq(e, &restore.entry));
+        self.settling = Some(Settling { entry: restore.entry, backwards: restore.backwards, deadline: None });
     }
 
     #[cfg(test)]
@@ -143,8 +154,8 @@ impl Desktop {
         Some(Snap::of_tab(tab, edges, layout))
     }
 
-    /// Godot's `begin_edit`. A previous edit still settling in this tab closes
-    /// first; one in another tab is parked until its result arrives.
+    /// `begin_edit`. A previous edit still settling in this tab closes first;
+    /// one in another tab is parked until its result arrives.
     pub(crate) fn begin_graph_edit(&mut self) {
         self.begin_edit(false);
     }
@@ -155,7 +166,8 @@ impl Desktop {
     }
 
     fn begin_edit(&mut self, geometry: bool) {
-        self.graph.undo.queued = None;
+        self.graph.undo.queued.clear();
+        self.graph.undo.settling = None;
         let Some(before) = self.graph_snap() else { return };
         let pending: Vec<u64> = self.requests.iter().map(|(id, _)| *id).collect();
         if self.graph.undo.resume(&before, &pending, geometry) {
@@ -180,8 +192,8 @@ impl Desktop {
         result
     }
 
-    /// Godot's `finish_edit`: the step is recorded once this edit's requests
-    /// are answered and its snapshot updates have arrived.
+    /// `finish_edit`: the step is recorded once this edit's requests are
+    /// answered and its snapshot updates have arrived.
     pub(crate) fn finish_graph_edit(&mut self, cx: &mut Context<Self>) {
         self.seal_graph_edit();
         self.track_graph_edit(cx);
@@ -204,8 +216,37 @@ impl Desktop {
         Some(Instant::now() + SETTLE)
     }
 
-    /// Called on every poll: settle parked edits in order, then the open one.
+    /// Called on every poll: record what has settled, then run the Undo and
+    /// Redo presses that waited for it.
     pub(crate) fn track_graph_edit(&mut self, cx: &mut Context<Self>) {
+        self.settle_graph_edits(cx);
+        self.settle_graph_restore(cx);
+        while !self.graph_undo_waits() {
+            let Some(backwards) = self.graph.undo.queued.pop_front() else { return };
+            let result = self.graph_undo_now(backwards);
+            self.result(result, cx);
+        }
+    }
+
+    /// The next step compares itself with the shown graph, so it waits until
+    /// the last one is shown, or as long as an edit's own updates may take.
+    fn settle_graph_restore(&mut self, cx: &mut Context<Self>) {
+        let Some(settling) = &self.graph.undo.settling else { return };
+        let target = if settling.backwards { &settling.entry.before } else { &settling.entry.after };
+        let shown = self.graph_snap().is_some_and(|now| now == *target);
+        match settling.deadline {
+            _ if shown => self.graph.undo.settling = None,
+            Some(at) if Instant::now() >= at => self.graph.undo.settling = None,
+            Some(_) => {}
+            None => {
+                let deadline = Self::settle_later(cx);
+                if let Some(settling) = &mut self.graph.undo.settling { settling.deadline = deadline; }
+            }
+        }
+    }
+
+    /// Settle parked edits in order, then the open one.
+    fn settle_graph_edits(&mut self, cx: &mut Context<Self>) {
         while let Some(parked) = self.graph.undo.parked.first_mut() {
             if self.requests.iter().any(|(id, _)| parked.tickets.contains(id)) {
                 return;
@@ -222,8 +263,7 @@ impl Desktop {
         }
         let busy = self.geometry.is_some();
         let Some(open) = &mut self.graph.undo.open else { return };
-        // A pane or divider drag seals its edit when it ends, as Godot
-        // finishes a resize on release.
+        // A pane or divider drag seals its edit when it ends.
         open.sealed |= open.geometry && !busy;
         let waiting = self.requests.iter().any(|(id, _)| !open.earlier.contains(id));
         if !open.sealed || busy || waiting {
@@ -231,13 +271,7 @@ impl Desktop {
         }
         match open.deadline {
             None => open.deadline = Self::settle_later(cx),
-            Some(at) if Instant::now() >= at => {
-                self.close_graph_edit();
-                if let Some(backwards) = self.graph.undo.queued.take() {
-                    let result = self.graph_undo(backwards);
-                    self.result(result, cx);
-                }
-            }
+            Some(at) if Instant::now() >= at => self.close_graph_edit(),
             Some(_) => {}
         }
     }
@@ -248,13 +282,23 @@ impl Desktop {
     }
 
     pub(crate) fn graph_undo(&mut self, backwards: bool) -> Result<()> {
-        if self.graph.undo.restore.is_some() { return Ok(()); }
-        if let Some(open) = &self.graph.undo.open
-            && (!self.graph.undo.parked.is_empty() || open.deadline.is_some() || !open.sealed || self.requests.iter().any(|(id, _)| !open.earlier.contains(id)))
-        {
-            self.graph.undo.queued = Some(backwards);
+        if self.graph_undo_waits() || !self.graph.undo.queued.is_empty() {
+            self.graph.undo.queued.push_back(backwards);
             return Ok(());
         }
+        self.graph_undo_now(backwards)
+    }
+
+    /// Whether a restore or an edit is still unsettled.
+    fn graph_undo_waits(&self) -> bool {
+        let history = &self.graph.undo;
+        history.restore.is_some() || history.settling.is_some() || history.open.as_ref().is_some_and(|open| {
+            !history.parked.is_empty() || open.deadline.is_some() || !open.sealed
+                || self.requests.iter().any(|(id, _)| !open.earlier.contains(id))
+        })
+    }
+
+    fn graph_undo_now(&mut self, backwards: bool) -> Result<()> {
         self.close_graph_edit();
         let history = &self.graph.undo;
         let Some(entry) = history.steps.next(backwards) else {

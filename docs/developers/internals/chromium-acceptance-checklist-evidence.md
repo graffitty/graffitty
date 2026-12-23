@@ -18,7 +18,6 @@ Recorded evidence; these results apply to the named runs and artifacts.
 ## Additional completed checks
 
 - Native macOS IPC GPU: five cases/backend after decoder-ABI/build updates.
-- Godot native GPU presentation: macOS/Windows both backends; fresh socket-bound proofs.
 - Windows hardware video: seven required-hardware tests; H.264/HEVC available, no AV1.
 - macOS checkpoint CLI: ten passed; server five initially, node-state separately after pydantic setup.
 - Persistent two-window checkpoints passed macOS both backends.
@@ -50,8 +49,8 @@ The requirement matrix below is an acceptance inventory, not an all-pass stateme
 | Native host | Launch/close, actual pixels/opacity, page ordering, popup lifecycle, native presentation, resize/backpressure | Existing macOS/Windows native reports; Linux backend reports |
 | Video | H.264/HEVC negotiation, fallback, static updates, keyframes, dimensions, scale/colour fidelity, unsubscribe/reconnect | Existing video and Android matrices |
 | GPU resource lifetime | Retain imports across resize/disconnect/host close, peer-identity rejection, failed-import fallback, destination release, fresh proof after reconnect | macOS five-case transport suite passed both backends; Windows seven native tests include kernel peer/device proof, wrong-server rejection, texture scaling and static updates |
-| GPU frontend | Native texture presentation, resize, reconnect, codec fallback and pixel evidence | macOS/Windows actual Godot GPU suites passed both backends; Linux uses negotiated video, not Chromium shared GPU transport |
-| Linux native frontend | Actual Wayland/X11 Godot pixels, negotiated video, resize, reconnect and hide/show | All four backend/display video cases passed with current-source CLI/extension and rebuilt host, including exit; one earlier Wayland Alloy shutdown hang on the old server remains an unresolved intermittent failure |
+| GPU frontend | Native texture presentation, resize, reconnect, codec fallback and pixel evidence | Pending for the desktop app; Linux uses negotiated video, not Chromium shared GPU transport |
+| Linux native frontend | Actual Wayland/X11 app pixels, negotiated video, resize, reconnect and hide/show | Pending for the desktop app |
 | Shared viewers | Mixed codecs, stalled/resumed viewer, churn, six-viewer pressure, bounded resource growth | macOS/Windows passed; current-source Linux passed both backends on Wayland/X11, including explicit pressure rejection and recovery |
 | Endurance | Four Linux backend/display configurations, final decode, process/GPU resource samples | Original eight-hour run failed X11 Alloy cgroup growth. Instrumented rerun remains active; at ~6h X11 Chrome's charge exceeds the growth limit, primarily file cache alongside a late model download. Final acceptance pending |
 | Authentication | Wrong/missing capability/version, unauthenticated commands, workspace routing/result ownership | macOS/Windows passed; Linux passed both backends on Wayland/X11 |
@@ -77,6 +76,5 @@ The requirement matrix below is an acceptance inventory, not an all-pass stateme
 ## Evidence files
 
 - `.cache/chromium-acceptance`
-- `.cache/chromium-acceptance/linux-godot-video-pure-*`
 - `.cache/chromium-acceptance/linux-portable-final-*`
 - `.cache/chromium-acceptance/linux-endurance-8h`

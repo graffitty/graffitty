@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { attach, launch } from "@graffitty/playwright";
 
-// This fixture serves the frontend API, which has no pane.place; placement is
-// covered against a real session server separately. Hidden skips placement.
+// Hidden skips placement, which is covered separately.
 const launched = await launch({ url: process.env.GRAFFITTY_PLAYWRIGHT_TEST_URL + "?launched=1", hidden: true });
 try {
   assert.match(launched.handle, /^c\d+$/);

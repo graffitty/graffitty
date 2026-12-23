@@ -275,7 +275,7 @@ def fake_checks():
 class LaunchTests(unittest.TestCase):
     def setUp(self):
         FakeClient.panes = [{"id": 1}]
-        self.enterContext(mock.patch.dict(sys.modules, {"screen_checks": fake_checks()}))
+        self.enterContext(mock.patch.dict(sys.modules, {"quiet_server": fake_checks()}))
 
     def run_capture(self, evidence, frames=None, record=None, returncode=0):
         parsed = scripted.parse_script(script())
@@ -345,7 +345,7 @@ class LaunchTests(unittest.TestCase):
                 checks = fake_checks()
                 isolated = checks.isolated_env
                 checks.isolated_env = lambda folder: isolated(folder) | {mode: "1"}
-                with mock.patch.dict(sys.modules, {"screen_checks": checks}), \
+                with mock.patch.dict(sys.modules, {"quiet_server": checks}), \
                         mock.patch.object(scripted.subprocess, "run") as run, \
                         self.assertRaisesRegex(RuntimeError, "runs alone"):
                     scripted.capture(Path("/gpui"), scripted.parse_script(script()), Path(tmp) / "take")

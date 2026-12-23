@@ -52,7 +52,7 @@ parent="/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)"
 mkdir "$parent/launcher"
 printf "%s\n" "$$" > "$parent/launcher/cgroup.procs"
 printf "+cpu +memory\n" > "$parent/cgroup.subtree_control"
-export GODOT_RESOURCE_CGROUP_PARENT="$parent"
+export GRAFFITTY_RESOURCE_CGROUP_PARENT="$parent"
 exec gft server --listen 127.0.0.1:0
 SH
 ```

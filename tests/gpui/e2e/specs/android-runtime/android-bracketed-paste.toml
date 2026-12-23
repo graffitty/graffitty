@@ -1,0 +1,4 @@
+name = "android-bracketed-paste"
+goal = "Paste Unicode and newlines into a real raw PTY; require exact bracketed-paste markers and payload with no duplicated bytes."
+instructions = "android-bracketed-paste.md"
+runtime = "android"

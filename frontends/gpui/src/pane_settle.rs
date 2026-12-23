@@ -1,13 +1,13 @@
 //! Floating panes keep settling their overlaps after every layout refresh,
-//! not only during a header drag, as Godot's WorkspaceView._physics_process:
-//! the pane being typed in, a held content click and the physics anchor stay
-//! put while the rest yield.
+//! not only during a header drag: the pane being typed in and a held content
+//! click stay put while the rest yield. The pane placed last (the physics
+//! anchor) yields only to tiles, so nothing stays on top of them.
 use super::*;
 use graffitty_scene_core::pane_physics::{self, Movable, PanePhysics, Placement, Rectangles};
 use graffitty_workspace_core::tiling::TabLayout;
 use std::time::{Duration, Instant};
 
-/// Godot's physics tick.
+/// The physics tick.
 const TICK: Duration = Duration::from_nanos(16_666_667);
 /// WorkspaceView._typing_timer: typing pins its pane until 0.8 s of quiet.
 const TYPING_QUIET: Duration = Duration::from_millis(800);
@@ -103,7 +103,9 @@ impl Desktop {
         if let Some((id, _, _)) = self.local_mouse {
             pinned.push(pane_id::address(id));
         }
-        if let Some(anchor) = layout.physics_anchor.clone().filter(|a| self.pane_rects.contains_key(a)) {
+        let anchor = layout.physics_anchor.clone().filter(|a| self.pane_rects.contains_key(a));
+        // Tiles never move, so a pane placed over them has to.
+        if let Some(anchor) = anchor.clone().filter(|_| !layout.enabled) {
             pinned.push(anchor);
         }
         if pinned != self.settle.pinned {
@@ -144,6 +146,7 @@ impl Desktop {
         let to_rect = |[x, y, w, h]: [f32; 4]| pane_physics::Rect { position: [x, y].into(), size: [w, h].into() };
         let area = to_rect(area);
         let mut world: Rectangles = self.pane_rects.iter().map(|(k, r)| (k.clone(), to_rect(*r))).collect();
+        self.settle.physics.hold(anchor.as_deref());
         for _ in 0..ticks {
             #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
             { self.settle.steps += 1; }

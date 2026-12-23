@@ -1,5 +1,5 @@
 //! A graph overview with selectable sockets and workspace-coordinate waypoints.
-//! Wires, previews and message markers follow Godot's AgentGraphOverlay.
+//! Wires, previews and message markers follow AgentGraphOverlay.
 use super::*;
 use graffitty_client_core::graph_flow::{Pulse, PulseFrame, Waiting, wire_paused, wire_style};
 use graffitty_protocol::graph::{Edge, INPUT_COLOR, LineStyle, OUTPUT_COLOR, Port, PortMode};
@@ -8,9 +8,9 @@ use graffitty_workspace_core::tile_slide::TileSlide;
 
 type Pos = Point<f32>;
 
-/// Godot's grey of a paused wire.
+/// The grey of a paused wire.
 const PAUSED: u32 = 0x80909e;
-/// Godot's UNCHOSEN_WIRE: neutral preview from a collapsed compact node.
+/// UNCHOSEN_WIRE: neutral preview from a collapsed compact node.
 const UNCHOSEN_WIRE: u32 = 0x8b949c;
 const AMBER: u32 = 0xffd47a;
 const VALID: u32 = 0xc5f5e4;
@@ -51,7 +51,7 @@ impl Socket {
         }
     }
 
-    /// Godot's socket button height: room for a compact stack.
+    /// The socket button height: room for a compact stack.
     fn height(&self) -> f32 {
         self.hit.max(8. + self.stack_pitch * self.stack.len().saturating_sub(1) as f32)
     }
@@ -99,7 +99,7 @@ pub(crate) enum Drag {
         start: Pos,
         tip: Pos,
         revision: u64,
-        /// Godot's `pick_input`: last candidate wire touched inside the socket,
+        /// `pick_input`: last candidate wire touched inside the socket,
         /// remembered across gaps until the pointer leaves 12 points.
         picked: Option<String>,
     },
@@ -115,8 +115,8 @@ fn waypoint_drop(start: Pos, release: Pos, grab_offset: Pos) -> Option<Pos> {
     (release != start).then(|| release + grab_offset)
 }
 
-/// What a right-drag across wires does (Blender's node keymap, as Godot):
-/// Ctrl cuts, Ctrl+Alt pauses or resumes, Shift inserts reroutes.
+/// What a right-drag across wires does: Ctrl cuts, Ctrl+Alt pauses or
+/// resumes, Shift inserts reroutes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PathAction {
     Cut,
@@ -138,7 +138,7 @@ impl PathAction {
     }
 }
 
-/// Godot caps a gesture path at 256 points.
+/// Graffitty caps a gesture path at 256 points.
 const CUT_POINTS: usize = 256;
 
 pub(crate) struct CutGesture {
@@ -169,8 +169,8 @@ fn preview_pattern(source: Option<&Socket>, previous: Option<&Edge>, now: f64) -
     ))
 }
 
-/// Godot's `draw_preview_wire` for a brand-new wire: a collapsed compact node
-/// has not chosen an output port yet, so it draws solid neutral `#8b949c`.
+/// `draw_preview_wire` for a brand-new wire: a collapsed compact node has not
+/// chosen an output port yet, so it draws solid neutral `#8b949c`.
 fn preview_wire_style(
     source: Option<&Socket>,
     compact: &std::collections::BTreeSet<String>,
@@ -188,8 +188,8 @@ fn preview_wire_style(
     (pattern, color)
 }
 
-/// Godot's `_draw_sheet_links` shared stem style: dotted only when every edge
-/// on the stem is paused/expired; dashed only when every edge is non-solid.
+/// `_draw_sheet_links` shared stem style: dotted only when every edge on the
+/// stem is paused/expired; dashed only when every edge is non-solid.
 fn stem_pattern_and_color(
     edges: &[&Edge],
     sockets: &[Socket],
@@ -225,15 +225,14 @@ struct Wire {
     /// Screen points per pattern unit: the underlay, dashes and dots scale
     /// with it.
     unit: f32,
-    /// Arrow size relative to Godot's 10x8 sheet-unit arrow.
+    /// Arrow size relative to the 10x8 sheet-unit arrow.
     arrow: Option<f32>,
     /// The index in `points` where each hop between reroute handles starts.
     hops: Vec<usize>,
     /// Wires from a compact node to one target share a bundle ribbon.
     bundle: Option<String>,
     paint: WirePaint,
-    /// Shared reroute stems fade when both endpoints are offscreen
-    /// (Godot's `project_stems` / `segment_dim`).
+    /// Shared reroute stems fade when both endpoints are offscreen.
     dim_offscreen: bool,
     /// Normalized `[start, end]` share along the owning wire's full route
     /// (`[0.0, 1.0]` for single-hop wires; sub-interval for reroute stems)
@@ -276,8 +275,8 @@ enum WirePaint {
     Line,
     /// Path is drawn by shared reroute stems; this wire draws only its arrow.
     ArrowOnly,
-    /// Godot's `patterned_ribbon`: each member's color and pattern in turn,
-    /// in texels of `unit` screen points. `sheet`: the same ribbon in sheet
+    /// `patterned_ribbon`: each member's color and pattern in turn, in
+    /// texels of `unit` screen points. `sheet`: the same ribbon in sheet
     /// units, for the GPU ribbon pass (`ribbon_layer`).
     Bundle { styles: Vec<(Rgba, Pattern)>, unit: f32, sheet: Option<ribbon_layer::SheetRibbon> },
     /// A bundle member or the committed route behind a reconnect preview.
@@ -294,7 +293,7 @@ fn pos(v: Vec2) -> Pos {
     point(v.x, v.y)
 }
 
-/// Godot's wire from output `a` through the reroute handles to input `b`
+/// The wire from output `a` through the reroute handles to input `b`
 /// (GraphWorkspaceTools.route_points): an automatic route without handles,
 /// otherwise one directed curve per hop, leaving each handle along its
 /// direction. Also returns where each hop starts.
@@ -309,8 +308,8 @@ fn route(a: Pos, handles: &[Pos], directions: &[Vec2], b: Pos, bottom: f32, lane
     for i in 1..anchors.len() {
         hops.push(points.len() - 1);
         let (from, to) = (anchors[i - 1], anchors[i]);
-        // Godot's `reroute_controls`: a reroute leaves and is entered along
-        // its direction over all the segments it joins.
+        // `reroute_controls`: a reroute leaves and is entered along its
+        // direction over all the segments it joins.
         let outgoing = if i == 1 { Vec2::X } else { directions[i - 2] };
         let incoming = if i + 1 == anchors.len() {
             geo::arrival_direction(from, to)
@@ -394,8 +393,7 @@ fn arrival_marker(wires: &[Wire], key: &str, points: &[Pos], scale: f32) -> Pos 
 ///
 /// Received indicators solve in target-anchored unprojected sheet coordinates
 /// via `arrival_marker`; outgoing indicators sit 12 screen points (at most 20%
-/// of the projected wire) from the output, matching Godot's
-/// `queue_indicator_position`.
+/// of the projected wire) from the output.
 fn queue_marker(wires: &[Wire], wire: &Wire, received: bool, scale: f32) -> (Pos, f32) {
     if received {
         (arrival_marker(wires, &wire.key, &wire.points, scale), reveal::INPUT)
@@ -407,11 +405,9 @@ fn queue_marker(wires: &[Wire], wire: &Wire, received: bool, scale: f32) -> (Pos
 }
 
 /// Compute port row pitches, compact collapse state, and compact stack pitch
-/// from a pane's resting height (`base_height`) at `scale` (matching Godot's
-/// `AgentGraphOverlay` resting-edge measurement so typing pane pulses never
-/// flip compact mode or shift socket rows). A node that `was_compact` on the
-/// last presented frame stays compact until both banks expand with margin
-/// ([`geo::port_bank_compact`]).
+/// from a pane's resting height (`base_height`) at `scale`. A node that
+/// `was_compact` on the last presented frame stays compact until both banks
+/// expand with margin ([`geo::port_bank_compact`]).
 fn port_bank_layout(
     base_height: f32,
     scale: f32,
@@ -676,8 +672,7 @@ fn place_marker(plans: &mut MarkerPlans, covered: bool, wires: &[Wire], wire: &W
 }
 
 /// `points`, a route laid out between two panes, as drawn while the tiles
-/// slide: ending on `ends`, where its sockets are drawn
-/// ([`TileSlide::route`], shared with Godot).
+/// slide: ending on `ends`, where its sockets are drawn.
 fn shown_route(slide: &TileSlide, points: &[Vec2], ends: [Vec2; 2]) -> Rc<[Vec2]> {
     let mut shown: Rc<[Vec2]> = points.into();
     slide.route(Rc::get_mut(&mut shown).expect("a new route"), ends.map(|end| end.to_array()));
@@ -764,13 +759,12 @@ fn prepare_automatic_wires(
 pub(crate) struct Diagram {
     strokes: Vec<Stroke>,
     sockets: Vec<Socket>,
-    /// Nodes whose ports do not fit their pane at this zoom (Godot's
-    /// `compact_nodes`).
+    /// Nodes whose ports do not fit their pane at this zoom.
     compact: std::collections::BTreeSet<String>,
     wires: Vec<Wire>,
     /// Screen-space drag overlays never participate in delivery or route history.
     previews: Vec<Wire>,
-    /// Godot's `visual_segments`: what cut gestures cross.
+    /// `visual_segments`: what cut gestures cross.
     hops: Vec<Hop>,
     handles: BTreeMap<String, Pos>,
     /// Queue indicators: edge key, position, the group.
@@ -847,8 +841,8 @@ impl Diagram {
             self.nearest_segment(p).map(|(key, _)| key)
         }
     }
-    /// Godot's `cut_links` intersections, collected before any change: the
-    /// first crossing of each on-screen segment, in workspace coordinates.
+    /// `cut_links` intersections, collected before any change: the first
+    /// crossing of each on-screen segment, in workspace coordinates.
     fn crossings(&self, path: &[Pos], size: Pos) -> Vec<topology::Cut> {
         let mut cuts = Vec::new();
         for hop in &self.hops {
@@ -868,8 +862,8 @@ impl Diagram {
         cuts
     }
 
-    /// Godot's `pick_input`: the last candidate wire whose polyline passes
-    /// within `sqrt(12.5)` screen points of `p`.
+    /// `pick_input`: the last candidate wire whose polyline passes within
+    /// `sqrt(12.5)` screen points of `p`.
     fn pick_candidate(&self, wires: &[Edge], p: Pos) -> Option<String> {
         let mut found = None;
         for edge in wires {
@@ -924,7 +918,14 @@ fn opens_queue_indicator(m: &Modifiers) -> bool {
 fn distance(a: Pos, b: Pos) -> f32 {
     (a.x - b.x).hypot(a.y - b.y)
 }
-/// The server's default socket colors, which Godot reads the same way.
+/// A wire between the two panes, either way, stands in for their ownership
+/// link. A muted wire is still drawn, so it counts.
+fn wired(edges: &[Edge], owner: &str, child: &str) -> bool {
+    edges.iter().any(|e| (e.from == owner && e.to == child) || (e.to == owner && e.from == child))
+}
+
+/// The server's default socket colors, which Graffitty reads the same
+/// way.
 fn default_color(output: bool) -> Rgba {
     Rgba::try_from(if output { OUTPUT_COLOR } else { INPUT_COLOR }).expect("static socket color")
 }
@@ -1079,7 +1080,7 @@ fn zoomed_wire(w: &Wire, place: impl Fn(Pos) -> Pos, ratio: f32) -> Wire {
 }
 
 /// Static snapshot of a tab's graph wires, message markers, ownership links and
-/// visible sockets for Push/Pull tab transitions (Godot's TabTransition2D.build).
+/// visible sockets for Push/Pull tab transitions.
 #[derive(Default)]
 pub(crate) struct TransitionSnapshot {
     strokes: Rc<[Stroke]>,
@@ -1463,11 +1464,11 @@ impl TransitionSnapshot {
     }
 }
 
-/// `d`'s shown sockets as a transition snapshot draws them, at `port_alpha`.
-fn snapshot_sockets(snapshot: &mut TransitionSnapshot, d: &Diagram, port_alpha: f32) {
+/// `d`'s shown sockets as a transition snapshot draws them.
+fn snapshot_sockets(snapshot: &mut TransitionSnapshot, d: &Diagram) {
     let mut sockets = Vec::with_capacity(d.sockets.iter().filter(|s| s.shown).count());
     for s in d.sockets.iter().filter(|s| s.shown) {
-        s.for_each_dot(|at, color| sockets.push((at, alpha(color, port_alpha))));
+        s.for_each_dot(|at, color| sockets.push((at, color)));
     }
     snapshot.sockets = sockets.into();
 }
@@ -1529,13 +1530,13 @@ fn with_vec2_points<R>(src: &[Pos], f: impl FnOnce(&[Vec2]) -> R) -> R {
 /// sheet-unit arc length of the strokes submitted to the GPU wire pass.
 /// `cover`: the panes painted over these strokes as they fade (`Cover`).
 fn paint_routes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[Stroke],
-    origin: [f32; 2], zoom: f32, wires: &[Wire], connected: f32, cover: &Cover) -> (bool, f32) {
+    origin: [f32; 2], zoom: f32, wires: &[Wire], connected: f32, cover: &Cover) {
     let o = bounds.origin;
     let canvas_size = Vec2::new(
         f32::from(bounds.size.width),
         f32::from(bounds.size.height),
     );
-    let (gpu, drawn_length) = {
+    let gpu = {
         let mut prepared = REVEALED.take();
         if connected < 1. {
             reveal::strokes(strokes, connected, &mut prepared);
@@ -1546,13 +1547,12 @@ fn paint_routes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[Stroke],
         // Keep wire-contiguous order in `Diagram`/`TransitionSnapshot` for
         // `reveal::strokes`, and partition curves before straights for the GPU pass.
         prepared.sort_by_key(|stroke| stroke[3][3] < 0.);
-        let drawn: f32 = prepared.iter().map(|r| r[3][3].abs()).sum();
         let gpu = super::stroke::paint(window, bounds, &prepared, origin, zoom, cover);
         if gpu {
             bench_add(BenchCount::GpuStrokes, prepared.len() as u64);
         }
         REVEALED.set(prepared);
-        (gpu, drawn)
+        gpu
     };
     // Compact bundle ribbons go to GPU layers in painter order
     // (`ribbon_layer`); everything else paints here on the CPU.
@@ -1582,7 +1582,6 @@ fn paint_routes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[Stroke],
         paint_wire(window, o, wire, dim, connected, cover);
     }
     ribbons.flush(window, bounds, origin, zoom);
-    (gpu, drawn_length)
 }
 
 /// Paints captured graph wires, message markers, and Chromium/filetree
@@ -1590,8 +1589,8 @@ fn paint_routes(window: &mut Window, bounds: Bounds<Pixels>, strokes: &[Stroke],
 /// and Fly Away departure, behind panes at `z = -1`).
 ///
 /// Wires are drawn from their outputs for `connected` of their length; arrows,
-/// queue indicators and pulses show only on that part (Godot's
-/// `GraphWireLayer.set_connected`). Ownership links and sockets stay whole.
+/// queue indicators and pulses show only on that part. Ownership links and
+/// sockets stay whole.
 pub(crate) fn paint_wires_with_alpha(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1620,12 +1619,9 @@ fn paint_covered_wires(
     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
     crate::terminal_bench::note_graph_paint(snapshot.bench_id(), snapshot.wires.len());
     let origin = bounds.origin;
-    let (gpu, drawn_length) = window.with_element_opacity(Some(opacity), |window| {
+    window.with_element_opacity(Some(opacity), |window| {
         paint_routes(window, bounds, &snapshot.strokes, snapshot.stroke_origin, snapshot.stroke_zoom, &snapshot.wires, connected, cover)
     });
-    if gpu && let Some(probe) = cx.try_global::<crate::smoke::DepthProbe>() {
-        probe.wires.borrow_mut().push((snapshot.stroke_zoom, opacity, connected, drawn_length));
-    }
     for (at, waiting) in snapshot.indicators_on(connected) {
         paint_indicator(window, origin, *at, waiting, snapshot.blink, opacity * cover.marker_alpha(at.x, at.y, 6.));
     }
@@ -1727,16 +1723,15 @@ impl Desktop {
     }
 
     /// Captures wires, ownership links and visible sockets for `tab` at
-    /// `projection`, matching Godot's `TabTransition2D.build`.
+    /// `projection`.
     pub(crate) fn graph_transition_snapshot(
         &self,
         win: &Window,
         tab: u64,
         area: [f32; 4],
         projection: (f32, f32, f32),
-        port_alpha: f32,
     ) -> TransitionSnapshot {
-        self.graph_snapshot(win, tab, area, projection, port_alpha, None)
+        self.graph_snapshot(win, tab, area, projection, None)
     }
 
     /// [`Self::graph_transition_snapshot`] from `drawn`, this frame's
@@ -1748,10 +1743,9 @@ impl Desktop {
         tab: u64,
         area: [f32; 4],
         projection: (f32, f32, f32),
-        port_alpha: f32,
         drawn: &Diagram,
     ) -> TransitionSnapshot {
-        self.graph_snapshot(win, tab, area, projection, port_alpha, Some(drawn))
+        self.graph_snapshot(win, tab, area, projection, Some(drawn))
     }
 
     fn graph_snapshot(
@@ -1760,7 +1754,6 @@ impl Desktop {
         tab: u64,
         area: [f32; 4],
         projection: (f32, f32, f32),
-        port_alpha: f32,
         drawn: Option<&Diagram>,
     ) -> TransitionSnapshot {
         let mut snapshot = TransitionSnapshot {
@@ -1797,13 +1790,7 @@ impl Desktop {
             };
             let Some(owner) = owner.map(pane_id::address) else { continue };
             let Some(&parent) = self.pane_rects.get(&owner) else { continue };
-            if owner == *child
-                || graph.is_some_and(|g| {
-                    g.edges.iter().any(|e| {
-                        (e.from == owner && e.to == *child) || (e.to == owner && e.from == *child)
-                    })
-                })
-            {
+            if owner == *child || graph.is_some_and(|g| wired(&g.edges, &owner, child)) {
                 continue;
             }
             let resting = [self.shared_move_rect(&owner, parent), self.shared_move_rect(child, *rect)];
@@ -1842,9 +1829,7 @@ impl Desktop {
                 f32::from(view.width),
                 (f32::from(view.height) - self.chrome_height()).max(1.),
             );
-            if port_alpha > 0. {
-                snapshot_sockets(&mut snapshot, d, port_alpha);
-            }
+            snapshot_sockets(&mut snapshot, d);
             snapshot_strokes(&mut snapshot, d);
             // A built diagram gives up its wires; a drawn one keeps its own.
             let wires = match (built, drawn) {
@@ -1949,13 +1934,7 @@ impl Desktop {
                 continue;
             };
             let Some(&parent) = self.pane_rects.get(&owner) else { continue };
-            if owner == *child
-                || graph.is_some_and(|g| {
-                    g.edges.iter().any(|e| {
-                        (e.from == owner && e.to == *child) || (e.to == owner && e.from == *child)
-                    })
-                })
-            {
+            if owner == *child || graph.is_some_and(|g| wired(&g.edges, &owner, child)) {
                 continue;
             }
             let resting = [self.shared_move_rect(&owner, parent), self.shared_move_rect(child, *rect)];
@@ -2016,7 +1995,7 @@ impl Desktop {
         let (Some(layout), Some(graph)) = (self.state.layout.tabs.get(&tab), self.connection.client.graph()) else { return d };
         // Only shown panes in this tab get sockets/wires; hidden/stashed
         // windows are excluded, and displayed typing/shared-move transforms
-        // match the exact drawn pane edges (WorkspaceView.gd).
+        // match the exact drawn pane edges.
         let layout_rect = |node: &str| {
             self.pane_rects.get(node).copied().or_else(|| {
                 layout
@@ -2056,9 +2035,8 @@ impl Desktop {
             let covered = self.tab == Some(tab) && self.covered_tile(&n.node);
             let hit = if self.touch.enabled { 44. } else { 28. };
             // Decide compact mode, row pitch and stack pitch from resting
-            // `base[3]` (Godot's `AgentGraphOverlay` resting-edge measurement)
-            // so typing pane pulses never flip compact mode or shift rows,
-            // while keeping the drawn anchor on rendered `r`.
+            // `base[3]` so typing pane pulses never flip compact mode or shift
+            // rows, while keeping the drawn anchor on rendered `r`.
             let (pitches, compact, stack_pitches) = port_bank_layout(
                 base[3],
                 scale,
@@ -2164,7 +2142,7 @@ impl Desktop {
             _ => self.graph.hovered.as_ref().map(|(key, _, _)| key.as_str()),
         };
         // Established wires keep a constant screen width zoomed out and grow
-        // zoomed in, as Godot's sheet-unit strokes do.
+        // zoomed in.
         let unit = scale.max(1.);
         // Wires from a compact node to one target share one route.
         let mut bundle_routes: BTreeMap<String, (Vec<Pos>, Vec<usize>, Rc<[Vec2]>, Rc<[Vec2]>)> = BTreeMap::new();
@@ -2238,8 +2216,8 @@ impl Desktop {
                 _ => None,
             };
             let lane = lanes.get(&key).copied().unwrap_or_default();
-            // Godot routes on the layout sheet and then projects it, so the
-            // return clearances shrink with the zoom like the panes do.
+            // Graffitty routes on the layout sheet and then projects it, so
+            // the return clearances shrink with the zoom like the panes do.
             let sheet_handles: Vec<Pos> = route_ids.iter().map(|id| handle_sheets[id]).collect();
             let shared = bundle.as_ref().filter(|_| dragged.is_none()).and_then(|b| bundle_routes.get(b)).cloned();
             let shown_of = |sheet: &Rc<[Vec2]>| -> Rc<[Vec2]> {
@@ -2321,8 +2299,8 @@ impl Desktop {
                 key,
                 revision: e.revision,
                 points,
-                // A bundle paints each member's pattern, dots included,
-                // in its socket color (Godot's `_draw_compact_bundle`).
+                // A bundle paints each member's pattern, dots included, in its
+                // socket color.
                 color: if bundle.is_some() { a.color } else { wire_color(a.color, pattern) },
                 source: a.color,
                 pattern,
@@ -2370,9 +2348,9 @@ impl Desktop {
             route_ends.push(drawn_ends);
             shown_routes.push(shown_points);
         }
-        // Godot's `_draw_compact_bundle`: the first member paints every
-        // member's color and pattern on one ribbon, 8 sheet units wide (10
-        // hovered) and never thinner than 4 points.
+        // `_draw_compact_bundle`: the first member paints every member's
+        // color and pattern on one ribbon, 8 sheet units wide (10 hovered)
+        // and never thinner than 4 points.
         let ribbon = scale.max(0.5);
         let mut bundles = BTreeMap::<String, Vec<usize>>::new();
         for (i, wire) in d.wires.iter_mut().enumerate() {
@@ -2390,8 +2368,8 @@ impl Desktop {
             wire.paint = WirePaint::Bundle { styles, unit: ribbon, sheet };
             wire.arrow = None;
         }
-        // Godot's `_draw_sheet_links`: draw shared reroute stems once using
-        // visual segment semantics (dotted only if all edges on the stem are
+        // `_draw_sheet_links`: draw shared reroute stems once using visual
+        // segment semantics (dotted only if all edges on the stem are
         // paused/expired, dashed only if all are non-solid).
         if !d.handles.is_empty() {
             let mut stems = Vec::new();
@@ -2452,15 +2430,16 @@ impl Desktop {
                 .find(|s| s.output == *output && &s.node == node && &s.port == port)
                 .cloned()
         {
-            // Godot's drag preview: the tip snaps to a socket of another
-            // node within reach; a ring shows whether the drop connects.
+            // The drag preview: the tip snaps to a socket of another node
+            // within reach; a ring shows whether the drop connects.
             let snap = d.socket(*tip, !*output, Some(&a.node)).cloned();
             let target = snap.as_ref().map_or(*tip, |s| s.center);
             let source = if *output { Some(&a) } else { snap.as_ref() };
             let (pattern, color) = preview_wire_style(source, &d.compact, now);
             let (from, to) = if *output { (a.center, target) } else { (target, a.center) };
-            // Godot routes the preview like the wire it would make: a return
-            // passes under the panes at both ends, on the layout sheet.
+            // Graffitty routes the preview like the wire it would make: a
+            // return passes under the panes at both ends, on the layout
+            // sheet.
             let bottom = [Some(&a.node), snap.as_ref().map(|s| &s.node)].into_iter().flatten()
                 .filter_map(|node| pane_rect(node))
                 .map(|rect| d.project([rect[0], rect[1] + rect[3]]).y)
@@ -2503,7 +2482,7 @@ impl Desktop {
         d
     }
 
-    /// Apply a finished right-drag as one undo step (Godot's `cut_links`).
+    /// Apply a finished right-drag as one undo step.
     fn cut_links(&mut self, d: &Diagram, path: &[Pos], action: PathAction, win: &Window, cx: &mut Context<Self>) -> Result<()> {
         let view = win.viewport_size();
         let size = point(f32::from(view.width), f32::from(view.height) - self.chrome_height());
@@ -2555,7 +2534,7 @@ impl Desktop {
         result
     }
 
-    /// Godot's `delete_visual_selection`: the wires keep their connections.
+    /// `delete_visual_selection`: the wires keep their connections.
     pub fn delete_selected_reroutes(&mut self) -> Result<()> {
         let Some((tab, ids)) = self.graph.selected_reroutes.take() else {
             return Ok(());
@@ -2625,33 +2604,7 @@ impl Desktop {
             .collect()
     }
 
-    /// Locate the rendered compact dot and the centre of its drop target.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn compact_output_drag(
-        &self, win: &Window, node: &str, port: &str,
-    ) -> Option<(Point<Pixels>, Point<Pixels>)> {
-        let tab = self.tab?;
-        let area = self.tab_area(tab)?;
-        let d = self.build_diagram(tab, area, self.sheet_projection(win, area), false);
-        let mut bank = d.sockets.iter().filter(|s| s.node == node && s.output);
-        let index = bank.clone().position(|s| s.port == port)?;
-        let stack = bank.find(|s| s.shown && !s.covered && !s.stack.is_empty())?;
-        let mut dots = Vec::new();
-        stack.for_each_dot(|pos, _| dots.push(pos));
-        let pos = dots.get(index)?;
-        let origin = self.graph.diagram_origin.get();
-        Some((origin + point(px(pos.x), px(pos.y)), origin + point(px(stack.center.x), px(stack.center.y))))
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn graph_waypoint_position(&self, win: &Window, id: &str) -> Option<Point<Pixels>> {
-        let tab = self.tab?;
-        let area = self.tab_area(tab)?;
-        let diagram = self.build_diagram(tab, area, self.sheet_projection(win, area), true);
-        let handle = diagram.handles.get(id)?;
-        Some(self.graph.diagram_origin.get() + point(px(handle.x), px(handle.y)))
-    }
-
+    #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
     pub(crate) fn graph_socket_position(
         &self,
         win: &Window,
@@ -2695,10 +2648,9 @@ impl Desktop {
         (sockets, worst, wires)
     }
 
-    /// The wires, as the workspace's bottom layer: like Godot's wire layer,
-    /// they pass behind panes, which are translucent. Message markers are
-    /// drawn on top of them.
-    pub(crate) fn graph_wires(&self, paint: Rc<Diagram>, port_alpha: f32) -> impl IntoElement {
+    /// The wires, as the workspace's bottom layer:, they pass behind panes,
+    /// which are translucent. Message markers are drawn on top of them.
+    pub(crate) fn graph_wires(&self, paint: Rc<Diagram>) -> impl IntoElement {
         let tab = self.tab.unwrap();
         let origin = self.graph.diagram_origin.clone();
         let live = &self.graph.live;
@@ -2740,10 +2692,8 @@ impl Desktop {
                     paint_pulse(window, cx, o, &paint.wires, &points, total, marker, source, detached, paint.scale.x.max(1.), paint.scale.x, 1., 1., &Cover::default());
                 }
                 // Keep hit targets in the input overlay and ink under the sheet.
-                if port_alpha > 0. {
-                    for socket in paint.sockets.iter().filter(|s| s.shown) {
-                        socket.for_each_dot(|at, color| socket_dot(window, o, at, 4., alpha(color, port_alpha)));
-                    }
+                for socket in paint.sockets.iter().filter(|s| s.shown) {
+                    socket.for_each_dot(|at, color| socket_dot(window, o, at, 4., color));
                 }
             },
         )
@@ -2759,7 +2709,7 @@ impl Desktop {
                 .selected_reroutes
                 .as_ref()
                 .is_some_and(|(tab, ids)| Some(*tab) == self.tab && ids.contains(id));
-            // Godot's reroute: an r5 dark disc with a 1.5 point ring.
+            // The reroute: an r5 dark disc with a 1.5 point ring.
             view = view.child(
                 div()
                     .absolute()
@@ -2821,7 +2771,8 @@ impl Desktop {
             );
         }
         if let Some(cut) = self.graph.cut.as_ref().filter(|c| c.points.len() > 1) {
-            // Godot draws the gesture path in its overlay, over the panes.
+            // Graffitty draws the gesture path in its overlay, over the
+            // panes.
             let points = cut.points.clone();
             view = view.child(
                 canvas(|_, _, _| (), move |bounds, _, window, _| {
@@ -2850,7 +2801,7 @@ impl Desktop {
                 ui.cancel_history_click();
                 ui.graph.wire_press = None;
                 ui.graph.hovered = None;
-                // Godot checks reroutes first: a plain right-click on one
+                // Graffitty checks reroutes first: a plain right-click on one
                 // opens its menu, keeping a selection that includes it.
                 if button == MouseButton::Right && e.modifiers == Modifiers::default()
                     && ui.graph.drag.is_none() && ui.graph.cut.is_none() && ui.on_canvas(e.position, win)
@@ -2923,25 +2874,20 @@ impl Desktop {
             MouseButton::Left,
             cx.listener(move |ui, e: &MouseDownEvent, win, cx| {
                 if !ui.on_canvas(e.position, win) || ui.tab != Some(tab) { return; }
-                if std::env::var_os("GRAFFITTY_TEST_AGENT_CLICK").is_some()
-                    && let Some(row) = ui.mod_panels.borrow().agent_row_at(e.position)
-                {
-                    eprintln!("Graph diagram received mouse down at {:?} over Agents row {row}, focus {:?}", e.position, ui.pane);
-                }
                 let p = down(ui, e.position);
                 ui.cancel_history_click();
                 ui.graph.hovered = None;
                 let over_pane = ui.pane_at(e.position, win, cx);
-                // Godot keeps the selection on empty canvas; a plain click on
-                // a reroute or a pane replaces it, Shift adds to it.
+                // Graffitty keeps the selection on empty canvas; a plain click
+                // on a reroute or a pane replaces it, Shift adds to it.
                 let on_handle = start.handles.iter().any(|(_, v)| distance(*v, p) < 10.);
                 if !e.modifiers.shift && (on_handle || over_pane.is_some()) {
                     ui.graph.selected_reroutes = None;
                 }
                 if let Some(key) = start.clicked_indicator(p, &e.modifiers, over_pane.is_some()) {
-                    // Godot checks queue indicators before sockets and opens
-                    // the inspector at once; the indicator sits within a
-                    // socket's reach of its source.
+                    // Graffitty checks queue indicators before sockets and opens
+                    // the inspector at once; the indicator sits within a socket's
+                    // reach of its source.
                     ui.inspect_wire(key.to_owned());
                 } else if let Some((id, center)) = start.handles.iter().find(|(_, v)| distance(**v, p) < 10.) {
                     if let Some(tab) = ui.tab {
@@ -3044,7 +2990,8 @@ impl Desktop {
                         && let Some(tab) = ui.tab
                         && ui.connection.client.graph().is_some_and(|g| g.nodes.iter().any(|n| n.node == key))
                     {
-                        // Godot: Shift-click toggles a graph node in the selection.
+                        // Graffitty: Shift-click toggles a graph node in the
+                        // selection.
                         let selection = ui.graph.selected_reroutes.get_or_insert_with(|| (tab, Default::default()));
                         if selection.0 != tab {
                             *selection = (tab, Default::default());
@@ -3085,9 +3032,9 @@ impl Desktop {
                 cx.notify();
                 return;
             }
-            // Godot's `pick_input`: track the last candidate wire touched while
-            // inside the socket, remember it across gaps, and detach it once
-            // the pointer leaves the 12-point hit radius.
+            // `pick_input`: track the last candidate wire touched while inside
+            // the socket, remember it across gaps, and detach it once the
+            // pointer leaves the 12-point hit radius.
             if let Some(Drag::Reconnect {
                 wires,
                 output: false,
@@ -3149,9 +3096,9 @@ impl Desktop {
                         }
                         Ok(())
                     } else if distance(start,p)>=12. && (output || wires.len()==1) {
-                        // Blender's rule, as in Godot: dropping dragged wires
-                        // on empty space disconnects them. Several wires on an
-                        // input wait until the pointer picks one (pick_input).
+                        // Blender's rule: dropping dragged wires on empty space
+                        // disconnects them. Several wires on an input wait until the
+                        // pointer picks one (pick_input).
                         ui.graph_step(cx, |ui| ui.remove_wires(&wires))
                     } else {Ok(())}
                 },
@@ -3179,7 +3126,7 @@ impl Desktop {
     }
 
     /// Track the wire (or queue indicator) under the pointer. Its hint shows
-    /// after 0.5 s; sockets, panes and drags suppress it, as in Godot.
+    /// after 0.5 s; sockets, panes and drags suppress it.
     fn hover_wire(&mut self, d: &Diagram, p: Pos, at: Point<Pixels>, pressed: bool, win: &Window, cx: &mut Context<Self>) {
         let over_pane = !pressed && self.pane_at(at, win, cx).is_some();
         let key = d.hovered_wire(p, pressed, over_pane).map(str::to_owned);
@@ -3207,7 +3154,7 @@ impl Desktop {
         }
     }
 
-    /// Godot's edge hint panel, beside the pointer and kept on screen.
+    /// The edge hint panel, beside the pointer and kept on screen.
     fn edge_hint_view(&self, win: &Window) -> Option<Div> {
         let (key, at, since) = self.graph.hovered.as_ref()?;
         if since.elapsed() < std::time::Duration::from_millis(500) || self.graph.drag.is_some() {
@@ -3252,8 +3199,8 @@ fn at(origin: Point<Pixels>, p: Pos) -> Point<Pixels> {
     origin + point(px(p.x), px(p.y))
 }
 
-/// Godot draws the graph on its Flat 2D canvas, which blends in linear light
-/// (`use_hdr_2d`). An sRGB blend darkens a dimmed or antialiased wire.
+/// Graffitty draws the graph on its Flat 2D canvas, which blends in linear
+/// light (`use_hdr_2d`). An sRGB blend darkens a dimmed or antialiased wire.
 fn ink(color: Rgba) -> Background {
     gpui::linear_light_fill(color)
 }
@@ -3582,8 +3529,8 @@ fn ring(window: &mut Window, origin: Point<Pixels>, center: Pos, radius: f32, wi
     ));
 }
 
-/// Godot's `draw_wire`: dots for a paused wire; otherwise a dark underlay
-/// with a solid or dashed (10/6) stroke; then the middle arrow. Only the
+/// `draw_wire`: dots for a paused wire; otherwise a dark underlay with a
+/// solid or dashed (10/6) stroke; then the middle arrow. Only the
 /// `connected` share from the output is drawn, and the arrow once it is.
 fn paint_wire(window: &mut Window, origin: Point<Pixels>, wire: &Wire, opacity: f32, connected: f32, cover: &Cover) {
     if wire.points.len() < 2 || opacity <= 0. || connected <= 0. {
@@ -3706,7 +3653,7 @@ fn paint_line(window: &mut Window, origin: Point<Pixels>, wire: &Wire, points: &
 fn paint_arrow(window: &mut Window, origin: Point<Pixels>, points: &[Vec2], arrow: Option<f32>, color: Rgba, cover: &Cover) {
     let Some(scale) = arrow else { return };
     if let [tip, left, right] = geo::path_arrow(points, 0.5)[..] {
-        // Godot's arrow is 10x8 in sheet units, so it scales with zoom.
+        // The arrow is 10x8 in sheet units, so it scales with zoom.
         let center = (tip + (left + right) / 2.) / 2.;
         let color = alpha(color, cover.marker_alpha(center.x, center.y, 5. * scale));
         let scaled = |v: Vec2| at(origin, pos(center + (v - center) * scale));
@@ -3721,8 +3668,8 @@ fn paint_arrow(window: &mut Window, origin: Point<Pixels>, points: &[Vec2], arro
     }
 }
 
-/// Godot's queue indicator: a clock while the message waits at the source,
-/// a dot once the receiver holds it; amber, or red when it failed.
+/// The queue indicator: a clock while the message waits at the source, a
+/// dot once the receiver holds it; amber, or red when it failed.
 fn paint_indicator(window: &mut Window, origin: Point<Pixels>, center: Pos, waiting: &Waiting, blink: f32, opacity: f32) {
     let a = (0.35 + 0.65 * (0.5 + 0.5 * (blink / 1.2 * std::f32::consts::TAU).cos())) * opacity;
     let mut color = if waiting.failed {
@@ -4081,10 +4028,10 @@ mod tests {
         }
     }
 
-    /// Godot's `_draw_sheet_links`: a wire takes its output socket's color
-    /// from the server's ports, grey `#80909e` when paused.
+    /// `_draw_sheet_links`: a wire takes its output socket's color from
+    /// the server's ports, grey `#80909e` when paused.
     #[test]
-    fn wire_colors_match_godot_per_kind() {
+    fn wire_colors_match_reference_per_kind() {
         let ports = builtin_ports("codex", true);
         let cases: [(&str, fn(&mut Edge), u32, Pattern); 5] = [
             ("read", |e| e.read = true, 0x8ecaff, Pattern::Dashed),
@@ -4118,7 +4065,7 @@ mod tests {
             assert_eq!(preview_pattern(Some(&socket), None, 10.), expected, "{id}");
         }
         // Ports that declare no color (SystemOne, Parallel, custom nodes)
-        // take the server's defaults, as Godot does.
+        // take the server's defaults.
         let manifest = Manifest::decode(serde_json::json!({"inputs":[{"id":"in"}],"outputs":[{"id":"out","line_style":"solid"}]})).unwrap();
         assert!(close(color(&manifest.outputs[0], true), rgb(0x89ddbd)));
         assert!(close(color(&manifest.inputs[0], false), rgb(0x8ecaff)));
@@ -4573,7 +4520,7 @@ mod tests {
     }
 
     #[test]
-    fn routes_match_godot_and_report_hops() {
+    fn routes_match_reference_and_report_hops() {
         let (a, b) = (point(0., 0.), point(200., 80.));
         let (points, hops) = route(a, &[], &[], b, 80., Default::default());
         assert_eq!((points[0], *points.last().unwrap(), hops), (a, b, vec![0]));
@@ -4591,7 +4538,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_stems_follow_godot_paused_and_non_solid_semantics() {
+    fn shared_stems_follow_reference_paused_and_non_solid_semantics() {
         let mut a = Edge { from: "t1".into(), from_port: "send".into(), to: "t2".into(), to_port: "in".into(), send: true, ..Default::default() };
         let mut b = Edge { from: "t1".into(), from_port: "turn_completed".into(), to: "t3".into(), to_port: "in".into(), turn_completed: true, ..Default::default() };
         let source_color = rgb(0x89ddbd);
@@ -5553,7 +5500,7 @@ mod tests {
             (high + low) * 0.5
         };
 
-        // 1. Nine-pane chain (8 return wires) matching graph_lane_rendered_smoke.gd.
+        // 1. Nine-pane chain (8 return wires).
         let chain_rects: Vec<[f32; 4]> = (0..9).map(|i| [i as f32 * 170., 0., 150., 160.]).collect();
         let chain_edges: Vec<(usize, usize)> = (1..9).map(|i| (i, i - 1)).collect();
         let counts = [1_usize, 5]; // codex: 1 input, 5 outputs ("send" is index 1)
@@ -5890,8 +5837,7 @@ mod tests {
             age: graffitty_client_core::graph_flow::pulse_duration(sheet_path.total()) * 0.45,
             clock: Default::default(),
         };
-        // First paint at 1x locks `PulseClock` duration before zooming/panning
-        // (matching `graph_link_animation_smoke.gd::test_failed_marker_during_zoom`).
+        // First paint at 1x locks `PulseClock` duration before zooming/panning.
         let initial = pulse.paint_frame(sheet_path.total());
         assert!(!initial.receipt && !initial.finished && initial.opacity > 0.);
         assert!((initial.distance - sheet_path.total() * 0.45).abs() < 1e-3);
@@ -6446,7 +6392,7 @@ mod tests {
         };
         use std::rc::Rc;
 
-        // Matches Godot's graph_socket_rounding_test: two Codex panes, t1 compact (h=100), t2 expanded (h=200).
+        // Graph_socket_rounding_test: two Codex panes, t1 compact (h=100), t2 expanded (h=200).
         let rects: [(&str, [f32; 4]); 2] = [
             ("t1", [8., 237., 200., 100.]),
             ("t2", [400., 0., 200., 200.]),
@@ -6877,12 +6823,11 @@ mod tests {
         assert_eq!(pts3[0], point(followup[1][0] + followup[1][2] + 6., followup[1][1] + followup[1][3] / 2.));
     }
 
-    /// Mirrors `zoom_graph_sync_test.gd` on GPUI's production `FitMotion` +
-    /// `CachedRoute` + `ReturnLanePlan` + `MarkerPlans` path: mid-zoom dock
-    /// inset projection updates reuse cached routes (0 rebuilds), simultaneous
-    /// zoom + server layout arrival rebuilds each wire once (not twice), and
-    /// the landing frame relaxes stretch to identity with zero stale `old_area`
-    /// coordinate residue.
+    /// On GPUI's production `FitMotion` + `CachedRoute` + `ReturnLanePlan` +
+    /// `MarkerPlans` path: mid-zoom dock inset projection updates reuse cached
+    /// routes (0 rebuilds), simultaneous zoom + server layout arrival rebuilds
+    /// each wire once (not twice), and the landing frame relaxes stretch to
+    /// identity with zero stale `old_area` coordinate residue.
     #[test]
     fn fit_zoom_step_with_dock_or_layout_update_syncs_routes_once_and_lands_cleanly() {
         use super::{
@@ -7667,12 +7612,12 @@ mod snapshot_reuse_tests {
         let d = drawn();
         let canvas = Vec2::new(800., 600.);
         let mut reused = TransitionSnapshot::default();
-        snapshot_sockets(&mut reused, &d, 0.5);
+        snapshot_sockets(&mut reused, &d);
         snapshot_strokes(&mut reused, &d);
         snapshot_wires(&mut reused, d.wires.clone(), canvas);
         let mut built = TransitionSnapshot::default();
         let owned = drawn();
-        snapshot_sockets(&mut built, &owned, 0.5);
+        snapshot_sockets(&mut built, &owned);
         snapshot_strokes(&mut built, &owned);
         snapshot_wires(&mut built, owned.wires, canvas);
         assert_eq!(&reused.strokes[..], &built.strokes[..]);
@@ -7883,8 +7828,26 @@ mod snapshot_reuse_tests {
 #[cfg(test)]
 mod ownership_path_tests {
     // Not `super::*`: that brings in `gpui::test`.
-    use super::{Diagram, Vec2, default_color, ownership_path, ownership_points};
+    use super::{Diagram, Vec2, default_color, ownership_path, ownership_points, wired};
     use gpui::point;
+
+    #[test]
+    fn a_wire_replaces_the_ownership_link_until_it_is_removed() {
+        let edge = |from: &str, to: &str, muted: bool| -> graffitty_protocol::graph::Edge {
+            graffitty_protocol::graph::Edge { from: from.into(), to: to.into(), muted, ..Default::default() }
+        };
+        for (from, to) in [("t1", "c1"), ("c1", "t1")] {
+            for muted in [false, true] {
+                let mut edges = vec![edge("t2", "c1", false), edge(from, to, muted)];
+                assert!(wired(&edges, "t1", "c1"), "{from} -> {to}, muted {muted}");
+                edges.pop();
+                assert!(!wired(&edges, "t1", "c1"), "removing the wire brings the link back");
+            }
+        }
+        assert!(!wired(&[], "t1", "c1"));
+        // Both ends count: a wire of the owner to another pane is not this one.
+        assert!(!wired(&[edge("t1", "c2", false), edge("t2", "c1", false)], "t1", "c1"));
+    }
 
     fn inside(p: Vec2, rect: [f32; 4]) -> bool {
         p.x >= rect[0] && p.x < rect[0] + rect[2] && p.y >= rect[1] && p.y < rect[1] + rect[3]
@@ -7938,8 +7901,8 @@ mod ownership_path_tests {
         assert!((top_detour[2].y - top_detour[1].y).abs() < 1e-3);
         assert!(top_detour.iter().all(|&p| inside(p, visible)));
 
-        // Overlap at the top viewport edge (chromium_links_smoke.gd): the top detour is clipped,
-        // so routing picks the visible bottom detour instead.
+        // Overlap at the top viewport edge: the top detour is clipped, so routing picks the
+        // visible bottom detour instead.
         let top_a = [460., visible[1] + 2., 360., 260.];
         let top_b = [top_a[0] + 80., top_a[1] + 20., 360., 260.];
         let bottom_detour = ownership_path(top_a, top_b, visible);

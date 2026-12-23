@@ -4,10 +4,6 @@ site_description = "A terminal workspace for your shells, browsers and coding ag
 site_url = "https://docs.graffitty.com/"
 docs_dir = "docs"
 site_dir = "site"
-# Local test evidence is maintained in the repository, not the user guide.
-exclude_docs = """
-developers/internals/tests/**
-"""
 extra_css = ["stylesheets/theme.css", "stylesheets/effects.css", "stylesheets/code-copy.css"]
 extra_javascript = ["javascripts/effects.js", "javascripts/code-copy.js"]
 # Repository URL reserved for the upcoming public launch.
@@ -20,6 +16,7 @@ nav = [
     { "Remote access" = "remote-access/index.md" },
     { "First steps" = "start-here/getting-started.md" },
     { "Keyboard shortcuts" = "start-here/shortcuts.md" },
+    { "FAQ" = "start-here/faq.md" },
   ] },
   { "Everyday use" = [
     { "Tabs and panes" = "everyday-use/workspaces.md" },
@@ -71,11 +68,10 @@ nav = [
       { "Packaging and releases" = "developers/build-and-run/packaging.md" },
       { "macOS packaging" = "developers/build-and-run/packaging-macos.md" },
       { "Linux packaging" = "developers/build-and-run/packaging-linux.md" },
-      { "iOS builds" = "developers/build-and-run/ios.md" },
+      { "Android and iOS builds" = "developers/build-and-run/gpui-mobile.md" },
       { "Windows builds" = "developers/build-and-run/windows-build.md" },
       { "Windows packaging" = "developers/build-and-run/packaging-windows.md" },
       { "Third-party forks" = "developers/build-and-run/forks.md" },
-      { "Terminal extension" = "developers/build-and-run/terminal-extension.md" },
       { "CEF on macOS" = "developers/build-and-run/cef-build.md" },
       { "CEF on Linux" = "developers/build-and-run/cef-linux.md" },
       { "CEF on Windows" = "developers/build-and-run/cef-windows.md" },
@@ -92,25 +88,15 @@ nav = [
       { "Shell integration" = "developers/automation-and-extensions/terminal-integration.md" },
       { "Effect holds" = "developers/automation-and-extensions/effect-holds.md" },
       { "Scripted agents" = "developers/automation-and-extensions/agent-playback.md" },
+      { "Record a video" = "everyday-use/recording-videos.md" },
     ] },
     { "Worlds and plugins" = [
       { "Author a world in Lua" = "developers/worlds-and-plugins/authoring-a-world.md" },
       { "Publish a world" = "developers/worlds-and-plugins/publishing-a-world.md" },
     ] },
-    { "Godot regression reference" = [
-      { "Record a video" = "everyday-use/recording-videos.md" },
-      { "Effects recording" = "developers/internals/effects-recording.md" },
-      { "World packs" = "developers/worlds-and-plugins/godot-world-regression.md" },
-      { "Plugin design" = "developers/worlds-and-plugins/design-plugins.md" },
-      { "World UI API" = "developers/worlds-and-plugins/world-ui-api.md" },
-      { "Terminal effects API" = "developers/worlds-and-plugins/terminal-effects-api.md" },
-      { "Texture import" = "developers/worlds-and-plugins/texture-import.md" },
-    ] },
     { "Internals" = [
-      { "Godot terminal host" = "developers/internals/terminal-host.md" },
       { "Workspace implementation" = "developers/internals/workspace-reference.md" },
-      { "Render cost" = "developers/internals/render-cost.md" },
-        { "Resource monitor API" = "developers/internals/resource-monitor-api.md" },
+      { "Resource monitor snapshots" = "developers/internals/resource-monitor-api.md" },
       { "Resource monitor design" = "developers/internals/terminal-resource-monitor-design.md" },
       { "Chromium architecture" = "developers/internals/chromium-prototype.md" },
       { "Hidden browser capture" = "developers/internals/chromium-hidden-capture.md" },

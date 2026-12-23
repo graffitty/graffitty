@@ -1059,6 +1059,9 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
+    /// Graffitty tests: each painted element with an id, with its bounds and clip.
+    #[cfg(feature = "e2e")]
+    pub(crate) painted_elements: Vec<(crate::GlobalElementId, Bounds<Pixels>, Bounds<Pixels>)>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1085,6 +1088,8 @@ pub(crate) struct PaintIndex {
     scene_index: usize,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_index: usize,
+    #[cfg(feature = "e2e")]
+    painted_elements_index: usize,
     mouse_listeners_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
@@ -1117,6 +1122,8 @@ impl Frame {
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
 
+            #[cfg(feature = "e2e")]
+            painted_elements: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -1146,6 +1153,8 @@ impl Frame {
         self.deferred_draws.clear();
         self.tab_stops.clear();
         self.focus = None;
+        #[cfg(feature = "e2e")]
+        self.painted_elements.clear();
 
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -1322,6 +1331,9 @@ pub struct Window {
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
+    /// Graffitty: frames drawn, for tests of drawing on demand.
+    #[cfg(feature = "e2e")]
+    frames_drawn: u64,
     frame_interval: Rc<Cell<Option<Duration>>>,
     inactive_frame_interval: Rc<Cell<Option<Duration>>>,
     #[cfg(feature = "profiler")]
@@ -2012,7 +2024,8 @@ impl Window {
                     || needs_present.get()
                     || high_rate_input;
 
-                let should_throttle = !request_frame_options.require_presentation;
+                let should_throttle = !request_frame_options.require_presentation
+                    || request_frame_options.presentation_can_wait;
                 // Graffitty (TerminalApplication.update_frame_limit): keep full
                 // frame rate across all windows while any app window is active.
                 let app_active = cx.update(|cx| cx.active_window().is_some());
@@ -2039,6 +2052,10 @@ impl Window {
                 if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {
                     // Don't lose a pending forced render to throttling.
                     deferred_force_render |= force_render;
+                    // Nor a presentation that could wait.
+                    if request_frame_options.require_presentation {
+                        needs_present.set(true);
+                    }
                     // Deferred by throttling: ask demand-driven platforms to retry.
                     handle
                         .update(&mut cx, |_, window, _| {
@@ -2473,6 +2490,8 @@ impl Window {
             hovered,
             needs_present,
             input_rate_tracker,
+            #[cfg(feature = "e2e")]
+            frames_drawn: 0,
             frame_interval,
             inactive_frame_interval,
             #[cfg(feature = "profiler")]
@@ -2653,9 +2672,17 @@ impl Window {
         E: 'static + Render,
     {
         let view = cx.new(|cx| build_view(self, cx));
-        self.root = Some(view.clone().into());
-        self.refresh();
+        self.show_root(view.clone(), cx);
         view
+    }
+
+    /// Graffitty: makes a view that already exists the root of the window.
+    pub fn show_root<E: 'static + Render>(&mut self, view: Entity<E>, cx: &mut App) {
+        cx.window_by_root.insert(view.entity_id(), self.handle.id);
+        if let Some(previous) = self.root.replace(view.into()) {
+            cx.window_by_root.remove(&previous.entity_id());
+        }
+        self.refresh();
     }
 
     /// Returns the root entity of the window, if it has one.
@@ -3034,6 +3061,12 @@ impl Window {
         }
     }
 
+    /// Graffitty: how many frames this window has drawn.
+    #[cfg(feature = "e2e")]
+    pub fn frames_drawn(&self) -> u64 {
+        self.frames_drawn
+    }
+
     /// Count native gestures delivered by AppKit monitors outside GPUI dispatch.
     pub fn record_native_gesture(&self) {
         self.input_rate_tracker.borrow_mut().record_input();
@@ -3193,10 +3226,19 @@ impl Window {
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "e2e"))]
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .render_to_image(&self.rendered_frame.scene)
+    }
+
+    /// Graffitty tests: the last frame's elements that have an id, back to
+    /// front, with their bounds and the clip they were painted in.
+    #[cfg(feature = "e2e")]
+    pub fn painted_elements(
+        &self,
+    ) -> &[(crate::GlobalElementId, Bounds<Pixels>, Bounds<Pixels>)] {
+        &self.rendered_frame.painted_elements
     }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
@@ -3487,7 +3529,7 @@ impl Window {
     }
 
     /// Paints what shows where the window has not drawn yet (iOS: the view
-    /// behind the drawable while it resizes), as Godot's clear colour.
+    /// behind the drawable while it resizes).
     pub fn set_safe_area_color(&self, color: impl Into<Rgba>) {
         self.platform_window.set_safe_area_color(color.into());
     }
@@ -3867,6 +3909,10 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        #[cfg(feature = "e2e")]
+        {
+            self.frames_drawn += 1;
+        }
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4523,6 +4569,8 @@ impl Window {
             scene_index: self.next_frame.scene.len(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
+            #[cfg(feature = "e2e")]
+            painted_elements_index: self.next_frame.painted_elements.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
@@ -4533,6 +4581,11 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        #[cfg(feature = "e2e")]
+        self.next_frame.painted_elements.extend_from_slice(
+            &self.rendered_frame.painted_elements
+                [range.start.painted_elements_index..range.end.painted_elements_index],
+        );
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
@@ -5495,8 +5548,8 @@ impl Window {
         let element_opacity = self.element_opacity();
         let scale_factor = self.scale_factor();
         // Graffitty: root-grid glyphs keep their quarter-point pen but
-        // rasterize every device pixel, as Godot's labels do on a 2x display;
-        // embedded grid fonts rasterize on the content's raster grid.
+        // rasterize every device pixel; embedded grid fonts rasterize on the
+        // content's raster grid.
         let density = if root_grid {
             Some(scale_factor)
         } else {
@@ -6747,6 +6800,22 @@ impl Window {
         }
 
         false
+    }
+
+    /// Graffitty tests: what an input method sends while it composes `text`,
+    /// or when it commits it. Returns where its candidate window goes, or an
+    /// error if nothing takes text.
+    #[cfg(feature = "e2e")]
+    pub fn compose(&mut self, text: &str, commit: bool, cx: &mut App) -> anyhow::Result<Option<Bounds<Pixels>>> {
+        let mut input_handler = self.platform_window.take_input_handler().context("nothing takes text")?;
+        if commit {
+            input_handler.dispatch_input(text, self, cx);
+        } else {
+            input_handler.compose(text, self, cx);
+        }
+        let candidates = input_handler.selected_bounds(self, cx);
+        self.platform_window.set_input_handler(input_handler);
+        Ok(candidates)
     }
 
     /// The printable key being handled during a synchronous text insertion.
@@ -9527,6 +9596,48 @@ mod tests {
         }
     }
 
+    /// Graffitty: a window behind the app's own focused dialog keeps its full
+    /// frame rate; only an app in the background slows down.
+    #[gpui::test]
+    fn test_inactive_limit_waits_for_the_whole_app_to_lose_focus(cx: &mut TestAppContext) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let open = |cx: &mut TestAppContext| {
+            let options = WindowOptions {
+                inactive_frame_interval: Some(Duration::from_secs(3600)),
+                ..Default::default()
+            };
+            cx.app
+                .borrow_mut()
+                .open_window(options, |_, cx| cx.new(|_| EmptyView))
+                .expect("open window")
+        };
+        let (workspace, dialog) = (open(cx), open(cx));
+        let frame = |cx: &mut TestAppContext| {
+            let ran = Rc::new(Cell::new(false));
+            workspace
+                .update(cx, |_, window, _| {
+                    let ran = ran.clone();
+                    window.on_next_frame(move |_, _| ran.set(true));
+                })
+                .expect("ask for a frame");
+            cx.test_window(workspace.into())
+                .simulate_frame_request(RequestFrameOptions::default());
+            ran.get()
+        };
+        dialog
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("focus the dialog");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(dialog.into()));
+        for _ in 0..3 {
+            assert!(frame(cx), "the workspace behind its dialog draws every frame");
+        }
+        cx.test_platform().set_active_window(None);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), None);
+        assert!(!frame(cx), "an app in the background waits for its interval");
+    }
+
     #[cfg(feature = "profiler")]
     #[gpui::test]
     fn test_frame_demand_survives_throttling(cx: &mut TestAppContext) {
@@ -9631,6 +9742,43 @@ mod tests {
                 .expect("inspect presented frame");
             assert_eq!(callback_ran.get(), schedule_callback);
         }
+    }
+
+    /// Graffitty: a presentation that can wait keeps to the frame limit; one a
+    /// native callback needs now does not.
+    #[gpui::test]
+    fn test_presentation_that_can_wait_keeps_the_frame_limit(cx: &mut TestAppContext) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(
+                WindowOptions {
+                    frame_interval: Some(Duration::from_secs(3600)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| EmptyView),
+            )
+            .expect("open test window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        let state = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| (window.invalidator.is_dirty(), window.needs_present.get()))
+                .unwrap()
+        };
+        window.update(cx, |_, window, _| window.refresh()).unwrap();
+        platform_window.simulate_frame_request(RequestFrameOptions {
+            require_presentation: true,
+            presentation_can_wait: true,
+            ..Default::default()
+        });
+        assert_eq!(state(cx), (true, true), "kept for the next allowed frame");
+        platform_window.simulate_frame_request(RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        });
+        assert_eq!(state(cx), (false, false), "drawn at once");
     }
 
     /// Visibility transitions reach observers exactly once each, with the new

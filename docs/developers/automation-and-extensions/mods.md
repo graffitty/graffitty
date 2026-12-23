@@ -50,7 +50,7 @@ Saved placement and visibility take precedence on later launches.
 ## Extend it
 
 Live data reads update automatically. Call `cx.notify()` after changing your own
-state; avoid polling. Mods build native UI and cannot access files or the Godot scene tree.
+state; avoid polling. Mods build native UI and cannot access files or the app's internals.
 
 See [Mod API reference](mods-reference.md) for hosts, elements, actions,
 built-in overrides, persistent state, and panel backgrounds.

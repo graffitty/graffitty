@@ -1,5 +1,5 @@
 //! Fly Away order trial: the arriving graph draws sharp over its blurred
-//! selection glow and under the panes, as Godot's TabTransition2D does.
+//! selection glow and under the panes.
 //!
 //! Hidden window, no display link: the flight clock is pinned and each frame
 //! is drawn on demand and read back offscreen (`Offscreen`). Diagnostic frames

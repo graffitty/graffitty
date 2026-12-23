@@ -1,17 +1,17 @@
 //! What one server connection shows of agent attention: which panes are on
 //! screen, which events that makes seen, and which read receipts to send.
 //!
-//! The same steps as Godot's `AgentAttention.gd` refresh, for one connection:
-//! merge the session's graph with the catalog by activity revision, count an
-//! event as displayed only when the on-screen pane's own row carries it, and
-//! retry each pending receipt until the server's own evidence settles it.
-//! `AgentAttention` keeps the projection and the pending reads.
+//! The same steps, for one connection: merge the session's graph with the
+//! catalog by activity revision, count an event as displayed only when the
+//! on-screen pane's own row carries it, and retry each pending receipt until
+//! the server's own evidence settles it. `AgentAttention` keeps the
+//! projection and the pending reads.
 use crate::agent_attention::AgentAttention;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
-/// Godot's `REPAIR_INTERVAL`: a sent receipt is retried this long after its reply.
+/// `REPAIR_INTERVAL`: a sent receipt is retried this long after its reply.
 pub const RETRY: Duration = Duration::from_secs(1);
 /// Receipts in flight at once; the rest of the connection stays free for terminal actions.
 const IN_FLIGHT: usize = 8;

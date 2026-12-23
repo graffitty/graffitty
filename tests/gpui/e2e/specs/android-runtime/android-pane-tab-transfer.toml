@@ -1,0 +1,4 @@
+name = "android-pane-tab-transfer"
+goal = "Move a pane to another tab by touch, refuse redundant or new-window moves without misleading previews, reorder tabs, send input, and keep a tab selected while another is being created."
+instructions = "android-pane-tab-transfer.md"
+runtime = "android"

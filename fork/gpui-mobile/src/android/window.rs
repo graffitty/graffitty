@@ -1726,6 +1726,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                 force_render: text_dirty || repaint,
                 signal_at,
                 signal_source,
+                presentation_can_wait: false,
             });
         });
     }

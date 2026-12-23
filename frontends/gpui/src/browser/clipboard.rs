@@ -1,6 +1,6 @@
-//! Copy, cut and paste in a server's Chromium use this computer's clipboard
-//! (Godot's RemoteChromiumSession._clipboard_shortcut). A server on this
-//! computer shares the OS clipboard, so its Chromium keeps native editing.
+//! Copy, cut and paste in a server's Chromium use this computer's
+//! clipboard. A server on this computer shares the OS clipboard, so its
+//! Chromium keeps native editing.
 use super::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};

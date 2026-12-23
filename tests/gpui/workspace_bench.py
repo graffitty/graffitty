@@ -3,7 +3,7 @@
 Build graffitty-gpui with --features terminal-bench for the default wgpu
 renderer. Add --no-default-features to compare native Metal. Pass the
 matching gft via GRAFFITTY_TEST_SERVER. The private workspace produces two GPU
-captures and 60 timed frames. Use frame_bench.py for presentation times.
+captures and 60 timed frames.
 
 The wgpu build records renderer calls during child painting and final composition
 separately. The counts exclude direct GPU calls by custom effects. Check both
@@ -25,8 +25,56 @@ import time
 
 from PIL import Image
 
-from frame_bench import GRIDS, checks, fill_grid, prepare_grid
+import quiet_server as checks
 from grouping_check import PASS_PHASES, grouping_failures, pass_medians, rgba_difference
+
+
+# Panes: columns of their grid.
+GRIDS = {16: 4, 32: 6, 100: 10}
+ZOOM_TEXT = r"""PS1=''; printf '\033[?25l'; clear; awk 'BEGIN{for(i=0;i<18;i++){for(j=0;j<6;j++)printf "\033[3%dm%07d ",1+(i+j)%7,i*53+j;print "\033[0m"}}'"""
+
+
+def prepare_grid(server, count):
+    columns = GRIDS[count]
+    client = server.client()
+    try:
+        for _ in range(count - len(client.topology["panes"])):
+            reply = client.action("create", 1, kind="pane")
+            if "created" not in reply:
+                raise RuntimeError(reply)
+    finally:
+        client.socket.close()
+    time.sleep(.8)
+    client = server.client()
+    try:
+        state = client.topology["workspace_state"]
+        tab = state["layout"]["tabs"]["1"]
+        tab.update(enabled=False, physics=False)
+        if len(tab["windows"]) != count:
+            raise RuntimeError(f"Expected {count} panes")
+        rows = math.ceil(count / columns)
+        for i, pane in enumerate(tab["windows"]):
+            pane["rect"] = [454 + (i % columns - columns / 2) * 568,
+                            231 + (i // columns - rows / 2) * 334, 530, 292]
+        edit = dict(op="tab", tab=1, layout=tab, settings=None)
+        reply = client.action("workspace_edit", 1, expected_revision=state["revision"], edit=edit)
+        if "error" in reply:
+            raise RuntimeError(reply)
+        time.sleep(1.3)
+    finally:
+        client.socket.close()
+
+
+def fill_grid(server):
+    client = server.client()
+    try:
+        for pane in client.topology["panes"]:
+            params = dict(target=f"t{pane['id']}", text=ZOOM_TEXT, enter=True)
+            reply = client.action("rpc", 1, method="pane.send", params=params)
+            if "error" in reply:
+                raise RuntimeError(reply)
+    finally:
+        client.socket.close()
 
 
 def check_capture(folder, tick, count):

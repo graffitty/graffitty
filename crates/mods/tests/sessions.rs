@@ -46,7 +46,7 @@ fn drag(mods: &mut Mods, copy: u64, from: (f32, f32), to: (f32, f32)) {
 #[test]
 fn right_click_opens_session_menu_without_renaming_or_switching() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods/sessions");
+        .join("../../frontends/gpui/mods/sessions");
     for compact in [false, true] {
         let mut mods = Mods::new(Options {
             state_dir: None,
@@ -116,7 +116,7 @@ fn reorder_is_shared_by_panel_copies_and_never_merges_sessions() {
         {"id":"remote", "name":"Remote", "connected":true, "sessions":[{"id":"$1", "name":"other"}]}
     ]));
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods/sessions");
+        .join("../../frontends/gpui/mods/sessions");
     let copy = mods.load(&folder, json!({})).unwrap();
     let compact = mods.load(&folder, json!({"compact":true})).unwrap();
     let hits = frame(&mut mods, copy);
@@ -217,7 +217,7 @@ fn setup_sessions_mod() -> (Mods, u64, Color) {
         "raised": "#555555"
     }));
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods/sessions");
+        .join("../../frontends/gpui/mods/sessions");
     let copy = mods.load(&folder, json!({})).unwrap();
     let selected = Color::parse("#333333", &HashMap::new()).unwrap();
     (mods, copy, selected)
@@ -495,4 +495,71 @@ fn sessions_panel_draws_platform_icons_with_monitor_fallback() {
             );
         }
     }
+}
+
+#[test]
+fn a_connected_servers_header_shows_its_system_usage_on_a_second_line_and_folds_from_it() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontends/gpui/mods/sessions");
+    let mut mods = Mods::new(Options {
+        state_dir: None,
+        log: Box::new(|level, message| panic!("{level}: {message}")),
+        translate: Box::new(str::to_owned),
+    })
+    .unwrap();
+    mods.set_theme(
+        json!({"foreground":"#ffffff", "dim":"#888888", "selected":"#333333",
+        "hover":"#444444", "accent":"#aabbcc", "connected":"#00ff00", "raised":"#555555",
+        "ansi1":"#ff0000", "ansi2":"#00aa00", "ansi3":"#ffff00"}),
+    );
+    let gib = 1_u64 << 30;
+    mods.publish("sessions", json!([
+        {"id":"laptop", "name":"Laptop", "connected":true, "sessions":[{"id":"$1", "name":"one"}], "system_usage":{
+            "system_cpu_percent":19.4, "system_gpu_percent":4.0, "system_memory_used":47 * gib, "system_memory_total":64 * gib,
+            "system_battery_percent":15.0, "system_ac_power":false}},
+        {"id":"desktop", "name":"Desktop", "connected":true, "sessions":[], "system_usage":{
+            "system_cpu_percent":80.0, "system_gpu_percent":null, "system_memory_used":gib, "system_memory_total":8 * gib,
+            "system_battery_percent":null, "system_ac_power":true}},
+        {"id":"new", "name":"New", "connected":true, "sessions":[], "system_usage":null},
+        {"id":"away", "name":"Away", "connected":false, "sessions":[], "system_usage":null}
+    ]));
+    let copy = mods.load(&folder, json!({})).unwrap();
+    let shown = mods.frame(copy, (260.0, 500.0), &mut MonospaceMeasure).unwrap();
+    let text = |id: &str| -> Vec<String> {
+        let header = shown.hits.iter().find(|h| h.key == format!("server-{id}")).unwrap().rect;
+        shown.draws.iter().filter_map(|draw| match draw {
+            Draw::Text { rect, text, .. } if rect.y >= header.y + 28.0 && rect.y < header.y + header.h => Some(text.clone()),
+            _ => None,
+        }).collect()
+    };
+    assert_eq!(text("laptop"), ["15%", "19%", "4%", "47/64G"]);
+    assert_eq!(text("desktop"), ["AC", "80%", "–", "1/8G"]);
+    assert_eq!(text("new"), ["–", "–", "–", "–"]);
+    // Yellow from 60 %, red from 80 %, as a share of the memory for memory.
+    let color = |text: &str| shown.draws.iter().find_map(|draw| match draw {
+        Draw::Text { text: shown, color, .. } if shown == text => Some(*color),
+        _ => None,
+    }).unwrap();
+    let theme = |name: &str| graffitty_mods::value::Color::parse(name, &Default::default()).unwrap();
+    assert_eq!([color("19%"), color("47/64G"), color("80%"), color("1/8G")],
+        [theme("#888888"), theme("#ffff00"), theme("#ff0000"), theme("#888888")]);
+    // The battery's bar is as wide as its level, and red when nearly empty.
+    let fill = shown.draws.iter().find_map(|draw| match draw {
+        Draw::Rect { rect, color, .. } if *color == theme("#ff0000") && rect.h == 7.0 => Some(rect.w),
+        _ => None,
+    });
+    assert!(fill.is_some_and(|width| (width - 16.0 * 0.15).abs() < 0.6), "{fill:?}");
+    let height = |id: &str| shown.hits.iter().find(|h| h.key == format!("server-{id}")).unwrap().rect.h;
+    assert_eq!((height("laptop"), height("new"), height("away")), (46.0, 46.0, 28.0));
+    for (key, tip) in [("battery", "Server battery"), ("cpu", "Server system CPU usage"), ("gpu", "Server system GPU usage"),
+        ("memory", "Server system memory usage: 73%")] {
+        let (x, y) = point(&shown.hits, &format!("system-{key}-laptop"));
+        assert_eq!(mods.tooltip(copy, x, y).as_deref(), Some(tip));
+    }
+    let (x, y) = point(&shown.hits, "system-memory-new");
+    assert_eq!(mods.tooltip(copy, x, y).as_deref(), Some("Server system memory usage"), "No reading, no share");
+    let at = point(&shown.hits, "system-cpu-laptop");
+    assert!(shown.hits.iter().any(|h| h.key == "session-laptop-$1"));
+    drag(&mut mods, copy, at, at);
+    assert!(!frame(&mut mods, copy).iter().any(|h| h.key == "session-laptop-$1"), "The second line folds the server too");
 }

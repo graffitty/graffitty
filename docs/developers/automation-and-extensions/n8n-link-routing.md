@@ -11,7 +11,7 @@ This includes Vue Flow's same-side short-span correction. Only the two endpoint 
 bounds affect the return height; intervening panes are left for manual rerouting. This
 intentionally replaces n8n's fixed source Y + 130 with endpoint clearance.
 
-Godot draws adaptively sampled polylines instead of SVG paths. Quadratic bends
+Graffitty draws adaptively sampled polylines instead of SVG paths. Quadratic bends
 are converted exactly to cubic controls before sampling with 0.05 px tolerance.
 Only the horizontal same-side branch is needed for our right-output/left-input
 ports. Forward links retain Blender's Bezier calculation.

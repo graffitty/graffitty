@@ -43,20 +43,12 @@ class UpdateSigningTests(unittest.TestCase):
                 return f"Executable={path}\ndesignated => identifier \"{relative}\"\n"
             return ""
 
-        cases = {
-            "com.graffitty.app.godot": (".", "Contents/MacOS/GraffittyRuntime", "Contents/Resources/graffitty/tools/gft"),
-            "com.graffitty.app": (".", "Contents/Resources/graffitty/tools/gft"),
-        }
-        for identifier, clients in cases.items():
-            with self.subTest(identifier=identifier), patch.object(signing, "bundle_id", return_value=identifier), \
-                    patch.object(signing, "check_microphone") as mic, patch.object(signing, "codesign", side_effect=codesign) as run:
-                signing.check_update(old, new)
-                expected = [call(new)]
-                if identifier == "com.graffitty.app.godot":
-                    expected.append(call(new / "Contents/MacOS/GraffittyRuntime"))
-                self.assertEqual(mic.call_args_list, expected)
-                for relative in clients:
-                    run.assert_any_call(new / relative, "--verify", "--strict", f'-R=identifier "{relative}"')
+        with patch.object(signing, "bundle_id", return_value="com.graffitty.app"), \
+                patch.object(signing, "check_microphone") as mic, patch.object(signing, "codesign", side_effect=codesign) as run:
+            signing.check_update(old, new)
+        self.assertEqual(mic.call_args_list, [call(new)])
+        for relative in (".", "Contents/Resources/graffitty/tools/gft"):
+            run.assert_any_call(new / relative, "--verify", "--strict", f'-R=identifier "{relative}"')
 
     def test_only_enabled_audio_input_grants_microphone_access(self):
         for data in (b"", plistlib.dumps({}), plistlib.dumps({signing.AUDIO_INPUT: False})):
@@ -65,8 +57,8 @@ class UpdateSigningTests(unittest.TestCase):
         with patch.object(subprocess, "check_output", return_value=plistlib.dumps({signing.AUDIO_INPUT: True})):
             signing.check_microphone("fixture")
 
-    def test_mismatched_frontends_are_rejected(self):
-        with patch.object(signing, "bundle_id", side_effect=list(signing.CLIENTS)), self.assertRaises(ValueError):
+    def test_another_app_is_rejected(self):
+        with patch.object(signing, "bundle_id", side_effect=["com.graffitty.app", "org.example.other"]), self.assertRaises(ValueError):
             signing.check_update(pathlib.Path("old"), pathlib.Path("new"))
 
     def test_server_failure_is_fatal_even_if_the_app_passes(self):
@@ -76,7 +68,7 @@ class UpdateSigningTests(unittest.TestCase):
             return 'designated => identifier "stable"'
 
         with patch.object(signing, "check_microphone"), \
-                patch.object(signing, "bundle_id", return_value="com.graffitty.app.godot"), \
+                patch.object(signing, "bundle_id", return_value="com.graffitty.app"), \
                 patch.object(signing, "codesign", side_effect=codesign), self.assertRaises(subprocess.CalledProcessError):
             signing.check_update(pathlib.Path("old"), pathlib.Path("new"))
 

@@ -1,6 +1,6 @@
 //! A session's sheet held in world space while the camera flies past it.
 //!
-//! Godot's 3D worlds keep each session's `TerminalSurface3D` at its authored
+//! The 3D worlds keep each session's `TerminalSurface3D` at its authored
 //! place and fly the camera between them (`SpatialTerminalWorld`). A frontend
 //! that draws the sheet as a screen layer reproduces that here:
 //! - [`Wall::resting`]: the wall a camera at rest sees filling its view.

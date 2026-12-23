@@ -131,7 +131,7 @@ void gft_set_tab_strip_controls(NSView *view, const double (*rects)[4], size_t c
     input.controls = [NSData dataWithBytes:rects length:count * sizeof(*rects)];
 }
 
-#import "../../macos/sidecar.h"
+#import "sidecar.h"
 
 void *gft_install_sidecar(NSView *view, const void *sender,
                           void (*deliver)(const void *, int, int, float, float)) {
@@ -176,9 +176,9 @@ static void pinchTouches(NSView *view, SEL selector, NSEvent *event) {
 @property(nonatomic) BOOL tracking;
 @property(nonatomic) BOOL magnifyEnded;
 @property(nonatomic) NSRect touchBounds;
-// `anchor` is where the gesture began: it decides whether the gesture acts
-// on the workspace, as Godot's. `center` moves with the shared finger motion
-// and may leave the window without stopping the pan.
+// `anchor` is where the gesture began: it decides whether the gesture acts on
+// the workspace. `center` moves with the shared finger motion and may leave
+// the window without stopping the pan.
 @property(nonatomic) NSPoint center;
 @property(nonatomic) NSPoint anchor;
 @property(nonatomic, copy) NSSet *touchIds;
@@ -217,9 +217,9 @@ static void pinchTouches(NSView *view, SEL selector, NSEvent *event) {
                   touchIds:(NSSet *)ids
                     sender:(const void *)sender
                    deliver:(GFTPinchDeliver)deliver {
-    // Godot's trackpad.mm: the pinch anchor starts at the pointer, and while
-    // both fingers stay down it pans by the motion they share on each axis,
-    // times 6 (indirect trackpad travel is short). Magnification and pan stay
+    // trackpad.mm: the pinch anchor starts at the pointer, and while both
+    // fingers stay down it pans by the motion they share on each axis, times 6
+    // (indirect trackpad travel is short). Magnification and pan stay
     // one-to-one; two-finger scrolling is held back during the pinch.
     static const CGFloat pinchPanGain = 6.0;
     if (cancelled || count != 2) {
@@ -322,6 +322,7 @@ static NSArray *gftPinchAddResetObservers(id (^windowProvider)(void), GFTPinchSt
 @property(weak) NSView *view;
 @property(strong) id events;
 @property(strong) NSArray *observers;
+@property(strong) id touches;
 @end
 @implementation GFTPinchMonitor
 @end
@@ -406,13 +407,16 @@ void *gft_monitor_pinch(NSView *view, const void *sender,
     token.view = view;
     token.events = monitor;
     token.observers = observers;
+    token.touches = objc_getAssociatedObject(view, &pinchTouchKey);
     return (__bridge_retained void *)token;
 }
 
 void gft_remove_pinch_monitor(void *monitor) {
     GFTPinchMonitor *token = (__bridge_transfer GFTPinchMonitor *)monitor;
     NSView *view = token.view;
-    if (view) objc_setAssociatedObject(view, &pinchTouchKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    // A newer monitor of the same view keeps its own touches.
+    if (view && objc_getAssociatedObject(view, &pinchTouchKey) == token.touches)
+        objc_setAssociatedObject(view, &pinchTouchKey, nil, OBJC_ASSOCIATION_ASSIGN);
     [NSEvent removeMonitor:token.events];
     for (id observer in token.observers) {
         [NSNotificationCenter.defaultCenter removeObserver:observer];

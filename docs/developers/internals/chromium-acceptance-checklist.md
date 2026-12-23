@@ -1,7 +1,7 @@
 # Chromium acceptance status
 
 Check each platform, backend, and frontend separately. A native-host pass does not
-establish Godot, Android, IME, or long-duration acceptance.
+establish desktop app, Android, IME, or long-duration acceptance.
 
 ## Read the current result
 
@@ -10,7 +10,6 @@ establish Godot, Android, IME, or long-duration acceptance.
 | Android workflows against macOS/Windows hosts | [Desktop-host matrix](desktop-chromium-e2e.md) |
 | Mixed viewers and bounded pressure | [Platform stress](chromium-platform-stress.md) |
 | Outstanding platform coverage | [Verification backlog](chromium-platform-verification.md) |
-| Linux frontend and cleanup | [Linux frontend](linux-chromium-frontend.md) |
 
 The Linux eight-hour run failed its X11 Alloy cgroup-growth limit. A later short
 pass does not replace that failure. The instrumented eight-hour rerun was still

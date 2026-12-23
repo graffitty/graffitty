@@ -15,9 +15,11 @@ export const agents = () => read("agents");
 export const panes = () => read("panes");
 /** The focused pane and tab. Live. */
 export const focused = () => read("focused");
-/** Resource samples for the focused pane. Live. */
+/** What the server's whole computer uses, not only Graffitty: CPU, GPU, memory, battery. Live. */
+export const systemUsage = () => read("system_usage");
+/** What the focused pane uses. Live. */
 export const resources = () => read("resources");
-/** Every pane of every window with its samples, grouped by computer and session. Live. */
+/** What every pane of every window uses, grouped by computer and session. Live. */
 export const paneResources = () => read("pane_resources");
 /** The named session this window shows: id, name, server. Live. */
 export const session = () => read("session");

@@ -1,0 +1,4 @@
+name = "android-filetree-layout"
+goal = "Open a real Mac filetree and viewer through the Android federation, checking connected placement in tiled and floating modes."
+instructions = "android-filetree-layout.md"
+runtime = "android"

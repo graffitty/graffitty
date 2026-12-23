@@ -20,7 +20,7 @@ pub const MAX_SPEED: f32 = 800.;
 /// Longest frame counted: a stall never catches up with a jump.
 pub const MAX_STEP: f32 = 0.05;
 
-/// GLSL/Godot `smoothstep`.
+/// GLSL/`smoothstep`.
 fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0., 1.);
     t * t * (3. - 2. * t)

@@ -36,6 +36,27 @@ The other GPUI crates are vendored next to it and patched in the root
   its views, so rotation and keyboard resizes show it instead of black).
 - **Frames:** `request_animation_frame` outside a view refreshes the whole
   window instead of panicking (event listeners off macOS).
+- **Page input:** `ElementInputHandler::raises_keyboard(false)` takes text
+  without opening the phone's on-screen keyboard by itself, as web pages do.
+- **Swapped roots:** `Window::replace_root` builds a new root view and
+  `Window::show_root` puts back one that already exists.
+- **Root views:** `with_window` and `update_in` find a window's root view in
+  its own window, even after another window read it while drawing. Upstream
+  uses the window that drew it last.
+- **Frame limit:** `RequestFrameOptions::presentation_can_wait`. An inactive
+  window holds such a presentation until its frame limit allows it. macOS
+  sets it for display-link and Metal frames; mobile never does.
+- **Windowless tests:** the `e2e` feature (never in a release) adds painted
+  element names, a drawn-frame counter and offscreen capture. In
+  `fork/gpui-macos` windows render through wgpu and are never shown.
+  A 60 Hz timer drives their frames, so tests run while the display sleeps.
+  In `fork/gpui-windows` the app starts only on a window station that Windows
+  never displays, and skips links, file panels, notifications and saved logins.
+  `Window::compose` enters text as an input method does.
+- **Zoomed text:** `fork/gpui-wgpu` sharpens retained text that is drawn
+  larger than its raster (`shaders.wgsl`, `shaders_webgl.wgsl`).
+- **Sleeping displays:** `fork/gpui-macos` lists the connected displays while
+  all of them sleep.
 - **Desktop:** popup native menus, `move_window_to`, checkable menu items,
   extra `OsAction`s, `on_request_quit`, `ScrollHandle` overscroll and wheel hook.
 - **Text scale:** the `UiTextScale` global multiplies every text element's

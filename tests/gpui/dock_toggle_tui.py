@@ -54,7 +54,7 @@ import time
 import numpy as np
 from PIL import Image
 
-import screen_checks as checks
+import quiet_server as checks
 
 # The first four phases of terminal_bench/workspace/dock_toggle.rs: Main
 # View hides and shows, sidebar as a rail and unfolded.
@@ -75,7 +75,7 @@ STRIP_FRAMES = 3
 BAND_SHARE = .5
 # Device px a frame may leave bare beyond the larger of its two rests'.
 BARE_PX = 2.
-# Logical px the gap between two side-by-side split tiles may drift (Godot GAP_PX).
+# Logical px the gap between two side-by-side split tiles may drift.
 SPLIT_GAP_PX = 4.
 
 SCRIPT = r"""log=$1 marker=$2 delay=$3 gen=0 frame=$1.frame
@@ -287,7 +287,7 @@ def judge(folder, record, launch):
                             reason=f"same rest tiles had different PTY grids: {snapshot} vs "
                                    f"{prev_name} frame {prev_frame} {prev_snapshot}",
                         )
-        # 2-tile side-by-side split gap invariance (Godot dock_slide_edges_smoke GAP_PX).
+        # 2-tile side-by-side split gap invariance.
         split_gap_drift = None
         if len(all_keys) == 2:
             a_key, b_key = all_keys

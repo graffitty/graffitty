@@ -2,7 +2,7 @@
 //!
 //! A touch screen shows one GPUI window at a time, so a panel in its own
 //! window would hide everything. With touch controls an undocked panel
-//! floats over the workspace instead, as Godot's embedded DockableWindow:
+//! floats over the workspace instead:
 //! - Drag its title to move it. Near an edge the dock previews it; letting
 //!   go there docks it. A tap on the title folds it.
 //! - Invisible strips on the left, right and bottom edges and both bottom
@@ -16,7 +16,7 @@ use super::*;
 const REACH: f32 = 16.;
 /// DockableWindow.GRAB: how much of the title stays inside the body.
 const GRAB: f32 = 44.;
-/// Godot's drag threshold: a shorter press on the title is a tap.
+/// The drag threshold: a shorter press on the title is a tap.
 const THRESHOLD: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,7 +353,7 @@ impl Desktop {
         .inset_0()
     }
 
-    /// The in-window floating panels, bottom to top, each with Godot's
+    /// The in-window floating panels, bottom to top, each with
     /// DockableWindow chrome: a 24-point title (tap folds, drag moves or
     /// docks), a close button, and invisible resize strips. A panel the dock
     /// is previewing shows there only.
@@ -856,10 +856,10 @@ mod grab_tests {
         assert!(docks.settled.is_none());
     }
 
-    /// Mirrors Godot `embedded_panel_blur_smoke.gd` lifecycle on GPUI's inline
-    /// floating panels: float at `(100, 120)`, move `(+30, +20)` and resize both
-    /// axes `(+40, +30)` (with `FLOATING_TITLE` inside the panel bounds), hide/show
-    /// via `docks.hidden`, dock back via preview commit, and close cleanly.
+    /// Lifecycle on GPUI's inline floating panels: float at `(100, 120)`, move
+    /// `(+30, +20)` and resize both axes `(+40, +30)` (with `FLOATING_TITLE` inside
+    /// the panel bounds), hide/show via `docks.hidden`, dock back via preview
+    /// commit, and close cleanly.
     #[test]
     fn inline_floating_panel_move_resize_hide_dock_and_close_lifecycle() {
         const AREA: [f32; 4] = [0., 0., 900., 700.];

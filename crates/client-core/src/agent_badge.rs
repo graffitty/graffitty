@@ -1,14 +1,13 @@
-//! The pane strip's agent badge, as Godot's `ModService.agent_badge` and
-//! `AgentStatusBadge` build it: logo or name, status glyph and colour,
+//! The pane strip's agent badge: logo or name, status glyph and colour,
 //! spin, when the status began, and the status-history tooltip.
 
 use chrono::{DateTime, FixedOffset, Offset};
 use graffitty_protocol::graph::{Icon, Node, is_agent_provider};
 use serde_json::{Value, json};
 
-/// Godot's `String.capitalize`: underscores become spaces, a space goes
-/// before an upper-case letter inside a word, and each word is lower case
-/// with its first letter raised ("open_code" → "Open Code").
+/// `String.capitalize`: underscores become spaces, a space goes before an
+/// upper-case letter inside a word, and each word is lower case with its
+/// first letter raised ("open_code" → "Open Code").
 pub fn capitalize(text: &str) -> String {
     let mut spaced = String::new();
     let mut previous: Option<char> = None;
@@ -152,7 +151,7 @@ mod tests {
     }
 
     #[test]
-    fn capitalizes_like_godot() {
+    fn capitalizes_like_reference() {
         assert_eq!(capitalize("claude"), "Claude");
         assert_eq!(capitalize("open_code"), "Open Code");
         assert_eq!(capitalize("camelCase"), "Camel Case");

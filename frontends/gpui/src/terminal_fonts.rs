@@ -1,6 +1,6 @@
-//! The terminal's font set from the server's `terminal_font` manifest
-//! (Godot's extension font.rs `Fonts::server`): four styles, fallback
-//! families, symbol maps and OpenType features.
+//! The terminal's font set from the server's `terminal_font`
+//! manifest: four styles, fallback families, symbol maps and OpenType
+//! features.
 //!
 //! Manifest slots (apps/server fonts.rs): 0–3 the styles, 4 Noto Emoji,
 //! 5 JuliaMono, 6 Noto Color Emoji, then four styles per configured fallback
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 /// The bundled terminal font, drawn while the server's primary face loads.
 pub const STAND_IN: &str = "JetBrainsMono Nerd Font";
-/// Bundled fallback families embedded in the binary (Godot's `Fonts::fallbacks`).
+/// Bundled fallback families embedded in the binary.
 pub const BUNDLED_NOTO_EMOJI: &str = "Noto Emoji";
 pub const BUNDLED_JULIA_MONO: &str = "JuliaMono";
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -23,16 +23,20 @@ const JULIA: usize = 1;
 const COLOR: usize = 2;
 
 /// One manifest face's family name plus its own OpenType features and
-/// variation axes (Godot's `Fonts::server` per-face `FontVariation`).
+/// variation axes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceSpec {
     pub family: SharedString,
     pub features: Vec<(String, u32)>,
     pub variations: Vec<(String, f32)>,
+    /// A chosen file's own weight and style. Other faces of its family may be
+    /// installed, so the slot's bold or italic must not replace it.
+    pub own: Option<(FontWeight, FontStyle)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct ResolvedFace {
+    own: Option<(FontWeight, FontStyle)>,
     family: SharedString,
     features: FontFeatures,
     variations: FontVariations,
@@ -47,6 +51,7 @@ fn resolve_face(spec: FaceSpec, ligatures: bool) -> ResolvedFace {
         }
     }
     ResolvedFace {
+        own: spec.own,
         family: spec.family,
         features: FontFeatures(Arc::new(tags)),
         variations: FontVariations(Arc::new(spec.variations)),
@@ -56,14 +61,14 @@ fn resolve_face(spec: FaceSpec, ligatures: bool) -> ResolvedFace {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSet {
     /// The regular face's family; `styles` holds explicit regular/bold/italic/bold-italic
-    /// faces from manifest slots 0..4 (Godot's `Fonts::server`).
+    /// faces from manifest slots 0..4.
     pub family: SharedString,
     styles: [ResolvedFace; 4],
     /// Per-codepoint faces: (first, last, regular/bold/italic/bold-italic).
     symbol_maps: Vec<(u32, u32, [ResolvedFace; 4])>,
-    /// Fallback chains for wide cells, dingbats and other text, as Godot's
-    /// `compute_fallback`: configured families, then the bundled emoji and
-    /// math fonts in a per-cell order. The OS fills in what none covers.
+    /// Fallback chains for wide cells, dingbats and other text: configured
+    /// families, then the bundled emoji and math fonts in a per-cell
+    /// order. The OS fills in what none covers.
     chains: [FontFallbacks; 3],
 }
 
@@ -86,9 +91,9 @@ impl Default for FontSet {
 }
 
 impl FontSet {
-    /// `fallbacks` are the configured families that are ready, `bundled`
-    /// Noto Emoji, JuliaMono and Noto Color Emoji when ready. Without
-    /// ligatures, `calt`, `liga` and `dlig` are off (Godot's configure_advanced).
+    /// `fallbacks` are the configured families that are ready, `bundled` Noto
+    /// Emoji, JuliaMono and Noto Color Emoji when ready. Without ligatures,
+    /// `calt`, `liga` and `dlig` are off.
     pub fn new(
         family: SharedString,
         fallbacks: Vec<String>,
@@ -122,6 +127,7 @@ impl FontSet {
             family,
             features: features.to_vec(),
             variations: variations.to_vec(),
+            own: None,
         };
         let styles = styles.map(make);
         let symbol_maps = symbol_maps
@@ -171,6 +177,9 @@ impl FontSet {
         let mut face = font(regular.family.clone());
         face.features = regular.features.clone();
         face.variations = regular.variations.clone();
+        if let Some((weight, style)) = regular.own {
+            (face.weight, face.style) = (weight, style);
+        }
         face
     }
 
@@ -198,13 +207,17 @@ impl FontSet {
             }
             None => styled_primary,
         };
+        let (weight, style) = chosen.own.unwrap_or((
+            if bold { FontWeight::BOLD } else { FontWeight::NORMAL },
+            if italic { FontStyle::Italic } else { FontStyle::Normal },
+        ));
         Font {
             family: chosen.family.clone(),
             features: chosen.features.clone(),
             variations: chosen.variations.clone(),
             fallbacks: Some(fallbacks),
-            weight: if bold { FontWeight::BOLD } else { FontWeight::NORMAL },
-            style: if italic { FontStyle::Italic } else { FontStyle::Normal },
+            weight,
+            style,
         }
     }
 
@@ -233,7 +246,7 @@ mod tests {
     }
 
     #[test]
-    fn fallbacks_follow_godots_order_per_cell() {
+    fn fallbacks_follow_references_order_per_cell() {
         let fonts = set(true);
         let chain = |text: &str, wide| fonts.face(text, wide, false, false).fallbacks.unwrap().0.to_vec();
         assert_eq!(chain("a", false), ["Noto Sans CJK KR", "Noto Emoji", "JuliaMono"]);

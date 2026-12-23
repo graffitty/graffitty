@@ -38,7 +38,7 @@ link to ~26 FPS. Slow clients cannot force unbounded storage.
 Copy borrowed IOSurfaces once into immutable owned storage, retain through
 VideoToolbox encoding, and release Mach rights correctly after failed sends.
 No PNG/JPEG/CPU conversion occurs in the hardware encoder path. This is not
-end-to-end zero-copy: the recorded remote Godot path still uploaded decoded pixels.
+end-to-end zero-copy: the recorded remote client still uploaded decoded pixels.
 
 Private CDP sockets use event-driven GCD reads; median server→page input changed
 15→5 ms from the old 20 ms tick. Image readback/compression uses a separate worker.
@@ -74,7 +74,7 @@ leaves an AppKit popup at the hidden host's coordinates and can prevent reopenin
 Visible native browser windows retain AppKit's normal behavior.
 `tests/chromium/chromium_nested_bundle_e2e.py <host.app> --select-menu` passed
 cancellation, repeated reopening, selection, disabled-action rejection and checked
-state on macOS. This host test does not verify the final Godot popup's screen position.
+state on macOS. This host test does not verify the final popup's screen position in the app.
 
 ## Build and validation
 

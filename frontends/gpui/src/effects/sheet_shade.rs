@@ -1,9 +1,8 @@
 //! Workspace sheet shading over the canvas: the inward edge shadow
 //! (`effects.sheet.edge_shadow`, `edge_shadow_width`), edge margin
 //! (`edge_margin`), rounded corners (`corner_radius`), and tilt-reactive
-//! content gloss (`content_gloss`). Mirrors Godot's
-//! `terminal_sheet_common.gdshaderinc`, `WorldSettings.gd`, `Flat2DWorld.gd`
-//! and `TerminalWorld.gd`.
+//! content gloss (`content_gloss`). Mirrors `terminal_sheet_common`,
+//! `WorldSettings`, `Flat2DWorld` and `TerminalWorld`.
 use super::*;
 use graffitty_client_config::config::EffectSheet;
 
@@ -13,8 +12,8 @@ const RINGS: usize = 32;
 const GLOSS_COLS: usize = 16;
 const GLOSS_ROWS: usize = 12;
 
-/// `terminal_sheet_common.gdshaderinc`: broad sheen tied to Flat 3D tilt.
-/// `p` is in `[-1, 1]` across the page; `tilt` is `(tilt.x, tilt.y)` in radians.
+/// `terminal_sheet_common`: broad sheen tied to Flat 3D tilt. `p` is in `[-1,
+/// 1]` across the page; `tilt` is `(tilt.x, tilt.y)` in radians.
 fn gloss_alpha(p: [f32; 2], tilt: [f32; 2], content_gloss: f32) -> f32 {
     let lean = ((p[0] * tilt[1] + p[1] * tilt[0]) * 2. + 0.5).clamp(0., 1.);
     lean.powi(3) * 0.12 * content_gloss.max(0.)
@@ -92,10 +91,9 @@ struct ResolvedSheet {
     edge_margin: f32,
     gloss: f32,
     scenery_padding: f32,
-    /// Flat worlds sit over `pane_fill` and paint `edge_margin` strips with
-    /// `pane_fill`. Pane-managed scenery worlds (Bistro, personal landscapes) sit over 3D
-    /// landscapes with `panel_opacity = 0` (`TerminalWorld.gd:1042`), so they
-    /// never paint a `pane_fill` border.
+    /// Flat worlds sit over `pane_fill` and paint `edge_margin` strips with `pane_fill`.
+    /// Pane-managed scenery worlds (Bistro, personal landscapes) sit over 3D landscapes
+    /// with `panel_opacity = 0`, so they never paint a `pane_fill` border.
     paint_edge_fill: bool,
 }
 
@@ -131,12 +129,12 @@ fn resolve_overlay_sheet(
     resolve_sheet(world_path, effects_sheet, scenery_sheet, shadow_weight, gloss_weight)
 }
 
-/// Godot's `TerminalWorld._merged_terminal_config` (`5831-5832`) and
-/// `set_live_cell_metrics` (`969`): in pane-managed workspaces (`WorkspaceView`
-/// and GPUI `Desktop`), `WorkspacePane` applies per-edge `terminal_window.padding`,
-/// so legacy `scenery.sheet.padding` is suppressed (`0.0`) rather than
-/// double-insetting panes or cropping the scenery. Standalone sheets clamp it
-/// to 20% of the shorter edge.
+/// `TerminalWorld._merged_terminal_config` (`5831-5832`) and
+/// `set_live_cell_metrics` (`969`): in pane-managed workspaces (`WorkspaceView` and
+/// GPUI `Desktop`), `WorkspacePane` applies per-edge `terminal_window.padding`, so
+/// legacy `scenery.sheet.padding` is suppressed (`0.0`) rather than
+/// double-insetting panes or cropping the scenery. Standalone sheets clamp it to
+/// 20% of the shorter edge.
 fn effective_sheet_padding(pane_managed: bool, scenery_padding: f32, extent: [f32; 2]) -> f32 {
     if pane_managed {
         return 0.;
@@ -156,10 +154,9 @@ fn resolve_sheet(
         let sheet = effects_sheet?;
         let shadow = sheet.edge_shadow.unwrap_or(0.) as f32 * shadow_weight;
         let shadow_width = sheet.edge_shadow_width.unwrap_or(48.).max(1.) as f32;
-        // Godot forces `corner_radius` and `edge_blur` to 0 on flat worlds
-        // (`Flat2DWorld.gd:65-66`, `TerminalWorld.gd:506-508`) and keeps
-        // `panel_opacity = 0` (`TerminalWorld.gd:1042`), so flat worlds never
-        // feather `pane_fill` over canvas content.
+        // Graffitty forces `corner_radius` and `edge_blur` to 0 on flat worlds
+        // and keeps `panel_opacity = 0`, so flat worlds never feather
+        // `pane_fill` over canvas content.
         let corner_radius = 0.;
         // TerminalEffects2D updates shadow uniforms only. Margin and gloss
         // stay at their shader defaults until the 3D sheet is active.
@@ -187,13 +184,12 @@ fn resolve_sheet(
     if !is_scenery_world(world_path) {
         return None;
     }
-    // Godot precedence (`TerminalWorld.gd:504-508`, `WorldSettings.gd:50-52`):
-    // `WorldSettings.Sheet` supplies `corner_radius` and `content_gloss`;
-    // explicit `[effects.sheet]` options override them. Because pane-managed
-    // workspaces set `panel_opacity = 0` (`TerminalWorld.gd:1042`), `edge_blur`
-    // does not paint a `pane_fill` frame over the 3D scenery, while
-    // `corner_radius` rounds active sheet effects (`edge_shadow`, `content_gloss`)
-    // and `edge_margin` insets the page without opaque outer strips.
+    // Graffitty precedence: `WorldSettings.Sheet` supplies `corner_radius` and
+    // `content_gloss`; explicit `[effects.sheet]` options override them. Because
+    // pane-managed workspaces set `panel_opacity = 0`, `edge_blur` does not paint a
+    // `pane_fill` frame over the 3D scenery, while `corner_radius` rounds active
+    // sheet effects (`edge_shadow`, `content_gloss`) and `edge_margin` insets the
+    // page without opaque outer strips.
     let shadow = effects_sheet.and_then(|s| s.edge_shadow).unwrap_or(0.) as f32 * shadow_weight;
     let shadow_width = effects_sheet
         .and_then(|s| s.edge_shadow_width)
@@ -330,14 +326,14 @@ fn paint_rings_cpu(
 }
 
 /// The scenery sheet shade for the workspace canvas pass. Widths, margin and
-/// radius are framebuffer pixels, as in Godot's sheet shader.
+/// radius are framebuffer pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SceneryShade {
     margin: f32,
     corner_radius: f32,
     shadow: f32,
     shadow_width: f32,
-    /// Godot's `content_gloss · lean³ · 0.12` at rest: scenery sheets do not tilt.
+    /// `content_gloss · lean³ · 0.12` at rest: scenery sheets do not tilt.
     gloss: f32,
 }
 
@@ -399,7 +395,7 @@ impl Desktop {
             gate.weight("sheet.gloss"),
         )?;
         let tilt = if self.world.path() == "flat-3d" {
-            self.adaptive.tilt().to_array()
+            self.flat_lens.carried_tilt(self.adaptive.tilt()).to_array()
         } else {
             [0., 0.]
         };
@@ -579,7 +575,7 @@ mod tests {
     fn scenery_sheet_uses_world_corner_radius_and_gloss_without_pane_fill_border() {
         let defaults = world_settings::Sheet::default();
         // Default scenery worlds (gloss = 0, edge_shadow = 0, edge_blur = 32):
-        // panel_opacity = 0 in Godot's pane-managed workspace, so no pane_fill
+        // panel_opacity = 0 in the pane-managed workspace, so no pane_fill
         // border or overlay is painted.
         for world in ["snowy-hill", "bistro"] {
             assert!(resolve_sheet(world, None, &defaults, 1., 1.).is_none(), "{world}");
@@ -601,7 +597,7 @@ mod tests {
         }
 
         // [effects.sheet].edge_shadow inherits scenery.sheet.corner_radius unless
-        // [effects.sheet].corner_radius explicitly overrides it (Godot precedence).
+        // [effects.sheet].corner_radius explicitly overrides it.
         let shadow_only = EffectSheet { edge_shadow: Some(0.5), ..EffectSheet::default() };
         let inherited = resolve_sheet("snowy-hill", Some(&shadow_only), &authored, 1., 1.).unwrap();
         assert_eq!(inherited.corner_radius, 26.);
@@ -663,13 +659,13 @@ mod tests {
     }
 
     #[test]
-    fn scenery_padding_matches_godot_pane_managed_suppression_and_standalone_clamp() {
+    fn scenery_padding_matches_reference_pane_managed_suppression_and_standalone_clamp() {
         // Pane-managed workspaces suppress legacy sheet.padding so WorkspacePane's
-        // terminal_window.padding is not double-applied (`TerminalWorld.gd:5831-5832`).
+        // terminal_window.padding is not double-applied.
         assert_eq!(effective_sheet_padding(true, 24., [1600., 1000.]), 0.);
         assert_eq!(effective_sheet_padding(true, 100., [1600., 1000.]), 0.);
 
-        // Standalone sheets clamp to 20% of the shorter edge (`TerminalWorld.gd:969`).
+        // Standalone sheets clamp to 20% of the shorter edge.
         assert_eq!(effective_sheet_padding(false, 24., [1600., 1000.]), 24.);
         assert_eq!(effective_sheet_padding(false, 500., [1600., 1000.]), 200.);
         assert_eq!(effective_sheet_padding(false, -10., [1600., 1000.]), 0.);

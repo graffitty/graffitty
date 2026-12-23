@@ -1,4 +1,4 @@
-//! Sample retained and changing terminal ink with the same workspace grid.
+//! Sample retained and changing terminal ink once, so zoomed text stays sharp.
 //! The final GPUI layer pass handles the projection without another texture.
 //! Phones and tablets project only retained ink. Changing ink, or ink the
 //! cache cannot capture, paints directly so no extra offscreen pass runs.
@@ -32,7 +32,7 @@ fn viewport_mask(clip: Bounds<Pixels>, grid: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 pub(crate) fn paint_terminal_viewport(
-    workspace: Workspace,
+    _workspace: Workspace,
     retained: Option<terminal_cache::Ink>,
     bounds: Bounds<Pixels>,
     bg: Rgba,
@@ -84,13 +84,6 @@ pub(crate) fn paint_terminal_viewport(
             .get::<gpui_wgpu::WgpuLayer>()
             .expect("wgpu ink layer");
         let extent = layer.extent();
-        let grid = graffitty_workspace_renderer::ink_grid(
-            workspace.raster_origin(),
-            workspace.raster_per_window_point(),
-            rate,
-            [-f32::from(origin.x) * rate, -f32::from(origin.y) * rate],
-        )
-        .unwrap_or_default();
         let [w, h] = extent.map(|n| n as f32);
         let painted = Bounds::new(origin, size(px(w / rate), px(h / rate)));
         let color = [bg.r, bg.g, bg.b];
@@ -98,10 +91,10 @@ pub(crate) fn paint_terminal_viewport(
             if origin == bounds.origin && let Some((strip, region)) = left_strip(origin, rate, backing, h)
                 && strip.right() > mask.left()
             {
-                let edge = gpui_wgpu::WgpuLayer::project_ink(texture.clone(), region, grid, color);
+                let edge = gpui_wgpu::WgpuLayer::project_ink(texture.clone(), region, color);
                 window.paint_layer_texture(strip, 1., edge.with_snapshot_group(crate::terminal::INK_GROUP));
             }
-            let layer = gpui_wgpu::WgpuLayer::project_ink(texture, [0., 0., w, h], grid, color);
+            let layer = gpui_wgpu::WgpuLayer::project_ink(texture, [0., 0., w, h], color);
             window.paint_layer_texture(painted, 1., layer.with_snapshot_group(crate::terminal::INK_GROUP));
         });
     };

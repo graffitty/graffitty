@@ -112,7 +112,7 @@ impl Desktop {
         if save.is_none() && menu.is_none() {
             return None;
         }
-        // A message is Godot's AcceptDialog: its text and one OK.
+        // A message is AcceptDialog: its text and one OK.
         let message = menu.is_some_and(|m| m.rows.iter().all(|(_, c)| *c == Choice::Dismiss));
         let measure = self.checkpoints.viewport.clone();
         let viewport = self
@@ -139,7 +139,6 @@ impl Desktop {
         let drag = &self.checkpoints.drag;
         let offset = drag.offset;
         let centred = drag.centred.clone();
-        let probe = cx.has_global::<smoke::SaveGeometryProbe>();
         Some(
             chrome::backdrop()
                 .occlude()
@@ -204,9 +203,6 @@ impl Desktop {
                             .absolute()
                             .inset_0(),
                         )
-                        .when(probe, |d| {
-                            d.child(smoke::probe_bounds(|p, b| p.dialog = Some(b)))
-                        })
                         .child(self.checkpoint_title_bar(title, scale, cx))
                         .child(body),
                 )
@@ -243,7 +239,6 @@ impl Desktop {
             // Pressing the X never starts a drag.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|ui, _, _, cx| ui.close_checkpoints(cx)));
-        let probe = cx.has_global::<smoke::SaveGeometryProbe>();
         div()
             .id("checkpoint-title")
             .relative()
@@ -261,9 +256,6 @@ impl Desktop {
                     cx.stop_propagation();
                 }),
             )
-            .when(probe, |d| {
-                d.child(smoke::probe_bounds(|p, b| p.title = Some(b)))
-            })
             .child(chrome::title(title).text_size(px(15. * scale)))
             .child(close)
     }
@@ -276,8 +268,7 @@ impl Desktop {
         scale: f32,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut items = div()
-            .id("checkpoint-records")
+        let mut items = chrome::beside_bar(div().id("checkpoint-records"), scale)
             .max_h(px(430. * scale))
             .overflow_y_scroll()
             .elastic_y(&self.lists.get("checkpoint-records", false));
@@ -334,7 +325,6 @@ impl Desktop {
     /// Save checkpoint: the server to save on, what it would save, the last
     /// result and Save, enabled once the preview arrived and nothing runs.
     fn checkpoint_save_form(&self, form: &SaveForm, scale: f32, cx: &mut Context<Self>) -> Div {
-        let probe = cx.has_global::<smoke::SaveGeometryProbe>();
         let busy = self.checkpoints.busy;
         let choosable = !busy && form.machines.len() > 1;
         let current = form
@@ -370,10 +360,6 @@ impl Desktop {
                         }
                         cx.notify();
                     }))
-                })
-                .when(probe, |d| {
-                    d.relative()
-                        .child(smoke::probe_bounds(|p, b| p.dropdown = Some(b)))
                 });
         let mut machines = div()
             .id("checkpoint-machines")
@@ -387,11 +373,7 @@ impl Desktop {
             .max_h(px(112. * scale))
             .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .when(probe, |d| {
-                d.relative()
-                    .child(smoke::probe_bounds(|p, b| p.machines = Some(b)))
-            });
+            .flex_col();
         for (i, machine) in form
             .machines
             .iter()
@@ -441,10 +423,6 @@ impl Desktop {
             chrome::button_scaled("save-checkpoint", self.label(caption), ready, ready, scale)
                 .when(ready, |b| {
                     b.on_click(cx.listener(|ui, _, _, cx| ui.submit_checkpoint(cx)))
-                })
-                .when(probe, |d| {
-                    d.relative()
-                        .child(smoke::probe_bounds(|p, b| p.save = Some(b)))
                 });
         let cancel = chrome::button_scaled(
             "dismiss-checkpoints",
@@ -453,11 +431,7 @@ impl Desktop {
             false,
             scale,
         )
-        .on_click(cx.listener(|ui, _, _, cx| ui.close_checkpoints(cx)))
-        .when(probe, |d| {
-            d.relative()
-                .child(smoke::probe_bounds(|p, b| p.cancel = Some(b)))
-        });
+        .on_click(cx.listener(|ui, _, _, cx| ui.close_checkpoints(cx)));
         div()
             .relative()
             .flex()
@@ -496,10 +470,6 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .when(probe, |d| {
-                        d.relative()
-                            .child(smoke::probe_bounds(|p, b| p.details = Some(b)))
-                    })
                     .on_click(cx.listener(|ui, _, _, cx| {
                         if let Some(form) = &mut ui.checkpoints.save {
                             form.expanded = false;
@@ -514,10 +484,6 @@ impl Desktop {
                             div()
                                 .whitespace_normal()
                                 .text_size(px(14. * scale))
-                                .when(probe, |d| {
-                                    d.relative()
-                                        .child(smoke::probe_bounds(|p, b| p.details_text = Some(b)))
-                                })
                                 .child(self.label(message)),
                         )
                     }),
@@ -780,6 +746,7 @@ impl Desktop {
             };
             let watched = entity.clone();
             let opened = cx.open_window(options, move |window, cx| {
+                crate::dock::keep_dialog_size(window);
                 // GPUI draws the first frame inside open_window, before it returns.
                 watched.update(cx, |ui, _| {
                     ui.checkpoints.window = window.window_handle().downcast::<CheckpointWindow>()

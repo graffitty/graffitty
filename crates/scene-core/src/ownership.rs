@@ -52,7 +52,7 @@ impl Route {
 }
 
 /// Connect the nearest facing sides. When panes overlap, take the detour
-/// with the most visible samples, as in Godot's WorkspaceChromiumLinks.
+/// with the most visible samples.
 pub fn ownership_path(a: [f32; 4], b: [f32; 4], visible: [f32; 4]) -> Vec<Vec2> {
     let origin = |r: [f32; 4]| Vec2::new(r[0], r[1]);
     let size = |r: [f32; 4]| Vec2::new(r[2], r[3]);

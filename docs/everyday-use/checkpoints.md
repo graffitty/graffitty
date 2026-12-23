@@ -14,7 +14,7 @@ On desktop, open **Sessions (<img class="menu-icon" src="../images/menu/panels-t
 
 In either resume menu, choose a connected machine, then choose a checkpoint. Each entry shows its age and the number of sessions, tabs, panes and agents. If the machine disconnects, reconnect before restoring. A remote restore starts shells without relaunching saved agents or nodes.
 
-Restore keeps your current windows and selection unchanged. Open **Sessions → Sessions Panel** to select a restored session. Sessions keep their explicit names when available. Unnamed sessions use automatic titles.
+Restore keeps your current windows and selection unchanged. When it finishes, choose **Open session** in the notification to show the restored session in this window. The **Sessions** panel lists it too. If sessions from the same checkpoint are still open, Graffitty asks whether to open them or restore another copy. Sessions keep their explicit names when available. Unnamed sessions use automatic titles.
 
 For an automatically named session, the checkpoint stores `session_name` as
 `null` and records the title in `automatic_name` when available. This label

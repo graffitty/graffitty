@@ -1,0 +1,4 @@
+name = "android-messages-copy"
+goal = "Use native Android selection and Copy for Unicode diagnostics, open the selectable log, and verify no interception after dismissal."
+instructions = "android-messages-copy.md"
+runtime = "android"

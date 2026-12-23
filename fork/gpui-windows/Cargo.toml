@@ -44,6 +44,8 @@ test-support = ["gpui/test-support", "gpui_wgpu?/test-support"]
 # Graffitty: present through gpui-pre-wgpu (DX12 on a DirectComposition
 # visual) instead of the DirectX 11 renderer. Opt-in until verified.
 wgpu-renderer = ["dep:gpui_wgpu"]
+# Graffitty: the windowless test app (`src/e2e.rs`).
+e2e = ["gpui/e2e", "gpui_wgpu?/e2e"]
 
 [lib]
 name = "gpui_windows"

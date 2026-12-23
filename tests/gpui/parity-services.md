@@ -1,49 +1,50 @@
 # Services and terminal case map for GPUI
 
-Use the evidence gap column to choose the next GPUI replay. Every shared case
-listed here currently requires and adapts only Godot. A listed test is the
-closest existing one, not a pass result.
+Run a case with `uv run tests/gpui/e2e/run.py SUITE/NAME`. Its video and checks
+appear in `build/gpui-e2e/index.html`. See the [guide](e2e/README.md).
+
+- **GPUI case** is the script that replays the scenario. A link is not a pass result.
+- **Not covered** starts with the platforms or devices the script never ran on.
 
 Short paths start at `frontends/gpui/src/`. Other paths start at the repository
-root. Names starting with `--test-` are GPUI smoke flags read by `smoke.rs`.
-Names after `tab_layout.py` are its `--case` values.
+root.
 
-| Case | GPUI implementation | Closest existing test | Evidence gap |
+| Case | GPUI implementation | GPUI case | Not covered |
 | --- | --- | --- | --- |
-| integration/bistro-flight | `world_preview.rs`, `session_transition.rs` | `world_preview.rs` `interrupted_traversal_to_third_destination_routes_around_obstacles_and_prunes_passed_waypoints` | Real Bistro pack with fourteen live sessions, a saved pinched view and an interrupted arrival. |
-| integration/desktop-defaults | `checkpoints/configured.rs` `configured_menu_command`, `remote_access.rs` | `apps/server/src/chromium.rs` `explicit_requests_override_the_configured_profile_or_template` | Server unit test only. No GPUI check of stored profile data, temporary profiles or headless listener startup. |
-| integration/effects | `effects.rs`, `typing_pane.rs` | `effects.rs` `typing_paints_sparks_and_a_wave_and_cursor_motion_adds_trail_geometry` | Trail and particle pixels from real terminal output, and edits through Effects controls. |
-| integration/font-rendering | `terminal_fonts.rs` `resolve_face`, `server_fonts.rs` | `terminal_fonts.rs` `ligatures_off_disables_contextual_alternates` | Live font change with glyph pixels, cell positions, selection and shell process checked. |
-| integration/input-routing | `commands.rs`, `pointer.rs` `accumulate_wheel` | `smoke/scroll_speed.rs` `--test-scroll-speed` | Configured keys against a raw PTY, with exact bytes and scroll distance compared across font sizes. |
-| integration/mouse-bindings | `mouse_bindings.rs`, `pointer.rs` `run_mouse_binding` | `smoke/mouse_binding.rs` `--test-mouse-binding` | Physical side buttons, SGR reports and reporting bypass in one live run. |
-| integration/mouse-selection | `selection.rs`, `pointer.rs` `route` | `pointer.rs` `shift_left_selects_over_any_binding` | Native line and rectangular drags with exact copied text, clipboard policy and streaming output. |
-| integration/native-gestures | `framing.rs` | `framing.rs` `flat_edge_margin_pins_wheel_zoom_and_pinch_anchors_under_pointer` | Physical trackpad pinch with simultaneous pan, then ordinary scrolling. |
-| integration/notifications | `notifications/system.rs` `finished`, `bell.rs` `ring_bell` | `notifications/system.rs` `notification_focus_prefers_owner_and_excludes_other_servers_or_workspaces` | Real desktop notification click and action, and the visible bell fade. |
-| integration/session-defaults | `launch.rs` `spawn_options` | `smoke/session_environment.rs` `--test-session-environment` | Rejected invalid defaults, working directory and shell choices. The named macOS replay covers environment values only. |
-| integration/status-strips | `mod_panel.rs`, `resources.rs` | `mod_panel.rs` `strip_payload_publishes_its_label_cpu_and_memory` | Overview pan with projected strips, port avoidance and unavailable states on screen. |
-| integration/tab-windows | `tab_menu.rs`, `tab_drag.rs`, `sessions_panel.rs` `return_parked_local` | `tests/gpui/tab_layout.py` `detach-tab` | Overflow chooser and return from a remote child window. The named replay covers one detached tab. |
-| integration/terminal-tools | `terminal.rs` `apply_tools`, `crates/client-core/src/tools.rs` | `crates/client-core/src/tools.rs` `search_and_copy_mode_never_encode_modal_keys` | Search, copy and Quick Select through GPUI keys with PTY bytes recorded. |
-| integration/windows | `sessions_panel.rs` `other_windows`, `launch.rs` | `tests/server/test_new_window_session.py` `test_new_window_opens_an_independent_session_and_leaves_the_source_intact` | Server test only. No GPUI run with independent windows, close and a remote round trip. |
-| integration/workspace-controls | `resources.rs`, `messages.rs` `log_viewer`, `attachments.rs` | `smoke/resource_monitor_scroll.rs` `--test-resource-monitor-scroll` | Literal file drop, monitor text copy, diagnostic history and live Chromium samples. |
-| integration/workspace-terminal | `pane_drag.rs`, `terminal.rs`, `world_preview.rs` | `tests/gpui/tab_layout.py` `split-fit` | Same shells followed through weighted layouts, tab transfer and scrolling in a 3D world. |
-| agent-graph/claude | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `crates/workspace-core/src/graph_tests.rs` `claude_hook_turns_ending_with_the_same_reply_each_notify_once` | Core test only. No live Claude discovery, delivery, draft check or reconnect in GPUI. |
-| agent-graph/codex-daemon | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `apps/server/src/native_delivery.rs` `full_codex_queue_keeps_the_original_head_until_accepted` | Server unit test only. No live Codex daemon with a preserved draft and reconnect in GPUI. |
-| agent-graph/codex-local | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `crates/workspace-core/src/graph_tests.rs` `codex_turns_ending_with_the_same_reply_each_notify_their_turn_completed_wire` | Core test only. No live Codex session without a daemon notifying Claude in GPUI. |
-| agent-graph/connected-surfaces | `pane_drag.rs`, `tab_preview.rs` `group_wires` | `pane_drag.rs` `connected_group_filling_tab_and_all_connection_kinds_form_one_component` | Live drags from the browser, filetree, editor and owner, with matching wire previews. |
-| agent-graph/cross | `graph/diagram.rs`, `apps/server/src/agent_completion.rs` | `apps/server/src/agent_completion.rs` `daemon_turn_id_survives_a_superseded_tail_and_claude_retains_its_reader` | Server unit test only. No real Codex and Claude replies in both directions in GPUI. |
-| agent-graph/disconnect-reroutes | `graph/topology.rs`, `graph/visual_edit.rs` | `graph/topology.rs` `a_shared_reroute_leaves_once_and_offscreen_segments_dim` | Orphan cleanup after disconnect, external disconnect and undo. The named test covers drawing only. |
-| agent-graph/graph | `graph/diagram.rs` `cut_links`, `graph/wire_menu.rs`, `graph/history.rs` | `tests/gpui/tab_layout.py` `graph` | Mute, cut, undo and redo, delivery animation and denied reads in one live run. |
-| agent-graph/system-notification | `notifications/system.rs` `finished` | `notifications/system.rs` `bindings_focus_the_sender_then_the_pane` | Real click that selects and fits the sender across tabs and from a minimized window. |
-| agent-graph/tab-boundary | `pane_drag.rs`, `apps/server/src/regroup.rs` | `tests/graph/test_graph_tab_boundary.py` `test_reject_cross_tab_links_and_move_complete_component` | Server test only. No GPUI drag showing carried wires, unchanged geometry and cancel. |
-| configuration/validated-startup-precedence | `launch.rs` `spawn_options`, `crates/client-config/src/config.rs` | `apps/server/src/settings.rs` `file_and_environment_precedence` | GPUI launch with overlays, a malformed file, and the first PTY and split checked. |
-| remote-control/local-client | `servers.rs`, `apps/server/src/host_auth.rs` | `tests/server/test_host_remote_settings.py` `test_live_listener_and_manual_password` | Server test only. No second GPUI client sharing a PTY and its size, then reconnecting. |
-| remote-control/local-startup | `launch.rs` `session_connection`, `servers/empty_session.rs` | `launch.rs` `the_first_window_resumes_and_later_windows_start_fresh` | Live launch without a Connect form, starting directory, explicit attach and empty workspace recovery. |
-| media-transport/local-chromium-shared-gpu | `chromium_gpu.rs`, `chromium_gpu/iosurface.rs` | `tests/gpui/tab_layout.py` `chromium-gpu` | Proof of no encoded frames, plus resize, reconnect and resource lifetime. |
-| media-transport/local-kitty-decode-once | `graphics.rs` `refresh_visible`, `crates/terminal-core/src/images.rs` | `crates/terminal-core/src/images.rs` `local_pixel_replay_needs_no_png_decoder_while_remote_preserves_source` | Server decode count and client PNG decode count across a live GPUI reconnect. |
-| media-transport/tunneled-media-capabilities | `chromium_gpu.rs` `reject_unpainted`, `video.rs` | `chromium_gpu.rs` `local_peer_gets_no_gpu_offer_without_a_render_device` | SSH TCP and Unix socket forwarding with a verified fallback and renegotiation. |
-| terminal-protocol/clipboard-and-link-actions | `osc_clipboard.rs` `clipboard_consent_dialog`, `link_menu.rs` `choose_link` | `osc_clipboard.rs` `asked_read_waits_for_consent_and_one_dialog_at_a_time` | Live consent clicks, stale consent and link activation. `--test-terminal-links` covers links separately. |
-| terminal-protocol/rich-clipboard | `osc_clipboard.rs` `next_chunk`, `crates/platform/src/clipboard.rs` | `osc_clipboard.rs` `large_rich_reads_go_out_in_48_kib_chunks` | Live OSC 5522 binary and Unicode transfer with consent shown in GPUI. |
-| terminal-tools/configured-select-and-links | `terminal.rs` `paint_quick_select`, `link_menu.rs` `patterns` | `link_menu.rs` `configured_terminal_pattern_replaces_defaults_in_link_lookup` | Configured labels and link handlers at a small font size with PTY input checked. |
-| terminal-appearance/palette-opacity-cursor | `terminal.rs` `apply_theme`, `backdrop.rs` | `smoke/appearance.rs` `--test-appearance-world` | Pixels for palette, translucency and cursor phases with application colors active. |
-| terminal-appearance/selection-cursor-details | `terminal.rs` `outline_offsets`, `selection.rs` `highlight` | `terminal.rs` `settings_choose_shape_blink_and_outline` | Selected glyph color, outline pixels and unchanged title pixels in a live window. |
-| chromium/embedded-input | `browser_input.rs`, `pointer.rs` `begin_right_press` | `tests/gpui/tab_layout.py` `chromium-gpu` | Drag selection and page scrolling. The named replay checks click position, typing and form editing. |
+| integration/bistro-flight | `world_preview.rs`, `session_transition.rs` | [bistro-flight.py](e2e/cases/integration/bistro-flight.py) | Windows and Linux. |
+| integration/desktop-defaults | `checkpoints/configured.rs` `configured_menu_command`, `remote_access.rs` | [desktop-defaults.py](e2e/cases/integration/desktop-defaults.py) | Windows and Linux. |
+| integration/effects | `effects.rs`, `typing_pane.rs` | [effects.py](e2e/cases/integration/effects.py) | Windows and Linux. |
+| integration/font-rendering | `terminal_fonts.rs` `resolve_face`, `server_fonts.rs` | [font-rendering.py](e2e/cases/integration/font-rendering.py) | Windows and Linux. |
+| integration/input-routing | `commands.rs`, `pointer.rs` `accumulate_wheel` | [input-routing.py](e2e/cases/integration/input-routing.py) | Windows and Linux. |
+| integration/mouse-bindings | `mouse_bindings.rs`, `pointer.rs` `run_mouse_binding` | [mouse-bindings.py](e2e/cases/integration/mouse-bindings.py) | Windows and Linux. |
+| integration/mouse-selection | `selection.rs`, `pointer.rs` `route` | [mouse-selection.py](e2e/cases/integration/mouse-selection.py) | Windows and Linux. Ported from a Windows replay: Windows itself, its console and its clipboard, is not covered. macOS has no primary selection either, so that is not tested. |
+| integration/native-gestures | `framing.rs` | [native-gestures.py](e2e/cases/integration/native-gestures.py) | Windows and Linux. Ported from a Windows replay: Windows and its gesture events are not covered. The pointer pan enters as the points it moves the view; the trackpad monitor that sets its speed is not covered. |
+| integration/notifications | `notifications/system.rs` `finished`, `bell.rs` `ring_bell` | [notifications.py](e2e/cases/integration/notifications.py) | Windows and Linux. Ported from a Windows replay: Windows and its banners are not covered, nor is a sound. |
+| integration/session-defaults | `launch.rs` `spawn_options` | [session-defaults.py](e2e/cases/integration/session-defaults.py) | Windows and Linux. |
+| integration/status-strips | `mod_panel.rs`, `resources.rs` | [status-strips.py](e2e/cases/integration/status-strips.py) | Windows and Linux. GPUI differs on purpose: a strip is a handle of its pane, so a click selects the pane and a drag moves it. |
+| integration/tab-windows | `tab_menu.rs`, `tab_drag.rs`, `sessions_panel.rs` `return_parked_local` | [tab-windows.py](e2e/cases/integration/tab-windows.py) | Windows and Linux. |
+| integration/terminal-tools | `terminal.rs` `apply_tools`, `crates/client-core/src/tools.rs` | [terminal-tools.py](e2e/cases/integration/terminal-tools.py) | Windows and Linux. Ported from a Windows replay: Windows and its clipboard are not covered. |
+| integration/windows | `sessions_panel.rs` `other_windows`, `launch.rs` | [windows.py](e2e/cases/integration/windows.py) | Windows and Linux. |
+| integration/workspace-controls | `resources.rs`, `messages.rs` `log_viewer`, `attachments.rs` | [workspace-controls.py](e2e/cases/integration/workspace-controls.py) | Windows and Linux. Ported from Windows replays: Windows itself and PowerShell's quotes are not covered. |
+| integration/workspace-terminal | `pane_drag.rs`, `terminal.rs`, `world_preview.rs` | [workspace-terminal.py](e2e/cases/integration/workspace-terminal.py) | Windows and Linux. GPUI has no undo for a tile divider or a dropped tile: those steps are not covered. |
+| agent-graph/claude | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `crates/workspace-core/src/graph_tests.rs` `claude_hook_turns_ending_with_the_same_reply_each_notify_once` | **Not ported.** Needs a real signed-in agent. Core test only. No live Claude discovery, delivery, draft check or reconnect in GPUI. |
+| agent-graph/codex-daemon | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `apps/server/src/native_delivery.rs` `full_codex_queue_keeps_the_original_head_until_accepted` | **Not ported.** Needs a real signed-in agent. Server unit test only. No live Codex daemon with a preserved draft and reconnect in GPUI. |
+| agent-graph/codex-local | `graph/diagram.rs`, `apps/server/src/native_delivery.rs` | `crates/workspace-core/src/graph_tests.rs` `codex_turns_ending_with_the_same_reply_each_notify_their_turn_completed_wire` | **Not ported.** Needs a real signed-in agent. Core test only. No live Codex session without a daemon notifying Claude in GPUI. |
+| agent-graph/connected-surfaces | `pane_drag.rs`, `tab_preview.rs` `group_wires` | [connected-surfaces.py](e2e/cases/agent-graph/connected-surfaces.py) | Windows and Linux. |
+| agent-graph/cross | `graph/diagram.rs`, `apps/server/src/agent_completion.rs` | `apps/server/src/agent_completion.rs` `daemon_turn_id_survives_a_superseded_tail_and_claude_retains_its_reader` | **Not ported.** Needs a real signed-in agent. Server unit test only. No real Codex and Claude replies in both directions in GPUI. |
+| agent-graph/disconnect-reroutes | `graph/topology.rs`, `graph/visual_edit.rs` | [disconnect-reroutes.py](e2e/cases/agent-graph/disconnect-reroutes.py) | Windows and Linux. |
+| agent-graph/graph | `graph/diagram.rs` `cut_links`, `graph/wire_menu.rs`, `graph/history.rs` | [graph.py](e2e/cases/agent-graph/graph.py) | Windows and Linux. |
+| agent-graph/system-notification | `notifications/system.rs` `finished` | [system-notification.py](e2e/cases/agent-graph/system-notification.py) | Windows and Linux. Real banners and clicks on macOS, Windows and Linux need a manual check. |
+| agent-graph/tab-boundary | `pane_drag.rs`, `apps/server/src/regroup.rs` | [tab-boundary.py](e2e/cases/agent-graph/tab-boundary.py) | Windows and Linux. |
+| configuration/validated-startup-precedence | `launch.rs` `spawn_options`, `crates/client-config/src/config.rs` | [validated-startup-precedence.py](e2e/cases/configuration/validated-startup-precedence.py) | Windows and Linux. |
+| remote-control/local-client | `servers.rs`, `apps/server/src/host_auth.rs` | [local-client.py](e2e/cases/remote-control/local-client.py) | Windows and Linux. |
+| remote-control/local-startup | `launch.rs` `session_connection`, `servers/empty_session.rs` | [local-startup.py](e2e/cases/remote-control/local-startup.py) | Windows and Linux. |
+| media-transport/local-chromium-shared-gpu | `chromium_gpu.rs`, `chromium_gpu/iosurface.rs` | [local-chromium-shared-gpu.py](e2e/cases/media-transport/local-chromium-shared-gpu.py) | Windows and Linux. |
+| media-transport/local-kitty-decode-once | `graphics.rs` `refresh_visible`, `crates/terminal-core/src/images.rs` | [local-kitty-decode-once.py](e2e/cases/media-transport/local-kitty-decode-once.py) | Windows and Linux. |
+| media-transport/tunneled-media-capabilities | `chromium_gpu.rs` `reject_unpainted`, `video.rs` | [tunneled-media-capabilities.py](e2e/cases/media-transport/tunneled-media-capabilities.py) | Windows and Linux. Real SSH, a second computer and a failing GPU import are not covered here. |
+| terminal-protocol/clipboard-and-link-actions | `osc_clipboard.rs` `clipboard_consent_dialog`, `link_menu.rs` `choose_link` | [clipboard-and-link-actions.py](e2e/cases/terminal-protocol/clipboard-and-link-actions.py) | Windows and Linux. Ported from a Windows replay: Windows and its clipboard are not covered. |
+| terminal-protocol/rich-clipboard | `osc_clipboard.rs` `next_chunk`, `crates/platform/src/clipboard.rs` | [rich-clipboard.py](e2e/cases/terminal-protocol/rich-clipboard.py) | Windows and Linux. Ported from a Windows replay: Windows and its clipboard are not covered. |
+| terminal-tools/configured-select-and-links | `terminal.rs` `paint_quick_select`, `link_menu.rs` `patterns` | [configured-select-and-links.py](e2e/cases/terminal-tools/configured-select-and-links.py) | Windows and Linux. |
+| terminal-appearance/palette-opacity-cursor | `terminal.rs` `apply_theme`, `backdrop.rs` | [palette-opacity-cursor.py](e2e/cases/terminal-appearance/palette-opacity-cursor.py) | Windows and Linux. |
+| terminal-appearance/selection-cursor-details | `terminal.rs` `outline_offsets`, `selection.rs` `highlight` | [selection-cursor-details.py](e2e/cases/terminal-appearance/selection-cursor-details.py) | Windows and Linux. |
+| chromium/embedded-input | `browser_input.rs`, `pointer.rs` `begin_right_press` | [embedded-input.py](e2e/cases/chromium/embedded-input.py) | Windows and Linux. |

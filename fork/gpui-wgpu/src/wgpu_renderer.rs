@@ -176,7 +176,6 @@ struct LayerParams {
     texture_size: [f32; 2],
     opacity: f32,
     clip_radius: f32,
-    grid: [f32; 4],
     matte: [f32; 4],
 }
 
@@ -186,7 +185,7 @@ struct LayerParams {
 #[derive(Clone)]
 pub struct WgpuLayer {
     // Retain the original handle for copy-on-write producers.
-    sampling: Option<(gpui::LayerTexture, [f32; 4], [f32; 4])>,
+    sampling: Option<(gpui::LayerTexture, [f32; 4])>,
     texture: std::rc::Rc<wgpu::Texture>,
     view: wgpu::TextureView,
     region: [f32; 4],
@@ -198,18 +197,16 @@ pub struct WgpuLayer {
 impl WgpuLayer {
     pub fn extent(&self) -> [u32; 2] { [self.texture.width(), self.texture.height()] }
 
-    /// Composite premultiplied ink in linear light through a second raster
-    /// grid. `region` and both the grid origin and step are in source texels.
+    /// Composite premultiplied ink in linear light. `region` is in source texels.
     pub fn project_ink(
         source: gpui::LayerTexture,
         region: [f32; 4],
-        grid: [f32; 4],
         background: [f32; 3],
     ) -> gpui::LayerTexture {
         let Some(mut layer) = source.get::<Self>().cloned() else { return source };
         let [r, g, b] = background;
         layer.region = region;
-        layer.sampling = Some((source, grid, [r, g, b, 1.]));
+        layer.sampling = Some((source, [r, g, b, 1.]));
         gpui::LayerTexture::new(layer)
     }
 
@@ -701,6 +698,18 @@ enum RendererState {
     Released,
 }
 
+impl RendererState {
+    /// What frames and layers can be drawn with now.
+    fn drawable(&mut self) -> Option<&mut WgpuRendererCore> {
+        match self {
+            Self::Ready { core, .. } => Some(core),
+            #[cfg(all(windows, feature = "e2e"))]
+            Self::Unconfigured { core } => Some(core),
+            _ => None,
+        }
+    }
+}
+
 pub struct WgpuRenderer {
     /// Shared GPU context for device recovery coordination (unused on WASM).
     #[allow(dead_code)]
@@ -1013,13 +1022,58 @@ impl WgpuRenderer {
 
         let surface_format = surface_config.format;
         let alpha_mode = surface_config.alpha_mode;
-        let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
+        let state = RendererState::Ready { surface, core };
+        let alpha_modes = (transparent_alpha_mode, opaque_alpha_mode);
+        Ok(Self::assemble(gpu_context, context, compositor_gpu, atlas, config, surface_config, alpha_modes, state))
+    }
 
-        Ok(Self {
+    /// Windows gives no swapchain to a desktop that it never displays. Windowless
+    /// tests there draw each frame into a texture instead: the renderer stays
+    /// `Unconfigured`, and `drawable` lets it draw.
+    #[cfg(all(windows, feature = "e2e"))]
+    pub fn offscreen(
+        gpu_context: GpuContext,
+        config: WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+    ) -> anyhow::Result<Self> {
+        let (headless, format) = WgpuContext::new_headless()?;
+        let mut shared = gpu_context.borrow_mut();
+        let context = shared.get_or_insert(headless);
+        let alpha_modes = (wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::Opaque);
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: config.size.width.0.max(1) as u32,
+            height: config.size.height.0.max(1) as u32,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: if config.transparent { alpha_modes.0 } else { alpha_modes.1 },
+            view_formats: vec![],
+        };
+        let atlas = Arc::new(WgpuAtlas::from_context(context));
+        let core = WgpuRendererCore::new(context, atlas.clone(), format, surface_config.alpha_mode);
+        let state = RendererState::Unconfigured { core };
+        Ok(Self::assemble(Some(Rc::clone(&gpu_context)), context, compositor_gpu, atlas, config, surface_config, alpha_modes, state))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        gpu_context: Option<GpuContext>,
+        context: &WgpuContext,
+        compositor_gpu: Option<CompositorGpuHint>,
+        atlas: Arc<WgpuAtlas>,
+        config: WgpuSurfaceConfig,
+        surface_config: wgpu::SurfaceConfiguration,
+        (transparent_alpha_mode, opaque_alpha_mode): (wgpu::CompositeAlphaMode, wgpu::CompositeAlphaMode),
+        state: RendererState,
+    ) -> Self {
+        let max_texture_size = context.device.limits().max_texture_dimension_2d;
+        Self {
             context: gpu_context,
             compositor_gpu,
-            state: RendererState::Ready { surface, core },
+            state,
             surface_config,
             atlas,
             transparent_alpha_mode,
@@ -1046,7 +1100,7 @@ impl WgpuRenderer {
             surface_copies: None,
             surface_linear: None,
             text_contrast: None,
-        })
+        }
     }
 }
 
@@ -1781,7 +1835,7 @@ impl WgpuRenderer {
         // Same premultiplication as the window's frame: either way the
         // texture ends up premultiplied (see the `layers` pipeline).
         let premultiplied_alpha = self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
-        let RendererState::Ready { core, .. } = &mut self.state else {
+        let Some(core) = self.state.drawable() else {
             return None;
         };
         if width == 0 || height == 0 || width > core.max_texture_size || height > core.max_texture_size {
@@ -1842,11 +1896,11 @@ impl WgpuRenderer {
     }
 
     /// Capture the live atlas and scene on this window's device without presenting.
-    #[cfg(all(not(target_family = "wasm"), feature = "test-support"))]
+    #[cfg(all(not(target_family = "wasm"), any(feature = "test-support", feature = "e2e")))]
     pub fn render_to_image(&mut self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
         let layer = self.filter_layer(scene, None, &mut |layer, _| Some(layer.clone()))
             .ok_or_else(|| anyhow::anyhow!("Failed to render window scene"))?;
-        let RendererState::Ready { core, .. } = &self.state else {
+        let Some(core) = self.state.drawable() else {
             anyhow::bail!("Window renderer unavailable");
         };
         let texture = layer.get::<WgpuLayer>().context("Expected a wgpu window layer")?;
@@ -1868,7 +1922,7 @@ impl WgpuRenderer {
         if self.device_lost() {
             return None;
         }
-        let RendererState::Ready { core, .. } = &mut self.state else {
+        let Some(core) = self.state.drawable() else {
             return None;
         };
         let mut commands = LayerCommands {
@@ -1994,6 +2048,19 @@ impl WgpuRenderer {
                 self.unconfigure_surface();
             }
             return false;
+        }
+
+        #[cfg(all(windows, feature = "e2e"))]
+        if matches!(self.state, RendererState::Unconfigured { .. }) {
+            let _on_screen = OnScreen::begin();
+            let drawn = self.filter_layer(scene, None, &mut |layer, _| Some(layer.clone())).is_some();
+            // A swapchain would hold the next frame back until the GPU is ready.
+            if let Some(core) = self.state.drawable() {
+                core.resources.captures.flush(&core.resources.queue);
+                let _ = core.resources.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            self.transient_skip = !drawn;
+            return drawn;
         }
 
         // Bail out early if the surface has been unconfigured (e.g. during
@@ -4203,7 +4270,7 @@ impl WgpuHeadlessRenderer {
     }
 }
 
-#[cfg(all(not(target_family = "wasm"), any(test, feature = "bench-support", feature = "test-support")))]
+#[cfg(all(not(target_family = "wasm"), any(test, feature = "bench-support", feature = "test-support", feature = "e2e")))]
 impl WgpuResources {
     fn read_rgba(&self, texture: &wgpu::Texture) -> anyhow::Result<image::RgbaImage> {
         self.captures.flush(&self.queue);
@@ -5406,7 +5473,7 @@ mod tests {
 
     #[test]
     fn webgl_record_sizes_match_shader_word_strides() {
-        assert_eq!(std::mem::size_of::<LayerParams>(), 28 * 4);
+        assert_eq!(std::mem::size_of::<LayerParams>(), 24 * 4);
         assert_eq!(std::mem::size_of::<Quad>(), 40 * 4);
         assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
         assert_eq!(std::mem::size_of::<PathRasterizationVertex>(), 6 * 4);
@@ -5427,8 +5494,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(LayerParams, texture_size), 64);
         assert_eq!(std::mem::offset_of!(LayerParams, opacity), 72);
         assert_eq!(std::mem::offset_of!(LayerParams, clip_radius), 76);
-        assert_eq!(std::mem::offset_of!(LayerParams, grid), 80);
-        assert_eq!(std::mem::offset_of!(LayerParams, matte), 96);
+        assert_eq!(std::mem::offset_of!(LayerParams, matte), 80);
     }
 
     #[test]
@@ -6083,12 +6149,12 @@ mod tests {
         Ok(())
     }
 
-    /// Manual offscreen GPU readback pressure probe: quantifies what happens when
-    /// a transparent capture mixes Normal translucent quads (pane fill, status-strip
+    /// Manual offscreen GPU readback pressure probe: quantifies what happens when a
+    /// transparent capture mixes Normal translucent quads (pane fill, status-strip
     /// card, 50% white high-gamma cell) with a `QuadComposite::LinearLight` quad
     /// (exited 55% black cover over opaque white). Because `filter_layer` marks any
     /// scene with `has_linear_light()` as a linear-light capture, compares the real
-    /// GPU readback against a Normal-only capture, direct rendering, and Godot's
+    /// GPU readback against a Normal-only capture, direct rendering, and the
     /// analytic HDR 2D linear-light composite across both sRGB-view and sampled
     /// fallback paths.
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -6109,7 +6175,7 @@ mod tests {
             if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1. / 2.4) - 0.055 }
         };
         let byte = |c: f32| (c.clamp(0., 1.) * 255.).round() as u8;
-        let godot_over = |fg: [u8; 3], a: f32, bg: [u8; 3]| -> [u8; 4] {
+        let reference_over = |fg: [u8; 3], a: f32, bg: [u8; 3]| -> [u8; 4] {
             [
                 byte(to_srgb(to_lin(fg[0] as f32 / 255.) * a + to_lin(bg[0] as f32 / 255.) * (1. - a))),
                 byte(to_srgb(to_lin(fg[1] as f32 / 255.) * a + to_lin(bg[1] as f32 / 255.) * (1. - a))),
@@ -6243,7 +6309,7 @@ mod tests {
 
         let mut srgb_view_mixed: Vec<[u8; 4]> = Vec::new();
         let mut max_tile_c_vs_normal = 0u8;
-        let mut max_tile_c_vs_godot = 0u8;
+        let mut max_tile_c_vs_reference = 0u8;
 
         for format in formats {
             renderer.core.linear_format = format;
@@ -6277,19 +6343,19 @@ mod tests {
                     let got_mixed = mixed_img.get_pixel(x, 24).0;
                     let got_direct = direct_img.get_pixel(x, 24).0;
                     let got_normal = normal_img.get_pixel(x, 24).0;
-                    let want_godot = match normal_spec {
-                        Some((fg, a)) => godot_over(fg, a, bg),
-                        None => godot_over([0, 0, 0], EXITED_ALPHA, WHITE),
+                    let want_reference = match normal_spec {
+                        Some((fg, a)) => reference_over(fg, a, bg),
+                        None => reference_over([0, 0, 0], EXITED_ALPHA, WHITE),
                     };
                     let d_normal = rgb_diff(got_mixed, got_normal);
                     let d_direct = rgb_diff(got_mixed, got_direct);
-                    let d_godot = rgb_diff(got_mixed, want_godot);
+                    let d_reference = rgb_diff(got_mixed, want_reference);
                     mode_mixed_samples.push(got_mixed);
 
                     eprintln!(
                         "mixed-capture-pressure mode={mode} bg={bg_name} tile={tile_name}: \
                          mixed_linear={got_mixed:?} normal_capture={got_normal:?} direct={got_direct:?} \
-                         godot={want_godot:?} | d_normal={d_normal} d_direct={d_direct} d_godot={d_godot}"
+                         reference={want_reference:?} | d_normal={d_normal} d_direct={d_direct} d_reference={d_reference}"
                     );
 
                     if normal_spec.is_some() {
@@ -6300,14 +6366,14 @@ mod tests {
                         );
                     } else {
                         assert!(
-                            d_direct <= 2 && d_godot <= 2,
-                            "{mode}/{bg_name}/{tile_name}: LinearLight exited tile drifted: got {got_mixed:?}, direct {got_direct:?}, godot {want_godot:?}",
+                            d_direct <= 2 && d_reference <= 2,
+                            "{mode}/{bg_name}/{tile_name}: LinearLight exited tile drifted: got {got_mixed:?}, direct {got_direct:?}, reference {want_reference:?}",
                         );
                     }
 
                     if tile_name == "white_50_stress" {
                         max_tile_c_vs_normal = max_tile_c_vs_normal.max(d_normal);
-                        max_tile_c_vs_godot = max_tile_c_vs_godot.max(d_godot);
+                        max_tile_c_vs_reference = max_tile_c_vs_reference.max(d_reference);
                     }
                 }
             }
@@ -6326,8 +6392,8 @@ mod tests {
         }
 
         assert!(
-            max_tile_c_vs_normal >= 10 && max_tile_c_vs_godot >= 30,
-            "expected measurable mixed-capture drift on white_50_stress, got d_normal={max_tile_c_vs_normal} d_godot={max_tile_c_vs_godot}",
+            max_tile_c_vs_normal >= 10 && max_tile_c_vs_reference >= 30,
+            "expected measurable mixed-capture drift on white_50_stress, got d_normal={max_tile_c_vs_normal} d_reference={max_tile_c_vs_reference}",
         );
 
         renderer.core.linear_format = view_format;
@@ -7727,9 +7793,9 @@ mod tests {
         Ok(())
     }
 
-    // --- panel backdrop blur: mip chains as Godot's renderers --- //
-    // Expected sigmas: a 1D model of both Godot chains (4.8 texture_storage.cpp
-    // `render_target_copy_to_back_buffer`) read trilinearly at `log2(radius)`.
+    // --- panel backdrop blur: mip chains: a 1D model of both Graffitty chains
+    // (4.8 texture_storage.cpp `render_target_copy_to_back_buffer`) read
+    // trilinearly at `log2(radius)`.
 
     /// Edge spread (sigma, px) of a BlurredBackdrop over a hard vertical edge
     /// at x = 512 in a 1024 x 32 target, with `kernel`'s mip chain.
@@ -7771,11 +7837,11 @@ mod tests {
         Ok(variance.sqrt())
     }
 
-    /// Godot Mobile (Android/iOS) and Forward+ (desktop) blur the same
+    /// Graffitty Mobile (Android/iOS) and Forward+ (desktop) blur the same
     /// `log2(radius)` read by different amounts; each chain must match its own.
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     #[test]
-    fn backdrop_mips_spread_edges_like_godots_renderers() -> anyhow::Result<()> {
+    fn backdrop_mips_spread_edges_like_references_renderers() -> anyhow::Result<()> {
         use crate::wgpu_backdrop::MipKernel;
         assert_eq!(MipKernel::TARGET, MipKernel::Forward, "desktop follows Forward+");
         let mut renderer = WgpuHeadlessRenderer::new()?;
@@ -7786,7 +7852,7 @@ mod tests {
             (MipKernel::Forward, 24., 52.21),
         ] {
             let sigma = backdrop_edge_sigma(&mut renderer, kernel, radius)?;
-            assert!((sigma / model - 1.).abs() < 0.06, "{kernel:?} radius {radius}: sigma {sigma}, Godot model {model}");
+            assert!((sigma / model - 1.).abs() < 0.06, "{kernel:?} radius {radius}: sigma {sigma}, reference model {model}");
         }
         Ok(())
     }
@@ -8674,6 +8740,7 @@ mod tests {
     #[test]
     fn projected_ink_left_support_reaches_past_half_pixel_and_stays_clean_outside() -> anyhow::Result<()> {
         let bg = [0.15_f32, 0.17, 0.20];
+        const EDGE: [u8; 4] = [131, 129, 127, 131];
         let clear = [0u8; 4];
         let mut ink_scene = Scene::default();
         ink_scene.insert_primitive(solid_quad(0., 0., 1., 16., gpui::white()));
@@ -8726,33 +8793,24 @@ mod tests {
                 render_transparent(renderer, &scene, target)
             };
 
-            // 1) Differentiate 0.5px vs >=1px left support on a projected grid:
-            // At origin_x = 10.2 with grid = [0.2, 0, 1, 1], world texel -1 sits at
-            // p = -0.3 (ink_sample = 0.2) and pixel x = 9 (center 9.5, 0.7px left of
-            // origin_x) blends weight 0.6 -> light = 0.12 -> premultiplied [77, 75, 72, 77].
-            let projected_grid = [0.2, 0., 1., 1.];
-            let half_pad = WgpuLayer::project_ink(source.clone(), [-0.5, 0., 16.5, 16.], projected_grid, bg);
-            let frame_half = render_layer(&mut renderer, 10.2, 0.5, half_pad, device_size(32, 16))?;
-            assert_eq!(frame_half.get_pixel(9, 8).0, clear, "0.5px left pad still clips 0.7px-left projected ink");
+            // 1) The ink starts at x = 10.7. Pixel 10 (p = -0.2) reaches 0.3 past the
+            // first texel, where Catmull-Rom weighs it 0.2895.
+            let ink = WgpuLayer::project_ink(source.clone(), [-0.5, 0., 16.5, 16.], bg);
+            let frame = render_layer(&mut renderer, 10.7, 0.5, ink, device_size(32, 16))?;
+            assert_pixel(&frame, 10, 8, EDGE);
+            assert_eq!(frame.get_pixel(9, 8).0, clear);
 
-            let full_pad = WgpuLayer::project_ink(source.clone(), [-1.5, 0., 17.5, 16.], projected_grid, bg);
-            let frame_full = render_layer(&mut renderer, 10.2, 1.5, full_pad.clone(), device_size(32, 16))?;
-            assert_pixel(&frame_full, 9, 8, [77, 75, 72, 77]);
-            assert_eq!(frame_full.get_pixel(8, 8).0, clear, "pixel beyond filter support stays transparent");
+            // 2) Wider bounds add nothing: past half a texel the support is empty.
+            let wide = WgpuLayer::project_ink(source.clone(), [-1.5, 0., 17.5, 16.], bg);
+            let frame_wide = render_layer(&mut renderer, 10.7, 1.5, wide.clone(), device_size(32, 16))?;
+            assert_pixel(&frame_wide, 10, 8, EDGE);
+            assert_eq!(frame_wide.get_pixel(9, 8).0, clear, "zero-ink negative-UV sample must not leak matte");
 
-            // 2) Single-bilinear 0.5px support (aligned grid = 0): origin_x = 10.7,
-            // pixel x = 10 (center 10.5, p = -0.2) blends weight 0.3 -> [134, 132, 130, 134].
-            let single = WgpuLayer::project_ink(source.clone(), [-0.5, 0., 16.5, 16.], [0.; 4], bg);
-            let frame_single = render_layer(&mut renderer, 10.7, 0.5, single, device_size(32, 16))?;
-            assert_pixel(&frame_single, 10, 8, [134, 132, 130, 134]);
-            assert_eq!(frame_single.get_pixel(9, 8).0, clear);
-
-            // 3) Clean outside transparent sample inside the negative-UV apron:
-            // grid = [-0.1, 0, 1, 1] places world texel -1 at p = -0.6 (< -0.5 -> zero ink),
-            // while pixel x = 9 is rasterized inside bounds [8.7..26.2]. Must stay exact zero.
-            let zero_apron = WgpuLayer::project_ink(source.clone(), [-1.5, 0., 17.5, 16.], [-0.1, 0., 1., 1.], bg);
-            let frame_zero = render_layer(&mut renderer, 10.2, 1.5, zero_apron, device_size(32, 16))?;
-            assert_eq!(frame_zero.get_pixel(9, 8).0, clear, "zero-ink negative-UV sample must not leak matte");
+            // 3) On the texel grid, ink is copied as it is.
+            let frame_exact = render_layer(&mut renderer, 10., 1.5, wide.clone(), device_size(32, 16))?;
+            assert_pixel(&frame_exact, 10, 8, [255; 4]);
+            assert_eq!(frame_exact.get_pixel(9, 8).0, clear);
+            assert_eq!(frame_exact.get_pixel(11, 8).0, clear);
 
             // 4) Non-projected shrunk layer still discards negative UV past the texture edge.
             let mut shrunk = source.get::<WgpuLayer>().cloned().unwrap();
@@ -8762,12 +8820,12 @@ mod tests {
 
             // 5) Non-zero surface content_origin (Android/mobile) shifts the left-support column cleanly.
             renderer.core.content_origin = [4, 2];
-            let frame_shifted = render_layer(&mut renderer, 10.2, 1.5, full_pad, device_size(36, 20));
+            let frame_shifted = render_layer(&mut renderer, 10.7, 1.5, wide, device_size(36, 20));
             renderer.core.content_origin = [0, 0];
             let frame_shifted = frame_shifted?;
-            assert_pixel(&frame_shifted, 13, 10, [77, 75, 72, 77]);
+            assert_pixel(&frame_shifted, 14, 10, EDGE);
             assert_eq!(frame_shifted.get_pixel(9, 8).0, clear);
-            assert_eq!(frame_shifted.get_pixel(12, 10).0, clear);
+            assert_eq!(frame_shifted.get_pixel(13, 10).0, clear);
         }
         Ok(())
     }
@@ -8837,7 +8895,6 @@ mod tests {
             let ink_a = WgpuLayer::project_ink(
                 source_a.clone(),
                 [8., 0., 8., 16.],
-                [0.; 4],
                 [0., 0., 0.],
             );
             assert!(Rc::ptr_eq(

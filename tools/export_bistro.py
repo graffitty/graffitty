@@ -45,7 +45,7 @@ BISTRO_POSE = {
 }
 POSE_KEYS = ("eye", "target", "fov_y", "near", "far")
 SURFACE_SCRIPT = "res://scenes/TerminalSurface3D.gd"
-# Godot defaults for properties a node leaves unset.
+# Scene defaults for properties a node leaves unset.
 CAMERA_DEFAULTS = {"fov": 75.0, "keep_aspect": 1, "near": 0.05, "far": 4000.0}
 IDENTITY = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.0, 0.0, 0.0)
 
@@ -56,7 +56,7 @@ def _numbers(value):
 
 
 def _node_transform(props):
-    """Local (rows, origin). Godot writes Transform3D basis row-major, then origin."""
+    """Local (rows, origin). The scene stores Transform3D basis row-major, then origin."""
     for key in ("rotation", "rotation_degrees", "quaternion", "basis", "scale"):
         if key in props:
             raise ValueError(f"unsupported node property {key!r}; save the transform instead")
@@ -104,7 +104,7 @@ def _cross(a, b):
 
 def _roll_degrees(direction, up):
     """Angle between the authored camera up and +Y, both projected off `direction`
-    (Godot looking_at(target, up) versus GPUI's looking_at(target, Y))."""
+    (looking_at(target, up) versus the app's looking_at(target, Y))."""
     forward = _normalized(direction)
     if abs(forward[1]) > 0.999:
         raise ValueError("view looks straight up or down; GPUI would pick another up axis")
@@ -118,7 +118,7 @@ def _roll_degrees(direction, up):
 
 
 def parse_scene(text):
-    """Godot .tscn nodes in file order: name, type, path, parent path, properties."""
+    """Scene nodes in file order: name, type, path, parent path, properties."""
     ext, nodes, props = {}, [], None
     for line in text.splitlines():
         if line.startswith("["):
@@ -142,9 +142,9 @@ def parse_scene(text):
 
 
 def destination_surfaces(text):
-    """[(surface_id, authored camera view)] for each TerminalSurface3D in Godot visit order.
+    """[(surface_id, authored camera view)] for each TerminalSurface3D in visit order.
 
-    Matches TerminalWorld3D: with front_facing_views (the default) the eye moves
+    With front_facing_views (the default) the eye moves
     onto the screen normal at its depth and looks at the screen centre.
     fov_x is the ViewPose fov in radians; keep_aspect must be KEEP_WIDTH.
     """
@@ -207,7 +207,7 @@ def destination_surfaces(text):
 
 
 def destination_views(text):
-    """authored camera views for each TerminalSurface3D, in Godot visit order."""
+    """authored camera views for each TerminalSurface3D, in visit order."""
     return [view for _, view in destination_surfaces(text)]
 
 
@@ -340,7 +340,7 @@ def export_mesh(SRC, OUT):
     ]
     order = ["Cafe"] + sorted(n for n in chunks if n != "Cafe")
     assert len(order) == 8 and chunks["Cafe"]["resolution"] == 2048
-    # BistroBaked.gd grading per chunk: linear RGB carries baked_light_gain,
+    # Grading per chunk: linear RGB carries baked_light_gain,
     # alpha carries shadow_fill. The unused slot stays zero.
     GAIN = {"Cafe": 0.5}
     EXTERIOR_GAIN = 0.65  # interior/exterior_baked_light_gain

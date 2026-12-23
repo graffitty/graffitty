@@ -1,4 +1,4 @@
-//! App notices Godot posts outside the history's own events: remote access
+//! App notices Graffitty posts outside the history's own events: remote access
 //! that could not start, and Chromium stops, page crashes and failed restarts.
 use super::*;
 
@@ -146,7 +146,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn view_save_failures_name_storage_faults_like_godot() {
+    fn view_save_failures_name_storage_faults_like_reference() {
         let full = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull));
         let (title, body) = super::view_save_text(&full, str::to_owned);
         assert_eq!((title, body.as_str()), ("Storage full", "Free space on this device so Graffitty can save your workspace view."));
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_access_failures_read_like_godot() {
+    fn remote_access_failures_read_like_reference() {
         let label = |s: &str| s.to_owned();
         let taken = json!({"holder": "program", "address": "0.0.0.0:8443", "name": "nginx", "pid": 42});
         assert_eq!(super::unavailable_text(&taken, label), "0.0.0.0:8443 is in use by nginx (process 42).");

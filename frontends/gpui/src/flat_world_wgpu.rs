@@ -1164,7 +1164,7 @@ mod gpu_tests {
         assert_eq!(pixel(&srgb_gap, 64, 56, 16), gap, "sRGB gap stays empty under gloss");
     }
 
-    /// Mirrors `world_foreground_clip_smoke.gd` on wgpu: when the wall viewport
+    /// World foreground clip on wgpu: when the wall viewport
     /// starts below the top tab-bar quarter, both premul-sRGB and linear-light
     /// passes (including the 4-level DoF pyramid and extreme leans) sample only
     /// the clipped body without leaking tab-bar pixels and leave regions outside

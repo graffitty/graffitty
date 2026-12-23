@@ -1,6 +1,6 @@
-//! Godot's PowerMonitor and TerminalHost power worlds: with `[power]`
-//! enabled, a new window opens in the battery or external-power world, and
-//! (with `follow_changes`) every window switches when the source changes.
+//! PowerMonitor and TerminalHost power worlds: with `[power]` enabled, a
+//! new window opens in the battery or external-power world, and (with
+//! `follow_changes`) every window switches when the source changes.
 use super::*;
 use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
@@ -52,7 +52,7 @@ fn parse(line: &str) -> Option<Option<bool>> {
 /// Resolve power settings through the same world list as the menu.
 pub(super) fn world_for(settings: &graffitty_client_config::config::Settings, on_battery: bool) -> Option<framing::World> {
     let power = settings.power.as_ref().filter(|p| p.enabled == Some(true))?;
-    // Godot's PowerSettings defaults: battery_world = "flat-2d", external_world = "flat-3d".
+    // PowerSettings defaults: battery_world = "flat-2d", external_world = "flat-3d".
     let path = if on_battery {
         power.battery_world.as_deref().unwrap_or("flat-2d")
     } else {
@@ -116,22 +116,34 @@ pub(super) fn stop(cx: &mut App) {
     }
 }
 
+/// The source to switch to: only a known one that differs from the last state.
+fn new_source(before: Option<bool>, now: Option<bool>) -> Option<bool> {
+    now.filter(|now| before != Some(*now))
+}
+
+/// The world an open window switches to, unless its settings keep the world
+/// or that world failed to load twice.
+fn world_after_change(
+    settings: &graffitty_client_config::config::Settings,
+    on_battery: bool,
+    state_file: Option<&std::path::Path>,
+) -> Option<framing::World> {
+    settings.power.as_ref().filter(|p| p.follow_changes != Some(false))?;
+    world_for(settings, on_battery).filter(|world| !state_file.is_some_and(|file|
+        graffitty_client_config::world_startup::blocked(file, &world.selection_path())))
+}
+
 /// PowerMonitor.source_changed: a new known source switches each window
 /// that follows changes; repeated or unknown states change nothing.
 fn changed(state: Option<bool>, cx: &mut App) {
     let before = cx.try_global::<Power>().and_then(|p| p.0);
     cx.set_global(Power(state));
-    let Some(on_battery) = state.filter(|now| before != Some(*now)) else { return };
+    let Some(on_battery) = new_source(before, state) else { return };
     for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()) {
         let _ = handle.update(cx, |ui, window, cx| {
-            let follow = ui.settings.settings.power.as_ref().is_some_and(|p| p.follow_changes != Some(false));
-            if let Some(world) = world_for(&ui.settings.settings, on_battery).filter(|_| follow) {
+            let state_file = super::world_state_file(cx);
+            if let Some(world) = world_after_change(&ui.settings.settings, on_battery, state_file.as_deref()) {
                 // Automatic switches must not overwrite the user's menu choice.
-                if super::world_state_file(cx).is_some_and(|file|
-                    graffitty_client_config::world_startup::blocked(&file, &world.selection_path()))
-                {
-                    return;
-                }
                 ui.world = world;
                 ui.apply_world_settings();
                 ui.sync_active_view_menu(window, cx);
@@ -143,7 +155,53 @@ fn changed(state: Option<bool>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{new_source, parse, world_after_change, world_for};
+
+    fn settings(text: &str) -> graffitty_client_config::config::Settings {
+        let path = std::path::Path::new("/config/client.toml");
+        let document = graffitty_client_config::config::parse(text, path, &Default::default()).unwrap();
+        graffitty_client_config::config::resolve_documents(vec![document], graffitty_client_config::bindings::Platform::Macos).unwrap().settings
+    }
+
+    #[test]
+    fn the_world_switches_once_per_new_source() {
+        let mut state = None;
+        let mut switches = Vec::new();
+        for now in [Some(true), Some(true), None, None, Some(false), Some(false), Some(true)] {
+            switches.extend(new_source(state, now));
+            state = now;
+        }
+        assert_eq!(switches, [true, false, true], "repeats and an unknown source switch nothing");
+    }
+
+    #[test]
+    fn a_window_follows_the_source_only_when_its_settings_say_so() {
+        let world = |text: &str, on_battery| world_after_change(&settings(text), on_battery, None).map(|w| w.path().to_owned());
+        assert_eq!(world("[power]\nenabled = true", true).as_deref(), Some("flat-2d"));
+        assert_eq!(world("[power]\nenabled = true", false).as_deref(), Some("flat-3d"));
+        let swapped = "[power]\nenabled = true\nbattery_world = \"flat-3d\"\nexternal_world = \"flat-2d\"";
+        assert_eq!(world(swapped, true).as_deref(), Some("flat-3d"));
+        for off in ["", "[power]\nenabled = false", "[power]\nbattery_world = \"flat-2d\""] {
+            assert_eq!(world(off, true), None, "{off:?}");
+        }
+        let startup_only = "[power]\nenabled = true\nfollow_changes = false";
+        assert_eq!(world(startup_only, true), None);
+        assert!(world_for(&settings(startup_only), true).is_some(), "a new window still starts in the power world");
+    }
+
+    #[test]
+    fn a_world_that_failed_to_load_twice_is_not_switched_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("world-startup.json");
+        let on = settings("[power]\nenabled = true");
+        let world = world_for(&on, true).unwrap();
+        let state = |attempts: u32| serde_json::json!({"loading": world.selection_path(), "attempts": attempts}).to_string();
+        std::fs::write(&file, state(1)).unwrap();
+        assert!(world_after_change(&on, true, Some(&file)).is_some());
+        std::fs::write(&file, state(2)).unwrap();
+        assert!(world_after_change(&on, true, Some(&file)).is_none());
+        assert!(world_after_change(&on, false, Some(&file)).is_some(), "the other world still loads");
+    }
 
     #[test]
     fn only_an_available_source_is_known() {

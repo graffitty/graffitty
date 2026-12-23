@@ -1,4 +1,4 @@
-// Covered panes use the rotated 5x5 kernel from tile_defocus.gdshaderinc.
+// Covered panes use the rotated 5x5 kernel from tile_defocus.
 //
 // At radius 0, opacity 1 and no tint this pass returns every texel unchanged,
 // so the first filtered frame of Expand or typing depth matches the directly
@@ -62,10 +62,11 @@ fn approx_light(s: vec4<f32>) -> vec3<f32> {
     return approx_decode(s.rgb / max(s.a, 0.00001)) * s.a;
 }
 
-// Display capture only. GPUI later draws the premultiplied display tint `t`
-// in display space: final = t + (1 - t.a) * out. Godot composites it in linear
-// light. Return the straight colour that makes an opaque glass pixel land on
-// Godot's result; the caller premultiplies it, so transparent texels stay 0.
+// Display capture only. GPUI later draws the premultiplied display tint `t` in
+// display space: final = t + (1 - t.a) * out. The glass must look composited in
+// linear light. Return the straight colour that makes an opaque glass pixel
+// land on that result; the caller premultiplies it, so transparent texels stay
+// 0.
 fn under_tint(glass: vec3<f32>) -> vec3<f32> {
     let t = params.tint;
     let transmission = max(1.0 - t.a, 0.0001);
@@ -114,7 +115,7 @@ fn layer_ink(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     var filtered: vec4<f32>;
     if (linear_capture()) {
         // GPUI composites this layer and the linear-light pane fill over it
-        // in linear light, as Godot does: no tint compensation.
+        // in linear light: no tint compensation.
         filtered = vec4<f32>(encode(glass), alpha);
     } else {
         filtered = vec4<f32>(under_tint(glass / max(alpha, 0.00001)) * alpha, alpha);

@@ -66,7 +66,7 @@ Extract the SDK, then:
 CEF_ROOT=/absolute/path/to/graffitty-linux-x64 bash apps/server/chromium/build-linux.sh
 ```
 
-The host and Godot extension need Vulkan headers and libraries. `VULKAN_HEADERS` can point to a separate Vulkan-Headers `include` directory.
+The host needs Vulkan headers and libraries. `VULKAN_HEADERS` can point to a separate Vulkan-Headers `include` directory.
 
 Build the server's pinned FFmpeg with `python3 tools/build_chromium_video.py`.
 The Linux recipe includes NVENC and VA-API. CUDA is optional at runtime.

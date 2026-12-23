@@ -1,0 +1,4 @@
+name = "tab-close-touch"
+goal = "Touch tab closes retain widths for two seconds, then expand smoothly."
+instructions = "../tabs-and-panes/tab-strip-layout.md"
+verify = "visual_continuity"

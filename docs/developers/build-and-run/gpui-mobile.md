@@ -1,8 +1,6 @@
 # Graffitty mobile clients
 
-From 0.0.16, Graffitty uses GPUI on Android and iOS. All profiles use
-`com.graffitty.client`. Run a Graffitty server on a separate computer.
-The regression app, Graffitty Godot, uses `com.graffitty.client.godot`.
+Build the Android and iOS apps here. Run a Graffitty server on a separate computer.
 
 Android builds target API 36 and support API 28 and later. Both profiles use `com.graffitty.client`. The Java activity
 stays in the `com.graffitty.gpui` namespace. Check the installed client's signing
@@ -36,8 +34,8 @@ adb -s emulator-5554 install --no-incremental -r build/gpui-mobile/graffitty-gpu
 ```
 
 The app opens on the server list shared with the desktop Servers window
-(`frontends/gpui/src/servers.rs`, phone layout in `servers/home.rs`), laid out
-like the Godot client's: touch logo, server cards, "+ Add server", and
+(`frontends/gpui/src/servers.rs`, phone layout in `servers/home.rs`), with
+a touch logo, server cards, "+ Add server", and
 Connection / Settings tabs. Each connected server has its own window; it
 slides in from the right over the list, and back out on Android Back or the
 iOS `‹` (UI-09; `frontends/gpui/src/remote_swipe.rs`, the shared
@@ -52,12 +50,12 @@ iOS `‹` (UI-09; `frontends/gpui/src/remote_swipe.rs`, the shared
 
 ### Menus and Back
 
-Phones have no menu bar, so the workspace adds Godot's navigation
+Phones have no menu bar, so the workspace adds its own navigation
 (`frontends/gpui/src/main_menu.rs`; UI-02, UI-05 and UI-09 in
 `tests/e2e/controls.md`):
 
-- **`⋯`** pill, at the top left below the tab strip: tap widens it into Godot's
-  icon bar (MobileMenu): Shell, Edit, View, Sessions, Help (the menus
+- **`⋯`** pill, at the top left below the tab strip: tap widens it into an
+  icon bar: Shell, Edit, View, Sessions, Help (the menus
   `checkpoints.rs` builds) and `⌃` to fold it.
   - An icon opens its menu below it; another icon switches in one tap.
   - Submenus open in place with a **Back** row; menus are at most 320 pt
@@ -88,16 +86,16 @@ in `servers.rs`, `restore_last` in `servers/home.rs`):
 - SSH servers wait for a tap, since their password is typed each time.
 
 The four most recent servers' addresses are kept in `remote-views.json`
-(`recent_connections`, as in Godot's `RemoteViewState`); passwords never are.
+(`recent_connections`); passwords never are.
 
-Connecting from the list (Godot's rules, `entry_on_connect`):
+Connecting from the list (`entry_on_connect`):
 
 - A connected card does nothing when tapped; **Touch to start** opens it.
 - One server signing in leaves the list open; the last saved server to
   connect opens the first one.
 - **Connect all** opens the first workspace ready.
 
-The Settings tab matches Godot's:
+The Settings tab has:
 
 - **Font cache** line and **Clear font cache**. Terminals draw with the bundled
   JetBrains Mono until all the server's faces are ready (bundled, cached or
@@ -113,14 +111,14 @@ The Settings tab matches Godot's:
     `frontends/gpui/src/dictation/preview.rs`).
   - No usable key (server off or keyless, none on the device): the bar says
     so and, once the microphone is left alone, this dialog opens on the home
-    screen with Godot's reason. Closing it returns to the workspace.
+    screen with the reason. Closing it returns to the workspace.
   - Hold-to-talk calls: see the table at the top of `dictation.rs`.
 
 ### Floating panels
 
 Undocked panels (Agents, Sessions, Resource Monitor, …) float **inside** the
 server's window, since only the top window draws (UI-07 to UI-09;
-`frontends/gpui/src/dock/inline.rs`, Godot's embedded `DockableWindow`):
+`frontends/gpui/src/dock/inline.rs`):
 
 - Long-press a docked title, then drag away from the edges: the panel floats
   under the finger. Desktops without touch controls still open a window.
@@ -188,15 +186,14 @@ server's window, since only the top window draws (UI-07 to UI-09;
 - Android: `fork/gpui-mobile/src/android/graffitty.rs` connects the screen to
   gpui-mobile's NativeActivity loop (`android/jni.rs`) and to
   `GraffittyActivity`.
-- iOS typing (IN-11): the view adopts `UITextInput` with the Godot shim's
-  rules (`ios_terminal_ime.m`). Marked text and the open Hangul syllable show
+- iOS typing (IN-11): the view adopts `UITextInput`. Marked text and the open Hangul syllable show
   as GPUI marked text and are sent once final. Hardware arrows, Esc, Tab,
   function keys and Ctrl/Cmd chords go to GPUI as keys, except while text is
   marked; Ctrl+Space stays with iPadOS. With a hardware keyboard the view
   takes focus back within half a second. Autocorrect, capitals and smart
   punctuation are off.
-- Android typing goes through the Godot client's composing editor
-  (`frontends/godot/android/src/com/graffitty/input/TerminalIme.java`), hosted
+- Android typing goes through a composing editor
+  (`frontends/gpui/android/src/com/graffitty/input/TerminalIme.java`), hosted
   by `frontends/gpui/android/src/com/graffitty/gpui/GraffittyActivity.java`.
   Korean syllables and SwiftKey words arrive as composition (marked text);
   the build compiles both into `classes.dex`. Keyboard images and SwiftKey's
@@ -211,7 +208,7 @@ server's window, since only the top window draws (UI-07 to UI-09;
     suggestions or learning.
   - Fields keep real marked text (`Field::mark` / `Field::commit`), so `한`
     stays one syllable.
-- Android keyboard lifecycle, Godot parity:
+- Android keyboard lifecycle:
   - Dismissing the keyboard closes the editor and clears the preview, so the
     next tap on a terminal reopens it.
   - The floating keyboard button opens or closes the keyboard
@@ -231,13 +228,13 @@ server's window, since only the top window draws (UI-07 to UI-09;
 <details>
 <summary>Gestures</summary>
 
-On the workspace, touches go to Godot's recognizer (`crates/scene-core/src/touch.rs`,
-routed by `frontends/gpui/src/direct_touch.rs` like Godot's `MobilePointer.gd`):
+On the workspace, touches go to the shared recognizer (`crates/scene-core/src/touch.rs`,
+routed by `frontends/gpui/src/direct_touch.rs`):
 
 | Touch on the workspace | Result |
 | --- | --- |
 | Tap / double tap | Left click (click count 1, 2); a tap on a terminal raises the keyboard once no second tap follows within 300 ms, so a double tap selects with the keyboard down |
-| Lift after a touch selection | Shows a copy pill and accent handles, as Godot's `TouchSelection.gd` ([UI-15](../../../tests/e2e/controls.md), `frontends/gpui/src/touch_selection.rs`): the translucent pill sits clear of the selection beside the end last moved, copies and clears without the keyboard, and returns 150 ms after a scroll stops; a handle moves its end and scrolls at the top or bottom edge |
+| Lift after a touch selection | Shows a copy pill and accent handles ([UI-15](../../../tests/e2e/controls.md), `frontends/gpui/src/touch_selection.rs`): the translucent pill sits clear of the selection beside the end last moved, copies and clears without the keyboard, and returns 150 ms after a scroll stops; a handle moves its end and scrolls at the top or bottom edge |
 | One-finger drag on a terminal | Scrolls it, with momentum after a fling. With View → Terminal Touch Scrolling → Three Fingers (`[touch] scroll_fingers = 3`), or Shift on the strip, it selects instead and leaves the keyboard down |
 | Three-finger vertical drag | Scrolls |
 | One-finger drag elsewhere | Pans the workspace |
@@ -251,7 +248,7 @@ Chrome (tab bar, docks, menus) keeps GPUI's own recognizer
 press then drag drags.
 
 Floating buttons and strip keys act at touch-down, so they read raw contacts
-(`frontends/gpui/src/touch.rs`, Godot's `FloatingButtons.gd`, `TouchKeyBar.gd`):
+(`frontends/gpui/src/touch.rs`):
 
 | Touch | Result |
 | --- | --- |
@@ -268,10 +265,9 @@ Floating buttons and strip keys act at touch-down, so they read raw contacts
 | Strip key | Pressed at touch-down; acts on lift inside the key |
 | Strip key on a glide | Only stops the glide (`TouchEvent::braking`); no key, arrows included |
 | Strip arrow | Sends at touch-down, repeats after 450 ms (80 ms down to 20 ms) |
-| Strip: move over 8 px | Slides the strip (the recognizer keeps that finger for the glide); no key. Its left end reaches mid-screen, even when every key fits (Godot's `strip_range`) |
+| Strip: move over 8 px | Slides the strip (the recognizer keeps that finger for the glide); no key. Its left end reaches mid-screen, even when every key fits |
 
-Buzzes come from `Window::haptic` (Godot's `vibrate_handheld(25)`; also a
-server card lifting to reorder). Android calls the activity's `gpuiHaptic`
+Buzzes come from `Window::haptic` (also for a server card lifting to reorder). Android calls the activity's `gpuiHaptic`
 (`View.performHapticFeedback`, no VIBRATE permission); iOS plays a medium
 `UIImpactFeedbackGenerator`; desktops do nothing.
 
@@ -289,22 +285,21 @@ history, graph delivery details) selects by touch
 
 The hold reads raw contacts beside the chrome recognizer and takes the finger
 just before its 450 ms long press, so there is one hold, not two. GPUI has no
-native selectable view: there are no system handles or toolbar, unlike
-Godot's Android `NativeSelectableText`.
+native selectable view: there are no system handles or toolbar.
 
-Button positions follow Godot's `FloatingButtons.gd` (UI-03, UI-04, UI-10 in
+Button positions (UI-03, UI-04, UI-10 in
 `tests/e2e/controls.md`):
 
 - **One layout per screen profile**: the oriented device screen size, so
   cover/inner screens × portrait/landscape each keep their own
-  (scene-core `floating_profile`, as `FloatingLayoutProfile.gd`). New
+  (scene-core `floating_profile`). New
   profiles start from the defaults.
   Rotating or folding mid-drag cancels the drag.
 - **Saved against the whole screen**, never the area above the keyboard. The
   keyboard only pushes buttons up; closing it returns them home. A drag over
   the keyboard is saved where it was dropped on the full screen.
 - **Grouping**: nearby buttons on one edge move together; other groups never
-  overlap when space permits. Both frontends use `scene-core/src/floating_buttons.rs`.
+  overlap when space permits. See `scene-core/src/floating_buttons.rs`.
 - When the key strip is visible and the viewport is under 220 pt tall,
   Graffitty hides the tab bar and the `⋯` pill to leave room for the terminal.
 - Saved by screen profile in the app’s config directory using `touch-buttons.json` as the base name

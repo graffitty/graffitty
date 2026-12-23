@@ -1,5 +1,5 @@
 // Keep Chromium's commands and website context-menu semantics, but let the
-// owning Godot pane display the menu in its own coordinate system. Chromium's
+// owning pane display the menu in its own coordinate system. Chromium's
 // ui/menus/cocoa/text_services_context_menu.h owns these IDs.
 //
 // They belong to the Cocoa submenu delegate, not RenderViewContextMenu.

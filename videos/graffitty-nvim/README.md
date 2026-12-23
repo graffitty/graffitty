@@ -14,29 +14,45 @@ Panes are named with Rename Pane after the README's `.N` pane numbers, so each
 header shows the count that reaches it. The video shows each `2-`, `2_` and `23-`
 with the main demo's keycaps (`../main-demo/composition/keycaps`).
 
+In the tabs scene, `.1` and `.2` share the top row and `.3` has the row below:
+pane numbers go left to right, row by row.
+
 ## Record
 
-Recording uses the main demo's private server, Movie Maker and human typing
-schedules. Neovim panes run on the host, where graffitty.nvim reaches `gft`.
-IPython, bash and the tab-2 shells run in a Podman image built from the effects
-recording image. The Fyler scene's zsh also runs on the host, because it opens
-the paths Fyler sends. Plugins install from GitHub before filming: graffitty.nvim
-and Fyler at pinned commits, configured as in the graffitty.nvim README.
-
 ```sh
-python3 videos/graffitty-nvim/recording/record.py --build-image \
-  --output videos/graffitty-nvim/assets/takes/NAME
+python3 tests/gpui/e2e/build.py   # Once, and after changing the app
+uv run videos/graffitty-nvim/recording/record.py --output build/graffitty-nvim-demo/takes/NAME
 ```
 
-`--build-image` rebuilds the effects image and `localhost/graffitty-nvim-demo:1`;
-omit it once they exist. `--scene ipython|bash|neovim|fyler|tabs` rehearses one
-scene. The fixture is created at `/Users/Shared/gft/demo`; the recorder refuses
-to run if that path exists and removes it afterwards, keeping a copy in the take.
-The default Podman connection is `podman-machine-default`.
+Nothing opens on screen. Needs a Mac with Neovim, uv, Git and FFmpeg with
+libsvtav1. `--scene ipython|bash|neovim|fyler|tabs` rehearses one scene.
+
+- The app, server and shells are private. The demo project is created at
+  `/Users/Shared/gft/demo` and removed afterwards. The recorder refuses to run
+  if `/Users/Shared/gft` exists.
+- The first run downloads the plugins, IPython and zsh highlighting into
+  `build/graffitty-nvim-demo/`, all at pinned versions except tokyonight,
+  web-devicons and lazy.nvim.
+- Film while the Mac is otherwise idle. `repeated_frames` in `capture.json`
+  counts pictures that came too late; near zero is smooth.
+
+<details><summary>How the film keeps natural speed</summary>
+
+`videos/shared/gpui_take.py` drives the app with the end-to-end test harness.
+Input and the app's animation clock run three times slower while filming, and
+the video plays both at 1×. Shell programs run at real speed, so only their
+output can appear sooner than in life.
+
+</details>
 
 ## Render
 
+Render your take, or restore the saved ones first. The title font comes from
+the main demo's assets:
+
 ```sh
+dvc pull videos/main-demo/assets.dvc
+dvc pull videos/graffitty-nvim/assets.dvc
 python3 videos/graffitty-nvim/composition/render.py videos/graffitty-nvim/assets/takes/NAME
 ```
 
@@ -45,12 +61,14 @@ for GitHub uploads, a 960-pixel GIF and a JSON report. Titles use the main demo'
 Open Sans style. The window is larger than in the main demo and the terminal font
 is 18, so code stays readable at README size.
 
-The recorder keeps the terminal sheet flat and the camera still during typing,
+The takes keep the terminal sheet flat and the camera still during typing,
 so code remains readable and unchanged regions compress well in the README GIF.
 After reviewing the outputs, copy `graffitty-nvim-demo.gif` to `docs/demo.gif`
 in the graffitty.nvim checkout; its README references that local asset.
 
-Source footage and capture evidence are tracked by `assets.dvc`. After recording:
+Source footage and capture evidence are tracked by `assets.dvc`. The current take is
+`gpui-20261223`. To keep a new take,
+pull the saved ones first, copy it into `assets/takes/`, then:
 
 ```sh
 dvc add videos/graffitty-nvim/assets

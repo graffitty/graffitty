@@ -194,7 +194,7 @@ fn to_device_position(unit_vertex: vec2<f32>, bounds: Bounds) -> vec4<f32> {
 
 fn to_device_position_transformed(unit_vertex: vec2<f32>, bounds: Bounds, transform: TransformationMatrix) -> vec4<f32> {
     let position = unit_vertex * vec2<f32>(bounds.size) + bounds.origin;
-    //Note: Rust side stores it as row-major, so transposing here
+    // Note: Rust side stores it as row-major, so transposing here
     let transformed = transpose(transform.rotation_scale) * position + transform.translation;
     return to_device_position_impl(transformed);
 }
@@ -1021,10 +1021,10 @@ fn backdrop_rounded_coverage(quad: Quad, pos: vec4<f32>, sf: f32, w: f32, h: f32
     return clamp(r + 0.5 - d, 0.0, 1.0);
 }
 
-// Godot's panel_backdrop.gdshader over a copy of the target and its mips
-// (group 2), as gpui-apple's dock_backdrop_fragment. Unblended: the result
-// replaces the pixel, mixed by the quad's coverage (`colors[0].percentage`),
-// optionally multiplied by GPU rounded-corner coverage when `colors[0].color.h > 0`.
+// panel_backdrop over a copy of the target and its mips (group 2), as gpui-apple's
+// dock_backdrop_fragment. Unblended: the result replaces the pixel, mixed by the
+// quad's coverage (`colors[0].percentage`), optionally multiplied by GPU
+// rounded-corner coverage when `colors[0].color.h > 0`.
 @fragment
 fn fs_backdrop(input: QuadVarying) -> @location(0) vec4<f32> {
     if (any(input.clip_distances < vec4<f32>(0.0))) {
@@ -1057,10 +1057,9 @@ fn fs_backdrop(input: QuadVarying) -> @location(0) vec4<f32> {
         let size = vec2<f32>(rect.color.l, rect.percentage);
         let edge = min(local, size - local);
         let radius = background.gradient_angle_or_pattern_height;
-        // Panel glass edge (same as gpui-apple's dock_backdrop_fragment and
-        // Godot's panel_backdrop.gdshader). Within half the shorter side, so
-        // opposite bevels never meet; depth <= 0.425 * width keeps the sample
-        // position monotonic (no folding).
+        // Panel glass edge. Within half the shorter side, so opposite bevels
+        // never meet; depth <= 0.425 * width keeps the sample position
+        // monotonic (no folding).
         let width = max(min(min(radius * 2.0, 40.0), 0.5 * min(size.x, size.y)), 0.001);
         let depth = min(min(radius * 0.85, 16.0), width * 0.425);
         let bevel = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(width), edge);
@@ -1068,7 +1067,7 @@ fn fs_backdrop(input: QuadVarying) -> @location(0) vec4<f32> {
         rim = (1.0 - smoothstep(0.0, clamp(radius * 1.5, 0.001, 2.0), min(edge.x, edge.y))) * min(radius * 0.01, 0.06);
     }
     // Premultiplied, with its own alpha: a partly covered edge pixel over a
-    // transparent window edge stays partly transparent, as Godot's does.
+    // transparent window edge stays partly transparent.
     let original = textureSampleLevel(t_sprite, s_sprite, uv, 0.0);
     uv += bend / extent;
     let lod = log2(max(1.0, background.gradient_angle_or_pattern_height));
@@ -1098,11 +1097,11 @@ fn linear_rounded_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
 }
 
 // Graffitty: `QuadComposite::LinearLight`, gpui-apple's `linear_solid_fragment`
-// without framebuffer fetch. The renderer binds the target through its sRGB
-// view, so the blend unit decodes the destination to linear light, adds this
+// without framebuffer fetch. The renderer binds the target through its sRGB view,
+// so the blend unit decodes the destination to linear light, adds this
 // premultiplied linear color with One/OneMinusSrcAlpha, and encodes the sum.
-// Solid fill and border, rounded and stroked like Metal's, or an OuterGlow
-// with `fs_quad`'s coverage (Godot blends the selection shadow in linear light).
+// Solid fill and border, rounded and stroked like Metal's, or an OuterGlow with
+// `fs_quad`'s coverage.
 @fragment
 fn fs_linear_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     return linear_quad_color(input);
@@ -1238,7 +1237,7 @@ struct ShadowVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
     @location(1) @interpolate(flat) shadow_id: u32,
-    //TODO: use `clip_distance` once Naga supports it
+    // TODO: use `clip_distance` once Naga supports it
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1335,7 +1334,8 @@ struct PathRasterizationVarying {
     @location(1) @interpolate(flat) style: u32,
     // A pixel shared by two paths needs the samples covered by each.
     // Its centre may lie outside one path even when it covers samples.
-    @location(3) @interpolate(linear, centroid) clip_distances: vec4<f32>,
+    // Every vertex has w = 1, so this equals `linear`, which GLES lacks.
+    @location(3) @interpolate(perspective, centroid) clip_distances: vec4<f32>,
 }
 
 @vertex
@@ -1478,7 +1478,7 @@ struct UnderlineVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
     @location(1) @interpolate(flat) underline_id: u32,
-    //TODO: use `clip_distance` once Naga supports it
+    // TODO: use `clip_distance` once Naga supports it
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1649,7 +1649,6 @@ struct LayerParams {
     texture_size: vec2<f32>,
     opacity: f32,
     clip_radius: f32,
-    grid: vec4<f32>,
     matte: vec4<f32>,
 }
 
@@ -1663,8 +1662,7 @@ struct LayerVarying {
     @location(2) clip_distances: vec4<f32>,
     // Texture size, opacity and the clamped corner radius.
     @location(3) @interpolate(flat) params: vec4<f32>,
-    @location(4) @interpolate(flat) grid: vec4<f32>,
-    @location(5) @interpolate(flat) matte: vec4<f32>,
+    @location(4) @interpolate(flat) matte: vec4<f32>,
 }
 
 @vertex
@@ -1678,7 +1676,6 @@ fn vs_layer(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) id: 
     out.clip_distances = distance_from_clip_rect(unit_vertex, layer_locals.bounds, layer_locals.clip);
     let radius = min(layer_locals.clip_radius, 0.5 * min(layer_locals.clip.size.x, layer_locals.clip.size.y));
     out.params = vec4<f32>(layer_locals.texture_size, layer_locals.opacity, radius);
-    out.grid = layer_locals.grid;
     out.matte = layer_locals.matte;
     return out;
 }
@@ -1692,20 +1689,29 @@ fn ink_tap(p: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(srgb_to_linear(ink.rgb / max(ink.a, 1e-6)) * ink.a, ink.a);
 }
 
+// Catmull-Rom: linear taps soften text drawn a little smaller than its
+// texture. Clamped to the nearest texels, so edges get no halo and the
+// support stays that of a linear tap.
 fn ink_sample(p: vec2<f32>) -> vec4<f32> {
     let ij = vec2<i32>(floor(p - 0.5));
     let f = fract(p - 0.5);
-    return mix(mix(ink_tap(ij), ink_tap(ij + vec2<i32>(1, 0)), f.x),
-               mix(ink_tap(ij + vec2<i32>(0, 1)), ink_tap(ij + vec2<i32>(1)), f.x), f.y);
-}
-
-fn projected_ink(p: vec2<f32>, grid: vec4<f32>) -> vec4<f32> {
-    if (grid.z == 0.0) { return ink_sample(p); }
-    let at = (p - grid.xy) / grid.zw - 0.5;
-    let first = (floor(at) + 0.5) * grid.zw + grid.xy;
-    let f = fract(at);
-    return mix(mix(ink_sample(first), ink_sample(first + vec2<f32>(grid.z, 0.0)), f.x),
-               mix(ink_sample(first + vec2<f32>(0.0, grid.w)), ink_sample(first + grid.zw), f.x), f.y);
+    let near = array<vec4<f32>, 4>(ink_tap(ij), ink_tap(ij + vec2<i32>(1, 0)), ink_tap(ij + vec2<i32>(0, 1)), ink_tap(ij + vec2<i32>(1)));
+    let low = min(min(near[0], near[1]), min(near[2], near[3]));
+    let high = max(max(near[0], near[1]), max(near[2], near[3]));
+    if (all(low == high)) { return low; }
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let wx = vec4<f32>(w0.x, w1.x, w2.x, w3.x);
+    let wy = vec4<f32>(w0.y, w1.y, w2.y, w3.y);
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += ink_tap(ij + vec2<i32>(x - 1, y - 1)) * wx[x] * wy[y];
+        }
+    }
+    return clamp(sum, low, high);
 }
 
 // Preserve the chosen matte when composited without covering transparent cells.
@@ -1742,7 +1748,7 @@ fn fs_layer(input: LayerVarying) -> @location(0) vec4<f32> {
     if (input.matte.a > 0.0) {
         // Projected ink reaches into its bilinear support past `[0, 1]`;
         // out-of-bounds taps are zero in `ink_tap`.
-        let light = projected_ink(uv * input.params.xy, input.grid);
+        let light = ink_sample(uv * input.params.xy);
         if (light.a <= 0.0) {
             return vec4<f32>(0.0);
         }

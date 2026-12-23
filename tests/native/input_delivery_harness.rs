@@ -1,5 +1,5 @@
 //! Line protocol for driving the production queue from the real-zsh PTY test.
-#[path = "../../frontends/godot/extension/src/input_delivery.rs"]
+#[path = "../../crates/client-core/src/input_delivery.rs"]
 mod input_delivery;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;

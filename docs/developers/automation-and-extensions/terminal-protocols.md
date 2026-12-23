@@ -12,7 +12,7 @@ operations do not imply full compatibility with another emulator.
 | Feature | Behavior |
 | --- | --- |
 | OSC 52 | Desktop clipboard writes; reads ask by default. `deny` and `allow` policies also supported. 1 MiB text limit; primary-selection fallback where unavailable. |
-| OSC 5522 | Chunked writes, strict base64, MIME aliases, typed/chunked reads, MIME listing, and permission/error responses. 64 MiB transfer limit. macOS has native arbitrary-MIME pasteboard access; other platforms currently expose plain text through Godot. Unsupported primary selection returns ENOSYS. Password-based permission reuse is not implemented. |
+| OSC 5522 | Chunked writes, strict base64, MIME aliases, typed/chunked reads, MIME listing, and permission/error responses. 64 MiB transfer limit. macOS, Windows, Linux and iOS have native arbitrary-MIME clipboard access. Unsupported primary selection returns ENOSYS. Password-based permission reuse is not implemented. |
 | OSC 8 | Click links; hover shows the destination. Remote/Android clients allow only HTTP(S). |
 
 ### Notifications and application control
@@ -37,7 +37,6 @@ operations do not imply full compatibility with another emulator.
 
 ## Rendering and verification
 
-See [terminal ink rendering](../internals/terminal-ink-rendering.md) for renderer details.
 `tests/server/shell_integration_smoke.py` checks supported shell startup and cwd reporting.
 Native tests cover control-string parsing, capability replies, images, search,
 and command-output selection. These are implementation checks, not a claim of

@@ -89,8 +89,8 @@ def main():
 
     def windows():
         """Process ids of the installed app's windows."""
-        query = ("Get-CimInstance Win32_Process -Filter \"Name='GraffittyRuntime.exe'\" | Where-Object { $_.ExecutablePath -eq '"
-                 + str(directory / "GraffittyRuntime.exe") + "' } | ForEach-Object { $_.ProcessId }")
+        query = ("Get-CimInstance Win32_Process -Filter \"Name='Graffitty.exe'\" | Where-Object { $_.ExecutablePath -eq '"
+                 + str(app) + "' } | ForEach-Object { $_.ProcessId }")
         output = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True).stdout
         return {int(pid) for pid in output.split()}
 

@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Floating Kitty graphics plane (GraphicsPlane.gd): inverse-homography warp
+// Floating Kitty graphics plane: inverse-homography warp
 // inside a terminal pane's logical pixel box, preserving native z-order & clip.
 struct Plane {
     float4 viewport; // source texels: x, y, width, height

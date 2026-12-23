@@ -20,6 +20,6 @@ Press **prefix, :** to run an action or jump to a tab, pane or session.
 | `$work` | Switch to live session `work` on the selected server |
 
 - **Up/Down** or **Tab/Shift+Tab:** select a result.
-- **Enter:** run it. Approximate matches need an explicit selection first.
+- **Enter:** run the selected result, or the top match if none is selected.
 - **Escape:** close.
 - **Prefix, digit / % / @ / $:** open directly in that navigation mode.

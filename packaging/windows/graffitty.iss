@@ -74,10 +74,7 @@ Name: "startmenuicon"; Description: "{cm:CreateStartMenuIcon}"; GroupDescription
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "contextmenu"; Description: "Add Open in Graffitty to File Explorer"
 
-; The current executable embeds its pack. An external pack left by a previous
-; installation must not shadow the newly installed UI.
 [InstallDelete]
-Type: files; Name: "{app}\Graffitty.pck"
 ; Setup installs its own payload over any archive installed by install.ps1.
 Type: files; Name: "{app}\.archive-sha256"
 

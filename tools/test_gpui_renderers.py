@@ -25,7 +25,7 @@ def stage_workspace(stage, macos):
     if macos:
         crates.append("gpui-macos")
     members = [f"fork/{crate}" for crate in crates]
-    for name in (*members, "frontends/godot/extension/fonts", "frontends/gpui/fonts"):
+    for name in (*members, "fonts", "frontends/gpui/fonts"):
         shutil.copytree(ROOT / name, stage / name, ignore=shutil.ignore_patterns("target"))
     # Force Cargo to compile the staged sources even if another temporary
     # workspace reused this target directory with newer source timestamps.

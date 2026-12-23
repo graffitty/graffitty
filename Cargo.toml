@@ -32,7 +32,7 @@ members = [
 ]
 # These forks and build-only SDK sources retain independent build settings.
 exclude = ["fork/block", "fork/gpui", "fork/gpui-apple", "fork/gpui-macos",
-    "fork/gpui-linux", "fork/gpui-windows", "fork/gpui-wgpu", "fork/gpui-mobile", "frontends/godot/extension", "fork/portable-pty", "build/native/accesskit/accesskit-c"]
+    "fork/gpui-linux", "fork/gpui-windows", "fork/gpui-wgpu", "fork/gpui-mobile", "fork/portable-pty", "build/native/accesskit/accesskit-c"]
 
 [workspace.package]
 version = "0.0.1"
@@ -46,3 +46,15 @@ gpui-pre-macos = { path = "fork/gpui-macos" }
 gpui-pre-wgpu = { path = "fork/gpui-wgpu" }
 gpui-pre-linux = { path = "fork/gpui-linux" }
 gpui-pre-windows = { path = "fork/gpui-windows" }
+
+# The windowless GPUI test app (`mise run gpui:e2e`): near-release speed with
+# short rebuilds. Its own folder keeps it apart from installable builds.
+[profile.e2e]
+inherits = "release"
+# Stripping can misalign a macro library, which macOS 27 then refuses to load.
+strip = "none"
+incremental = true
+codegen-units = 256
+
+[profile.e2e.package.graffitty-gpui]
+opt-level = 1

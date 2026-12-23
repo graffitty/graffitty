@@ -9,9 +9,7 @@ Set up a private test environment before launching:
 ```powershell
 $env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$env:GRAFFITTY_GODOT = 'C:/path/to/Godot.exe'
-$env:GRAFFITTY_TEST_GODOT = $env:GRAFFITTY_GODOT
-$env:GODOT = $env:GRAFFITTY_GODOT
+$env:GRAFFITTY_TEST_GPUI = "$PWD/target/release/graffitty-gpui.exe"
 $env:GRAFFITTY_TEST_CLI = "$PWD/dist/bin/gft.exe"
 $env:GRAFFITTY_TEST_SERVER = $env:GRAFFITTY_TEST_CLI
 $env:XDG_STATE_HOME = "$PWD/.cache/windows-e2e/state"
@@ -19,7 +17,6 @@ $env:PATH = "$PWD/dist/bin;$env:PATH"
 Remove-Item Env:CODEX_THREAD_ID -ErrorAction SilentlyContinue
 ```
 
-- Use the engine executable, not `_console.exe`; detached agents can keep the wrapper's output handles open.
 - Private state avoids connecting to the installed application's server.
 - Remove an inherited Codex thread ID so tests address their own panes.
 - If multiple Visual Studio versions are installed, select the supported CMake generator explicitly.
@@ -47,8 +44,8 @@ Choose the family that covers your change after private-environment and ConPTY s
 | Family | Required evidence |
 | --- | --- |
 | Resource accounting | Native/ConPTY assertions |
-| Graphs, hooks, filetree | Test exit and clean diagnostics; mocks do not certify real providers |
-| Real agents | Successful provider preflight and actual delivery |
+| Hooks and shells | Test exit and clean diagnostics; mocks do not certify real providers |
+| App scenarios | Runner report and recording |
 | Relaunch/shutdown | Both PowerShell versions and cleanup |
 
 
@@ -59,37 +56,26 @@ cargo +1.96.0 test --locked --manifest-path crates/platform/resource-monitor/Car
 cargo test -p terminal-resource-monitor --test windows detached_process_accounts -- --nocapture
 ```
 
-### Graphs, hooks and filetree
+### Hooks and shells
 
 ```powershell
-cargo build --locked -p graffitty-workspace-core --example graph_fixture
-uv venv .cache/windows-e2e/venv
-uv pip install --python .cache/windows-e2e/venv/Scripts/python.exe 'Pillow>=12,<13' markdown-it-py websocket-client
-$env:PATH = "$PWD/.cache/windows-e2e/venv/Scripts;$env:PATH"
-python tools/build_filetree_runtime.py
-$env:FYLER_TEST_PLUGIN = "$PWD/dist/filetree/packages-data/site/pack/core/opt/fyler.nvim"
-mise run test:shared:catalog
-python tests/platform/windows/test_windows_graph.py
 python tests/platform/windows/test_windows_hooks.py
-uv run tests/godot/test_dashboard.py test --headful --suite windows
-uv run tests/godot/test_dashboard.py test --headful --suite filetree
 ```
 
-- Graph tests use real Godot/ConPTY/CLI processes but mock the model-decision service.
-- The filetree suite starts `nvim` from `PATH`. Without an installed Neovim, add the built one: `$env:PATH = "$PWD/dist/filetree/nvim/bin;$env:PATH"`.
-- Rendered and foreground checks require the interactive desktop.
-- Keep PowerShell 5.1 and PowerShell 7 as separate cases.
-- A replay pass covers its assertions, not manual IME or DPI acceptance.
+The hooks run through `cmd.exe`, PowerShell 5.1 and PowerShell 7 as separate cases.
 
-### Real agents
+### App scenarios
 
-Uses configured provider accounts:
+Run these from a Mac. The Windows PC builds the test app over SSH and shows nothing
+on its desktop. Set it up with
+"Windows cases" in `tests/gpui/e2e/README.md`.
 
-```powershell
-python tests/agents/test_agent_e2e.py --case all --godot $env:GRAFFITTY_GODOT
+```sh
+uv run tests/gpui/e2e/windows.py HOST                              # every case
+uv run tests/gpui/e2e/windows.py HOST powershell-51 powershell-7   # by name
 ```
 
-Account limits and unsupported sandbox environments remain blockers. Do not disable sandboxing to bypass a failed preflight.
+A replay pass covers its assertions, not manual IME or DPI acceptance.
 
 ### Relaunch and shutdown
 
@@ -98,14 +84,12 @@ Run PowerShell 5.1 and 7 separately, with fresh evidence paths.
 Use fresh evidence directories:
 
 ```powershell
-python tests/platform/windows/windows_relaunch_e2e.py --shell powershell.exe --evidence .cache/windows-e2e/relaunch-ps51
-python tests/platform/windows/windows_relaunch_e2e.py --shell pwsh.exe --evidence .cache/windows-e2e/relaunch-ps7
+python tests/platform/windows/windows_gpui_relaunch_e2e.py --shell powershell.exe --evidence .cache/windows-e2e/relaunch-ps51
+python tests/platform/windows/windows_gpui_relaunch_e2e.py --shell pwsh.exe --evidence .cache/windows-e2e/relaunch-ps7
 
 $env:GRAFFITTY_TEST_SHELL = 'powershell.exe'
-python tests/godot/tab_window_e2e.py --scenario close --gpu --evidence .cache/close-ps51
 python tests/server/test_last_session_shutdown.py -v
 $env:GRAFFITTY_TEST_SHELL = 'pwsh.exe'
-python tests/godot/tab_window_e2e.py --scenario close --gpu --evidence .cache/close-ps7
 python tests/server/test_last_session_shutdown.py -v
 Remove-Item Env:GRAFFITTY_TEST_SHELL
 ```
@@ -128,17 +112,14 @@ python tests/platform/windows/windows_installer_upgrade.py --setup <setup.exe> -
 
 | Runtime | Issue | Required action |
 | --- | --- | --- |
-| Godot 4.7.2 | Microsoft Korean IME drops each syllable committed when the next one starts (`한영 전환` arrives as `영 환`) | Fixed in Godot 4.8 (`mise.toml` pins `4.8-stable` for both development and packages) |
 | PowerShell 7.6.6 | Korean update banner can crash before the prompt | For affected tests, set `POWERSHELL_UPDATECHECK=Off` and record it; `-NoLogo` also avoids the banner |
 
-The [Godot fix](https://github.com/godotengine/godot/pull/123274) is in 4.8; 4.7.3 was still unreleased on **2026-11-26**. That day, typing with the Microsoft Korean IME on the interactive desktop showed the loss on 4.7.2 and none on 4.8-beta5. Unicode injection does not verify native IME behavior.
+Unicode injection does not verify native IME behavior.
 
 ## Recordings
 
 - Run from the same non-elevated desktop environment.
 - Use a fresh output directory and review encoded footage.
-- The tiling recorder accepts `--windows-shell powershell.exe` for 5.1; default is PowerShell 7.
-- Parallel/SystemOne recordings require a successful MXC sandbox preflight.
 - Keep transcripts and credentials separate.
 
-See [effects recording](../internals/effects-recording.md) and [scripted agents](../automation-and-extensions/agent-playback.md).
+See [record a video](../../everyday-use/recording-videos.md) and [scripted agents](../automation-and-extensions/agent-playback.md).

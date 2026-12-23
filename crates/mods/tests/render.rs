@@ -497,7 +497,7 @@ fn pane_status_draws_icon_rows_that_scroll_instead_of_squashing() {
     let metrics: Vec<_> = (0..8).map(|i| json!({"id": format!("m{i}"), "icon": "cpu.svg", "value": format!("{i}%"), "tooltip": format!("Reading {i}")})).collect();
     mods.publish("resources", json!({"pane": "t1", "kind": "terminal", "label": "Pane t1", "status": "running", "status_label": "running", "message": "",
         "cpu": "1%", "memory": "1M", "metrics": metrics, "tooltip": "Pane t1 · running", "agent": {}}));
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/pane-status");
     let id = mods.load(&folder, json!({})).unwrap();
     let frame = mods.frame(id, (300.0, 120.0), &mut MonospaceMeasure).unwrap();
     let readout = frame.hits.iter().find(|h| h.key == "readout").unwrap();
@@ -625,7 +625,7 @@ fn narrow_pane_status_separates_metrics_and_wraps_the_unavailable_message() {
         translate: Box::new(str::to_owned),
     }).unwrap();
     mods.set_theme(json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/pane-status");
     let mut sample = json!({
         "pane": "t1", "kind": "terminal", "label": "Pane t1", "status": "running",
         "status_label": "running", "message": "", "cpu": "12%", "memory": "1M",
@@ -670,7 +670,7 @@ fn compact_pane_status_updates_in_place_in_a_rail_and_a_band() {
         translate: Box::new(str::to_owned),
     }).unwrap();
     mods.set_theme(json!({"foreground": "#e4e4e7", "dim": "#8b93a1"}));
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/pane-status");
     let id = mods.load(&folder, json!({})).unwrap();
     for (row, size) in [(false, (40., 300.)), (true, (400., 32.))] {
         mods.set_props(id, json!({"compact": true, "row": row}));
@@ -717,7 +717,7 @@ fn compact_pane_status_drops_its_metric_icons_when_short_of_room() {
     mods.publish("resources", json!({"pane": "t12", "kind": "terminal", "label": "Pane t12", "status": "running", "status_label": "running", "message": "",
         "cpu": "100.0%", "memory": "12.5G", "metrics": [], "tooltip": "Pane t12 · CPU 100.0% · Memory 12.5G",
         "agent": {"provider": "codex", "status": "idle", "name": "", "label": "Idle", "since": -1, "session": "", "queued": 0, "queued_label": "", "detail": ""}}));
-    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/pane-status");
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/pane-status");
     for (row, roomy, tight) in [(true, (400.0, 28.0), (150.0, 28.0)), (false, (48.0, 300.0), (48.0, 110.0))] {
         let id = mods.load(&folder, json!({"compact": true, "row": row})).unwrap();
         let mut icons = |size: (f32, f32)| {
@@ -1147,7 +1147,7 @@ export default class Buttons extends View {
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
 }
 
-/// Mirrors `embedded_mods_smoke.gd`: bundled `tab-menu` and `command-line`
+/// Embedded mods: bundled `tab-menu` and `command-line`
 /// render without errors, expose metrics and the `panes` hit region, and keep
 /// highlighted search matches inside a single `Draw::Text` run (including
 /// Unicode prefix offsets on pane rows).
@@ -1159,7 +1159,7 @@ fn bundled_tab_menu_and_command_line_mods_keep_metrics_hits_and_single_highlight
         translate: Box::new(str::to_owned),
     })
     .unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods");
 
     let tabs = mods
         .load(
@@ -1286,7 +1286,7 @@ fn bundled_tab_menu_and_command_line_mods_keep_metrics_hits_and_single_highlight
     )));
 }
 
-/// Mirrors `tab_list_summary_test.gd::test_dropdown_reuses_animated_badges_after_resources`:
+/// Dropdown reuses animated badges after resources:
 /// in the bundled `tab-menu` mod, running agent badges render after pane count, CPU, and RAM
 /// with a 2000 ms spinner, keep spinning across repeated prop updates, and leave no stale
 /// badges or spinners once `badges` becomes empty.
@@ -1298,7 +1298,7 @@ fn tab_menu_mod_places_spinning_agent_badges_after_resources_and_clears_when_exi
         translate: Box::new(str::to_owned),
     })
     .unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods");
 
     let item = json!({
         "title": "Workspace",

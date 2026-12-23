@@ -19,10 +19,12 @@ pan, a pinch or a modified wheel zoom. The camera must land on the original dest
 queued zoom. Repeat in Flat 2D and Flat 3D. After landing, verify the first
 gesture works and that plain scrolling still reaches the terminal.
 
-For the macOS `--test-split-fit` replay, wait until the new tab has painted
+Run `uv run tests/gpui/e2e/run.py tabs-and-panes/pane-add-controls
+tabs-and-panes/title-double-click mac-trackpad/zoom-and-pan` for the split button, the
+title and a combined zoom and pan. By hand on macOS, wait until the new tab has painted
 and the camera and docks have settled. A combined 1.25× zoom and 28-point
 right, 16-point upward pan must keep the same canvas point under the moving
-midpoint. This synthetic transform checks geometry only. Click the painted
+midpoint. Click the painted
 split button. Double-click the new pane title twice. The first double-click
 fits the pane or shows its 30% overview if the pane already fits. Check for
 an intermediate camera position and a return to Main on the second click.
@@ -129,7 +131,7 @@ along both axes at small and large scales.
   the docks slide. The snap compares with the Main View it lands on, the area
   for the new docks, so the frame after the snap moves the panes no more than
   the entry band. Keep pinching right after the snap: the view resumes from the
-  snapped view, never shifted by the old dock's width. GPUI:
+  snapped view, never shifted by the old dock's width. Code:
   `framing.rs` `detent_snap_tests`.
 - Typing return after a pan-only excursion: from Main View, pan ~50 px without
   zooming and type a key in a pane inside Main — the view glides back to Main

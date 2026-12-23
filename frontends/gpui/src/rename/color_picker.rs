@@ -1,11 +1,11 @@
-//! Godot's ColorPickerButton for every settings colour: a button filled
-//! with the colour opens a picker with the saturation/value square, the
-//! hue bar and (unless the field has no alpha) the alpha bar. Picking
+//! ColorPickerButton for every settings colour: a button filled with
+//! the colour opens a picker with the saturation/value square, the hue
+//! bar and (unless the field has no alpha) the alpha bar. Picking
 //! writes `#rrggbb`, or `#rrggbbaa` when not opaque, into the field.
 use super::*;
 use std::cell::Cell;
 
-/// The square's side and the bars' thickness, as Godot's ColorPicker.
+/// The square's side and the bars' thickness.
 const SQUARE: f32 = 220.;
 const BAR: f32 = 18.;
 /// The hue bar's colour stops: red, yellow, green, cyan, blue, magenta, red.
@@ -58,7 +58,7 @@ fn hsv_to_rgb([h, s, v]: [f32; 3]) -> [f32; 3] {
     [r + m, g + m, b + m]
 }
 
-/// RGB to HSV; a grey keeps `hue` (Godot's picker keeps its hue too).
+/// RGB to HSV; a grey keeps `hue`.
 fn rgb_to_hsv([r, g, b]: [f32; 3], hue: f32) -> [f32; 3] {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);

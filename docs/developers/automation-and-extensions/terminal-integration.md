@@ -31,8 +31,8 @@ open_hyperlinks = true
 ```
 
 Reads ask for permission by default. Use `deny` to block them or `allow` to
-permit them. Arbitrary MIME clipboard data currently needs native macOS support;
-other platforms expose plain text through Godot.
+permit them. Rich clipboard data (such as images) works on macOS, Windows, Linux
+and iOS.
 
 ## Check the integration
 

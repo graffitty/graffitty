@@ -14,7 +14,7 @@ struct Target {
 struct Row {
     target: Target,
     title: String,
-    /// The tab-menu mod's `item` prop, shaped as Godot's tab menu builds it.
+    /// The tab-menu mod's `item` prop, shaped.
     item: Value,
 }
 
@@ -108,7 +108,7 @@ fn navigate(selected: Option<usize>, rows: usize, key: &str, shift: bool, page: 
     Some(next.rem_euclid(rows as isize) as usize)
 }
 
-/// Godot's tab menu: Button font size, title +2, detail -3 (at least 10).
+/// The tab menu: Button font size, title +2, detail -3 (at least 10).
 const FONT_SIZE: f32 = 16.;
 /// The search text's line box: it paints with this line height and clips to
 /// it, so it must hold the font's full ascent and descent (j, g, y).
@@ -130,8 +130,8 @@ impl TabIcon {
         self.element_sized(16.)
     }
 
-    /// TabActionStyle.apply: Godot's 16-unit stroked path, drawn as a vector
-    /// at the display's resolution (TabStripNavigation's paths).
+    /// TabActionStyle.apply: The 16-unit stroked path, drawn as a vector at
+    /// the display's resolution (TabStripNavigation's paths).
     pub(super) fn element_sized(self, size: f32) -> gpui::Svg {
         let source = match self {
             Self::Back => concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d=""#, "M10 4 6 8 10 12", r#"" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#),
@@ -348,11 +348,6 @@ impl Desktop {
         self.select(Some(target.tab))
     }
 
-    pub fn insert_tab_query(&mut self, text: &str) {
-        crate::address_field::paste(&mut self.tab_menu.field, &mut self.tab_menu.history, text);
-        self.refresh_tab_menu(true);
-    }
-
     /// TabMenu.show_below focuses the search, which raises a phone's keyboard.
     pub(crate) fn raise_tab_menu_keyboard(&mut self, window: &mut Window) {
         if !self.tab_menu.open || std::mem::replace(&mut self.tab_menu.keyboard_raised, true) {
@@ -435,7 +430,7 @@ impl Desktop {
         pane_label(self.metadata.get(&pane), pane >= pane_id::CHROMIUM_BASE, key, ordinal, &|s| self.label(s))
     }
 
-    /// One tab's row: Godot's `get_tab_menu_items` plus `TabListSummary`.
+    /// One tab's row: `get_tab_menu_items` plus `TabListSummary`.
     fn tab_item(&self, tab: u64, ordinal: usize, title: &str, keys: &[String]) -> Value {
         let mut descriptions = Vec::new();
         // TabListSummary.agents: one badge per provider, status and manifest name.
@@ -502,7 +497,7 @@ impl Desktop {
         }
     }
 
-    /// Godot's `ModService.agent_badge`.
+    /// `ModService.agent_badge`.
     fn agent_badge(&self, agent: &Value) -> Value {
         use graffitty_client_core::agent_badge::{agent_badge, Look};
         let provider = agent["provider"].as_str().unwrap_or_default();
@@ -829,8 +824,7 @@ fn page_rows(pages: &[Value]) -> (Vec<Row>, Option<u64>) {
 }
 
 /// A terminal's title is pinned, built in (translated) or the owner's
-/// automatic one; a fallback or empty title shows `.N (key)`, as Godot's
-/// TerminalSession.title and TerminalHost.pane_title.
+/// automatic one; a fallback or empty title shows `.N (key)`.
 fn pane_label(meta: Option<&Value>, chromium: bool, key: &str, ordinal: usize, tr: &dyn Fn(&str) -> String) -> String {
     let field = |name: &str| meta.and_then(|m| m[name].as_str()).unwrap_or_default();
     let own = if chromium {
@@ -1000,9 +994,9 @@ mod search_composition_tests {
 
     #[test]
     fn cmd_w_while_tab_menu_is_open_does_not_close_or_mutate_query() {
-        // Mirrors tab_close_selection_smoke.gd: while the tab menu is open,
-        // Cmd+W / Ctrl+Shift+W / Ctrl+W stays in the menu's edit branch as unhandled
-        // rather than closing the menu or altering the search query, and Escape closes cleanly.
+        // While the tab menu is open, Cmd+W / Ctrl+Shift+W / Ctrl+W stays in the menu's edit
+        // branch as unhandled rather than closing the menu or altering the search query, and
+        // Escape closes cleanly.
         use crate::address_field::{History, KeyEdit, edit_key};
 
         for (stroke_spec, mac) in [("cmd-w", true), ("ctrl-shift-w", false), ("ctrl-w", false)] {
@@ -1036,7 +1030,7 @@ mod search_line_tests {
 
     #[test]
     fn the_search_line_box_holds_descenders() {
-        let font = include_bytes!("../fonts/GodotOpenSansSemiBold.ttf");
+        let font = include_bytes!("../fonts/OpenSansSemiBold.ttf");
         let face = ttf_parser::Face::parse(font, 0).unwrap();
         let scale = FONT_SIZE / f32::from(face.units_per_em());
         // GPUI centres the font's ascent and descent in the search line.
@@ -1070,8 +1064,8 @@ mod pane_label_tests {
 
     #[test]
     fn file_viewer_builtin_title_localizes_in_ko_and_filetree_root_stays_literal() {
-        // Mirrors filetree_smoke.gd: switching client language updates "File viewer" to "파일 뷰어"
-        // while keeping the filetree's absolute root path literal in Korean and Japanese.
+        // Switching client language updates "File viewer" to "파일 뷰어" while keeping the
+        // filetree's absolute root path literal in Korean and Japanese.
         let ko = |s: &str| graffitty_client_core::localization::text("ko", s).into_owned();
         let ja = |s: &str| graffitty_client_core::localization::text("ja", s).into_owned();
 
@@ -1186,10 +1180,10 @@ mod page_menu_tests {
 
     #[test]
     fn touch_scroll_moves_selection_without_activating_clamps_ends_and_tracks_revealed() {
-        // Mirrors tab_list_scroll_smoke.gd touch-scroll path against TabMenu::finger_scroll:
-        // 40 rows (40 px + 2 px gap) in a 240 px list starting at row 12 scrolled down by 3 rows
-        // moves scroll and selection together without closing/activating, sets `revealed == selected`
-        // so refreshes keeping the same selection index do not snap back, and clamps at both ends.
+        // Touch-scroll path against TabMenu::finger_scroll: 40 rows (40 px + 2 px gap) in a 240 px
+        // list starting at row 12 scrolled down by 3 rows moves scroll and selection together
+        // without closing/activating, sets `revealed == selected` so refreshes keeping the same
+        // selection index do not snap back, and clamps at both ends.
         use super::*;
 
         let rows: Vec<(f32, f32)> = (0..40).map(|i| (i as f32 * 42., 40.)).collect();
@@ -1246,12 +1240,11 @@ mod page_menu_tests {
         assert!(menu.open && menu.activation.is_none());
     }
 
-    /// Mirrors `tab_list_touch_smoke.gd` at the `TabMenu::finger_scroll` layer:
-    /// dragging past the top edge never closes/activates and keeps `scroll == 0`
-    /// while rubber-banding, live refresh preserves scroll offset during an
-    /// active drag (`revealed == selected`), dragging back to the start does not
-    /// activate, and flick momentum continues scrolling after `Ended` without
-    /// activating a tab.
+    /// At the `TabMenu::finger_scroll` layer: dragging past the top edge never
+    /// closes/activates and keeps `scroll == 0` while rubber-banding, live
+    /// refresh preserves scroll offset during an active drag (`revealed ==
+    /// selected`), dragging back to the start does not activate, and flick
+    /// momentum continues scrolling after `Ended` without activating a tab.
     #[test]
     fn finger_scroll_top_pull_live_refresh_return_drag_and_momentum_never_activate() {
         use super::*;
@@ -1316,7 +1309,7 @@ mod page_menu_tests {
 }
 
 /// The agent or custom node a pane lists: an integrated provider, a program
-/// reporting OSC 7501 status (Godot's `TabListSummary`), or a custom node.
+/// reporting OSC 7501 status, or a custom node.
 fn agent_key(node: &graffitty_protocol::graph::Node) -> Option<String> {
     let provider = node.provider.as_deref().unwrap_or_default();
     let app = node.extra.get("program_status").and_then(|p| p["app"].as_str()).unwrap_or_default();
@@ -1385,8 +1378,8 @@ mod custom_tests {
         assert!(!is_custom("Codex") && !is_custom("claude") && !is_custom("antigravity"));
     }
 
-    /// Mirrors `tab_list_summary_test.gd::test_agent_groups_preserve_provider_state_and_titles`
-    /// node filtering: shells and empty nodes are excluded while built-in providers remain distinct.
+    /// Node filtering: shells and empty nodes are excluded while built-in providers remain
+    /// distinct.
     #[test]
     fn agent_summary_identity_excludes_shell_and_empty_nodes_while_keeping_providers_distinct() {
         let node = |value: serde_json::Value| serde_json::from_value::<graffitty_protocol::graph::Node>(value).unwrap();
@@ -1418,7 +1411,7 @@ mod navigate_tests {
     use super::navigate;
 
     #[test]
-    fn keys_move_like_godot_tab_list_rows() {
+    fn keys_move_like_reference_tab_list_rows() {
         assert_eq!(navigate(None, 5, "down", false, 3), Some(0));
         assert_eq!(navigate(None, 5, "up", false, 3), Some(4));
         assert_eq!(navigate(Some(4), 5, "down", false, 3), Some(0));

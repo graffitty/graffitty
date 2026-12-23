@@ -1,6 +1,6 @@
 //! Bind immutable owner-internal workspace keys to public session identities.
 //! Renaming never moves a PTY, graph, layout or client to another workspace.
-use graffitty_workspace_core::session::{Session, SessionError, SessionId, Sessions};
+use graffitty_workspace_core::session::{Origin, Session, SessionError, SessionId, Sessions};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -58,6 +58,9 @@ impl Registry {
     }
     pub fn rename(&mut self, key: &str, name: Option<&str>) -> Result<(), SessionError> {
         self.sessions.rename(self.keys[key], name)
+    }
+    pub fn set_origin(&mut self, key: &str, origin: Origin) -> Result<(), SessionError> {
+        self.sessions.set_origin(self.keys[key], origin)
     }
     pub fn validate(&self) -> Result<(), SessionError> {
         self.sessions.validate()?;

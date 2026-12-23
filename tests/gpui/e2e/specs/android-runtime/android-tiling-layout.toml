@@ -1,0 +1,4 @@
+name = "android-tiling-layout"
+goal = "Create nested horizontal/vertical splits in tiled mode; verify bounds, non-overlap and split proportions, then float and retile."
+instructions = "android-tiling-layout.md"
+runtime = "android"

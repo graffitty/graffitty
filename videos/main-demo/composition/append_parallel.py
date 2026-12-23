@@ -8,7 +8,6 @@ meta=json.loads((take/'capture.json').read_text())
 assert not meta['failures'],meta['failures']
 wire_styles=json.loads((take/'wire-styles.json').read_text())
 assert wire_styles['combined']=='solid' and wire_styles['manifest']['outputs'][0]['line_style']=='solid', 'Parallel automatically sends Combined through a solid wire'
-assert (take/'godot.log').read_text().count('PASS Automatic Parallel pipeline wires are solid') == 4
 assert (take/'received-combined.json').exists()
 stream=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height,r_frame_rate,nb_frames,duration','-of','json',str(take/'footage.mp4')]))['streams'][0]
 assert (stream['width'],stream['height'],stream['r_frame_rate'])==(2400,1500,'60/1')

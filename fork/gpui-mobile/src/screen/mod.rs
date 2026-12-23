@@ -7,9 +7,9 @@
 //! frames and forwards touches and text here.
 //!
 //! Touches go to the front window raw first ([`gpui::TouchEvent`]); a
-//! contact it does not claim reaches [`gesture::Gestures`], the
-//! Godot-tuned recognizer that turns it into clicks, scrolls with momentum
-//! and long presses.
+//! contact it does not claim reaches [`gesture::Gestures`], the tuned
+//! recognizer that turns it into clicks, scrolls with momentum and long
+//! presses.
 
 #![cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 

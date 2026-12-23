@@ -3,8 +3,6 @@
 import json
 import os
 import sys
-import shutil
-import subprocess
 import tempfile
 import time
 import unittest
@@ -155,40 +153,6 @@ def _notify_command(body: str) -> str:
 
 
 class SessionTransferTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("godot"), "Godot is unavailable")
-    def test_sessions_panel_routes_live_tabs_and_cancels_hover_without_closing_sessions(self):
-        from check_godot import failed
-        with tempfile.TemporaryDirectory(prefix="gft-panel-") as tmp:
-            directory = Path(tmp)
-            env = {k: v for k, v in os.environ.items() if not k.startswith("GRAFFITTY_")}
-            for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
-                env[f"XDG_{kind}_HOME"] = str(directory / kind.lower())
-            with PrivateServer(env, directory, "/bin/sh"):
-                result = subprocess.run([
-                    "godot", "--headless", "--path", str(ROOT / "frontends/godot/project"),
-                    "--script", "res://tests/session_panel_transfer_smoke.gd",
-                ], env=env, capture_output=True, text=True, timeout=75)
-                output = result.stdout + result.stderr
-                self.assertFalse(failed(result.returncode, output), output)
-                self.assertIn("SESSION_PANEL_TRANSFER_PASS", output)
-
-    @unittest.skipUnless(shutil.which("godot"), "Godot is unavailable")
-    def test_remote_sessions_panel_transfers_live_tabs_and_panes(self):
-        from check_godot import failed
-        from test_terminal_scene import Owner
-        with Owner(network=True) as owner:
-            env = {k: v for k, v in os.environ.items() if not k.startswith("GRAFFITTY_")}
-            for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
-                env[f"XDG_{kind}_HOME"] = str(owner.path / "frontend" / kind.lower())
-            env["GRAFFITTY_TEST_REMOTE_DESCRIPTOR"] = str(owner.descriptor)
-            result = subprocess.run([
-                "godot", "--headless", "--path", str(ROOT / "frontends/godot/project"),
-                "--script", "res://tests/session_panel_transfer_smoke.gd",
-            ], env=env, capture_output=True, text=True, timeout=75)
-            output = result.stdout + result.stderr
-            self.assertFalse(failed(result.returncode, output), output)
-            self.assertIn("SESSION_PANEL_TRANSFER_PASS", output)
-
     def test_pane_drop_rejects_a_changed_source_before_moving_live_shells(self):
         with _short_temp_dir("gft-rejoin-") as tmp:
             directory = Path(tmp)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# dependencies = ["uiautomator2==3.7.0", "websocket-client>=1.8,<2", "psutil>=7,<8"]
+# dependencies = ["websocket-client>=1.8,<2", "psutil>=7,<8"]
 # ///
 """Native profile template ownership, copied storage and independent mutations."""
 import json

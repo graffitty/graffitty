@@ -1,7 +1,6 @@
-// spark_pass.metal for wgpu: Godot's terminal_spark_quad.gdshaderinc and the
-// spark branch of terminal_particle_light.gdshaderinc, ported line for line.
-// Writes premultiplied linear light, matching Godot's HDR canvas
-// (output_srgb = false) and spark_pass.metal.
+// spark_pass.metal for wgpu: terminal_spark_quad and the spark branch of
+// terminal_particle_light, ported line for line. Writes premultiplied linear
+// light, matching the HDR canvas (output_srgb = false) and spark_pass.metal.
 diagnostic(off, derivative_uniformity);
 
 struct View {

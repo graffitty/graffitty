@@ -1,7 +1,7 @@
-//! A private scenery world's own settings (`[worlds.<id>]`): weather,
-//! lighting and the order of its spaces. Matches the Godot world's
-//! settings field for field, with its defaults and messages.
-//! Frontends type-check their config format, then call [`LandscapeSettings::validate`].
+//! A private scenery world's own settings (`[worlds.<id>]`): weather, lighting and the
+//! order of its spaces. Matches the Graffitty world's settings field for field, with
+//! its defaults and messages. Frontends type-check their config format, then call
+//! [`LandscapeSettings::validate`].
 
 /// Weather kinds the hill can show.
 pub const WEATHER_KINDS: [&str; 3] = ["none", "snow", "rain"];
@@ -51,13 +51,13 @@ pub struct LandscapeSettings {
     pub surface_order: Vec<i64>,
 }
 
-/// GDScript's `%s` for a float: whole numbers keep `.0`.
+/// script's `%s` for a float: whole numbers keep `.0`.
 fn gd_float(value: f32) -> String {
     if value.is_nan() { "nan".into() } else { format!("{value:?}") }
 }
 
 impl LandscapeSettings {
-    /// The Godot world settings' own validation errors, in Godot's order and
+    /// The Graffitty world settings' own validation errors, in the order and
     /// wording. Ranges are checked only once `surface_order` is valid.
     pub fn validate(&self) -> Vec<String> {
         let mut errors = Vec::new();
@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_godot_and_are_valid() {
+    fn defaults_match_reference_and_are_valid() {
         let settings = LandscapeSettings::default();
         assert_eq!(settings.weather, Weather { kind: "snow".into(), intensity: 1.4, opacity: 0.4 });
         assert_eq!(settings.lighting, Lighting { strength: 0.6, minimum: 0., maximum: 1.4 });
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_values_report_godot_messages() {
+    fn out_of_range_values_report_reference_messages() {
         let mut settings = LandscapeSettings::default();
         settings.weather = Weather { kind: "hail".into(), intensity: 11., opacity: f32::NAN };
         settings.lighting = Lighting { strength: -1., minimum: 2., maximum: 1.4 };

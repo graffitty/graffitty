@@ -1,6 +1,5 @@
 //! Sessions checkpoint commands use the CLI's history and restore through
 //! the session server (importer.rs).
-pub(super) mod smoke;
 pub(super) mod native;
 mod machine;
 mod dialog;
@@ -20,8 +19,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// App-wide checkpoint busy flag (Godot's Checkpoints._busy): guards menu
-/// saves/restores and app-socket `restore_checkpoint` / `session.capture`.
+/// App-wide checkpoint busy flag: guards menu saves/restores and
+/// app-socket `restore_checkpoint` / `session.capture`.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn is_busy() -> bool {
@@ -119,7 +118,7 @@ pub(super) fn install(choice: &str, cx: &App) {
                 shell_command("New Pane Above", Action::NewPaneAbove),
                 MenuItem::action(label("Rename Pane…"), rename::RenamePane),
                 shell_command("Close Pane", Action::ClosePane),
-                // Touch controls: one window per server (Godot disables it).
+                // Touch controls: one window per server.
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 shell_command("New Window", Action::NewWindow),
                 MenuItem::action(label("Session Defaults…"), rename::SessionDefaults),
@@ -375,8 +374,12 @@ enum Choice {
     Machine(&'static str, PathBuf),
     /// Restore this tag's checkpoint path on the machine with this descriptor.
     Restore(&'static str, String, PathBuf),
+    /// Restore it although its sessions are still open.
+    RestoreAgain(&'static str, String, PathBuf),
+    /// Show this session of this server (`sessions_list` group).
+    Open(String, String),
     Dismiss,
-    /// A disabled row, like Godot's "No checkpoints" item.
+    /// A disabled row.
     Inert,
 }
 
@@ -566,22 +569,13 @@ fn first_shown(windows: impl IntoIterator<Item = Value>) -> Vec<Value> {
     windows.into_iter().take(graffitty_workspace_core::checkpoint::MAX_SHOWN_WINDOWS).collect()
 }
 
-/// Every open window of the server at `descriptor`, oldest first as Godot's
-/// hosts, for [`windowed_checkpoint`] and the server's `checkpoint_save`.
+/// Every open window of the server at `descriptor`, oldest first, for
+/// [`windowed_checkpoint`] and the server's `checkpoint_save`.
 pub(super) fn shown_windows(descriptor: &Path, cx: &mut App) -> Vec<Value> {
     let mut handles: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).collect();
     handles.sort_by_key(|h| h.window_id().as_u64());
     first_shown(handles.into_iter()
         .filter_map(|h| h.update(cx, |ui, win, cx| (ui.connection.descriptor == descriptor).then(|| ui.checkpoint_window(win, cx)).flatten()).ok().flatten()))
-}
-
-fn capture_local(descriptor: &Path) -> Result<Value> {
-    let (endpoint, token) = graffitty_graph_protocol::local_server_at(descriptor)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let client = graffitty_graph_protocol::Client::new(endpoint, token);
-    client
-        .call("session.checkpoint", json!({}))
-        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 struct RestoreChallenge {
@@ -644,9 +638,27 @@ fn restore_failure(error: &anyhow::Error, connected: bool) -> &'static str {
     const CLOSED: &str = "Session connection closed";
     if !connected || error.chain().any(|cause| cause.to_string() == CLOSED) {
         CLOSED
+    } else if outdated_server(error) {
+        OUTDATED_SERVER
     } else {
         "Checkpoint restore failed"
     }
+}
+
+const OUTDATED_SERVER: &str = "Update Graffitty on this server to use its checkpoints.";
+
+/// Servers before 0.0.16 take a checkpoint request for one about a pane.
+fn outdated_server(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.to_string() == "Session is not in this workspace")
+}
+
+/// The first open session that a restore of the checkpoint at `path` made.
+fn restored_from(sessions: &Value, path: &str) -> Option<String> {
+    let name = Path::new(path).file_name()?.to_str()?;
+    sessions.as_array()?.iter()
+        .filter(|session| session["origin"]["checkpoint"] == name)
+        .min_by_key(|session| session["origin"]["window"].as_u64())
+        .and_then(|session| session["id"].as_str().map(str::to_owned))
 }
 
 /// The importer's receipt. A cancel counts as one only if no session request
@@ -1114,7 +1126,7 @@ impl Desktop {
                     }
                     Err(error) => {
                         eprintln!("Checkpoint history: {error:#}");
-                        ui.checkpoint_message("History unavailable", cx);
+                        ui.checkpoint_message(if outdated_server(&error) { OUTDATED_SERVER } else { "History unavailable" }, cx);
                     }
                 }
             });
@@ -1133,7 +1145,7 @@ impl Desktop {
             return;
         };
         // Save and History replace the contents of the existing window.
-        if matches!(choice, Choice::Dismiss | Choice::Restore(..)) {
+        if matches!(choice, Choice::Dismiss | Choice::Restore(..) | Choice::RestoreAgain(..) | Choice::Open(..)) {
             self.close_checkpoints(cx);
         }
         match choice {
@@ -1143,14 +1155,16 @@ impl Desktop {
             Choice::Machine(tag, descriptor) => self.checkpoint_machine_history(tag, descriptor, cx),
             Choice::Dismiss => {}
             Choice::Restore(tag, path, descriptor) => self.restore_record(&RestoreRecord { tag, path, descriptor }, cx),
+            Choice::RestoreAgain(tag, path, descriptor) => self.restore_unless_open(&RestoreRecord { tag, path, descriptor }, false, cx),
+            Choice::Open(server, session) => self.open_session_here(server, session, cx),
         }
         cx.notify();
     }
 
-    /// The palette's restore, on this window's own server as Godot's
-    /// command line (`Checkpoints.history_connection`): the one its rows
-    /// came from (`native::saved_on`, `listed_on`). A lost or changed
-    /// server reports the disconnection, never restoring elsewhere.
+    /// The palette's restore, on this window's own server as the command
+    /// line (`Checkpoints.history_connection`): the one its rows came
+    /// from (`native::saved_on`, `listed_on`). A lost or changed server
+    /// reports the disconnection, never restoring elsewhere.
     pub(super) fn restore_checkpoint(
         &mut self,
         tag: &'static str,
@@ -1164,7 +1178,25 @@ impl Desktop {
         }
     }
 
+    /// Shows a session in this window, as its Sessions panel row does.
+    pub(super) fn open_session_here(&mut self, server: String, session: String, cx: &mut Context<Self>) {
+        let Some(window) = self.host_window.downcast::<Desktop>() else { return };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |ui, win, cx| {
+                if let Some(result) = ui.session_action("SelectSession", &json!({"server": server, "session": session}), win, cx) {
+                    ui.result(result, cx);
+                }
+            });
+        });
+    }
+
+    /// Restores in the background and keeps what this window shows. Asks
+    /// first when sessions of the same checkpoint are still open.
     pub(super) fn restore_record(&mut self, record: &RestoreRecord, cx: &mut Context<Self>) {
+        self.restore_unless_open(record, true, cx);
+    }
+
+    fn restore_unless_open(&mut self, record: &RestoreRecord, ask: bool, cx: &mut Context<Self>) {
         let Some(machine) = Machine::all(Some(self), cx)
             .into_iter()
             .find(|m| m.descriptor == record.descriptor)
@@ -1181,7 +1213,35 @@ impl Desktop {
             descriptor,
         } = record.clone();
         let server = descriptor.clone();
+        let group = if machine.local { Some(graffitty_client_core::sessions_list::LOCAL.to_owned()) } else {
+            machine.handle.and_then(|handle| handle.try_read(cx)).or(Some(&*self))
+                .filter(|owner| owner.connection.descriptor == descriptor)
+                .map(|owner| owner.session_group().to_owned())
+        };
         cx.spawn(async move |ui, cx| {
+            if ask {
+                let sessions = if machine.local {
+                    let descriptor = descriptor.clone();
+                    cx.background_spawn(async move { cli(&descriptor, &["session", "list", "--json"]).unwrap_or_default() }).await
+                } else {
+                    let own = ui.read_with(cx, |ui, _| (ui.connection.descriptor == descriptor).then(|| ui.sessions.clone())).ok().flatten();
+                    own.or_else(|| machine.handle?.read_with(cx, |owner, _| owner.sessions.clone()).ok()).unwrap_or_default()
+                };
+                if let (Some(group), Some(session)) = (&group, restored_from(&sessions, &path)) {
+                    finish();
+                    let _ = ui.update(cx, |ui, cx| {
+                        ui.checkpoints.busy = false;
+                        ui.checkpoint_list("Checkpoints", vec![
+                            (RowLabel::Text("Open the existing session"), Choice::Open(group.clone(), session)),
+                            (RowLabel::Text("Restore another copy"), Choice::RestoreAgain(tag, path, descriptor)),
+                        ], cx);
+                        if let Some(menu) = &mut ui.checkpoints.menu {
+                            menu.body = Some("Sessions from this checkpoint are already open.".into());
+                        }
+                    });
+                    return;
+                }
+            }
             let result: Result<Value> = async {
                 if machine.local {
                     return cx
@@ -1240,6 +1300,9 @@ impl Desktop {
             finish();
             let _ = ui.update(cx, |ui, cx| {
                 ui.checkpoints.busy = false;
+                if let (Ok(receipt), Some(group)) = (&result, &group) {
+                    ui.restored_notice(group, &receipt["sessions"], cx);
+                }
                 // The user's Cancel before anything was imported closes quietly.
                 if let Err(error) = result
                     && !is_cancelled(&error)
@@ -1269,7 +1332,7 @@ impl Desktop {
             bounds.origin += display.desktop_bounds().origin - display.bounds().origin;
         }
         let pixels = |v: Pixels| (f32::from(v) * scale).round();
-        // Godot's Window.mode: windowed 0, maximized 2, fullscreen 3.
+        // Window.mode: windowed 0, maximized 2, fullscreen 3.
         let mode = if win.is_fullscreen() { 3 } else if win.is_maximized() { 2 } else { 0 };
         let navigation: serde_json::Map<String, Value> = self.state.layout.tabs.keys()
             .filter_map(|&tab| Some((tab.to_string(), self.tab_navigation(win, tab)?)))
@@ -1337,6 +1400,25 @@ mod tests {
     /// missing saved directory. That retry must reuse the verified connection
     /// rather than ask for a second code. A cancelled code leaves nothing for
     /// a later attach to resume.
+    #[test]
+    fn a_restore_finds_the_sessions_an_earlier_one_made() {
+        let sessions = json!([
+            {"id": "$1", "origin": null},
+            {"id": "$5", "origin": {"checkpoint": "checkpoint-2.json", "window": 1}},
+            {"id": "$4", "origin": {"checkpoint": "checkpoint-2.json", "window": 0}},
+        ]);
+        assert_eq!(super::restored_from(&sessions, "/a/checkpoint-2.json").as_deref(), Some("$4"));
+        assert_eq!(super::restored_from(&sessions, "/a/checkpoint-1.json"), None);
+        assert_eq!(super::restored_from(&Value::Null, "/a/checkpoint-2.json"), None);
+    }
+
+    #[test]
+    fn an_older_servers_refusal_says_to_update_it() {
+        let old = anyhow::anyhow!("Session is not in this workspace");
+        assert_eq!(super::restore_failure(&old, true), super::OUTDATED_SERVER);
+        assert_eq!(super::restore_failure(&old, false), "Session connection closed");
+    }
+
     #[test]
     fn remote_restore_retries_on_its_verified_sign_in_and_never_resumes_a_cancelled_one() {
         use super::select_signed_in;
@@ -1945,8 +2027,8 @@ mod tests {
             out
         }
 
-        // Mirrors retained_transitions.gd: Flat 2D -> Flat 3D -> Flat 2D checks exactly
-        // the selected world and disables the 3D wall renderer when returning to Flat 2D.
+        // Flat 2D -> Flat 3D -> Flat 2D checks exactly the selected world and disables the
+        // 3D wall renderer when returning to Flat 2D.
         for current in [World::Flat2D, World::Flat3D, World::Flat2D] {
             let items = super::world_items(World::choices(), current);
             assert_eq!(checked_worlds(&items), vec![current.path()]);

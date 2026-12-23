@@ -1,0 +1,4 @@
+name = "android-client"
+record_client = true
+goal = "Run the Android interaction profile on the desktop against a real remote server, including resource and node-state synchronization."
+instructions = "android-client.md"

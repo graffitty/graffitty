@@ -1,12 +1,12 @@
 use super::*;
 
-/// Set during smoke runs: menus stay in-app so fixtures can click them.
+/// Set in the end-to-end test build: menus stay in-app so cases can click them.
 pub(super) struct InAppMenus;
 impl Global for InAppMenus {}
 
-/// Godot's `prefer_native_menu`: on platforms with native context menus
-/// (macOS), shows `items` natively and calls `choose` with the picked tag.
-/// Returns false when the caller should draw its in-app menu instead.
+/// `prefer_native_menu`: on platforms with native context menus (macOS),
+/// shows `items` natively and calls `choose` with the picked tag. Returns
+/// false when the caller should draw its in-app menu instead.
 pub(super) fn native(
     at: Point<Pixels>,
     items: Vec<gpui::PopupMenuItem>,
@@ -532,19 +532,6 @@ pub(super) struct Menus {
     touch: TouchState,
     /// The window's last input was a touch, as the menus last painted.
     touch_input: bool,
-}
-
-/// Menu `id`'s pressed row and its rows' last painted bounds, for the
-/// `--test-touch-menu-press` replay.
-pub(super) fn touch_probe(menus: &Menus, id: &'static str) -> (Option<usize>, Vec<Option<Bounds<Pixels>>>) {
-    let pressed = menus.touch.press.filter(|press| press.menu == id).map(|press| press.row);
-    (pressed, menus.nav.get(id).map(|nav| nav.bounds.clone()).unwrap_or_default())
-}
-
-/// The shared press, contact and ignored touch, for replay failure messages:
-/// they tell a press that never landed from one cleared later.
-pub(super) fn touch_debug(menus: &Menus) -> String {
-    format!("{:?}", menus.touch)
 }
 
 /// Records the visible part of row `index` in menu `id` while it paints:
@@ -1179,8 +1166,8 @@ mod tests {
         assert_eq!(metrics(false, false), (44., 16., 11., None));
     }
 
-    /// Mirrors `mobile_menu_smoke.gd` L154-157: popup panels use 10 pt rounded
-    /// corners, a 1 px white 14% border, and 0.96 settled background opacity.
+    /// L154-157: popup panels use 10 pt rounded corners, a 1 px white 14%
+    /// border, and 0.96 settled background opacity.
     #[test]
     fn popup_panel_uses_rounded_bordered_chrome_and_settled_opacity() {
         use gpui::{BoxShadow, Fill, Hsla, Rgba, Styled, div, point, px, rgb};
@@ -1631,7 +1618,7 @@ mod descender_tests {
     /// must fit inside it at each menu text size, and the box inside its row.
     #[test]
     fn menu_line_boxes_hold_descenders() {
-        let font = include_bytes!("../fonts/GodotOpenSansSemiBold.ttf");
+        let font = include_bytes!("../fonts/OpenSansSemiBold.ttf");
         let face = ttf_parser::Face::parse(font, 0).unwrap();
         let em = f32::from(face.units_per_em());
         // Rows (touch 16 pt, red desktop 14 pt, desktop 16 pt), the heading's

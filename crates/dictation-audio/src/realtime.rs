@@ -265,7 +265,8 @@ impl Session {
         self.append_bytes(bytes)
     }
 
-    /// Godot already produces mono 48 kHz signed PCM16 in little-endian order.
+    /// Graffitty already produces mono 48 kHz signed PCM16 in little-endian
+    /// order.
     pub fn append_pcm16(&mut self, pcm: &[u8]) -> Result<(), String> {
         if pcm.len() > crate::live::MAX_INPUT_SAMPLES * 2 || !pcm.len().is_multiple_of(2) {
             return Err(FAILED.into());
@@ -1365,9 +1366,9 @@ mod tests {
         provider.join().unwrap();
     }
 
-    /// Mirrors `dictation_smoke.gd::direct_openai`: duplicate `finish()` sends
-    /// one commit, completion delivers the final transcript, and dropping
-    /// (canceling) after `finish()` suppresses a late completion.
+    /// Duplicate `finish()` sends one commit, completion delivers the final
+    /// transcript, and dropping (canceling) after `finish()` suppresses a late
+    /// completion.
     #[test]
     fn openai_device_session_honors_duplicate_finish_and_cancel_after_finish() {
         for abort in [false, true] {

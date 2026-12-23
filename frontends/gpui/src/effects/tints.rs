@@ -1,11 +1,11 @@
 //! In-flight particles take the color of the glyph their key printed, once
-//! it renders (Godot's ParticleTints). Bursts are matched in input order:
-//! several keys can share a pre-output cursor, yet each owns its own glyph.
+//! it renders. Bursts are matched in input order: several keys can share a
+//! pre-output cursor, yet each owns its own glyph.
 use graffitty_protocol::Frame;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// Godot's TerminalEffects2D tint_poll.
+/// TerminalEffects2D tint_poll.
 pub(super) const INTERVAL: Duration = Duration::from_millis(50);
 /// The longest run of keys matched together.
 const RUN: usize = 64;

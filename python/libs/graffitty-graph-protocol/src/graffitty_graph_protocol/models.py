@@ -110,7 +110,7 @@ class Checkpoint(Incoming):
     @field_validator("byte_offset", mode="before")
     @classmethod
     def integer_offset(cls, value):
-        # Godot's JSON bridge uses doubles. Never round a file checkpoint.
+        # Some JSON writers send integers as doubles. Never round a file checkpoint.
         if isinstance(value, float) and math.isfinite(value) and value.is_integer() and 0 <= value <= 2**53 - 1:
             return int(value)
         return value

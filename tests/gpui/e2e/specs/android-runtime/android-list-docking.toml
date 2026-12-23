@@ -1,0 +1,4 @@
+name = "android-list-docking"
+goal = "Touch-resize, dock and fold workspace lists, then verify the connection manager never overlaps them."
+instructions = "android-list-docking.md"
+runtime = "android"

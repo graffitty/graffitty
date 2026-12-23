@@ -50,24 +50,14 @@ class WindowsInstallerTest(unittest.TestCase):
         self.assertEqual(manifest.read_text(),
                          hashlib.sha256(b"installer").hexdigest() + "  " + setup.name + "\n")
 
-    def test_setup_removes_the_external_ui_pack_and_archive_receipt(self):
+    def test_setup_removes_only_the_archive_receipt(self):
         script = (ROOT / "packaging/windows/graffitty.iss").read_text(encoding="utf-8")
         section = script.split("[InstallDelete]\n", 1)[1].split("\n[", 1)[0]
-        self.assertIn('Type: files; Name: "{app}\\Graffitty.pck"', section)
         self.assertIn('Type: files; Name: "{app}\\.archive-sha256"', section)
         self.assertNotIn("filesandordirs", section)
 
     def test_complete_bundle(self):
         installer.validate_bundle(self.bundle)
-
-    def test_release_excludes_regression_binaries(self):
-        for name in ("GraffittyRuntime.exe", "libgraffitty.windows.x86_64.dll"):
-            with self.subTest(name=name):
-                path = self.bundle / name
-                path.write_bytes(b"MZ")
-                with self.assertRaisesRegex(ValueError, "Unexpected development"):
-                    installer.validate_bundle(self.bundle)
-                path.unlink()
 
     def test_missing_native_dependency(self):
         (self.bundle / "tools/gft.exe").unlink()
@@ -81,11 +71,6 @@ class WindowsInstallerTest(unittest.TestCase):
 
     def test_external_world_directory_is_rejected(self):
         (self.bundle / "worlds").mkdir()
-        with self.assertRaisesRegex(ValueError, "External worlds"):
-            installer.validate_bundle(self.bundle)
-
-    def test_external_world_pack_is_rejected(self):
-        (self.bundle / "bistro.pck").write_bytes(b"GDPC")
         with self.assertRaisesRegex(ValueError, "External worlds"):
             installer.validate_bundle(self.bundle)
 
@@ -118,7 +103,7 @@ class WindowsInstallerTest(unittest.TestCase):
             "german": "de", "norwegian": "nb", "swedish": "sv", "danish": "da",
         }
         catalog = json.loads(
-            (ROOT / "frontends/godot/project/config/localization.json").read_text(encoding="utf-8")
+            (ROOT / "crates/client-core/localization.json").read_text(encoding="utf-8")
         )
         self.assertEqual([locales.get(name, name) for name in names], list(catalog["locales"]))
         for name in names:

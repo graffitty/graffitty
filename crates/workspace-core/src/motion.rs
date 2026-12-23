@@ -349,10 +349,9 @@ mod tests {
         (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
     }
 
-    /// Plays a Cmd+B as the Godot adapter does: the reservation (and a local
-    /// layout) changes first, then the docks slide from their old edges.
-    /// Returns the content's screen top-left, the zoom and the docks' inner
-    /// corner on every frame.
+    /// Plays a Cmd+B: the reservation (and a local layout) changes first,
+    /// then the docks slide from their old edges. Returns the content's
+    /// screen top-left, the zoom and the docks' inner corner on every frame.
     fn toggle(
         start: [f32; 4],
         target: [f32; 4],
@@ -728,7 +727,7 @@ mod tests {
         assert_eq!(previous, [0.; 4], "a stalled slide still lands");
     }
 
-    /// Godot's Flat 3D Cmd+B hide at 120 Hz (curvetest2-120): each frame's
+    /// The Flat 3D Cmd+B hide at 120 Hz (curvetest2-120): each frame's
     /// wall time in ms from the toggle, with one 53.5 ms hitch after 71.2.
     const HITCH_AT_120_HZ_MS: [f64; 20] = [
         4.6, 15.1, 30.8, 39.2, 49.2, 57.6, 64.6, 71.2, 124.7, 135.5, 141.8, 148.4, 154.4, 160.5,
@@ -835,9 +834,9 @@ mod tests {
 
     #[test]
     fn above_120_hz_a_hitch_advances_a_paced_frame_and_the_lag_stays_bounded() {
-        // Godot's no-jump rule (judge_handoff): a step over 2.5 times its
-        // larger neighbour is a jump. The 60 Hz floor let 144 Hz advance 2.4
-        // frames, 165 Hz 2.75 and 240 Hz 4.
+        // The no-jump rule (judge_handoff): a step over 2.5 times its larger
+        // neighbour is a jump. The 60 Hz floor let 144 Hz advance 2.4 frames,
+        // 165 Hz 2.75 and 240 Hz 4.
         for hz in [144., 165., 240.] {
             let frame = 1. / hz;
             let mut clock = SlideClock::new(0.);
@@ -907,8 +906,8 @@ mod tests {
         }
     }
 
-    /// Godot's Flat 3D interrupt smoke at 120 fps (interrupt177, the Cmd+B
-    /// show after a pinch): the slide clock at each frame in ms. No frame was
+    /// The Flat 3D interrupt smoke at 120 fps (interrupt177, the Cmd+B show
+    /// after a pinch): the slide clock at each frame in ms. No frame was
     /// capped, so these are the wall times since the slide began. Frames came
     /// about 4.5 ms apart; one came 15.31 ms after 98.27.
     const PINCH_SHOW_FAST_MS: [f64; 20] = [

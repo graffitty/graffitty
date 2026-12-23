@@ -1,13 +1,11 @@
-//! The workspace's overlay scroll bar for the focused terminal, as Godot's
-//! `TerminalScrollBar.gd` and `terminal_scroll_bar.gdshader` draw and run it:
-//! drag the thumb, hold on the track to page, and a hover fade.
-pub(super) mod capture_replay;
+//! The workspace's overlay scroll bar for the focused terminal: drag the
+//! thumb, hold on the track to page, and a hover fade.
 use super::*;
 use graffitty_scene_core::scroll::{ScrollGesture, Scroller, PIXELS_PER_ROW};
 use graffitty_terminal_core::vt::{screen::Screen, terminal::ScrollViewport};
 use std::time::{Duration, Instant};
 
-/// Godot's default bar width; the thumb is a capsule inside it.
+/// The default bar width; the thumb is a capsule inside it.
 const WIDTH: f32 = 8.;
 const MIN_THUMB: f64 = 20.;
 /// TerminalScrollBar: a held track pages after 0.35 s, then every 0.08 s.
@@ -137,8 +135,8 @@ fn track_direction(y: f32, thumb: (f64, f64)) -> i8 {
     if y < start { -1 } else if y >= start + length { 1 } else { 0 }
 }
 
-/// Godot ScrollBar's thumb drag: the offset moves by the pointer's travel
-/// over the track left beside the thumb, in proportion to the range.
+/// ScrollBar's thumb drag: the offset moves by the pointer's travel over
+/// the track left beside the thumb, in proportion to the range.
 fn drag_offset(at_press: f64, travel: f32, track: f64, thumb: f64, range: f64) -> f64 {
     let free = (track - thumb).max(1.);
     (at_press + f64::from(travel) / free * range).clamp(0., range)
@@ -153,9 +151,8 @@ fn scroller(mirror: &Mirror) -> Result<Scroller> {
     })
 }
 
-/// The rubber-band phases of a scroll event, as Godot's `PanPhases.read`
-/// gives them; a wheel outside a gesture has none and never stretches.
-/// `now` is the receiver's own clock in seconds.
+/// The rubber-band phases of a scroll event; a wheel outside a gesture has
+/// none and never stretches. `now` is the receiver's own clock in seconds.
 /// Panes a prompt or scroll jump has moved since their last fling. The
 /// fling that was coasting then (touch, or the OS's trackpad momentum) must
 /// not carry the view away from where the jump put it; the next gesture
@@ -242,7 +239,7 @@ impl Desktop {
 
     /// A prompt or scroll jump moves `id`'s view: the fling coasting there
     /// stops, its elastic pull is dropped, and momentum still arriving for
-    /// it is ignored until the next gesture (Godot stops its recognizer).
+    /// it is ignored until the next gesture.
     pub(super) fn end_scroll_motion(&mut self, id: u64) {
         self.direct_touch.stop_fling();
         self.scroll_gestures.remove(&id);
@@ -271,8 +268,8 @@ impl Desktop {
             let from = (mirror.scroll, motion.elastic.stretch());
             let pos = motion.scroll(at.offset, at.max, at.bounds, -delta, Some(gesture), now);
             mirror.scroll = ((at.max - pos) / PIXELS_PER_ROW) as f32;
-            // Godot's `_fling_scrolled`: a fling update that moved nothing
-            // ran into an end, so the touch fling stops (GE-10).
+            // `_fling_scrolled`: a fling update that moved nothing ran into
+            // an end, so the touch fling stops (GE-10).
             if matches!(phase, TouchPhase::MomentumMoved) && delta != 0. && (mirror.scroll, motion.elastic.stretch()) == from {
                 self.direct_touch.fling_stalled();
             }
@@ -308,7 +305,7 @@ impl Desktop {
         let bar = mirror.vt.scrollbar();
         mirror.vt.scroll_viewport(ScrollViewport::Bottom);
         let bar = bar.ok()?;
-        // A partly scrolled row counts toward the offset, as Godot's scroll_fraction does.
+        // A partly scrolled row counts toward the offset.
         let offset = bar.offset as f64 + f64::from(back - mirror.scroll);
         (bar.total > bar.len).then_some((offset, bar.len as f64, bar.total as f64))
     }
@@ -340,8 +337,8 @@ impl Desktop {
         match track_direction(y, thumb) {
             0 => self.bar_input.drag = Some((y, offset)),
             direction => {
-                // Jump one page immediately on press (Godot VScrollBar), then
-                // repeat after INITIAL_DELAY while the track stays held.
+                // Jump one page immediately on press, then repeat after
+                // INITIAL_DELAY while the track stays held.
                 let result = self.scroll_to_offset(offset + f64::from(direction) * page);
                 self.result(result, cx);
                 self.bar_input.page = Some((direction, y));
@@ -444,10 +441,10 @@ impl Desktop {
         let measured = self.bar_input.bounds.clone();
         let ui = cx.weak_entity();
         let touch_ui = ui.clone();
-        // terminal_scroll_bar.gdshader: a faint track with a hairline on its
-        // leading edge under the pointer; the capsule widens from 2.5 to 3.5
-        // radius; 62% grey at 55%, 72% hovered, +14% pressed, with an 18%
-        // black hairline rim just outside.
+        // terminal_scroll_bar: a faint track with a hairline on its leading
+        // edge under the pointer; the capsule widens from 2.5 to 3.5 radius;
+        // 62% grey at 55%, 72% hovered, +14% pressed, with an 18% black
+        // hairline rim just outside.
         let skin = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -593,7 +590,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn track_sides_and_drag_follow_godot_scroll_bar() {
+    fn track_sides_and_drag_follow_reference_scroll_bar() {
         assert_eq!(track_direction(5., (10., 20.)), -1);
         assert_eq!(track_direction(15., (10., 20.)), 0);
         assert_eq!(track_direction(30., (10., 20.)), 1);

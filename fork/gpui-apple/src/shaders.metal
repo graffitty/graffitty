@@ -117,12 +117,11 @@ fragment float4 depth_blur_fragment(QuadFragmentInput in [[stage_in]],
                 sum += weights[x+2] * weights[y+2] * screen.sample(taps, uv);
         }
     }
-    // Element opacity fades the blur with its tab, as Godot blurs each
-    // panel at its own alpha.
+    // Element opacity fades the blur with its tab.
     return mix(screen.sample(taps, pos), sum, smoothstep(0.45, 1.25, radius) * in.background_solid.a);
 }
 
-// Graffitty: Godot's panel backdrop reads the opaque screen copy and its blurred RGBA mip.
+// Graffitty: The panel backdrop reads the opaque screen copy and its blurred RGBA mip.
 fragment float4 dock_backdrop_fragment(QuadFragmentInput in [[stage_in]],
         constant Quad *quads [[buffer(QuadInputIndex_Quads)]],
         texture2d<float> screen [[texture(0)]]) {
@@ -138,9 +137,8 @@ fragment float4 dock_backdrop_fragment(QuadFragmentInput in [[stage_in]],
         float2 size = float2(rect.color.l, rect.percentage);
         float2 edge = min(local, size - local);
         float radius = bg.gradient_angle_or_pattern_height;
-        // Panel glass edge (same as gpui-wgpu's fs_backdrop and Godot's
-        // panel_backdrop.gdshader). Within half the shorter side, so opposite
-        // bevels never meet; depth <= 0.425 * width keeps the sample position
+        // Panel glass edge. Within half the shorter side, so opposite bevels
+        // never meet; depth <= 0.425 * width keeps the sample position
         // monotonic (no folding).
         float width = max(min(min(radius * 2.0, 40.0), 0.5 * min(size.x, size.y)), 0.001);
         float depth = min(min(radius * 0.85, 16.0), width * 0.425);
@@ -149,13 +147,14 @@ fragment float4 dock_backdrop_fragment(QuadFragmentInput in [[stage_in]],
         rim = (1.0 - smoothstep(0.0, clamp(radius * 1.5, 0.001, 2.0), min(edge.x, edge.y))) * min(radius * 0.01, 0.06);
     }
     // Premultiplied, with its own alpha: a partly covered edge pixel over the
-    // transparent window edge stays partly transparent, as Godot's does.
+    // transparent window edge stays partly transparent.
     float4 original = screen.sample(taps, uv, level(0));
     uv += bend / extent;
     float lod = log2(max(1.0, bg.gradient_angle_or_pattern_height));
-    // Godot blurs each successive mip with a seven-tap Gaussian. Sampling
-    // a box-filtered mip alone leaves high-contrast boundaries too sharp.
-    // Pair adjacent Gaussian coefficients into hardware-linear taps.
+    // Graffitty blurs each successive mip with a seven-tap Gaussian.
+    // Sampling a box-filtered mip alone leaves high-contrast boundaries
+    // too sharp. Pair adjacent Gaussian coefficients into hardware-linear
+    // taps.
     constexpr float inner = 0.214607 / 2.0 + 0.189879;
     constexpr float outer = 0.131514 + 0.071303;
     constexpr float near_offset = 0.189879 / inner;

@@ -1,4 +1,4 @@
-"""Unit tests for Godot surface traversal route export in tools/world_routes.py,
+"""Unit tests for surface traversal route export in tools/world_routes.py,
 tools/export_bistro.py, and tools/bake_landscape.py.
 
 Run: python3 -m unittest tools/tests/test_world_routes.py

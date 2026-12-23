@@ -78,6 +78,19 @@ cpu_percent_scale = "all_cores"
 - `all_cores`: 100% means all cores are busy.
 - `one_core`: 100% means one core is busy; four busy cores show 400%.
 
+### System usage
+
+```toml
+[system_usage]
+refresh_seconds = 5
+```
+
+The Sessions panel shows this under each connected server's name: battery, CPU,
+GPU and memory of the **whole computer**, not only of Graffitty's terminals.
+
+- `refresh_seconds`: 1–3600. The server reads nothing while no window shows it.
+- `–` means the computer does not give that reading. GPU usage covers Mac, NVIDIA (`nvidia-smi`) and AMD on Linux.
+
 ### Filetree
 
 The default uses bundled Neovim. To use your own configuration:

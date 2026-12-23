@@ -29,7 +29,7 @@ fn set_theme(mods: &mut Mods) {
 }
 
 fn folder() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/godot/project/mods/resource-monitor")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/gpui/mods/resource-monitor")
 }
 
 fn row(id: &str, key: &str, title: &str, cpu: Option<f64>, memory: Option<u64>, processes: Option<u32>, pid: i64) -> serde_json::Value {
@@ -602,7 +602,7 @@ fn sideways_gestures_over_a_scrolling_list_move_the_columns() {
     assert!(hit(&hits, "rows").scroll.unwrap().offset > 70.0);
 }
 
-/// Mirrors `resource_monitor_touch_smoke.gd` at phone dimensions (320x300):
+/// Resource monitor touch at phone dimensions (320x300):
 /// a phased sideways slide over a row scrolls `col-memory` >100 px without
 /// focusing a pane, sliding past the left edge springs `col-memory` back to
 /// its initial x position, and a held-header drag of `col-cpu` before
@@ -674,7 +674,7 @@ fn phone_panel_sideways_scroll_springback_and_held_header_reorder() {
     assert!(mods.take_requests().is_empty());
 }
 
-/// Mirrors `resource_monitor_smoke.gd`: initial table headers/rows/totals,
+/// Resource monitor: initial table headers/rows/totals,
 /// live sample updates re-rendering rows and totals, closed pane removal,
 /// row click focusing its pane, and idle frame stability.
 #[test]

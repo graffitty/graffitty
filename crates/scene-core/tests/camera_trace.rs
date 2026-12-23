@@ -1,4 +1,4 @@
-//! Replay the frozen camera samples from scene_core_conformance.gd without a renderer.
+//! Replay the frozen camera samples from scene_core_conformance without a renderer.
 use graffitty_scene_core::{
     Pose,
     camera_motion::{CameraMotion, Frame},
@@ -19,9 +19,9 @@ fn compare(values: &[f32], expected: &Value, step: usize) {
 }
 
 #[test]
-fn both_camera_paths_match_frozen_godot_samples_through_reversals_and_resize() {
+fn both_camera_paths_match_frozen_reference_samples_through_reversals_and_resize() {
     let trace: Value = serde_json::from_str(include_str!(
-        "../../../frontends/godot/project/tests/fixtures/scene_core_godot.json"
+        "fixtures/scene_core.json"
     ))
     .unwrap();
     let samples = trace["camera"].as_array().unwrap();

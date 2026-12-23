@@ -184,9 +184,9 @@ section!(EffectProfilesSection {
     // Effects switched off at startup, by effect name (the `ToggleEffect` switches).
     disabled: Vec<String>,
 });
-/// What the active effects profile replaced, key by key (Godot's
-/// EffectProfiles `_replaced`): choosing another profile restores exactly
-/// those values, so edits made elsewhere (Effects…) to other keys survive.
+/// What the active effects profile replaced, key by key: choosing another
+/// profile restores exactly those values, so edits made elsewhere
+/// (Effects…) to other keys survive.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileOverlay {
     replaced: Vec<(Vec<String>, Option<toml::Value>)>,
@@ -1066,7 +1066,7 @@ fn validate_file(file: &ClientFile) -> Result<(), String> {
         if rule.event != RuleEvent::Active && rule.action == RuleAction::DisableEffects {
             return Err("DisableEffects rules require event = \"active\"".into());
         }
-        // Godot's UserConfig.validate_startup: Effects.validate on each selector.
+        // UserConfig.validate_startup: Effects.validate on each selector.
         for name in rule.include.iter().chain(&rule.exclude).flatten() {
             if !graffitty_protocol::osc::valid_effect(name) {
                 return Err(format!("Unknown effect in rules: {name}"));

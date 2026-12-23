@@ -1,6 +1,5 @@
 //! Terminal programs' OSC 52 / OSC 5522 clipboard, routed by the server's
-//! clipboard broker to this frontend (Godot's RemoteClient._remote_clipboard
-//! and the terminal's remote_clipboard / answer_clipboard_read).
+//! clipboard broker to this frontend.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use graffitty_protocol::clipboard::Operation;
 use graffitty_terminal_core::clipboard_core::{self, Action, Data, Transfer};
@@ -151,7 +150,7 @@ impl Clipboard {
         None
     }
 
-    /// Allow once / Deny. Godot's answer_clipboard_read.
+    /// Allow once / Deny. answer_clipboard_read.
     pub fn answer(&mut self, allow: bool, native: &mut dyn Native) {
         let Some((pane, id)) = self.consent.take() else { return };
         let Some(state) = self.panes.get_mut(&pane) else { return };
@@ -230,8 +229,8 @@ impl Clipboard {
     }
 }
 
-/// Godot's Integration.clipboard_operation: the reply bytes; a read that
-/// needs consent records its request and answers nothing yet.
+/// Integration.clipboard_operation: the reply bytes; a read that needs
+/// consent records its request and answers nothing yet.
 fn operation_reply(state: &mut Pane, operation: Operation, policy: Policy, native: &mut dyn Native, next: &mut u64) -> Vec<u8> {
     let selectable = |selector: u8, native: &dyn Native| {
         matches!(selector, b'c' | b'p' | b's') && (selector == b'c' || native.primary_supported())
@@ -305,7 +304,7 @@ fn text_reply(selector: u8, bel: bool, native: &mut dyn Native) -> String {
 }
 
 /// GPUI's clipboard; on macOS every MIME type through the shared pasteboard
-/// provider, as Godot's clipboard adapter.
+/// provider.
 pub(crate) struct System<'a>(pub &'a mut gpui::App);
 impl Native for System<'_> {
     fn primary_supported(&self) -> bool {

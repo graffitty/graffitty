@@ -1,4 +1,4 @@
-//! Session owner implementation, run by `gft server`. No Godot or windowing.
+//! Session owner implementation, run by `gft server`. No windowing.
 // stderr may itself be a full server.log. A failed diagnostic must never
 // unwind the owner or its holder while they are handling another failure.
 // Each line starts with its local time, so logs can be ordered afterwards.
@@ -124,9 +124,32 @@ struct SentTopology {
     /// (`Graph::journal_stamp`), as the last pass compared them. While both
     /// hold, the full topology is unchanged and its journal is never built.
     basis: Option<(String, Option<u64>)>,
+    /// When the next pass may compare, and the terminals and chromiums the
+    /// last one saw.
+    next: Option<(Instant, [usize; 2])>,
 }
 
 impl SentTopology {
+    /// Terminal output wakes the server far more often than its structure
+    /// changes, and a pass costs time for every pane. Between requests and
+    /// opened or closed panes, passes take at most a fifth of the server's
+    /// time; a small session still compares on every wake.
+    const SHARE: u32 = 4;
+    const LONGEST: Duration = Duration::from_millis(250);
+
+    fn due(&self, panes: [usize; 2], now: Instant) -> bool {
+        self.next.is_none_or(|(at, seen)| now >= at || seen != panes)
+    }
+
+    fn compared(&mut self, panes: [usize; 2], began: Instant, ended: Instant) {
+        self.next = Some((ended + (ended.duration_since(began) * Self::SHARE).min(Self::LONGEST), panes));
+    }
+
+    /// A request may have changed the layout: the next pass compares.
+    fn requested(&mut self) {
+        self.next = None;
+    }
+
     /// The next pass compares in full (a workspace switch).
     fn clear(&mut self) {
         *self = Self::default();
@@ -158,6 +181,21 @@ impl SentTopology {
 #[cfg(test)]
 mod sent_topology_tests {
     use super::SentTopology;
+
+    #[test]
+    fn a_costly_pass_waits_unless_a_request_or_a_pane_calls_for_one() {
+        use std::time::{Duration, Instant};
+        let (mut sent, start) = (SentTopology::default(), Instant::now());
+        let after = |ms| start + Duration::from_millis(ms);
+        assert!(sent.due([3, 0], start));
+        sent.compared([3, 0], start, after(10));
+        assert!(!sent.due([3, 0], after(49)) && sent.due([3, 0], after(50)), "It rests four times what it took");
+        assert!(sent.due([4, 0], after(11)) && sent.due([3, 1], after(11)), "An opened or closed pane shows at once");
+        sent.requested();
+        assert!(sent.due([3, 0], after(11)), "So does what a request changed");
+        sent.compared([3, 0], start, after(900));
+        assert!(sent.due([3, 0], after(1150)), "Never longer than a quarter of a second");
+    }
     use serde_json::{Value, json};
     use std::cell::Cell;
 
@@ -277,6 +315,8 @@ struct Client {
     input_sequences: HashMap<u64, u64>,
     resources_at: Instant,
     resources_enabled: bool,
+    /// The last system usage sample sent; `None` while not subscribed.
+    system_usage_sent: Option<u64>,
     /// This client's workspace edits waiting for their resized terminals.
     layouts: Vec<layout_applied::Pending>,
 }
@@ -317,7 +357,10 @@ struct Server {
     auth_path: PathBuf,
     auth: auth::Server,
     auth_config: auth::Config,
+    /// What each terminal and Chromium uses.
     resources: Arc<terminal_resource_monitor::Service>,
+    /// What the whole computer uses.
+    system_monitor: terminal_resource_monitor::SystemMonitor,
     sessions: BTreeMap<u64, Session>,
     workspaces: session_registry::Registry,
     session_name_cache: std::cell::RefCell<HashMap<String, (Instant, Option<String>)>>,
@@ -619,8 +662,8 @@ impl Server {
         managed_environment: &[(&str, String)],
         saved: SavedIdentity,
     ) -> Result<u64, Error> {
-        if self.sessions.len() >= 256 {
-            return Err("Server terminal limit reached".into());
+        if self.sessions.len() >= graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER {
+            return Err(session_management::terminal_limit(self));
         }
         // New tabs inherit the source tab's layout area; splits keep their
         // existing settings. Rendering choices belong to each frontend.
@@ -1364,6 +1407,31 @@ impl Server {
         }
         Ok(result)
     }
+    /// Which window answers a terminal's window commands: the one that typed
+    /// into the terminal, then the one that typed in this workspace last
+    /// (agents and scripts typing through the CLI count as neither), then one
+    /// showing the terminal's tab.
+    fn preferred_windows(&self, session: &Session) -> Vec<u64> {
+        let mut preferred: Vec<u64> = session.typed_by.into_iter().collect();
+        preferred.extend(self.frontend.typed(&session.workspace));
+        preferred.extend(self.size_claims.showing(&session.workspace, session.tab));
+        preferred
+    }
+
+    /// Gives a pane from `tiling.new-window` the keyboard in the window that
+    /// `tiling.focus` would use. Other windows keep their own focus.
+    fn focus_created_tile(&mut self, request: &Value, created: &Value) {
+        if !created.is_string() { return; }
+        let Some(session) = request["token"].as_str()
+            .and_then(|token| self.sessions.values().find(|s| s.token == token)) else { return };
+        let (workspace, id) = (session.workspace.clone(), session.id);
+        let preferred = self.preferred_windows(session);
+        // The command already has its answer; no window is fine too.
+        let (reply, _) = std::sync::mpsc::sync_channel(1);
+        let _ = self.frontend.enqueue(&workspace, id,
+            &json!({"method":"tiling.focus","params":{"pane":created}}), reply, &preferred);
+    }
+
     fn request(&mut self, id: u64, method: &str, params: &Value) -> Result<api::Reply, Error> {
         if frontend::needs_window(method) {
             // No window showing this session took it (lib.rs routes those first).
@@ -1600,9 +1668,10 @@ impl Server {
                 c.notifications.insert(s.id, s.notification_sequence);
                 c.input_sequences.insert(s.id, s.input_sequence);
             }
+            let fresh = created_on_attach.is_some() && value.get("saved").is_none();
             if let Some(created) = created_on_attach { self.commit_result(&created)?; } else { self.queue_owner_state()?; }
             let selected = if workspace.is_empty() { String::new() } else { self.workspaces.id(workspace) };
-            let mut ready = json!({"type":"ready","version":VERSION,"epoch":self.epoch,"workspace":selected,"hostname":identity::hostname(),"platform":std::env::consts::OS,"username":identity::username(),"resource_subscription":true});
+            let mut ready = json!({"type":"ready","version":VERSION,"epoch":self.epoch,"workspace":selected,"created":fresh,"hostname":identity::hostname(),"platform":std::env::consts::OS,"username":identity::username(),"resource_subscription":true,"system_usage_subscription":true});
             // Only encrypted logins offer datagrams: their key seals them.
             if let (Some(key), Some(port), true) = (c.datagram_key.take(), self.datagrams.port(),
                 value["features"].as_array().is_some_and(|a| a.iter().any(|v| v == video_datagram::FEATURE)))
@@ -1651,8 +1720,8 @@ impl Server {
                 Err(error) => send(c, api::rpc_response(request, json!({"error":error_details(&error)}))),
             };
         }
-        let server_command = matches!(kind, "session_checkpoint" | "session_switch" | "session_new" | "session_rename" | "session_kill"
-            | "resource_subscription" | "scene_ack" | "font_path" | "font_asset" | "font_config"
+        let server_command = matches!(kind, "session_checkpoint" | "session_switch" | "session_new" | "session_rename" | "session_origin" | "session_kill"
+            | "resource_subscription" | "system_usage_subscription" | "scene_ack" | "font_path" | "font_asset" | "font_config"
             | "auth_settings" | "auth_reload" | "remote_access"
             | "terminal_gpu_offer" | "terminal_gpu_confirm" | "terminal_gpu_reject" | "close_server");
         if !server_command && (c.workspace_closed || self.workspace_incarnations.get(&c.workspace) != Some(&c.workspace_incarnation)) {
@@ -1691,6 +1760,11 @@ impl Server {
                 c.resources_at = Instant::now() - Duration::from_secs(1);
             }
             c.resources_enabled = enabled;
+            return Ok(());
+        }
+        if kind == "system_usage_subscription" {
+            let enabled = value["enabled"].as_bool().ok_or("Expected system usage subscription boolean")?;
+            c.system_usage_sent = enabled.then(|| c.system_usage_sent.unwrap_or(0));
             return Ok(());
         }
         if kind == "scene_ack" {
@@ -1971,6 +2045,12 @@ impl Server {
                 let name = value["name"].as_str().ok_or("Expected session name")?;
                 return session_switch::apply(self, c, name);
             }
+            if kind == "session_origin" {
+                let origin = serde_json::from_value(value["origin"].clone())?;
+                let key = self.workspaces.resolve(value["name"].as_str().ok_or("Expected a session $id")?)?;
+                self.workspaces.set_origin(&key, origin)?;
+                return Ok(json!({}));
+            }
             if kind == "session_rename" {
                 return session_management::dispatch(self, &json!({"version":1,"method":"session.rename",
                     "params":{"name":value["name"],"new_name":value["new_name"]}}));
@@ -2007,7 +2087,7 @@ impl Server {
                 let created = session_management::dispatch(self, &json!({
                     "version":1, "method":"session.new", "params":params
                 }))?;
-                session_switch::apply(self, c, created["id"].as_str().unwrap())?;
+                session_switch::show(self, c, created["id"].as_str().unwrap(), value.get("saved").is_none())?;
                 return Ok(created);
             }
             if kind == "sync" {
@@ -2079,7 +2159,7 @@ impl Server {
             }
             if kind == "close_status" {
                 let tabs: Vec<u64> = serde_json::from_value(value["tabs"].clone())?;
-                if tabs.len() > 256 { return Err("Too many tabs in close request".into()); }
+                if tabs.len() > graffitty_workspace_core::session::MAX_TABS_PER_SESSION { return Err("Too many tabs in close request".into()); }
                 for tab in &tabs {
                     if !self.sessions.values().any(|s|s.workspace==c.workspace && s.tab==*tab)
                         && !self.chromiums.values().any(|b|b.workspace==c.workspace && b.tab==*tab) {
@@ -2087,9 +2167,9 @@ impl Server {
                     }
                 }
                 // A single pane's close checks only that terminal and the
-                // chromiums it owns, like Godot's request_close_terminal.
+                // chromiums it owns.
                 let panes: Vec<u64> = serde_json::from_value(value.get("panes").cloned().unwrap_or(json!([])))?;
-                if panes.len() > 256 { return Err("Too many panes in close request".into()); }
+                if panes.len() > graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER { return Err("Too many panes in close request".into()); }
                 for pane in &panes {
                     if !self.sessions.get(pane).is_some_and(|s|s.workspace==c.workspace) {
                         return Err("Pane is not in this workspace".into());
@@ -2302,16 +2382,21 @@ impl Server {
         // an animated agent title no longer re-sends every pane to every client.
         // Each pass compares the topology without the graph's delivery journal
         // (up to 1000 rows), by the journal's stamp instead.
-        let mut topology = self.client_topology_with(&c.workspace, c.frontend_client, false);
-        let shown_graph = self.graphs.get(&c.workspace);
-        let stamp = shown_graph.map(graph::Graph::journal_stamp);
-        let now = Instant::now();
-        let topology_changed = c.topology.changed(&mut topology, stamp, || shown_graph.map_or(Value::Null, |g| g.journal_snapshot()));
-        if topology_changed {
-            c.pane_updates.reset(&topology, now);
-            send(c, topology)?;
-        } else if let Some(update) = c.pane_updates.delta(&topology, &c.subscribed, now) {
-            send(c, update)?;
+        let (began, panes) = (Instant::now(), [self.sessions.len(), self.chromiums.len()]);
+        let mut topology_changed = false;
+        if c.topology.due(panes, began) {
+            let mut topology = self.client_topology_with(&c.workspace, c.frontend_client, false);
+            let shown_graph = self.graphs.get(&c.workspace);
+            let stamp = shown_graph.map(graph::Graph::journal_stamp);
+            let now = Instant::now();
+            topology_changed = c.topology.changed(&mut topology, stamp, || shown_graph.map_or(Value::Null, |g| g.journal_snapshot()));
+            if topology_changed {
+                c.pane_updates.reset(&topology, now);
+                send(c, topology)?;
+            } else if let Some(update) = c.pane_updates.delta(&topology, &c.subscribed, now) {
+                send(c, update)?;
+            }
+            c.topology.compared(panes, began, Instant::now());
         }
         // The presentation must exist before its cached resource samples arrive.
         // Switching workspaces does not restart the server-owned sampler.
@@ -2325,6 +2410,12 @@ impl Server {
             if !samples.is_empty() {
                 send(c, json!({"type":"resources", "samples":samples}))?;
             }
+        }
+        if let Some(sent) = c.system_usage_sent
+            && let Some((sample, usage)) = self.system_monitor.latest().filter(|(sample, _)| *sample != sent)
+        {
+            c.system_usage_sent = Some(sample);
+            send(c, resources::system_usage(&usage))?;
         }
         c.revisions
             .retain(|id, _| self.sessions.contains_key(id) || self.chromiums.contains_key(id));
@@ -2602,7 +2693,7 @@ fn new_client(socket: Connection, network_generation: u64) -> Client {
         gpu: Default::default(),
         video_codecs:None, video_rejected:HashMap::new(), video_quality:chromium_video::Quality::default(), chromium_viewports:HashMap::new(), chromium_paused:Default::default(), chromium_png:false, video_isolated:Default::default(), video_cursors:HashMap::new(), chromium_flow:HashMap::new(),
         datagram_key:None, datagram:None,
-        notifications:HashMap::new(),input_sequences:HashMap::new(),resources_at:Instant::now(),resources_enabled:true,layouts:vec![] }
+        notifications:HashMap::new(),input_sequences:HashMap::new(),resources_at:Instant::now(),resources_enabled:true,system_usage_sent:None,layouts:vec![] }
 }
 /// Allow a launcher time to connect or retry. While any client is attached or
 /// authenticating, a never-opened SSH owner stays available indefinitely.
@@ -2813,6 +2904,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         settings::CpuPercentScale::OneCore => terminal_resource_monitor::CpuScale::OneCore,
         settings::CpuPercentScale::AllCores => terminal_resource_monitor::CpuScale::AllCores,
     });
+    let system_monitor = terminal_resource_monitor::SystemMonitor::new(Duration::from_secs(settings.system_usage.refresh_seconds))?;
     let owner_writer = owner_state::Writer::new(descriptor.clone())?;
     let mut server = Server {
         workspace_state,
@@ -2833,6 +2925,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         descriptor: descriptor.clone(),
         auth_path: auth_path.clone(),
         resources: Arc::new(resources),
+        system_monitor,
         sessions: BTreeMap::new(),
         tab_titles: HashMap::new(),
         retired_tabs: Default::default(),
@@ -3054,13 +3147,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                         .ok_or("Invalid pane capability")?;
                     let workspace = session.workspace.clone();
                     let mut id = session.id;
-                    // The window that typed into the calling terminal, then the
-                    // one that typed in this workspace last (agents and scripts
-                    // typing through the CLI count as neither), then one
-                    // showing the caller's tab.
-                    let mut preferred: Vec<u64> = session.typed_by.into_iter().collect();
-                    preferred.extend(server.frontend.typed(&workspace));
-                    preferred.extend(server.size_claims.showing(&workspace, session.tab));
+                    let preferred = server.preferred_windows(session);
                     let mut value = request.value.clone();
                     holder_upgrade::inherited_target(session, &mut value["params"]);
                     if value["method"] == "navigator.focus" {
@@ -3091,6 +3178,9 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                 api::Reply::Ready(value) => value,
                 api::Reply::Pending(receiver) => { terminal_waiting.push((request, receiver)); continue; }
             };
+            if request.value["method"] == "tiling.new-window" {
+                server.focus_created_tile(&request.value, &response["result"]["created"]);
+            }
             response["version"] = json!(1);
             response["id"] = request.value["id"].clone();
             if let (Some(ticket), Some(chromium)) = (
@@ -3226,6 +3316,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         agent_watch::flush(&server, &mut agent_watches);
         server.datagrams.sync(server.remote_listener.as_ref());
         server.datagrams.receive(&mut clients);
+        server.system_monitor.set_active(clients.iter().any(|c| c.authenticated && c.system_usage_sent.is_some()));
         let mut datagrams_pending = false;
         clients.retain_mut(|c| {
             let result = (|| -> Result<(), Error> {
@@ -3277,6 +3368,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                                 c.api_reply=Some(rx);
                                 break;
                             }
+                            if !matches!(value["type"].as_str(), Some("input" | "scene_ack")) { c.topology.requested(); }
                             server.handle(c, value, None)?
                         }
                         Ok(Message::Binary(bytes)) => {
@@ -3909,6 +4001,7 @@ mod browser_handover_tests {
             descriptor: descriptor.to_path_buf(),
             auth_path: descriptor.with_file_name("auth.json"),
             resources,
+            system_monitor: terminal_resource_monitor::SystemMonitor::new(Duration::from_secs(5)).unwrap(),
             sessions: BTreeMap::new(),
             tab_titles: HashMap::new(),
             retired_tabs: Default::default(),
@@ -4199,7 +4292,7 @@ mod browser_handover_tests {
         assert!(server.chromiums.is_empty());
     }
 
-    /// Mirrors `world_local_smoke.gd` topology contract: server `topology` and
+    /// The world is local to each client: server `topology` and
     /// `client_topology` payloads emit neither `tabs[*].plugin` nor
     /// `workspace_state.tabs[*].world` across multi-tab workspaces.
     #[test]

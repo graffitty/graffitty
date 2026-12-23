@@ -45,11 +45,6 @@ impl Uniforms {
             rings: Vec::new(),
         };
         let wave = wave.unwrap_or(&flat);
-        #[cfg(debug_assertions)]
-        if (wave.phase - 2.75).abs() < 0.0001 && std::env::var_os("GRAFFITTY_TEST_RIPPLE_1100").is_some() {
-            static LOG: std::sync::Once = std::sync::Once::new();
-            LOG.call_once(|| eprintln!("Frozen sheet center {:?} cursor {:?} wavelength {} falloff {} zoom {}", position(wave.center), position(wave.source), unit * wave.wavelength, unit * wave.falloff, zoom));
-        }
         let mut rings = [[0.; 4]; 8];
         for (slot, &(pos, radius, amplitude)) in rings.iter_mut().zip(&wave.rings) {
             let [x, y] = position(pos);

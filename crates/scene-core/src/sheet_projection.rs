@@ -167,9 +167,8 @@ fn saddle_inverse(p: Vec2, size: Vec2, curvature: f32) -> (Vec2, bool) {
 
 /// Symmetric normalized edge margin (`margin / size`), clamped to `[0, 0.5]`.
 ///
-/// Mirrors `terminal_sheet_common.gdshaderinc` (`margin = vec2(edge_margin) / tex_size`).
-/// `size` and `margin` may be in either logical pixels or framebuffer pixels as
-/// long as both use the same unit.
+/// (`margin = vec2(edge_margin) / tex_size`). `size` and `margin` may be in either
+/// logical pixels or framebuffer pixels as long as both use the same unit.
 pub fn edge_margin_uv(size: Vec2, margin: f32) -> Vec2 {
     if !margin.is_finite() || margin <= 0. {
         return Vec2::ZERO;

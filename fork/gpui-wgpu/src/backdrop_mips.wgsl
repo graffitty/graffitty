@@ -16,7 +16,7 @@ fn vs_mip(@builtin(vertex_index) vertex_id: u32) -> MipVarying {
     return out;
 }
 
-// Godot Mobile's blur_raster.glsl downsamples and blurs in one pass.
+// Graffitty Mobile's blur_raster.glsl downsamples and blurs in one pass.
 // Offsets are measured in destination pixels, including odd-sized levels.
 fn read_backdrop(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(t_level, s_level, uv, 0.0);
@@ -40,10 +40,11 @@ fn fs_mip(input: MipVarying) -> @location(0) vec4<f32> {
     return (read_backdrop(uv) + inner) * 0.125 + axes * 0.0625 + corners * 0.03125;
 }
 
-// Godot Forward+ (desktop): copy.glsl MODE_GAUSSIAN_BLUR without MODE_GLOW,
-// the "SIGMA2" kernel. Each level is the 2x2 average at destination pixel
-// centres, blurred by a seven-tap Gaussian at destination spacing. Godot does
-// both axes in one compute pass; here it is separable in two raster passes.
+// Graffitty Forward+ (desktop): copy.glsl MODE_GAUSSIAN_BLUR without
+// MODE_GLOW, the "SIGMA2" kernel. Each level is the 2x2 average at destination
+// pixel centres, blurred by a seven-tap Gaussian at destination spacing.
+// Graffitty does both axes in one compute pass; here it is separable in two
+// raster passes.
 const FORWARD_0: f32 = 0.214607;
 const FORWARD_1: f32 = 0.189879;
 const FORWARD_2: f32 = 0.131514;

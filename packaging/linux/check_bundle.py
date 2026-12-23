@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Check an exported Linux bundle before publishing it. Runs nothing from it.
 
-The default is the Graffitty (GPUI) release: `gft-gui` is the app's own ELF
-executable, `tools/gft` the CLI and server, and `gft` a relative symlink to
-`tools/gft` (what `install.sh` `bundle_ok` requires from 0.0.16). The Godot
-bundle is regression only (`--godot-regression`); its `gft-gui` is a Godot
-export with an embedded pack.
+`gft-gui` is the app's own ELF executable, `tools/gft` the CLI and server, and
+`gft` a relative symlink to `tools/gft` (what `install.sh` `bundle_ok` requires
+from 0.0.16).
 
     python3 packaging/linux/check_bundle.py dist/linux-arm64
     python3 packaging/linux/check_bundle.py dist/graffitty-linux-arm64.tar.gz
-    python3 packaging/linux/check_bundle.py --godot-regression dist/godot-linux-arm64
 """
 import argparse
 import hashlib
@@ -24,13 +21,11 @@ ARCHES = ("arm64", "x86_64")
 # ELF e_machine: EM_AARCH64, EM_X86_64.
 ELF_MACHINES = {"arm64": 183, "x86_64": 62}
 ICON_SIZES = (16, 22, 24, 32, 48, 64, 96, 128, 256, 512)
-# Godot ends an executable with an embedded pack with this magic.
-GODOT_PACK_MAGIC = b"GDPC"
 
 
-def archive_name(arch, godot_regression=False):
+def archive_name(arch):
     """The archive `build_native.release` writes for `arch`."""
-    return f"graffitty-godot-linux-{arch}.tar.gz" if godot_regression else f"graffitty-linux-{arch}.tar.gz"
+    return f"graffitty-linux-{arch}.tar.gz"
 
 
 def elf_machine(path):
@@ -40,16 +35,6 @@ def elf_machine(path):
     if len(header) < 20 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
         return None
     return int.from_bytes(header[18:20], "little")
-
-
-def godot_export(path):
-    """Whether `path` is a Godot executable with an embedded pack."""
-    with Path(path).open("rb") as file:
-        file.seek(0, os.SEEK_END)
-        if file.tell() < len(GODOT_PACK_MAGIC):
-            return False
-        file.seek(-len(GODOT_PACK_MAGIC), os.SEEK_END)
-        return file.read() == GODOT_PACK_MAGIC
 
 
 def executable_problems(bundle, name, arch):
@@ -109,7 +94,7 @@ def link_problems(bundle):
     return problems
 
 
-def problems(bundle, godot_regression=False):
+def problems(bundle):
     """Everything wrong with the bundle folder, or an empty list."""
     bundle = Path(bundle)
     found = []
@@ -128,21 +113,13 @@ def problems(bundle, godot_regression=False):
             arch = None
     if arch and (bundle / "build.json").is_file():
         metadata = json.loads((bundle / "build.json").read_text())
-        expected = "godot" if godot_regression else "gpui"
-        if metadata.get("frontend") != expected:
-            found.append(f"build.json frontend must be {expected}")
+        if metadata.get("frontend") != "gpui":
+            found.append("build.json frontend must be gpui")
         built = metadata.get("architecture")
         if built != arch:
             found.append(f"build.json architecture is {built!r}, PLATFORM is {arch}")
 
-    app = executable_problems(bundle, "gft-gui", arch)
-    found += app
-    if not app:
-        if godot_regression and not godot_export(bundle / "gft-gui"):
-            found.append("gft-gui is not a Godot export with an embedded pack (regression bundle)")
-        elif not godot_regression and godot_export(bundle / "gft-gui"):
-            found.append("gft-gui is a Godot export; the release is the GPUI app "
-                         "(check the Godot bundle with --godot-regression)")
+    found += executable_problems(bundle, "gft-gui", arch)
     found += executable_problems(bundle, "tools/gft", arch)
 
     # install.sh resolves the server beside the desktop client through this link.
@@ -150,7 +127,7 @@ def problems(bundle, godot_regression=False):
     if link.is_symlink():
         if os.readlink(link) != "tools/gft":
             found.append(f"gft links to {os.readlink(link)!r}, not tools/gft")
-    elif not godot_regression or link.exists():
+    else:
         found.append("gft is not a symlink to tools/gft")
 
     found += link_problems(bundle)
@@ -158,7 +135,7 @@ def problems(bundle, godot_regression=False):
     return found
 
 
-def archive_problems(archive, godot_regression=False):
+def archive_problems(archive):
     """The archive holds one `graffitty` folder that passes `problems`."""
     archive = Path(archive)
     found = []
@@ -171,33 +148,30 @@ def archive_problems(archive, godot_regression=False):
         with tempfile.TemporaryDirectory(prefix="graffitty-bundle-check-") as temporary:
             tar.extractall(temporary, filter="data")
             bundle = Path(temporary) / "graffitty"
-            found += problems(bundle, godot_regression)
+            found += problems(bundle)
             platform = bundle / "PLATFORM"
             arch = platform.read_text().strip().removeprefix("linux-") if platform.is_file() else None
-    if arch in ARCHES and archive.name != archive_name(arch, godot_regression):
-        found.append(f"{archive.name} should be named {archive_name(arch, godot_regression)}")
+    if arch in ARCHES and archive.name != archive_name(arch):
+        found.append(f"{archive.name} should be named {archive_name(arch)}")
     return found
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("bundle", type=Path, help="exported bundle folder or its .tar.gz")
-    parser.add_argument("--godot-regression", action="store_true",
-                        help="check the Godot regression bundle instead of the release")
     args = parser.parse_args(argv)
     if args.bundle.is_dir():
-        found = problems(args.bundle, args.godot_regression)
+        found = problems(args.bundle)
     elif args.bundle.name.endswith(".tar.gz") and args.bundle.is_file():
-        found = archive_problems(args.bundle, args.godot_regression)
+        found = archive_problems(args.bundle)
     else:
         parser.error(f"{args.bundle} is neither a bundle folder nor a .tar.gz")
-    kind = "Godot regression bundle" if args.godot_regression else "Graffitty release bundle"
     if found:
-        print(f"{args.bundle}: not a valid {kind}", file=sys.stderr)
+        print(f"{args.bundle}: not a valid Graffitty release bundle", file=sys.stderr)
         for problem in found:
             print(f"- {problem}", file=sys.stderr)
         return 1
-    print(f"{args.bundle}: valid {kind}")
+    print(f"{args.bundle}: valid Graffitty release bundle")
     return 0
 
 

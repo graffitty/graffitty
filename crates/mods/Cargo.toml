@@ -14,7 +14,8 @@ rquickjs = { version = "0.14", features = ["loader", "macro"] }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The rubber band lists share with terminals and Godot scrollers.
+# The rubber band lists share with terminals and Graffitty
+# scrollers.
 graffitty-scene-core = { path = "../scene-core" }
 
 # Mobile targets generate bindings using their SDK's libclang (LIBCLANG_PATH).

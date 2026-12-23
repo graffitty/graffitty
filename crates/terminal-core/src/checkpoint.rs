@@ -21,12 +21,18 @@ pub fn capture(vt: &Terminal<'_, '_>) -> Result<Vec<u8>, Error> {
 fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     use libghostty_vt::screen::{CellWide, CellSemanticContent, RowSemanticPrompt};
     let point = |x, y| vt.grid_ref(Point::Screen(PointCoordinate { x, y }));
-    let mut needs_replay = false;
+    let clustering = vt.mode(CLUSTERING)?;
+    let mut clusters = clustering;
+    let mut needs_replay = clustering;
     for y in 0..vt.total_rows()? as u32 {
         let row = point(0, y)?.row()?;
-        if row.is_wrapped()? || row.has_hyperlink()? || row.semantic_prompt()? != RowSemanticPrompt::None {
+        if row.has_grapheme_cluster()? {
+            clusters = true;
             needs_replay = true;
             break;
+        }
+        if row.is_wrapped()? || row.has_hyperlink()? || row.semantic_prompt()? != RowSemanticPrompt::None {
+            needs_replay = true;
         }
     }
     if !needs_replay {
@@ -42,6 +48,12 @@ fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     let mut chars = vec!['\0'; 16];
     let mut cluster = String::new();
     let mut semantic = CellSemanticContent::Output;
+    // Each cell is parsed as it was printed, whatever the program set since.
+    let mut joining = false;
+    let mut joined = Joined::default();
+    if clusters {
+        out.extend_from_slice(b"\x1b[?2027l");
+    }
     while offset < body.len() {
         match body[offset] {
             b'\x1b' => {
@@ -162,6 +174,11 @@ fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
             return Err("Formatter hyperlink cell mismatch".into());
         }
         write_cell_link(&grid, &mut uri, &mut active, &mut out)?;
+        let join = n > 1 && joined.needs_mode(&cluster, cell.wide()?)?;
+        if join != joining {
+            out.extend_from_slice(if join { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
+            joining = join;
+        }
         out.extend_from_slice(cluster.as_bytes());
         offset += cluster.len();
         x += if cell.wide()? == CellWide::Wide { 2 } else { 1 };
@@ -169,7 +186,39 @@ fn replay_body(vt: &Terminal<'_, '_>, body: &[u8]) -> Result<Vec<u8>, Error> {
     if !active.is_empty() {
         out.extend_from_slice(b"\x1b]8;;\x1b\\");
     }
+    if joining != clustering {
+        out.extend_from_slice(if clustering { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
+    }
     Ok(out)
+}
+
+/// Mode 2027: a grapheme cluster such as a joined emoji shares one cell.
+const CLUSTERING: libghostty_vt::terminal::Mode =
+    libghostty_vt::terminal::Mode::new(2027, libghostty_vt::terminal::ModeKind::Dec);
+
+/// Whether a cell's characters share it only under [`CLUSTERING`]. Accents and
+/// other zero-width characters join without it, sometimes at another width.
+#[derive(Default)]
+struct Joined(std::collections::HashMap<(String, bool), bool>);
+impl Joined {
+    fn needs_mode(&mut self, cluster: &str, wide: libghostty_vt::screen::CellWide) -> Result<bool, Error> {
+        let key = (cluster.to_owned(), wide == libghostty_vt::screen::CellWide::Wide);
+        if let Some(&needs) = self.0.get(&key) {
+            return Ok(needs);
+        }
+        let mut plain = crate::new_vt(8, 1, 0)?;
+        plain.vt_write(b"\x1b[?2027l");
+        plain.vt_write(cluster.as_bytes());
+        let cell = plain.grid_ref(Point::Active(PointCoordinate { x: 0, y: 0 }))?;
+        let mut chars = vec!['\0'; cluster.chars().count()];
+        let same = match cell.graphemes(&mut chars) {
+            Ok(n) => chars[..n].iter().copied().eq(cluster.chars()),
+            Err(libghostty_vt::Error::OutOfSpace { .. }) => false,
+            Err(error) => return Err(error.into()),
+        } && cell.cell()?.wide()? == wide;
+        self.0.insert(key, !same);
+        Ok(!same)
+    }
 }
 
 /// `CSI n X CSI n C` at the start of `body`: the cells erased and stepped
@@ -439,9 +488,23 @@ fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> 
         // SAFETY: both endpoints are fresh snapshots of this terminal's active screen.
         unsafe { formatter.set_selection(Some(&selection))?; }
         let glyph = formatter.format_alloc(None)?;
+        let grid = point(x)?;
+        let mut chars = vec!['\0'; 16];
+        let n = match grid.graphemes(&mut chars) {
+            Err(libghostty_vt::Error::OutOfSpace { required }) => {
+                chars.resize(required, '\0');
+                grid.graphemes(&mut chars)?
+            }
+            result => result?,
+        };
+        let join = n > 1 && Joined::default().needs_mode(&chars[..n].iter().collect::<String>(), grid.cell()?.wide()?)?;
+        let clustering = vt.mode(CLUSTERING)?;
+        let switch = |on: bool| if on { b"\x1b[?2027h" } else { b"\x1b[?2027l" };
         formatter.set_extras(Extras::STYLE | Extras::HYPERLINK)?;
         let last = formatter.format_alloc(None)?;
+        if join != clustering { out.extend_from_slice(switch(join)); }
         out.extend_from_slice(glyph.as_ref());
+        if join != clustering { out.extend_from_slice(switch(clustering)); }
         out.extend_from_slice(b"\x1b]8;;\x1b\\");
         out.extend_from_slice(
             last.as_ref()
@@ -473,6 +536,47 @@ fn capture_impl(vt: &Terminal<'_, '_>, palette: bool) -> Result<Vec<u8>, Error> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every cell of the first row: its characters and width.
+    fn cells(vt: &Terminal<'_, '_>) -> Vec<(String, bool)> {
+        (0..vt.cols().unwrap()).map(|x| {
+            let grid = vt.grid_ref(Point::Active(PointCoordinate { x, y: 0 })).unwrap();
+            let mut chars = ['\0'; 16];
+            let n = grid.graphemes(&mut chars).unwrap();
+            (chars[..n].iter().collect(), grid.cell().unwrap().wide().unwrap() == libghostty_vt::screen::CellWide::Wide)
+        }).collect()
+    }
+
+    /// A resend keeps joined and separate emoji as they were printed, under
+    /// either final mode and in either order.
+    #[test]
+    fn grapheme_clusters_survive_a_later_mode_change() {
+        let parts = ["👩\u{200d}💻", "👩💻", "e\u{301}", "☁\u{fe0f}", "🇰🇷", "漢"];
+        for last in [false, true] {
+            for first in [false, true] {
+                let mut owner = crate::new_vt(60, 4, 1024 * 1024).unwrap();
+                for (index, part) in parts.iter().cycle().take(2 * parts.len()).enumerate() {
+                    let on = (index < parts.len()) == first;
+                    owner.vt_write(if on { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
+                    owner.vt_write(part.as_bytes());
+                    owner.vt_write(b" ");
+                }
+                owner.vt_write(if last { b"\x1b[?2027h" } else { b"\x1b[?2027l" });
+                let mut mirror = crate::new_vt(60, 4, 1024 * 1024).unwrap();
+                mirror.vt_write(&capture(&owner).unwrap());
+                assert_eq!(cells(&mirror), cells(&owner), "first {first}, last {last}");
+                assert_eq!(mirror.mode(CLUSTERING).unwrap(), last);
+                assert_eq!(mirror.cursor_x().unwrap(), owner.cursor_x().unwrap());
+            }
+        }
+        // A joined emoji in the last columns, with the wrap still pending.
+        let mut owner = crate::new_vt(4, 2, 1024 * 1024).unwrap();
+        owner.vt_write("ab\x1b[?2027h👩\u{200d}💻\x1b[?2027l".as_bytes());
+        let mut mirror = crate::new_vt(4, 2, 1024 * 1024).unwrap();
+        mirror.vt_write(&capture(&owner).unwrap());
+        assert_eq!(cells(&mirror), cells(&owner));
+        assert_eq!(mirror.is_cursor_pending_wrap().unwrap(), owner.is_cursor_pending_wrap().unwrap());
+    }
 
     #[test]
     fn empty_prompt_starts_survive_scrollback_resize_and_repeated_attach() {

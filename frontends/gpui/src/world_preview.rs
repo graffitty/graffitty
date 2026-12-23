@@ -257,7 +257,7 @@ impl AuthoredView {
     }
 }
 
-/// Camera flight duration for a 3D world session switch, matching Godot's
+/// Camera flight duration for a 3D world session switch, matching
 /// `SpatialTerminalWorld._navigation_duration()` (`max(landing, departure)`):
 /// `FlyAway` runs 1.5 s (never outrunning departing scatter) and
 /// `FlyAwayAndIn` runs 2.1 s (sharing arrival landing).
@@ -308,8 +308,8 @@ fn resolve_session_switch_state(
             SessionSwitchState::Running(mode)
         }
     } else if empty_destination {
-        // Godot TerminalWorld._session_capture_held: an empty destination has
-        // no arrival layers; cut directly to its resting place.
+        // TerminalWorld._session_capture_held: an empty destination has no
+        // arrival layers; cut directly to its resting place.
         SessionSwitchState::Idle
     } else {
         SessionSwitchState::WaitingForBind
@@ -343,9 +343,9 @@ fn session_switch_state(desktop: &super::Desktop, now: Instant) -> SessionSwitch
 struct Travel {
     motion: CameraMotion,
     destination: usize,
-    /// Endpoint pair `(from, to)` of an uninterrupted resting route, matching
-    /// Godot's `SpatialTerminalWorld._flight_endpoints`. Only destinations
-    /// matching one of these endpoints may reverse along the existing curve.
+    /// Endpoint pair `(from, to)` of an uninterrupted resting route. Only
+    /// destinations matching one of these endpoints may reverse along the
+    /// existing curve.
     flight_endpoints: Option<(usize, usize)>,
     /// Smoothstepped wall focus distances (metres) for snow thin-lens
     /// DoF during flight, matching `SpatialTerminalWorld._wall_distance`.
@@ -1359,7 +1359,7 @@ impl SceneryClock {
     }
 }
 
-/// Resolves the external-world lens matching text DoF (`TerminalEffects.gd:377-436`).
+/// Resolves the external-world lens matching text DoF.
 ///
 /// Uses `resolved` directly when `flat_lens` already carries a positive blur
 /// radius; otherwise computes the equivalent thin-lens blur radius from camera
@@ -1435,9 +1435,8 @@ fn dof_params_for_pose(
 
 /// Resolves snow thin-lens `(focus_distance, blur_radius)` in world metres.
 /// Flat 3D's `ResolvedLens::default()` carries unit sheet depth (`1.0`),
-/// which would cull most of a world-scale snow volume (`snow.gdshader:52`);
-/// the focal plane sits at the world distance from `pose.eye` to
-/// `pose.target`.
+/// which would cull most of a world-scale snow volume; the focal plane sits
+/// at the world distance from `pose.eye` to `pose.target`.
 fn weather_lens_for_pose(
     pose: Option<CameraPose>,
     lens: super::flat_world::ResolvedLens,
@@ -2341,8 +2340,8 @@ mod follow_tests {
 
     #[test]
     fn sub_epsilon_follow_and_pose_corrections_dirty_camera_and_unchanged_frame_skips_redraw() {
-        // Mirrors Godot camera_apply_smoke.gd / camera_apply_test.gd for GPUI's
-        // retained scenery dirty gate (`drawn != Some(follow)`) and `Camera::view_proj_pose`.
+        // The retained scenery dirty gate (`drawn != Some(follow)`) and
+        // `Camera::view_proj_pose`.
         let bounds = [0., 0., 1600., 900.];
         let aspect = bounds[2] / bounds[3];
         let view = authored();
@@ -2366,7 +2365,7 @@ mod follow_tests {
             );
         }
 
-        // Sub-epsilon zoom correction (below Godot's 1e-5 is_equal_approx) dirties and updates view_proj.
+        // Sub-epsilon zoom correction dirties and updates view_proj.
         camera.follow.zoom += 1e-6;
         assert!(needs_redraw(&camera), "sub-epsilon zoom correction must dirty retained camera");
         let vp_zoom = Camera::view_proj_pose(camera.pose(base_pose, d), aspect, view.near, view.far);
@@ -2384,7 +2383,8 @@ mod follow_tests {
         camera.drawn = Some(camera.follow);
         assert!(!needs_redraw(&camera));
 
-        // Non-axis-aligned pose matching camera_apply_test.gd: 2e-6 eye and 1e-6 fov nudges reach view_proj.
+        // Non-axis-aligned pose matching camera_apply_test: 2e-6 eye and 1e-6 fov nudges reach
+        // view_proj.
         let exact_pose = CameraPose {
             eye: [0.38763258, 1.0966077, 43.84208],
             target: [0.0, 1.0, 0.0],
@@ -2401,12 +2401,12 @@ mod follow_tests {
         assert_ne!(Camera::view_proj_pose(nudged_fov, aspect, 0.05, 500.0), m0);
     }
 
-    /// Mirrors `spatial_scenery_camera_smoke.gd` for GPUI's `CameraFollow` +
-    /// `Travel` adapter: after deep zoom-out and long horizontal pan beyond
-    /// `world_follow::REACH`, a session flight to a second wall departs from the
-    /// scenery camera's own bounded eye (not the terminal's eye), keeps matching
-    /// orientation and lens in flight, lands both passes on the second wall's
-    /// rest eye, and holds scenery during a session capture until released.
+    /// For GPUI's `CameraFollow` + `Travel` adapter: after deep zoom-out and
+    /// long horizontal pan beyond `world_follow::REACH`, a session flight to a
+    /// second wall departs from the scenery camera's own bounded eye (not the
+    /// terminal's eye), keeps matching orientation and lens in flight, lands
+    /// both passes on the second wall's rest eye, and holds scenery during a
+    /// session capture until released.
     #[test]
     fn scenery_flight_departs_from_bounded_eye_and_holds_during_session_capture() {
         let bounds = [0., 0., 1600., 900.];
@@ -2845,6 +2845,15 @@ impl Preview {
         })
     }
 
+    /// The camera the last frame was drawn with: its place, its direction and
+    /// its vertical field of view in radians.
+    #[cfg(feature = "e2e")]
+    pub(super) fn test_camera(&self) -> Option<([f32; 3], [f32; 3], f32)> {
+        let pose = self.display_camera?;
+        let forward = (Vec3::from_array(pose.target) - Vec3::from_array(pose.eye)).normalize_or_zero();
+        Some((pose.eye, forward.to_array(), pose.fov_y.unwrap_or(self.view.fov_y)))
+    }
+
     #[cfg(feature = "terminal-bench")]
     pub(super) fn scenery_camera(&self) -> Option<super::session_transition::WorldWall> {
         let travel = self.travel.as_ref()?;
@@ -2877,7 +2886,7 @@ impl Preview {
     }
 
     /// The window went inactive. Phones free the world's GPU memory when the
-    /// app leaves the screen. Desktops keep the loaded world, like Godot:
+    /// app leaves the screen. Desktops keep the loaded world:
     /// `TerminalApplication` only lowers its frame cap on focus out. A
     /// replaced device still restarts the stream in `paint`.
     pub fn release_inactive_gpu(&mut self) {
@@ -3636,7 +3645,7 @@ pub(super) fn canvas_layer(
             || preview.following()
             || (preview.authored.is_none() && arrival.is_some_and(|progress| progress < 1.))
     };
-    // Godot's hysteresis: a lone nudge does not resize (and re-bloom) the scenery twice.
+    // The hysteresis: a lone nudge does not resize (and re-bloom) the scenery twice.
     let frame_time = crate::session_transition::frame_instant();
     let moving = state.borrow_mut().scenery_motion.step(moving, frame_time);
     let render_scale =
@@ -4142,8 +4151,8 @@ mod tests {
 
     #[test]
     fn interrupted_traversal_to_third_destination_routes_around_obstacles_and_prunes_passed_waypoints() {
-        // Mirrors Godot tests/unit/hybrid_routes_test.gd:
-        // 0 <-> 1 has an authored arc via (10, 6, 0); 0/1 <-> 2 route via courtyard hub (10, 2, 10).
+        // Tests/unit/hybrid_routes_test: 0 <-> 1 has an authored arc via (10, 6, 0); 0/1 <-> 2
+        // route via courtyard hub (10, 2, 10).
         let mut views = vec![
             r#"{"eye":[0,2,0],"target":[0,2,-5],"fov_x":1.1,"near":0.05,"far":400}"#.to_owned(),
             r#"{"eye":[20,2,0],"target":[20,2,-5],"fov_x":1.1,"near":0.05,"far":400}"#.to_owned(),
@@ -4315,7 +4324,7 @@ mod tests {
     }
 
     #[test]
-    fn spatial_navigation_duration_matches_godot_for_all_session_switch_modes() {
+    fn spatial_navigation_duration_matches_reference_for_all_session_switch_modes() {
         use super::super::session_transition::Mode;
         assert_eq!(spatial_navigation_duration(Mode::None), 0.0);
         assert!(
@@ -4659,8 +4668,8 @@ mod tests {
 
     #[test]
     fn desktop_blur_keeps_the_loaded_world_and_its_flight() -> anyhow::Result<()> {
-        // Godot only lowers the frame cap on focus out (frame_limit_test.gd).
-        // A desktop blur must not drop an authored world and stream it again.
+        // Graffitty only lowers the frame cap on focus out. A desktop blur
+        // must not drop an authored world and stream it again.
         let dir = TempDir::new("inactive-world");
         write_sample_world_folder(&dir.0, World::Bistro, DEFAULT_VIEW);
         let mut preview = Preview::from_folder(World::Bistro, dir.0.clone())?;
@@ -4866,7 +4875,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_width_fov_matches_godot_on_portrait_and_landscape() {
+    fn keep_width_fov_matches_reference_on_portrait_and_landscape() {
         let bistro_fov_x = 65f32.to_radians();
         let authored = AuthoredView {
             eye: [-14.12, 2.62, -7.16],
@@ -7097,8 +7106,8 @@ mod tests {
 
     #[test]
     fn bistro_consecutive_nine_view_flights_stay_within_turn_rate_and_detour_bounds() {
-        // Mirrors Godot bistro_flight_smoothness_smoke.gd across GPUI's 9-view
-        // session-flight pipeline (`MAX_TURN_RATE = 250 deg/s`, `MAX_DETOUR = 1.6`).
+        // Flights stay smooth across the 9-view session-flight pipeline
+        // (`MAX_TURN_RATE = 250 deg/s`, `MAX_DETOUR = 1.6`).
         use super::super::session_transition::Mode;
 
         const MAX_TURN_RATE: f32 = 250.0;
@@ -7307,10 +7316,9 @@ mod tests {
 
     #[test]
     fn fourteen_bistro_tabs_in_one_session_keep_the_same_authored_surface_without_flight() {
-        // Mirrors Godot bistro_tab_arrival_smoke.gd's 14-tab (exceeding 9 views)
-        // check under GPUI's session-anchored architecture: switching between
-        // tabs 14 and 13 within one session keeps the same authored surface with
-        // no 3D session flight, while TabViewSlots keeps all 14 tabs within 0..9.
+        // 14 tabs (more than the 9 views) in one session: switching between tabs
+        // 14 and 13 keeps the same authored surface with no 3D session flight,
+        // while TabViewSlots keeps all 14 tabs within 0..9.
         let views = sample_views_json(BISTRO_VIEWS, 1.13);
         let doc = format!(
             r#"{{"views":[{views}],"routes":[{{"from":0,"to":1,"points":[[1.5,4,-5]]}}]}}"#
@@ -7473,9 +7481,9 @@ mod tests {
 
     #[test]
     fn external_landscape_tab_arrival_and_interrupted_reversal_keep_camera_continuous() {
-        // Mirrors bistro_tab_arrival_smoke.gd camera continuity across both Bistro
-        // and personal landscapes: holding during wait, smooth Push/Pull dolly,
-        // 180 ms reversal with zero camera jump, and exact rest landing on the same place.
+        // Camera continuity across both Bistro and personal landscapes: holding during
+        // wait, smooth Push/Pull dolly, 180 ms reversal with zero camera jump, and exact
+        // rest landing on the same place.
         let bounds = [0., 40., 1280., 760.];
         let centre = Vec2::new(bounds[0] + bounds[2] * 0.5, bounds[1] + bounds[3] * 0.5);
         for (world, view_cnt) in [(World::Bistro, BISTRO_VIEWS), (World::Custom("snowy-hill"), 6)] {
@@ -7564,10 +7572,10 @@ mod tests {
         }
     }
 
-    /// Mirrors Godot `inactive_window_resize_smoke.gd`: resizing an unfocused
-    /// window across `1600x900`, `533x900`, and `1200x500` at `1.0x` and `2.0x`
-    /// zoom updates both render/camera axes while keeping background weather
-    /// animations asleep with zero clock advance.
+    /// Resizing an unfocused window across `1600x900`, `533x900`, and
+    /// `1200x500` at `1.0x` and `2.0x` zoom updates both render/camera axes
+    /// while keeping background weather animations asleep with zero clock
+    /// advance.
     #[test]
     fn inactive_resize_updates_both_canvas_axes_while_weather_clock_stays_asleep() {
         use graffitty_scene_core::world_sheet::{Wall, sheet_point, sheet_to_screen};
@@ -7670,10 +7678,10 @@ mod tests {
 
     #[test]
     fn follow_server_window_resize_preserves_authored_wall_attachment_and_camera_eye() {
-        // Mirrors retained_terminal_crop_smoke.gd wall-attachment & camera-eye invariants:
-        // shrinking the render window (2560x1600 -> 1600x1000 -> 1400x900) under Follow Server
-        // keeps the resting page attached to the authored 3D surface center (< 0.001 drift),
-        // keeps the resting camera eye fixed (< 0.001), and projects all 4 sheet corners cleanly.
+        // Wall-attachment & camera-eye invariants: shrinking the render window (2560x1600 ->
+        // 1600x1000 -> 1400x900) under Follow Server keeps the resting page attached to the
+        // authored 3D surface center (< 0.001 drift), keeps the resting camera eye fixed (<
+        // 0.001), and projects all 4 sheet corners cleanly.
         use graffitty_scene_core::world_sheet::{Wall, sheet_point, sheet_to_screen, visible_outline};
 
         let views = sample_views_json(BISTRO_VIEWS, 1.15);
@@ -7748,8 +7756,7 @@ mod tests {
         use super::super::session_transition::Mode;
         use graffitty_scene_core::world_sheet::{Wall, screen_to_sheet, sheet_at};
 
-        // Mirrors empty_3d_world_subtab_smoke.gd: two authored 3D walls placed away
-        // from the origin, connected by a route.
+        // Two authored 3D walls placed away from the origin, connected by a route.
         let doc = serde_json::json!({
             "views": [
                 { "eye": [4.0, 2.5, -3.6], "target": [4.0, 2.5, -6.0], "fov_x": 1.1, "near": 0.05, "far": 400.0 },
@@ -7865,10 +7872,10 @@ mod tests {
         assert_eq!(travel.as_ref().unwrap().motion.frame(), scene.views[0].frame());
     }
 
-    /// Mirrors `world_pack_switch_smoke.gd` at the world-pack/runtime boundary:
-    /// sequential switches across a 2-view custom pack (with a turned second view),
-    /// a custom-lighting pack, a stale/broken pack refusal that leaves the previous
-    /// loaded world intact, and return to Flat 3D.
+    /// At the world-pack/runtime boundary: sequential switches across a 2-view
+    /// custom pack (with a turned second view), a custom-lighting pack, a
+    /// stale/broken pack refusal that leaves the previous loaded world intact, and
+    /// return to Flat 3D.
     #[test]
     fn custom_world_switch_sequence_discovers_turned_views_adopts_lighting_and_refuses_stale_pack()
     -> anyhow::Result<()> {
@@ -7970,13 +7977,13 @@ mod tests {
         Ok(())
     }
 
-    /// Mirrors `world_viewport_size_smoke.gd` (unit scope): verifies a
-    /// 1024-capped wgpu device never allocates past `max_texture_dimension_2d`,
-    /// `WeatherGpu::prepare` reuses its output texture when unchanged and
-    /// reallocates across `1x -> 2x -> 1x` backing-scale changes, and
-    /// `retained_redraw` gates idle vs invalidated frames.
-    /// Note: end-to-end scenery `Gpu` resize detection in `Preview::paint`
-    /// remains under the `LayerCommands`/`App` (`gpui/test-support`) gap.
+    /// (unit scope): verifies a 1024-capped wgpu device never allocates past
+    /// `max_texture_dimension_2d`, `WeatherGpu::prepare` reuses its output
+    /// texture when unchanged and reallocates across `1x -> 2x -> 1x`
+    /// backing-scale changes, and `retained_redraw` gates idle vs invalidated
+    /// frames. Note: end-to-end scenery `Gpu` resize detection in
+    /// `Preview::paint` remains under the `LayerCommands`/`App`
+    /// (`gpui/test-support`) gap.
     #[test]
     fn viewport_limit_respects_1024_device_cap_and_weather_target_reallocates_on_scale_change()
     -> anyhow::Result<()> {
@@ -8059,7 +8066,7 @@ mod tests {
         Ok(())
     }
 
-    /// Mirrors `test_world_pack_switch.py` (`FOLDER_SMOKE`): a folder under a
+    /// A folder under a
     /// parent path with spaces loads cleanly, while a folder whose name
     /// disagrees with `world.json`'s `id`, a stale folder missing `init.lua`,
     /// and an uninstalled world ID are refused before running Lua without

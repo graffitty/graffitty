@@ -37,7 +37,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 
 # Two panes in Beta. The gap (30) exceeds the glow (9) but not the zoom's
 # growth: at 1.4 the left pane grows 100 sheet points to each side.

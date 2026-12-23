@@ -403,7 +403,7 @@ pub fn parse_chord(text: &str, platform: Platform) -> Result<Chord, String> {
     Ok(shortcut.chord)
 }
 
-/// Default modal bindings per mode (matching Godot's `default_modal_bindings`).
+/// Default modal bindings per mode.
 pub fn default_modal_bindings(platform: Platform) -> BTreeMap<String, BTreeMap<Chord, String>> {
     let chord = |text: &str| parse_chord(text, platform).expect("valid default modal binding");
     let copy_key = chord("CmdOrCtrlShift+C");
@@ -592,6 +592,14 @@ pub fn default_bindings(platform: Platform) -> BTreeMap<Action, Vec<Shortcut>> {
     if platform.is_apple() {
         table.push((CloseWindow, vec!["Cmd+Shift+W".into()]));
         table.push((CloseTab, vec!["Cmd+Alt+W".into()]));
+        // Cmd+Alt moves windows in common tiling window managers.
+        for (action, key) in [(FocusLeft, "H"), (FocusDown, "J"), (FocusUp, "K"), (FocusRight, "L")] {
+            let (_, keys) = table
+                .iter_mut()
+                .find(|(bound, _)| *bound == action)
+                .expect("focus actions have prefix defaults");
+            keys.push(format!("Cmd+Ctrl+{key}"));
+        }
     }
     table
         .into_iter()

@@ -33,7 +33,7 @@ const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 ///
 /// `None` when the pasteboard has no image. An image it has but cannot
 /// read, or one over 32 MiB, is an error: the paste fails rather than
-/// falling back to the text beside it (Godot `clipboard_ios.m`).
+/// falling back to the text beside it.
 pub fn clipboard_image() -> Option<Result<Image, &'static str>> {
     objc2::rc::autoreleasepool(|_| unsafe {
         let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];

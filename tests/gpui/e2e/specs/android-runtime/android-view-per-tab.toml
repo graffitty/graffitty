@@ -1,0 +1,4 @@
+name = "android-view-per-tab"
+goal = "Keep distinct pan/zoom values in two tabs across repeated touch switches and topology updates, without creating duplicate PTYs."
+instructions = "android-view-per-tab.md"
+runtime = "android"

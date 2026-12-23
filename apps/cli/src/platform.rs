@@ -13,10 +13,6 @@ impl CommandExt for std::process::Command {
         match self.status() { Ok(status) => std::process::exit(status.code().unwrap_or(1)), Err(error) => error }
     }
 }
-#[cfg(unix)]
-pub fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> { std::os::unix::fs::symlink(target, link) }
-#[cfg(windows)]
-pub fn symlink_file(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> { std::os::windows::fs::symlink_file(target, link) }
 
 #[cfg(windows)]
 pub(crate) fn process(pid: i64) -> std::io::Result<crate::sessions::Process> {

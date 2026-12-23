@@ -8,11 +8,9 @@
 | Android | [GPUI mobile](gpui-mobile.md) | Signed Graffitty APK or Play bundle |
 | iOS | [GPUI mobile](gpui-mobile.md) | Graffitty device release |
 
-From 0.0.16, publish only GPUI builds. Keep Godot packages for regression tests.
-
 ## Prepare
 
-- Build Graffitty in release mode for the target platform. Only Godot regression builds need matching export templates.
+- Build Graffitty in release mode for the target platform.
 - Restore the required DVC assets.
 - On macOS and Windows, run `python3 tools/build_filetree_runtime.py` to stage Neovim and plugins. The Linux container does this itself.
 - The build exports the pinned filetree plugins and generates Neovim's package lockfile. The bundled filetree loads those packages offline with `vim.pack`.
@@ -86,7 +84,6 @@ from an older installer still resumes to recover its sessions.
 | --- | --- |
 | `tests/server/test_terminal_holder.py` | macOS and Linux: restart, park and resume, versioned directories, and `install.sh` upgrading a running server twice. |
 | `tests/platform/windows/windows_terminal_holder.py` | Windows: restart, park, replacing a locked executable, resume. |
-| `tests/godot/update_relaunch_e2e.py` | A development window reopening after an update. |
 | `tests/platform/macos/macos_install_script_e2e.py` | `install.sh` on macOS: install, then upgrade a running packaged app. |
 | `packaging/windows/test_install.ps1` | `install.ps1` on Windows with downloads and `gft` mocked: install, upgrade a running app, failed hand-over, a file in use. |
 | `tests/platform/windows/windows_installer_upgrade.py` | The unpublished Inno Setup installer upgrading a running installed app. Needs the desktop and a test-identity installer. |

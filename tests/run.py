@@ -19,7 +19,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 # Folders holding Python tests, relative to tests/.
-FOLDERS = ("agents", "android", "chromium", "godot", "gpui", "graph", "native", "platform/linux",
+FOLDERS = ("agents", "android", "chromium", "gpui", "graph", "native", "platform/linux",
            "platform/macos", "platform/windows", "server", "support", "tools")
 
 DISCOVER = """

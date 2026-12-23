@@ -1,4 +1,4 @@
-//! Presentation-only weighted tiling, matching Godot's WorkspaceLayout semantics.
+//! Presentation-only weighted tiling.
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -569,8 +569,9 @@ impl TabLayout {
         }
         Some(window)
     }
-    /// Add a managed split or a floating neighbor with the authored Godot
-    /// placement rules, retaining the selected tab mode and source flags.
+    /// Add a managed split or a floating neighbor with the authored
+    /// Graffitty placement rules, retaining the selected tab mode and
+    /// source flags.
     pub fn add_neighbor(
         &mut self,
         source: &str,
@@ -1217,7 +1218,7 @@ impl Workspace {
                 .is_none_or(|gap| gap.is_finite() && (0.0..=128.0).contains(&gap)),
             "Invalid default tiling gap"
         );
-        ensure!(self.tabs.len() <= 256, "Too many layout tabs");
+        ensure!(self.tabs.len() <= crate::session::MAX_TABS_PER_SESSION, "Too many layout tabs");
         let mut keys = BTreeSet::new();
         for (id, tab) in &self.tabs {
             ensure!(*id > 0, "Invalid layout tab");
@@ -1239,9 +1240,9 @@ impl Workspace {
     pub fn reconcile(&mut self, live: &[(u64, Window)], tabs: &[u64]) {
         self.tabs.retain(|id, _| tabs.contains(id));
         for (id, tab) in &mut self.tabs {
-            // Older saved tabs omit the configured gap. Godot applies the
-            // workspace preference during refresh, before arranging a tree.
-            // Keep explicit zero/custom tab gaps intact.
+            // Older saved tabs omit the configured gap. Graffitty applies
+            // the workspace preference during refresh, before arranging a
+            // tree. Keep explicit zero/custom tab gaps intact.
             tab.gap.get_or_insert(self.default_gap.unwrap_or(8.));
             let removed: Vec<_> = tab
                 .windows

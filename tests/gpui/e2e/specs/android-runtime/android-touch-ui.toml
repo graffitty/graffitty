@@ -1,0 +1,4 @@
+name = "android-touch-ui"
+goal = "Everything around the terminal answers to a finger: tabs, messages, embedded menus, toolbar, portrait layout and pane fit."
+instructions = "android-touch-ui.md"
+runtime = "android"

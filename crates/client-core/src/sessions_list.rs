@@ -1,5 +1,5 @@
 //! The Sessions panel's server groups: every connected server, then the saved
-//! ones, as Godot's `SessionsList.collect` and `rows` build them.
+//! ones.
 //!
 //! Presentation only: the server's named sessions stay authoritative, and
 //! rows carry ids for every action.
@@ -23,6 +23,9 @@ pub struct Attachment {
     pub sessions: Value,
     /// The window, when it shows `workspace` now.
     pub viewer: Option<u64>,
+    /// The server's last `system_usage` message: its whole computer, not the
+    /// terminals. Null before the first.
+    pub system_usage: Value,
 }
 
 /// A saved server from `remote-connections.json`.
@@ -53,6 +56,7 @@ pub struct Group {
     /// What a starting connection is doing ("Connecting…"), already
     /// translated; the panel shows it in place of Connect. Empty otherwise.
     pub progress: String,
+    pub system_usage: Value,
 }
 
 /// `ConnectionName.display`: the name, else the hostname, else the
@@ -87,7 +91,7 @@ pub fn session_name(session: &Value) -> String {
         .to_owned()
 }
 
-/// Godot's `naturalnocasecmp_to`: case-insensitive, digit runs by value.
+/// `naturalnocasecmp_to`: case-insensitive, digit runs by value.
 fn natural(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {
@@ -144,6 +148,7 @@ pub fn collect(attachments: &[Attachment], saved: &[Saved], include_local: bool,
                     connected: false,
                     sessions: Vec::new(),
                     progress: String::new(),
+                    system_usage: Value::Null,
                 });
                 groups.len() - 1
             }
@@ -155,6 +160,9 @@ pub fn collect(attachments: &[Attachment], saved: &[Saved], include_local: bool,
         }
         if !attachment.connected {
             continue;
+        }
+        if !attachment.system_usage.is_null() {
+            group.system_usage = attachment.system_usage.clone();
         }
         for session in attachment.sessions.as_array().into_iter().flatten() {
             let Some(id) = session["id"].as_str() else { continue };
@@ -195,6 +203,7 @@ pub fn collect(attachments: &[Attachment], saved: &[Saved], include_local: bool,
             connected: false,
             sessions: Vec::new(),
             progress: String::new(),
+            system_usage: Value::Null,
         });
     }
     if include_local && !groups.iter().any(|g| g.id == LOCAL) {
@@ -207,6 +216,7 @@ pub fn collect(attachments: &[Attachment], saved: &[Saved], include_local: bool,
             connected: false,
             sessions: Vec::new(),
             progress: String::new(),
+            system_usage: Value::Null,
         });
     }
     let order: Vec<&str> = saved.iter().map(|s| s.url.as_str()).collect();
@@ -245,7 +255,7 @@ pub fn rows(groups: &[Group], saved: &[Saved], window: Option<u64>) -> Value {
                     .collect();
                 json!({"id": group.id, "name": group.name, "local": group.local, "connected": group.connected,
                     "platform": group.platform, "saved": saved.iter().any(|s| s.url == group.id), "sessions": sessions,
-                    "progress": group.progress})
+                    "progress": group.progress, "system_usage": group.system_usage})
             })
             .collect(),
     )
@@ -254,7 +264,7 @@ pub fn rows(groups: &[Group], saved: &[Saved], window: Option<u64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{Attachment, LOCAL, Saved, collect, display_name, rows};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn saved(url: &str, name: &str) -> Saved {
         Saved { url: url.into(), name: name.into(), hostname: String::new(), platform: "linux".into() }
@@ -281,12 +291,12 @@ mod tests {
         let local = Attachment {
             group: LOCAL.into(), hostname: "mac".into(), platform: "macos".into(), connected: true,
             workspace: "$1".into(), sessions: json!([{"id": "$1", "name": "main"}, {"id": "$2", "automatic_name": "build"}]),
-            viewer: Some(10),
+            viewer: Some(10), system_usage: Value::Null,
         };
         let second_window = Attachment { workspace: "$2".into(), viewer: Some(11), ..local_clone(&local) };
         let remote = Attachment {
             group: "wss://b.example".into(), hostname: "b-host".into(), platform: "linux".into(), connected: true,
-            workspace: "$7".into(), sessions: json!([{"id": "$7", "name": ""}]), viewer: None,
+            workspace: "$7".into(), sessions: json!([{"id": "$7", "name": ""}]), viewer: None, system_usage: Value::Null,
         };
         let saved = [saved("wss://c.example", ""), saved("wss://b.example", "Bee"), saved("wss://a.example", "Ay")];
         let mut groups = collect(&[remote, local, second_window], &saved, true, "macos");
@@ -313,7 +323,7 @@ mod tests {
         assert_eq!(groups[0].platform, "linux");
         assert!(!groups[0].connected);
         assert_eq!(groups.len(), 3);
-        // Without the local entry, SSH profiles stay out, as in Godot.
+        // Without the local entry, SSH profiles stay out.
         assert_eq!(collect(&[], &[saved("ssh://h", "")], false, "linux").len(), 0);
     }
 
@@ -321,7 +331,7 @@ mod tests {
     fn unsaved_servers_sort_by_natural_name() {
         let attach = |group: &str, host: &str| Attachment {
             group: group.into(), hostname: host.into(), platform: String::new(), connected: true,
-            workspace: String::new(), sessions: json!([]), viewer: None,
+            workspace: String::new(), sessions: json!([]), viewer: None, system_usage: Value::Null,
         };
         let groups = collect(&[attach("wss://1", "host10"), attach("wss://2", "Host9")], &[], false, "");
         assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Host9", "host10"]);
@@ -330,7 +340,7 @@ mod tests {
     fn local_clone(a: &Attachment) -> Attachment {
         Attachment {
             group: a.group.clone(), hostname: a.hostname.clone(), platform: a.platform.clone(), connected: a.connected,
-            workspace: a.workspace.clone(), sessions: a.sessions.clone(), viewer: a.viewer,
+            workspace: a.workspace.clone(), sessions: a.sessions.clone(), viewer: a.viewer, system_usage: Value::Null,
         }
     }
 
@@ -340,16 +350,16 @@ mod tests {
             group: LOCAL.into(), hostname: "workstation".into(), platform: "macos".into(), connected: true,
             workspace: "$1".into(),
             sessions: json!([{"id": "$1", "name": "alpha"}, {"id": "$2", "name": "beta"}, {"id": "$3", "name": "gamma"}]),
-            viewer: Some(10),
+            viewer: Some(10), system_usage: Value::Null,
         };
         let local_two = Attachment { workspace: "$2".into(), viewer: Some(11), ..local_clone(&local_one) };
         let remote_a = Attachment {
             group: "wss://alpha.test".into(), hostname: "alpha-box".into(), platform: "linux".into(), connected: true,
-            workspace: "$1".into(), sessions: json!([{"id": "$1", "name": "main"}]), viewer: Some(20),
+            workspace: "$1".into(), sessions: json!([{"id": "$1", "name": "main"}]), viewer: Some(20), system_usage: Value::Null,
         };
         let remote_b = Attachment {
             group: "wss://beta.test".into(), hostname: "beta-box".into(), platform: "linux".into(), connected: true,
-            workspace: "$1".into(), sessions: json!([{"id": "$1", "name": "build"}]), viewer: Some(30),
+            workspace: "$1".into(), sessions: json!([{"id": "$1", "name": "build"}]), viewer: Some(30), system_usage: Value::Null,
         };
 
         // Three computers connected: This computer stays first.
@@ -396,7 +406,7 @@ mod tests {
             connected: false,
             workspace: "$1".into(),
             sessions: json!([{"id": "$1", "name": "first"}, {"id": "$2", "name": "second"}]),
-            viewer: Some(10),
+            viewer: Some(10), system_usage: Value::Null,
         };
         let saved_list = [
             saved("wss://peer.example", "Remote fixture"),
@@ -432,7 +442,7 @@ mod tests {
             connected: true,
             workspace: "$1".into(),
             sessions: json!([{"id": "$1", "name": "main"}]),
-            viewer: Some(20),
+            viewer: Some(20), system_usage: Value::Null,
         };
         let connected_groups = collect(&[ssh_connected], &saved_list, true, "macos");
         let connected_rows = rows(&connected_groups, &saved_list, Some(20));
@@ -466,11 +476,11 @@ mod tests {
             connected: true,
             workspace: "$1".into(),
             sessions: sessions.clone(),
-            viewer: Some(1),
+            viewer: Some(1), system_usage: Value::Null,
         };
         let a2 = Attachment {
             workspace: "$2".into(),
-            viewer: None,
+            viewer: None, system_usage: Value::Null,
             ..local_clone(&a1)
         };
         let saved_order = [
@@ -541,5 +551,17 @@ mod tests {
             [LOCAL, "wss://a.example", "wss://z.example"],
             "reordering saved servers is reflected immediately while keeping local first"
         );
+    }
+
+    #[test]
+    fn a_connected_server_carries_its_whole_computers_usage() {
+        let attach = |connected, system_usage| Attachment {
+            group: "wss://a.example".into(), hostname: "a".into(), platform: "linux".into(), connected,
+            workspace: "$1".into(), sessions: json!([{"id": "$1"}]), viewer: Some(1), system_usage,
+        };
+        let usage = json!({"system_cpu_percent": 40.0});
+        let shown = |attachments: &[Attachment]| rows(&collect(attachments, &[], false, ""), &[], None)[0]["system_usage"].clone();
+        assert_eq!(shown(&[attach(true, usage.clone()), attach(true, Value::Null)]), usage, "A second window has no sample yet");
+        assert_eq!(shown(&[attach(false, usage)]), Value::Null, "An old reading is not shown after the connection ends");
     }
 }

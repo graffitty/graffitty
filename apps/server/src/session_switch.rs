@@ -12,7 +12,7 @@ pub fn from_pane(server: &mut Server, clients: &mut [Client], request: &Value) -
             "version":1, "method":"session.new", "params":params
         }))?;
         if let Some(index) = client {
-            apply(server, &mut clients[index], created["id"].as_str().unwrap())?;
+            show(server, &mut clients[index], created["id"].as_str().unwrap(), true)?;
         }
         return Ok(created);
     }
@@ -37,6 +37,12 @@ fn client_for_pane(server: &Server, clients: &[Client], pane: u64) -> Result<usi
 }
 
 pub fn apply(server: &mut Server, client: &mut Client, target: &str) -> Result<Value, Error> {
+    show(server, client, target, false)
+}
+
+/// `created`: this client just made the session, so its first tab takes the
+/// client's new-tab defaults. A restored one keeps its saved layout.
+pub fn show(server: &mut Server, client: &mut Client, target: &str, created: bool) -> Result<Value, Error> {
     let key = server.workspaces.resolve(target)?;
     let name = key.as_str();
     let incarnation = *server.workspace_incarnations.get(name)
@@ -62,7 +68,7 @@ pub fn apply(server: &mut Server, client: &mut Client, target: &str) -> Result<V
         client.notifications.insert(pane.id, pane.notification_sequence);
         client.input_sequences.insert(pane.id, pane.input_sequence);
     }
-    send(client, json!({"type":"session_switched", "workspace":server.workspaces.id(name)}))?;
+    send(client, json!({"type":"session_switched", "workspace":server.workspaces.id(name), "created":created}))?;
     // A frontend switching sessions is now showing this one.
     if client.session_switch {
         server.viewer_workspaces.insert(client.frontend_client, key.clone());

@@ -51,7 +51,7 @@ The [installer](../start-here/install.md#linux-and-macos) registers the supporte
 
 ```sh
 python3 ~/.local/share/graffitty/installs/current/install.py \
-  --launcher ~/.local/share/graffitty/installs/current/gft-gui --exported
+  --launcher ~/.local/share/graffitty/installs/current/gft-gui
 ```
 
 Use the `current` path so upgrades keep the entry working.

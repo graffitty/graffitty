@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
-"""Build every Linux release component inside the baseline container.
-
-The release is Graffitty (GPUI). `--godot-regression` builds the Godot
-regression bundle instead, under its own names; it is never a release.
-"""
+"""Build every Linux release component inside the baseline container."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import tarfile
@@ -56,10 +51,8 @@ def checkout(url, tag, destination, commit=None):
         raise SystemExit(f"Source must be clean at {tag}: {destination}")
 
 
-def release(arch, godot_regression=False):
+def release(arch):
     """The bundle folder and archive a build writes under dist/."""
-    if godot_regression:
-        return f"godot-linux-{arch}", f"graffitty-godot-linux-{arch}.tar.gz"
     return f"linux-{arch}", f"graffitty-linux-{arch}.tar.gz"
 
 
@@ -68,13 +61,10 @@ def gpui_build():
     return ("cargo", "build", "--release", "--locked", "-p", "graffitty-gpui", "--bin", "graffitty-gpui")
 
 
-def probed(output, godot_regression=False):
+def probed(output):
     """The bundled programs started with --version after export. The app has
-    no --version that leaves its window closed, so only Godot's is probed."""
-    programs = [output / "tools/gft", output / "filetree/nvim/bin/nvim"]
-    if godot_regression:
-        programs.insert(1, output / "gft-gui")
-    return programs
+    no --version that leaves its window closed, so it is not probed."""
+    return [output / "tools/gft", output / "filetree/nvim/bin/nvim"]
 
 
 def elf_executable(path):
@@ -86,11 +76,6 @@ def elf_executable(path):
         return file.read(4) == b"\x7fELF"
 
 
-def godot_version():
-    """The Godot release pinned in mise.toml."""
-    return tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["godot"]
-
-
 def sources_for(cache, build, name, version):
     """Where a pinned third-party source lives: the cache keeps one version of
     each, with its build objects, and drops the others."""
@@ -100,31 +85,6 @@ def sources_for(cache, build, name, version):
         if stale.name != f"{name}-{version}":
             shutil.rmtree(stale)
     return cache / f"{name}-{version}"
-
-
-def build_accesskit(godot, build, cache, cargo_target, target, arch):
-    # Match the API pinned by this Godot release, but build the SDK's Rust code
-    # against the container's glibc baseline instead of consuming vendor archives.
-    installer = (godot / "misc/scripts/install_accesskit.py").read_text()
-    match = re.search(r'^ac_version\s*=\s*"([0-9.]+)"', installer, re.M)
-    if not match:
-        raise SystemExit("Godot's AccessKit version declaration needs review")
-    provider = sources_for(cache, build, "accesskit", match[1])
-    checkout("https://github.com/godotengine/godot-accesskit-c-static.git", match[1], provider)
-    run("git", "submodule", "update", "--init", "--recursive", "--depth=1", cwd=provider)
-    source = provider / "accesskit-c"
-    run("cargo", "build", "--release", "--locked", "--target", target,
-        "--manifest-path", source / "Cargo.toml")
-    sdk = godot / "bin/build_deps/accesskit"
-    (sdk / "include").mkdir(parents=True, exist_ok=True)
-    library = sdk / f"lib/linux/{arch}/static"
-    library.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / "include/accesskit.h", sdk / "include/accesskit.h")
-    shutil.copy2(cargo_target / f"{target}/release/libaccesskit.a", library / "libaccesskit.a")
-    (sdk / "licenses").mkdir(exist_ok=True)
-    for path in [*source.glob("LICENSE*"), source / "COPYING.LIB"]:
-        shutil.copy2(path, sdk / "licenses" / path.name)
-    return sdk
 
 
 def build_chromium_host(arch, build, cache, jobs):
@@ -149,46 +109,11 @@ def build_chromium_host(arch, build, cache, jobs):
     return host.parent
 
 
-def build_godot(arch, build, cache, cargo_target, target, jobs, version):
-    """The Godot regression runtime: the extension, then the patched editor
-    and release template. Returns the Godot checkout."""
-    run("cargo", "build", "--release", "--locked", "--manifest-path", "frontends/godot/extension/Cargo.toml")
-    extension = ROOT / f"frontends/godot/project/addons/graffitty/bin/libgraffitty.linux.{arch}.so"
-    extension.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(cargo_target / f"{target}/release/libgraffitty.so", extension)
-    godot = sources_for(cache, build, "godot", version)
-    checkout("https://github.com/godotengine/godot.git", version, godot)
-    sdk = build_accesskit(godot, build, cache, cargo_target, target, arch)
-    patches = (
-        ROOT / "frontends/godot/modules/graffitty_wayland_frame/wayland-decorations.patch",
-        # Input methods (X11 and Wayland): keep IME across window focus changes,
-        # and on X11 keep commits made while the next syllable is composing.
-        ROOT / "packaging/linux/godot-linux-ime.patch",
-    )
-    applied = []
-    try:
-        for patch in patches:
-            run("git", "apply", patch, cwd=godot)
-            applied.append(patch)
-        status = version.partition("-")[2] or "stable"
-        for kind in ("editor", "template_release"):
-            run("scons", f"-j{jobs}", "platform=linuxbsd", f"arch={arch}", f"target={kind}",
-                f"custom_modules={ROOT / 'frontends/godot/modules'}",
-                "production=yes", "lto=none", "accesskit=yes", f"accesskit_sdk_path={sdk}", cwd=godot,
-                env=dict(os.environ, GODOT_VERSION_STATUS=status))
-    finally:
-        for patch in reversed(applied):
-            run("git", "apply", "--reverse", patch, cwd=godot)
-    return godot
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--jobs", type=int, default=4)
-    p.add_argument("--godot-regression", action="store_true",
-                   help="Build the Godot regression bundle instead of the Graffitty release")
     p.add_argument("--check", action="store_true", help="Run native packaging tests without a full build")
-    p.add_argument("--cache", type=Path, help="Persistent cache: toolchains, downloads, Cargo output, Godot and Neovim builds")
+    p.add_argument("--cache", type=Path, help="Persistent cache: toolchains, downloads, Cargo output and Neovim builds")
     args = p.parse_args()
     os.environ["LC_ALL"] = "C"
     if platform.libc_ver() != ("glibc", "2.35"):
@@ -252,11 +177,8 @@ def main():
     run("uv", "run", "--no-project", "--with", "websocket-client>=1.8,<2", "python",
         "-m", "unittest", "discover", "-s", "tests/server", "-p", "test_terminal_scene.py",
         env=dict(os.environ, GRAFFITTY_TEST_SERVER=str(cargo_target / f"{target}/release/gft")))
-    if args.godot_regression:
-        godot = build_godot(arch, build, cache, cargo_target, target, args.jobs, config["godot"])
-    else:
-        run(*gpui_build())
-        gpui = cargo_target / f"{target}/release/graffitty-gpui"
+    run(*gpui_build())
+    gpui = cargo_target / f"{target}/release/graffitty-gpui"
     # Pages render in the session server's Chromium.
     chromium = build_chromium_host(arch, build, cache, args.jobs)
     lock = json.loads((ROOT / "packaging/filetree/lock.json").read_text())
@@ -267,26 +189,16 @@ def main():
     run("make", "install", cwd=nvim)
     run("python3", "tools/build_filetree_runtime.py", "--neovim-prefix", prefix)
     server = cargo_target / f"{target}/release/gft"
-    if args.godot_regression:
-        run("python3", "packaging/linux/prepare_bundle.py",
-            "--godot", godot / f"bin/godot.linuxbsd.editor.{arch}",
-            "--template", godot / f"bin/godot.linuxbsd.template_release.{arch}",
-            # Its licences; with a build cache the checkout is outside build/native.
-            "--godot-source", godot,
-            "--server", server,
-            "--chromium-runtime", chromium)
-    else:
-        run("python3", "packaging/linux/prepare_bundle.py",
-            "--gpui", gpui, "--server", server, "--chromium-runtime", chromium)
-    folder, archive = release(arch, args.godot_regression)
+    run("python3", "packaging/linux/prepare_bundle.py",
+        "--gpui", gpui, "--server", server, "--chromium-runtime", chromium)
+    folder, archive = release(arch)
     output = ROOT / "dist" / folder
     if not (ROOT / "dist" / archive).is_file():
         raise SystemExit(f"The export did not write dist/{archive}")
-    if not args.godot_regression and not elf_executable(output / "gft-gui"):
+    if not elf_executable(output / "gft-gui"):
         raise SystemExit(f"{output / 'gft-gui'} is not the app's executable")
-    flags = ["--godot-regression"] if args.godot_regression else []
-    run("python3", "packaging/linux/check_bundle.py", output, *flags)
-    for binary in probed(output, args.godot_regression):
+    run("python3", "packaging/linux/check_bundle.py", output)
+    for binary in probed(output):
         run(binary, "--version")
 
 

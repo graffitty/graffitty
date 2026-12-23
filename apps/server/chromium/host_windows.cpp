@@ -98,6 +98,27 @@ static std::map<int, std::string> titles;
 static bool visible = false, ending = false, capture = false;
 static int captured = -1, queuedCapture = -1;
 static int width = 1280, height = 720;
+// WasResized() can be followed by one more picture of the old size and no
+// other. Ask for a new one then, one request at a time. The limit per resize
+// ends this when the size never matches.
+constexpr int REPAINT_LIMIT = 10, REPAINT_DELAY_MS = 100;
+static bool wrongSize = false, repaintPending = false;
+static int repaintsLeft = REPAINT_LIMIT;
+static void resizeAlloy(CefRefPtr<CefBrowser> page) {
+    repaintsLeft = REPAINT_LIMIT;
+    page->GetHost()->WasResized();
+}
+static void repaintWrongSize() {
+    repaintPending = false;
+    // `active` is empty once the last page closes.
+    if (wrongSize && active && !ending) active->GetHost()->Invalidate(PET_VIEW);
+}
+static void checkPictureSize(const cef_size_t &size) {
+    wrongSize = size.width != width || size.height != height;
+    if (!wrongSize || repaintPending || repaintsLeft <= 0) return;
+    --repaintsLeft;
+    repaintPending = CefPostDelayedTask(TID_UI, base::BindOnce(&repaintWrongSize), REPAINT_DELAY_MS);
+}
 static void event(D d) { if (!control.send(json(d))) close_all(); }
 #include "context_menu_windows.h"
 static bool chromeStateDirty = true;
@@ -330,8 +351,9 @@ class Client final : public CefClient,
     }
     void OnAcceleratedPaint(CefRefPtr<CefBrowser> b, PaintElementType type, const RectList &,
                             const CefAcceleratedPaintInfo &info) override {
-        if (gpuEnabled && capture && !visible && active && active->IsSame(b) && type == PET_VIEW &&
-            info.shared_texture_handle && gpu.transfer(info.shared_texture_handle)) {
+        if (!gpuEnabled || !capture || visible || !active || !active->IsSame(b) || type != PET_VIEW) return;
+        if (alloy()) checkPictureSize(info.extra.coded_size);
+        if (info.shared_texture_handle && gpu.transfer(info.shared_texture_handle)) {
             queuedCapture = b->GetIdentifier();
             publishCapture();
         }
@@ -421,7 +443,7 @@ static void sync_alloy_capture() {
         if (!hidden.count(id) || hidden[id] != next) {
             hidden[id] = next;
             page->GetHost()->WasHidden(next);
-            if (!next) { page->GetHost()->WasResized(); page->GetHost()->Invalidate(PET_VIEW); }
+            if (!next) { resizeAlloy(page); page->GetHost()->Invalidate(PET_VIEW); }
         }
     }
     std::erase_if(hidden, [](const auto &entry) {
@@ -507,7 +529,7 @@ static void dispatch(const std::string &bytes) {
     } else if (method == "Graffitty.resize") {
         width = std::clamp(params->GetInt("width"), 64, 4096);
         height = std::clamp(params->GetInt("height"), 64, 4096);
-        if (alloy()) active->GetHost()->WasResized();
+        if (alloy()) resizeAlloy(active);
         else SetWindowPos(window(active), nullptr, 0, 0, width, height,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     } else if (method == "Graffitty.select") {

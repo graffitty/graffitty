@@ -422,7 +422,7 @@ fn a_flat_3d_lean_return_switches_to_the_crisp_canvas_once_without_a_jump() {
                     })
                     .collect()
             };
-            // Where the shared projection shows it (Godot's camera).
+            // Where the shared projection shows it.
             let shown = |camera: &FlatAdaptiveProjection| -> Vec<Vec2> {
                 let frame = camera.displayed_frame(size, dock_shift).unwrap_or(base);
                 sheet

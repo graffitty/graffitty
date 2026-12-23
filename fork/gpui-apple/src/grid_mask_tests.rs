@@ -7,7 +7,7 @@ fn terminal_zoom_reuses_masks_with_identical_pixels_and_bearings() {
     let apple = Arc::new(AppleTextSystem::new());
     let system = TextSystem::new(apple.clone());
     let face = include_bytes!(
-        "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+        "../../../fonts/JetBrainsMonoNerdFont-Regular.ttf"
     );
     system.add_fonts(vec![Cow::Borrowed(face)]).unwrap();
     let font_id = apple.font_id(&font("JetBrainsMono Nerd Font")).unwrap();

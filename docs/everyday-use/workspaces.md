@@ -86,8 +86,8 @@ Double-click a title to fit its pane. **View (<img class="menu-icon" src="../ima
   Main View resizes the panes to fit. The panes grow or shrink in one smooth
   motion.
 
-**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Floating Pane Physics** lets floating panes push neighbors; disable it
-to overlap them manually.
+**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Floating Pane Physics** lets floating panes push neighbors, and tiled panes push floating ones off them.
+Tiled panes never move. Disable it to overlap panes manually.
 
 ## Organize tabs
 

@@ -4,6 +4,83 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.17] - 2026-12-23
+### :sparkles: New Features
+- show system usage and graph ports at every zoom; fix server disconnects and the 256-terminal limit ([#20](https://github.com/graffitty/graffitty/pull/20)).
+- **graph**: show ports at every zoom, so you can see where a wire connects.
+- **tests**: run GPUI end-to-end cases without a window, focus change, sound or clipboard use, with AV1 recordings and an HTML report (`mise run gpui:e2e`).
+- **sessions**: show each connected server's battery, CPU, GPU and memory under its name in the Sessions panel. The battery is drawn as a bar, green on power. CPU, GPU and memory turn yellow from 60% and red from 80%. Mods read them with `systemUsage()`, and `[system_usage] refresh_seconds` in `server.toml` sets how often they change.
+- **servers**: play the session animation when a window switches to another server, instead of cutting to it.
+- **shortcuts**: focus a neighboring pane with Cmd+Ctrl+H/J/K/L on macOS and iOS. The prefix shortcuts still work.
+
+### :bug: Bug Fixes
+- **servers**: keep servers connected when a window shows another server or this computer. Select one again to return to it without signing in.
+- **server**: open as many terminals as the operating system allows (up to 65,536) instead of 256 per server. The limit message and `gft session list` show how many are in use.
+- **worlds**: install the same release with `gft world install` as from the world's card, and check its size and SHA-256.
+- **chromium**: keep text-heavy remote pages moving on slow links.
+- **chromium**: redraw a still page on Windows after its pane changes size.
+- **windows**: keep the worlds, servers, checkpoint and settings windows at their own size under macOS tiling window managers such as AeroSpace.
+- **worlds**: fill the Install Worlds window with its page on desktop, with a dark title bar on this and the other dialogs, and turn off their maximize button on macOS.
+- **panels**: hide the gray window buttons over the title of a floating panel on macOS.
+- **ssh**: ask for the server's password in the terminal when `gft remote connect` opens a server that has one, instead of failing with "Enter a password".
+- **trackpad**: zoom with a pinch on macOS after the window shows another server.
+- **sessions**: keep this computer's sessions, their names and its system usage in the Sessions panel while another server is shown.
+- **checkpoint**: reopen Pi in its own pane on Windows when it was started as `pi`, instead of opening Git Bash.
+- **tabs**: play the tab transition when the open tab closes, instead of cutting to the next one.
+- **tabs**: keep the typing camera's tilt, tint and focus when switching tabs in Flat 3D, and ease them out.
+- **tabs**: merge a tab dragged by finger into another tab, and keep a tab you picked when a new tab finishes opening.
+- **panes**: scroll the view while a dragged pane is held at a window edge.
+- **panes**: open a pane on the left or above when right-clicking a split icon.
+- **panes**: put a pane back in place when its drag ends on the tab bar, and keep connected panes visible and in place while they move to another tab.
+- **mobile**: show the start handle on the first selected line when a selection in messages or the log begins on a wrapped line.
+- **panes**: push a floating pane off the tiled panes it covers, also when it was placed last.
+- **panes**: keep the focused pane above panes that overlap it, and keep its header buttons clickable beside another pane's resize edge.
+- **terminal**: select text in the partly visible bottom row while scrolled back, and copy nothing when a touch selection is abandoned.
+- **terminal**: keep joined emoji in one piece when the terminal is redrawn or attached again.
+- **terminal**: copy the current search or Quick Select match with **Edit > Copy**.
+- **terminal**: send Ctrl+Shift+letter shortcuts to programs as themselves on macOS, instead of as plain Ctrl+letter.
+- **terminal**: run an action bound to a wheel direction once per row of trackpad travel, instead of on every small movement.
+- **tabs**: open the tab of another window that a dragged tab or one-tab window rests on, and show no error after its last tab joins that window.
+- **configuration**: always print why an invalid configuration file ends the launch, and give a new session's first tab the configured `[tiling] gap`.
+- **effects**: keep typing sparks at the cursor while the view moves or zooms.
+- **terminal**: draw each configured font file as it is, even when other styles of its family are installed.
+- **settings**: keep every line readable in the Fonts JSON editor and other multi-line fields.
+- **settings**: show whole fields in Session Defaults, and move the scroll bar of settings dialogs beside their rows, to the right edge.
+- **checkpoints**: restore sessions with many terminals much sooner.
+- **checkpoints**: restore a window to its saved place on a Mac whose display is asleep.
+- **checkpoints**: say when a restore finishes and open the restored session in the same window. Ask before restoring a checkpoint whose sessions are still open.
+- **agents**: offer to update Claude Code and Codex hooks that an older version installed.
+- **messages**: leave source file names out of the Messages panel. The log still has them.
+- **servers**: keep a saved server's operating system icon after signing in, and when its name or address is edited.
+- **servers**: restore each tab's zoom and place when a window returns to this computer.
+- **messages**: write what Messages shows to the log that Open log opens.
+- **panels**: show whole readings in Pane Status instead of cutting values that fit.
+- **graph**: keep every quick Undo and Redo press instead of dropping those made before the last one finished.
+- **tabs**: scroll a new tab in a full tab bar wholly into view.
+- **servers**: finish signing in on the right window. It could fail with "window not found" or close another window.
+- **chromium**: round the bottom corners of browser panes shown as video.
+- **android**: keep the first key typed on a hardware keyboard while the on-screen keyboard is closed.
+- **mobile**: keep the on-screen keyboard open when a new tab or pane opens or another tab is picked.
+- **android**: go back once, not twice, for one press of a Back key.
+- **mobile**: scroll a docked list, or drag a pane, right after a pinch that began on the list.
+- mark the world in use with a circle in the menu, since only one can be on.
+- **chromium**: show the Session information line and page errors above the page instead of behind it.
+- **mobile**: keep the server being left connected in the lists during a three-finger swipe to another server.
+- keep the cursor in view when a dock is resized while the typing zoom is on.
+- **android**: keep the keyboard closed, and remove its key strip, when Back is pressed while it is still opening.
+- **mobile**: keep the keyboard closed when a button is tapped while a web page has the focus.
+- **mobile**: keep the shape of the start screen's wall on narrow screens, such as a folded phone's, by cutting off its sides instead of squashing it.
+- **android**: draw curves and icons on phones that only have OpenGL ES.
+- **sessions**: close a window when its session ends and every other session is already open in a window.
+- **terminal**: list plain text on the macOS clipboard as `text/plain` for programs that ask for its types.
+- **terminal**: keep text sharp while the view is zoomed.
+- **terminal**: copy only the output with Copy Last Output and `yio`, also when a new shell's first line wrapped in a narrow pane. Prompt navigation finds that prompt too.
+- **tabs**: keep text at one weight as a tab switch lands, instead of drawing it bolder until the last frame.
+- **chromium**: keep focus on a browser pane that is clicked in front of another pane, and show `&` in its right-click menu.
+- **notifications**: fit the pane that a clicked notification opens.
+- **rendering**: keep the background frame limit during trackpad gestures.
+- **ui**: match the Rename field's text size to its dialog.
+
 ## [v0.0.16] - 2026-12-11
 ### :sparkles: New Features
 - rewrite in Rust, Lua world scripting and custom worlds on mobile ([#19](https://github.com/graffitty/graffitty/pull/19)).

@@ -277,7 +277,7 @@ pub fn number_mode(query: &str) -> bool {
     matches!(query, "t" | "c") || graffitty_protocol::pane_id::parse(query).is_some() || query.starts_with('@') || query.as_bytes().first().is_some_and(u8::is_ascii_digit)
 }
 
-/// Godot's `command_needle`: command names are typed with or without word
+/// `command_needle`: command names are typed with or without word
 /// separators, so `Multi-Monitor` and `new pane right` find their commands.
 pub fn command_needle(query: &str) -> String {
     query.replace([' ', '_', '-'], "")
@@ -402,7 +402,6 @@ mod tests {
         model.refresh(vec![candidate("split", "NewPaneRight")]);
         assert_eq!(model.accepted().unwrap().identity,"split");
     }
-    /// command_line_test.gd's test_restore_checkpoint_command_and_parameters.
     #[test]
     fn restore_checkpoint_arguments_list_and_pick_saved_checkpoints() {
         let (manual, auto) = ([-180, -600], [-60, -120]);
@@ -488,7 +487,7 @@ mod tests {
         assert_eq!(model.rows[0].tier, Tier::Prefix as usize);
     }
     #[test]
-    fn targets_follow_godot_numbering_and_sigils() {
+    fn targets_follow_reference_numbering_and_sigils() {
         let tab = |id, panes: &[&str]| TargetTab { id, title: format!("tab {id}"),
             panes: panes.iter().map(|k| (k.to_string(), String::new(), *k != "c1")).collect() };
         let windows = vec![vec![tab(8, &["t1", "c1"]), tab(9, &["t2"])], vec![tab(4, &["t3"])]];

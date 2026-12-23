@@ -58,7 +58,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dock_toggle_probe as toggle
-import screen_checks as checks
+import quiet_server as checks
 
 # workspace-core motion::SlideClock.
 SLIDE_MAX_FRAME = .040

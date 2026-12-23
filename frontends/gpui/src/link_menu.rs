@@ -11,7 +11,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    /// Godot acts on a link while its pane belongs to the session, even when
+    /// Graffitty acts on a link while its pane belongs to the session, even when
     /// that pane is stashed or on another tab: TerminalHost.create_chromium_session
     /// only checks `workspaces`, which drops a pane when it closes or moves away.
     pub(super) fn in_session(&self, metadata: &BTreeMap<u64, Value>) -> bool {
@@ -125,7 +125,7 @@ impl Desktop {
             }
             // PaneIcons.menu_icon: a template silhouette in native menus.
             let icon_svg = (choice == Choice::Chromium)
-                .then(|| include_bytes!("../../godot/project/assets/icons/chromium-white.svg").to_vec());
+                .then(|| include_bytes!("../../../assets/icons/chromium-white.svg").to_vec());
             items.push(gpui::PopupMenuItem::Action { tag, label, enabled, checked: false, icon_svg });
         }
         let chosen = target.clone();
@@ -171,12 +171,6 @@ impl Desktop {
         let Some(effect) = link_effect(choice, &target.uri) else {
             return Ok(());
         };
-        // The isolated link smoke keeps every effect in its probe: no system
-        // clipboard, OS browser or chromium.create.
-        if cx.try_global::<smoke::LinkProbe>().is_some_and(|probe| probe.isolated) {
-            cx.global_mut::<smoke::LinkProbe>().record(target.pane, effect);
-            return Ok(());
-        }
         match &effect {
             LinkEffect::Copy(uri) => cx.write_to_clipboard(ClipboardItem::new_string(uri.clone())),
             LinkEffect::Open(uri) => cx.open_url(uri),
@@ -190,9 +184,6 @@ impl Desktop {
                 }
                 self.requests.push((ticket, None));
             }
-        }
-        if cx.has_global::<smoke::LinkProbe>() {
-            cx.global_mut::<smoke::LinkProbe>().record(target.pane, effect);
         }
         Ok(())
     }
@@ -423,11 +414,10 @@ hyperlink_patterns = ['https://ticket-[0-9]+']";
     /// a right click at the press origin; that click must resolve the full
     /// OSC 8 URI and count as unmoved, so `pointer.rs` opens the menu on its
     /// release. Each enabled row then routes through `link_effect` into the
-    /// isolated smoke probe, as `choose_link` does.
+    /// effect that `choose_link` runs.
     #[test]
     fn a_mobile_long_press_on_a_terminal_link_routes_each_enabled_row_for_its_full_uri() {
-        use super::{Choice, link_choices, link_effect};
-        use crate::smoke::LinkProbe;
+        use super::{Choice, LinkEffect, link_choices, link_effect};
         use graffitty_scene_core::glam::Vec2;
         use graffitty_scene_core::touch::{Action, Button, Contact, HOLD_MS, TouchNavigation};
         const WEB: &str = "https://example.com/Report?q=Mixed#A";
@@ -479,18 +469,14 @@ hyperlink_patterns = ['https://ticket-[0-9]+']";
             }
             let rows: Vec<_> = link_choices(uri, remote).into_iter().filter(|r| r.2).map(|r| r.0).collect();
             assert_eq!(rows, enabled, "{uri} remote={remote}");
-            // The isolated smoke probe receives exactly what each row would do.
-            let mut probe = LinkProbe { isolated: true, ..LinkProbe::default() };
-            for choice in rows {
-                probe.record(surface.id, link_effect(choice, uri).expect("an enabled row acts"));
-            }
             // Copy Link Address copies this exact text: scheme, query and fragment intact.
-            assert_eq!(probe.copied, [uri]);
+            // A remote file link only copies.
+            let effects: Vec<_> = rows.into_iter().map(|choice| link_effect(choice, uri).expect("an enabled row acts")).collect();
+            let copy = LinkEffect::Copy(uri.to_owned());
             if uri == WEB {
-                assert_eq!(probe.opened, [WEB]);
-                assert_eq!(probe.chromium, [(surface.id, WEB.to_owned())]);
+                assert_eq!(effects, [LinkEffect::Open(WEB.to_owned()), LinkEffect::Chromium(WEB.to_owned()), copy]);
             } else {
-                assert!(probe.opened.is_empty() && probe.chromium.is_empty(), "a remote file link only copies");
+                assert_eq!(effects, [copy]);
             }
         }
     }
@@ -596,9 +582,9 @@ hyperlink_patterns = ['https://ticket-[0-9]+']";
         );
     }
 
-    /// Mirrors `pointer_popup_smoke.gd`: touch-embedded link popups anchor at
-    /// the actual window pointer coordinates rather than a shifted/scaled
-    /// canvas origin, across distinct origins and zoom factors.
+    /// Touch-embedded link popups anchor at the actual window pointer
+    /// coordinates rather than a shifted/scaled canvas origin, across
+    /// distinct origins and zoom factors.
     #[test]
     fn touch_hold_anchors_link_popup_at_window_pointer_across_origins_and_zooms() {
         use graffitty_scene_core::glam::Vec2;

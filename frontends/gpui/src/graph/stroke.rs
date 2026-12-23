@@ -96,10 +96,9 @@ impl Default for Cover {
 impl Cover {
     /// Panes at `rects` (`[x, y, w, h]`) with fill coverage `fill`, fading
     /// with their graph at `opacity`. Each paints on its own, so a wire under
-    /// a pane would show `1 - opacity * fill` of itself instead of the
-    /// `1 - fill` it shows at rest and when the layer fades as one image
-    /// (Godot's live tab layer). The strokes under them keep
-    /// [`under_pane_alpha`] to show that.
+    /// a pane would show `1 - opacity * fill` of itself instead of the `1 -
+    /// fill` it shows at rest and when the layer fades as one image. The
+    /// strokes under them keep [`under_pane_alpha`] to show that.
     pub(crate) fn under_panes(opacity: f32, fill: f32, rects: impl IntoIterator<Item = [f32; 4]>) -> Self {
         let alpha = under_pane_alpha(opacity, fill);
         if alpha >= 1. {
@@ -193,8 +192,8 @@ mod cover_tests {
         for fill in [0.5_f32, 0.85, 1.] {
             for step in 0..=10 {
                 let opacity = step as f32 / 10.;
-                // Godot: the pane over its opaque wire inside the layer, the
-                // layer faded as one.
+                // Graffitty: the pane over its opaque wire inside the layer,
+                // the layer faded as one.
                 let grouped = over((pane * fill + wire * (1. - fill), opacity), world);
                 // GPUI: the wire at opacity * k, then the pane fill at opacity * fill.
                 let k = under_pane_alpha(opacity, fill);
@@ -1148,11 +1147,11 @@ mod backend {
             assert!((alpha(96) - k).abs() < 0.02, "a covered wire keeps {k}: {}", alpha(96));
         }
 
-        /// Mirrors `wire_gpu_bench.gd` against the production `encode()` pass:
-        /// 1000 mixed curve + 4-vertex straight strokes upload their GPU vertex
-        /// buffer once, reuse that exact buffer across 40 zoom steps and quarter
-        /// zoom (0 re-uploads), re-upload when strokes mutate, and keep full-row
-        /// dash coverage at 1.0x and distinct dots across x in 5..152 at 0.25x.
+        /// Against the production `encode()` pass: 1000 mixed curve + 4-vertex
+        /// straight strokes upload their GPU vertex buffer once, reuse that
+        /// exact buffer across 40 zoom steps and quarter zoom (0 re-uploads),
+        /// re-upload when strokes mutate, and keep full-row dash coverage at
+        /// 1.0x and distinct dots across x in 5..152 at 0.25x.
         #[test]
         fn zoom_sweep_reuses_uploaded_stroke_buffer_and_keeps_quarter_zoom_dots_distinct() {
             let instance = gpui_wgpu::WgpuContext::instance(None);

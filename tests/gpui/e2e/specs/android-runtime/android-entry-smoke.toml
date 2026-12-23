@@ -1,0 +1,4 @@
+name = "android-entry-smoke"
+goal = "The packaged app starts, survives Home and an update, and keeps its data."
+instructions = "android-entry-smoke.md"
+runtime = "android"

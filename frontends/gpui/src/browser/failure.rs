@@ -1,6 +1,6 @@
-//! A stopped browser offers a restart; a crashed or stuck page a reload
-//! (Godot's WorkspacePane chromium failure panel). A page open in its
-//! native window shows grayed over its last picture.
+//! A stopped browser offers a restart; a crashed or stuck page a
+//! reload. A page open in its native window shows grayed over its last
+//! picture.
 use super::*;
 
 /// What the panel shows for a chromium state, as WorkspacePane._refresh_chromium_content.
@@ -40,8 +40,8 @@ pub(super) fn failure(state: &Value) -> Option<Failure> {
 }
 
 impl Desktop {
-    /// Godot's FrozenChromiumOverlay: gray over a page open in its native
-    /// window, or whose stream is paused (off screen or too small to read).
+    /// FrozenChromiumOverlay: gray over a page open in its native window,
+    /// or whose stream is paused (off screen or too small to read).
     pub(super) fn browser_veil(&self, id: u64) -> Option<Div> {
         (self.metadata.get(&id)?["state"]["nativeVisible"] == true || self.browser_paused(id))
             .then(|| div().absolute().inset_0().bg(Rgba { r: 0.5, g: 0.5, b: 0.5, a: 0.45 }))
@@ -88,7 +88,8 @@ impl Desktop {
             })));
         }
         let reason = if failure.verbatim { failure.reason } else { self.label(&failure.reason) };
-        // Godot drops the page's picture: the panel sits on the pane's own fill.
+        // Graffitty drops the page's picture: the panel sits on the pane's own
+        // fill.
         Some(div().absolute().inset_0().occlude().flex().flex_col().items_center().justify_center().gap(px(12. * scale))
             .p(px(16. * scale)).bg(self.pane_fill).text_size(px(16. * scale)).text_color(rgb(0xdfdfdf)).font_family(pane_header::TITLE_FONT)
             .child(div().text_center().text_size(px(22. * scale)).child(self.label(failure.heading)))

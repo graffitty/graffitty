@@ -229,8 +229,8 @@ fn write_stream(stream: &mut Stream, bytes: &[u8]) -> io::Result<usize> {
     {
         use std::os::fd::{AsFd, AsRawFd};
         let Stream::UdSocket(socket) = stream;
-        // Rust executables ignore SIGPIPE, but an embedded client (Godot) may
-        // not. A closing owner must produce a write error, not kill its host.
+        // Rust executables ignore SIGPIPE, but an embedded client may not. A
+        // closing owner must produce a write error, not kill its host.
         //
         // Suppress the signal for this send only; do not change process
         // policy.
@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn closed_peer_returns_error_without_sigpipe() {
         // Changing the signal disposition in the ordinary parallel test runner
-        // would affect unrelated tests, so reproduce Godot's policy in a child.
+        // would affect unrelated tests, so reproduce the policy in a child.
         if std::env::var_os("GR_IPC_SIGPIPE_CHILD").is_none() {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tests::closed_peer_returns_error_without_sigpipe"])

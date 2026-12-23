@@ -1,4 +1,5 @@
-//! Policy regressions migrated from the removed Godot graph executor.
+//! Policy regressions migrated from the removed Graffitty graph
+//! executor.
 use super::*;
 
 #[path = "graph_lifecycle_tests.rs"]

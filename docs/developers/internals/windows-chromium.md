@@ -11,9 +11,8 @@ SDK archive SHA-1: `35d4522e8baa6048b9f8886d015b3bbb0f5a4178`.
 
 ```powershell
 .\apps\server\chromium\build-windows.ps1 -CefRoot C:/sdk/cef_binary_150.0.20+ga832838+chromium-150.0.7871.253_windows64_minimal -Generator 'Visual Studio 17 2022'
-.\tools\build-windows.ps1
-.\tools\build-cli.ps1
-godot --path frontends/godot/project res://scenes/terminal.tscn --rendering-driver d3d12
+mise run windows:build
+mise run dev
 ```
 
 | Override | Purpose |
@@ -46,7 +45,7 @@ DevTools pipes survive page closure; writes are bounded/overlapped.
 Launch arguments are excluded from Chrome URL parsing.
 
 Embedded windows reject activation. Native presentation routes context menus
-through the owning Godot window. Input uses logical CSS coordinates, independent
+through the owning app window. Input uses logical CSS coordinates, independent
 of physical texture scale. Chrome's native minimum size/UI/DPI affect capture;
 Alloy uses requested capture size. Closing Inspect retains live Alloy session cookies.
 
@@ -70,20 +69,19 @@ when a viewer requests images.
 3. Publish metadata; retain the handle until the receiver opens it.
 4. Keep at most one additional newest pending frame and retry when pressure clears.
 
-When a local D3D12 frontend creates a browser, it supplies its renderer adapter LUID.
+When a local desktop client creates a browser, it supplies its renderer adapter LUID.
 The server passes that LUID to the Chromium GPU process so captured textures
 can be imported on the same adapter on hybrid-GPU systems.
 
 The server retains imported storage independently. Owner/job disappearance ends
 the helper. Native client negotiation uses `d3d-shared-nt-v1` and a second
-PID-verified pipe. The offer includes the D3D12 renderer’s adapter LUID so the
-server creates its challenge on the same display adapter. Import/read of a fresh challenge on the real D3D12 device must
+PID-verified pipe. The offer includes the renderer’s adapter LUID so the
+server creates its challenge on the same display adapter. Import/read of a fresh challenge on the real D3D11 device must
 succeed before frame handles are offered. Acknowledgements bound resource lifetime.
 A forwarded byte stream cannot authorize another process.
 
-Godot imports on its render thread and compute-converts BGRA to owned RGBA.
-This avoids an incompatible sRGB view/device removal in Godot 4.7.2.
-The destination retains the source COM reference through deferred GPU destruction.
+The client imports the shared texture on its own D3D11 device
+(`frontends/gpui/src/chromium_gpu.rs`).
 There is no CPU pixel readback/upload in this native path.
 
 ### Remote video
@@ -105,5 +103,5 @@ Disconnect/import failure requests portable delivery using actual codec capabili
 ## Test the host
 
 [Run native and video checks](windows-chromium-verification.md) on an interactive
-desktop. The native path requires **Direct3D 12** and compatible browser/Godot
+desktop. The native path requires **Direct3D 11** and compatible browser and app
 GPU adapters. Broader multi-GPU and device-loss acceptance remains unverified.

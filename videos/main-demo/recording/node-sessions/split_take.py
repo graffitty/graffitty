@@ -16,7 +16,7 @@ a = p.parse_args()
 take = a.take
 capture = json.loads((take / 'capture.json').read_text())
 assert not capture['failures']
-log = (take / 'godot.log').read_text()
+log = (take / 'app.log').read_text()
 with_watcher = 'Watcher' in capture['session_navigation']['prepared']
 assert ('WATCHERDEMO_REPLAY_PASS' if with_watcher else 'NODESESSIONSDEMO_REPLAY_PASS') in log
 chapters = json.loads((take / 'chapter-frames.json').read_text())
@@ -38,7 +38,7 @@ for name, (first, end) in spans.items():
             'beats': [{**b, 'frame': b['frame']-first, 'seconds': (b['frame']-first)/60}
                       for b in capture['beats'] if first <= b['frame'] < end]}
     (dest / 'capture.json').write_text(json.dumps(meta, indent=2)+'\n')
-    shutil.copy2(take / 'godot.log', dest / 'godot.log')
+    shutil.copy2(take / 'app.log', dest / 'app.log')
     if name == 'parallel':
         for f in ['wire-styles.json', 'received-combined.json']: shutil.copy2(take / f, dest / f)
     else:

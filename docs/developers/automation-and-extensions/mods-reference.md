@@ -82,9 +82,19 @@ Never retain `cx` across callbacks. Use `cx.timer.every(ms, callback)` and
 
 ## App data and actions
 
-Read `sessions()`, `agents()`, `panes()`, `focused()`, `resources()`, `session()`,
+Read `sessions()`, `agents()`, `panes()`, `focused()`, `resources()`, `systemUsage()`, `session()`,
 `effects()`, `window()`, or `live(key)` from `graffitty`. `pane()` is available
 only in a pane host. Data belongs to the hosting window.
+
+Two kinds of usage, never mixed:
+
+- **Graffitty's panes:** `resources()` for the focused pane, `paneResources()` for all.
+- **The server's whole computer:** `systemUsage()`, and `system_usage` on each server in `sessions()`.
+  Every field starts with `system_` and is `null` when the computer does not tell.
+
+```js
+const { system_cpu_percent, system_battery_percent } = systemUsage() ?? {};
+```
 
 Call `run(action, args)` with the same PascalCase actions used by menus and bindings:
 

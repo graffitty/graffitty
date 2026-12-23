@@ -24,12 +24,12 @@ Title revision:
 - The title is preserved in the refreshed cursor/hover take; playback stays at 1×.
 
 Cursor/hover correction:
-- Movie Maker now paints the focused terminal's requested cursor without
+- The recording paints the focused terminal's requested cursor without
   requiring native window activation; inactive panes correctly remain hollow.
 - The keyboard-only scenes move the actual replay pointer offscreen before
   hiding it, clearing the split-button hover instead of leaving it highlighted.
 - Re-recorded all five scenes; the clean take passes every replay check.
-- Pixel integration checks cover ordinary background windows, Movie Maker,
+- Pixel integration checks cover ordinary background windows,
   changing pane focus, and application-requested bar cursors without OS focus.
 
 Final cursor/hover delivery: 4,938 frames, 82.30 seconds. WebM, MP4 and GIF

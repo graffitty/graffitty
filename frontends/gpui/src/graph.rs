@@ -51,13 +51,13 @@ pub struct Editor {
     marker_plans: std::cell::RefCell<std::collections::BTreeMap<u64, diagram::MarkerPlans>>,
     diagram_origin: Rc<std::cell::Cell<Point<Pixels>>>,
     pub(crate) drag: Option<Drag>,
-    /// Selected reroutes and graph-node panes, with their tab (Godot's `selected`).
+    /// Selected reroutes and graph-node panes, with their tab.
     pub(crate) selected_reroutes: Option<(u64, std::collections::BTreeSet<String>)>,
     /// A right-drag across wires: cut, pause or insert reroutes.
     pub(crate) cut: Option<diagram::CutGesture>,
     pub source: Option<(String, String)>,
     /// The wire under the pointer and when it got there; its hint shows
-    /// after 0.5 s, as in Godot.
+    /// after 0.5 s.
     hovered: Option<(String, Point<Pixels>, std::time::Instant)>,
     /// Request IDs of in-flight optimistic graph edits so an RPC rejection
     /// rolls back the local preview (AgentGraph._remote_edit).

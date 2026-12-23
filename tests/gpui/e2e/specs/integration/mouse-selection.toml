@@ -1,0 +1,14 @@
+name = "mouse-selection"
+instructions = "mouse-selection.md"
+goal = "Native pointer gestures select exact terminal text and configured mouse actions respect application reporting, clipboard policy and streamed VT lifetime."
+verify = "projected_pointer_real_vt_raw_pty_and_controls"
+tool_budget = 60
+turn_timeout_seconds = 300
+
+[[stages]]
+name = "Inspect line and rectangular selection"
+tools = []
+
+[[stages]]
+name = "Inspect mouse preferences and raw PTY evidence"
+tools = []

@@ -1,22 +1,19 @@
-//! Sheet edge blur and content gloss must match Godot's
-//! `terminal_sheet_common.gdshaderinc`.
+//! Sheet edge blur and content gloss, checked against a second, independent
+//! statement of their formulas.
 //!
-//! - `godot` below is an independent transcription of that shader. Golden
-//!   vectors were evaluated in float64 from the shader text, not from GPUI.
+//! - `reference` below is that statement. Its golden vectors were evaluated in
+//!   float64 from the formulas, not from the app.
 //! - `wgpu` transcribes the `InwardBand` (tag 5) and `SheetGloss` (tag 6)
 //!   branches of `fork/gpui-wgpu/src/shaders.wgsl` and `sheet_shade`'s draw
 //!   order, so a pixel can be composited both ways.
-//! - Both sources are pinned by their formula lines. A shader edit fails the
-//!   pin until the transcription and goldens follow it.
+//! - The shader is pinned by its formula lines. A shader edit fails the pin
+//!   until the transcription and goldens follow it.
 
 use super::{
     EffectSheet, Rgba, ShadePlan, gloss_alpha, resolve_sheet, shade_plan, wgpu_gloss_background,
     wgpu_shadow_background, world_settings,
 };
 
-const GODOT: &str = include_str!("../../../godot/project/scenes/terminal_sheet_common.gdshaderinc");
-const GODOT_FLAT_2D: &str = include_str!("../../../godot/project/scenes/Flat2DWorld.gd");
-const GODOT_WORLD: &str = include_str!("../../../godot/project/scenes/TerminalWorld.gd");
 const WGSL: &str = include_str!("../../../../fork/gpui-wgpu/src/shaders.wgsl");
 
 /// Formula tolerance; goldens are rounded to 7 places.
@@ -45,12 +42,12 @@ fn close(a: f32, b: f32, eps: f32) -> bool {
 fn assert_pixel(label: &str, got: [f32; 4], want: [f32; 4]) {
     assert!(
         got.iter().zip(want).all(|(g, w)| close(*g, w, PIXEL)),
-        "{label}: GPUI {got:?} vs Godot {want:?}"
+        "{label}: GPUI {got:?} vs reference {want:?}"
     );
 }
 
-/// `terminal_sheet_common.gdshaderinc`, workspace canvas, no defocus.
-mod godot {
+/// The sheet on the workspace canvas, no defocus.
+mod reference {
     pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
         let t = ((x - e0) / (e1 - e0)).clamp(0., 1.);
         t * t * (3. - 2. * t)
@@ -82,9 +79,8 @@ mod godot {
     }
 
     impl Sheet {
-        /// Godot's flat worlds: radius and edge blur are forced to 0
-        /// (`TerminalWorld.gd` `backdrop_fill_viewport`, `Flat2DWorld.gd`) and
-        /// the panel is never drawn (`panel_opacity = 0` when floating).
+        /// The flat worlds: radius and edge blur are forced to 0 and the panel
+        /// is never drawn (`panel_opacity = 0` when floating).
         pub fn flat(edge_shadow: f32, content_gloss: f32) -> Self {
             Self {
                 edge_blur: 0.,
@@ -125,9 +121,8 @@ mod godot {
     }
 }
 
-/// `shaders.wgsl` tags 5 and 6 plus `Desktop::sheet_shade`'s draw order:
-/// gloss over the page, then the shadow band (no edge-blur feathering, matching
-/// Godot's disabled flat edge blur and `panel_opacity = 0`).
+/// `shaders.wgsl` tags 5 and 6 plus `Desktop::sheet_shade`'s draw order: gloss
+/// over the page, then the shadow band.
 mod wgpu {
     pub fn inward_band(inward: f32, width: f32, smooth: bool) -> f32 {
         if width <= 0. || inward >= width {
@@ -220,44 +215,6 @@ mod wgpu {
 }
 
 #[test]
-fn godot_sheet_formulas_are_pinned() {
-    assert_pinned(
-        GODOT,
-        "terminal_sheet_common.gdshaderinc",
-        &[
-            "vec2 q = abs(p) - half_size + vec2(r);",
-            "return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;",
-            "mask = 1.0 - smoothstep(-max(edge_blur, 1.5), 0.0, d);",
-            "float band = clamp(1.0 + d / max(edge_shadow_width, 1.0), 0.0, 1.0);",
-            "ink_rgb *= 1.0 - clamp(edge_shadow, 0.0, 1.0) * band * band;",
-            "float lean = clamp((p.x * tilt_rad.y + p.y * tilt_rad.x) * 2.0 + 0.5, 0.0, 1.0);",
-            "lit += content_gloss * pow(lean, 3.0) * 0.12 * ink.a;",
-            "vec3 ink_premultiplied = lit * ink.a * ink_gain;",
-            "float background_alpha = panel_opacity * mask;",
-            "float alpha = ink_alpha + background_alpha * (1.0 - ink_alpha);",
-            "ALBEDO = (ink_premultiplied + panel_color.rgb * background_alpha * (1.0 - ink_alpha)) \
-             / max(alpha * exposure_compensation, 1e-4);",
-        ],
-    );
-    assert_pinned(
-        GODOT_FLAT_2D,
-        "Flat2DWorld.gd",
-        &[
-            "fx_cfg.set_option(\"scene.sheet\",\"corner_radius\",0.0)",
-            "fx_cfg.set_option(\"scene.sheet\",\"edge_blur\",0.0)",
-        ],
-    );
-    assert_pinned(
-        GODOT_WORLD,
-        "TerminalWorld.gd",
-        &[
-            "if backdrop_fill_viewport: fx_cfg.set_option(\"scene.sheet\", \"corner_radius\", 0.0) fx_cfg.set_option(\"scene.sheet\", \"edge_blur\", 0.0)",
-            "0.0 if backdrop_fill_viewport or _floating() else background_opacity",
-        ],
-    );
-}
-
-#[test]
 fn wgpu_sheet_band_formulas_are_pinned() {
     assert_pinned(
         WGSL,
@@ -274,7 +231,7 @@ fn wgpu_sheet_band_formulas_are_pinned() {
 }
 
 #[test]
-fn godot_reference_reproduces_golden_vectors() {
+fn reference_reproduces_golden_vectors() {
     // mask(d) for d = -50, -32, -16, -1.5, -0.5, 0, 2.
     let distances = [-50., -32., -16., -1.5, -0.5, 0., 2.];
     for (edge_blur, want) in [
@@ -283,7 +240,7 @@ fn godot_reference_reproduces_golden_vectors() {
         (32., [1., 1., 0.5, 0.0063858, 0.0007248, 0., 0.]),
     ] {
         for (d, want) in distances.into_iter().zip(want) {
-            let got = godot::mask(d, edge_blur);
+            let got = reference::mask(d, edge_blur);
             assert!(
                 close(got, want, EPS),
                 "mask({d}, {edge_blur}) = {got}, want {want}"
@@ -299,7 +256,7 @@ fn godot_reference_reproduces_golden_vectors() {
         ([95., 55.], [100., 60.], 20., 1.213203),
         ([-110., 0.], [100., 60.], 20., 10.),
     ] {
-        let got = godot::rounded_box(p, half, r);
+        let got = reference::rounded_box(p, half, r);
         assert!(
             close(got, want, EPS),
             "rounded_box({p:?}, {half:?}, {r}) = {got}, want {want}"
@@ -307,7 +264,7 @@ fn godot_reference_reproduces_golden_vectors() {
     }
 
     for (tilt, p, lean, _) in GLOSS {
-        let got = godot::lean(p, tilt);
+        let got = reference::lean(p, tilt);
         assert!(
             close(got, lean, EPS),
             "lean({p:?}, {tilt:?}) = {got}, want {lean}"
@@ -315,20 +272,20 @@ fn godot_reference_reproduces_golden_vectors() {
     }
 
     // (ink, d, sheet, lean) -> framebuffer.
-    let shadowless = godot::Sheet::flat(0., 1.);
-    let scenery = godot::Sheet {
+    let shadowless = reference::Sheet::flat(0., 1.);
+    let scenery = reference::Sheet {
         edge_blur: 32.,
         content_gloss: 0.,
         panel_opacity: 1.,
         panel_color: [0.1, 0.12, 0.15],
-        ..godot::Sheet::flat(0., 0.)
+        ..reference::Sheet::flat(0., 0.)
     };
-    let graded = godot::Sheet {
+    let graded = reference::Sheet {
         ink_gain: 1.2,
         exposure_compensation: 2.,
-        ..godot::Sheet::flat(0., 1.)
+        ..reference::Sheet::flat(0., 1.)
     };
-    let cases: [(&str, &godot::Sheet, [f32; 4], f32, f32, [f32; 4]); 6] = [
+    let cases: [(&str, &reference::Sheet, [f32; 4], f32, f32, [f32; 4]); 6] = [
         (
             "rest gloss on a glyph",
             &shadowless,
@@ -348,7 +305,7 @@ fn godot_reference_reproduces_golden_vectors() {
         ("gap stays empty", &shadowless, [0.; 4], -200., 1., [0.; 4]),
         (
             "shadow band",
-            &godot::Sheet::flat(0.3, 0.),
+            &reference::Sheet::flat(0.3, 0.),
             [0.5, 0.5, 0.5, 1.],
             -12.,
             0.5,
@@ -380,7 +337,6 @@ fn godot_reference_reproduces_golden_vectors() {
     }
 }
 
-/// (tilt, p, lean, Godot gloss term at full coverage and gloss 1).
 const GLOSS: [([f32; 2], [f32; 2], f32, f32); 12] = [
     ([0., 0.], [-1., -1.], 0.5, 0.015),
     ([0., 0.], [0., 0.], 0.5, 0.015),
@@ -397,7 +353,7 @@ const GLOSS: [([f32; 2], [f32; 2], f32, f32); 12] = [
 ];
 
 #[test]
-fn edge_blur_curve_matches_godot_panel_feather() {
+fn edge_blur_curve_matches_reference_panel_feather() {
     // Ring-centre goldens for edge_blur 32: rings 0, 8, 16 and 31.
     for (k, want) in [
         (0, 0.9992752),
@@ -405,37 +361,37 @@ fn edge_blur_curve_matches_godot_panel_feather() {
         (16, 0.4765701),
         (31, 0.0007248),
     ] {
-        let got = 1. - godot::mask(-(k as f32 + 0.5), 32.);
+        let got = 1. - reference::mask(-(k as f32 + 0.5), 32.);
         assert!(close(got, want, EPS), "ring centre {k}: {got}, want {want}");
     }
     // The wgpu band equals 1 - mask once its 1 px edge antialiasing is full.
     for edge_blur in [0.5, 1., 32.] {
         for inward in [0.5, 1., 1.5, 8., 16., 31.5, 32., 40.] {
             let got = wgpu::inward_band(inward, f32::max(edge_blur, 1.5), true);
-            let want = 1. - godot::mask(-inward, edge_blur);
+            let want = 1. - reference::mask(-inward, edge_blur);
             assert!(
                 close(got, want, EPS),
-                "band at {inward} of {edge_blur}: {got}, Godot {want}"
+                "band at {inward} of {edge_blur}: {got}, reference {want}"
             );
         }
     }
 }
 
 #[test]
-fn content_gloss_matches_godot_on_full_coverage() {
+fn content_gloss_matches_reference_on_full_coverage() {
     for (tilt, p, _, want) in GLOSS {
         let got = gloss_alpha(p, tilt, 1.);
         assert!(
             close(got, want, EPS),
-            "gloss_alpha({p:?}, {tilt:?}) = {got}, Godot {want}"
+            "gloss_alpha({p:?}, {tilt:?}) = {got}, reference {want}"
         );
         let shaded = wgpu::sheet_gloss(p, tilt, 0.12);
         assert!(
             close(shaded, want, EPS),
-            "SheetGloss({p:?}, {tilt:?}) = {shaded}, Godot {want}"
+            "SheetGloss({p:?}, {tilt:?}) = {shaded}, reference {want}"
         );
     }
-    // The tilted wgpu fill peaks at Godot's lean = 1 term.
+    // The tilted wgpu fill peaks at the lean = 1 term.
     let tilt = [0.05, 0.08];
     let peak = 0.5 * 0.12;
     assert_eq!(
@@ -450,7 +406,7 @@ fn content_gloss_matches_godot_on_full_coverage() {
             tilt
         ))
     );
-    // Untilted, the solid fill is Godot's lean = 0.5 term.
+    // Untilted, the solid fill is the lean = 0.5 term.
     let rest = wgpu_gloss_background(1., [0., 0.]).and_then(|fill| fill.as_solid());
     assert_eq!(
         rest,
@@ -463,8 +419,8 @@ fn content_gloss_matches_godot_on_full_coverage() {
     );
 }
 
-/// Gap G1 (closed): Godot's flat worlds force `edge_blur` and `corner_radius`
-/// to 0 and draw no panel (`panel_opacity = 0`), so configured edge blur leaves
+/// Gap G1 (closed): The flat worlds force `edge_blur` and `corner_radius` to 0
+/// and draw no panel (`panel_opacity = 0`), so configured edge blur leaves
 /// every canvas pixel as it was.
 #[test]
 fn flat_sheet_edge_blur_leaves_ink_and_gaps_untouched() {
@@ -474,7 +430,7 @@ fn flat_sheet_edge_blur_leaves_ink_and_gaps_untouched() {
         corner_radius: Some(18.),
         ..EffectSheet::default()
     };
-    let godot = godot::Sheet::flat(0., 0.);
+    let reference = reference::Sheet::flat(0., 0.);
     for world in ["flat-2d", "flat-3d"] {
         assert!(
             resolve_sheet(world, Some(&blur_only), &scenery, 1., 1.).is_none(),
@@ -487,7 +443,7 @@ fn flat_sheet_edge_blur_leaves_ink_and_gaps_untouched() {
                     assert_pixel(
                         &format!("{world}, fill {pane_fill:?}, ink {ink:?}, {inward} px in"),
                         gpui.shade(ink, inward, [0., 0.], [0., 0.]),
-                        godot.shade(ink, -inward, 0.5),
+                        reference.shade(ink, -inward, 0.5),
                     );
                 }
             }
@@ -501,7 +457,7 @@ fn flat_sheet_edge_blur_leaves_ink_and_gaps_untouched() {
         edge_shadow: Some(0.3),
         ..EffectSheet::default()
     };
-    let godot_shadow = godot::Sheet::flat(0.3, 0.);
+    let reference_shadow = reference::Sheet::flat(0.3, 0.);
     for world in ["flat-2d", "flat-3d"] {
         let resolved = resolve_sheet(world, Some(&blur_and_shadow), &scenery, 1., 1.)
             .expect("edge_shadow activates sheet_shade");
@@ -518,7 +474,7 @@ fn flat_sheet_edge_blur_leaves_ink_and_gaps_untouched() {
                 assert_pixel(
                     &format!("{world} + shadow, fill {pane_fill:?}, {inward} px in"),
                     gpui.shade(ink, inward, [0., 0.], [0., 0.]),
-                    godot_shadow.shade(ink, -inward, 0.5),
+                    reference_shadow.shade(ink, -inward, 0.5),
                 );
             }
         }
@@ -537,7 +493,7 @@ fn flat_3d_gloss_adds_only_where_ink_covers() {
             "return vec4<f32>(ink_lin.rgb * gain + vec3<f32>(add), ink_lin.a);",
         ],
     );
-    let godot = godot::Sheet::flat(0., 1.);
+    let reference = reference::Sheet::flat(0., 1.);
     for (tilt, p, lean, _) in GLOSS {
         for a in [0., 0.5, 1.] {
             let ink = [0.5 * a, 0.25 * a, 0.125 * a, a];
@@ -545,7 +501,7 @@ fn flat_3d_gloss_adds_only_where_ink_covers() {
             assert_pixel(
                 &format!("flat-3d, alpha {a}, tilt {tilt:?} at {p:?}"),
                 [ink[0] + add, ink[1] + add, ink[2] + add, a],
-                godot.shade(ink, -200., lean),
+                reference.shade(ink, -200., lean),
             );
         }
     }
@@ -557,7 +513,7 @@ fn scenery_gloss_adds_only_where_ink_covers() {
     let shader = include_str!("sheet_warp.wgsl");
     assert!(shader.contains("sheet.shade.w * color.a * color.a"));
     assert!(shader.contains("encode_ink(clamp(lit, vec3<f32>(0.0), vec3<f32>(color.a)), color.a)"));
-    let godot = godot::Sheet::flat(0., 1.);
+    let reference = reference::Sheet::flat(0., 1.);
     let sheet = world_settings::Sheet {
         content_gloss: 1.,
         ..Default::default()
@@ -572,7 +528,7 @@ fn scenery_gloss_adds_only_where_ink_covers() {
             assert_pixel(
                 &format!("{world} at coverage {a}"),
                 [lit(0.5), lit(0.3), lit(0.2), a],
-                godot.shade(ink, -200., 0.5),
+                reference.shade(ink, -200., 0.5),
             );
         }
     }

@@ -1,6 +1,6 @@
-//! Native adapter for the shared Vim copy mode (`terminal_core::copy_mode`),
-//! matching the Godot terminal: key translation, the painted overlay (search
-//! matches, flash backdrop and labels, copy cursor, status line) and state.
+//! Native adapter for the shared Vim copy mode (`terminal_core::copy_mode`):
+//! key translation, the painted overlay (search matches, flash backdrop and
+//! labels, copy cursor, status line) and state.
 use graffitty_terminal_core::{
     copy_mode::{CopyMode, Input, Key},
     screen::{Cell, Frame},
@@ -8,8 +8,8 @@ use graffitty_terminal_core::{
 };
 use serde_json::{Value, json};
 
-/// Godot `copy_input`: named keys keep modifiers; letters follow the physical
-/// key (a Korean layout's jamo map back to QWERTY) except in a text prompt.
+/// `copy_input`: named keys keep modifiers; letters follow the physical key
+/// (a Korean layout's jamo map back to QWERTY) except in a text prompt.
 pub(super) fn input(value: &Value, text: bool, physical: bool) -> Option<Input> {
     if value["meta"] == true {
         return None;
@@ -62,8 +62,7 @@ pub(super) fn input(value: &Value, text: bool, physical: bool) -> Option<Input> 
     Some(Input { key: Key::Char(c), ctrl, shift })
 }
 
-/// Dubeolsik jamo to the QWERTY letter on the same physical key, as Godot
-/// reads Vim keys from keycodes while a Hangul input method is active.
+/// Dubeolsik jamo to the QWERTY letter on the same physical key.
 fn qwerty(c: char) -> char {
     const MAP: [(char, char); 33] = [
         ('ㅂ', 'q'), ('ㅈ', 'w'), ('ㄷ', 'e'), ('ㄱ', 'r'), ('ㅅ', 't'), ('ㅛ', 'y'),
@@ -76,7 +75,7 @@ fn qwerty(c: char) -> char {
     MAP.iter().find(|(jamo, _)| *jamo == c).map_or(c, |(_, key)| *key)
 }
 
-/// Godot's default modal binding: Cmd+C on macOS, Ctrl+Shift+C elsewhere.
+/// The default modal binding: Cmd+C on macOS, Ctrl+Shift+C elsewhere.
 pub(super) fn copy_chord(value: &Value) -> bool {
     let key = value["key"].as_str().unwrap_or("");
     let (ctrl, shift, alt, meta) = (
@@ -92,7 +91,7 @@ fn top(vt: &Terminal<'_, '_>) -> u64 {
     vt.scrollbar().map_or(0, |s| s.offset)
 }
 
-/// Automation state: what Godot's get_ui_state reports, plus the painted cells.
+/// Automation state: what get_ui_state reports, plus the painted cells.
 pub(super) fn view(copy: &CopyMode, vt: &Terminal<'_, '_>, rows: u16, columns: u16) -> Value {
     let top = top(vt);
     json!({
@@ -109,7 +108,7 @@ pub(super) fn view(copy: &CopyMode, vt: &Terminal<'_, '_>, rows: u16, columns: u
 }
 
 /// The selection overlay yields to copy mode: Flash hides it, and the cursor
-/// and status line paint over it as Godot's canvas layers do.
+/// and status line paint over it.
 pub(super) fn mask_spans(
     flash: bool,
     cursor: Option<(u16, u16, bool)>,
@@ -191,8 +190,8 @@ impl Row {
     }
 }
 
-/// Paint copy mode into the viewport snapshot the same way Godot repaints its
-/// canvas: matches (current orange), the copy cursor, the Flash backdrop,
+/// Paint copy mode into the viewport snapshot the same way Graffitty repaints
+/// its canvas: matches (current orange), the copy cursor, the Flash backdrop,
 /// Flash labels and the status line on the bottom row.
 pub(super) fn decorate(
     copy: &CopyMode,
@@ -269,7 +268,7 @@ pub(super) fn decorate(
         }
         *line = row.finish();
     }
-    // Status line, then jump labels above it, as Godot's overlay layer.
+    // Status line, then jump labels above it.
     if let Some(line) = rows.checked_sub(1).and_then(|row| frame.lines.get_mut(usize::from(row))) {
         let (ink, shade) = ("#ffffff".to_owned(), hex([13, 13, 13]));
         let mut cells = Vec::with_capacity(usize::from(columns));
@@ -303,7 +302,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_follow_godot_copy_input() {
+    fn keys_follow_reference_copy_input() {
         let key = |value: Value| input(&value, false, true).map(|i| (i.key, i.ctrl, i.shift));
         assert_eq!(key(json!({"key":"v","ctrl":true})), Some((Key::Char('v'), true, false)));
         assert_eq!(key(json!({"key":"V","ctrl":true})), Some((Key::Char('V'), true, false)));

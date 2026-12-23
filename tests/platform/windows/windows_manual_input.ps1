@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Guided physical-input checks. Run inside the Godot terminal, once per shell.
+Guided physical-input checks. Run inside a Graffitty terminal, once per shell.
 .EXAMPLE
 & .\tests\platform\windows\windows_manual_input.ps1 -Stage Start -Evidence .\.cache\windows-e2e\manual-ps51
 
@@ -53,7 +53,7 @@ switch ($Stage) {
     }
     Wheel {
         if (-not $record.copy) { throw 'Complete Copy first.' }
-        $probe = Join-Path $PSScriptRoot 'llm-e2e/suites/godot/windows/replays/conpty_probe.py'
+        $probe = Join-Path $PSScriptRoot 'conpty_probe.py'
         $trace = Join-Path $Evidence 'physical-wheel.json'
         Write-Host 'Roll the physical mouse wheel over this terminal now.'
         & python $probe $trace

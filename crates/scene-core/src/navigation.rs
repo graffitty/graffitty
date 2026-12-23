@@ -41,7 +41,7 @@ struct Visit {
     node: usize,
 }
 
-/// Preserve Godot's equal-cost expansion order as well as its f64 costs. A
+/// Preserve the equal-cost expansion order as well as its f64 costs. A
 /// different heap tie policy can select a different camera route at a junction.
 #[derive(Default)]
 struct Frontier(Vec<Visit>);
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(graph.route(0, 2), [0, 2]);
     }
     #[test]
-    fn equal_cost_branches_keep_the_authored_godot_route() {
+    fn equal_cost_branches_keep_the_authored_reference_route() {
         let graph = vec![
             vec![(1, 1.), (2, 1.), (3, 1.)],
             vec![],

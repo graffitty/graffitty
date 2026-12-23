@@ -4,8 +4,6 @@
 """Real owner requests: tabs bound graph authority and connected-group transfers."""
 import json
 import os
-import shutil
-import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -181,27 +179,6 @@ class GraphTabBoundaryTests(unittest.TestCase):
                     self.assertEqual(panes[other]["tab"], other)
                 finally:
                     peer.socket.close()
-
-
-class GraphGroupPreviewTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("godot"), "Godot is required for the real drag preview")
-    def test_preview_and_drop_match_with_tiling_and_physics(self):
-        with tempfile.TemporaryDirectory(prefix="gft-group-preview-") as folder:
-            directory = Path(folder)
-            env = {k: v for k, v in os.environ.items()
-                   if not k.startswith(("GRAFFITTY_",))}
-            for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
-                env[f"XDG_{kind}_HOME"] = str(directory / kind.lower())
-            env["SHELL"] = "/bin/sh"
-            with PrivateServer(env, directory, "/bin/sh") as owner:
-                env["GRAFFITTY_BIN"] = str(owner.binary)
-                result = subprocess.run(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"),
-                    "--script", "tests/graph_group_transfer_smoke.gd", "--", "--shell=/bin/sh"],
-                    env=env, capture_output=True, text=True, timeout=60)
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 0, output)
-                self.assertNotIn("SCRIPT ERROR", output)
-                self.assertIn("GRAPH_GROUP_TRANSFER failures=[]", output)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,6 @@ def prepare(take):
     capture = json.loads((ROOT / 'capture.json').read_text())
     fresh = json.loads((take / 'capture.json').read_text())
     assert not fresh['failures']
-    assert 'PASS Typing effects settle before the direct session transition' in (take/'godot.log').read_text()
     beats = {row['action']: row['frame'] for row in capture['beats']}
     # The retired replay explicitly moved for .4 * .4 seconds, then held .35.
     # Replace from its last stationary frame through the settled new tab.

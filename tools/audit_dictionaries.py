@@ -14,11 +14,6 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERNS: dict[str, dict[str, str]] = {
-    ".gd": {
-        "untyped_dictionary": r"\bDictionary\b(?!\s*\[)",
-        "typed_dictionary": r"\bDictionary\s*\[",
-        "inferred_dictionary": r"\bvar\s+\w+\s*:?=\s*\{",
-    },
     ".rs": {
         "typed_map": r"\b(?:HashMap|BTreeMap)\s*<",
         "dynamic_json": r"\b(?:serde_json::Value|Value)\b",
@@ -62,8 +57,6 @@ def inventory() -> AuditReport:
         .decode()
         .split("\0")
     )
-    # World scripts are DVC-managed source, not Git-listed files.
-    names += [str(path.relative_to(ROOT)) for path in (ROOT / "worlds").rglob("*.gd")]
     files: list[FileReport] = []
     totals: Counter[str] = Counter()
     for name in sorted(set(names)):
@@ -71,7 +64,7 @@ def inventory() -> AuditReport:
         if path.suffix not in PATTERNS or not path.is_file():
             continue
         if any(
-            part in {"vendor", "third_party", "node_modules", "target", ".godot"}
+            part in {"vendor", "third_party", "node_modules", "target"}
             for part in path.parts
         ):
             continue
@@ -95,9 +88,8 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(asdict(report), indent=2) + "\n")
     print(json.dumps(report.totals, indent=2))
-    print("Highest GDScript dictionary counts:")
-    scripts = [file for file in report.files if file.language == "gd"]
-    for file in sorted(scripts, key=lambda file: len(file.matches), reverse=True)[:15]:
+    print("Highest counts:")
+    for file in sorted(report.files, key=lambda file: len(file.matches), reverse=True)[:15]:
         print(f"{len(file.matches):4} {file.path}")
 
 

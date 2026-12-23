@@ -69,7 +69,7 @@ Checks cover real GPU pixels, shared storage, tab order, popups, presentation, I
 ## Recorded status
 
 - Both backends passed standalone host checks on **2026-10-26** using the same rebuilt DLL.
-- The full Godot application run was **not repeated**.
+- The full application run was **not repeated**.
 - Binary revisions, hashes and provenance are in `fork/cef/artifacts/windows-x64/`.
 
 See [Windows Chromium integration](../internals/windows-chromium.md) for application checks.

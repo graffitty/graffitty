@@ -38,7 +38,7 @@ enum Held {
     Scene(crate::scene::Commit),
 }
 
-/// Godot's HELD_LIMIT: past this, held output applies even while frozen.
+/// HELD_LIMIT: past this, held output applies even while frozen.
 const HELD_LIMIT: usize = 64 * 1024 * 1024;
 
 pub struct Mirror {
@@ -458,9 +458,9 @@ impl Mirror {
     }
 }
 
-/// Rows drawn below the grid (Godot terminal.rs `extra_rows`): the text area's
-/// sub-row remainder plus the fractional scroll translation, limited to the
-/// history rows below the viewport. A live bottom reveals nothing.
+/// Rows drawn below the grid: the text area's sub-row remainder plus the
+/// fractional scroll translation, limited to the history rows below the
+/// viewport. A live bottom reveals nothing.
 pub fn extra_rows(visible_rows: f32, rows: u16, scroll: f32) -> usize {
     let fraction = scroll.ceil() - scroll;
     ((visible_rows + fraction - f32::from(rows)).ceil().max(0.) as usize)

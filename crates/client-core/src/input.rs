@@ -73,6 +73,10 @@ pub fn encode_action(
     }
     let mods = modifiers(ctrl, alt, shift, meta);
     let text = text.filter(|_| action != KeyAction::Release);
+    // macOS names the key without Shift while Control is held. The encoder
+    // tells Ctrl+Shift+F from Ctrl+F by the shifted letter.
+    let shifted = text.filter(|t| ctrl && shift && t.len() == 1).map(str::to_ascii_uppercase);
+    let text = shifted.as_deref().or(text);
     let mut event = key::Event::new()?;
     event
         .set_action(action)
@@ -324,7 +328,7 @@ impl MouseEncoder {
 
     /// Like [`Self::encode`], with `set_track_last_cell(true)` so repeated
     /// drag (`?1002h`) and hover (`?1003h`) motions in the same cell are
-    /// deduplicated, matching Godot's `Input::encode_motion`.
+    /// deduplicated::encode_motion`.
     pub fn encode_tracked(&mut self, vt: &Terminal<'_, '_>, input: &MouseInput) -> Result<Vec<u8>> {
         self.encode_inner(vt, input, true)
     }
@@ -534,6 +538,15 @@ mod tests {
                     format!("\x1b[{parameters}{suffix}").as_bytes());
             }
         }
+    }
+
+    #[test]
+    fn ctrl_shift_letters_keep_shift_in_either_case() {
+        let vt = terminal();
+        for key in ["f", "F"] {
+            assert_eq!(encode(&vt, key, true, false, true, false).unwrap(), b"\x1b[102;6u");
+        }
+        assert_eq!(encode(&vt, "f", true, false, false, false).unwrap(), [6]);
     }
 
     #[test]

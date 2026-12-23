@@ -536,6 +536,12 @@ impl<E: Element> Drawable<E> {
                     debug_assert_eq!(&**global_id.as_ref().unwrap(), &*window.element_id_stack);
                 }
 
+                #[cfg(feature = "e2e")]
+                if let Some(id) = &global_id {
+                    let clip = window.content_mask().bounds;
+                    window.next_frame.painted_elements.push((id.clone(), bounds, clip));
+                }
+
                 window.next_frame.dispatch_tree.set_active_node(node_id);
                 self.element.paint(
                     global_id.as_ref(),

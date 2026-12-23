@@ -98,7 +98,7 @@ impl Animation {
         (pose.rect, pose.scale)
     }
 
-    /// Godot's `typing_zoom_rect`: where `id` is drawn once its current
+    /// `typing_zoom_rect`: where `id` is drawn once its current
     /// animation lands; `None` while the pane is not magnified.
     ///
     /// Adaptive framing aims at this landing size rather than chasing the
@@ -152,7 +152,7 @@ mod tests {
     const LOWER: [f32; 4] = [56., 465., 1536., 449.];
 
     #[test]
-    fn a_full_width_tile_lands_past_mains_side_edges_like_godot() {
+    fn a_full_width_tile_lands_past_mains_side_edges_like_reference() {
         let settings = Settings::default();
         let mut zoom = Animation::default();
         zoom.pulse(Some(1), 2, &settings);
@@ -167,10 +167,10 @@ mod tests {
         assert_eq!(zoom.landing(2, Some(1), LOWER, Some(BOUNDS), 1.1), Some(LOWER));
     }
 
-    /// Mirrors `expanded_depth_smoke.gd` typing zoom checks: pulsing the left
-    /// tile creates only a partial overlap over its sibling, keeps the
-    /// shrinking pane raised above its neighbour after focus changes while
-    /// leaving the uncovered sibling clickable, and clears glass on cancel.
+    /// Typing zoom checks: pulsing the left tile creates only a partial
+    /// overlap over its sibling, keeps the shrinking pane raised above its
+    /// neighbour after focus changes while leaving the uncovered sibling
+    /// clickable, and clears glass on cancel.
     #[test]
     fn typing_zoom_overlaps_neighbor_partially_and_preserves_background_hits() {
         use graffitty_protocol::SessionId;
@@ -203,7 +203,7 @@ mod tests {
         let order: Vec<u64> = crate::framing::pane_layers(
             &[SessionId(1), SessionId(2)],
             animation.raised().into_iter().collect(),
-            None,
+            Vec::new(),
         )
         .map(|p| p.0)
         .collect();

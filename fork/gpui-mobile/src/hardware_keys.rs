@@ -299,8 +299,7 @@ pub(crate) fn should_keep_text_input_on_hide(
 /// Whether `hide_keyboard()` should commit the scratch text view's open
 /// composition (deferred `unmarkText`) instead of silently resetting it.
 /// Keeping the hidden text view focused for terminal/hardware IME with no
-/// native form field mounted keeps the same input active, so committing
-/// matches Godot's `ios_terminal_ime.m` and clears GPUI's preedit.
+/// native form field mounted keeps the same input active, so committing.
 pub(crate) fn should_commit_composition_on_hide(keep_text_input: bool, has_form_field: bool) -> bool {
     keep_text_input && !has_form_field
 }

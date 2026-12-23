@@ -1,9 +1,9 @@
 //! Framework-independent Snowy Hill weather parameters, thin-lens snow optics, and
 //! `KSPA` preblurred snow crystal atlas decoding.
 //!
-//! Mirrors `../snowy-hill-world/world/Weather.gd`,
-//! `../snowy-hill-world/world/SnowWeather.gd`,
-//! `../snowy-hill-world/world/snow.gdshader`, and
+//! Mirrors `../snowy-hill-world/world/Weather`,
+//! `../snowy-hill-world/world/SnowWeather`,
+//! `../snowy-hill-world/world/snow`, and
 //! `../snowy-hill-world/tools/compile_snow_atlas.py`.
 
 use std::fmt;
@@ -15,55 +15,55 @@ pub fn weather_awake(focused: bool, flying: bool, pointer_age: Option<std::time:
     focused || flying || pointer_age.is_some_and(|age| age < std::time::Duration::from_millis(750))
 }
 
-/// Base kit emission box from `Weather.gd::KINDS` (`26 x 18 x 14 m`).
+/// Base kit emission box from `KINDS` (`26 x 18 x 14 m`).
 pub const KIT_BOX: [f32; 3] = [26.0, 18.0, 14.0];
 
-/// Snowy Hill-scale snow emission box from `SnowWeather.gd::VOLUME` (`36 x 18 x 36 m`).
+/// Snowy Hill-scale snow emission box from `VOLUME` (`36 x 18 x 36 m`).
 pub const HILL_SNOW_VOLUME: [f32; 3] = [36.0, 18.0, 36.0];
 
-/// Base emitter height offset above the camera (`Weather.gd:185`, `SnowWeather.gd:32`).
+/// Base emitter height offset above the camera.
 pub const EMITTER_OFFSET_Y: f32 = 7.0;
 
-/// Rain emitter forward offset ahead of the camera (`Weather.gd:185`).
+/// Rain emitter forward offset ahead of the camera.
 pub const RAIN_OFFSET_Z: f32 = 6.0;
 
-/// Snow emitter horizontal-ahead offset (`SnowWeather.gd:32`, `VOLUME.z * 0.5`).
+/// Snow emitter horizontal-ahead offset.
 pub const SNOW_OFFSET_Z: f32 = HILL_SNOW_VOLUME[2] * 0.5;
 
-/// Snow crystal atlas magic bytes (`Weather.gd:45`, `compile_snow_atlas.py:76`).
+/// Snow crystal atlas magic bytes.
 pub const SNOW_ATLAS_MAGIC: [u8; 4] = *b"KSPA";
 
-/// Supported snow crystal tile edge in texels (`Weather.gd:51`).
+/// Supported snow crystal tile edge in texels.
 pub const SNOW_ATLAS_SIZE: u32 = 64;
 
-/// Maximum crystal variants accepted from a `KSPA` file (`Weather.gd:51`).
+/// Maximum crystal variants accepted from a `KSPA` file.
 pub const SNOW_ATLAS_MAX_CRYSTALS: u32 = 256;
 
-/// Expected mip level count for a `64x64` snow atlas (`Weather.gd:51`).
+/// Expected mip level count for a `64x64` snow atlas.
 pub const SNOW_ATLAS_LEVELS: u32 = 7;
 
 /// Number of prefiltered Gaussian blur slices per crystal (`compile_snow_atlas.py:27`).
 pub const SNOW_BLUR_SLICES: u32 = 4;
 
-/// Authored blur radii (in crystal radii) for the four slices (`snow.gdshader:3`).
+/// Authored blur radii (in crystal radii) for the four slices.
 pub const SNOW_BLUR_RADII: [f32; 4] = [0.0, 0.25, 1.0, 4.0];
 
-/// Conversion from thin-lens circle-of-confusion radius to Gaussian sigma
-/// (`1 / sqrt(6)`, `snow.gdshader:35`).
+/// Conversion from thin-lens circle-of-confusion radius to Gaussian
+/// sigma.
 pub const COC_TO_SIGMA: f32 = 0.408_248;
 
-/// Default focal distance when no lens is set (`snow.gdshader:13`).
+/// Default focal distance when no lens is set.
 pub const DEFAULT_FOCUS_DISTANCE: f32 = 100_000.0;
 
-/// Default Snowy Hill snow pixel bounds (`SnowWeather.gd:19-20`).
+/// Default Snowy Hill snow pixel bounds.
 pub const SNOW_MIN_FLAKE_PIXELS: f32 = 1.0;
 pub const SNOW_MAX_FLAKE_PIXELS: f32 = 12.0;
 
-/// Snowy Hill snow world-space particle scale bounds in metres (`SnowWeather.gd:17-18`).
+/// Snowy Hill snow world-space particle scale bounds in metres.
 pub const SNOW_SCALE_MIN: f32 = 0.015;
 pub const SNOW_SCALE_MAX: f32 = 0.045;
 
-/// Snowy Hill snow particle lifetime in seconds (`SnowWeather.gd:21`).
+/// Snowy Hill snow particle lifetime in seconds.
 pub const SNOW_LIFETIME: f32 = 12.0;
 
 /// Maximum input size when reading a `KSPA` atlas from disk (`256 * 4 * 5461 * 8 + 16 ≈ 44.7 MiB`).
@@ -73,7 +73,7 @@ pub const MAX_SNOW_ATLAS_BYTES: usize = 64 * 1024 * 1024;
 /// (`fov_x = 78.055065 deg` at 16:9).
 pub const DEFAULT_HILL_FOV_Y: f32 = 0.855_583_9;
 
-/// Active weather precipitation kind (`Weather.gd::KINDS`).
+/// Active weather precipitation kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeatherKind {
     Rain,
@@ -91,10 +91,10 @@ impl WeatherKind {
     }
 }
 
-/// Particle count matching `Weather.gd:149` and `SnowWeather.gd:14-15`.
+/// Particle count:149` and `SnowWeather`.
 ///
-/// For snow, scales the base `Weather.gd` count (`round(700 * clamp(intensity, 0, 4))`)
-/// by the Snowy Hill/kit volume ratio `(36*18*36) / (26*18*14)` so flake density is
+/// For snow, scales the base `Weather` count (`round(700 * clamp(intensity, 0, 4))`) by
+/// the Snowy Hill/kit volume ratio `(36*18*36) / (26*18*14)` so flake density is
 /// preserved across the deeper 36 m Snowy Hill volume (3,489 particles at default
 /// `intensity = 1.4`).
 pub fn particle_count(kind: WeatherKind, intensity: f32) -> u32 {
@@ -115,7 +115,7 @@ pub fn particle_count(kind: WeatherKind, intensity: f32) -> u32 {
     }
 }
 
-/// Camera projection and horizon pitch for `SnowWeather.gd::follow(cam)`.
+/// Camera projection and horizon pitch for `SnowWeather::follow(cam)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeatherCamera {
     /// Vertical field of view in radians.
@@ -167,7 +167,7 @@ impl WeatherCamera {
     }
 }
 
-/// Shared terminal-sheet lens parameters (`Weather.gd::set_lens`, `snow.gdshader:11-15`).
+/// Shared terminal-sheet lens parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeatherLens {
     /// Distance in metres to the focused terminal plane.
@@ -185,7 +185,7 @@ impl Default for WeatherLens {
 }
 
 impl WeatherLens {
-    /// Pinhole mode with no focal-plane cutoff (`Weather.gd:164`, `snow.gdshader:13`).
+    /// Pinhole mode with no focal-plane cutoff.
     pub const fn disabled() -> Self {
         Self {
             focus_distance: DEFAULT_FOCUS_DISTANCE,
@@ -194,7 +194,7 @@ impl WeatherLens {
         }
     }
 
-    /// Mirrors `Weather.gd::set_lens(focus, radius)`.
+    /// (focus, radius)`.
     pub fn new(focus_distance: f32, blur_radius: f32) -> Self {
         let focus = if focus_distance.is_finite() && focus_distance > 0.0 {
             focus_distance.max(0.05)
@@ -214,7 +214,7 @@ impl WeatherLens {
     }
 }
 
-/// Per-flake optics matching `snow.gdshader:29-54`.
+/// Per-flake optics:29-54`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnowFlakeOptics {
     pub world_per_pixel: f32,
@@ -234,7 +234,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Evaluates `snow.gdshader:29-54` in plain Rust for CPU verification and tests.
+/// Evaluates `snow` in plain Rust for CPU verification and tests.
 #[allow(clippy::too_many_arguments)]
 pub fn eval_snow_optics(
     depth: f32,
@@ -675,7 +675,7 @@ fn gaussian_blur_separable(
     }
 }
 
-/// Godot's default `GPUParticles3D.fixed_fps`. Flakes emitted during one
+/// The default `GPUParticles3D.fixed_fps`. Flakes emitted during one
 /// process step all take that step's emitter transform.
 pub const EMITTER_STEP: f32 = 1.0 / 30.0;
 
@@ -693,8 +693,8 @@ pub struct EmitterPose {
 }
 
 impl EmitterPose {
-    /// `SnowWeather.gd::follow`: a level box `ahead_offset` metres in front
-    /// of the eye and 7 m up. A vertical view faces `Vector3.FORWARD`.
+    /// `follow`: a level box `ahead_offset` metres in front of the eye and
+    /// 7 m up. A vertical view faces `Vector3.FORWARD`.
     pub fn follow(eye: [f32; 3], fwd: [f32; 3], ahead_offset: f32) -> Self {
         let eye = eye.map(|c| if c.is_finite() { c } else { 0.0 });
         let len = fwd[0].hypot(fwd[2]);
@@ -740,10 +740,10 @@ impl EmitterPose {
 
 /// Emitter poses for the last [`EMITTER_HISTORY`] fixed steps.
 ///
-/// Godot emits world-anchored flakes (`local_coords = false`): each keeps the
-/// box it spawned in, so a flying camera leaves older flakes behind. A frame
-/// writes only the steps that elapsed. A flake finds its step from its age
-/// in O(1), on the CPU and in the shader alike.
+/// Graffitty emits world-anchored flakes (`local_coords = false`): each keeps
+/// the box it spawned in, so a flying camera leaves older flakes behind. A
+/// frame writes only the steps that elapsed. A flake finds its step from its
+/// age in O(1), on the CPU and in the shader alike.
 #[derive(Clone, Debug)]
 pub struct EmitterHistory {
     samples: Box<[[f32; 4]; EMITTER_HISTORY]>,
@@ -765,7 +765,7 @@ impl Default for EmitterHistory {
 
 impl EmitterHistory {
     /// History of an emitter that sat at `pose` for its whole lifetime, like
-    /// Godot's `restart()` with `preprocess = lifetime`.
+    /// `restart()` with `preprocess = lifetime`.
     pub fn prewarmed(time: f32, pose: EmitterPose) -> Self {
         let mut history = Self::default();
         history.prewarm(time_or_zero(time), pose);
@@ -792,8 +792,7 @@ impl EmitterHistory {
         self.now = now;
     }
 
-    /// Makes the next [`Self::record`] prewarm, as Godot restarts a stopped
-    /// emitter when weather resumes.
+    /// Makes the next [`Self::record`] prewarm.
     pub fn invalidate(&mut self) {
         self.started = false;
     }
@@ -908,7 +907,7 @@ mod tests {
         assert_eq!(WeatherKind::parse(""), None);
         assert_eq!(WeatherKind::parse("fog"), None);
 
-        // Rain (`Weather.gd:149`).
+        // Rain.
         assert_eq!(particle_count(WeatherKind::Rain, 1.0), 900);
         assert_eq!(particle_count(WeatherKind::Rain, 1.4), 1260);
         assert_eq!(particle_count(WeatherKind::Rain, 10.0), 3600);
@@ -917,7 +916,7 @@ mod tests {
         assert_eq!(particle_count(WeatherKind::Rain, -1.0), 0);
         assert_eq!(particle_count(WeatherKind::Rain, f32::NAN), 0);
 
-        // Snow (`SnowWeather.gd:14-15`): 3,489 at default intensity 1.4.
+        // Snow: 3,489 at default intensity 1.4.
         assert_eq!(particle_count(WeatherKind::Snow, 1.4), 3489);
         assert_eq!(particle_count(WeatherKind::Snow, 1.0), 2492);
         assert_eq!(particle_count(WeatherKind::Snow, 10.0), 9969);
@@ -927,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn snow_optics_match_snow_gdshader_pinhole_dof_and_culling() {
+    fn snow_optics_match_the_snow_shader_pinhole_dof_and_culling() {
         let cam = WeatherCamera::default();
 
         // Pinhole (`dof_enabled = false`): near flake caps at max_flake_pixels * 0.5 = 6.0.
@@ -991,7 +990,7 @@ mod tests {
         assert!(behind_wall.culled);
         assert_eq!(behind_wall.support_px, 0.0);
 
-        // Very close heavily blurred flake (`blur_px > 11 * lit`) culls (`snow.gdshader:54`).
+        // Very close heavily blurred flake (`blur_px > 11 * lit`) culls.
         let extreme_blur = eval_snow_optics(
             0.2,
             SNOW_SCALE_MIN,
@@ -1005,7 +1004,7 @@ mod tests {
         assert!(extreme_blur.culled);
         assert_eq!(extreme_blur.support_px, 0.0);
 
-        // Birth and death ramps match `snow.gdshader:47`.
+        // Birth and death ramps match `snow`.
         let newborn = eval_snow_optics(
             10.0, 0.03, 0.0, 1080.0, cam, lens, SNOW_MIN_FLAKE_PIXELS, SNOW_MAX_FLAKE_PIXELS,
         );

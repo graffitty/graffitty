@@ -135,7 +135,7 @@ impl VideoDatagramLink {
     }
 
     /// Pops the oldest complete message and its queue wait in milliseconds
-    /// (`held_ms`), matching Godot's `VideoDatagramLink.message_ages()`.
+    /// (`held_ms`), matching `VideoDatagramLink.message_ages()`.
     #[allow(dead_code)]
     pub fn pop_message_held_ms(&self) -> Option<(Vec<u8>, u64)> {
         self.pop_message_with_arrival().map(|(arrived, bytes)| {

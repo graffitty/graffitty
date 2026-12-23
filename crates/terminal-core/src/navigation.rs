@@ -113,11 +113,16 @@ pub fn last_output(vt: &mut Terminal<'_, '_>) -> bool {
             else {
                 continue;
             };
-            if cell.semantic_content().ok() == Some(CellSemanticContent::Output)
-                && cell.has_text().unwrap_or(false)
-            {
+            if !cell.has_text().unwrap_or(false) {
+                continue;
+            }
+            if cell.semantic_content().ok() == Some(CellSemanticContent::Output) {
                 first.get_or_insert((x, y as u32));
                 last = Some((x, y as u32));
+            } else {
+                // Text before the prompt, such as zsh's `%` for a missing
+                // newline, belongs to no command.
+                (first, last) = (None, None);
             }
         }
     }
@@ -153,5 +158,26 @@ mod tests {
         formatter.set_trim(true).unwrap().set_unwrap(true).unwrap();
         let text = formatter.format_alloc(None).unwrap();
         assert_eq!(String::from_utf8(text.to_vec()).unwrap(), "a.b-long-output");
+    }
+
+    /// zsh fills its first line with `%` and spaces, then returns over it. A
+    /// pane narrower than zsh believes keeps that line above the prompt, or in
+    /// the prompt's own row once it widens again.
+    #[test]
+    fn output_starts_after_the_prompt_and_command() {
+        let spaces = " ".repeat(99);
+        let start = format!("%{spaces}\r \r\x1b]133;A;cl=m\x07\r\x1b[J\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[K");
+        let command = format!("echo ok\r\r\n\x1b]133;C;\x07ok\r\n%{}\r \r\x1b]133;D;0\x07\x1b]133;A;cl=m\x07\r\x1b[J\x1b]133;P;k=i\x07$ \x1b]133;B\x07\x1b[K", " ".repeat(59));
+        for (before, after) in [(100, 100), (100, 60), (60, 60), (60, 100), (60, 120), (99, 120)] {
+            let mut vt = crate::new_vt(before, 24, 1000).unwrap();
+            vt.vt_write(start.as_bytes());
+            vt.resize(after, 24, 8, 16).unwrap();
+            vt.vt_write(command.as_bytes());
+            assert!(last_output(&mut vt), "{before} to {after}");
+            let mut formatter = libghostty_vt::fmt::Formatter::new_selection(&vt).unwrap().unwrap();
+            formatter.set_trim(true).unwrap().set_unwrap(true).unwrap();
+            let text = String::from_utf8(formatter.format_alloc(None).unwrap().to_vec()).unwrap();
+            assert_eq!(text, "ok", "{before} to {after}");
+        }
     }
 }

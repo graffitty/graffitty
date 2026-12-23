@@ -10,7 +10,6 @@ import json
 import os
 import select
 import struct
-import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -25,7 +24,6 @@ def main():
     parser.add_argument('--float-test-windows', action='store_true',
                         help='Float only the private Chromium windows in AeroSpace')
     parser.add_argument('--evidence', type=Path)
-    parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[2] / 'frontends/godot/project')
     args = parser.parse_args()
     if args.float_test_windows and sys.platform != 'darwin':
         parser.error('--float-test-windows requires macOS and AeroSpace')
@@ -179,28 +177,6 @@ def main():
                         captured.close()
                 finally:
                     native.close()
-                # A real frontend exits through Detach, then a fresh process
-                # reconnects to the same two windows and live page state.
-                project = args.project.resolve()
-                for phase in ("detach", "reconnect"):
-                    frontend = ["godot"]
-                    if not os.environ.get("GRAFFITTY_TEST_HEADFUL"):
-                        frontend += ["--headless"]
-                    frontend += ["--path", str(Path(os.environ["GRAFFITTY_TEST_PACK"]).parent if os.environ.get("GRAFFITTY_TEST_PACK") else project)]
-                    if os.environ.get("GRAFFITTY_TEST_PACK"):
-                        frontend += ["--main-pack", os.environ["GRAFFITTY_TEST_PACK"]]
-                    frontend += ["--script", str(project / "tests/chromium_reconnect_smoke.gd")]
-                    try:
-                        result = subprocess.run(frontend, env=env, capture_output=True, text=True, timeout=60)
-                    except subprocess.TimeoutExpired as error:
-                        print(error.stdout, error.stderr)
-                        raise
-                    (root / (phase + ".log")).write_text(result.stdout + result.stderr)
-                    assert result.returncode == 0 and "PASS: frontend restored" in result.stdout, (phase, result.stdout[-4000:], result.stderr[:4000])
-                    assert "SCRIPT ERROR" not in result.stderr, result.stderr
-                    assert evaluate(child, "[window.retained,document.querySelector('input').value]") == ['live-js','unsaved']
-                    assert command(child, "chrome-state")["pid"] == original["pid"]
-                print("PASS two real frontend exits/reconnects retain both windows and live page state")
                 # Closing the main pane promotes the surviving window without
                 # terminating Chromium or losing the session's extension files.
                 call("chromium.close", chromium=main)

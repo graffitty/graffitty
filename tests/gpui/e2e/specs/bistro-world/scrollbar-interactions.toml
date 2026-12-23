@@ -1,0 +1,3 @@
+name = "scrollbar-interactions"
+goal = "Bistro scrollbar receives real host-viewport input: thumb drag, track click and hold-to-repeat."
+instructions = "../flat-world/scrollbar-interactions.md"

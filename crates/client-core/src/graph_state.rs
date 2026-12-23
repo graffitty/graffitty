@@ -263,8 +263,8 @@ impl GraphState {
             }
         }
     }
-    /// Godot's dynamic rendering boundary. Rust frontends can access typed
-    /// snapshots directly; converting to UI dictionaries never parses JSON again.
+    /// The dynamic rendering boundary. Rust frontends can access typed snapshots
+    /// directly; converting to UI dictionaries never parses JSON again.
     pub fn view(&self) -> Value {
         let mut nodes = BTreeMap::new();
         let mut owners = BTreeMap::new();
@@ -302,8 +302,8 @@ impl GraphState {
     }
 }
 
-/// Decode text packets in Rust for all transports (including the Godot remote
-/// adapter). Integer IDs/checkpoints never make a JSON -> floating-point detour.
+/// Decode text packets in Rust for all transports. Integer IDs/checkpoints never
+/// make a JSON -> floating-point detour.
 pub fn decode_message(bytes: &[u8]) -> graph::Result<Value> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err("Server message exceeds the size limit".into());
@@ -648,7 +648,7 @@ mod tests {
         assert_eq!(after["owners"]["t301"], 3);
     }
 
-    /// Mirrors `client_scenarios/remote_client.gd` remote graph assertions:
+    /// Mirrors `client_scenarios/remote_client` remote graph assertions:
     /// remote edges, node socket manifests, connection ownership, and
     /// post-connect `status == "busy"` transitions propagate cleanly.
     #[test]

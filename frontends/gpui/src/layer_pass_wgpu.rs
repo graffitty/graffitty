@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(bounded_extent([10., 10.], 0., 4096), None);
     }
 
-    /// Mirrors `world_viewport_size_smoke.gd`: resizing across normal, exact-cap,
+    /// World viewport size: resizing across normal, exact-cap,
     /// and extreme aspect ratios under a 1024 px device limit never produces an
     /// extent above 1024 on either axis.
     #[test]

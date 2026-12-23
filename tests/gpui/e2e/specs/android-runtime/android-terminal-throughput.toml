@@ -1,0 +1,4 @@
+name = "android-terminal-throughput"
+goal = "Stream bounded colored Unicode output from six real server PTYs; record frame intervals and reject sustained stalls."
+instructions = "android-terminal-throughput.md"
+runtime = "android"

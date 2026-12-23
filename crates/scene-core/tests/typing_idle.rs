@@ -41,7 +41,7 @@ fn typing_return_reaches_rest_at_native_viewport_sizes() {
     }
 }
 
-/// `idle_after` (Godot's and GPUI's default).
+/// `idle_after` (the default).
 const IDLE_AFTER: f64 = 1.5;
 
 /// GPUI's adaptive camera from 1.3 s after a key over `steps`: the lens

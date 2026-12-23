@@ -57,7 +57,7 @@ vertex Out piece_vertex(uint id [[vertex_id]], const device Piece *pieces [[buff
     return out;
 }
 
-// cell_shatter.gdshader sample_piece: never borrow a neighbouring run's ink.
+// cell_shatter sample_piece: never borrow a neighbouring run's ink.
 static float4 sample_piece(texture2d<float> ink, float2 uv, float4 bounds, bool chunked) {
     constexpr sampler linear(coord::pixel, filter::linear, address::clamp_to_edge);
     if (chunked) {
@@ -124,7 +124,8 @@ fragment float4 piece_ink(Out in [[stage_in]], texture2d<float> ink [[texture(0)
     }
     float alpha = color.a * in.fade;
     if (alpha <= 0.0001) { discard_fragment(); }
-    // The capture is premultiplied; Godot un-premultiplies, shades and blends.
+    // The capture is premultiplied; Graffitty un-premultiplies, shades and
+    // blends.
     float gain = shade * in.fade;
     if (p.range.z > 0.5 && gain != 1.0) {
         float3 rgb = color.rgb;
@@ -145,8 +146,8 @@ vertex ZoomOut zoom_vertex(uint corner [[vertex_id]], constant float4 *quad [[bu
     return {float4(c.xy, 0.0, 1.0), c.zw};
 }
 
-// Godot's texture() on the sheet as its own panel: zero off it, clamp-to-edge on
-// it. Clamping to the edge texel centres keeps the bilinear footprint off texels
+// The texture() on the sheet as its own panel: zero off it, clamp-to-edge on it.
+// Clamping to the edge texel centres keeps the bilinear footprint off texels
 // beside the sheet in the capture (other layers' ink, overflow).
 static float4 zoom_sample(texture2d<float> sheet, sampler clamped, float2 p, float2 lo, float2 hi) {
     if (!(all(p >= lo) && all(p <= hi))) return float4(0.0);
@@ -159,7 +160,7 @@ fragment float4 zoom_ink(ZoomOut in [[stage_in]], texture2d<float> sheet [[textu
     constexpr sampler linear(coord::pixel, filter::linear, address::clamp_to_zero);
     float opacity = quad[4].x;
     float blur = quad[4].y;
-    // FrostedGlass uses Godot's rotated sampling grid in one pass.
+    // FrostedGlass uses the rotated sampling grid in one pass.
     if (quad[4].w > 0.0) {
         if (blur <= 0.0) {
             return sheet.sample(linear, in.source) * opacity;
@@ -195,9 +196,9 @@ fragment float4 zoom_ink(ZoomOut in [[stage_in]], texture2d<float> sheet [[textu
         float3 rgb = select(1.055 * pow(light, float3(1.0 / 2.4)) - 0.055, light * 12.92, light <= 0.0031308);
         return mix(sharp, float4((rgb - tint) / transmission, sum.a * opacity / 81.0), coverage);
     }
-    // Godot's tab_scatter_2d.gdshader: separable 5x5 Gaussian at physical
-    // screen-pixel spacing (dfdx/dfdy * blur), clamped to the sheet's edge texels
-    // inside [lo, hi] and zero outside, blended with sharp via smoothstep(0.45, 1.25, blur).
+    // tab_scatter_2d: separable 5x5 Gaussian at physical screen-pixel spacing (dfdx/dfdy *
+    // blur), clamped to the sheet's edge texels inside [lo, hi] and zero outside, blended
+    // with sharp via smoothstep(0.45, 1.25, blur).
     constexpr sampler clamped(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 lo = quad[0].zw;
     float2 hi = quad[3].zw;

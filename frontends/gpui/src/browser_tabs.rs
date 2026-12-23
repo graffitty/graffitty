@@ -1,4 +1,4 @@
-//! Godot's TabStrip motion for a Chromium pane's page tabs (shared through
+//! TabStrip motion for a Chromium pane's page tabs (shared through
 //! ChromiumTabStrip): widths tween over 0.2 s as tabs open and close, a new
 //! tab grows from 16 pt, a closed one collapses in place, a × keeps the
 //! widths until the pointer leaves, tabs slide to new slots, and a dragged
@@ -157,6 +157,7 @@ pub struct PageStrip {
 }
 
 impl PageStrip {
+    #[cfg(test)]
     pub(super) fn drawn_order_matches(&self, order: &[u64]) -> bool {
         self.last.len() == order.len() && order.iter().enumerate().all(|(slot, page)| {
             self.last.get(page).is_some_and(|(index, _)| *index == slot)
@@ -375,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_grow_collapse_and_slide_like_godot() {
+    fn tabs_grow_collapse_and_slide_like_reference() {
         let mut strip = PageStrip::default();
         let now = Instant::now();
         let (placed, _) = strip.layout(&[1, 2], None, 100., blank, now);

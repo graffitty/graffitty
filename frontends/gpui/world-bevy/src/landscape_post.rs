@@ -1,13 +1,13 @@
 //! Snowy Hill post-processing pass via wgpu: multi-level bloom/glow,
-//! Godot-parity tonemapping, and color grading.
+//! parity tonemapping, and color grading.
 //!
 //! Reference parity sources:
-//! - `../snowy-hill-world/world/SnowyHillWorld.gd` (`_build_environment`:
-//!   `-1.8 EV` exposure, `TONE_MAPPER_LINEAR` / `FILMIC` / `ACES` / `AGX`, `tonemap_white`)
+//! - `../snowy-hill-world/world/SnowyHillWorld` (`_build_environment`: `-1.8 EV` exposure,
+//!   `TONE_MAPPER_LINEAR` / `FILMIC` / `ACES` / `AGX`, `tonemap_white`)
 //! - `../snowy-hill-world/world/assets/lighting.json` (`exposure = -1.8`)
-//! - `../bistro-world/BistroBaked.gd` (`TONE_MAPPER_FILMIC`, `glow_enabled`, `glow_intensity = 0.12`)
-//! - Godot 4 `Environment` post-processing (`glow_*` multi-mip soft-knee bloom + `adjustment_*`
-//!   brightness/contrast/saturation + white balance & shadow/highlight grading).
+//! - `../bistro-world/BistroBaked` (`TONE_MAPPER_FILMIC`, `glow_enabled`, `glow_intensity = 0.12`)
+//! - Graffitty 4 `Environment` post-processing (`glow_*` multi-mip soft-knee bloom +
+//!   `adjustment_*` brightness/contrast/saturation + white balance & shadow/highlight grading).
 //!
 //! GLES 3.0 / mobile safe: zero storage buffers, 16-byte aligned uniform blocks,
 //! automatic `Rgba16Float` -> `Rgba8UnormSrgb` fallback for the bloom pyramid, and
@@ -16,7 +16,8 @@
 
 use wgpu::TextureFormat;
 
-/// Godot 4 `Environment.ToneMapper` modes exposed by `SnowyHillWorld.gd`.
+/// Graffitty 4 `Environment.ToneMapper` modes exposed by
+/// `SnowyHillWorld`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TonemapMode {
     /// `Environment.TONE_MAPPER_LINEAR` (Snowy Hill default).
@@ -40,14 +41,15 @@ impl TonemapMode {
     }
 }
 
-/// Godot 4 `Environment.GlowBlendMode` modes.
+/// Graffitty 4 `Environment.GlowBlendMode` modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlowBlendMode {
     /// Linear HDR addition before tonemapping (`color + glow`).
     Additive,
     /// Non-clipping screen blend after tonemapping (`c + g - c * g`).
     Screen,
-    /// Godot soft-light lift after tonemapping (exact identity at `glow == 0`).
+    /// Graffitty soft-light lift after tonemapping (exact identity at `glow ==
+    /// 0`).
     SoftLight,
     /// Linear interpolation toward the bloom buffer using `glow.bloom`.
     Mix,
@@ -64,7 +66,7 @@ impl GlowBlendMode {
     }
 }
 
-/// Multi-level bloom / glow configuration mirroring Godot `Environment.glow_*`.
+/// Multi-level bloom / glow configuration.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlowParams {
     pub enabled: bool,
@@ -150,7 +152,7 @@ impl GlowParams {
     }
 }
 
-/// Exposure, tonemapping, and color grading parameters matching Godot `Environment`.
+/// Exposure, tonemapping, and color grading parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradingParams {
     /// Linear exposure scale in EV stops (`2^exposure_ev`).
@@ -213,7 +215,7 @@ impl GradingParams {
     }
 }
 
-/// Thin-lens depth-of-field parameters matching Godot's `TerminalEffects.gd`
+/// Thin-lens depth-of-field parameters matching `TerminalEffects`
 /// (`camera_attributes_set_dof_blur`) and `weather.wgsl`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DofParams {
@@ -501,9 +503,8 @@ impl LandscapePostParams {
         }
     }
 
-    /// Snowy Hill preset for a linear HDR (`Rgba16Float`) scene buffer
-    /// matching `SnowyHillWorld.gd` + `world/assets/lighting.json`:
-    /// `-1.8 EV` exposure (`2^-1.8 ≈ 0.28717`), linear tonemapping, and HDR glow.
+    /// Snowy Hill preset for a linear HDR (`Rgba16Float`) scene buffer: `-1.8 EV`
+    /// exposure (`2^-1.8 ≈ 0.28717`), linear tonemapping, and HDR glow.
     pub fn snowy_hill_hdr() -> Self {
         Self {
             glow: GlowParams {
@@ -530,14 +531,13 @@ impl LandscapePostParams {
     }
 
     /// Bistro baked-night preset for `Landscape`'s already-filmic-tonemapped LDR
-    /// output (`landscape.rs` already applies `baked_light.gdshader` night grading
-    /// and Hable filmic tonemapping).
+    /// output.
     ///
-    /// Adds Godot's `BistroBaked.gd` lamp glow (`glow_intensity = 0.12`,
-    /// `SoftLight`) without double-tonemapping or double-grading. Uses a narrow
-    /// threshold (`0.92`, `hdr_scale = 0.12`) so midtones stay untouched,
-    /// per-sample prefiltering so tiny fairy lights survive downsampling, and a
-    /// full-res 3x3 tight halo to match Godot's emitter edge glow.
+    /// Adds `BistroBaked` lamp glow (`glow_intensity = 0.12`, `SoftLight`)
+    /// without double-tonemapping or double-grading. Uses a narrow threshold
+    /// (`0.92`, `hdr_scale = 0.12`) so midtones stay untouched, per-sample
+    /// prefiltering so tiny fairy lights survive downsampling, and a full-res
+    /// 3x3 tight halo.
     pub fn bistro_ldr() -> Self {
         Self {
             glow: GlowParams {
@@ -558,7 +558,7 @@ impl LandscapePostParams {
         }
     }
 
-    /// Bistro baked-night preset matching `../bistro-world/BistroBaked.gd`:
+    /// Bistro baked-night preset matching `../bistro-world/BistroBaked`:
     /// `TONE_MAPPER_FILMIC`, `glow_enabled = true`, `glow_intensity = 0.12`.
     pub fn bistro_hdr() -> Self {
         Self {
@@ -1024,7 +1024,7 @@ fn fs_composite(v: VsOut) -> @location(0) vec4<f32> {
         bloom_lin += tight * comp_u.tight_params.x;
     }
 
-    // Additive glow applies in linear HDR before tonemapping (Godot GLOW_BLEND_MODE_ADDITIVE).
+    // Additive glow applies in linear HDR before tonemapping.
     if (glow_active && glow_mode < 0.5) {
         lin += bloom_lin;
     }
@@ -1058,7 +1058,8 @@ fn fs_composite(v: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Godot Environment.adjustment_* operates in perceptual sRGB space.
+    // Graffitty Environment.adjustment_* operates in perceptual sRGB
+    // space.
     var srgb = linear_to_srgb(mapped);
     let brightness = comp_u.grading.x;
     let contrast = comp_u.grading.y;
@@ -2439,7 +2440,7 @@ mod tests {
     }
 
     #[test]
-    fn presets_match_godot_hill_and_bistro_parameters() {
+    fn presets_match_reference_hill_and_bistro_parameters() {
         let id = LandscapePostParams::identity();
         assert!(!id.glow.is_active());
         assert_eq!(id.grading.exposure_ev, 0.0);
@@ -2611,7 +2612,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_gpu_hdr_exposure_tonemapping_and_grading_match_godot() {
+    fn headless_gpu_hdr_exposure_tonemapping_and_grading_match_reference() {
         let Some((device, queue)) = gles_limited_device() else {
             eprintln!("skipped: no GPU adapter");
             return;
@@ -2955,11 +2956,10 @@ mod tests {
 
     #[test]
     fn headless_gpu_external_landscape_dof_blur_without_depth_changes_scenery_pixels() {
-        // Exercises `LandscapePost`'s thin-lens DoF pass (`DofParams` with `depth = None`)
-        // across Bistro and personal-landscape post profiles: toggling DoF blur_radius
-        // between 0 and 8 px changes > 100 interior pixels (RGB sum > 0.01) and disabling
-        // restores exact pixels. Note: this covers camera DoF (`backdrop_dof`), not
-        // `[worlds.<id>.terminal_window] blur_radius` (`pane_glass` / `bistro_backdrop_blur_replay.gd`).
+        // Exercises `LandscapePost`'s thin-lens DoF pass (`DofParams` with `depth = None`) across
+        // Bistro and personal-landscape post profiles: toggling DoF blur_radius between 0 and 8 px
+        // changes > 100 interior pixels (RGB sum > 0.01) and disabling restores exact pixels. Note:
+        // this covers camera DoF (`backdrop_dof`), not `[worlds.<id>.terminal_window] blur_radius`.
         let Some((device, queue)) = gles_limited_device() else {
             eprintln!("skipped: no GPU adapter");
             return;

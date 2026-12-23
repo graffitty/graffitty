@@ -51,7 +51,7 @@ def main():
     pdf.write_bytes(document)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GRAFFITTY_", "CODEX_"))}
     env["HOME"] = str(home)
-    env["GODOT_CHROMIUM_AUDIT"] = "1"
+    env["GRAFFITTY_CHROMIUM_AUDIT"] = "1"
     for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
         env[f"XDG_{kind}_HOME"] = str(root / kind.lower())
     repo = Path(__file__).resolve().parents[2]

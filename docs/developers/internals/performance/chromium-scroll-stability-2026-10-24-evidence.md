@@ -58,7 +58,7 @@ The observed 378 GB charged footprint/67,153 ports was not ordinary process heap
 3,840 inputs/32 endpoints/three clients passed before reference budgeting; the
 bounded run passed 12 endpoints at 1000×700. Native original stream is an expected
 failure control. Mac GPU 26 checks, six hardware codec and seven server tests passed.
-Client scrolling used synthetic Godot events, not physical Android gesture recognition.
+Client scrolling used synthetic events, not physical Android gesture recognition.
 Deliberate Page.crash/GPU-abort tests caused 43 system crash reports; normal fault
 runs now use owned SIGKILL and assert no new report. Keep excluded disk-full and
 interrupted runs outside passing evidence.

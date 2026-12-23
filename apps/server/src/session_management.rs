@@ -1,5 +1,6 @@
 //! Named sessions use stable IDs; workspace keys remain private routing tokens.
 use crate::{Error, Server, api, spawn};
+use graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER;
 use serde_json::{Value, json};
 
 pub fn fresh_key() -> String {
@@ -29,6 +30,24 @@ pub(super) fn automatic_name<'a>(
     let home = panes.first().and_then(|p| p.home_directory())
         .filter(|home| panes.iter().all(|p| p.home_directory() == Some(*home)));
     graffitty_workspace_core::session::automatic_name(directories, home)
+}
+
+/// The limit error: what is full, and the sessions that use most of it.
+pub(crate) fn terminal_limit(server: &Server) -> crate::Error {
+    let sessions = descriptions(server).iter().map(|entry| {
+        let id = entry["id"].as_str().unwrap_or("");
+        let name = entry["name"].as_str().or(entry["automatic_name"].as_str());
+        (name.map_or_else(|| id.to_owned(), |name| format!("{name} {id}")), entry["panes"].as_u64().unwrap_or(0), entry["attached"] == true)
+    }).collect();
+    api::error("terminal_limit", &limit_message(server.sessions.len(), sessions))
+}
+
+fn limit_message(used: usize, mut sessions: Vec<(String, u64, bool)>) -> String {
+    sessions.sort_by_key(|(_, panes, _)| std::cmp::Reverse(*panes));
+    let most: Vec<_> = sessions.iter().take(3)
+        .map(|(name, panes, attached)| format!("{name}: {panes}{}", if *attached { "" } else { " (detached)" }))
+        .collect();
+    format!("Terminal limit reached ({used}/{MAX_TERMINALS_PER_SERVER}). Close terminals or sessions you no longer need. Most used: {}", most.join(", "))
 }
 
 pub fn description(server: &Server, key: &str) -> Value {
@@ -72,7 +91,7 @@ pub fn description(server: &Server, key: &str) -> Value {
         .collect();
     let agents = agents(server, key);
     let tree = agent_tree(server, key, &agents);
-    json!({"id":info.id.to_string(), "name":info.name, "automatic_name":automatic,
+    json!({"id":info.id.to_string(), "name":info.name, "automatic_name":automatic, "origin":info.origin,
         "windows":tabs.len(), "panes":panes.len(), "attached":server.frontend.has_owner(key) || server.viewer_workspaces.values().any(|shown| shown == key),
         "agents":agents, "agent_tree":tree})
 }
@@ -306,7 +325,7 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
         return crate::session_checkpoints::capture(server, &keys);
     }
     if method == "session.list" {
-        return Ok(json!({"sessions":descriptions(server)}));
+        return Ok(json!({"sessions":descriptions(server), "terminals":{"used":server.sessions.len(), "limit":MAX_TERMINALS_PER_SERVER}}));
     }
     if method == "session.new" {
         let name = params["name"].as_str();
@@ -386,6 +405,14 @@ fn close_workspace(server: &mut Server, key: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn the_limit_message_names_the_sessions_that_use_most() {
+        let sessions = vec![("a $1".into(), 1, true), ("work $3".into(), 91, false), ("work $4".into(), 91, true), ("work $5".into(), 72, false)];
+        assert_eq!(super::limit_message(255, sessions), format!(
+            "Terminal limit reached (255/{}). Close terminals or sessions you no longer need. Most used: work $3: 91 (detached), work $4: 91, work $5: 72 (detached)",
+            super::MAX_TERMINALS_PER_SERVER));
+    }
 
     #[test]
     fn catalog_uses_stable_automatic_titles_and_immediate_pins() {

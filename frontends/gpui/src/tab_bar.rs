@@ -1,6 +1,5 @@
-//! The workspace tab strip (Godot's TerminalTabBar, TabStrip and
-//! TabStripNavigation): tabs, their close buttons, the all-tabs and new-tab
-//! actions, and the drag-to-reorder motion.
+//! The workspace tab strip: tabs, their close buttons, the all-tabs and
+//! new-tab actions, and the drag-to-reorder motion.
 use super::*;
 use graffitty_client_config::bindings::Action;
 use graffitty_scene_core::tab_strip::{
@@ -47,13 +46,19 @@ pub(crate) struct TabStrip {
     pub(crate) touch: Option<tab_touch::TabTouch>,
     /// The dragged tab is the window's only one: the window follows it.
     pub(crate) window_drag: bool,
+    /// The tab whose centred close is under the pointer: it replaces the caption.
+    hovered_close: Option<u64>,
     /// An empty subtab slot being dragged (`(anchor_tab, slot)`): enters
     /// `SUBTAB` over another monitor-group window and is blocked elsewhere.
     pub(crate) empty_drag: Option<(u64, usize)>,
     /// Sibling tab hovered during a `DraggedTab` drag (0.5 s spring-loaded switch).
-    spring_hover: Option<(u64, std::time::Instant)>,
+    pub(super) spring_hover: Option<(u64, std::time::Instant)>,
+    /// The tab of another window this drag rests on, before it opens there.
+    far_hover: Option<(gpui::WindowHandle<Desktop>, u64, std::time::Instant)>,
+    /// That window and the tab it showed, to show again unless the drag joins it.
+    far_origin: Option<(gpui::WindowHandle<Desktop>, u64)>,
     /// The tab active before `DraggedTab` spring-hover switched to a sibling.
-    spring_origin: Option<u64>,
+    pub(super) spring_origin: Option<u64>,
     /// The session active before `DraggedTab` hovered a Sessions panel row.
     session_origin: Option<String>,
     pub(super) carried: Option<Rc<pane_drag::window_drop::CarriedTab>>,
@@ -168,10 +173,10 @@ pub(crate) fn hint(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 
     move |_, cx| cx.new(|_| status::Hint(text.clone())).into()
 }
 
-/// The tab strip's left padding. macOS keeps 81 pt for the traffic lights,
-/// which native fullscreen hides: there the strip starts at the 8 pt action
-/// gap, as Godot's zero safe title margin does (TerminalTabBar._sync_window_frame).
-/// AppKit shows the buttons again as fullscreen ends, and the room returns.
+/// The tab strip's left padding. macOS keeps 81 pt for the traffic lights, which
+/// native fullscreen hides: there the strip starts at the 8 pt action gap, as the
+/// zero safe title margin does (TerminalTabBar._sync_window_frame). AppKit shows
+/// the buttons again as fullscreen ends, and the room returns.
 fn strip_left_padding(macos: bool, fullscreen: bool, frame_left: f32, units: f32) -> f32 {
     if macos && !fullscreen { 81. * units } else { 8. + frame_left }
 }
@@ -233,7 +238,7 @@ enum TabRelease {
     /// The strip, its gaps and controls, or the band below them: the tab
     /// takes the slot it was dragged over.
     Reorder,
-    /// The own window below the band: join the shown tab or tear off.
+    /// This window, below the band: join the shown tab or tear off.
     Canvas,
     /// Outside the window: another window, a Sessions panel or tear-off.
     Outside,
@@ -249,8 +254,8 @@ fn tab_release(at: Point<Pixels>, viewport: Size<Pixels>, bar: f32) -> TabReleas
     }
 }
 
-/// Godot's `_within_bar(source, position, DETACH_DISTANCE)` over the source
-/// window. A hidden bar has no band.
+/// `_within_bar(source, position, DETACH_DISTANCE)` over the source window.
+/// A hidden bar has no band.
 pub(super) fn in_reorder_band(at: Point<Pixels>, viewport: Size<Pixels>, bar: f32) -> bool {
     bar > 0. && Bounds::new(Point::default(), viewport).contains(&at) && f32::from(at.y) < bar + REORDER_BAND
 }
@@ -283,8 +288,8 @@ impl Desktop {
         // Linux and Windows: room for the caption buttons (window_frame).
         let frame = self.frame_margins(window);
         let left_padding = strip_left_padding(cfg!(target_os = "macos"), window.is_fullscreen(), frame[0], window.logical_units_per_point());
-        // Godot's TabStripNavigation: the right title margin plus an 8 pt action gap,
-        // and room for the menu and plus buttons (28 pt + 8 pt gap each).
+        // TabStripNavigation: the right title margin plus an 8 pt action gap, and room
+        // for the menu and plus buttons (28 pt + 8 pt gap each).
         let available = (f32::from(window.viewport_size().width) - left_padding - 8. - 72. - frame[1]).max(0.);
         // TabStrip._fit & TabStripNavigation.layout: shared width and overflow geometry.
         let ordinal = caption_width(&count.max(1).to_string(), 14, window);
@@ -303,8 +308,8 @@ impl Desktop {
         let overflow = strip_layout.overflow;
         let available = strip_layout.strip_available;
         let tab_width = strip_layout.tab_width;
-        // Godot's TabStrip is a ScrollContainer: every tab is laid out and
-        // the strip scrolls by pixels, with the rubber band at either end.
+        // TabStrip is a ScrollContainer: every tab is laid out and the
+        // strip scrolls by pixels, with the rubber band at either end.
         let strip_scroll = self.lists.get("tab-strip", true);
         strip_scroll.set_wheel_step(Some(64.));
         let captions: BTreeMap<u64, String> = visible_tabs.iter().map(|&tab| (tab, self.tab_caption(tab))).collect();
@@ -334,8 +339,14 @@ impl Desktop {
             .and_then(|chosen| placeholders.iter().position(|p| *p == chosen))
             .map(|i| child_ids.len() + i);
         child_ids.extend(placeholders.iter().map(|_| None));
-        if let Some(i) = self.reveal_tab.take().and_then(|tab| child_ids.iter().position(|id| *id == Some(tab))) {
-            strip_scroll.handle().scroll_to_item(i);
+        if let Some(tab) = self.reveal_tab {
+            if let Some(i) = child_ids.iter().position(|id| *id == Some(tab)) {
+                strip_scroll.handle().scroll_to_item(i);
+            }
+            // A new tab is still growing: follow it to its full width.
+            if !self.tab_motion.active(now) {
+                self.reveal_tab = None;
+            }
         }
         let selected_tab = selected.map(|i| visible_tabs[i]);
         let hit_bounds = self.tab_hit_bounds.clone();
@@ -640,19 +651,7 @@ impl Desktop {
             let text_width = compact.then(|| caption_width(&caption, caption_size, window));
             let overlays = text_width.is_some_and(|w| w + 40. > tab_width);
             let centered_close = overlays && !self.touch.enabled;
-            // TabStrip._update_close_visibility: none below the 32 pt minimum;
-            // touch compact tabs only when selected with room beside the
-            // number; a centred close only while the pointer is on it
-            // (handled by hover below); otherwise selected or hovered.
-            let shows_close = if tab_width < 32. {
-                false
-            } else if self.touch.enabled && compact {
-                selected_tab_here && text_width.is_some_and(|w| tab_width >= w + TOUCH_CLOSE_ROOM)
-            } else if centered_close {
-                selected_tab_here
-            } else {
-                reserved
-            };
+            let shows_close = shows_close(tab_width, text_width, self.touch.enabled, selected_tab_here, reserved);
             // TabStrip._apply_title_margins.
             let (margin_left, margin_right) = if overlays {
                 (4., if self.touch.enabled && reserved { 30. } else { 4. })
@@ -749,8 +748,8 @@ impl Desktop {
                     .w(px(tab_width))
                     .flex_shrink(1.)
                     .relative()
-                    // Godot's connected-tab hover: 7 % white, inset 3 pt at the
-                    // sides, 2 pt at the top and 6 pt above the toolbar.
+                    // The connected-tab hover: 7 % white, inset 3 pt at the sides,
+                    // 2 pt at the top and 6 pt above the toolbar.
                     .when(self.tab != Some(tab) && dragged.is_none(), |d| {
                         d.group("tab-hover").child(
                             div()
@@ -763,7 +762,7 @@ impl Desktop {
                                 .group_hover("tab-hover", |s| s.bg(gpui::white().opacity(0.07))),
                         )
                     })
-                    .child(div().flex_1().min_w_0().h_full().flex().items_center().when(centered_close, |d| d.group_hover("tab-centered-close", |s| s.opacity(0.))).child(title::tab_caption(
+                    .child(div().flex_1().min_w_0().h_full().flex().items_center().when(centered_close && self.tab_strip.hovered_close == Some(tab), |d| d.opacity(0.)).child(title::tab_caption(
                         caption.clone(),
                         caption_size,
                         rgb(if self.tab != Some(tab) {
@@ -795,7 +794,15 @@ impl Desktop {
                                     .top(relative(0.5))
                                     .mt(px(-12.))
                                     // A centred close stays invisible until the pointer is on it.
-                                    .when(centered_close, |d| d.left(relative(0.5)).ml(px(-12.)).group("tab-centered-close").opacity(0.))
+                                    .when(centered_close, |d| d.left(relative(0.5)).ml(px(-12.)).opacity(0.)
+                                        .on_hover(cx.listener(move |ui, hovered: &bool, _, cx| {
+                                            if *hovered {
+                                                ui.tab_strip.hovered_close = Some(tab);
+                                            } else if ui.tab_strip.hovered_close == Some(tab) {
+                                                ui.tab_strip.hovered_close = None;
+                                            }
+                                            cx.notify();
+                                        })))
                                     .when(!centered_close, |d| d.right(px(4.)))
                                     .size(px(24.))
                                     .rounded(px(12.))
@@ -959,15 +966,6 @@ impl Desktop {
         bar = bar.child(strip);
         bar = bar.child(
             div()
-                .when(cx.has_global::<crate::smoke::RefusalButtons>(), |button| {
-                    button.on_children_prepainted(|children, _, cx| {
-                        if let (Some(icon), Some(probe)) =
-                            (children.first(), cx.try_global::<crate::smoke::RefusalButtons>())
-                        {
-                            probe.new_tab.set(Some(icon.center()));
-                        }
-                    })
-                })
                 .id("new")
                 .role(Role::Button)
                 .aria_label(self.label("New terminal tab"))
@@ -984,9 +982,6 @@ impl Desktop {
                 .when_some(new_tip, |d, tip| d.tooltip(hint(tip)))
                 .child(tab_menu::TabIcon::Plus.element())
                 .on_click(cx.listener(|ui, _, _, cx| {
-                    if let Some(probe) = cx.try_global::<crate::smoke::RefusalButtons>() {
-                        probe.clicked_through.set(true);
-                    }
                     let r = ui.perform(Action::NewTab, cx);
                     ui.result(r, cx);
                 })),
@@ -1059,7 +1054,7 @@ impl Desktop {
             self.tab_strip.family_reorder = Some(pending);
             return Ok(());
         }
-        // Godot only warns in its log.
+        // Graffitty only warns in its log.
         eprintln!("Tab family reorder failed: {error}");
         Ok(())
     }
@@ -1105,6 +1100,12 @@ impl Desktop {
             width.max(1.),
             gap,
         )
+    }
+
+    /// The tab under another window's drag at `local`, unless it already shows.
+    pub(crate) fn strip_hovered(&self, local: Point<Pixels>, gap: Option<usize>) -> Option<u64> {
+        let index = self.strip_drop_hint(local, gap).hover_index?;
+        self.strip_order().get(index).copied().filter(|&tab| self.tab != Some(tab))
     }
 
     /// The tab a tab arriving at strip `index` goes before (None: last).
@@ -1371,7 +1372,7 @@ impl Desktop {
     }
 
     /// Spring-loaded sibling tab switch during a `DraggedTab` drag along its own bar.
-    fn track_tab_drag_spring(&mut self, id: u64, position: Point<Pixels>, win: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn track_tab_drag_spring(&mut self, id: u64, position: Point<Pixels>, win: &mut Window, cx: &mut Context<Self>) {
         if self.tab_strip.empty_drag.is_some() {
             self.tab_strip.spring_hover = None;
             return;
@@ -1409,9 +1410,77 @@ impl Desktop {
         .detach();
     }
 
+    /// The same hover over another window's strip (`TerminalApplication._hover_tab`):
+    /// `over` is that window and the tab under the pointer there.
+    pub(super) fn track_far_tab_spring(&mut self, id: u64, over: Option<(gpui::WindowHandle<Desktop>, Option<u64>)>, win: &Window, cx: &mut Context<Self>) {
+        if let Some((window, _)) = over && self.tab_strip.far_origin.is_some_and(|(origin, _)| origin != window) {
+            self.restore_far_tab(cx);
+        }
+        let hit = over.and_then(|(window, tab)| Some((window, tab?)));
+        if hit == self.tab_strip.far_hover.map(|(window, tab, _)| (window, tab)) {
+            return;
+        }
+        self.tab_strip.far_hover = hit.map(|(window, tab)| (window, tab, std::time::Instant::now()));
+        let Some(hover) = self.tab_strip.far_hover else { return };
+        cx.spawn_in(win, async move |view, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = view.update(cx, |ui, cx| {
+                if ui.dragging_tab != Some(id) || ui.tab_strip.far_hover != Some(hover) {
+                    return;
+                }
+                ui.tab_strip.far_hover = None;
+                let (window, tab, _) = hover;
+                let shown = window.update(cx, |target, win, cx| {
+                    if !target.visible_tabs().contains(&tab) {
+                        return None;
+                    }
+                    let shown = target.tab;
+                    let result = target.select(Some(tab));
+                    target.result(result, cx);
+                    Desktop::request_redraw(win);
+                    cx.notify();
+                    shown
+                }).ok().flatten();
+                if let Some(shown) = shown {
+                    ui.tab_strip.far_origin.get_or_insert((window, shown));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A drop that waited for its own session: a join keeps the hovered tab.
+    fn end_far_tab(&mut self, far: Option<(gpui::WindowHandle<Desktop>, u64)>, joined: bool, cx: &mut Context<Self>) {
+        if !joined && far.is_some() {
+            // A drag begun meanwhile keeps its own hovered window.
+            let later = std::mem::replace(&mut self.tab_strip.far_origin, far);
+            let hover = self.tab_strip.far_hover;
+            self.restore_far_tab(cx);
+            self.tab_strip.far_origin = later;
+            self.tab_strip.far_hover = hover;
+        }
+    }
+
+    /// Another window's strip shows the tab it had before this drag hovered it.
+    fn restore_far_tab(&mut self, cx: &mut Context<Self>) {
+        self.tab_strip.far_hover = None;
+        let Some((window, tab)) = self.tab_strip.far_origin.take() else { return };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |ui, win, cx| {
+                if ui.tab != Some(tab) && ui.visible_tabs().contains(&tab) {
+                    let result = ui.select(Some(tab));
+                    ui.result(result, cx);
+                    Desktop::request_redraw(win);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     /// Restores any tab or session preview opened while hovering during a tab drag.
     pub(crate) fn restore_tab_drag_previews(&mut self, cx: &mut Context<Self>) {
         mod_panel::set_sessions_drop_hint(None, cx);
+        self.restore_far_tab(cx);
         self.tab_strip.spring_hover = None;
         self.tab_strip.session_hover = None;
         self.tab_strip.empty_drag = None;
@@ -1436,8 +1505,8 @@ impl Desktop {
     }
 
     /// Over this strip, while a Sessions preview shows another session, the
-    /// carried tab shows the slot it would take there (Godot's DOCKED
-    /// `incoming_placement`). Elsewhere, or before the preview lands, none.
+    /// carried tab shows the slot it would take there. Elsewhere, or before
+    /// the preview lands, none.
     fn track_previewed_slot(&mut self, over_strip: bool, caption: &str, at: Point<Pixels>) {
         let docks = over_strip
             && docks_into_preview(self.tab_strip.session_origin.as_deref(), &self.workspace, !self.drag_switches.is_empty());
@@ -1507,6 +1576,8 @@ impl Desktop {
     /// Clears saved spring/session preview origins when a drop keeps its destination.
     pub(crate) fn keep_tab_drag_destination(&mut self, cx: &mut Context<Self>) {
         mod_panel::set_sessions_drop_hint(None, cx);
+        self.tab_strip.far_hover = None;
+        self.tab_strip.far_origin = None;
         self.tab_strip.spring_hover = None;
         self.tab_strip.spring_origin = None;
         self.tab_strip.session_hover = None;
@@ -1595,6 +1666,8 @@ impl Desktop {
                 // Over the desktop the chip stays under the pointer until the
                 // torn-off window replaces it; a join drops it.
                 let preview = empty.is_none().then(|| tab_preview::take(cx)).flatten();
+                // The drop below still joins the tab hovered in the other window.
+                let far = self.tab_strip.far_origin.take();
                 self.restore_tab_drag_previews(cx);
                 self.commit_live_tear(tab, false, cx);
                 tab_preview::hide(cx);
@@ -1603,6 +1676,7 @@ impl Desktop {
                     let later = std::mem::replace(&mut ui.tab_strip.carried, carried);
                     let joined = ui.cross_window_tab_drop(tab, empty, at, win, cx);
                     ui.tab_strip.carried = later;
+                    ui.end_far_tab(far, joined, cx);
                     if !joined && empty.is_none() {
                         ui.detach_released_tab(tab, Some(at), preview, press, win, cx);
                     }
@@ -1666,11 +1740,13 @@ impl Desktop {
         if let Some(origin) = self.origin_hidden_by_preview() {
             // As in `finish_tab_drop`: the window first shows its own session again.
             let carried = self.tab_strip.carried.clone();
+            let far = self.tab_strip.far_origin.take();
             self.restore_tab_drag_previews(cx);
             self.after_drag_switches(Some(origin), win, move |ui, win, cx| {
                 let later = std::mem::replace(&mut ui.tab_strip.carried, carried);
-                ui.cross_window_tab_drop(tab, None, position, win, cx);
+                let joined = ui.cross_window_tab_drop(tab, None, position, win, cx);
                 ui.tab_strip.carried = later;
+                ui.end_far_tab(far, joined, cx);
                 cx.notify();
             }, cx);
             return;
@@ -1775,9 +1851,9 @@ fn preview_hides_origin(origin: Option<&str>, workspace: &str, switches_in_fligh
 }
 
 /// Whether a tab carried over this window's strip docks into the session a
-/// Sessions preview shows. Godot treats the revealed host as another
-/// presentation, so its bar is DOCKED, not REORDER. Only once the preview
-/// has landed: while a switch is in flight the strip may still be the origin's.
+/// Sessions preview shows. Graffitty treats the revealed host as another
+/// presentation, so its bar is DOCKED, not REORDER. Only once the preview has
+/// landed: while a switch is in flight the strip may still be the origin's.
 fn docks_into_preview(origin: Option<&str>, workspace: &str, switches_in_flight: bool) -> bool {
     !switches_in_flight && !workspace.is_empty() && origin.is_some_and(|origin| origin != workspace)
 }
@@ -1803,8 +1879,47 @@ fn switches_settled(workspace: &str, session: Option<&str>, topology_ready: bool
     !switches_in_flight && topology_ready && session.is_none_or(|session| session == workspace)
 }
 
+/// TabStrip._update_close_visibility: none below the 32 pt minimum; touch
+/// compact tabs only when selected with room beside the number; a centred
+/// close only on the selected tab (hover shows it elsewhere); otherwise on
+/// the selected or hovered (`reserved`) tab. `text_width` is the number's
+/// width on a compact tab, `None` on a tab with a title.
+fn shows_close(tab_width: f32, text_width: Option<f32>, touch: bool, selected: bool, reserved: bool) -> bool {
+    match text_width {
+        _ if tab_width < 32. => false,
+        Some(text) if touch => selected && tab_width >= text + TOUCH_CLOSE_ROOM,
+        Some(text) if text + 40. > tab_width => selected,
+        _ => reserved,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_compact_touch_tab_shows_close_only_when_selected_with_room() {
+        use super::{TOUCH_CLOSE_ROOM, shows_close};
+        let number = 9.;
+        let room = number + TOUCH_CLOSE_ROOM;
+        assert!(room > 32.);
+        // Tapping a narrow tab must select it, never close it.
+        assert!(!shows_close(room - 0.5, Some(number), true, true, true));
+        assert!(shows_close(room, Some(number), true, true, true));
+        assert!(!shows_close(room, Some(number), true, false, false), "a resting tab has no close target");
+        assert!(!shows_close(200., Some(number), true, false, true));
+        // Wide tabs with a title: the selected one closes, others do not.
+        assert!(shows_close(160., None, true, true, true));
+        assert!(!shows_close(160., None, true, false, false));
+        // Below the minimum nothing shows, on touch or with a mouse.
+        for touch in [true, false] {
+            assert!(!shows_close(31.9, None, touch, true, true));
+            assert!(!shows_close(31.9, Some(number), touch, true, true));
+        }
+        // With a mouse the close sits over the number of the selected tab.
+        assert!(shows_close(40., Some(number), false, true, true));
+        assert!(!shows_close(40., Some(number), false, false, true));
+        assert!(shows_close(60., Some(number), false, false, true));
+    }
+
     use super::order_before;
     use graffitty_scene_core::tab_strip::{autoscroll_direction, drop_slot};
 
@@ -1925,9 +2040,9 @@ mod tests {
         assert!(strip.spring_origin.is_none() && strip.session_origin.is_none() && !strip.window_drag);
     }
 
-    /// Over the revealed session's own strip a carried tab docks there
-    /// (Godot DOCKED). Its own session's strip still reorders, and nothing
-    /// docks while the preview switch is in flight.
+    /// Over the revealed session's own strip a carried tab docks there.
+    /// Its own session's strip still reorders, and nothing docks while the
+    /// preview switch is in flight.
     #[test]
     fn a_tab_docks_into_the_strip_of_the_session_its_preview_reveals() {
         use super::docks_into_preview;

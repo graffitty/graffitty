@@ -103,16 +103,16 @@ impl Fonts {
         let mut files = BTreeMap::new();
         let bundled: [&[u8]; 4] = [
             include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-Regular.ttf"
             ),
             include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Bold.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-Bold.ttf"
             ),
             include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-Italic.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-Italic.ttf"
             ),
             include_bytes!(
-                "../../../frontends/godot/extension/fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"
+                "../../../fonts/JetBrainsMonoNerdFont-BoldItalic.ttf"
             ),
         ];
         for style in 0..4 {
@@ -133,11 +133,11 @@ impl Fonts {
         // Stable bundled emoji/math coverage; configured families take priority
         // for missing primary glyphs on every client, independent of its OS.
         for bytes in [
-            include_bytes!("../../../frontends/godot/extension/fonts/NotoEmoji-Regular.ttf")
+            include_bytes!("../../../fonts/NotoEmoji-Regular.ttf")
                 .as_slice(),
-            include_bytes!("../../../frontends/godot/extension/fonts/JuliaMono-Regular.ttf")
+            include_bytes!("../../../fonts/JuliaMono-Regular.ttf")
                 .as_slice(),
-            include_bytes!("../../../frontends/godot/extension/fonts/NotoColorEmoji.ttf")
+            include_bytes!("../../../fonts/NotoColorEmoji.ttf")
                 .as_slice(),
         ] {
             raw.push((Arc::new(bytes.to_vec()), 0));

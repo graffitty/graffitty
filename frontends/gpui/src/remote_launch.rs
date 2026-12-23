@@ -55,6 +55,12 @@ impl Entry {
         self.profile_url().starts_with("ssh://")
     }
 
+    /// An SSH server sends its sign-in token along, except when it has a
+    /// password of its own.
+    pub(crate) fn asks_for_password(&self) -> bool {
+        self.password.is_empty() && self.is_ssh_profile()
+    }
+
     /// Vault account key for this server (`ClientAuthentication.account`).
     #[allow(dead_code)]
     pub(crate) fn vault_account(&self) -> String {
@@ -192,6 +198,10 @@ pub(crate) fn present_with<F>(
     cx.spawn(async move |cx| {
         let target = LaunchTarget { source, available: std::rc::Rc::new(std::cell::Cell::new(true)) };
         for entry in prepared {
+            if entry.asks_for_password() {
+                cx.update(|cx| ask_for_password(source, &entry, cx));
+                continue;
+            }
             let (url, password, stream) = (entry.url.clone(), entry.password.clone(), entry.chromium_stream);
             let signed = cx
                 .background_spawn(async move { servers::sign_in_streaming(&url, &password, stream) })
@@ -219,8 +229,21 @@ pub(crate) fn present_with<F>(
     .detach();
 }
 
-/// Persist a verified launch profile to `remote-connections.json` (matching
-/// `ClientAuthentication.gd:75-87,132-153`). Explicitly ephemeral non-SSH
+/// Sign in to an SSH server that has its own password, as its row in Servers
+/// does: with the saved password, or by asking for it. It opens a tunnel of its
+/// own, so `gft remote connect` ends once `entry` is dropped.
+fn ask_for_password(source: WindowHandle<Desktop>, entry: &Entry, cx: &mut App) {
+    let saved = servers::connections_path().and_then(|path| persist_launch_profile(&path, entry));
+    let _ = source.update(cx, |ui, _, cx| {
+        let url = entry.profile_url();
+        if let Err(error) = saved.and_then(|_| ui.connect_ssh_server(url, None, cx)) {
+            ui.messages.record(error.to_string());
+            cx.notify();
+        }
+    });
+}
+
+/// Persist a verified launch profile to `remote-connections.json`. Explicitly ephemeral non-SSH
 /// launches (`transient: true` without an `ssh://` profile) are never saved.
 pub(crate) fn persist_launch_profile(
     path: &Path,
@@ -278,6 +301,7 @@ pub(crate) fn finish_verified(
     let source = target.source;
     let (settings, local_return) = source.read(cx).map(|d| (d.window_settings(), d.return_point()))?;
     let connection = crate::commands::remote_connection(transport, &profile_url)?;
+    crate::background_servers::forget(&profile_url, cx);
     let swapped = target.available.get();
     let handle = if swapped {
         let handle = servers::swap_for_connection(source, connection, settings, cx)?;
@@ -338,6 +362,19 @@ mod tests {
         drop(prepared);
         assert!(file.try_lock().is_ok());
         assert!(prepare(&[format!("--remote-connection={}", directory.path().join("missing").display())]).is_none());
+    }
+
+    #[test]
+    fn only_an_ssh_server_without_a_token_asks_for_its_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let ask = |entry: &str| {
+            std::fs::write(&path, entry).unwrap();
+            prepare(&[format!("--remote-connection={}", path.display())]).unwrap()[0].asks_for_password()
+        };
+        assert!(ask(r#"{"url":"ws://127.0.0.1:5000","token":"","credential_id":"ssh:box","transient":true}"#));
+        assert!(!ask(r#"{"url":"ws://127.0.0.1:5000","token":"t","credential_id":"ssh:box","transient":true}"#));
+        assert!(!ask(r#"{"url":"ws://127.0.0.1:5000","token":""}"#));
     }
 
     #[test]

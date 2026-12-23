@@ -10,7 +10,7 @@ const DELEGATION_HELP: &str = concat!(
     "Launch a new server inside a delegated systemd user scope ",
     "(systemd-run --user --scope -p Delegate=yes), move its launcher into a child cgroup, ",
     "and enable +cpu +memory in the empty parent's cgroup.subtree_control. ",
-    "Set GODOT_RESOURCE_CGROUP_PARENT to that parent. ",
+    "Set GRAFFITTY_RESOURCE_CGROUP_PARENT to that parent. ",
     "See docs/everyday-use/resource-monitor.md#linux-setup for the complete command; ",
     "existing terminals can keep running without monitoring."
 );
@@ -32,7 +32,7 @@ pub struct Boundary {
 }
 impl Boundary {
     pub fn prepare() -> Result<Self, String> {
-        let parent = match std::env::var_os("GODOT_RESOURCE_CGROUP_PARENT") {
+        let parent = match std::env::var_os("GRAFFITTY_RESOURCE_CGROUP_PARENT") {
             Some(path) => PathBuf::from(path)
                 .canonicalize()
                 .map_err(|e| e.to_string())?,
@@ -44,7 +44,7 @@ impl Boundary {
             ));
         }
         let path = parent.join(format!(
-            "godot-terminal-{}-{}",
+            "graffitty-terminal-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -113,7 +113,7 @@ impl Drop for Boundary {
 }
 
 fn is_boundary_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("godot-terminal-") else {
+    let Some(rest) = name.strip_prefix("graffitty-terminal-") else {
         return false;
     };
     let Some((pid, seq)) = rest.split_once('-') else {
@@ -319,12 +319,12 @@ mod tests {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let adopted = root.join(format!(
-            "godot-terminal-{}-0",
+            "graffitty-terminal-{}-0",
             std::process::id().wrapping_add(1)
         ));
         let launcher = root.join("launcher");
-        let malformed = root.join("godot-terminal-notapid-0");
-        let incomplete = root.join("godot-terminal-99-1");
+        let malformed = root.join("graffitty-terminal-notapid-0");
+        let incomplete = root.join("graffitty-terminal-99-1");
         for dir in [&adopted, &launcher, &malformed, &incomplete] {
             fs::create_dir_all(dir).unwrap();
         }

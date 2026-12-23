@@ -6,14 +6,10 @@ Recorded evidence; these results apply to the named runs and artifacts.
 
 | Date | Environment | Result |
 | --- | --- | --- |
-| Oct 1 | RTX A6000, driver 580.95.05, Godot 4.7.2 | FD/protocol and Vulkan/Godot lifetime/pixels passed; real DMA-BUF capture blocked by device access/extension availability |
+| Oct 1 | RTX A6000, driver 580.95.05 | FD/protocol and Vulkan lifetime/pixels passed; real DMA-BUF capture blocked by device access/extension availability |
 | Oct 27 | GTX 1050 Ti, 580.178.04, rootless Podman/TigerVNC DRI3 | Both CEF backends delivered real shared pixels and animated app video |
 | Oct 31 | Same GTX, Weston 14 NVIDIA EGL and TigerVNC X11 | Both native backend suites passed; Wayland had DISPLAY removed |
 | Oct 31–Nov 1 | Physical SM-T733 over Tailscale | Twelve hardware/touch/background/scroll/crash/URL scenarios passed; navigation passed after cgroup fix |
-
-Oct 1 default render-thread mode was clean. Separate-thread pixel/lifetime checks
-passed but shutdown errors reproduced in an empty Godot project; keep that caveat.
-Its Ubuntu 25.04 extension needed glibc ≥2.39, not a universal Linux baseline.
 
 ## Capture and transport contract
 
@@ -23,13 +19,13 @@ A UID-checked seqpacket channel passes metadata/OPAQUE_FD with SCM_RIGHTS;
 handshake matches device/driver UUIDs. CUDA imports and NVENC encode on NVIDIA.
 The Vulkan receiver maps or stages the imported buffer for the CPU upload path.
 AMD and Intel hardware encoding uses VA-API.
-The local Godot import adapter exists, but those Linux sessions use video delivery.
+Those Linux sessions use video delivery.
 
 Require compatible GPU/driver, device permissions, external-memory FD/DMA-BUF,
 DRM modifiers, foreign queues, and buffer addresses. Native import rejects a
 shared graphics/upload queue to avoid unsynchronized submission.
 BGRA/RGBA8, up to 8192², ≤4 planes in one allocation are supported; disjoint or
-unsupported synchronization/formats fail. Imported Godot frames are bounded to
+unsupported synchronization/formats fail. Imported frames are bounded to
 three, plus one unacknowledged offer. Resize uses independent allocations.
 
 ## Platform corrections

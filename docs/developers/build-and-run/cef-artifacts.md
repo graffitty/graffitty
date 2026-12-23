@@ -37,5 +37,5 @@ Pages choose their own WebCodecs acceleration preference.
 3. Run `dvc add fork/cef/artifacts/<platform>` and commit its metadata.
 
 Keep source and patches in Git. Cache build dependencies, not Chromium checkouts
-or Graffitty/Godot application builds. Updating one platform does not require
+or Graffitty application builds. Updating one platform does not require
 rebuilding the others.

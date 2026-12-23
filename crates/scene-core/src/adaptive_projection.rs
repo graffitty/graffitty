@@ -89,7 +89,7 @@ pub fn flat_reference_frame() -> Frame {
 }
 
 /// Flat 3D adaptive destination on the un-navigated sheet (`fit_projection`
-/// coordinates), matching Godot's `TerminalWorld._camera_fx_frame` inputs.
+/// coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flat3dTarget<'a> {
     /// Destination center in sheet logical pixels.
@@ -103,7 +103,7 @@ pub struct Flat3dTarget<'a> {
     pub content_points: &'a [Vec3],
     /// Normalized visible rect `[x, y, width, height]` (top-left origin).
     pub visible: [f32; 4],
-    /// Near-plane distance (`0.05` in both Godot and GPUI `flat_world`).
+    /// Near-plane distance (`0.05`, as in `flat_world`).
     pub near: f32,
 }
 
@@ -261,12 +261,9 @@ pub const FLAT_CANVAS_MIN_RATIO: f32 = 0.8;
 /// canvas texture covers every sheet point visible through `displayed`.
 ///
 /// A lean shows more sheet at its receding edge than the midpoint scale
-/// rasterizes. Without this, that strip shows the backdrop in GPUI while
-/// Godot's 3D sheet still shows content. The result never exceeds `scale`,
-/// never goes below `scale * min_ratio`, and keeps the midpoint's sheet point
-/// at the same texture position when the bounds allow. Panning can bring
-/// panes outside the original Main View into the viewport. Any pose is
-/// displayed exactly by [`flat_residual_wall`], so only text sharpness changes.
+/// rasterizes. Without this, that strip shows the backdrop. The result never
+/// exceeds `scale`, never goes below `scale * min_ratio`, and keeps the
+/// midpoint's sheet point at the same texture position when the bounds
 pub fn flat_covering_canvas(
     displayed: Frame,
     size: Vec2,
@@ -398,10 +395,9 @@ fn quat_to_tilt(q: Quat) -> Vec2 {
 /// Encode a flat canvas `(zoom, offset, tilt)` destination as a [`Frame`]
 /// relative to [`flat_reference_frame`] (with focus at [`Vec3::ZERO`]).
 ///
-/// Expresses zoom in lens width (`1 / zoom`) at unit depth (matching Godot's
-/// `Flat2DWorld` and `AdaptiveProjection`), normalizes pan by `size` so window
-/// resizes preserve screen framing without jumps, and rotates the eye around
-/// the focus so lean stays decoupled from lens scale.
+/// Expresses zoom in lens width (`1 / zoom`) at unit depth, normalizes pan by
+/// `size` so window resizes preserve screen framing without jumps, and rotates
+/// the eye around the focus so lean stays decoupled from lens scale.
 pub fn flat_target_frame(size: Vec2, zoom: f32, offset: Vec2, tilt: Vec2) -> Frame {
     let size = size.max(Vec2::ONE);
     let zoom = zoom.max(0.01);
@@ -610,9 +606,8 @@ impl AdaptiveProjection {
         result
     }
 
-    /// Target, advance, and sample a flat canvas destination in one step,
-    /// matching Godot's `SceneAdaptiveProjection::project` order
-    /// (retarget -> advance -> apply).
+    /// Target, advance, and sample a flat canvas destination in one
+    /// step::project` order (retarget -> advance -> apply).
     #[allow(clippy::too_many_arguments)]
     pub fn project_flat(
         &mut self,
@@ -649,13 +644,12 @@ impl AdaptiveProjection {
 
 /// Shared flat-camera easing for Flat 2D and Flat 3D over [`AdaptiveProjection`].
 ///
-/// - **Flat 2D (`project_2d`)**: eases 2D canvas `(zoom, offset)` in lens space,
-///   matching Godot's `Flat2DWorld`.
+/// - **Flat 2D (`project_2d`)**: eases 2D canvas `(zoom, offset)` in lens space.
 /// - **Flat 3D (`project_3d`)**: drives a single authoritative 3D
 ///   [`AdaptiveProjection`] relative to the live dock-shifted manual navigation
-///   frame (matching Godot's `TerminalWorld._camera_fx_frame`), extracts a crisp
-///   2D canvas `(zoom, offset)` for text rasterization, and returns the exact
-///   residual 3D wall [`Frame`] via [`flat_residual_wall`].
+///   frame, extracts a crisp 2D canvas `(zoom, offset)` for text rasterization,
+///   and returns the exact residual 3D wall [`Frame`] via
+///   [`flat_residual_wall`].
 pub struct FlatAdaptiveProjection {
     canvas: AdaptiveProjection,
     wall: AdaptiveProjection,
@@ -1340,7 +1334,7 @@ mod flat_projection_tests {
     }
 
     /// D1 resolved: flat projection now eases in lens space (`1/zoom`) via
-    /// `AdaptiveProjection`, matching Godot's `4/3` zoom at half weight.
+    /// `AdaptiveProjection`.
     #[test]
     fn flat_projection_matches_core_lens_space_zoom_curve() {
         let base = flat_reference_frame();
@@ -1360,7 +1354,7 @@ mod flat_projection_tests {
     }
 
     /// D1 resolved: simultaneous pan and zoom follow the exact same straight
-    /// path as Godot's `AdaptiveProjection` (`0.15` at half weight).
+    /// path as `AdaptiveProjection` (`0.15` at half weight).
     #[test]
     fn simultaneous_pan_and_zoom_match_core_centre_at_half_weight() {
         let base = flat_reference_frame();
@@ -1605,7 +1599,7 @@ mod flat_projection_tests {
             assert!(hit.abs_diff_eq(uv, 1e-4), "{uv:?} -> {hit:?}");
         }
 
-        // Manual takeover computes Godot-matched midpoint navigation and freezes projection.
+        // Manual takeover computes matched midpoint navigation and freezes projection.
         let (nav_scale, nav_offset) = flat
             .takeover_navigation(SIZE, shift)
             .expect("takeover navigation while active");
@@ -1932,7 +1926,7 @@ mod flat_projection_tests {
                 "{steps} steps: texture misses {worst} px of visible sheet"
             );
 
-            // Exact display: the painted canvas point projects where Godot's sheet point does.
+            // Exact display: the painted canvas point projects where the sheet point does.
             let scale = nav_scale * pose.zoom;
             let offset = nav_offset * pose.zoom + pose.offset;
             for y in 0..=8 {
@@ -2016,11 +2010,11 @@ mod flat_projection_tests {
         assert!(scale >= FLAT_CANVAS_MIN_RATIO && scale <= 1.0 && offset.is_finite());
     }
 
-    /// Mirrors Godot `flat_3d_overview_fit_smoke.gd`: 6× 0.54 zoom-out about an
-    /// off-center anchor `(0.82, 0.78)` to `MIN_ZOOM` (`0.05`), 10×40ms Flat 3D
-    /// adaptive typing approach (`zoom_in = 0.22`) halving camera depth, manual
-    /// `2.0x` zoom takeover, and pane-fit return (`zoom > 0.5`), verifying a
-    /// valid finite 3D frustum and finite sheet corner projections on every frame.
+    /// 6× 0.54 zoom-out about an off-center anchor `(0.82, 0.78)` to `MIN_ZOOM`
+    /// (`0.05`), 10×40ms Flat 3D adaptive typing approach (`zoom_in = 0.22`)
+    /// halving camera depth, manual `2.0x` zoom takeover, and pane-fit return
+    /// (`zoom > 0.5`), verifying a valid finite 3D frustum and finite sheet corner
+    /// projections on every frame.
     #[test]
     fn minimum_overview_zoom_typing_approach_manual_zoom_and_pane_fit_stay_finite() {
         use crate::{

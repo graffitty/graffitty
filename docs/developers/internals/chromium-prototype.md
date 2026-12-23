@@ -26,9 +26,6 @@ command-file mailbox is used. The server manages only its own helpers.
 
 ## Shared chromium controls
 
-`ChromiumChrome.gd` supplies the toolbar.
-`ChromiumTabStrip.gd` adapts metadata to the shared `TabStrip.gd` layout core.
-
 | Behavior | Implementation |
 | --- | --- |
 | Stable tabs | CEF page IDs survive reordering |
@@ -38,11 +35,7 @@ command-file mailbox is used. The server manages only its own helpers.
 | History suggestions | Local Chrome history providers |
 
 Typed history queries do not reach a search service.
-Custom presenters read `ChromiumSession.page_tabs` and issue tab commands;
-the server retains process ownership.
-
-Style reusable controls through a Godot `Theme`. Connect
-`close_session_requested` to owner-controlled confirmation.
+The server retains process ownership.
 
 ## Native presentation and resizing
 
@@ -80,7 +73,7 @@ dvc pull assets.dvc
 bash apps/server/chromium/build.sh
 ```
 
-Keep the full app bundle together. Rebuild the extension for its GPU receiver.
+Keep the full app bundle together.
 `GRAFFITTY_CHROMIUM_HOST` selects another executable.
 The pinned fork recipe lives in `fork/cef/`; see [CEF build](../build-and-run/cef-build.md).
 

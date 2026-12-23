@@ -1,5 +1,5 @@
-//! macOS sampler-only benchmark; excludes Godot/rendering and child CPU.
-//! cargo run --release --example overhead -- 20 5 20
+//! macOS sampler-only benchmark; excludes Graffitty/rendering and child
+//! CPU. cargo run --release --example overhead -- 20 5 20
 #[cfg(target_os = "macos")]
 fn main() {
     use std::{

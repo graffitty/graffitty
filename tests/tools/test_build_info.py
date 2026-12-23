@@ -37,7 +37,7 @@ class VersionTests(unittest.TestCase):
             subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", str(root)], check=True
             )
-            tagged = json.loads((root / "frontends/godot/project/graffitty/build-info.json").read_text())
+            tagged = json.loads((root / "build/build-info.json").read_text())
             self.assertEqual(tagged["version"], "1.2.3")
             self.assertEqual(tagged["full_revisionid"], git("rev-parse", "HEAD"))
             cargo = subprocess.check_output(
@@ -47,9 +47,9 @@ class VersionTests(unittest.TestCase):
             self.assertNotIn("cargo:rerun-if-changed=" + str(source), cargo)
             self.assertIn("cargo:rerun-if-changed=" + str(root / ".git/HEAD"), cargo)
             # Identical builds leave the frozen metadata's mtime unchanged.
-            stamp = (root / "frontends/godot/project/graffitty/build-info.json").stat().st_mtime_ns
+            stamp = (root / "build/build-info.json").stat().st_mtime_ns
             subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), "--cargo"], check=True, capture_output=True)
-            self.assertEqual((root / "frontends/godot/project/graffitty/build-info.json").stat().st_mtime_ns, stamp)
+            self.assertEqual((root / "build/build-info.json").stat().st_mtime_ns, stamp)
 
             source.write_text("two")
             self.assertTrue(get_version_dict_wo_exec(cwd=root)["dirty"])
@@ -76,7 +76,7 @@ class VersionTests(unittest.TestCase):
     def test_source_archive_uses_frozen_version(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            target = root / "frontends/godot/project/graffitty/build-info.json"
+            target = root / "build/build-info.json"
             target.parent.mkdir(parents=True)
             target.write_text(json.dumps({"version": "2.3.4", "error": None}) + "\n")
             output = subprocess.check_output(
@@ -104,7 +104,7 @@ class VersionTests(unittest.TestCase):
             )
             self.assertIn("cargo:rustc-env=GRAFFITTY_VERSION=0.0.1\n", cargo)
             self.assertIn("cargo:rerun-if-env-changed=GRAFFITTY_BUILD_VERSION\n", cargo)
-            frozen = json.loads((root / "frontends/godot/project/graffitty/build-info.json").read_text())
+            frozen = json.loads((root / "build/build-info.json").read_text())
             # Untagged and dirty, yet the version is the named one; Git's facts stay.
             self.assertEqual(frozen["version"], "0.0.1")
             self.assertEqual(frozen["full_revisionid"], git("rev-parse", "HEAD"))
@@ -113,7 +113,7 @@ class VersionTests(unittest.TestCase):
             bare = root / "bare"
             bare.mkdir()
             subprocess.run([sys.executable, str(SCRIPT), "--root", str(bare)], check=True, env=env, capture_output=True)
-            self.assertEqual(json.loads((bare / "frontends/godot/project/graffitty/build-info.json").read_text())["version"], "0.0.1")
+            self.assertEqual(json.loads((bare / "build/build-info.json").read_text())["version"], "0.0.1")
             rejected = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", str(root)], env=dict(env, GRAFFITTY_BUILD_VERSION="v0.0.1"),
                 capture_output=True, text=True,

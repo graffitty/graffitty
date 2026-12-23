@@ -1,7 +1,7 @@
 //! Finger flings for chrome lists and menus: a port of Graffitty's
 //! `crates/scene-core/src/fling.rs` (`ScrollMotion`), which terminals and the
-//! Godot frontend use. This fork stays app-agnostic, so it keeps its own copy;
-//! change both together.
+//! Graffitty frontend use. This fork stays app-agnostic, so it keeps its own
+//! copy; change both together.
 //!
 //! - Release velocity: Chromium's quadratic least-squares fit over the last
 //!   100 ms; moves 40 ms apart mean the finger stopped, a lift 80 ms after

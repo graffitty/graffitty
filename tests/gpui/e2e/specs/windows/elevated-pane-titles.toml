@@ -1,0 +1,9 @@
+platforms = ["windows"]
+name = "elevated-pane-titles"
+instructions = "pane-titles.md"
+goal = "Elevated Windows panes show actual titles instead of only a localized Administrator prefix."
+verify = "real_shell_token_and_visible_pane_titles"
+requires_headful = true
+[[stages]]
+name = "Verify elevated shells, integration modes, title changes and pins"
+tools = []

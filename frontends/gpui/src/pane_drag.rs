@@ -80,6 +80,8 @@ pub(super) struct StripDrop {
     pane: u64,
     before: Option<u64>,
     source: u64,
+    /// Where the carried panes stood on screen, kept in the new tab.
+    placed: BTreeMap<String, Rect>,
 }
 
 /// A pane released on another session's row (SessionPanelDrag.commit). It
@@ -154,7 +156,8 @@ pub(super) fn held_frame(
 
 /// A carried or arriving pane's picture.
 pub(super) fn carried_frame<'a>(drag: Option<&'a Drag>, arriving: Option<&'a Arriving>, id: u64) -> Option<&'a Rc<Frame>> {
-    drag.and_then(|drag| drag.frame.as_ref().filter(|_| drag.moving_pane() == Some(id)))
+    drag.and_then(|drag| drag.frame.as_ref().filter(|_| drag.moving_pane() == Some(id))
+            .or_else(|| drag.companions.get(&id)?.0.as_ref()))
         .or_else(|| arriving.filter(|a| a.pane == id).map(|a| &a.frame))
 }
 
@@ -167,7 +170,8 @@ pub(super) fn pane_meta<'a>(
 ) -> &'a Value {
     static NONE: Value = Value::Null;
     metadata.get(&id)
-        .or_else(|| drag.and_then(|drag| drag.meta.as_ref().filter(|_| drag.moving_pane() == Some(id))))
+        .or_else(|| drag.and_then(|drag| drag.meta.as_ref().filter(|_| drag.moving_pane() == Some(id))
+            .or_else(|| drag.companions.get(&id)?.1.as_ref())))
         .or_else(|| arriving.filter(|a| a.pane == id).map(|a| &a.meta))
         .unwrap_or(&NONE)
 }
@@ -205,6 +209,8 @@ pub struct Drag {
     frame: Option<Rc<Frame>>,
     /// The carried pane's metadata: its metrics and insets leave with its session.
     meta: Option<Value>,
+    /// The same for the connected panes carried along.
+    companions: BTreeMap<u64, (Option<Rc<Frame>>, Option<Value>)>,
     crossing_divider: Option<Divider>,
     tab: u64,
     revision: u64,
@@ -233,14 +239,13 @@ pub struct Drag {
     /// how a dock slide shows them.
     incoming_tiled: bool,
     /// Whether the drag began on a pane outside Main View (stashed,
-    /// graph_floating, or pointer outside `area`), matching Godot's
-    /// `_drag_started_outside_main`.
+    /// graph_floating, or pointer outside `area`).
     pub(super) started_outside_main: bool,
     /// Last live PTY resize sent during a floating edge drag, and when.
     last_resize: Option<([f32; 2], Instant)>,
     /// The pointer's last window position, for the edge pan.
     pointer: Option<Point<Pixels>>,
-    /// Dwell in the edge band (shared with Godot), and the last frame's time.
+    /// Dwell in the edge band, and the last frame's time.
     edge: EdgePan,
     edge_clock: Instant,
     /// Shift was held on the title: the pane leaves as a window wherever it drops.
@@ -299,7 +304,7 @@ fn previews_tiles(plan: &Proposal, area: Rect, point: [f32; 2]) -> bool {
     plan.layout.enabled && rect_has_point(area, point)
 }
 
-/// Godot's `WorkspaceDropPreview.present`: returns `(anchor_target, rearranged_tiles, incoming_rects)`.
+/// `WorkspaceDropPreview.present`: returns `(anchor_target, rearranged_tiles, incoming_rects)`.
 fn drop_preview_from_plan(
     plan: &Proposal,
     area: Rect,
@@ -503,6 +508,13 @@ impl Drag {
         self.moving_pane().filter(|_| tab != Some(self.tab))
     }
 
+    /// Every pane carried into another tab, the held one last (on top).
+    pub(super) fn carried_panes(&self, tab: Option<u64>) -> Vec<u64> {
+        let Some(held) = self.carried_pane(tab) else { return Vec::new() };
+        self.carried_keys.iter().filter_map(|key| pane_id::parse(key)).filter(|&id| id != held)
+            .chain([held]).collect()
+    }
+
     /// Pressing a header can change focus without starting a drag.
     pub(super) fn has_moved(&self) -> bool {
         self.changed
@@ -608,10 +620,17 @@ impl Desktop {
         if let Some(meta) = self.metadata.get(&id) {
             drag.meta = Some(meta.clone());
         }
+        for other in drag.carried_keys.iter().filter_map(|key| pane_id::parse(key)).filter(|&other| other != id) {
+            let (frame, meta) = drag.companions.entry(other).or_default();
+            *frame = held_frame(&self.frames, &self.tab_previews, frame.as_ref(), other);
+            if let Some(newest) = self.metadata.get(&other) {
+                *meta = Some(newest.clone());
+            }
+        }
     }
 
-    /// Full drop preview rectangles in workspace coordinates, matching Godot's
-    /// `WorkspaceDropPreview`: `(rearranged_existing_tiles, incoming_rects)`.
+    /// Full drop preview rectangles in workspace coordinates:
+    /// `(rearranged_existing_tiles, incoming_rects)`.
     #[allow(dead_code)]
     pub(crate) fn pane_drop_preview_rects(&self) -> (Vec<Rect>, Vec<Rect>) {
         let Some(drag) = self.geometry.as_ref() else {
@@ -1332,7 +1351,7 @@ impl Desktop {
         // Main View's area are laid out.
         let press_laid = self.laid_offset(sheet_origin);
         let laid_origin = offset_by(sheet_origin, press_laid.get(false));
-        // Godot's graph undo covers pane resizes and divider drags.
+        // The graph undo covers pane resizes and divider drags.
         if !matches!(handle, Handle::Position(_)) {
             self.begin_geometry_edit();
         }
@@ -1390,6 +1409,7 @@ impl Desktop {
             destination_session: None,
             frame: None,
             meta: None,
+            companions: BTreeMap::new(),
             crossing_divider,
             divider_ticket: None,
             queued_layout: None,
@@ -1463,11 +1483,11 @@ impl Desktop {
         }))
     }
 
-    /// Godot's WorkspacePane._process edge pan: while a dragged pane's pointer
-    /// rests in the band at the view's edge, the view follows it, after a
-    /// dwell and an easing ramp, and the pane stays under the pointer.
-    /// Stops at the layout limit (`clamp_window_position`).
-    /// Returns whether it needs another frame.
+    /// WorkspacePane._process edge pan: while a dragged pane's pointer rests
+    /// in the band at the view's edge, the view follows it, after a dwell and
+    /// an easing ramp, and the pane stays under the pointer. Stops at the
+    /// layout limit (`clamp_window_position`). Returns whether it needs
+    /// another frame.
     pub(super) fn edge_pan(&mut self, win: &Window) -> bool {
         let view = win.viewport_size();
         let [left, right, top, bottom] = self.docks.insets(view.width.into(), f32::from(view.height) - self.chrome_height());
@@ -1509,7 +1529,9 @@ impl Desktop {
         ]);
         let clamped_shift = [clamped_rect[0] - rect[0], clamped_rect[1] - rect[1]];
         if clamped_shift[0].hypot(clamped_shift[1]) < 0.01 {
-            return false;
+            // The ramp's first frames move less than this too: only a shift
+            // the limit took away ends the pan.
+            return raw_shift[0].hypot(raw_shift[1]) < 0.01;
         }
         let shift_x = if raw_shift[0].abs() > 1e-6 { -pixels[0] * (clamped_shift[0] / raw_shift[0]) } else { 0. };
         let shift_y = if raw_shift[1].abs() > 1e-6 { -pixels[1] * (clamped_shift[1] / raw_shift[1]) } else { 0. };
@@ -1812,9 +1834,13 @@ impl Desktop {
         }));
         let source = drag.tab;
         let carried = drag.carried_keys.clone();
+        // As they stood on screen: floating panes settle only here, so the
+        // server may still hold where they first landed.
+        let mut placed = drag.layout.clone().arrange(drag.area);
+        placed.retain(|key, _| carried.contains(key));
         self.cancel_geometry();
         let ticket = self.connection.client.request_async(split_request(&key, source, &carried))?;
-        self.strip_drop = Some(StripDrop { ticket, destination: None, pane, before, source });
+        self.strip_drop = Some(StripDrop { ticket, destination: None, pane, before, source, placed });
         self.requests.push((ticket, None));
         Ok(())
     }
@@ -1834,6 +1860,11 @@ impl Desktop {
         }
         let drop = self.strip_drop.take().unwrap();
         self.claim_created_tab(tab, cx);
+        for window in &mut self.state.layout.tabs.get_mut(&tab).unwrap().windows {
+            if window.graph_floating && let Some(&rect) = drop.placed.get(&window.key) {
+                window.rect = rect;
+            }
+        }
         self.select(Some(tab))?;
         self.pane = Some(drop.pane);
         let mut state = self.state.clone();
@@ -1978,6 +2009,22 @@ impl Desktop {
             && pos.x >= px(0.) && pos.x < win.viewport_size().width
         {
             if commit { return self.split_pane_to_strip(pane, pos); }
+            // Nothing is split: the pane waits where the drag found it, and a
+            // tab it was carried into shows only its own panes.
+            let home = if self.tab == Some(drag.tab) {
+                Some(drag.layout.clone().arrange(drag.area))
+            } else {
+                self.tab.and_then(|tab| {
+                    Some(self.state.layout.tabs.get(&tab)?.clone().arrange(self.state.tabs.get(&tab)?.area))
+                })
+            };
+            if let Some(drag) = &mut self.geometry {
+                drag.target = None;
+                drag.rearranged.clear();
+                drag.incoming.clear();
+                drag.dirty = false;
+            }
+            if let Some(home) = home { self.pane_rects = home; }
             return Ok(());
         }
         if drag.carried_pane(self.tab).is_some() { return self.drag_into_tab(pos, commit, win) }
@@ -2629,9 +2676,9 @@ impl Desktop {
 }
 
 impl Desktop {
-    /// Live carried panes preview inside this target window's canvas
-    /// (Godot's `LivePaneDrag.gd`), rendered at this window's canvas projection
-    /// below `WorkspaceDropPreview` tiling outlines (`window_drop::hint`).
+    /// Live carried panes preview inside this target window's canvas, rendered
+    /// at this window's canvas projection below `WorkspaceDropPreview` tiling
+    /// outlines (`window_drop::hint`).
     pub(super) fn live_carried_panes(
         &self,
         area: [f32; 4],
@@ -3205,7 +3252,7 @@ mod resize_tests {
     }
 
     #[test]
-    fn bands_match_godots_edge_at() {
+    fn bands_match_references_edge_at() {
         let desk = resize_bands([400., 300.], 1., false, 0.);
         assert_eq!(hit(&desk, [3., 150.]), [-1, 0]);
         assert_eq!(hit(&desk, [200., 2.]), [0, -1]);
@@ -3358,7 +3405,7 @@ mod divider_grip_tests {
     }
 
     #[test]
-    fn grips_grow_like_godot() {
+    fn grips_grow_like_reference() {
         let column = divider(Axis::Horizontal, [96., 0., 8., 200.]);
         assert_eq!(divider_hit(&column, 1., false), [84., -12., 32., 224.]);
         // A finger: 22 screen px at half zoom is 44 units, less half of 8 across.
@@ -3886,9 +3933,8 @@ mod session_drop_tests {
         assert!(incoming_rects.is_empty());
     }
 
-    /// Mirrors `pane_to_tab_test.gd::test_dragged_group_member_splits_main_and_carries_its_companion`:
-    /// dragging one member (`t2`) of a floating 2-pane group onto a tiled tab splits Main
-    /// evenly, translates its companion (`t1`) keeping size and relative offset, and
+    /// Dragging one member (`t2`) of a floating 2-pane group onto a tiled tab splits Main evenly,
+    /// translates its companion (`t1`) keeping size and relative offset, and
     /// `drop_preview_from_plan(..., show_incoming = false)` highlights only the two tiled panes.
     #[test]
     fn dragged_group_member_splits_main_carries_companion_and_preview_highlights_tiles_only() {
@@ -3927,9 +3973,9 @@ mod session_drop_tests {
         assert_eq!(incoming, vec![anchor]);
     }
 
-    /// Mirrors `pane_to_tab_test.gd` whole-tab group detection, incoming/muted/transitive
-    /// edge inclusion, and bidirectional multi-kind (`owner` + `filetree_owner` + muted
-    /// graph edge) transfer components.
+    /// Whole-tab group detection, incoming/muted/transitive edge inclusion, and
+    /// bidirectional multi-kind (`owner` + `filetree_owner` + muted graph edge) transfer
+    /// components.
     #[test]
     fn connected_group_filling_tab_and_all_connection_kinds_form_one_component() {
         use super::{carries_only, pane_id, source_transfer_group};

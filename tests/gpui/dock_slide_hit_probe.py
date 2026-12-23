@@ -3,7 +3,7 @@
 # dependencies = ["Pillow>=12,<13", "numpy>=2", "websocket-client"]
 # ///
 """While the docks slide, and Main View with them, the mouse stops
-(Godot's DockVisibilityTransition): a pane title pressed then starts nothing.
+(the dock slide owns it): a pane title pressed then starts nothing.
 A drag that does start aims where the screen shows it, as one at rest does.
 
 Quiet: a private server, the workspace bench's hidden window and offscreen
@@ -46,7 +46,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 from dock_toggle_probe import block, prepare_beta
 
 AIM = .5

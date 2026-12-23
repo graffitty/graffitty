@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze a successful Movie Maker take into the HyperFrames composition."""
+"""Freeze a successful desktop take into the HyperFrames composition."""
 import argparse
 import html
 import json
@@ -12,7 +12,7 @@ from native_window import compose as compose_native_window
 from narration import compose as compose_narration
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("take", type=Path, help="Directory produced by videos/main-demo/recording/tiling/record.py")
+parser.add_argument("take", type=Path, help="Saved desktop take under videos/main-demo/assets/takes")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 take = args.take.resolve()

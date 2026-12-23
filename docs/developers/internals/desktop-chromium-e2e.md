@@ -30,16 +30,11 @@ contenteditable cut/paste, focus, read-only/password protection, six rapid paste
 and oversized rejection. Routine state updates now preserve clipboard failure
 messages until the next clipboard shortcut. Original failures remain retained.
 
-## Running the matrix
+## Running the scenarios
 
-Use a direct authenticated tablet connection—no ADB forwarding or authentication
-bypass. Windows needs psutil and an existing interactive principal; both hosts need
-a POSIX shell with seq for flood tests. Fresh fixture tasks are removed afterward.
-`--case` / `--backend` narrow reruns. The eight scenarios/backend are hardware,
-navigation, touch, scroll, background/resume, crash, URL-under-load, and clipboard.
-
-Evidence records binary/script/APK hashes, screenshots, logs, assertions, and cleanup.
-Physical tablet workflows do not establish desktop native-menu/IME coverage.
+Use the commands below. The recorded matrix covered eight scenarios per backend:
+hardware, navigation, touch, scroll, background/resume, crash, URL-under-load and
+clipboard.
 
 ## Recorded measurements
 
@@ -60,20 +55,15 @@ Physical tablet workflows do not establish desktop native-menu/IME coverage.
 
 ### Commands
 
-```sh
-uv run tests/chromium/test_desktop_chromium.py \
-  --platform macos --server /path/to/gft --host /path/to/host.app/Contents/MacOS/probe \
-  --shell /bin/sh --listen desktop-address:41819 --adb tablet-serial \
-  --artifacts .cache/desktop-chromium/macos
+Build the test app once, then run the matching Android scenarios:
 
-uv run tests/chromium/test_desktop_chromium.py \
-  --platform windows --ssh windows-test-host \
-  --server C:/test/gft.exe --host C:/test/cef/graffitty_chromium.exe \
-  --shell 'C:/Program Files/Git/bin/bash.exe' --listen desktop-address:41819 \
-  --python C:/test/python.exe --remote-dir C:/test/fixtures \
-  --principal-task ExistingInteractiveTestTask --adb tablet-serial \
-  --artifacts .cache/desktop-chromium/windows
+```sh
+mise run gpui:e2e:build-android
+mise run gpui:e2e android-chromium-navigation android-chromium-touch android-chromium-clipboard
 ```
+
+They use an emulator and a server on this computer. The recorded physical-tablet
+and Windows runs above came from an earlier runner.
 
 ## Evidence files
 

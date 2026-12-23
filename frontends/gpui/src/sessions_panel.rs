@@ -1,12 +1,12 @@
 //! The Sessions panel across servers: every GPUI window's connection plus the
 //! saved servers (client-core `sessions_list`), and the panel's actions routed
-//! to the window that holds each server (Godot's ModService session actions).
+//! to the window that holds each server.
 use super::*;
 use graffitty_client_core::sessions_list::{self, Attachment, Saved};
 use graffitty_client_core::transport::{self, Authentication, SavedConnection};
 use std::sync::Mutex;
 
-/// Saved servers, re-read at most once a second (Godot re-reads on change).
+/// Saved servers, re-read at most once a second.
 static SAVED: Mutex<Option<(std::time::Instant, Vec<SavedConnection>)>> = Mutex::new(None);
 
 pub(super) fn saved_servers() -> Vec<SavedConnection> {
@@ -25,7 +25,7 @@ fn forget_saved() {
     *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// The platform name Godot's server list uses for this computer.
+/// The platform name the server list uses for this computer.
 fn local_platform() -> &'static str {
     std::env::consts::OS
 }
@@ -121,6 +121,7 @@ fn parked_local_attachment<'a>(
         workspace: String::new(),
         sessions: Value::Array(sessions),
         viewer: None,
+        system_usage: Value::Null,
     })
 }
 
@@ -312,7 +313,8 @@ impl Desktop {
             connected: !self.messages.server_lost(),
             workspace: self.workspace.clone(),
             sessions: self.sessions.clone(),
-            viewer: Some(self.host_window.window_id().as_u64()),
+            viewer: (!self.background_server).then(|| self.host_window.window_id().as_u64()),
+            system_usage: self.system_usage.clone(),
         }
     }
 
@@ -326,12 +328,7 @@ impl Desktop {
 
     /// Other GPUI windows, as (handle, group, connected).
     fn other_windows(&self, cx: &App) -> Vec<(WindowHandle<Desktop>, Attachment)> {
-        cx.windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Desktop>())
-            .filter(|handle| handle.window_id() != self.host_window.window_id())
-            .filter_map(|handle| Some((handle, handle.try_read(cx)?.attachment())))
-            .collect()
+        self.other_desktops(cx).into_iter().map(|(handle, other)| (handle, other.attachment())).collect()
     }
 
     /// `SessionsList.rows` as this window sees it.
@@ -346,14 +343,11 @@ impl Desktop {
             {
                 parked_workspaces.push(workspace.as_str());
             }
-            let other_parked: Vec<String> = cx
-                .windows()
+            let other_parked: Vec<String> = self
+                .other_desktops(cx)
                 .into_iter()
-                .filter_map(|w| w.downcast::<Desktop>())
-                .filter(|handle| handle.window_id() != self.host_window.window_id())
-                .filter_map(|handle| {
-                    let other = handle.try_read(cx)?;
-                    other.can_return_home().then(|| other.local_return.as_ref().map(|(_, ws)| ws.clone()))?
+                .filter_map(|(_, other)| {
+                    (!other.background_server && other.can_return_home()).then(|| other.local_return.as_ref().map(|(_, ws)| ws.clone()))?
                 })
                 .collect();
             parked_workspaces.extend(other_parked.iter().map(String::as_str));
@@ -386,7 +380,23 @@ impl Desktop {
 
     /// The connected window holding `group`, other than this one.
     fn window_for_group(&self, group: &str, cx: &App) -> Option<WindowHandle<Desktop>> {
-        self.other_windows(cx).into_iter().find(|(_, a)| a.group == group && a.connected).map(|(h, _)| h)
+        self.other_windows(cx).into_iter()
+            .find(|(_, a)| a.group == group && a.connected && a.viewer.is_some())
+            .map(|(h, _)| h)
+    }
+
+    /// Shows the server `group` again if it is kept behind a window, then
+    /// runs `then` on it. False when it is not.
+    fn show_background_server(
+        &self,
+        group: &str,
+        then: impl FnOnce(&mut Desktop, &mut Window, &mut Context<Desktop>) -> Result<()> + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let own = crate::background_servers::find_behind(self.host_window, group, cx);
+        let Some(desktop) = own.or_else(|| crate::background_servers::find(group, cx)) else { return false };
+        cx.defer(move |cx| crate::background_servers::present(desktop, then, cx));
+        true
     }
 
     /// Restores a parked local session (`Desktop.local_return`) on this window
@@ -474,6 +484,12 @@ impl Desktop {
                 })
                 .unwrap_or(Ok(()));
         }
+        let session = target_session.clone();
+        if self.show_background_server(&target_server, move |ui, _, cx| {
+            if ui.selection_is_current(&session) { Ok(()) } else { ui.start_session_switch(session, cx) }
+        }, cx) {
+            return Ok(());
+        }
         if target_server == sessions_list::LOCAL {
             self.return_parked_local(Some(&target_session), cx);
         }
@@ -495,7 +511,7 @@ impl Desktop {
                 if let Some(handle) = self.window_for_group(&server, cx) {
                     return Some(handle.update(cx, |_, window, _| window.activate_window()));
                 }
-                if self.return_parked_local(None, cx) {
+                if self.show_background_server(&server, |_, _, _| Ok(()), cx) || self.return_parked_local(None, cx) {
                     return Some(Ok(()));
                 }
                 return Some(self.open_local_session(LocalOpen::Connect, cx));
@@ -508,7 +524,8 @@ impl Desktop {
                 .and_then(|path| transport::reorder_connections(&path, &server, target, args["before"] != false));
             forget_saved();
             if let Err(error) = result {
-                // Godot publishes "Could not reorder servers." to the panel, which shows nothing.
+                // Graffitty publishes "Could not reorder servers." to the panel, which shows
+                // nothing.
                 eprintln!("Could not reorder servers: {error:#}");
             }
             cx.notify();
@@ -517,18 +534,15 @@ impl Desktop {
         let at = win.mouse_position();
         let requested = session.clone();
         let row = mod_panel::session_row_key(&server, &session);
+        let action = name.to_owned();
         let run = move |ui: &mut Desktop, at: Point<Pixels>, cx: &mut Context<Desktop>| -> Result<()> {
-            match name {
+            match action.as_str() {
                 "SelectSession" => {
                     if ui.selection_is_current(&session) {
                         return Ok(());
                     }
                     // Like herdr's Spaces sidebar, the highlighted row is the only feedback.
-                    let result = ui.start_session_switch(session.clone(), cx);
-                    if result.is_ok() {
-                        smoke::trace_workspace(&ui.workspace, format_args!("Sessions row switch sent target={session}"));
-                    }
-                    result
+                    ui.start_session_switch(session.clone(), cx)
                 }
                 "NewSession" => ui.request(json!({"type":"session_new"})),
                 "RenameSession" => {
@@ -552,13 +566,18 @@ impl Desktop {
             return Some(run(self, at, cx));
         }
         if let Some(handle) = self.window_for_group(&server, cx) {
-            // Godot presents the window that holds the server, then acts there.
+            // Graffitty presents the window that holds the server, then acts
+            // there.
             let desktop_at = placement::desktop_window_bounds(win, cx).origin + at;
             let result = handle.update(cx, |ui, window, cx| {
                 window.activate_window();
                 run(ui, desktop_at - placement::desktop_window_bounds(window, cx).origin, cx)
             });
             return Some(result.and_then(|r| r));
+        }
+        if crate::background_servers::find(&server, cx).is_some() {
+            self.show_background_server(&server, move |ui, _, cx| run(ui, at, cx), cx);
+            return Some(Ok(()));
         }
         Some(match name {
             "NewSession" if server == sessions_list::LOCAL => self.open_local_session(LocalOpen::NewSession, cx),
@@ -618,6 +637,18 @@ impl Desktop {
     pub(super) fn connect_server(&mut self, url: String, pending: Option<PendingAction>, cx: &mut Context<Self>) -> Result<()> {
         if let Some(handle) = self.window_for_group(&url, cx) {
             return handle.update(cx, |_, window, _| window.activate_window());
+        }
+        // One that is redialing dials at once when it is shown.
+        let action = pending.clone();
+        if !matches!(action, Some(PendingAction::OpenOnDisplay { .. })) && self.show_background_server(&url, move |ui, _, cx| {
+            if ui.messages.server_lost() { ui.resume_reconnect.set(true); }
+            match action {
+                Some(PendingAction::NewSession) => ui.request(json!({"type":"session_new"})),
+                Some(PendingAction::Open(session)) if !ui.selection_is_current(&session) => ui.start_session_switch(session, cx),
+                _ => Ok(()),
+            }
+        }, cx) {
+            return Ok(());
         }
         if url.starts_with("ssh://") {
             return self.connect_ssh_server(url, pending, cx);
@@ -983,6 +1014,7 @@ mod step_session_tests {
             workspace: "$1".into(),
             sessions: json!([{"id": "$1"}]),
             viewer: Some(1),
+            system_usage: serde_json::Value::Null,
         };
         let parked = parked_local_attachment(&[remote], ["$0", "$0", "", "$2"], "macos")
             .expect("parked local sessions appear when no local window is live");
@@ -1001,6 +1033,7 @@ mod step_session_tests {
             workspace: "$0".into(),
             sessions: json!([{"id": "$0"}]),
             viewer: Some(2),
+            system_usage: serde_json::Value::Null,
         };
         assert!(parked_local_attachment(&[live_local], ["$0"], "macos").is_none());
         assert!(parked_local_attachment(&[], [""], "macos").is_none());
@@ -1120,6 +1153,7 @@ mod step_session_tests {
             workspace: "$1".into(),
             sessions: json!([{"id": "$1"}]),
             viewer: Some(1),
+            system_usage: serde_json::Value::Null,
         };
         let parked = parked_local_attachment(std::slice::from_ref(&remote), ["$0"], "macos")
             .expect("parked local attachment");

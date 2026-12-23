@@ -1,6 +1,5 @@
-//! One primary instance per desktop app role on a session server (Godot's TerminalApplication.
-//! _hand_over_launch and AgentAPI's `application.*` methods): a second launch
-//! hands its window or checkpoint restore to the running app and exits.
+//! One primary instance per desktop app role on a session server: a second launch hands its
+//! window or checkpoint restore to the running app and exits.
 use super::*;
 use graffitty_graph_protocol::application::{self, Instance, Launch, Primary};
 use graffitty_session_transport::local_json::{Listener, Stream};
@@ -638,8 +637,8 @@ pub(crate) fn installed_path(path: PathBuf) -> PathBuf {
     { path }
 }
 
-/// The app's executable, read at startup before an upgrade can replace it
-/// (Godot's executables.app).
+/// The app's executable, read at startup before an upgrade can replace
+/// it.
 static EXECUTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 pub(crate) fn remember_executable() {
     EXECUTABLE.get_or_init(|| std::env::current_exe().ok().map(installed_path));

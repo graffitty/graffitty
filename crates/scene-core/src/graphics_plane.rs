@@ -278,7 +278,7 @@ mod tests {
         let u = Vec3::new(0.01, 0.0, 0.0);
         let v = Vec3::new(0.0, -0.01, 0.0);
 
-        // Mirrors tests/workspace_layer_alignment.gd.
+        // Workspace layer alignment.
         let eye_front = Vec3::new(0.0, 0.0, 12.0);
         let zoomed = plane_projection(origin, u, v, size, eye_front, Vec2::ZERO, 0.08, 1.15, 2.0)
             .expect("zoomed lift");

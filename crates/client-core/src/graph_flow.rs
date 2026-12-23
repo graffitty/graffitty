@@ -162,7 +162,8 @@ pub struct Flow {
     initialized: bool,
     #[serde(skip)]
     known: BTreeMap<String, String>,
-    /// Godot keeps the last 256 queued event routes until transfer or rejection.
+    /// Graffitty keeps the last 256 queued event routes until transfer or
+    /// rejection.
     #[serde(skip)]
     queued: VecDeque<(String, String, u64)>,
     #[serde(skip)]

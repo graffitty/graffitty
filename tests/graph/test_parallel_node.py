@@ -1,4 +1,4 @@
-"""Real Parallel CLI + Godot graph/socket, no stdin, model, or external service.
+"""Real Parallel CLI + graph authority and socket, no stdin, model, or external service.
 Run: uv run tests/graph/test_parallel_node.py
 """
 import json
@@ -7,12 +7,14 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
+GRAPH_HOST = [sys.executable, str(ROOT / "tests/support/graph_host.py")]
 
 
 def rpc(endpoint, token, method, params):
@@ -54,8 +56,7 @@ class ParallelIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="parallel-", dir="/tmp") as folder:
             folder = Path(folder)
             with (folder / "host.log").open("w+") as host_log, (folder / "node.log").open("w+") as node_log:
-                host = subprocess.Popen(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"), "--script", "tests/jev_node_host.gd"],
-                    env={**env, "JEV_TEST_DIRECTORY": str(folder)}, stdout=host_log, stderr=host_log)
+                host = subprocess.Popen([*GRAPH_HOST, str(folder)], env=env, stdout=host_log, stderr=host_log)
                 node = None
                 try:
                     wait(lambda: (folder / "ready.json").exists())

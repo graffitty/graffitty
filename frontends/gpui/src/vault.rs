@@ -1,6 +1,6 @@
 //! The device vault: remembered server passwords (ClientAuthentication's
 //! vault) and client-side dictation keys, both under `SERVICE`
-//! (`"com.graffitty.remote"`, matching `extension/src/remote_auth.rs:271-299`).
+//! (`"com.graffitty.remote"`).
 //!
 //! Desktop uses `keyring`'s platform store. `keyring` has no iOS or Android
 //! store, so phones install their native one into `keyring-core` once:
@@ -8,7 +8,7 @@
 pub(crate) use keyring_core::Error;
 
 /// Shared credential store service for server passwords and client-side
-/// dictation keys (`ClientDictation.gd:33-43`, `extension/src/remote_auth.rs:271-299`).
+/// dictation keys.
 pub(crate) const SERVICE: &str = "com.graffitty.remote";
 
 /// ClientAuthentication.account for an SSH destination (`"ssh:<dest>"`).
@@ -369,20 +369,26 @@ pub(crate) fn delete_ssh_password(dest: &str) -> keyring_core::Result<()> {
     }
 }
 
-/// ClientDictation.gd: account name for a client-side dictation provider
+/// Account name for a client-side dictation provider
 /// (`"client-dictation-<provider>"`).
 pub(crate) fn dictation_account(provider: &str) -> String {
     format!("client-dictation-{provider}")
 }
 
-/// The client-side dictation key saved for `provider` (matching
-/// `ClientDictation.gd:33-43` and `extension/src/remote_auth.rs:271-299`).
+/// The client-side dictation key saved for `provider`.
 pub(crate) fn dictation_entry(provider: &str) -> keyring_core::Result<keyring_core::Entry> {
     service_entry(SERVICE, &dictation_account(provider))
 }
 
 fn service_entry(service: &str, account: &str) -> keyring_core::Result<keyring_core::Entry> {
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    // The windowless test app never reaches the person's saved logins.
+    #[cfg(all(any(target_os = "macos", windows), feature = "e2e"))]
+    {
+        static STORE: std::sync::Once = std::sync::Once::new();
+        STORE.call_once(|| keyring_core::set_default_store(keyring_core::mock::Store::new().expect("an in-memory store")));
+        keyring_core::Entry::new(service, account)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android", all(any(target_os = "macos", windows), feature = "e2e"))))]
     return keyring::Entry::new(service, account).map(|entry| entry.inner);
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
@@ -529,7 +535,7 @@ mod tests {
         assert_eq!(self_test_account, "graffitty-credential-store-self-test");
         let open = || store.build(SERVICE, &self_test_account, None);
 
-        // Mirrors credential_store_smoke.gd: Hangul, 4-byte emoji, accented Latin, and 32-byte hex.
+        // Credential store: Hangul, 4-byte emoji, accented Latin, and 32-byte hex.
         let password = "한글 🔑 café 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         open().unwrap().set_password(password).unwrap();
 

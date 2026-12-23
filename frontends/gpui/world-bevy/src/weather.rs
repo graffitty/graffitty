@@ -1,20 +1,20 @@
 //! Snowy Hill snow and rain weather overlay drawn via wgpu over a fresh scenery copy.
 //!
-//! Mirrors `../snowy-hill-world/world/SnowWeather.gd`, `Weather.gd`, and
-//! `snow.gdshader` using the shared constants, optics, and `KSPA` atlas decoder
-//! from [`graffitty_world_core::weather`]:
-//! - Snowy Hill snow uses the horizon-aligned `36x18x36 m` volume (`SnowWeather.gd`),
-//!   volume-scaled particle density (`3,489` flakes at default `intensity = 1.4`),
-//!   `12 s` lifetime, `[0.015, 0.045] m` world scale, `1..12 px` pinhole bounds,
-//!   back-to-front depth order (`DRAW_ORDER_VIEW_DEPTH`), thin-lens DoF with
-//!   energy conservation, focal-plane cutoff, low-energy culling, and 4-slice
-//!   prefiltered mipmapped `RGBA16Float` crystal sampling (`snow-sprites.bin` or
-//!   built-in procedural fallback).
-//! - Rain uses `Weather.gd::KINDS["rain"]` (`900 * intensity`, `26x18x14 m`).
+//! Mirrors `../snowy-hill-world/world/SnowWeather`, `Weather`, and `snow` using
+//! the shared constants, optics, and `KSPA` atlas decoder from
+//! [`graffitty_world_core::weather`]:
+//! - Snowy Hill snow uses the horizon-aligned `36x18x36 m` volume, volume-scaled
+//!   particle density (`3,489` flakes at default `intensity = 1.4`), `12 s` lifetime,
+//!   `[0.015, 0.045] m` world scale, `1..12 px` pinhole bounds, back-to-front depth
+//!   order (`DRAW_ORDER_VIEW_DEPTH`), thin-lens DoF with energy conservation,
+//!   focal-plane cutoff, low-energy culling, and 4-slice prefiltered mipmapped
+//!   `RGBA16Float` crystal sampling (`snow-sprites.bin` or built-in procedural
+//!   fallback).
+//! - Rain uses `Weather::KINDS["rain"]` (`900 * intensity`, `26x18x14 m`).
 //! - Each flake keeps the emitter pose of the 1/30 s step it spawned in
 //!   ([`EmitterHistory`]), so a flying camera leaves older flakes behind as in
-//!   Godot (`local_coords = false`). A flake finds its step from its age in
-//!   O(1); nothing scans the history.
+//!   Graffitty (`local_coords = false`). A flake finds its step from its age
+//!   in O(1); nothing scans the history.
 //! - GLES 3.0 safe (one 8,400-byte uniform buffer, one `texture_2d_array<f32>`,
 //!   zero storage buffers, zero base-instance offset).
 
@@ -65,10 +65,10 @@ struct Uniforms {
     history: [[f32; 4]; EMITTER_HISTORY],
 }
 
-/// Snowy Hill's `lighting.json` exposure, `2^-1.8`. Godot's tone mapper scales
-/// the whole 3D buffer by it, unshaded snow and rain included
-/// (`tonemap.glsl`: `color.rgb *= exposure`). The baked scenery already holds
-/// it (`tools/bake_hill.py`: `EXPOSURE`), so only weather applies it here.
+/// Snowy Hill's `lighting.json` exposure, `2^-1.8`. The tone mapper scales the
+/// whole 3D buffer by it, unshaded snow and rain included (`tonemap.glsl`:
+/// `color.rgb *= exposure`). The baked scenery already holds it
+/// (`tools/bake_hill.py`: `EXPOSURE`), so only weather applies it here.
 pub const HILL_EXPOSURE: f32 = 0.287_174_6;
 
 /// World-space orthonormal camera frame for `local_coords = false` weather projection.
@@ -117,7 +117,7 @@ const UNIFORM_SIZE: u64 = std::mem::size_of::<Uniforms>() as u64;
 const SHADER: &str = include_str!("weather.wgsl");
 
 /// Fullscreen sRGB <-> linear bridge shader used when the weather target is a
-/// non-sRGB `*Unorm` texture so snow and rain blend in linear light like Godot.
+/// non-sRGB `*Unorm` texture so snow and rain blend in linear light.
 const BRIDGE_SHADER: &str = r#"
 @group(0) @binding(0) var src_tex: texture_2d<f32>;
 
@@ -191,8 +191,8 @@ fn wrap_sym(v: f32, span: f32) -> f32 {
     (u - u.floor()) * span - 0.5 * span
 }
 
-/// The emission box for this camera (`SnowWeather.gd::follow`). Rain keeps
-/// the same level heading so its 26 m width stays across the screen.
+/// The emission box for this camera. Rain keeps the same level heading so
+/// its 26 m width stays across the screen.
 fn emitter_pose(kind: WeatherKind, camera: CameraFrame) -> EmitterPose {
     let ahead_offset = match kind {
         WeatherKind::Rain => RAIN_OFFSET_Z,
@@ -278,8 +278,8 @@ fn position_for_frame(
         let [base_x, base_y, base_z] = seed.base;
         let [vx0, vy0, vz0] = seed.velocity;
         let spawn_y = box_y + wrap_sym(base_y - box_y, box_size[1]);
-        // Weather.gd applies gravity with no drag. Match the shader's path
-        // before the small snow eddies so sorting uses the same falling height.
+        // Weather applies gravity with no drag. Match the shader's path before
+        // the small snow eddies so sorting uses the same falling height.
         let px = base_x + vx0 * t;
         let py = spawn_y + vy0 * t + 0.5 * gravity * t * t;
         let pz = base_z + vz0 * t;
@@ -297,7 +297,7 @@ fn position_for_frame(
 }
 
 /// Fills `out` with `0..count` ordered back-to-front by view depth using an
-/// O(N) 64-bin counting sort (`Weather.gd:94`, `DRAW_ORDER_VIEW_DEPTH`).
+/// O(N) 64-bin counting sort.
 fn sort_back_to_front(
     kind: WeatherKind,
     count: u32,
@@ -472,7 +472,7 @@ struct ScratchTarget {
 
 /// Linear-light blending bridge for non-sRGB `*Unorm` render targets: decodes
 /// `target` into a cached `Rgba8UnormSrgb` scratch texture, blends weather in
-/// linear light (matching Godot Forward+), then sRGB-encodes back into `target`.
+/// linear light, then sRGB-encodes back into `target`.
 struct LinearBridge {
     blit_bgl: wgpu::BindGroupLayout,
     copy_to_srgb: wgpu::RenderPipeline,
@@ -773,14 +773,14 @@ impl Weather {
         self.atlas = Some(self.upload_atlas(device, queue, atlas));
     }
 
-    /// Updates world-space camera pose and vertical FOV to match
-    /// `SnowWeather.gd::follow(cam)` and `Weather.gd` (`local_coords = false`).
+    /// Updates world-space camera pose and vertical FOV::follow(cam)` and
+    /// `Weather` (`local_coords = false`).
     pub fn set_camera(&mut self, eye: [f32; 3], target: [f32; 3], fov_y: f32) {
         self.camera = CameraFrame::from_look_at(eye, target, fov_y);
     }
 
-    /// Updates thin-lens focus distance (metres) and blur radius (framebuffer px)
-    /// to match `Weather.gd::set_lens(focus, radius)`.
+    /// Updates thin-lens focus distance (metres) and blur radius (framebuffer
+    /// px)::set_lens(focus, radius)`.
     ///
     /// When `blur_radius > 0.0`, thin-lens snow defocus is enabled (`dof_enabled = true`)
     /// and the pinhole `max_flake_pixels = 12.0` cap is lifted.
@@ -894,8 +894,8 @@ impl Weather {
             .map(|kind| (kind, particle_count(kind, intensity)))
             .filter(|&(_, count)| count > 0);
         let Some((kind, count)) = count else {
-            // `Weather.gd::set_weather` stops the emitter and restarts it with a
-            // full preprocess when weather resumes.
+            // `set_weather` stops the emitter and restarts it with a full
+            // preprocess when weather resumes.
             self.history.invalidate();
             self.history_kind = None;
             return;
@@ -1261,7 +1261,7 @@ mod tests {
             &history,
         );
         assert_eq!(rain_unorm.viewport, [800.0, 600.0, 2.0, 1.0]);
-        // Weather.gd's sRGB albedo, decoded once; the shader encodes per target.
+        // Weather's sRGB albedo, decoded once; the shader encodes per target.
         let rain_linear = [0.72, 0.80, 0.95].map(srgb_to_linear);
         assert_eq!(rain_unorm.color_mode[..3], rain_linear);
         assert_eq!(rain_unorm.color_mode[3], 0.0);
@@ -1309,12 +1309,10 @@ mod tests {
         assert_eq!(bad(-2.0), 0.0);
     }
 
-    // Godot multiplies the whole 3D buffer, unshaded weather included, by
-    // `tonemap_exposure` (Godot 4.8 `tonemap.glsl`, `color.rgb *= exposure`;
-    // Snowy Hill's `lighting.json` exposure -1.8 EV, used by both the scenery and
-    // ink environments). Over black, the exposed frame must be the unexposed
-    // one scaled by `2^-1.8` in linear light. Bgra8Unorm is the macOS wgpu
-    // surface format and takes the linear bridge.
+    // Graffitty multiplies the whole 3D buffer, unshaded weather included, by
+    // `tonemap_exposure`. Over black, the exposed frame must be the unexposed one
+    // scaled by `2^-1.8` in linear light. Bgra8Unorm is the macOS wgpu surface
+    // format and takes the linear bridge.
     #[test]
     fn headless_gpu_weather_takes_hill_exposure_in_linear_light() {
         let Some((device, queue)) = gles_limited_device() else {
@@ -1475,7 +1473,7 @@ mod tests {
         let mut weather = Weather::new(&device, format);
         weather.set_snow_atlas(&device, &queue, procedural_atlas());
 
-        // Focal plane at near clip (0.05 m) cuts off every flake behind 0.0525 m (`snow.gdshader:52`).
+        // Focal plane at near clip (0.05 m) cuts off every flake behind 0.0525 m.
         weather.set_lens(0.05, 0.0);
         let cut = render_over_scenery(
             &device, &queue, &mut weather, format, scenery, "snow", 2.0, 0.9, 1.0,
@@ -1671,7 +1669,7 @@ mod tests {
     }
 
     #[test]
-    fn steady_flight_leaves_older_snow_behind_like_godot() {
+    fn steady_flight_leaves_older_snow_behind_like_reference() {
         let camera = flight(20.0, 0.0, 30.0, 20.0);
         let still = stationary_history(WeatherKind::Snow, 20.0, camera);
         assert_eq!(share_in_current_box(&snow_in_world(&still, 20.0, camera), camera), 1.0);
@@ -1846,8 +1844,8 @@ mod tests {
             return;
         };
         // Use a realistic viewport height so Snowy Hill's framebuffer-pixel CoC
-        // (`blur_radius = 8 px`, `snow.gdshader:35`) matches real thin-lens
-        // foreground optics instead of being culled by 64px sub-pixel `lit`.
+        // matches real thin-lens foreground optics instead of being culled by
+        // 64px sub-pixel `lit`.
         const VIEW_SIZE: u32 = 512;
         let sky = [23u8, 23, 25, 255];
         let sky_bgra = [sky[2], sky[1], sky[0], sky[3]];
