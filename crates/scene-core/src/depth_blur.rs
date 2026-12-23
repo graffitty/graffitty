@@ -1,26 +1,25 @@
 //! Shared arrival-zoom and tab-transition depth blur math (`scene-core`).
 //!
-//! Single source of truth for Godot's `tab_scatter_2d.gdshader` /
-//! `TabTransition2D.gd` depth blur kernel, ramp, zoom-region mapping and
-//! separable pass parameters, shared by both GPUI Metal and GPUI wgpu.
+//! Single source of truth for the tab transition's depth blur: kernel,
+//! ramp, zoom-region mapping and separable pass parameters, shared by
+//! GPUI Metal and GPUI wgpu.
 //!
-//! Pure Rust (no GPU, GPUI or Godot dependencies).
+//! Pure Rust (no GPU or GPUI dependencies).
 
-/// Minimum blur radius (physical device pixels) where depth blur activates
-/// (`tab_scatter_2d.gdshader:25`).
+/// Minimum blur radius (physical device pixels) where depth blur
+/// activates.
 pub const DEPTH_BLUR_MIN: f32 = 0.45;
 
-/// Blur radius (physical device pixels) where the smoothstep blend reaches 1.0
-/// (`tab_scatter_2d.gdshader:51`).
+/// Blur radius (physical device pixels) where the smoothstep blend reaches
+/// 1.0.
 pub const DEPTH_BLUR_FULL: f32 = 1.25;
 
-/// Peak depth blur radius (physical device pixels) at transition phase 1.0
-/// (`TabTransition2D.gd:304`).
+/// Peak depth blur radius (physical device pixels) at transition phase
+/// 1.0.
 pub const DEPTH_BLUR_MAX: f32 = 6.0;
 
-/// Exact normalized 1D weights for Godot's 5-tap Gaussian at half-radius
-/// spacing: `exp(-3.0 * (k * 0.5)^2)` for `k in -2..=2`
-/// (`tab_scatter_2d.gdshader:14-16`).
+/// Exact normalized 1D weights for the 5-tap Gaussian at half-radius
+/// spacing: `exp(-3.0 * (k * 0.5)^2)` for `k in -2..=2`.
 pub const NEAR_WEIGHT: f32 = 0.2310643640;
 pub const FAR_WEIGHT: f32 = 0.0243540048;
 pub const CENTER_WEIGHT: f32 = 1.0 - 2.0 * (NEAR_WEIGHT + FAR_WEIGHT);
@@ -46,8 +45,8 @@ pub fn depth_blur_active(blur: f32) -> bool {
     blur.is_finite() && blur > DEPTH_BLUR_MIN
 }
 
-/// Godot's `smoothstep(0.45, 1.25, depth_blur)` blend factor between sharp
-/// source and blurred result (`tab_scatter_2d.gdshader:51`).
+/// `smoothstep(0.45, 1.25, depth_blur)` blend factor between sharp source
+/// and blurred result.
 pub fn depth_blur_mix(blur: f32) -> f32 {
     if !depth_blur_active(blur) {
         return 0.0;
@@ -56,7 +55,7 @@ pub fn depth_blur_mix(blur: f32) -> f32 {
 }
 
 /// Transition depth blur radius (physical device pixels) for a transition
-/// phase in `[0, 1]` (`TabTransition2D.gd:304`).
+/// phase in `[0, 1]`.
 pub fn depth_blur_radius(phase: f32, dof_enabled: bool) -> f32 {
     if !dof_enabled || !phase.is_finite() {
         return 0.0;
@@ -89,9 +88,9 @@ pub fn zoom_source_region(
 /// (`0 <= x0 <= x1 <= out_w`, `0 <= y0 <= y1 <= out_h`).
 pub type RasterRect = [u32; 4];
 
-/// Full-resolution 2-pass separable Gaussian blur parameters matching Godot's
-/// `tab_scatter_2d.gdshader` (`dFdx(UV) * depth_blur` physical screen pixels
-/// and `mix(sharp, sum, smoothstep(0.45, 1.25, depth_blur))`).
+/// Full-resolution 2-pass separable Gaussian blur parameters matching
+/// `tab_scatter_2d` (`dFdx(UV) * depth_blur` physical screen pixels and
+/// `mix(sharp, sum, smoothstep(0.45, 1.25, depth_blur))`).
 ///
 /// Each pass uniform block is [`PassUniforms`] (64 bytes, 16-byte aligned):
 /// - `[0]`: `region` (`[x, y, w, h]` in source texels)
@@ -99,9 +98,10 @@ pub type RasterRect = [u32; 4];
 /// - `[2]`: `blend` (`[mix_factor, 0.0, 0.0, 0.0]`)
 /// - `[3]`: `clip` (`[x0, y0, x1, y1]` in source texels): the sheet. Taps
 ///   outside it read zero, taps inside clamp to its edge texels, and output
-///   pixels whose own sample falls outside it stay transparent. Godot draws
-///   each panel as its own quad, so nothing beside the sheet (another layer's
-///   ink in the capture) can bleed in and no blur halo spreads past its edge.
+///   pixels whose own sample falls outside it stay transparent. Graffitty
+///   draws each panel as its own quad, so nothing beside the sheet (another
+///   layer's ink in the capture) can bleed in and no blur halo spreads past
+///   its edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthBlurPlan {
     pub pass_size: [u32; 2],
@@ -186,10 +186,9 @@ pub fn sharp_pass(source_bounds: [f32; 4], region: [f32; 4], output_size: [u32; 
 
 impl DepthBlurPlan {
     /// Builds a full-resolution separable plan for `region` (zoomed source
-    /// texels `[zx, zy, zw, zh]`) drawn from workspace `source_bounds`
-    /// (`[bx, by, bw, bh]` in source device texels) into `output_size`
-    /// (physical device pixels) at `blur_device_px` (physical device pixels on
-    /// screen, matching Godot's `depth_blur`).
+    /// texels `[zx, zy, zw, zh]`) drawn from workspace `source_bounds` (`[bx,
+    /// by, bw, bh]` in source device texels) into `output_size` (physical
+    /// device pixels) at `blur_device_px`.
     ///
     /// Pass 1 zooms + blurs horizontally while preserving source rows 1:1
     /// (`source_bounds.y..source_bounds.y + source_bounds.h`). Pass 2 zooms +
@@ -258,12 +257,11 @@ impl DepthBlurPlan {
     }
 }
 
-/// Largest per-pixel ink circle of confusion, pixels (`InkDepthOfField.gd`
-/// `MAX_RADIUS`).
+/// Largest per-pixel ink circle of confusion, pixels.
 pub const INK_MAX_RADIUS: f32 = 24.0;
 
 /// Separable band radii, pixels; bands from [`INK_FIRST_WIDE_BAND`] filter at
-/// half resolution (`InkDepthOfField.gd` `BAND_RADII`).
+/// half resolution.
 pub const INK_BAND_RADII: [f32; 5] = [0.0, 3.0, 6.0, 12.0, 24.0];
 pub const INK_FIRST_WIDE_BAND: usize = 3;
 
@@ -280,11 +278,11 @@ pub struct InkLens {
 
 impl InkLens {
     /// This lens on a raster `scale` times the screen's pixels, such as a
-    /// capped mobile flight target stretched back to the screen. Godot's
+    /// capped mobile flight target stretched back to the screen.
     /// TransitionInk blurs at native size, so the pixel terms shrink with
     /// the raster and the on-screen blur stays put:
-    /// `ink_coc(lens.at_raster_scale(s), d) == s * ink_coc(lens, d)`.
-    /// A native or larger raster keeps the lens.
+    /// `ink_coc(lens.at_raster_scale(s), d) == s * ink_coc(lens, d)`. A
+    /// native or larger raster keeps the lens.
     pub fn at_raster_scale(self, scale: f32) -> Self {
         if !(scale > 0.0 && scale < 1.0) {
             return self;
@@ -343,8 +341,8 @@ pub fn transition_lens(
     InkLens { focus, radius, depth_range, limit, minimum }
 }
 
-/// The ink circle of confusion, pixels, at view depth `depth` (the radius
-/// pass of `InkDepthOfField.gd`). Zero-alpha pixels take none.
+/// The ink circle of confusion, pixels, at view depth `depth`. Zero-alpha
+/// pixels take none.
 pub fn ink_coc(lens: InkLens, depth: f32) -> f32 {
     let d = depth.max(0.001);
     let coc = (1.0 - lens.focus / d).abs() * lens.radius / lens.depth_range.max(0.001);
@@ -385,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn transition_lens_follows_godots_choice() {
+    fn transition_lens_follows_references_choice() {
         let off = transition_lens(false, 10.0, 8.0, 0.05, 24.0, 0.5, false, None);
         assert_eq!((off.radius, off.limit, off.minimum), (0.0, 0.0, 0.0));
         assert_eq!(ink_coc(off, 0.5), 0.0, "no blur with camera.dof off");
@@ -411,7 +409,7 @@ mod tests {
         assert_eq!(ink_coc(InkLens { limit: 6.0, ..lens }, 0.05), 6.0);
     }
 
-    /// A capped raster keeps Godot's native on-screen blur: every CoC,
+    /// A capped raster keeps the native on-screen blur: every CoC,
     /// floor and clamp included, scales with the raster.
     #[test]
     fn a_scaled_raster_keeps_the_on_screen_blur() {
@@ -466,10 +464,10 @@ mod tests {
         top * (1.0 - ty) + bot * ty
     }
 
-    /// Exact CPU mirror of Godot `tab_scatter_2d.gdshader` 5x5 blur + mix for
-    /// one panel texture `src`. Godot shades only fragments on the panel's own
-    /// quad; everything beside it stays transparent.
-    fn godot_reference_2d(
+    /// Exact CPU mirror of `tab_scatter_2d` 5x5 blur + mix for one panel
+    /// texture `src`. Graffitty shades only fragments on the panel's own quad;
+    /// everything beside it stays transparent.
+    fn reference_2d(
         src: &[f32],
         src_size: [usize; 2],
         region: [f32; 4],
@@ -596,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn gaussian_weights_match_godot_tab_scatter_2d() {
+    fn gaussian_weights_match_reference_tab_scatter_2d() {
         let raw: [f64; 5] = [-1.0_f64, -0.5, 0.0, 0.5, 1.0].map(|u| (-3.0 * u * u).exp());
         let total: f64 = raw.iter().sum();
         for (got, want) in GAUSSIAN_5_WEIGHTS.iter().zip(raw.map(|v| (v / total) as f32)) {
@@ -607,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn depth_blur_threshold_ramp_and_radius_match_godot() {
+    fn depth_blur_threshold_ramp_and_radius_match_reference() {
         assert!(!depth_blur_active(0.0));
         assert!(!depth_blur_active(0.45));
         assert!(depth_blur_active(0.46));
@@ -641,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn separable_plan_matches_godot_edge_width_across_radii_ratios_and_phases() {
+    fn separable_plan_matches_reference_edge_width_across_radii_ratios_and_phases() {
         let w = 128usize;
         let h = 32usize;
         for edge_x in [64usize, 65usize] {
@@ -655,7 +653,7 @@ mod tests {
             for ratio in [0.5_f32, 0.75, 1.0, 1.5] {
                 let region = zoom_source_region(bounds, [w as f32 * 0.5, h as f32 * 0.5], ratio, 1.0);
                 for blur in [0.5_f32, 0.85, 1.25, 2.0, 6.0, 12.0] {
-                    let g = godot_reference_2d(&src, [w, h], region, [w, h], blur);
+                    let g = reference_2d(&src, [w, h], region, [w, h], blur);
                     let s = separable_plan_2d(&src, [w, h], bounds, region, [w, h], blur);
                     let mid = h / 2;
                     let g_row = &g[mid * w..(mid + 1) * w];
@@ -680,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn separable_plan_matches_godot_on_2d_box_corner_and_boundary() {
+    fn separable_plan_matches_reference_on_2d_box_corner_and_boundary() {
         let w = 64usize;
         let h = 64usize;
         let mut src = vec![0.0_f32; w * h];
@@ -693,7 +691,7 @@ mod tests {
         for ratio in [0.5_f32, 1.0, 1.5] {
             let region = zoom_source_region(bounds, [w as f32 * 0.5, h as f32 * 0.5], ratio, 1.0);
             for blur in [0.65_f32, 0.85, 1.05, 1.25, 2.0, 6.0, 12.0] {
-                let g = godot_reference_2d(&src, [w, h], region, [w, h], blur);
+                let g = reference_2d(&src, [w, h], region, [w, h], blur);
                 let s = separable_plan_2d(&src, [w, h], bounds, region, [w, h], blur);
                 let max_e = g.iter().zip(&s).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
                 if blur >= DEPTH_BLUR_FULL {
@@ -709,7 +707,7 @@ mod tests {
             }
         }
         // Boundary transparency (clamp-to-zero outside [0,1]): bottom-right corner fades cleanly.
-        let g_edge = godot_reference_2d(&src, [w, h], bounds, [w, h], 6.0);
+        let g_edge = reference_2d(&src, [w, h], bounds, [w, h], 6.0);
         let s_edge = separable_plan_2d(&src, [w, h], bounds, bounds, [w, h], 6.0);
         let corner_diff = (g_edge[w * h - 1] - s_edge[w * h - 1]).abs();
         assert!(corner_diff < 1e-5, "boundary clamp-to-zero diff {corner_diff}");
@@ -734,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn offset_sheet_ignores_poison_beside_it_and_matches_the_godot_panel() {
+    fn offset_sheet_ignores_poison_beside_it_and_matches_the_reference_panel() {
         let size = [160usize, 96];
         let sheet = [24usize, 16, 96, 48];
         let bounds = sheet.map(|v| v as f32);
@@ -751,7 +749,7 @@ mod tests {
                     let a = separable_plan_2d(&bright, size, bounds, region, out, blur);
                     let b = separable_plan_2d(&dark, size, bounds, region, out, blur);
                     assert_eq!(a, b, "center={center:?} ratio={ratio} blur={blur}: poison beside the sheet leaked");
-                    let g = godot_reference_2d(&panel, out, panel_region, out, blur);
+                    let g = reference_2d(&panel, out, panel_region, out, blur);
                     // Every sample and tap must sit clear of the sheet edge: an exact tie
                     // rounds differently in panel and capture coordinates (by 1 ulp), so
                     // the comparison would test float rounding, not the kernel. Ties are
@@ -772,7 +770,7 @@ mod tests {
                     let limit = if depth_blur_active(blur) && blur < DEPTH_BLUR_FULL { 2.5 / 255.0 } else { 1e-5 };
                     assert!(
                         max_e <= limit,
-                        "center={center:?} ratio={ratio} blur={blur}: {:.3}/255 from the Godot panel",
+                        "center={center:?} ratio={ratio} blur={blur}: {:.3}/255 from the reference panel",
                         max_e * 255.0
                     );
                 }
@@ -821,9 +819,10 @@ mod tests {
         assert_eq!(sharp[3], [24.0, 16.0, 120.0, 64.0]);
     }
 
-    /// Godot keeps a tap exactly on its panel's edge (`lessThanEqual(uv, 1.0)`)
-    /// and reads the edge texel there; the passes do the same at the sheet edge
-    /// and read zero just past it, whatever the capture holds beside the sheet.
+    /// Graffitty keeps a tap exactly on its panel's edge (`lessThanEqual(uv,
+    /// 1.0)`) and reads the edge texel there; the passes do the same at the
+    /// sheet edge and read zero just past it, whatever the capture holds beside
+    /// the sheet.
     #[test]
     fn ties_on_the_sheet_edge_read_the_edge_texel() {
         let size = [160usize, 96];
@@ -841,18 +840,18 @@ mod tests {
             (clip[2], clip[3], edge(95, 47)),
         ] {
             assert_eq!(tap(&capture, w, h, clip, x, y), want, "tie at ({x}, {y})");
-            assert_eq!(godot_tap(&panel, sheet[2], sheet[3], x - clip[0], y - clip[1]), want, "Godot tie at ({x}, {y})");
+            assert_eq!(reference_tap(&panel, sheet[2], sheet[3], x - clip[0], y - clip[1]), want, "reference tie at ({x}, {y})");
         }
         for (x, y) in [(clip[0] - 1e-3, 30.5), (clip[2] + 1e-3, 30.5), (60.5, clip[1] - 1e-3), (60.5, clip[3] + 1e-3)] {
             assert_eq!(tap(&capture, w, h, clip, x, y), 0.0, "just past the edge at ({x}, {y})");
         }
     }
 
-    /// Godot's panel reference with every geometrically tied sample and tap (within
+    /// The panel reference with every geometrically tied sample and tap (within
     /// `TIE` of the panel edge) decided one way: `include` reads the edge texel,
     /// otherwise it reads zero (a tied pixel stays transparent). Ink is never
     /// negative, so any mix of tie outcomes lies between the two.
-    fn godot_tie_bound_2d(panel: &[f32], size: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> Vec<f32> {
+    fn reference_tie_bound_2d(panel: &[f32], size: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> Vec<f32> {
         const TIE: f32 = 1e-3;
         let [w, h] = size;
         let (wf, hf) = (w as f32, h as f32);
@@ -893,10 +892,10 @@ mod tests {
 
     /// The anchor that first exposed ties: at [20, 10] samples and taps land
     /// exactly on the sheet edge (ratio 0.75 blur 0.3 ties a pixel's own sample,
-    /// blur 6 ties a tap). Exact Godot parity is not claimed there: panel and
+    /// blur 6 ties a tap). Exact Graffitty parity is not claimed there: panel and
     /// capture frames round a tie by 1 ulp apiece. Required instead: the result
-    /// ignores what lies beside the sheet, and stays between Godot with every tie
-    /// read as zero and Godot with every tie read as the edge texel.
+    /// ignores what lies beside the sheet, and stays between Graffitty with every
+    /// tie read as zero and Graffitty with every tie read as the edge texel.
     #[test]
     fn tied_anchor_ignores_poison_and_stays_within_the_tie_bounds() {
         let size = [160usize, 96];
@@ -916,8 +915,8 @@ mod tests {
                 let a = separable_plan_2d(&bright, size, bounds, region, out, blur);
                 let b = separable_plan_2d(&dark, size, bounds, region, out, blur);
                 assert_eq!(a, b, "{case}: poison beside the sheet leaked");
-                let lo = godot_tie_bound_2d(&panel, out, panel_region, blur, false);
-                let hi = godot_tie_bound_2d(&panel, out, panel_region, blur, true);
+                let lo = reference_tie_bound_2d(&panel, out, panel_region, blur, false);
+                let hi = reference_tie_bound_2d(&panel, out, panel_region, blur, true);
                 if lo != hi {
                     tied_cases.push((ratio, blur));
                 }
@@ -940,8 +939,8 @@ mod tests {
         }
     }
 
-    /// `tab_scatter_2d.gdshader`'s tap on one panel texture: inclusive bounds.
-    fn godot_tap(panel: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
+    /// `tab_scatter_2d`'s tap on one panel texture: inclusive bounds.
+    fn reference_tap(panel: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
         sample_2d(panel, w, h, x, y)
     }
 

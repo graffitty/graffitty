@@ -2,9 +2,9 @@
 //! the server for one (the server names it); a refusal shows "Could not
 //! create session" with Retry and Cancel (RemoteClient._create_remote_session).
 //!
-//! On a phone the home screen owns its servers, as Godot's federated views:
-//! signing in to an empty server creates nothing. Only Touch to start or
-//! Connect all asks for the first session (RemoteManager._open_workspace).
+//! On a phone the home screen owns its servers: signing in to an empty
+//! server creates nothing. Only Touch to start or Connect all asks for the
+//! first session (RemoteManager._open_workspace).
 use super::*;
 
 /// The phone's home screen manages every server window.
@@ -300,15 +300,6 @@ impl Desktop {
                 .child(div().whitespace_normal().child(self.label("Could not create session.")))
                 .child(
                     chrome::actions()
-                        .when(cx.has_global::<crate::smoke::RefusalButtons>(), |row| {
-                            row.on_children_prepainted(|children, _, cx| {
-                                if let ([cancel, retry], Some(probe)) =
-                                    (children.as_slice(), cx.try_global::<crate::smoke::RefusalButtons>())
-                                {
-                                    probe.actions.set(Some([retry.center(), cancel.center()]));
-                                }
-                            })
-                        })
                         .child(
                             chrome::button_scaled("empty-session-cancel", self.label("Cancel"), true, false, scale)
                                 .on_click(cx.listener(|ui, _, _, cx| ui.cancel_empty_session(cx))),

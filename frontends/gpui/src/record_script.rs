@@ -1,6 +1,6 @@
 //! Bounded, data-only scripted capture for GPUI desktop recordings.
 //!
-//! Unlike Godot's `RecordScript.gd` (which loaded arbitrary GDScript under
+//! Unlike `RecordScript` (which loaded arbitrary script under
 //! `--write-movie`), Graffitty never executes external scripts or shell
 //! commands. Instead, a recording launch pairs two explicit CLI flags:
 //!

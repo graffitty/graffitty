@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-/// One attached connection, as Godot's RemoteConnection.
+/// One attached connection.
 pub trait Link {
     /// An owner action (`request_action`): the reply, or the server's error.
     fn action(&mut self, request: Value) -> Result<Value>;
@@ -35,7 +35,7 @@ pub trait Owner {
     fn attach(&mut self, workspace: &str, capabilities: Map<String, Value>) -> Result<Self::Link>;
 }
 
-/// Godot's `prepare_startup` check: version 1, and every window lists its
+/// `prepare_startup` check: version 1, and every window lists its
 /// chromiums.
 fn valid(document: &Value) -> bool {
     document["version"] == 1
@@ -227,13 +227,13 @@ struct Import<'a> {
     tabs: BTreeMap<u64, u64>,
 }
 
-/// Godot's _checked: an owner action whose error is the import's failure.
+/// The _checked: an owner action whose error is the import's failure.
 fn checked(link: &mut impl Link, request: Value) -> Result<Value> {
     link.action(request)
 }
 
 fn sync(link: &mut impl Link) {
-    // Godot's _checked: a failed sync is logged, not fatal.
+    // The _checked: a failed sync is logged, not fatal.
     if let Err(error) = checked(link, json!({"type": "sync"})) {
         eprintln!("Checkpoint import: {error}");
     }
@@ -255,7 +255,7 @@ impl Import<'_> {
             .with_context(|| format!("Checkpoint pane {key} was not restored"))
     }
 
-    /// Godot's per-pane setup: its pinned title and font size.
+    /// The per-pane setup: its pinned title and font size.
     fn present(&self, link: &mut impl Link, restored: u64, pane: &Value) {
         let _ = link.rpc(restored, "window.set_title", json!({"title": text(&pane["title"])}));
         if let Some(size) = id(&pane["font_size"]) {
@@ -359,15 +359,21 @@ impl Import<'_> {
                 let Some(&lead) = placed.first() else { continue };
                 let tab = first.tab_of(lead).context("A restored pane has no tab")?;
                 self.tabs.insert(id(&original["id"]).context("Checkpoint tab has no ID")?, tab);
+                let mut moved = false;
                 for &target in &placed[1..] {
                     if first.tab_of(target) == Some(tab) {
                         continue;
                     }
+                    moved = true;
                     checked(&mut first, json!({"type": "regroup", "pane": pane_id::address(target), "tab": tab}))?;
                 }
-                sync(&mut first);
-                sync(&mut first);
-                if list(&saved["chromiums"]).is_empty() {
+                // A sync brings the whole session: only after a move, or when
+                // the server's layout changed since the last reply.
+                if moved { sync(&mut first); }
+                if list(&saved["chromiums"]).is_empty()
+                    && self.complete_tab(&mut first, lead, saved, original).is_err()
+                {
+                    sync(&mut first);
                     self.complete_tab(&mut first, lead, saved, original)?;
                 }
             }
@@ -412,6 +418,15 @@ impl Import<'_> {
                 let result = checked(&mut first, json!({"type":"session_rename","name":session,"new_name":name}));
                 if let Err(error) = result {
                     eprintln!("Restored {session} with automatic name: {error}");
+                }
+            }
+        }
+        // Lets a later restore of the same checkpoint find these sessions.
+        if let Some(checkpoint) = document["source"].as_str() {
+            for (window, session) in sessions.iter().enumerate() {
+                let origin = json!({"checkpoint": checkpoint, "window": window});
+                if let Err(error) = checked(&mut first, json!({"type":"session_origin","name":session,"origin":origin})) {
+                    eprintln!("Restored {session} without its checkpoint's name: {error}");
                 }
             }
         }
@@ -580,8 +595,8 @@ fn split_session(link: &mut impl Link, tabs: &[u64]) -> Option<String> {
     session.filter(|s| !s.is_empty())
 }
 
-/// Restores `document` through `owner`; the receipt Godot wrote: `ok`, and
-/// either `panes`, `tabs` and `sessions` or `error`.
+/// Restores `document` through `owner`; the receipt Graffitty wrote: `ok`,
+/// and either `panes`, `tabs` and `sessions` or `error`.
 pub fn restore<O: Owner>(owner: &mut O, document: &Value) -> Value {
     if !valid(document) {
         return json!({"ok": false, "error": "Invalid checkpoint"});
@@ -625,7 +640,10 @@ impl Owner for StartupServer<'_> {
 }
 
 impl ServerLink {
-    fn from_connection(connection: Connection) -> Result<Self> {
+    fn from_connection(mut connection: Connection) -> Result<Self> {
+        // Every new pane brings the whole topology. Otherwise a large one
+        // arrives 8 KiB per poll, and each request waits for it.
+        connection.client.relay_reads()?;
         let mut link = ServerLink { connection, panes: Vec::new(), revision: 0, workspace: String::new() };
         let events = link.connection.client.poll()?;
         for event in events {
@@ -643,7 +661,7 @@ pub struct ServerLink {
     workspace: String,
 }
 
-/// Godot's request_action and remote_call wait 10 s.
+/// request_action and remote_call wait 10 s.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 impl ServerLink {

@@ -1,8 +1,7 @@
-//! Compact agent and session panels use the same geometry and platform art as the Godot mods.
+//! Compact agent and session panels use the same geometry and platform art.
 use super::*;
 
 mod bands;
-pub(super) mod capture_replay;
 mod inline;
 use graffitty_scene_core::dock_layout::{edge_reach, header_right_padding, stack_divider_reach};
 use bands::{
@@ -11,7 +10,7 @@ use bands::{
 
 pub(super) const SESSIONS: usize = 1;
 pub(super) const NOTIFICATIONS: usize = 4;
-/// Godot's MessagesWindow: shown while there are messages to read.
+/// MessagesWindow: shown while there are messages to read.
 pub(super) const MESSAGES: usize = 5;
 /// MessagesWindow's preferred height in a band.
 const MESSAGES_HEIGHT: f32 = 180.;
@@ -162,7 +161,7 @@ fn paint_left_fringe(origin: Point<Pixels>, width: f32, height: f32, win: &mut W
     let radius = DOCK_RADIUS.min(width * 0.5).min(height * 0.5);
     let straight = height - 2. * radius;
     if width > 0. && straight > 0. {
-        // One physical pixel against the shell, as Godot's.
+        // One physical pixel against the shell.
         let pixel = 1. / win.scale_factor();
         let start = origin + point(px(-pixel), px(radius));
         let fringe = Bounds::new(start, size(px(pixel), px(straight)));
@@ -187,30 +186,30 @@ pub(super) fn rounded_surface(
 }
 
 #[derive(rust_embed::Embed)]
-#[folder = "../godot/project/scenes/icons/"]
+#[folder = "icons/"]
 #[include = "*.svg"]
 #[include = "*.png"]
 #[include = "*.webp"]
 struct SceneIcons;
 
 #[derive(rust_embed::Embed)]
-#[folder = "../godot/project/mods/icons/"]
+#[folder = "mods/icons/"]
 #[include = "*.svg"]
 struct ModIcons;
 
 #[derive(rust_embed::Embed)]
-#[folder = "../godot/project/assets/icons/"]
+#[folder = "../../assets/icons/"]
 #[include = "*.svg"]
 #[include = "*.png"]
 struct AssetIcons;
 
 pub struct Icons;
 const PLATFORM: &[u8] = if cfg!(target_os = "macos") {
-    include_bytes!("../../godot/project/scenes/icons/os-macos.svg")
+    include_bytes!("../icons/os-macos.svg")
 } else if cfg!(windows) {
-    include_bytes!("../../godot/project/scenes/icons/os-windows.svg")
+    include_bytes!("../icons/os-windows.svg")
 } else {
-    include_bytes!("../../godot/project/scenes/icons/os-linux.svg")
+    include_bytes!("../icons/os-linux.svg")
 };
 
 impl AssetSource for Icons {
@@ -301,9 +300,8 @@ pub(super) enum PressButton {
     DismissMessages,
 }
 
-/// A finger holding a [`PressButton`]: it shows pressed as Godot's `pressed`
-/// style does. A close button turns red with a white glyph; an action button
-/// takes its hover look.
+/// A finger holding a [`PressButton`]: it shows pressed. A close button
+/// turns red with a white glyph; an action button takes its hover look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ButtonPress {
     pub button: PressButton,
@@ -393,8 +391,7 @@ enum Drag {
     /// ([`dragged_width`]), as a finger's does.
     Width { side: usize, before: f32, origin: Point<Pixels>, shown: f32 },
     /// A panel, where the press began, whether a click without movement folds
-    /// it (Godot's header does; a compact band's body does not), and the
-    /// owning touch contact when started by finger.
+    /// it, and the owning touch contact when started by finger.
     Panel(usize, Point<Pixels>, bool, Option<TouchId>),
     /// The mouse moves or resizes an in-window floating panel
     /// (`DockLayout::grab`).
@@ -446,7 +443,7 @@ struct SavedPanel {
     folded: bool,
     #[serde(default)]
     floating: Option<[f32; 4]>,
-    /// Its magnification (Godot's PanelWindow.panel_scale).
+    /// Its magnification.
     #[serde(default = "natural")]
     scale: f32,
     /// Where it was docked when closed ([`Closed`]).
@@ -513,12 +510,12 @@ fn persistence_key(name: &str) -> String {
     }
 }
 
-/// Godot's PanelWindow.SCALE_STEP and ListDockSpace.MIN_SCALE / MAX_SCALE.
+/// PanelWindow.SCALE_STEP and ListDockSpace.MIN_SCALE / MAX_SCALE.
 const SCALE_STEP: f32 = 0.1;
 const MIN_SCALE: f32 = 0.5;
 const MAX_SCALE: f32 = 3.0;
-/// Godot's ListDockSpace.COLLAPSED_WIDTH: a folded sidebar's rail is as
-/// narrow as a drag can make it.
+/// ListDockSpace.COLLAPSED_WIDTH: a folded sidebar's rail is as narrow
+/// as a drag can make it.
 const COLLAPSED: f32 = bands::COLLAPSED_WIDTH;
 
 /// DockableListPanel.apply_scale: the title row's height at a magnification.
@@ -526,8 +523,8 @@ fn header_height(scale: f32) -> f32 {
     (20. * scale).round()
 }
 
-/// Godot's PanelWindow.zoom_step: +1 larger, -1 smaller, 0 natural size;
-/// clamped and snapped to hundredths.
+/// PanelWindow.zoom_step: +1 larger, -1 smaller, 0 natural size; clamped
+/// and snapped to hundredths.
 pub(super) fn zoom_scale(scale: f32, direction: i32) -> f32 {
     let next = if direction == 0 { 1. } else { scale + SCALE_STEP * direction as f32 };
     (next.clamp(MIN_SCALE, MAX_SCALE) * 100.).round() / 100.
@@ -535,9 +532,9 @@ pub(super) fn zoom_scale(scale: f32, direction: i32) -> f32 {
 
 struct Detached {
     /// Its own window, or `None` drawn inside the workspace window: the
-    /// touch profile, where a window covers the whole screen (Godot's
-    /// embedded DockableWindow). The bounds are then in the body's points,
-    /// below the tab bar; otherwise on the desktop.
+    /// touch profile, where a window covers the whole screen. The bounds
+    /// are then in the body's points, below the tab bar; otherwise on the
+    /// desktop.
     window: Option<WindowHandle<FloatingPanel>>,
     home: usize,
     bounds: Rc<std::cell::Cell<[f32; 4]>>,
@@ -596,11 +593,10 @@ pub struct DockLayout {
     band_rows: [Vec<f32>; 2],
     drag: Option<Drag>,
     /// The columns as they were when a panel drag began. While it moves, the
-    /// dock shows the panel in the slot a drop would give it, as Godot does.
+    /// dock shows the panel in the slot a drop would give it.
     settled: Option<Placement>,
-    /// The floating panel window our pointer loop is moving, as Godot's
-    /// DockableWindow._mac_drag_frame: it previews the dock slot under the
-    /// pointer and docks there on release.
+    /// The floating panel window our pointer loop is moving: it previews
+    /// the dock slot under the pointer and docks there on release.
     moving: Option<FloatingMove>,
     /// Another `Desktop` window currently previewing a floating panel dragged
     /// from this window (`DockableListPanel.preview_space` across windows).
@@ -614,7 +610,8 @@ pub struct DockLayout {
     /// messages and notifications panels keep their own close.
     closed_floating: Vec<bool>,
     /// Where the messages panel goes when it next opens: its side, and its
-    /// window bounds when it was floating. Godot docks it at the bottom.
+    /// window bounds when it was floating. Graffitty docks it at the
+    /// bottom.
     closed_messages: (usize, Option<[f32; 4]>),
     pub hidden: bool,
     /// ListDockSpace.compact_keyboard_bands: a landscape keyboard hides the
@@ -625,7 +622,7 @@ pub struct DockLayout {
     status_moved: bool,
     pub status_height: f32,
     /// The touch profile: floating panels stay in the workspace window and
-    /// empty edges take a drop 56 points out (Godot's touch_controls).
+    /// empty edges take a drop 56 points out.
     touch: bool,
     /// The in-window floating panel a finger or the mouse moves or resizes.
     grab: Option<inline::Grab>,
@@ -661,9 +658,9 @@ impl SlideStart {
     }
 }
 
-/// Godot's DockVisibilityTransition, on the shared `motion::DockSlide`
-/// path: showing and hiding both ease in and out over a bounded time,
-/// every edge by the same fraction.
+/// DockVisibilityTransition, on the shared `motion::DockSlide` path:
+/// showing and hiding both ease in and out over a bounded time, every
+/// edge by the same fraction.
 pub struct Slide {
     pub hidden: bool,
     start: SlideStart,
@@ -720,8 +717,8 @@ impl Slide {
             last: Default::default(),
         }
     }
-    /// Godot's `play_to`: one sidebar folds to its rail or unfolds. `from`:
-    /// the reservation the workspace is laid out for now.
+    /// `play_to`: one sidebar folds to its rail or unfolds. `from`: the
+    /// reservation the workspace is laid out for now.
     pub fn fold(
         start: SlideStart,
         from: [f32; 4],
@@ -808,7 +805,8 @@ impl Slide {
         }
         if self.began.as_ref().is_none_or(|(_, s, _, _)| *s != shown) {
             if self.began.is_some() {
-                // The window resized mid-slide; Godot ends the slide there.
+                // The window resized mid-slide; Graffitty ends the slide
+                // there.
                 return None;
             }
             self.began = Some((now, shown, DockSlide::new(start, target), SlideClock::new(0.)));
@@ -890,6 +888,16 @@ impl DockLayout {
         let recorded = self.opening.remove(&panel).is_some_and(|o| o.recorded);
         self.opening_owed |= opened != recorded;
         self.opening.is_empty() && std::mem::take(&mut self.opening_owed)
+    }
+
+    /// Closes the floating panels' windows. The saved docks open them again.
+    pub(super) fn close_windows(&mut self, cx: &mut App) {
+        let windows: Vec<_> = self.floating.iter_mut().filter_map(|f| f.take()?.window).collect();
+        cx.defer(move |cx| {
+            for window in windows {
+                let _ = window.update(cx, |_, win, _| win.remove_window());
+            }
+        });
     }
 
     /// Ends `panel`'s floating, remembering its rect for the next float.
@@ -1146,6 +1154,12 @@ impl DockLayout {
     /// content until its repaint (`sync_main_size`). The mouse counts too:
     /// otherwise every move resized the terminals before the last reflow
     /// landed, and a TUI flashed blank rows and gaps.
+    /// A finger or the mouse drags a dock's edge or a divider in it.
+    pub(super) fn resizing(&self) -> bool {
+        self.width_touch.is_some()
+            || matches!(self.drag, Some(Drag::Width { .. } | Drag::Row { .. } | Drag::Divider { .. }))
+    }
+
     pub(super) fn dragging_sidebar_width(&self) -> bool {
         matches!(self.drag, Some(Drag::Width { side: 0 | 1, .. }))
             || matches!(self.width_touch, Some(HandleTouch {
@@ -1348,8 +1362,8 @@ impl DockLayout {
     }
 
     /// Lays out the settled docks with `panel` in `slot`, or as they were.
-    /// A sidebar it opens shows at its last expanded width, as in Godot.
-    /// Returns whether anything changed.
+    /// A sidebar it opens shows at its last expanded width. Returns
+    /// whether anything changed.
     fn show_slot(&mut self, panel: usize, slot: Option<Slot>, settled: &Placement) -> bool {
         let next = preview(settled, self.expanded, panel, slot);
         let changed = next != self.placement();
@@ -1524,7 +1538,7 @@ impl DockLayout {
             && (self.floating[panel].is_some() || self.settled.as_ref().is_some_and(|p| !p.columns.iter().any(|c| c.contains(&panel))))
     }
 
-    /// Godot's ListDockSpace.side_scale: the largest magnification in a column.
+    /// ListDockSpace.side_scale: the largest magnification in a column.
     pub(super) fn side_scale(&self, side: usize) -> f32 {
         self.columns[side].iter().map(|&panel| self.scales[panel]).fold(1., f32::max)
     }
@@ -1578,9 +1592,9 @@ impl DockLayout {
         self.expanded[side] = expanded;
     }
 
-    /// Godot's ListDockSpace.rescale: a sidebar collapsed to its rail stays
-    /// a rail at the width the new magnification needs; a width the user
-    /// dragged to keeps its size.
+    /// ListDockSpace.rescale: a sidebar collapsed to its rail stays a rail
+    /// at the width the new magnification needs; a width the user dragged
+    /// to keeps its size.
     pub(super) fn rescale(&mut self, panel: usize, previous: f32) {
         let Some(side) = self.columns.iter().position(|c| c.contains(&panel)) else { return };
         if side >= 2 {
@@ -1611,7 +1625,7 @@ pub(crate) struct FloatingPanel {
     owner: WeakEntity<Desktop>,
     panel: usize,
     focus: FocusHandle,
-    /// A title press still under Godot's 8-point drag threshold: where it began.
+    /// A title press still under the 8-point drag threshold: where it began.
     press: Option<Point<Pixels>>,
     /// The desktop backdrop last applied (`DesktopBlur.apply_to`).
     blur: Option<DesktopBackdrop>,
@@ -1653,7 +1667,7 @@ pub(super) fn focus_owner(
 }
 
 impl Render for FloatingPanel {
-    /// Godot's DockableWindow chrome on a borderless native window: a rounded
+    /// DockableWindow chrome on a borderless native window: a rounded
     /// surface, a 24-point title (click folds, drag moves or docks), a close
     /// button, and 4-point resize edges. Nothing else.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1702,7 +1716,7 @@ impl Render for FloatingPanel {
             }
         });
         if previewing {
-            // Only the empty, still-pressed window remains (Godot's `_frame.hide()`).
+            // Only the empty, still-pressed window remains.
             return div().size_full().track_focus(&self.focus).on_key_down(keys).into_any_element();
         }
         let label = |source: &str| self.owner.upgrade().map_or_else(|| source.to_owned(), |owner| owner.read(cx).label(source));
@@ -1853,7 +1867,7 @@ impl FloatingPanel {
         let _ = self.owner.update(cx, |ui, cx| ui.follow_floating(panel, grab, cx));
     }
 
-    /// Godot's DockableWindow._apply_floating_fold: only the title stays; the
+    /// DockableWindow._apply_floating_fold: only the title stays; the
     /// expanded height comes back on unfold.
     fn toggle_fold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.panel;
@@ -1982,10 +1996,10 @@ impl Desktop {
 
     pub(super) fn panel_blur(&self, name: &str, color: Rgba, scale: f32) -> f32 {
         let spec = self.settings.mods.get(name);
-        if color.a < 1. && spec.and_then(|m| m.background_blur).unwrap_or(true) {
-            // Godot scales the configured radius by window density on its
+        if panel_wants_blur(spec, color.a) {
+            // Graffitty scales the configured radius by window density on its
             // logical root. Native Metal keeps the square it was matched at; wgpu
-            // takes Godot's radius × density in framebuffer pixels.
+            // takes the radius × density in framebuffer pixels.
             let density = if cfg!(native_metal) { scale * scale } else { scale };
             spec.and_then(|m| m.background_blur_radius).unwrap_or(12.) as f32 * density
         } else {
@@ -1997,54 +2011,7 @@ impl Desktop {
     /// honors both the panel's opt-in and `[window] background_blur`, plus
     /// Windows `[window.windows] blur_material` (`acrylic`/`mica`/`tabbed`).
     fn panel_desktop_backdrop(&self, name: &str, color: Rgba) -> DesktopBackdrop {
-        let spec = self.settings.mods.get(name);
-        let panel_wants = color.a < 1. && spec.and_then(|m| m.background_blur).unwrap_or(true);
-        let window_cfg = self.settings.settings.window.as_ref();
-        let window_allows = window_cfg
-            .and_then(|c| c.background_blur)
-            .unwrap_or(!cfg!(target_os = "linux"));
-        if !panel_wants || !window_allows {
-            return DesktopBackdrop::None;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let radius = spec
-                .and_then(|m| m.background_blur_radius)
-                .unwrap_or(12.)
-                .clamp(0., 64.)
-                .round() as i32;
-            if radius > 0 {
-                DesktopBackdrop::Radius(radius)
-            } else {
-                DesktopBackdrop::None
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use graffitty_client_config::config::BlurMaterial;
-            let appearance = match window_cfg
-                .and_then(|c| c.windows.as_ref())
-                .and_then(|w| w.blur_material)
-            {
-                Some(BlurMaterial::Mica) => WindowBackgroundAppearance::MicaBackdrop,
-                Some(BlurMaterial::Tabbed) => WindowBackgroundAppearance::MicaAltBackdrop,
-                Some(BlurMaterial::Acrylic) | None => WindowBackgroundAppearance::Blurred,
-            };
-            DesktopBackdrop::Appearance(appearance)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let radius = spec
-                .and_then(|m| m.background_blur_radius)
-                .unwrap_or(12.)
-                .clamp(0., 64.)
-                .round() as i32;
-            if radius > 0 {
-                DesktopBackdrop::Appearance(WindowBackgroundAppearance::Blurred)
-            } else {
-                DesktopBackdrop::None
-            }
-        }
+        panel_backdrop(self.settings.mods.get(name), self.settings.settings.window.as_ref(), color.a)
     }
 
     /// DesktopBlur._refresh_panel_backdrops: reapplies desktop backdrops on
@@ -2123,7 +2090,7 @@ impl Desktop {
             return;
         }
         if index == MESSAGES {
-            // Godot's MessagesWindow._close_panel: closing it dismisses the
+            // MessagesWindow._close_panel: closing it dismisses the
             // messages; it opens again with the next one.
             if self.docks.panel_open(MESSAGES) {
                 self.messages.dismiss();
@@ -2164,8 +2131,8 @@ impl Desktop {
         } else if let Some(closed) = self.docks.closed[index].take().filter(|c| self.panel_allows(index, SIDES[c.side])) {
             self.docks.reopen_at(index, closed);
         } else if self.docks.name(index) == "notifications" {
-            // Godot's ListDockSpace.dock_default: a new sidebar starts as its
-            // compact rail; the stored expanded width stays for expanding.
+            // ListDockSpace.dock_default: a new sidebar starts as its compact
+            // rail; the stored expanded width stays for expanding.
             if self.docks.columns[1].is_empty() {
                 self.docks.widths[1] = COLLAPSED;
             }
@@ -2262,7 +2229,7 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .justify_between()
-                    // Godot's DockableListPanel title: 11 pt, dimmed.
+                    // DockableListPanel title: 11 pt, dimmed.
                     .text_size(px(font))
                     .text_color(rgb(0xa2a4ae))
                     .child(
@@ -2279,7 +2246,7 @@ impl Desktop {
                             .child(self.panel_touch_target(index, true, cx)),
                     )
                     .map(|row| {
-                        // Every docked panel closes from its header, as in Godot.
+                        // Every docked panel closes from its header.
                         row.child(
                             div()
                                 .id(("close-docked", index))
@@ -2330,11 +2297,11 @@ impl Desktop {
             }
         }
         if (compact && horizontal || bar) && parent.is_none() && self.docks.floating[index].is_none() {
-            // Godot's DockableListPanel.body_input: a compact top or bottom
-            // band has no title row, so a press on its body starts the drag.
-            // Rows that handle their own clicks stop the press first. A
-            // double click floats it as its own window, centred at its
-            // preferred size (DockableWindow.float_native).
+            // DockableListPanel.body_input: a compact top or bottom band has
+            // no title row, so a press on its body starts the drag. Rows that
+            // handle their own clicks stop the press first. A double click
+            // floats it as its own window, centred at its preferred size
+            // (DockableWindow.float_native).
             content = content.on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |ui, e: &MouseDownEvent, win, cx| {
@@ -2650,9 +2617,8 @@ impl Desktop {
         layer
     }
 
-    /// Persists the current dock layout immediately (matching Godot's
-    /// `ListDockSpace.save_layout`): phones are often killed without running
-    /// window `on_release`.
+    /// Persists the current dock layout immediately: phones are often killed
+    /// without running window `on_release`.
     pub(super) fn save_docks(&mut self, cx: &mut Context<Self>) {
         self.docks.record_openings();
         let result = crate::placement::store(self, cx, true);
@@ -2787,10 +2753,10 @@ impl Desktop {
         cx.notify();
     }
 
-    /// Double-click on a sidebar's gap: Godot's `toggle_fold(side, true)`.
-    /// The sidebar folds to its rail or unfolds, sliding like Cmd+B: the
-    /// frame on screen holds until the workspace has reflowed, then the edge
-    /// moves over it. Again mid-way reverses from where the edge is.
+    /// Double-click on a sidebar's gap: `toggle_fold(side, true)`. The
+    /// sidebar folds to its rail or unfolds, sliding like Cmd+B: the frame
+    /// on screen holds until the workspace has reflowed, then the edge moves
+    /// over it. Again mid-way reverses from where the edge is.
     pub fn fold_sidebar(&mut self, side: usize, window: &Window, cx: &mut Context<Self>) {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height) - self.chrome_height());
         if self.docks.hidden {
@@ -2991,8 +2957,8 @@ impl Desktop {
         })
     }
 
-    /// Opens or closes Godot's messages panel with the messages: it shows
-    /// while any are unread, where it was last placed (the bottom at first).
+    /// Opens or closes the messages panel with the messages: it shows while
+    /// any are unread, where it was last placed (the bottom at first).
     pub(super) fn sync_messages_panel(&mut self, win: &Window, cx: &mut Context<Self>) {
         self.messages.sync_shared(cx);
         let open = self.docks.panel_open(MESSAGES);
@@ -3060,8 +3026,8 @@ impl Desktop {
         true
     }
 
-    /// Godot's PanelWindow.zoom_step for a docked panel: the panel redraws
-    /// at its new magnification and the dock follows (ListDockSpace.rescale).
+    /// PanelWindow.zoom_step for a docked panel: the panel redraws at its new
+    /// magnification and the dock follows (ListDockSpace.rescale).
     pub(super) fn zoom_panel(&mut self, panel: usize, direction: i32, cx: &mut Context<Self>) {
         let previous = self.docks.scales[panel];
         let next = zoom_scale(previous, direction);
@@ -3555,9 +3521,9 @@ impl Desktop {
             let slot = self.dock_slot(panel, position, &settled, win);
             // A bar stays in the docks (PanelWindow.dock_only).
             if slot.is_none() && moved >= 8. && !self.dock_only(panel) {
-                // Godot's DockableListPanel.drag_to: away from every dock
-                // the panel becomes its own window under the pointer, and
-                // the rest of the drag moves that window.
+                // DockableListPanel.drag_to: away from every dock the panel
+                // becomes its own window under the pointer, and the rest of
+                // the drag moves that window.
                 self.docks.drag = None;
                 self.docks.settled = None;
                 self.docks.show_slot(panel, None, &settled);
@@ -3814,9 +3780,8 @@ impl Desktop {
     }
 
     /// Opens a docked panel as its own window with its title under `pointer`,
-    /// and, while the button stays down, moves that window with the pointer,
-    /// as Godot's `DockableWindow.float_from_drag` and `continue_pointer_drag`
-    /// do. Releasing over a dock docks it again (`floating_moved`).
+    /// and, while the button stays down, moves that window with the pointer.
+    /// Releasing over a dock docks it again (`floating_moved`).
     fn detach_under_pointer(
         &mut self,
         panel: usize,
@@ -3842,11 +3807,11 @@ impl Desktop {
         self.follow_floating(panel, grab, cx);
     }
 
-    /// Godot's DockableWindow._start_mac_move and _mac_drag_frame: while the
-    /// button stays down, the floating window follows the pointer at its
-    /// grab offset (points from its top-left), detached from the workspace
-    /// window as AppKit throttles moving child windows; the dock under the
-    /// pointer previews the panel, and the release docks it there.
+    /// DockableWindow._start_mac_move and _mac_drag_frame: while the button
+    /// stays down, the floating window follows the pointer at its grab
+    /// offset (points from its top-left), detached from the workspace window
+    /// as AppKit throttles moving child windows; the dock under the pointer
+    /// previews the panel, and the release docks it there.
     pub(super) fn follow_floating(&mut self, panel: usize, grab: Point<Pixels>, cx: &mut Context<Self>) {
         if global_cursor().is_none() {
             return;
@@ -4488,8 +4453,8 @@ fn drop_slot(
 }
 
 /// The docks with `panel` previewed at `slot`, or as settled. A sidebar the
-/// panel opens shows at its last expanded width, as in Godot; a new band
-/// row gets the panel's own row height (ListDockSpace._preferred_row_height).
+/// panel opens shows at its last expanded width; a new band row gets the
+/// panel's own row height (ListDockSpace._preferred_row_height).
 fn preview(settled: &Placement, expanded: [f32; 4], panel: usize, slot: Option<Slot>) -> Placement {
     let mut next = settled.clone();
     let Some(Slot { side, index, row }) = slot else { return next };
@@ -4560,7 +4525,7 @@ fn place_title_at(win: &Window, cursor: Point<Pixels>, grab: Point<Pixels>) {
     crate::desktop_pointer::place_at(win, cursor, grab);
 }
 
-/// Godot's DockableWindow.TITLE_HEIGHT.
+/// DockableWindow.TITLE_HEIGHT.
 pub(super) const FLOATING_TITLE: f32 = 24.;
 
 /// DockableWindow.float_from_drag: the title stays under the pointer at the
@@ -4568,7 +4533,7 @@ pub(super) const FLOATING_TITLE: f32 = 24.;
 pub(super) fn grab_x(width: f32, ratio: f32) -> f32 {
     (width * ratio).clamp(12., 12f32.max(width - FLOATING_TITLE))
 }
-/// Godot's DockableWindow._layout_frame resize edge thickness.
+/// DockableWindow._layout_frame resize edge thickness.
 const RESIZE_EDGE: f32 = 4.;
 /// DockableWindow's minimum floating size: 40 wide, 100 tall.
 const FLOATING_MIN: [f32; 2] = [40., 100.];
@@ -4754,8 +4719,11 @@ fn make_borderless(win: &Window) {
         window.setStyleMask(Style::Titled | Style::Closable | Style::FullSizeContentView);
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
-        if let Some(button) = window.standardWindowButton(NSWindowButton::CloseButton) {
-            button.setHidden(true);
+        // Without its style mask a button turns gray but stays visible.
+        for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(button) = window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
         }
         window.setExcludedFromWindowsMenu(true);
     }
@@ -4763,6 +4731,39 @@ fn make_borderless(win: &Window) {
 
 #[cfg(not(target_os = "macos"))]
 fn make_borderless(_: &Window) {}
+
+/// A dialog in a window of its own never goes full screen by itself. macOS
+/// then gives it no full screen button, and window managers such as AeroSpace
+/// let it float at its own size instead of tiling it. It stays resizable, and
+/// opens above a full screen workspace window. Maximizing is off, and the title
+/// bar is dark like the page below it.
+#[cfg(target_os = "macos")]
+pub(crate) fn keep_dialog_size(win: &Window) {
+    if let Some(window) = ns_window(win) {
+        use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSWindowButton, NSWindowCollectionBehavior as Behavior};
+        // SAFETY: a constant that AppKit defines.
+        window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref());
+        if let Some(zoom) = window.standardWindowButton(NSWindowButton::ZoomButton) { zoom.setEnabled(false); }
+        window.setCollectionBehavior((window.collectionBehavior() - Behavior::FullScreenPrimary) | Behavior::FullScreenAuxiliary);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn keep_dialog_size(_: &Window) {}
+
+/// How many title bar buttons a person can use, and whether the window may have
+/// one for full screen. macOS gives that button only to an app in the Dock,
+/// which the test app is not, so this reads the window's own setting.
+#[cfg(all(target_os = "macos", feature = "e2e"))]
+pub(crate) fn title_buttons(win: &Window) -> Option<(usize, bool)> {
+    use objc2_app_kit::{NSWindowButton, NSWindowCollectionBehavior as Behavior, NSWindowStyleMask as Style};
+    let window = ns_window(win)?;
+    let shown = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+        .into_iter().filter_map(|kind| window.standardWindowButton(kind)).filter(|button| !button.isHidden() && button.isEnabled()).count();
+    let full_screen = window.styleMask().contains(Style::Resizable)
+        && !window.collectionBehavior().intersects(Behavior::FullScreenAuxiliary | Behavior::FullScreenNone);
+    Some((shown, full_screen))
+}
 
 /// DockableWindow `transient = true`: on macOS a child window of the
 /// workspace window, moving with it and staying above it.
@@ -4956,7 +4957,7 @@ mod docking_tests {
     /// DockableWindow's chrome: 24-point title with the close button at its
     /// end, 4-point resize edges over everything, nothing else.
     #[test]
-    fn floating_chrome_hits_like_godot() {
+    fn floating_chrome_hits_like_reference() {
         let (w, h) = (420., 560.);
         assert_eq!(FLOATING_TITLE, 24.);
         assert_eq!(chrome_hit(w, h, false, false, [100., 12.]), Some(ChromeHit::Title));
@@ -4989,7 +4990,7 @@ mod docking_tests {
         assert_eq!(resized(window, 4, [0., 30.]), [100., 50., 420., 560.]);
     }
 
-    /// Godot's DockVisibilityTransition.play, step for step.
+    /// DockVisibilityTransition.play, step for step.
     #[test]
     fn sidebar_fold_slides_like_cmd_b() {
         use super::{Slide, SlideHold, SlideStart};
@@ -5224,12 +5225,94 @@ fn status_offset(outer: bool, inset: f32, status_height: f32, gap: f32) -> f32 {
 }
 
 /// Takes the saved messages panel out of the restored columns: its messages
-/// are from an earlier run, so only its place (Godot's bottom dock at first)
-/// is kept for the next message.
-/// PanelWindow.open: a disabled mod panel that is not open refuses to
-/// open. Notifications and Messages have no mod spec and always may.
+/// are from an earlier run, so only its place is kept for the next message.
+/// PanelWindow.open: a disabled mod panel that is not open refuses to open.
+/// Notifications and Messages have no mod spec and always may.
 fn refuses_open(spec: Option<&graffitty_client_config::mods::Mod>, open: bool) -> bool {
     !open && spec.is_some_and(|m| m.enabled == Some(false))
+}
+
+/// Whether a panel's own settings ask for blur: a see-through panel that has not opted out.
+fn panel_wants_blur(spec: Option<&graffitty_client_config::mods::Mod>, opacity: f32) -> bool {
+    opacity < 1. && spec.and_then(|m| m.background_blur).unwrap_or(true)
+}
+
+/// The desktop backdrop of a floating panel of this `opacity`.
+fn panel_backdrop(
+    spec: Option<&graffitty_client_config::mods::Mod>,
+    window_cfg: Option<&graffitty_client_config::config::WindowSection>,
+    opacity: f32,
+) -> DesktopBackdrop {
+    let window_allows = window_cfg
+        .and_then(|c| c.background_blur)
+        .unwrap_or(!cfg!(target_os = "linux"));
+    if !panel_wants_blur(spec, opacity) || !window_allows {
+        return DesktopBackdrop::None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let radius = spec
+            .and_then(|m| m.background_blur_radius)
+            .unwrap_or(12.)
+            .clamp(0., 64.)
+            .round() as i32;
+        if radius > 0 {
+            DesktopBackdrop::Radius(radius)
+        } else {
+            DesktopBackdrop::None
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use graffitty_client_config::config::BlurMaterial;
+        let appearance = match window_cfg
+            .and_then(|c| c.windows.as_ref())
+            .and_then(|w| w.blur_material)
+        {
+            Some(BlurMaterial::Mica) => WindowBackgroundAppearance::MicaBackdrop,
+            Some(BlurMaterial::Tabbed) => WindowBackgroundAppearance::MicaAltBackdrop,
+            Some(BlurMaterial::Acrylic) | None => WindowBackgroundAppearance::Blurred,
+        };
+        DesktopBackdrop::Appearance(appearance)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let radius = spec
+            .and_then(|m| m.background_blur_radius)
+            .unwrap_or(12.)
+            .clamp(0., 64.)
+            .round() as i32;
+        if radius > 0 {
+            DesktopBackdrop::Appearance(WindowBackgroundAppearance::Blurred)
+        } else {
+            DesktopBackdrop::None
+        }
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::{DesktopBackdrop, panel_backdrop, panel_wants_blur};
+    use graffitty_client_config::{bindings::Platform, config::resolve_documents};
+
+    #[test]
+    fn a_panel_and_the_user_can_each_turn_its_blur_off() {
+        let backdrop = |text: &str, opacity| {
+            let config = graffitty_client_config::config::parse(text, std::path::Path::new("/config/client.toml"), &Default::default()).unwrap();
+            let settings = resolve_documents(vec![config], Platform::Macos).unwrap();
+            let spec = settings.mods.get("agents");
+            (panel_wants_blur(spec, opacity), panel_backdrop(spec, settings.settings.window.as_ref(), opacity) != DesktopBackdrop::None)
+        };
+        const ON: &str = "[window]\nbackground_blur = true\n";
+        assert_eq!(backdrop(ON, 0.7), (true, true));
+        assert_eq!(backdrop(ON, 1.), (false, false), "an opaque panel has nothing to blur");
+        assert_eq!(backdrop(&format!("{ON}[mods.agents]\nbackground_blur = false"), 0.7), (false, false), "the panel opts out");
+        // The user's setting is about the desktop behind the window, not the workspace behind a docked panel.
+        let off = "[window]\nbackground_blur = false\n[mods.agents]\nbackground_blur = true";
+        assert_eq!(backdrop(off, 0.7), (true, false), "a panel cannot override the user");
+        #[cfg(target_os = "macos")]
+        assert_eq!(backdrop(&format!("{ON}[mods.agents]\nbackground_blur_radius = 0"), 0.7), (true, false));
+    }
 }
 
 /// PanelWindow.default_dock_side: a mod panel whose `place` names no side
@@ -5490,9 +5573,9 @@ mod fold_tests {
     use graffitty_client_config::bindings::Platform;
     use graffitty_client_config::config::resolve_documents;
 
-    /// Godot's dock_fold_rail_smoke: a fold ends at the drag minimum, times
-    /// the column's largest magnification, and the terminal starts right
-    /// after it; Agents over Sessions in one column.
+    /// A fold ends at the drag minimum, times the
+    /// column's largest magnification, and the terminal starts right after
+    /// it; Agents over Sessions in one column.
     #[test]
     fn fold_ends_at_the_drag_minimum() {
         let settings = resolve_documents(vec![], Platform::Macos).unwrap();
@@ -5509,10 +5592,10 @@ mod fold_tests {
         }
     }
 
-    /// Godot's dock_fold_rail_smoke: animated and plain folds end at the same
-    /// rail width, workspace inset and panel strips; in a mixed-scale column
-    /// (Agents 150%, Sessions 100%), folding puts both panels into compact rail
-    /// mode and unfolding restores 300 px and non-compact mode.
+    /// Animated and plain folds end at the same rail
+    /// width, workspace inset and panel strips; in a mixed-scale column (Agents
+    /// 150%, Sessions 100%), folding puts both panels into compact rail mode
+    /// and unfolding restores 300 px and non-compact mode.
     #[test]
     fn fold_rail_matches_plain_and_sets_compact_for_mixed_scale_column() {
         use super::{COLLAPSED, COMPACT, Slide, SlideStart, zoom_scale};
@@ -5891,8 +5974,8 @@ mod button_press_tests {
 mod zoom_tests {
     use super::zoom_scale;
 
-    /// Godot's PanelWindow.zoom_step: 0.1 steps between 0.5 and 3.0, snapped
-    /// to hundredths; 0 returns to the natural size.
+    /// PanelWindow.zoom_step: 0.1 steps between 0.5 and 3.0, snapped to
+    /// hundredths; 0 returns to the natural size.
     #[test]
     fn a_divider_moves_weight_between_its_two_panels() {
         // Two panels of 100 minimum in 500 with an 8 gap share 292.
@@ -5914,7 +5997,7 @@ mod zoom_tests {
     }
 
     #[test]
-    fn panel_zoom_steps_like_godot() {
+    fn panel_zoom_steps_like_reference() {
         assert_eq!(zoom_scale(1., 1), 1.1);
         assert_eq!(zoom_scale(1.1, -1), 1.);
         assert_eq!(zoom_scale(0.5, -1), 0.5);
@@ -5927,9 +6010,9 @@ mod zoom_tests {
         assert_eq!(scale, 1.7);
     }
 
-    /// Mirrors `panel_zoom_smoke.gd` bar magnification assertions: a bar row
-    /// scales to 1.5x, ignores a stale stored row height (192 px), and shrinks
-    /// to 0.5x without clamping up to `MIN_BAND_HEIGHT`.
+    /// Bar magnification assertions: a bar row scales to 1.5x, ignores a stale
+    /// stored row height (192 px), and shrinks to 0.5x without clamping up to
+    /// `MIN_BAND_HEIGHT`.
     #[test]
     fn bar_row_tracks_panel_scale_ignores_stale_row_height_and_shrinks_below_minimum() {
         use super::DockLayout;
@@ -5985,8 +6068,8 @@ mod zoom_tests {
         assert_eq!(docks.insets(1280., 800.)[3], 14. + docks.gap);
     }
 
-    /// Mirrors `panel_zoom_smoke.gd` layout persistence assertions: each panel's
-    /// magnification round-trips through `DockLayout::preferences()` JSON.
+    /// Layout persistence assertions: each panel's magnification round-trips
+    /// through `DockLayout::preferences()` JSON.
     #[test]
     fn panel_scales_round_trip_through_saved_preferences() {
         use super::{DockLayout, Preferences, SESSIONS, SavedPanel};
@@ -6027,8 +6110,8 @@ mod zoom_tests {
         assert_eq!(default_panel.scale, 1.0);
     }
 
-    /// Mirrors `panel_zoom_smoke.gd` compact threshold, collapsed rail rescaling,
-    /// zoom reset at 100 px, and lower/upper scale clamp assertions.
+    /// Compact threshold, collapsed rail rescaling, zoom reset at 100 px, and
+    /// lower/upper scale clamp assertions.
     #[test]
     fn compact_threshold_collapsed_rail_and_zoom_reset_follow_panel_scale() {
         use super::{COLLAPSED, COMPACT, DockLayout, MAX_SCALE, MIN_SCALE, SESSIONS, header_height};
@@ -6108,11 +6191,10 @@ mod band_layout_tests {
         docks
     }
 
-    /// Mirrors `status_line_band_touch_smoke.gd` layout invariants: a compact
-    /// bottom status bar reserves its own `status_height + gap` strip clear of
-    /// adjacent bottom band rows (and their resize edges), and touch drags
-    /// transition between bottom and top bands using touch reach while obeying
-    /// `status_side_allowed`.
+    /// Layout invariants: a compact bottom status bar reserves its own
+    /// `status_height + gap` strip clear of adjacent bottom band rows (and
+    /// their resize edges), and touch drags transition between bottom and top
+    /// bands using touch reach while obeying `status_side_allowed`.
     #[test]
     fn status_line_stays_clear_of_adjacent_band_rows_and_uses_touch_reach() {
         let mut docks = fresh_docks(true);
@@ -6175,10 +6257,10 @@ mod band_layout_tests {
         }
     }
 
-    /// Mirrors `list_touch_scroll_smoke.gd --sidecar` (GE-02): with desktop
-    /// controls (`touch_controls == false`), a finger dragging the inside edge
-    /// of a docked sidebar by +60 px widens it and commits on lift, while a
-    /// cancelled touch restores the original width.
+    /// -sidecar` (GE-02): with desktop controls (`touch_controls == false`), a
+    /// finger dragging the inside edge of a docked sidebar by +60 px widens it
+    /// and commits on lift, while a cancelled touch restores the original
+    /// width.
     #[test]
     fn desktop_sidecar_touch_resizes_docked_sidebar() {
         for lifted in [true, false] {
@@ -6504,7 +6586,7 @@ mod band_layout_tests {
     }
 
     #[test]
-    fn sidebar_geometry_matches_godot_on_narrow_folded_resized_and_touch_windows() {
+    fn sidebar_geometry_matches_reference_on_narrow_folded_resized_and_touch_windows() {
         // Narrow desktop (600 px) with two 300 px sidebars: left gets 224 (+8 = 232), right gets 40 (+8 = 48).
         let mut desktop = fresh_docks(false);
         desktop.columns[0] = vec![0];
@@ -6512,7 +6594,7 @@ mod band_layout_tests {
         desktop.widths[0] = 300.;
         desktop.widths[1] = 300.;
         assert_eq!(desktop.shown_insets(600., 700.), [232., 48., 0., 0.]);
-        // Sub-minimum window (70 px): both sidebars keep MIN_PANEL (40 + 8 = 48), matching Godot _column_rect.
+        // Sub-minimum window (70 px): both sidebars keep MIN_PANEL (40 + 8 = 48).
         assert_eq!(desktop.shown_insets(70., 200.), [48., 48., 0., 0.]);
 
         // Folded sidebar rail follows magnification via rescale and remembers expanded width on drag.
@@ -6539,10 +6621,10 @@ mod band_layout_tests {
         assert_eq!(bands::sidebar_width_limit(1280., true, desktop.center_width, desktop.gap), 904.);
     }
 
-    /// Mirrors `list_docking_smoke.gd` window shrink round-trip (`220x180` ->
-    /// `1280x800` -> `1280x900`): temporary size constraints clamp rendered
-    /// insets without detaching docked panels, overwriting preferred sidebar
-    /// widths, or altering stack weight proportions.
+    /// Window shrink round-trip (`220x180` -> `1280x800` -> `1280x900`):
+    /// temporary size constraints clamp rendered insets without detaching
+    /// docked panels, overwriting preferred sidebar widths, or altering stack
+    /// weight proportions.
     #[test]
     fn shrinking_window_preserves_dock_ownership_preferred_widths_and_stack_weights() {
         let mut docks = fresh_docks(false);
@@ -6567,11 +6649,11 @@ mod band_layout_tests {
         assert!((docks.weights[0] / docks.weights[1] - ratio).abs() < 1e-6);
     }
 
-    /// Mirrors `list_docking_smoke.gd` gap sweep (`0.0`, `8.0`, `24.0`) on both
-    /// left and right sidebars: insets include the outer gap exactly once, and
-    /// dragging from the terminal-side gap boundary (`insets[0] + gap + 2` /
-    /// `1280 - insets[1] - gap - 2`, matching `panel.end.x + gap + 2` /
-    /// `panel.x - gap - 2`) moves width by pointer delta.
+    /// Gap sweep (`0.0`, `8.0`, `24.0`) on both left and right sidebars: insets
+    /// include the outer gap exactly once, and dragging from the terminal-side
+    /// gap boundary (`insets[0] + gap + 2` / `1280 - insets[1] - gap - 2`,
+    /// matching `panel.end.x + gap + 2` / `panel.x - gap - 2`) moves width by
+    /// pointer delta.
     ///
     /// Note: `dragged_width` only tests pointer-delta width math; verifying
     /// that `Desktop::dock_columns`'s `dock-sidebar-edge` splitter hit span
@@ -6603,9 +6685,9 @@ mod band_layout_tests {
         }
     }
 
-    /// Mirrors `list_docking_smoke.gd` `set_panels_hidden(true/false)`: hiding
-    /// docks releases all workspace insets (sidebars + status bar + bands)
-    /// without mutating serialized `Preferences`, and showing restores exact insets.
+    /// `set_panels_hidden(true/false)`: hiding docks releases all workspace insets
+    /// (sidebars + status bar + bands) without mutating serialized `Preferences`,
+    /// and showing restores exact insets.
     #[test]
     fn hiding_docks_keeps_saved_preferences_unchanged_and_restores_insets() {
         let mut docks = fresh_docks(false);
@@ -6707,10 +6789,10 @@ mod band_layout_tests {
         }
     }
 
-    /// Mirrors Godot `embedded_panel_render_smoke.gd` geometric invariants for
-    /// `floating_surface` (`(200, 150, 400, 300)`, `DOCK_RADIUS = 8`, `first_row = 0`):
-    /// title and body share one non-overlapping full-coverage backdrop layer, and
-    /// outer/bottom rounded corners `(1, h-2)` / `(w-2, h-2)` emit zero coverage.
+    /// Geometric invariants for `floating_surface` (`(200, 150, 400, 300)`,
+    /// `DOCK_RADIUS = 8`, `first_row = 0`): title and body share one non-overlapping
+    /// full-coverage backdrop layer, and outer/bottom rounded corners `(1, h-2)` /
+    /// `(w-2, h-2)` emit zero coverage.
     #[test]
     fn floating_surface_rounded_spans_cover_title_and_body_once_and_leave_corners_transparent() {
         use super::{DOCK_RADIUS, FLOATING_TITLE, rounded_grid_matches, rounded_surface};
@@ -6742,8 +6824,8 @@ mod band_layout_tests {
             assert_eq!(cover(width / 3., FLOATING_TITLE * 0.5), (1, 1.0), "title single pass @ {scale}x");
             assert_eq!(cover(width * 0.5, height * 0.5), (1, 1.0), "body single pass @ {scale}x");
 
-            // Left, right and bottom mid-edge probes (`mobile_floating_chrome_smoke.gd`)
-            // also receive exact single-pass full coverage with no gap or double-tint.
+            // Left, right and bottom mid-edge probes also receive exact single-pass full
+            // coverage with no gap or double-tint.
             for (ex, ey) in [
                 (0., height * 0.5),
                 (width - 0.5, height * 0.5),
@@ -6756,7 +6838,7 @@ mod band_layout_tests {
                 );
             }
 
-            // Outer corners and `embedded_panel_render_smoke.gd`'s bottom corner probes
+            // Outer corners and the bottom corner probes
             // `(1, h-2)` and `(w-2, h-2)` sit outside the rounded backdrop mask.
             for (cx, cy) in [
                 (0., 0.),
@@ -7095,7 +7177,7 @@ mod mod_override_tests {
     }
 
     /// mods-reference: `[mods.agents] title = "My Agents"` renames the
-    /// built-in panel, as Godot's PanelWindow does.
+    /// built-in panel.
     #[test]
     fn a_built_in_panel_takes_its_configured_title() {
         let agents = PANELS.iter().position(|&n| n == "agents").unwrap();
@@ -7187,9 +7269,9 @@ mod saved_entry_tests {
         assert!(!docks.columns.iter().any(|c| c.contains(&SESSIONS)));
     }
 
-    /// Mirrors `list_docking_smoke.gd` short bar row JSON fixture (`28.0` px
-    /// bottom bar row alongside `395.5` px left sidebar): `Preferences`
-    /// deserialization preserves both the sidebar width and the 28 px row height.
+    /// Short bar row JSON fixture (`28.0` px bottom bar row alongside `395.5` px
+    /// left sidebar): `Preferences` deserialization preserves both the sidebar
+    /// width and the 28 px row height.
     #[test]
     fn short_bar_row_preferences_json_deserializes_with_sidebar_width_intact() {
         let resolved = settings("");

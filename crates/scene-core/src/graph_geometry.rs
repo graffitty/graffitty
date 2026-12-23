@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2005 Blender Authors
 // SPDX-FileCopyrightText: 2018-2023 Blender Authors
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Portable geometry matching Godot's GraphLinkGeometry and GraphWorkspaceTools.
-//! The Blender controls and Vue Flow/n8n routing provenance and notices are in
-//! docs/developers/automation-and-extensions/blender-node-links.md, docs/developers/automation-and-extensions/n8n-link-routing.md and licenses/vue-flow-MIT.txt.
+//! Portable geometry. The Blender controls and Vue Flow/n8n routing provenance and notices are in
+//! docs/developers/automation-and-extensions/blender-node-links.md,
+//! docs/developers/automation-and-extensions/n8n-link-routing.md and licenses/vue-flow-MIT.txt.
 use glam::Vec2;
 
 use crate::return_lanes::Lanes;
@@ -113,8 +113,8 @@ impl WirePattern {
     }
 }
 
-/// Row-major RGBA8, sampled at texel centers as in Godot's GraphWireLayer.
-/// The adapter supplies already quantized colors and caches the resulting texture.
+/// Row-major RGBA8, sampled at texel centers. The adapter supplies already
+/// quantized colors and caches the resulting texture.
 pub fn ribbon_rgba8(styles: &[([u8; 4], WirePattern)]) -> Vec<u8> {
     let width = styles.len() * RIBBON_WIDTH;
     let mut pixels = vec![0; width * RIBBON_HEIGHT * 4];
@@ -130,8 +130,8 @@ pub fn ribbon_rgba8(styles: &[([u8; 4], WirePattern)]) -> Vec<u8> {
                         a <= u && u < b
                     }
                 });
-                // Godot's Color.TRANSPARENT is white at zero alpha. Filtering
-                // blends its RGB into the edges before the shader applies alpha.
+                // Color.TRANSPARENT is white at zero alpha. Filtering blends its
+                // RGB into the edges before the shader applies alpha.
                 let pixel = if ink { rgba } else { [255, 255, 255, 0] };
                 let offset = (y * width + member * RIBBON_WIDTH + x) * 4;
                 pixels[offset..offset + 4].copy_from_slice(&pixel);
@@ -141,7 +141,8 @@ pub fn ribbon_rgba8(styles: &[([u8; 4], WirePattern)]) -> Vec<u8> {
     pixels
 }
 
-/// Fit a full repeat onto a short wire. Godot computes its UVs in double precision.
+/// Fit a full repeat onto a short wire. Graffitty computes its UVs in double
+/// precision.
 pub fn ribbon_period(length: f64, members: usize, unit: f64) -> f64 {
     length.min(members as f64 * RIBBON_WIDTH as f64 * unit).max(0.001)
 }

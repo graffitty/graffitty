@@ -1,0 +1,4 @@
+name = "android-working-directory"
+goal = "Split from a shell in /tmp, change another pane to /, and split the unfocused original; each child inherits its source shell directory."
+instructions = "android-working-directory.md"
+runtime = "android"

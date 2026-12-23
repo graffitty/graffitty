@@ -1,8 +1,8 @@
-//! A browser pane's address and find fields as Godot's LineEdits
-//! (ChromiumChrome's address, ChromiumFindBar's field): editing keys with
-//! undo, the Cut/Copy/Paste menu, and the input method — compositions stay
-//! marked in the field, commits replace them, and the soft keyboard's text
-//! and deletions land there.
+//! A browser pane's address and find fields as LineEdits (ChromiumChrome's
+//! address, ChromiumFindBar's field): editing keys with undo, the
+//! Cut/Copy/Paste menu, and the input method — compositions stay marked in
+//! the field, commits replace them, and the soft keyboard's text and
+//! deletions land there.
 use super::*;
 use crate::address_field::{CONTROL_CHARACTERS, Direction, Field, History, KeyEdit, Look};
 use std::ops::Range;

@@ -1,13 +1,10 @@
 """Real Win32 hit tests and native frame actions against production `graffitty-gpui.exe`.
 
-Mirrors `frontends/godot/project/tests/windows_window_frame_smoke.gd` +
-`tests/platform/windows/test_windows_window_frame.py` on an interactive Windows
-desktop against GPUI's native Windows frame (`frontends/gpui/src/window_frame.rs`
-and `fork/gpui-windows/src/events.rs`). Intentional differences from Godot:
-- GPUI reserves a logical 3 × 46 pt = 138 pt caption-button band on the right
-  rather than querying DWM's physical caption-button bounds.
-- GPUI does not open a separate native detached tab-drag preview window on
-  Windows (`tab_preview::NATIVE = cfg!(target_os = "macos")`).
+Checks the native Windows frame (`frontends/gpui/src/window_frame.rs` and
+`fork/gpui-windows/src/events.rs`):
+- The caption buttons reserve a logical 3 × 46 pt = 138 pt band on the right.
+- Dragging a tab opens no separate native preview window on Windows
+  (`tab_preview::NATIVE = cfg!(target_os = "macos")`).
 
 Run on an interactive Windows desktop (not Session 0 / SSH service):
     GRAFFITTY_TEST_SERVER=... GRAFFITTY_TEST_GPUI=... python tests/platform/windows/test_windows_gpui_frame.py
@@ -32,7 +29,7 @@ sys.path[:0] = [
 ]
 
 from e2e_server import PrivateServer
-from windows_smoke import (
+from windows_desktop import (
     build_isolated_env,
     kill_owned_pid_tree,
     prepare_short_temp_dir,

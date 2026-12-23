@@ -41,7 +41,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 from dock_toggle_probe import block, prepare_beta
 
 AIM = .5

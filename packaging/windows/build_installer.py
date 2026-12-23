@@ -43,18 +43,15 @@ def validate_bundle(bundle: Path) -> None:
                 if file.read(2) != b"MZ":
                     raise ValueError(f"Not a Windows executable: {name}")
     for path in bundle.rglob("*"):
-        if path.name == "worlds" or path.suffix == ".pck":
+        if path.name == "worlds":
             raise ValueError(f"External worlds must not be bundled: {path}")
         if path.is_symlink():
             raise ValueError(f"Installer payload must not contain symlinks: {path}")
         if path.name in {
-            "GraffittyRuntime.exe",
-            "libgraffitty.windows.x86_64.dll",
             ".git",
             ".dvc",
             "target",
             "node_modules",
-            "project.godot",
             "auth.json",
             "remote-auth.json",  # Old private files must not enter installer payloads.
             "server.json",

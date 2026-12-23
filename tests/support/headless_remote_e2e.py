@@ -1,7 +1,7 @@
 # /// script
 # dependencies = ["websocket-client>=1.8,<2"]
 # ///
-"""Real standalone servers, PTYs and native multi-server Godot clients.
+"""Real standalone servers, PTYs and several clients.
 Run: mise exec -- uv run tests/support/headless_remote_e2e.py
 """
 
@@ -263,63 +263,6 @@ def main():
                 bad.close()
             print(
                 "PASS standalone PTYs, Unicode, workspace isolation, resize, Ctrl-C, detach/reconnect, create/close, auth",
-                flush=True,
-            )
-            if os.environ.get("GRAFFITTY_TEST_BACKEND_ONLY"):
-                return
-            # This image predates the native client: its first frame must fetch
-            # authoritative pixels/placements, not depend on a live upload.
-            import base64
-
-            image_file = tmp / "tty-graphics-protocol-remote.png"
-            image_file.write_bytes(
-                base64.b64decode(
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
-                )
-            )
-            encoded_path = base64.b64encode(str(image_file).encode()).decode()
-            observer.text(
-                a_id,
-                f"printf '\\033[2J\\033[H\\033_Ga=T,t=t,f=100,i=9001,p=1,c=4,r=2,q=2;{encoded_path}\\033\\\\'; printf 'IMAGE_SEEDED\\n'\r",
-            )
-            observer.has_output(a_id, "IMAGE_SEEDED")
-            observer.until(lambda: not image_file.exists())
-            config = tmp / "connections.json"
-            config.write_text(
-                json.dumps(
-                    {
-                        "connections": [
-                            dict(descriptors[0], workspace="alpha", name="A"),
-                            dict(descriptors[2], workspace="alpha", name="B"),
-                            dict(descriptors[1], workspace="alpha", name="C"),
-                        ]
-                    }
-                )
-            )
-            with Path("/tmp/graffitty-headless-client-e2e.log").open("w") as log:
-                result = subprocess.run(
-                    [
-                        "godot",
-                        "--headless",
-                        "--path",
-                        str(ROOT / "frontends/godot/project"),
-                        "--script",
-                        "res://tests/headless_remote_client_e2e.gd",
-                        "--",
-                        f"--remote-connections={config}",
-                    ],
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    timeout=120,
-                    check=False,
-                )
-            logs = Path("/tmp/graffitty-headless-client-e2e.log").read_text()
-            assert result.returncode == 0 and "HEADLESS REMOTE PASS" in logs, logs[
-                -10000:
-            ]
-            print(
-                "PASS native multi-server client (see /tmp/graffitty-headless-client-e2e.log)",
                 flush=True,
             )
         finally:

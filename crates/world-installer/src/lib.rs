@@ -1,4 +1,4 @@
-//! Installs downloadable Bevy Lua worlds for GPUI on Android and iOS.
+//! Installs downloadable Bevy Lua worlds for the app and `gft world install`.
 //!
 //! Catalog installs verify the ZIP against its published world.json before extraction.
 //! [`Installer::status`] is cheap enough to call every frame.
@@ -412,6 +412,13 @@ impl Installer {
         Self::with_fetchers(worlds_dir, CATALOG, Arc::new(public::get), Arc::new(public::get))
     }
 
+    /// Installs only [`CATALOG`] worlds, into a folder where people also keep
+    /// their own. Never touches another folder there: even one named `custom`
+    /// is a person's world, not [`Installer::new`]'s import folder.
+    pub fn catalog_only(worlds_dir: PathBuf) -> Self {
+        Self::without_cleanup(worlds_dir, CATALOG, Arc::new(public::get), Arc::new(public::get))
+    }
+
     /// Serves both catalog and imported URLs from `fetch`, for tests.
     #[cfg(test)]
     fn with_source(worlds_dir: PathBuf, catalog: &'static [Entry], fetch: Box<Fetch>) -> Self {
@@ -424,6 +431,10 @@ impl Installer {
             remove_scratch(&worlds_dir, entry.id);
         }
         remove_hidden(&worlds_dir.join(CUSTOM_DIR));
+        Self::without_cleanup(worlds_dir, catalog, fetch, public)
+    }
+
+    fn without_cleanup(worlds_dir: PathBuf, catalog: &'static [Entry], fetch: Arc<Fetch>, public: Arc<Fetch>) -> Self {
         let shared = Shared {
             worlds_dir,
             catalog,
@@ -464,6 +475,12 @@ impl Installer {
     /// The last cached catalog thumbnail, including offline.
     pub fn catalog_thumbnail(&self, id: &str) -> Option<Arc<Vec<u8>>> {
         self.shared.thumbnails.lock().unwrap().get(id).cloned()
+    }
+
+    /// Fetches `id`'s published release on the calling thread.
+    pub fn latest(&self, id: &str) -> io::Result<Release> {
+        let entry = self.shared.entry(id).ok_or_else(|| invalid(format!("{id} is not in the world catalog")))?;
+        self.shared.latest(entry)
     }
 
     pub fn release(&self, id: &str) -> Option<Release> {

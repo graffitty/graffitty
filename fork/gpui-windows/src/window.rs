@@ -62,7 +62,8 @@ pub struct WindowsWindowState {
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
-    pub direct_manipulation: DirectManipulationHandler,
+    /// Touchpad gestures. A desktop that is never displayed has none.
+    pub direct_manipulation: Option<DirectManipulationHandler>,
 
     pub renderer: RefCell<WindowRenderer>,
     /// Set when the next `draw_window` call must be treated as a forced
@@ -156,14 +157,18 @@ impl WindowsWindowState {
         let pending_surrogate = None;
         let last_reported_modifiers = None;
         let last_reported_capslock = None;
-        let hovered = false;
+        // A test's pointer events do not pass through Windows, which reports this.
+        let hovered = cfg!(feature = "e2e");
         let click_state = ClickState::new();
         let nc_button_pressed = None;
         let fullscreen = None;
         let initial_placement = None;
 
-        let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
-            .context("initializing Direct Manipulation")?;
+        let direct_manipulation = if cfg!(feature = "e2e") {
+            None
+        } else {
+            Some(DirectManipulationHandler::new(hwnd, scale_factor).context("initializing Direct Manipulation")?)
+        };
 
         Ok(Self {
             origin: Cell::new(origin),
@@ -734,6 +739,11 @@ impl PlatformWindow for WindowsWindow {
         answers: &[PromptButton],
     ) -> Option<Receiver<usize>> {
         let (mut done_tx, done_rx) = oneshot::channel();
+        if crate::e2e::skip(|| format!("alert {msg}")) {
+            let cancel = answers.iter().position(|answer| matches!(answer, PromptButton::Cancel(_)));
+            let _ = done_tx.send(cancel.unwrap_or(answers.len().saturating_sub(1)));
+            return Some(done_rx);
+        }
         let msg = msg.to_string();
         let detail_string = detail.map(|detail| detail.to_string());
         let answers = answers.to_vec();
@@ -1076,7 +1086,7 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow_mut().filter_cached_layer(source, filter)
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", feature = "e2e"))]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
         self.state
             .renderer

@@ -448,7 +448,7 @@ mod tests {
         assert!(pending.finish(&finish).is_ok());
     }
 
-    /// Mirrors `remote_access_settings_smoke.gd` mode persistence round-trip:
+    /// Remote access settings mode persistence round-trip:
     /// saving a manual-only password blocks temporary passwords across reload,
     /// and switching back to temporary mode explicitly clears the manual
     /// password so a 6-character temporary password authenticates instead.

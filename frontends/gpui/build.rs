@@ -41,10 +41,9 @@ fn main() {
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/gpu_surface.m");
-        println!("cargo:rerun-if-changed=../../tests/gpui/right_click.m");
-        println!("cargo:rerun-if-changed=../macos/sidecar.h");
+        println!("cargo:rerun-if-changed=src/sidecar.h");
         println!("cargo:rerun-if-changed=src/tab_strip_macos.m");
-        let blur = "../godot/extension/src/desktop_blur.mm";
+        let blur = "src/desktop_blur.mm";
         println!("cargo:rerun-if-changed={blur}");
         cc::Build::new()
             .cpp(true)
@@ -53,11 +52,11 @@ fn main() {
             .compile("gpui_desktop_blur");
         // Finder "Open in Graffitty" / "New Graffitty at Folder" NSServices provider.
         println!("cargo:rerun-if-changed=src/folder_services_macos.mm");
-        println!("cargo:rerun-if-changed=../macos/menu_hints.mm");
+        println!("cargo:rerun-if-changed=src/menu_hints.mm");
         cc::Build::new()
             .cpp(true)
             .file("src/folder_services_macos.mm")
-            .file("../macos/menu_hints.mm")
+            .file("src/menu_hints.mm")
             .flag("-fobjc-arc")
             .flag("-mmacosx-version-min=11.0")
             .compile("gpui_folder_services");
@@ -68,16 +67,19 @@ fn main() {
         cc::Build::new()
             .file("src/gpu_surface.m")
             .file("src/tab_strip_macos.m")
-            .file("../../tests/gpui/right_click.m")
             .flag("-fobjc-arc")
             .compile("gpui_chromium_surface");
+        if std::env::var_os("CARGO_FEATURE_E2E").is_some() {
+            println!("cargo:rerun-if-changed=src/e2e_guard.m");
+            cc::Build::new().file("src/e2e_guard.m").flag("-fobjc-arc").compile("graffitty_e2e_guard");
+        }
         for framework in ["Metal", "QuartzCore", "CoreVideo", "CoreImage", "AppKit", "Carbon", "AVFoundation", "CoreMedia", "CoreAudio"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
 }
 
-/// The privacy prompts' usage strings, as the packaged Godot app's Info.plist.
+/// The privacy prompts' usage strings, as in the packaged app's Info.plist.
 const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

@@ -2664,17 +2664,19 @@ impl Text {
         let mut found: Option<(Pos, Pos)> = None;
         for row in first..=last {
             for x in 0..self.len(vt, row) as u16 {
-                let output = vt
+                let Some(cell) = vt
                     .grid_ref(point(Pos::new(x, row)))
                     .and_then(|r| r.cell())
-                    .is_ok_and(|c| {
-                        c.semantic_content().ok() == Some(CellSemanticContent::Output)
-                            && c.has_text().unwrap_or(false)
-                    });
-                if output {
+                    .ok()
+                    .filter(|c| c.has_text().unwrap_or(false))
+                else {
+                    continue;
+                };
+                // As in `navigation::last_output`: text before the prompt is no output.
+                found = (cell.semantic_content().ok() == Some(CellSemanticContent::Output)).then(|| {
                     let at = Pos::new(x, row);
-                    found = Some(found.map_or((at, at), |(a, _)| (a, at)));
-                }
+                    found.map_or((at, at), |(a, _)| (a, at))
+                });
             }
         }
         let (a, b) = found?;

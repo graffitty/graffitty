@@ -1,0 +1,4 @@
+name = "android-system-ui"
+goal = "Verify the Android system boundaries used by the client."
+instructions = "android-system-ui.md"
+runtime = "android"

@@ -46,9 +46,9 @@ def linux_files(data, command):
 
 def default_launcher(platform):
     tools = Path(__file__).resolve().parent
-    exported = tools.parent / "gft-gui"
-    if exported.is_file():
-        return exported
+    bundled = tools.parent / "gft-gui"
+    if bundled.is_file():
+        return bundled
     found = shutil.which("gft-gui")
     return Path(found) if found else None
 
@@ -56,8 +56,6 @@ def default_launcher(platform):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launcher", type=Path, help="Absolute gft-gui or app executable path")
-    parser.add_argument("--exported", action="store_true",
-                        help="Launcher is a Godot export (insert -- before app arguments)")
     parser.add_argument("--uninstall", action="store_true")
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -67,8 +65,6 @@ def main():
                                or not os.access(launcher, os.X_OK)):
         parser.error("Cannot find an executable launcher; pass --launcher /path/to/gft-gui")
     command = [str(launcher.absolute())] if launcher else []
-    if args.exported:
-        command.append("--")
     home = Path.home()
     data = Path(os.environ.get("XDG_DATA_HOME", home / ".local/share"))
     if sys.platform == "linux" and not data.is_absolute():

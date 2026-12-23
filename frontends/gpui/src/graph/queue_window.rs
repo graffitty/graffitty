@@ -77,32 +77,6 @@ impl Desktop {
         cfg!(not(any(target_os = "ios", target_os = "android"))) && !self.touch.enabled
     }
 
-    /// Replays must type in the inspector's own focus tree on desktop.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn replay_queue_keys(
-        &self,
-        keys: &'static [&'static str],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let send = move |window: &mut Window, cx: &mut App| {
-            for key in keys {
-                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-            }
-        };
-        if !self.queue_windowed() {
-            window.defer(cx, send);
-        } else {
-            let Some(&(handle, _)) = cx.try_global::<Windows>().and_then(|w| w.0.get(&cx.entity_id())) else {
-                return false;
-            };
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, inspector, cx| inspector.defer(cx, send));
-            });
-        }
-        true
-    }
-
     /// Opens the inspector's window while it is open, closes it after.
     pub(crate) fn sync_queue_window(&self, window: &Window, cx: &mut Context<Self>) {
         self.set_history_viewport(window.viewport_size());
@@ -135,6 +109,7 @@ impl Desktop {
                     let inspector_focus = cx.focus_handle();
                     let focus = inspector_focus.clone();
                     let opened = cx.open_window(options, move |window, cx| {
+                        crate::dock::keep_dialog_size(window);
                         cx.new(|cx| {
                             let owner_release = watched.upgrade().map(|entity| cx.observe_release_in(&entity, window, |_, _, window, _| window.remove_window()));
                             focus.focus(window, cx);

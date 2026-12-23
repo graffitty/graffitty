@@ -5,9 +5,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// Godot's GraphQueueInspector model: Pending and History tabs of one
-/// wire's deliveries, checked rows for deletion, expanded timelines, and
-/// the selected-run and new-run budgets.
+/// GraphQueueInspector model: Pending and History tabs of one wire's
+/// deliveries, checked rows for deletion, expanded timelines, and the
+/// selected-run and new-run budgets.
 #[derive(Default)]
 pub struct Inspector {
     pub open: bool,
@@ -121,7 +121,7 @@ fn wire_counts(graph: &Value, key: &str, start: Option<u64>) -> Option<(u64, u64
 }
 
 /// Messages still waiting on the wire `key` since it was last connected:
-/// pausing it cancels them, so Godot asks first when there are any.
+/// pausing it cancels them, so Graffitty asks first when there are any.
 pub fn pending_messages(graph: &Value, key: &str) -> u64 {
     let Some(edge) = graph["edges"].as_array().into_iter().flatten().find(|edge| {
         format!("{}/{}>{}/{}", string(edge, "from"), string(edge, "from_port"), string(edge, "to"), string(edge, "to_port")) == key
@@ -195,7 +195,7 @@ pub fn edge_hint(graph:&Value,key:&str,language:&str)->String {
     lines.join("\n")
 }
 
-/// Godot's danger rows.
+/// The danger rows.
 fn danger(status: &str) -> bool {
     status.starts_with("failed") || status.contains("unconfirmed") || status.starts_with("cancel failed")
 }
@@ -411,8 +411,8 @@ impl Inspector {
         scope[key].as_str().filter(|token| !token.is_empty())
     }
 
-    /// Godot's `_prepare_delete`: the listed events of the open tab, or all
-    /// of it when `ids` is empty. Returns the source pane and its
+    /// `_prepare_delete`: the listed events of the open tab, or all of it
+    /// when `ids` is empty. Returns the source pane and its
     /// `graph.queue.delete` parameters, or nothing once the wire is gone.
     pub fn delete_request(&self, graph: &Value, ids: &[String]) -> Option<(String, Value)> {
         let edge = self.connection(graph)?;
@@ -469,8 +469,8 @@ impl Inspector {
         ))
     }
 
-    /// The question Godot asks before deleting the checked rows, or the
-    /// whole tab when none are checked.
+    /// The question Graffitty asks before deleting the checked rows, or
+    /// the whole tab when none are checked.
     pub fn delete_question(&self, graph: &Value, language: &str) -> String {
         let count = if self.checked.is_empty() {self.tab_count(graph)} else {self.checked.len() as u64};
         let source = if self.showing_pending {"Delete %d pending messages?"} else {"Delete %d history entries?"};
@@ -491,7 +491,7 @@ impl Inspector {
         let (pending, finished) = self.counts(graph);
         let visible = self.events(graph).len() as u64;
         let omitted = (pending + finished).saturating_sub(visible);
-        // Godot's `_update_summary`.
+        // `_update_summary`.
         let (from, to) = self.edge.split_once('>').unwrap_or((&self.edge, ""));
         let target = |socket: &str| {
             let (node, port) = socket.split_once('/').unwrap_or((socket, ""));

@@ -1,6 +1,6 @@
-//! Replay the remaining frozen Godot conformance sections from
-//! `frontends/godot/project/tests/fixtures/scene_core_godot.json`
-//! (`camera` and `physics` live in `camera_trace.rs` and `physics_trace.rs`).
+//! Replay the remaining frozen Graffitty conformance sections from
+//! `crates/scene-core/tests/fixtures/scene_core.json` (`camera` and `physics`
+//! live in `camera_trace.rs` and `physics_trace.rs`).
 use graffitty_scene_core::{
     Pose,
     camera_motion::Frame,
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
-        "../../../frontends/godot/project/tests/fixtures/scene_core_godot.json"
+        "fixtures/scene_core.json"
     ))
     .unwrap()
 }
@@ -78,7 +78,7 @@ fn compare_json_value(actual: &Value, expected: &Value, context: &str) {
 }
 
 #[test]
-fn navigation_routes_match_frozen_godot_samples() {
+fn navigation_routes_match_frozen_reference_samples() {
     let trace = fixture();
     let expected = trace["navigation"].as_array().unwrap();
     let graphs: Vec<Vec<Vec<(usize, f64)>>> = vec![
@@ -117,7 +117,7 @@ fn navigation_routes_match_frozen_godot_samples() {
 }
 
 #[test]
-fn spatial_framing_matches_frozen_godot_samples() {
+fn spatial_framing_matches_frozen_reference_samples() {
     let trace = fixture();
     let expected = trace["framing"].as_array().unwrap();
     let a = Frame {
@@ -168,7 +168,7 @@ fn spatial_framing_matches_frozen_godot_samples() {
 }
 
 #[test]
-fn graph_routes_and_arrows_match_frozen_godot_samples() {
+fn graph_routes_and_arrows_match_frozen_reference_samples() {
     let trace = fixture();
     let expected = trace["graph"].as_array().unwrap();
     let mut index = 0;
@@ -253,7 +253,7 @@ fn graph_routes_and_arrows_match_frozen_godot_samples() {
 }
 
 #[test]
-fn touch_cycles_match_frozen_godot_samples() {
+fn touch_cycles_match_frozen_reference_samples() {
     let trace = fixture();
     let expected = trace["touch"].as_array().unwrap();
 
@@ -366,10 +366,10 @@ fn touch_cycles_match_frozen_godot_samples() {
     }
 
     // Cycles 0..2 (0..12), cycle 3's cancel (12), 3-finger scroll (13), and
-    // final cancel (15) match the frozen Godot trace. Cycle 3's single move
+    // final cancel (15) match the frozen Graffitty trace. Cycle 3's single move
     // happens 160 ms after touch-down (> UP_STOPPED_MS = 80 ms), so the current
-    // Chromium/Apple `fling::ScrollMotion` intentionally ends the scroll
-    // without launching momentum (fixture index 14 predates `fling.rs`).
+    // Chromium/Apple `fling::ScrollMotion` intentionally ends the scroll without
+    // launching momentum (fixture index 14 predates `fling.rs`).
     assert_eq!(expected.len(), 16);
     assert_eq!(events.len(), 15);
     assert!(saw_scroll_ended, "3-finger scroll closes cleanly on lift");
@@ -381,9 +381,9 @@ fn touch_cycles_match_frozen_godot_samples() {
 
 #[test]
 fn touch_scroll_momentum_is_frame_rate_independent_across_conformance_steps() {
-    // Replays `scene_core_conformance.gd`'s exact 4 frame-step inputs against
-    // the current UIScrollView `0.998`/ms deceleration (`fling::ScrollMotion`),
-    // which replaced the earlier decay model frozen in `scene_core_godot.json`.
+    // Replays `scene_core_conformance`'s exact 4 frame-step inputs against the
+    // current UIScrollView `0.998`/ms deceleration (`fling::ScrollMotion`),
+    // which replaced the earlier decay model frozen in `scene_core_reference.json`.
     let steps = [8_i64, 16, 33, 100];
     let expected_velocity = Vec2::new(12.0, -7.0) / 0.012;
     let speed = expected_velocity.length();

@@ -65,15 +65,16 @@ fn decode(data: Vec<u8>) -> Result<image::RgbaImage> {
 }
 
 /// Mip levels `Landscape::upload` allocates for diffuse and emission textures:
-/// the full chain down to 1x1, as Godot imports them (`mipmaps/generate=true`).
+/// the full chain down to 1x1, as Graffitty imports them
+/// (`mipmaps/generate=true`).
 fn material_mip_levels(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
 }
 
-/// One level of Godot's `Image::generate_mipmaps` for RGBA8: a 2x2 box
-/// average of the stored bytes, `(a + b + c + d + 2) >> 2`, to
-/// `max(side >> 1, 1)`. An odd last row or column is dropped, and a
-/// one-texel edge averages with itself (`_generate_po2_mipmap`).
+/// One level of `Image::generate_mipmaps` for RGBA8: a 2x2 box average
+/// of the stored bytes, `(a + b + c + d + 2) >> 2`, to `max(side >> 1,
+/// 1)`. An odd last row or column is dropped, and a one-texel edge
+/// averages with itself (`_generate_po2_mipmap`).
 fn next_mip(image: &image::RgbaImage) -> image::RgbaImage {
     let (width, height) = image.dimensions();
     let (dst_w, dst_h) = ((width >> 1).max(1), (height >> 1).max(1));
@@ -313,13 +314,13 @@ fn linear_to_srgb(rgb: vec3f) -> vec3f {
         emit_sample = textureSample(emission_tex, repeat_smp, v.uv0).rgb;
     }
     if base.a < 0.5 { discard; }
-    // Match bistro-world/tools/baked_light.gdshader night display grading.
+    // Match bistro-world/tools/baked_light night display grading.
     var lighting = max(light_sample.rgb, vec3f(0.0));
     let luminance = dot(lighting, vec3f(0.2126, 0.7152, 0.0722));
     lighting += vec3f(0.45, 0.65, 1.0) * light_sample.a * exp(-luminance / 0.25);
     let emitted = emit_sample * params.emission * 0.1;
     let radiance = base.rgb * lighting + emitted;
-    // Match Godot's filmic tonemapper: Hable with 2.0 exposure bias on both input and white.
+    // Match the filmic tonemapper: Hable with 2.0 exposure bias on both input and white.
     let exposure_bias = 2.0;
     let white_scale = max(hable(vec3f(params.white * exposure_bias)).x, 1e-6);
     let mapped = clamp(
@@ -402,7 +403,7 @@ fn upload_light_atlas_strips(
     }
 }
 
-/// 4x MSAA matches Godot's Bistro and Snowy Hill scenery viewports (`Viewport.MSAA_4X`).
+/// 4x MSAA matches the Bistro and Snowy Hill scenery viewports (`Viewport.MSAA_4X`).
 const LIT_MSAA_SAMPLES: u32 = 4;
 
 /// Maximum combined 4x MSAA color + depth attachment memory before falling back
@@ -487,9 +488,9 @@ fn linear_to_srgb_channel(v: f64) -> f64 {
     }
 }
 
-/// Godot 4.8 `tonemap_filmic`: Hable with a 2.0 exposure bias on the input
-/// and on `white` (`tonemap.glsl`), as the lit shader applies it.
-fn godot_filmic(x: f64, white: f64) -> f64 {
+/// Graffitty 4.8 `tonemap_filmic`: Hable with a 2.0 exposure bias on the
+/// input and on `white` (`tonemap.glsl`), as the lit shader applies it.
+fn reference_filmic(x: f64, white: f64) -> f64 {
     let hable = |x: f64| {
         let (a, b, c, d, e, f) = (0.22, 0.30, 0.10, 0.20, 0.01, 0.30);
         (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f
@@ -497,12 +498,12 @@ fn godot_filmic(x: f64, white: f64) -> f64 {
     hable(x * 2.0) / hable(white * 2.0)
 }
 
-/// Godot's `ENV_BG_COLOR` clear energy under physical light units: the
-/// Environment's `background_intensity` (default 30000 nits) times the
-/// camera's exposure normalization, `multiplier / (A^2 * S * 100 / ISO * 1.2)`
+/// `ENV_BG_COLOR` clear energy under physical light units: the Environment's
+/// `background_intensity` (default 30000 nits) times the camera's exposure
+/// normalization, `multiplier / (A^2 * S * 100 / ISO * 1.2)`
 /// (`render_forward_clustered.cpp`, `CameraAttributesPhysical`). Graffitty's
-/// camera is f/16, 1/125 s, ISO 100 (`TerminalWorld.gd`).
-fn godot_background_energy(intensity: f64, multiplier: f64) -> f64 {
+/// camera is f/16, 1/125 s, ISO 100.
+fn reference_background_energy(intensity: f64, multiplier: f64) -> f64 {
     let (aperture, shutter, iso) = (16.0_f64, 125.0, 100.0);
     intensity * multiplier / (aperture * aperture * shutter * (100.0 / iso) * 1.2)
 }
@@ -514,26 +515,25 @@ fn clear_for_target(rgb: [f64; 3], srgb_target: bool) -> w::Color {
 }
 
 fn hill_clear_color(srgb_target: bool) -> w::Color {
-    // Match Godot SnowyHillWorld.gd:197-198:
-    // `env.background_color = F_SKY / tonemap_exposure` is assigned without `_lin()`,
-    // so Godot decodes it as sRGB. Snowy Hill keeps the 30000-nit default
-    // `background_intensity` and exposure multiplier 1, then the linear tone
-    // mapper applies `tonemap_exposure = 2^(-1.8)`: about sRGB (2, 2, 2).
+    // Match SnowyHillWorld: `env.background_color = F_SKY / tonemap_exposure` is
+    // assigned without `_lin()`, so Graffitty decodes it as sRGB. Snowy Hill keeps the
+    // 30000-nit default `background_intensity` and exposure multiplier 1, then the
+    // linear tone mapper applies `tonemap_exposure = 2^(-1.8)`: about sRGB (2, 2, 2).
     let tm_exp = 2.0f64.powf(-1.8);
-    let energy = godot_background_energy(30000.0, 1.0);
+    let energy = reference_background_energy(30000.0, 1.0);
     let display = |c: f64| srgb_to_linear_channel(c / tm_exp) * energy * tm_exp;
     clear_for_target([0.0088, 0.0087, 0.0099].map(display), srgb_target)
 }
 
 fn lit_clear_color(srgb_target: bool) -> w::Color {
-    // Godot BistroBaked.gd night sky background (#080d18). Bistro sets
+    // BistroBaked night sky background (#080d18). Bistro sets
     // `background_intensity = 1.0` and an exposure multiplier that cancels
-    // the normalization, so the energy is 1. Godot then tone maps it with
-    // FILMIC at the default white 1.0: about sRGB (9, 15, 28).
+    // the normalization, so the energy is 1. Graffitty then tone maps it
+    // with FILMIC at the default white 1.0: about sRGB (9, 15, 28).
     // `F_APERTURE^2 * F_SHUTTER * (100 / F_ISO) * 1.2` at ISO 100.
     let multiplier = 16.0 * 16.0 * 125.0 * 1.2;
-    let energy = godot_background_energy(1.0, multiplier);
-    let display = |c: f64| godot_filmic(srgb_to_linear_channel(c / 255.0) * energy, 1.0);
+    let energy = reference_background_energy(1.0, multiplier);
+    let display = |c: f64| reference_filmic(srgb_to_linear_channel(c / 255.0) * energy, 1.0);
     clear_for_target([8.0, 13.0, 24.0].map(display), srgb_target)
 }
 
@@ -706,11 +706,11 @@ impl Landscape {
             usage: w::BufferUsages::UNIFORM | w::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Godot samples Snowy Hill and Bistro materials with trilinear anisotropic
-        // filtering (`TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC`,
+        // Graffitty samples Snowy Hill and Bistro materials with trilinear
+        // anisotropic filtering (`TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC`,
         // `filter_linear_mipmap_anisotropic`) at the project's 16x level
-        // (`anisotropic_filtering_level=4`). wgpu drops anisotropy to 1x on
-        // devices without it.
+        // (`anisotropic_filtering_level=4`). wgpu drops anisotropy to 1x on devices
+        // without it.
         let repeat_sampler = device.create_sampler(&w::SamplerDescriptor {
             address_mode_u: w::AddressMode::Repeat,
             address_mode_v: w::AddressMode::Repeat,
@@ -1651,7 +1651,7 @@ mod tests {
     }
 
     #[test]
-    fn material_mips_match_godot_box_filter_down_to_one_texel() {
+    fn material_mips_match_reference_box_filter_down_to_one_texel() {
         assert_eq!(material_mip_levels(1, 1), 1);
         assert_eq!(material_mip_levels(16, 8), 5);
         assert_eq!(material_mip_levels(1024, 1), 11);
@@ -1698,12 +1698,12 @@ mod tests {
         assert!(part.mips.emission.is_empty());
     }
 
-    // Godot samples Snowy Hill and Bistro materials through mipmaps. A one-texel
-    // checkerboard shrunk 16x must average to its mip gray (128), not alias
-    // to whichever texel each pixel centre hits. Bgra8Unorm is the macOS
+    // Graffitty samples Snowy Hill and Bistro materials through mipmaps. A
+    // one-texel checkerboard shrunk 16x must average to its mip gray (128), not
+    // alias to whichever texel each pixel centre hits. Bgra8Unorm is the macOS
     // wgpu surface format.
     #[test]
-    fn minified_materials_sample_godot_mipmaps_on_every_target_format() {
+    fn minified_materials_sample_reference_mipmaps_on_every_target_format() {
         let Some((device, queue)) = gpu() else {
             eprintln!("Skipping material mipmap GPU test: no adapter");
             return;
@@ -2257,16 +2257,16 @@ mod tests {
         assert_eq!(read_rgba(&device, &queue, &target), whole);
     }
 
-    // Godot's clear colour goes through the camera's background energy and
-    // the tone mapper like every other 3D pixel.
+    // The clear colour goes through the camera's background energy and the
+    // tone mapper like every other 3D pixel.
     #[test]
-    fn sky_clears_match_godot_background_energy_and_tonemap() {
+    fn sky_clears_match_reference_background_energy_and_tonemap() {
         let bytes = |c: w::Color| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
         // 30000 nits at f/16, 1/125 s, ISO 100.
-        assert_eq!(godot_background_energy(30000.0, 1.0), 0.781_25);
-        assert_eq!(godot_background_energy(1.0, 16.0 * 16.0 * 125.0 * 1.2), 1.0);
-        assert!(godot_filmic(0.0, 1.0).abs() < 1e-12);
-        assert!((godot_filmic(1.0, 1.0) - 1.0).abs() < 1e-12);
+        assert_eq!(reference_background_energy(30000.0, 1.0), 0.781_25);
+        assert_eq!(reference_background_energy(1.0, 16.0 * 16.0 * 125.0 * 1.2), 1.0);
+        assert!(reference_filmic(0.0, 1.0).abs() < 1e-12);
+        assert!((reference_filmic(1.0, 1.0) - 1.0).abs() < 1e-12);
 
         // Bistro: FILMIC lifts #080d18's toe.
         let bistro = lit_clear_color(false);

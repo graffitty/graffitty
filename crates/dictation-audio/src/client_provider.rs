@@ -12,7 +12,7 @@ pub fn models(provider: &str) -> &'static [&'static str] {
     }
 }
 
-// Catalog messages (frontends/godot/project/config/localization.json).
+// Catalog messages (crates/client-core/localization.json).
 pub const BAD_KEY: &str = "Check the API key saved on this device.";
 pub const QUOTA: &str = "Check your API quota and retry later.";
 pub const MODEL: &str = "Check that your API key can access the transcription model.";

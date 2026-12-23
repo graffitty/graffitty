@@ -1,12 +1,12 @@
-//! Graffitty: Godot StyleBoxFlat's rounded-panel coverage in logical points.
+//! Graffitty: StyleBoxFlat's rounded-panel coverage in logical points.
 //!
 //! The CPU span painter (graffitty-gpui `dock::rounded_surface`) and wgpu's
 //! single-quad `fs_backdrop` (`backdrop_corner_distance` in `shaders.wgsl`)
 //! both follow this module, so their pixels agree exactly.
 
-/// Outward normals of Godot's eight-segment quarter circle, divided by
-/// `cos(π/32)` so each chord's midpoint lies on the circle: the nearest f32 to
-/// `(cos θ, sin θ) / cos(π/32)` for `θ = (i + ½)·π/16`.
+/// Outward normals of the eight-segment quarter circle, divided by `cos(π/32)`
+/// so each chord's midpoint lies on the circle: the nearest f32 to `(cos θ,
+/// sin θ) / cos(π/32)` for `θ = (i + ½)·π/16`.
 ///
 /// Fixed bits keep every platform's `sin`/`cos` out of the result.
 /// `shaders.wgsl` repeats these bits; the wgpu tests compare them.
@@ -53,8 +53,8 @@ pub fn edge_spans(edges: [f32; 4], margin: f32, min: f32, max: f32) -> Vec<i32> 
 ///
 /// Rows start at `first_row` (`-1.` adds the straight top fringe above the
 /// edge). With `step` (one physical pixel in points) below 1, corner points
-/// are antialiased per physical pixel as Godot's StyleBoxFlat draws them: half
-/// a point less radius, feathered over half a point.
+/// are antialiased per physical pixel: half a point less radius, feathered
+/// over half a point.
 pub fn rounded_spans(
     width: f32,
     height: f32,

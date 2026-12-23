@@ -1,5 +1,5 @@
 //! CPU motion for flying terminal pieces and interrupted session arrivals.
-//! Keep the Godot scatter shader in sync with these curves.
+//! Keep the Graffitty scatter shader in sync with these curves.
 
 use crate::depth_blur::smoothstep;
 
@@ -403,9 +403,9 @@ mod tests {
         close(spin(0.425, [0., 0., 1.]), std::f32::consts::PI * 0.5);
     }
 
-    /// Mirrors `scatter_depth_smoke.gd` Part A: settling curve, departure
-    /// acceleration/C1 cruise join, 20/60/20 release & arrival cohorts,
-    /// mid-flight arrival depth spread, and FPS invariance.
+    /// Part A: settling curve, departure acceleration/C1 cruise join,
+    /// 20/60/20 release & arrival cohorts, mid-flight arrival depth
+    /// spread, and FPS invariance.
     #[test]
     fn settling_curve_departure_acceleration_cohorts_and_fps_invariance_match_scatter_depth_smoke() {
         // Settling curve (scatter_flight): rank 0.1 has release 0 and cohort_spread 0.
@@ -527,8 +527,8 @@ mod tests {
         assert!(max_err < 1e-6, "FPS timing error {max_err}");
     }
 
-    /// Mirrors `scatter_depth_smoke.gd` camera approach, wind gust coherence,
-    /// mirrored arrival, opacity cutoff, and velocity-preserving retirement.
+    /// Camera approach, wind gust coherence, mirrored arrival, opacity
+    /// cutoff, and velocity-preserving retirement.
     #[test]
     fn camera_approach_mirrored_arrival_and_retirement_velocity_match_scatter_depth_smoke() {
         let angle_deg_3 = |a: [f32; 3], b: [f32; 3]| {

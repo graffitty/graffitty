@@ -15,7 +15,7 @@ use gpui::{
     SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
 };
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support", feature = "e2e"))]
 use image::RgbaImage;
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -650,6 +650,12 @@ enum FrameSource {
     Metal(Rc<MetalFrames>),
     /// Earlier systems: the shared `CVDisplayLink` registry, joined on first start.
     DisplayLink(Option<WindowFrameSource>),
+    /// Graffitty tests: a timer. Display links stop while the display sleeps,
+    /// and tests also run then.
+    #[cfg(feature = "e2e")]
+    ///
+    /// The flag is a presentation the layer asked for, which waits for the next tick.
+    Timer(Option<gpui::Task<()>>, bool),
 }
 
 struct MacWindowState {
@@ -863,6 +869,20 @@ impl MacWindowState {
             }
             return;
         }
+        #[cfg(feature = "e2e")]
+        if let FrameSource::Timer(timer, _) = &mut self.frame_source {
+            let executor = self.background_executor.clone();
+            let window_state = Rc::downgrade(window_state);
+            *timer = Some(self.foreground_executor.spawn(async move {
+                loop {
+                    executor.timer(Duration::from_micros(16_667)).await;
+                    let Some(window_state) = window_state.upgrade() else { return };
+                    let view = window_state.lock().native_view.as_ptr();
+                    step(view as *mut c_void);
+                }
+            }));
+            return;
+        }
         // Without a link a visible window gets no frames until AppKit calls
         // again, which may not happen after displays wake.
         if self.join_display_link() != JoinDisplayLink::Joined {
@@ -945,6 +965,8 @@ impl MacWindowState {
             }
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.stop(),
             FrameSource::DisplayLink(None) => {}
+            #[cfg(feature = "e2e")]
+            FrameSource::Timer(timer, _) => drop(timer.take()),
         }
     }
 
@@ -1183,7 +1205,7 @@ impl MacWindow {
 
             // wgpu acquires and presents its own drawable. A CAMetalDisplayLink
             // would reserve another drawable for the same frame.
-            let metal_frames = (!cfg!(feature = "wgpu-renderer") && MetalFrameSource::is_available())
+            let metal_frames = (!cfg!(any(feature = "wgpu-renderer", feature = "e2e")) && MetalFrameSource::is_available())
                 .then(Rc::<MetalFrames>::default);
             let state = Rc::new(Mutex::new(MacWindowState {
                 handle,
@@ -1195,6 +1217,9 @@ impl MacWindow {
                 background_appearance: WindowBackgroundAppearance::Opaque,
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
+                #[cfg(feature = "e2e")]
+                frame_source: FrameSource::Timer(None, false),
+                #[cfg(not(feature = "e2e"))]
                 frame_source: match &metal_frames {
                     Some(metal_frames) => FrameSource::Metal(metal_frames.clone()),
                     None => FrameSource::DisplayLink(None),
@@ -1494,6 +1519,8 @@ impl Drop for MacWindow {
         let sheet_parent = this.sheet_parent.take();
         match &mut this.frame_source {
             FrameSource::Metal(metal_frames) => metal_frames.replace(None),
+            #[cfg(feature = "e2e")]
+            FrameSource::Timer(timer, _) => drop(timer.take()),
             FrameSource::DisplayLink(frame_source) => drop(frame_source.take()),
         }
         unsafe {
@@ -2535,10 +2562,13 @@ impl PlatformWindow for MacWindow {
     }
 
     fn play_system_bell(&self) {
-        NSBeep()
+        // Graffitty: the windowless test app stays silent.
+        if !cfg!(feature = "e2e") {
+            NSBeep()
+        }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "e2e"))]
     fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
         let mut this = self.0.lock();
         this.renderer.render_to_image(scene)
@@ -3598,6 +3628,13 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     {
         return;
     }
+    #[cfg(feature = "e2e")]
+    if !in_live_resize.as_bool()
+        && let FrameSource::Timer(Some(_), pending) = &mut lock.frame_source
+    {
+        *pending = true;
+        return;
+    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let inactive = !lock.native_window().isKeyWindow();
         lock.renderer
@@ -3627,6 +3664,8 @@ extern "C" fn step(view: *mut c_void) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         let signal = match &lock.frame_source {
             FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+            #[cfg(feature = "e2e")]
+            FrameSource::Timer(..) => Some((std::time::Instant::now(), FrameRequestSource::LocalSchedule)),
             _ => None,
         };
         let (signal_at, signal_source) = signal.map_or(
@@ -3640,6 +3679,8 @@ extern "C" fn step(view: *mut c_void) {
         #[cfg(feature = "wgpu-renderer")]
         let require_presentation = match &mut lock.frame_source {
             FrameSource::DisplayLink(Some(frames)) => frames.take_presentation(),
+            #[cfg(feature = "e2e")]
+            FrameSource::Timer(_, pending) => mem::take(pending),
             _ => false,
         };
         drop(lock);
@@ -3648,6 +3689,8 @@ extern "C" fn step(view: *mut c_void) {
             signal_source,
             #[cfg(feature = "wgpu-renderer")]
             require_presentation,
+            // Only display_layer defers one to this tick, so it can wait more.
+            presentation_can_wait: true,
             #[cfg(feature = "wgpu-renderer")]
             force_render,
             ..Default::default()
@@ -3675,6 +3718,7 @@ fn metal_frame(
     callback(RequestFrameOptions {
         signal_at,
         require_presentation: metal_frames.take_presentation(),
+        presentation_can_wait: true,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });

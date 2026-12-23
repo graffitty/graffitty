@@ -180,7 +180,7 @@ pub fn pane_title_offset(title: &str, terminal: bool, shown: &str, advance: f32,
 /// and the exact [`BudgetBounds`] over which this result remains valid.
 ///
 /// Strings with at most one Unicode scalar or already fitting within `budget`
-/// stay unchanged, matching Godot's `PaneTitleCache::fit_path`.
+/// stay unchanged::fit_path`.
 pub fn fit_path_title(
     title: &str,
     budget: f32,

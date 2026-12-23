@@ -30,7 +30,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 
 FIRST, PEER = "Alpha", "Beta"
 REJECTION = "Workspace rejection:"

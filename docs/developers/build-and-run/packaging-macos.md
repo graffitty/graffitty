@@ -69,22 +69,13 @@ spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg
 - `COPYFILE_DISABLE=1` keeps Finder metadata (`._*` files) out of the archive; the signature needs none of it.
 - The main package requires a signing identity. `install.sh` downloads with `curl`, which leaves no quarantine flag, and clears one if present.
 - **Keep a stable identity across rebuilds.** Set `GRAFFITTY_MACOS_SIGN_IDENTITY` to the same code-signing certificate for every build. Find its hash or name with `security find-identity -v -p codesigning`. The packager signs the bundled `gft` server separately before sealing the app. Both need a stable identity for macOS to recognize prior grants.
-- **Check repeated Keychain prompts.** Before replacing a certificate-signed installation, compare the installed and staged signing requirements. The check covers the app, bundled server and any Godot runtime without opening any Keychain items. It also checks the microphone entitlement on the staged app and its Godot runtime.
+- **Check repeated Keychain prompts.** Before replacing a certificate-signed installation, compare the installed and staged signing requirements. The check covers the app and bundled server without opening any Keychain items. It also checks the microphone entitlement on the staged app.
 
   ```sh
   python3 packaging/macos/check_update_signing.py /Applications/Graffitty.app "$package_dir/Graffitty.app"
   ```
 
   Ad hoc builds can lose access when the code hash changes. A matching signature alone does not grant access to an item.
-
-## Graffitty Godot for regression tests
-
-Keep this bundle separate from the release archive.
-
-```sh
-python3 packaging/macos/package_macos.py --template "$HOME/Library/Application Support/Godot/export_templates/4.8.stable/macos.zip" --output "$package_dir/Graffitty Godot.app"
-python3 packaging/macos/check-package.py "$package_dir/Graffitty Godot.app"
-```
 
 ## Check the desktop identity change
 
@@ -99,11 +90,10 @@ Check microphone and Keychain access separately after switching identities.
 ## Validate and install locally
 
 ```sh
-python3 tests/platform/macos/macos_bundle_replacement_e2e.py "/path/to/Graffitty Godot.app" --evidence /path/to/new-evidence
 python3 tests/platform/macos/macos_install_script_e2e.py --archive dist/graffitty-macos-arm64.tar.gz
 ```
 
-The second runs `install.sh` against the archive into a private folder. It opens a
+This runs `install.sh` against the archive into a private folder. It opens a
 Graffitty window and checks that a running terminal survives a same-tag replacement.
 
 Before moving the staged bundle into `/Applications/Graffitty.app`:
@@ -113,7 +103,7 @@ Before moving the staged bundle into `/Applications/Graffitty.app`:
 3. To switch live sessions and open windows onto the new build, run `gft server restart --relaunch` (or the installed `gft internal update finish`, which saves a checkpoint, restarts the server as the new build and reopens open windows). `install.sh` does steps 1–2 by default and runs `gft internal update finish` when `GRAFFITTY_HANDOFF=1` (for example via `gft self update`).
 4. Verify sessions survived and new panes can open.
 
-**Recovering corrupted icons after an upgrade:** if a local window stayed open across a bundle replacement (for example after an install-only update or a plain `gft server restart`), it still reads the replaced `.pck` using its old file offsets, which causes corrupted icons. Run `gft server restart --relaunch` to restart the server without closing terminals and reopen local windows against the new `.pck`.
+**Windows left open across a replacement** (for example after an install-only update or a plain `gft server restart`) keep running the previous build. Run `gft server restart --relaunch` to restart the server without closing terminals and reopen local windows on the new build.
 
 `check-package.py` also verifies the Finder **Open in Graffitty** service declaration.
 
@@ -128,8 +118,8 @@ release's entry in the listing.
 
 ## External worlds
 
-World packs are distributed separately from app updates. Each world repository
-builds and releases its own pack; `tools/build_packs.gd` builds only the host.
-For Bistro, see the [bistro-world README](https://github.com/graffitty/bistro-world#build-the-pack).
+Worlds are distributed separately from app updates. Each world repository
+builds and releases its own ZIP. For Bistro, see the
+[bistro-world README](https://github.com/graffitty/bistro-world#build-the-pack).
 
-Keep each `.pck` and matching `.json` together. See [Add a downloaded world](../../customize/configuration-workspace.md#add-a-downloaded-world) for installation.
+See [Add a downloaded world](../../customize/configuration-workspace.md#add-a-downloaded-world) for installation.

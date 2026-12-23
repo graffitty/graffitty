@@ -1,6 +1,5 @@
-// warp_sheet of sheet.metal for wgpu: the Flat 2D canvas bent by the
-// typing ripple and splash rings (Godot terminal_sheet_common.gdshaderinc).
-// Positions are window device pixels.
+// warp_sheet of sheet.metal for wgpu: the Flat 2D canvas bent by the typing
+// ripple and splash rings. Positions are window device pixels.
 
 struct Sheet {
     output: vec4<f32>,
@@ -52,7 +51,7 @@ fn depth(p: vec2<f32>) -> f32 {
     return z;
 }
 
-// Same inverse projection and four refinements as terminal_sheet_common.gdshaderinc.
+// Same inverse projection and four refinements as terminal_sheet_common.
 fn sheet_source(displayed: vec2<f32>) -> vec2<f32> {
     var p = displayed;
     if (sheet.wave.x != 0.0 || sheet.count.x > 0u) {
@@ -84,9 +83,9 @@ fn encode_ink(rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4<f32>(linear2srgb(rgb / max(alpha, 1e-5)) * alpha, alpha);
 }
 
-// terminal_sheet_common.gdshaderinc on the sheet's own ink: the inward edge
-// shadow darkens and the content gloss brightens it in linear light, scaled
-// by coverage, so transparent gaps over the landscape stay untouched.
+// terminal_sheet_common on the sheet's own ink: the inward edge shadow
+// darkens and the content gloss brightens it in linear light, scaled by
+// coverage, so transparent gaps over the landscape stay untouched.
 fn shade_sheet(color: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
     if (sheet.shade_page.z <= 0.0 || color.a <= 0.0) {
         return color;

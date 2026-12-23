@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# dependencies = ["uiautomator2==3.7.0", "websocket-client>=1.8,<2", "psutil>=7,<8"]
+# dependencies = ["websocket-client>=1.8,<2", "psutil>=7,<8"]
 # ///
 """Check cross-server profile locking and storage recovery after a crash.
 
@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 from test_chromium_platform_isolation import Workspace
 from test_chromium_platform_stress import main, connection, evaluate, eventually
-from test_desktop_chromium import quote
+from desktop_chromium_matrix import quote
 
 
 def exercise(matrix, out, descriptor):

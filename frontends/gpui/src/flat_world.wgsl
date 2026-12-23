@@ -1,6 +1,5 @@
-// Flat 3D's wall on wgpu (Android, iOS, Linux, Windows): a port of
-// flat_world.metal with typing ripple/splash warp and a 4-level separable
-// sigma=1.5 Gaussian DoF pyramid (terminal_sheet_common.gdshaderinc + TerminalBlur.gd).
+// Flat 3D's wall on wgpu (Android, iOS, Linux, Windows): a port of flat_world.metal with
+// typing ripple/splash warp and a 4-level separable sigma=1.5 Gaussian DoF pyramid.
 
 struct Wall {
     // Source texels: x, y, width, height.
@@ -96,7 +95,7 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Godot terminal_sheet_common.gdshaderinc: additive linear gloss over ink only.
+// Graffitty terminal_sheet_common: additive linear gloss over ink only.
 // Unpremultiplied `lit += content_gloss * lean^3 * 0.12 * ink.a`, then premultiplied
 // by `ink.a` yields `ink_lin.rgb + 0.12 * content_gloss * lean^3 * ink_lin.a^2`.
 fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
@@ -107,8 +106,9 @@ fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
     let tilt = wall.content_gloss.yz;
     let lean = clamp((content_p.x * tilt.y + content_p.y * tilt.x) * 2.0 + 0.5, 0.0, 1.0);
     let add = 0.12 * gloss * lean * lean * lean * ink_lin.a * ink_lin.a;
-    // Godot darkens the premultiplied ink before adding gloss. Coverage
-    // stays unchanged so the backdrop shows through transparent gaps.
+    // Graffitty darkens the premultiplied ink before adding gloss.
+    // Coverage stays unchanged so the backdrop shows through transparent
+    // gaps.
     let margin = max(wall.edge_shadow.zw, vec2<f32>(0.0));
     let page_px = wall.viewport.zw * max(vec2<f32>(1.0) - margin * 2.0, vec2<f32>(1e-4));
     var band: f32;
@@ -118,7 +118,8 @@ fn shade_ink(ink_lin: vec4<f32>, content_p: vec2<f32>) -> vec4<f32> {
         let d = rounded_box(content_p * half_size, half_size, r);
         band = clamp(1.0 + d / max(wall.edge_shadow.y, 1.0), 0.0, 1.0);
     } else {
-        // Godot measures distance from the texture edge at suv = margin + uv * span.
+        // Graffitty measures distance from the texture edge at suv = margin + uv *
+        // span.
         let inset = margin * wall.viewport.zw + (vec2<f32>(1.0) - abs(content_p)) * 0.5 * page_px;
         band = clamp(1.0 - min(inset.x, inset.y) / max(wall.edge_shadow.y, 1.0), 0.0, 1.0);
     }
@@ -201,8 +202,8 @@ fn layer_ink(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let depth = select(1.0, -wall.eye.z / ray.z, valid);
     let hit = wall.eye.xyz + ray * depth;
     let wall_uv = vec2<f32>(hit.x / wall.extent.x + 0.5, 0.5 - hit.y / wall.extent.y);
-    // Page rect (`terminal_sheet_common.gdshaderinc`): symmetric `edge_margin`
-    // insets the content, leaving a transparent outer border over the backdrop.
+    // Page rect: symmetric `edge_margin` insets the content, leaving a
+    // transparent outer border over the backdrop.
     let margin = max(wall.edge_shadow.zw, vec2<f32>(0.0));
     let span = vec2<f32>(1.0) - margin * 2.0;
     let has_page = span.x > 1e-4 && span.y > 1e-4;

@@ -1,4 +1,4 @@
-// Android uses the NDK MediaCodec API; Godot's Java bridge selects a codec
+// Android uses the NDK MediaCodec API; the Java bridge selects a codec
 // explicitly reported as hardware accelerated. No JNI VM or FFmpeg runtime.
 #include <android/log.h>
 #include <media/NdkMediaCodec.h>
@@ -11,8 +11,9 @@
 #include <string.h>
 #include "yuv420.h"
 #define GV_NV12 1
-// The Godot extension presents up to two pictures in order (its
-// PRESENTATION_QUEUE); older decoded pictures are never shown.
+// The Graffitty extension presents up to two pictures in order
+// (its PRESENTATION_QUEUE); older decoded pictures are never
+// shown.
 #define GV_PRESENTED 2
 // Flexible YUV byte buffers are described by a MediaImage2 in the output
 // format's "image-data" (frameworks/native media/hardware/VideoAPI.h).

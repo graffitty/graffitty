@@ -450,7 +450,7 @@ mod tests {
             );
         }
 
-        // Unrelated unmanaged servers (dev builds, Godot regression installs) stay untouched.
+        // Unrelated unmanaged servers stay untouched.
         let dev_server = root.join("dev/target/debug/gft.exe");
         std::fs::create_dir_all(dev_server.parent().unwrap()).unwrap();
         std::fs::write(&dev_server, "dev").unwrap();
@@ -458,12 +458,12 @@ mod tests {
             restart_executable_with(&dev_server, &new_cli, Some(&local_app_data), true),
             dev_server
         );
-        let godot_server = local_app_data.join("Programs/Graffitty Godot/tools/gft.exe");
-        std::fs::create_dir_all(godot_server.parent().unwrap()).unwrap();
-        std::fs::write(&godot_server, "godot").unwrap();
+        let reference_server = local_app_data.join("Programs/Graffitty reference/tools/gft.exe");
+        std::fs::create_dir_all(reference_server.parent().unwrap()).unwrap();
+        std::fs::write(&reference_server, "reference").unwrap();
         assert_eq!(
-            restart_executable_with(&godot_server, &new_cli, Some(&local_app_data), true),
-            godot_server
+            restart_executable_with(&reference_server, &new_cli, Some(&local_app_data), true),
+            reference_server
         );
 
         // An unmanaged CLI restarting a managed old release still uses the managed stable path,

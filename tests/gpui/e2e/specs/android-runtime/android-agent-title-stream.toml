@@ -1,0 +1,4 @@
+name = "android-agent-title-stream"
+goal = "Animate six remote PTY titles while streaming Unicode output; verify title propagation and bounded frame times."
+instructions = "android-agent-title-stream.md"
+runtime = "android"

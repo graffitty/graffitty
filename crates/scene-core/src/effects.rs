@@ -23,7 +23,7 @@ pub enum TrailStyle {
     Blaze,
     Lightning,
 }
-/// Godot `scene.tab_switch.effect`: none or scatter.
+/// `scene.tab_switch.effect`: none or scatter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TabTransition {
@@ -35,14 +35,14 @@ pub enum TabTransition {
 }
 impl TabTransition {
     pub const ALL: [Self; 2] = [Self::None, Self::Scatter];
-    /// Godot's config/command value.
+    /// The config/command value.
     pub fn name(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Scatter => "scatter",
         }
     }
-    /// Godot's menu label (View › Tab Transition › …), a localization key.
+    /// The menu label (View › Tab Transition › …), a localization key.
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
@@ -348,7 +348,7 @@ mod config_tests {
     use super::{Config, TabTransition};
 
     #[test]
-    fn tab_transition_defaults_to_godot_scatter_and_round_trips() {
+    fn tab_transition_defaults_to_reference_scatter_and_round_trips() {
         assert_eq!(Config::default().tab_transition, TabTransition::Scatter);
         for effect in TabTransition::ALL {
             let json = serde_json::to_value(effect).unwrap();
@@ -461,8 +461,9 @@ fn corners(cursor: Cursor) -> [Vec2; 4] {
 /// top-right, top-left, bottom-left, bottom-right. Leading corners use
 /// `decay[0]` seconds and trailing corners `decay[1]`, independent of frame
 /// rate. Points may be in any unit; `pixels` converts one unit to pixels, so
-/// Godot passes cells with its cell size and GPUI passes pixels with `ONE`.
-/// Returns whether any corner is still half a pixel or more from `target`.
+/// callers may pass cells with their cell size, or pixels with
+/// `ONE`. Returns whether any corner is still half a pixel or more from
+/// `target`.
 pub fn advance_corners(corners: &mut [Vec2; 4], target: [Vec2; 4], dt: f32, decay: [f32; 2], pixels: Vec2) -> bool {
     let center = (target[0] + target[2]) * 0.5;
     let dots: [f32; 4] = std::array::from_fn(|i| {
@@ -547,7 +548,7 @@ impl Trail {
             };
             return vec![];
         }
-        // Godot keeps the previous rectangle and smear in cell units. Rescale
+        // Graffitty keeps the previous rectangle and smear in cell units. Rescale
         // those historical points, then apply the live shape at the target cell.
         let old = self.target.unwrap();
         if old.cell != cursor.cell && self.active {
@@ -693,10 +694,10 @@ impl Trail {
 /// Slices the Blaze fill is shaded in, from the cursor back.
 const BLAZE_SLICES: usize = 24;
 
-/// cursor_trail_styles.gdshaderinc:blaze_trail's fill: a cursor-sized
-/// parallelogram from the old cursor to the new, solid at the cursor and
-/// fading to nothing `reach` back, ease_out10(blend_smooth(age)) of the
-/// way. The cursor cell itself stays clear.
+/// cursor_trail_styles:blaze_trail's fill: a cursor-sized parallelogram
+/// from the old cursor to the new, solid at the cursor and fading to
+/// nothing `reach` back, ease_out10(blend_smooth(age)) of the way. The
+/// cursor cell itself stays clear.
 fn blaze_fill(from: Vec2, target: Cursor, age: f32, tint: [f32; 4]) -> Vec<Quad> {
     let to = Vec2::from_array(target.center);
     let half = Vec2::from_array(target.size) * 0.5;
@@ -948,7 +949,7 @@ pub fn spark_device_rect(
     Some([sx0, sy0, sx1 - sx0, sy1 - sy0])
 }
 
-/// IEC 61966-2-1 sRGB to linear channel transfer (matches Godot's `srgb2linear`).
+/// IEC 61966-2-1 sRGB to linear channel transfer.
 pub fn srgb_to_linear_channel(v: f32) -> f32 {
     let v = v.max(0.);
     if v < 0.04045 {
@@ -958,7 +959,7 @@ pub fn srgb_to_linear_channel(v: f32) -> f32 {
     }
 }
 
-/// IEC 61966-2-1 linear to sRGB channel transfer (matches Godot's `linear2srgb`).
+/// IEC 61966-2-1 linear to sRGB channel transfer.
 pub fn linear_to_srgb_channel(v: f32) -> f32 {
     let v = v.max(0.);
     if v < 0.0031308 {
@@ -968,8 +969,8 @@ pub fn linear_to_srgb_channel(v: f32) -> f32 {
     }
 }
 
-/// Premultiplied `One / OneMinusSrcAlpha` blend of two linear spark layers
-/// (Godot `use_hdr_2d` canvas and Metal/wgpu linear spark pass).
+/// Premultiplied `One / OneMinusSrcAlpha` blend of two linear spark
+/// layers.
 pub fn accumulate_spark_linear(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     let inv = 1. - src[3].clamp(0., 1.);
     [
@@ -982,8 +983,8 @@ pub fn accumulate_spark_linear(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
 
 /// Composite premultiplied linear spark light (`light.rgb <= light.a`) over a
 /// premultiplied sRGB base pixel in linear light, returning premultiplied sRGB.
-/// Matches Godot's `use_hdr_2d` linear blend + `linear_canvas_encode`,
-/// Metal's `sheet.metal::warp_sheet`, and wgpu's `sheet_warp.wgsl`.
+/// Matches `use_hdr_2d` linear blend + `linear_canvas_encode`, Metal's
+/// `sheet.metal::warp_sheet`, and wgpu's `sheet_warp.wgsl`.
 pub fn composite_spark_over_srgb(base: [f32; 4], light: [f32; 4]) -> [f32; 4] {
     let la = light[3].clamp(0., 1.);
     if la <= 0. {
@@ -1240,9 +1241,9 @@ mod tests {
         assert!((width(&quads[0]) / width(&quads[2]) - 9.).abs() < 0.001);
         assert!(trail.update(&config, Some(cursor(200.)), 0.03, true).is_empty());
     }
-    /// Golden trace from Godot's former GDScript `advance_corners` (float64):
-    /// a 1x1 cell cursor jumps from cell (1, 1) to (20, 5), cells 10x20 px,
-    /// decay 0.1/0.4 s, 60 fps. Window pixels after 1, 6 and 12 steps.
+    /// Golden trace from the former script `advance_corners` (float64): a 1x1
+    /// cell cursor jumps from cell (1, 1) to (20, 5), cells 10x20 px, decay
+    /// 0.1/0.4 s, 60 fps. Window pixels after 1, 6 and 12 steps.
     const SMEAR_GOLDEN: [(usize, [[f32; 2]; 4]); 3] = [
         (1, [[93.269, 50.85], [57.661, 40.068], [77.571, 68.451], [150.154, 94.802]]),
         (6, [[199.782, 95.698], [166.412, 85.858], [186.4, 114.274], [209.814, 119.922]]),
@@ -1252,7 +1253,7 @@ mod tests {
     fn smear_corners_match_the_golden_trace_in_cells_and_in_pixels() {
         let cell = Vec2::new(10., 20.);
         let rect = |o: Vec2| [o + Vec2::X, o, o + Vec2::Y, o + Vec2::ONE];
-        // Godot steps cell coordinates; GPUI steps pixels. Both must match.
+        // The step must match in cell coordinates and in pixels.
         for pixels in [cell, Vec2::ONE] {
             let unit = if pixels == Vec2::ONE { cell } else { Vec2::ONE };
             let (mut corners, target) = (rect(Vec2::ONE).map(|p| p * unit), rect(Vec2::new(20., 5.)).map(|p| p * unit));
@@ -1402,8 +1403,8 @@ mod tests {
     }
 
     #[test]
-    fn spark_composite_matches_godot_hdr_linear_over_black_grey_and_transparent() {
-        // Godot spark tint (0.5, 0.68, 0.84) at 30% halo light.
+    fn spark_composite_matches_reference_hdr_linear_over_black_grey_and_transparent() {
+        // Graffitty spark tint (0.5, 0.68, 0.84) at 30% halo light.
         let tint_srgb = [0.5_f32, 0.68, 0.84];
         let tint_lin = tint_srgb.map(srgb_to_linear_channel);
         let opaque = [tint_lin[0], tint_lin[1], tint_lin[2], 1.];
@@ -1418,7 +1419,8 @@ mod tests {
         let a = 0.30_f32;
         let spark_lin = [tint_lin[0] * a, tint_lin[1] * a, tint_lin[2] * a, a];
 
-        // 1. Over opaque black: Godot linear_canvas_encode(spark_lin).
+        // 1. Over opaque black: Graffitty
+        //    linear_canvas_encode(spark_lin).
         let over_black = composite_spark_over_srgb([0., 0., 0., 1.], spark_lin);
         assert_eq!(over_black[3], 1.);
         for i in 0..3 {
@@ -1428,7 +1430,8 @@ mod tests {
             assert!((over_black[i] - tint_srgb[i] * a) * 255. > 30.);
         }
 
-        // 2. Over opaque mid-grey pane (sRGB 0.5): Godot linear blend + encode.
+        // 2. Over opaque mid-grey pane (sRGB 0.5): Graffitty linear blend +
+        //    encode.
         let grey = [0.5_f32, 0.5, 0.5, 1.];
         let over_grey = composite_spark_over_srgb(grey, spark_lin);
         assert_eq!(over_grey[3], 1.);

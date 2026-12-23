@@ -12,6 +12,7 @@ mod directx_devices;
 mod directx_renderer;
 mod dispatcher;
 mod display;
+pub mod e2e;
 mod events;
 mod keyboard;
 mod platform;

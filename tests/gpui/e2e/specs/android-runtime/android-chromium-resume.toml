@@ -1,0 +1,4 @@
+name = "android-chromium-resume"
+goal = "Background the Android client beyond the heartbeat deadline twice; preserve the server browser and its document and resume hardware video."
+instructions = "android-chromium-resume.md"
+runtime = "android"

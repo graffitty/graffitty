@@ -1,4 +1,4 @@
-//! A network window's link status, as Godot's `RemoteConnection` reports it
+//! A network window's link status, as `RemoteConnection` reports it
 //! (`status_source` / `status_args`): "Offline — … Retrying automatically…"
 //! while it redials. The Servers card shows it; on a computer the Servers
 //! window comes up (RemoteClient._show_remote_unavailable).
@@ -53,7 +53,7 @@ impl Status {
     }
 
     /// The catalog text in `locale`, its `%s` / `%d` filled in order and
-    /// `%%` read as `%` (GDScript's `%` formatting; only with arguments).
+    /// `%%` read as `%` (script's `%` formatting; only with arguments).
     pub(crate) fn text(&self, locale: &str) -> String {
         let text = graffitty_client_core::localization::text(locale, &self.source);
         if self.args.is_empty() {
@@ -239,6 +239,7 @@ impl Chooser {
             return cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).find_map(|h| workspace(h, cx).and_then(lost));
         }
         self.parent.downcast::<Desktop>().and_then(|h| workspace(h, cx)).and_then(lost)
+            .or_else(|| crate::background_servers::all(cx).find_map(lost))
     }
 
     pub(super) fn status_text(&self, status: &Status, cx: &App) -> String {

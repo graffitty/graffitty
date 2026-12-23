@@ -1,12 +1,11 @@
 //! Phone and Linux/Windows navigation: the `⋯` main menu, Android Back
 //! and the iOS `‹`.
 //!
-//! - **`⋯`**: phones, Linux and Windows have no menu bar. A floating pill (`touch.rs`, Godot's
-//!   MobileMenu) expands into a bar of icons, one per app menu
-//!   `checkpoints::install` builds, and a `⌃` that collapses it. On mobile/touch,
-//!   submenus open in place with a visible `← Back` row at the top of every
-//!   submenu (`TouchMenu`). On desktop, submenus cascade as flyouts beside their
-//!   parent row (like `browser_menu.rs`), clamped inside the window.
+//! - **`⋯`**: phones, Linux and Windows have no menu bar. A floating pill expands into a bar
+//!   of icons, one per app menu `checkpoints::install` builds, and a `⌃` that collapses it. On
+//!   mobile/touch, submenus open in place with a visible `← Back` row at the top of every
+//!   submenu (`TouchMenu`). On desktop, submenus cascade as flyouts beside their parent row
+//!   (like `browser_menu.rs`), clamped inside the window.
 //! - **Android Back** ([`gpui::MOBILE_BACK_KEY`]): closes every menu and
 //!   folds the bar in one press; else a popup, dialog or editor, as Escape would. With none open it is left to
 //!   switch windows (WorkspaceMenus.dismiss). It never reaches a pane.
@@ -111,6 +110,7 @@ struct DesktopRow {
     unavailable: bool,
     hint: Option<String>,
     danger: bool,
+    radio: bool,
 }
 
 impl DesktopRow {
@@ -499,6 +499,16 @@ fn closes_pane(menus: &[OwnedMenu], path: &[usize], index: usize) -> bool {
     command(menus, path, index).is_some_and(|action| action.partial_eq(&close))
 }
 
+/// Whether entry `index` of the level at `path` is one of several of which
+/// only one can be on: a world, or a value of a world's setting. A circle
+/// marks it, not a square (TerminalHost's `add_radio_check_item`).
+fn one_of_several(menus: &[OwnedMenu], path: &[usize], index: usize) -> bool {
+    command(menus, path, index).is_some_and(|action| {
+        let action = action.as_any();
+        action.is::<framing::World>() || action.is::<world_settings::SetWorldSetting>()
+    })
+}
+
 /// The menu's Back row: up one level, closed from an app menu. False
 /// when it was already closed.
 pub(crate) fn menu_back(menu: &mut Option<Vec<usize>>) -> bool {
@@ -633,6 +643,7 @@ fn mobile_menu_items(
                     item
                 };
                 let item = match check {
+                    Some(checked) if one_of_several(menus, path, *index) => item.radio(*checked),
                     Some(checked) => item.check(*checked),
                     None => item,
                 };
@@ -825,9 +836,9 @@ impl Desktop {
                             .and_then(bindable_menu_action)
                             .and_then(|cmd| command_hint(&cx.global::<commands::ShellBindings>().0, cmd));
                         let danger = closes_pane(&menus, level_path, *index);
-                        DesktopRow { row: row.clone(), unavailable, hint, danger }
+                        DesktopRow { row: row.clone(), unavailable, hint, danger, radio: one_of_several(&menus, level_path, *index) }
                     }
-                    _ => DesktopRow { row: row.clone(), unavailable: false, hint: None, danger: false },
+                    _ => DesktopRow { row: row.clone(), unavailable: false, hint: None, danger: false, radio: false },
                 })
                 .collect();
             levels.push((raw_rows, resolved));
@@ -967,7 +978,8 @@ impl Desktop {
                 let color = if item.danger { rgb(0xff625c) } else { rgb(0xfafafa) };
                 let text_color: Hsla = if item.unavailable { context_menu::disabled() } else { color.into() };
                 let leading = if let Some(checked) = check {
-                    Some(crate::rename::chrome::check(checked).into_any_element())
+                    let mark = if item.radio { crate::rename::chrome::radio(checked) } else { crate::rename::chrome::check(checked) };
+                    Some(mark.into_any_element())
                 } else if item.danger {
                     Some(svg().path("trash-2.svg").size(px(DESKTOP_ICON)).flex_none().text_color(text_color).into_any_element())
                 } else if has_leading {
@@ -1060,7 +1072,7 @@ impl Desktop {
         Some(overlay)
     }
 
-    /// Fonts… applies to the local server only (TerminalHost.gd).
+    /// Fonts… applies to the local server only.
     pub(crate) fn fonts_menu_enabled(&self) -> bool {
         !self.connection.client.is_remote()
     }
@@ -1626,6 +1638,19 @@ mod tests {
     }
 
     #[test]
+    fn only_worlds_and_their_settings_are_one_of_several() {
+        let setting = crate::world_settings::SetWorldSetting {
+            world: "flat-3d".into(), setting: "tab_switch.effect".into(), value: true.into(),
+        };
+        let menus = [Menu { name: "View".into(), disabled: false, items: vec![
+            MenuItem::checked_action("Flat", crate::framing::World::Flat2D, true),
+            MenuItem::checked_action("Turn", setting, false),
+            MenuItem::checked_action("Agents Panel", NoAction, true),
+        ] }.owned()];
+        assert_eq!([0, 1, 2].map(|index| super::one_of_several(&menus, &[0], index)), [true, true, false]);
+    }
+
+    #[test]
     fn the_bar_shows_runnable_menus() {
         assert_eq!(groups(&menus()), [(1, "View".to_owned()), (2, "Help".to_owned())]);
     }
@@ -2126,9 +2151,8 @@ mod tests {
         }
     }
 
-    /// Mirrors `mobile_menu_smoke.gd` L80 & L112: the ⋯ pill surface deepens
-    /// from 0.10 opacity when collapsed to 0.92 when expanded so it masks pane
-    /// titles behind the icon bar.
+    /// L80 & L112: the ⋯ pill surface deepens from 0.10 opacity when collapsed
+    /// to 0.92 when expanded so it masks pane titles behind the icon bar.
     #[test]
     fn pill_surface_interpolates_from_collapsed_to_expanded_mask() {
         use gpui::{Fill, Hsla, Styled, rgb};
@@ -2142,10 +2166,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `pointer_popup_smoke.gd`: interior pointer coordinates in both
-    /// 800×600 window and 400×300 canvas viewports place the root panel directly
-    /// at the pointer without clamping drift, and the first row starts at
-    /// `panel.y + CASCADE_PANEL_INSET`.
+    /// Interior pointer coordinates in both 800×600 window and 400×300 canvas
+    /// viewports place the root panel directly at the pointer without clamping
+    /// drift, and the first row starts at `panel.y + CASCADE_PANEL_INSET`.
     #[test]
     fn root_panel_opens_at_interior_pointer_coordinates_and_aligns_first_row() {
         let menus = nested_menus();
@@ -2167,9 +2190,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `popup_chrome_smoke.gd`: dynamically added and replaced submenus
-    /// use `context_menu::panel`'s rounded translucent chrome and preserve
-    /// every row's exact `Action` identity across mobile and desktop cascade paths.
+    /// Dynamically added and replaced submenus use `context_menu::panel`'s rounded
+    /// translucent chrome and preserve every row's exact `Action` identity across
+    /// mobile and desktop cascade paths.
     #[test]
     fn dynamic_menus_and_submenus_keep_shared_panel_chrome_and_action_identity() {
         use super::commands::ShellCommand;

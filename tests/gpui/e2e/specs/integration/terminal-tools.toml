@@ -1,0 +1,14 @@
+name = "terminal-tools"
+instructions = "terminal-tools.md"
+goal = "Search, keyboard copy mode and Quick Select use real scrollback and never leak modal keystrokes into the PTY."
+verify = "visible_selection_labels_and_exact_raw_pty_bytes"
+tool_budget = 90
+turn_timeout_seconds = 300
+
+[[stages]]
+name = "Search and navigate"
+tools = []
+
+[[stages]]
+name = "Select and copy"
+tools = []

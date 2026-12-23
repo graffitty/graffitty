@@ -1,0 +1,4 @@
+name = "android-graph-editing"
+goal = "Register two live node manifests through the CLI, connect their ports, compare the server graph, then disconnect without deleting nodes."
+instructions = "android-graph-editing.md"
+runtime = "android"

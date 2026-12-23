@@ -7,7 +7,8 @@ pub(super) const HISTORY_LIMIT: usize = 200;
 /// instead of adding another (a request retried every frame).
 const REPEAT_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// One Godot Diagnostics entry: its kind, text and the code that reported it.
+/// One Graffitty Diagnostics entry: its kind, text and the code that reported
+/// it.
 #[derive(Clone)]
 pub(super) struct Entry {
     seq: u64,
@@ -17,8 +18,8 @@ pub(super) struct Entry {
     line: u32,
 }
 
-/// App-wide message history (Godot's `Diagnostics.history`), shared across
-/// every desktop window via a GPUI `Global`.
+/// App-wide message history, shared across every desktop window via a GPUI
+/// `Global`.
 #[derive(Default)]
 pub(super) struct SharedMessages {
     entries: VecDeque<Entry>,
@@ -53,7 +54,7 @@ pub(super) struct Messages {
     /// The open Copy / Select All menu: its view and window position.
     pub(super) menu: Option<(crate::selectable::TextView, Point<Pixels>)>,
     /// Set once the server connection broke: every later send fails the same
-    /// way, so like Godot the loss is reported once, not per failed request.
+    /// way, so, not per failed request.
     server_lost: bool,
     /// The open text dialog: the Graffitty log or Info.
     pub(super) dialog: Option<TextDialog>,
@@ -94,12 +95,20 @@ pub(super) fn is_disconnect(error: &anyhow::Error) -> bool {
 }
 
 impl Messages {
+    /// Every recorded message, for test scripts: an unexpected one fails a run.
+    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    pub(super) fn test_entries(&self) -> Vec<serde_json::Value> {
+        self.entries
+            .iter()
+            .map(|e| serde_json::json!({ "seq": e.seq, "warning": e.warning, "text": e.message, "file": e.file, "line": e.line }))
+            .collect()
+    }
+
     pub(super) fn server_lost(&self) -> bool {
         self.server_lost
     }
 
-    /// Records the loss once (a dropped connection shows a notification
-    /// instead, as in Godot) and drops every later message from dead-socket sends.
+    /// Records the loss once and drops every later message from dead-socket sends.
     #[track_caller]
     pub(super) fn lose_server(&mut self, message: Option<String>) {
         if !self.server_lost {
@@ -115,14 +124,13 @@ impl Messages {
         self.server_lost = false;
     }
 
-    /// An error, shown with the file and line that reported it (Godot's
-    /// push_error entry).
+    /// An error. The log also has the file and line.
     #[track_caller]
     pub(super) fn record(&mut self, message: String) {
         self.push(false, message, std::panic::Location::caller());
     }
 
-    /// A warning (Godot's push_warning entry).
+    /// A warning.
     #[track_caller]
     pub(super) fn warn(&mut self, message: String) {
         self.push(true, message, std::panic::Location::caller());
@@ -198,6 +206,8 @@ impl Messages {
         if repeat {
             return;
         }
+        // Open log shows what Messages shows.
+        eprintln!("{}: {message} ({}:{})", if warning { "Warning" } else { "Error" }, at.file(), at.line());
         self.local_seq = self.local_seq.max(self.synced_seq) + 1;
         let entry = Entry {
             seq: self.local_seq,
@@ -229,6 +239,7 @@ impl Messages {
             .filter(move |entry| show_all || entry.seq > dismissed)
     }
 
+    #[cfg(test)]
     pub(super) fn latest(&self) -> Option<&String> {
         self.entries.back().map(|entry| &entry.message)
     }
@@ -264,9 +275,9 @@ impl Messages {
     }
 }
 
-/// Godot's DiagnosticPanel text: each entry as "Error: message" (or
-/// "Warning: …") over its file:line, entries separated by a blank line,
-/// oldest first. Translates catalog messages on render (`DiagnosticPanel.gd:87`).
+/// DiagnosticPanel text: each entry as "Error: message" (or "Warning: …"),
+/// entries separated by a blank line, oldest first. Translates catalog
+/// messages on render.
 fn panel_text<'a>(
     entries: impl Iterator<Item = &'a Entry>,
     error: &str,
@@ -276,11 +287,23 @@ fn panel_text<'a>(
     entries
         .map(|entry| {
             let kind = if entry.warning { warning } else { error };
-            let line = if entry.line > 0 { format!(":{}", entry.line) } else { String::new() };
-            format!("{kind}: {}\n{}{line}", translate(&entry.message), entry.file)
+            format!("{kind}: {}", localized(&entry.message, translate))
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// A catalog message, or the server's terminal limit, whose numbers and
+/// session names the catalog cannot hold.
+fn localized(message: &str, translate: &dyn Fn(&str) -> String) -> String {
+    const LIMIT: &str = "Terminal limit reached (%s). Close terminals or sessions you no longer need. Most used: %s";
+    let mut parts = LIMIT.split("%s");
+    let mut part = || parts.next().unwrap_or_default();
+    let values = message.strip_prefix(part()).and_then(|rest| rest.split_once(part()));
+    match values {
+        Some((used, sessions)) => translate(LIMIT).replacen("%s", used, 1).replacen("%s", sessions, 1),
+        None => translate(message),
+    }
 }
 
 impl Desktop {
@@ -307,9 +330,9 @@ impl Desktop {
         cx.notify();
     }
 
-    /// Godot's DiagnosticPanel inside the "Graffitty messages" dock panel:
-    /// #ffd6d6 text beside the stacked "Open log" and "Dismiss" actions; a
-    /// compact dock keeps only the text (DiagnosticPanel.set_compact).
+    /// DiagnosticPanel inside the "Graffitty messages" dock panel: #ffd6d6
+    /// text beside the stacked "Open log" and "Dismiss" actions; a compact
+    /// dock keeps only the text (DiagnosticPanel.set_compact).
     pub(super) fn messages_body(&self, compact: bool, cx: &mut Context<Self>) -> Div {
         let newest = self.messages.visible().next_back().map(|entry| entry.seq).unwrap_or(0);
         if newest != 0 && self.messages.last_scrolled_seq.replace(newest) != newest {
@@ -345,7 +368,7 @@ impl Desktop {
                 // A held finger shows the hover look; GPUI's hover ignores touch.
                 .when(self.docks.button_pressed(button), |s| s.bg(rgb(0x363a44)))
                 .text_center()
-                // Godot's touch layout: 80×48 action buttons.
+                // The touch layout: 80×48 action buttons.
                 .when(self.touch.enabled, |d| d.min_w(px(80.)).h(px(48.)).flex().items_center().justify_center())
                 .child(self.label(label))
                 .child(self.button_touch_target(button, cx))
@@ -426,7 +449,7 @@ impl Desktop {
         about_report(&|source| self.label(source))
     }
 
-    /// The open text dialog: Godot's DiagnosticPanel.open_log (an
+    /// The open text dialog: DiagnosticPanel.open_log (an
     /// AcceptDialog titled "Graffitty log", 640×360 but at most three
     /// quarters of the window, scrolled to the end) or Info's narrow
     /// AboutDialog.
@@ -823,15 +846,22 @@ mod lost_server_tests {
     }
 
     #[test]
-    fn panel_text_groups_entries_like_godot() {
+    fn panel_text_groups_entries_like_reference() {
         let mut messages = Messages::default();
         messages.record("first".into());
-        let line = line!() - 1;
         messages.warn("second".into());
         assert_eq!(
             super::panel_text(messages.visible(), "Error", "Warning", &|s| s.to_owned()),
-            format!("Error: first\n{f}:{line}\n\nWarning: second\n{f}:{}", line + 2, f = file!())
+            "Error: first\n\nWarning: second"
         );
+    }
+
+    #[test]
+    fn the_terminal_limit_keeps_its_numbers_and_sessions_when_translated() {
+        let korean = |text: &str| if text.starts_with("Terminal limit") { "한도(%s) 가장 많은 세션: %s".into() } else { text.to_owned() };
+        let message = "Terminal limit reached (9/9). Close terminals or sessions you no longer need. Most used: work $3: 5 (detached)";
+        assert_eq!(super::localized(message, &korean), "한도(9/9) 가장 많은 세션: work $3: 5 (detached)");
+        assert_eq!(super::localized("Other", &korean), "Other");
     }
 
     #[test]
@@ -840,9 +870,8 @@ mod lost_server_tests {
         messages.record("이전 오류".into());
         messages.dismiss();
         messages.warn("설정 경고".into());
-        let line = line!() - 1;
         let text = super::panel_text(messages.visible(), "오류", "경고", &|s| s.to_owned());
-        assert_eq!(text, format!("경고: 설정 경고\n{}:{line}", file!()));
+        assert_eq!(text, "경고: 설정 경고");
         assert_eq!(messages.view.copy_text(&text), text);
     }
 

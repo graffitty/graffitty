@@ -147,7 +147,7 @@ pub(super) fn command_name(parts: &[&str], qualified: bool) -> String {
     name
 }
 
-/// Godot's `HostActions.title`: words split at capitals and digits.
+/// `HostActions.title`: words split at capitals and digits.
 fn action_title(action: &str) -> String {
     let mut words = String::new();
     let mut previous: Option<char> = None;
@@ -167,8 +167,8 @@ const PARAMETERIZED: [Action; 5] =
     [Action::SendText, Action::Ignore, Action::SetEffectsProfile, Action::ToggleEffect, Action::OpenPanel];
 
 /// The reference command line's rows for `state`, in its menu order: menu
-/// entries first, then every other action as a row listed once typed.
-/// Godot's command line lists the focused window's server history
+/// entries first, then every other action as a row listed once typed. The
+/// command line lists the focused window's server history
 /// (`Checkpoints.history_connection`), local or remote, except on mobile:
 /// touch has none. A window that lost its server lists none at once, ahead
 /// of the history watcher (and This Computer, which desktop always lists).
@@ -603,8 +603,8 @@ impl Desktop {
         }
     }
     /// This window's server's saved checkpoints per tag, newest first, from
-    /// the history watcher's cache (no request); phones have none (Godot's
-    /// Checkpoints). `restore_checkpoint` restores on the same server.
+    /// the history watcher's cache (no request); phones have none.
+    /// `restore_checkpoint` restores on the same server.
     fn saved_checkpoints(&self, cx: &App) -> [Vec<(String, i64, String)>; 2] {
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -628,6 +628,8 @@ impl Desktop {
             .filter_map(|w| w.downcast::<Desktop>())
             .filter(|w| w.window_id().as_u64() != host)
             .filter_map(|w| Some((w.window_id().as_u64(), w.read(cx).ok()?)))
+            // A server behind a window has no window of its own: a number no window uses.
+            .chain(crate::background_servers::all(cx).map(|ui| (!ui.strip_owner.as_u64(), ui)))
             .collect();
         if query.starts_with('$') {
             // CommandLineModel._sessions: every connected server's sessions
@@ -661,7 +663,7 @@ impl Desktop {
             let parked_locals: Vec<ParkedLocal<'_>> = std::iter::once((host, &*self))
                 .chain(others.iter().copied())
                 .filter_map(|(window, peer)| {
-                    if !peer.connection.client.is_remote() {
+                    if peer.background_server || !peer.connection.client.is_remote() {
                         return None;
                     }
                     let (_, workspace) = peer.local_return.as_ref()?;
@@ -759,6 +761,12 @@ impl Desktop {
     fn accept(&mut self, target: &Value, cx: &mut Context<Self>) -> Result<()> {
         self.composition = Default::default();
         self.palette.open = false;
+        if let Some(desktop) = target["entity"].as_u64().and_then(|entity| crate::background_servers::by_entity(entity, cx)) {
+            let mut target = target.clone();
+            target["window"] = Value::Null;
+            cx.defer(move |cx| crate::background_servers::present(desktop, move |ui, _, cx| ui.accept(&target, cx), cx));
+            return Ok(());
+        }
         // A row from another window runs there and raises it (CommandLineModel._raise).
         // A closed or root-swapped window never falls through to `self`.
         match route_window_target(
@@ -793,8 +801,8 @@ impl Desktop {
             PaletteRoute::Stale => return Ok(()),
             PaletteRoute::Local => {}
         }
-        // The palette's own window runs the row, as Godot runs it on the palette's host,
-        // even while another window (or none) is active.
+        // The palette's own window runs the row, even while another window (or none) is
+        // active.
         let host = self.host_window;
         let dispatch = move |action: Box<dyn gpui::Action>, cx: &mut Context<Self>| cx.defer(move |cx| {
             let _ = host.update(cx, |_, window, cx| window.dispatch_action(action, cx));
@@ -967,6 +975,7 @@ impl Desktop {
                 add(other);
             }
         }
+        crate::background_servers::all(cx).for_each(&mut add);
         hasher.finish()
     }
 
@@ -1013,7 +1022,7 @@ impl Desktop {
 
     /// The command line: completions above an input bar at the window's bottom left.
     ///
-    /// Sizes, spacing and colours follow the reference `CommandLine.gd`.
+    /// Sizes, spacing and colours follow the reference `CommandLine`.
     pub fn palette_panel(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         const SIZE: f32 = 16.;
         const BACKGROUND: u32 = 0x20242c;
@@ -1028,8 +1037,8 @@ impl Desktop {
         };
         let dim = mix(0.6);
         let system = window.text_system();
-        // Godot draws these rows in its fallback font (the same Open Sans SemiBold file);
-        // its system fallback draws ⇧ and other key symbols in Lucida Grande.
+        // Graffitty draws these rows in its fallback font (the same Open Sans SemiBold
+        // file); its system fallback draws ⇧ and other key symbols in Lucida Grande.
         let mut face = font(pane_header::TITLE_FONT);
         face.fallbacks = Some(FontFallbacks::from_fonts(vec!["Lucida Grande".into()]));
         let font_id = system.resolve_font(&face);
@@ -1049,7 +1058,7 @@ impl Desktop {
             };
             f32::from(system.shape_line(text.to_owned().into(), px(SIZE), &[run], None).width)
         };
-        // Godot rounds a measured string up to whole pixels.
+        // Graffitty rounds a measured string up to whole pixels.
         let width = |text: &str| advance(text).ceil();
         let viewport = window.viewport_size();
         let rows = &self.palette.rows;
@@ -1145,7 +1154,8 @@ impl Desktop {
         let entity = cx.entity();
         // The input method's composition shows at the caret.
         let selection = field.selection();
-        // Godot places the caret at the text's unrounded end, blending it over two pixels.
+        // Graffitty places the caret at the text's unrounded end, blending it over two
+        // pixels.
         let caret = 4. + advance(&text[..field.caret]);
         let input_left = std::rc::Rc::new(std::cell::Cell::new(0f32));
         let (place_left, drag_left) = (input_left.clone(), input_left.clone());
@@ -1566,53 +1576,10 @@ mod tests {
         }
     }
 
-    /// Runs the current Godot tree headless, with its own state folders and a
-    /// temporary server, and compares the command line rows it lists.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "requires Godot and starts a temporary session server"]
-    fn rows_match_the_godot_command_line() {
-        use std::{path::Path, process::Command};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let gft = root.join("target/release/gft");
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let rows = home.join("rows.json");
-        // Every path the app or server reads lives in `home`; the explicit
-        // descriptor keeps `gft server stop` away from any other server.
-        let isolate = |command: &mut Command| {
-            command.env("HOME", home)
-                .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_DATA_HOME", home.join("data"))
-                .env("XDG_CACHE_HOME", home.join("cache")).env("XDG_STATE_HOME", home.join("state"))
-                .env("GRAFFITTY_SERVER_DESCRIPTOR", home.join("server.json")).env("GRAFFITTY_SERVER", &gft);
-        };
-        let mut godot = Command::new("godot");
-        isolate(&mut godot);
-        let status = godot.args(["--headless", "--path"]).arg(root.join("frontends/godot/project"))
-            .args(["-s", "res://tests/command_line_rows.gd"]).env("GRAFFITTY_COMMAND_ROWS", &rows).status();
-        let mut stop = Command::new(&gft);
-        isolate(&mut stop);
-        let _ = stop.args(["server", "stop", "--kill-sessions"]).status();
-        assert!(status.unwrap().success(), "Godot did not finish");
-        let godot: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&rows).unwrap()).unwrap();
-        let expected: Vec<(String, String, bool)> = godot.iter()
-            .map(|row| (row["label"].as_str().unwrap().to_owned(), row["title"].as_str().unwrap().to_owned(), row["typed"] == true))
-            .collect();
-        // Match the legacy headless fixture with one session and the default docked panels.
-        let mods = graffitty_client_config::mods::resolve(Default::default()).unwrap();
-        let docked = |name: &str| mods[name].open != Some(false) && mods[name].enabled != Some(false);
-        let startup = MenuState {
-            agents: docked("agents"), sessions_open: docked("sessions"), multi_monitor: true,
-            ..state([false; 3])
-        };
-        let actual: Vec<(String, String, bool)> = command_rows(&startup).into_iter()
-            .map(|row| (row.label, row.title, row.alias)).collect();
-        assert_eq!(actual, expected);
-    }
-
-    /// Godot-independent startup command-line contract covering the rows,
-    /// order, deduplication and typed-only aliases that `command_line_rows.gd`
-    /// captures without requiring Godot or a live server.
+    /// Runs the current Graffitty tree headless, with its own state folders
+    /// and a temporary server, and compares the command line rows it lists.
+    /// The command line's rows at startup: order, no duplicates, and aliases
+    /// that only typing finds.
     #[test]
     fn default_startup_command_rows_stay_complete_and_ordered() {
         let mods = graffitty_client_config::mods::resolve(Default::default()).unwrap();
@@ -1718,7 +1685,8 @@ mod tests {
         }
     }
 
-    /// Godot lists each session step only while it has a target.
+    /// Graffitty lists each session step only while it has a
+    /// target.
     #[test]
     fn configured_menu_entries_lead_and_replace_built_ins() {
         let entries: Vec<graffitty_client_config::config::MenuItem> = serde_json::from_value(serde_json::json!([
@@ -1770,13 +1738,13 @@ mod tests {
         assert!(matches!(&row("TabsPlain").target, super::Target::WorldSetting(entry) if entry.setting == "tab_switch.effect"));
     }
 
-    /// Godot's command line has no checkpoint rows on mobile; the window's
-    /// own server is chosen by `native::saved_on` (its tests).
+    /// The command line has no checkpoint rows on mobile; the window's own
+    /// server is chosen by `native::saved_on` (its tests).
     #[test]
     fn checkpoint_arguments_are_listed_except_on_touch() {
         use super::lists_checkpoints;
         assert!(lists_checkpoints(false, false));
-        assert!(!lists_checkpoints(true, false), "touch, as Godot's mobile");
+        assert!(!lists_checkpoints(true, false), "touch, as the reference mobile");
         // t72 r54 #1: a disconnected window shows no stale rows.
         assert!(!lists_checkpoints(false, true), "the window lost its server");
     }
@@ -2312,8 +2280,8 @@ mod tests {
 
         let line = 22.;
         let key_strip = crate::touch::KEY_STRIP_HEIGHT;
-        // Mirrors command_line_layout_smoke.gd: 320x480 phone across keyboard insets
-        // with 30 rows and the 30th candidate selected.
+        // 320x480 phone across keyboard insets with 30 rows and the 30th candidate
+        // selected.
         let mut baseline = None;
         for inset in [0., 240., 300., 0.] {
             let viewport_h = 480. - inset;
@@ -2441,9 +2409,9 @@ mod tests {
 
     #[test]
     fn show_all_tabs_is_listed_and_accepted_from_command_mode_queries() {
-        // Mirrors tab_search_smoke.gd command-mode check: ShowAllTabs is exposed in the
-        // palette on desktop and mobile, and kebab-case `show-all-tabs`, spaced
-        // `Show All Tabs`, and PascalCase `ShowAllTabs` all resolve to Action::ShowAllTabs.
+        // Command-mode check: ShowAllTabs is exposed in the palette on desktop and mobile,
+        // and kebab-case `show-all-tabs`, spaced `Show All Tabs`, and PascalCase
+        // `ShowAllTabs` all resolve to Action::ShowAllTabs.
         use graffitty_client_config::bindings::Action;
 
         for mobile in [false, true] {

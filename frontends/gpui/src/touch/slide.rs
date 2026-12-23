@@ -37,7 +37,7 @@ impl Slide {
 }
 
 /// Horizontal-only delta: diagonal thumb drift must never cancel or inject
-/// vertical velocity into a horizontal strip (TouchKeyBar.gd:469).
+/// vertical velocity into a horizontal strip.
 fn horizontal_vec(delta: Point<Pixels>) -> Vec2 {
     Vec2::new(f32::from(delta.x), 0.)
 }

@@ -1,4 +1,4 @@
-//! Terminal navigation reuses the shipping frontend's Godot-independent helpers.
+//! Terminal navigation reuses the shipping frontend's independent helpers.
 use anyhow::{Context, Result, bail, ensure};
 use graffitty_terminal_core::vt::{
     Terminal,
@@ -88,12 +88,12 @@ pub struct Controller {
     pub quick_preferences: QuickPreferences,
     navigation: Navigation,
     quick: Option<QuickSelect>,
-    /// Godot's Vim copy mode; the mirror holds output while it is open.
+    /// The Vim copy mode; the mirror holds output while it is open.
     copy: Option<CopyMode>,
     /// Configured `iskeyword` rules and their parsed form.
     iskeyword: (Option<String>, IsKeyword),
-    /// The last text copy mode put on the clipboard (Godot's `copied`) and
-    /// how many copies it made, so automation can tell repeated texts apart.
+    /// The last text copy mode put on the clipboard and how many copies it
+    /// made, so automation can tell repeated texts apart.
     copied: Option<String>,
     copies: u64,
     /// Copy mode or Quick Select asked for the output held since freezing the screen.
@@ -307,7 +307,7 @@ impl Controller {
         result
     }
     /// Copy mode takes Vim keys directly; a configured modal binding overrides
-    /// one key with a named action, as in Godot's `modal_key`.
+    /// one key with a named action.
     fn copy_key(&mut self, vt: &mut Terminal<'_, '_>, value: &Value) -> Effect {
         let Some(copy) = self.copy.as_mut() else {
             return Effect::default();
@@ -386,7 +386,7 @@ impl Controller {
         self.view = Value::Null;
     }
     /// A pointer press closes search and Quick Select; copy mode owns the
-    /// pointer in its own pane and stays open, as in Godot.
+    /// pointer in its own pane and stays open.
     pub fn cancel_transient(&mut self) {
         self.navigation = Navigation::default();
         self.quick = None;
@@ -645,7 +645,7 @@ fn page_quick(q: &mut QuickSelect, vt: &mut Terminal<'_, '_>, up: bool) -> Resul
 }
 pub fn selected(vt: &Terminal<'_, '_>) -> Result<String> {
     let Some(mut formatter) = Formatter::new_selection(vt)? else { return Ok(String::new()) };
-    // Godot's Terminal.copy_selection: soft-wrapped rows keep their line breaks.
+    // Terminal.copy_selection: soft-wrapped rows keep their line breaks.
     formatter.set_unwrap(false)?.set_trim(true)?;
     let bytes = formatter.format_alloc(None)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -1246,7 +1246,7 @@ mod tests {
         last
     }
     #[test]
-    fn godot_copy_mode_motions_objects_search_and_flash() {
+    fn reference_copy_mode_motions_objects_search_and_flash() {
         let mut vt = graffitty_terminal_core::new_vt(40, 6, 100).unwrap();
         vt.vt_write(b"alpha beta.gamma\r\nsecond line\r\n");
         let mut c = Controller::default();
@@ -1288,11 +1288,11 @@ mod tests {
         let (_, effect) = c
             .key(&mut vt, &json!({"action":"key","key":"c","meta":true}))
             .unwrap();
-        assert_eq!(effect.copy.as_deref(), Some("alpha"), "Cmd+C accepts like Godot");
+        assert_eq!(effect.copy.as_deref(), Some("alpha"), "Cmd+C accepts like reference");
         assert!(!c.active());
     }
     #[test]
-    fn copy_mode_paints_godot_overlay_into_the_frame() {
+    fn copy_mode_paints_reference_overlay_into_the_frame() {
         let mut vt = vt();
         vt.vt_write(b"needle one\r\nhay\r\nneedle two");
         let mut c = Controller::default();
@@ -1435,7 +1435,7 @@ mod tests {
     }
 
     #[test]
-    fn godot_copy_mode_hangul_jamo_wordmotion_flash_and_surround_prompts() {
+    fn reference_copy_mode_hangul_jamo_wordmotion_flash_and_surround_prompts() {
         fn press(c: &mut Controller, vt: &mut Terminal<'_, '_>, seq: &str) -> Effect {
             let mut last = Effect::default();
             for ch in seq.chars() {

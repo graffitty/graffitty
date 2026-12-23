@@ -178,9 +178,8 @@ uv run pytest -q
 Tests exercise both transcript formats, checkpoints, Unicode, partial lines,
 boolean/custom outputs, error handling, deduplication, and FastAPI authentication
 and lifecycle. Integration tests launch the actual Uvicorn process
-against an isolated real Godot `AgentGraph` and `AgentSocket`. Only the Jev HTTP
-response is mocked. They require `godot` and the built extension;
-they do not open user terminals or inspect user transcripts.
+against the real Rust graph in an isolated process. Only the Jev HTTP response
+is mocked. They do not open user terminals or inspect user transcripts.
 
 To additionally make two small paid requests using synthetic test context:
 

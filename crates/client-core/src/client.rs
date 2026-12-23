@@ -1,4 +1,4 @@
-//! Nonblocking packet replay and request correlation shared by both frontends.
+//! Nonblocking packet replay and request correlation.
 use crate::transport::ClientTransport;
 use anyhow::{Context, Result, ensure};
 use graffitty_protocol::{ChromiumId, SessionId};
@@ -826,7 +826,8 @@ mod worker_failure_tests {
             let packet = graffitty_protocol::pack(&terminal(round + 1, text.len()), &text).unwrap();
             server.send(Packet::Binary(packet)).unwrap();
             server.send(Packet::Text(format!(r#"{{"type":"layout_applied","edit":{round},"revision":{round}}}"#).into_bytes())).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            // A debug terminal engine takes seconds for the first scene.
+            let deadline = Instant::now() + Duration::from_secs(60);
             let mut seen = 0;
             while seen < 2 {
                 // `send` queues what the socket does not take yet: a scene

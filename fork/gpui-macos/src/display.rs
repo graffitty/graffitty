@@ -44,7 +44,8 @@ impl MacDisplay {
         Self(screen_number)
     }
 
-    /// Obtains an iterator over all currently active system displays.
+    /// Obtains an iterator over all currently active system displays, or over
+    /// the connected ones while they all sleep.
     ///
     /// Empty if the system can't list them, e.g. without a window server
     /// connection.
@@ -55,14 +56,21 @@ impl MacDisplay {
         // SAFETY: `displays` has room for the capacity passed in, and
         // `display_count` reports how many entries were written.
         let result = unsafe {
-            CGGetActiveDisplayList(
+            match CGGetActiveDisplayList(
                 displays.capacity() as u32,
                 displays.as_mut_ptr(),
                 &mut display_count,
-            )
+            ) {
+                0 if display_count == 0 => CGGetOnlineDisplayList(
+                    displays.capacity() as u32,
+                    displays.as_mut_ptr(),
+                    &mut display_count,
+                ),
+                result => result,
+            }
         };
         if result == 0 {
-            // SAFETY: `CGGetActiveDisplayList` initialized `display_count`
+            // SAFETY: the successful call initialized `display_count`
             // entries, at most the capacity it was given.
             unsafe { displays.set_len(display_count as usize) };
         } else {
@@ -74,6 +82,7 @@ impl MacDisplay {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    fn CGGetOnlineDisplayList(max: u32, displays: *mut CGDirectDisplayID, count: *mut u32) -> i32;
     fn CGDisplayCreateUUIDFromDisplayID(display: CGDirectDisplayID) -> CFUUIDRef;
 }
 

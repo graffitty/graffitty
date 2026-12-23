@@ -44,9 +44,9 @@ files. No download is needed.
 gft world install bistro
 ```
 
-This downloads the latest release into the `worlds` folder (see
-[Add a downloaded world](#add-a-downloaded-world)) after checking it against
-the release's `SHA256SUMS`. Add `--version <tag>` for a specific release.
+This installs the current release into the `worlds` folder (see
+[Add a downloaded world](#add-a-downloaded-world)). It reads the same
+`world.json` as the card and checks the download's size and SHA-256 against it.
 Restart Graffitty and choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Bistro**.
 
 On desktop, `gft self update` and the installer check for a newer Bistro

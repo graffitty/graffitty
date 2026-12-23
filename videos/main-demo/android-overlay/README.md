@@ -14,7 +14,7 @@ bun run render --output ../../artifacts/android-demo/android-oneui.mp4 --fps 60
 ```
 
 Align the notification with the first visible `DELIVERED` log entry, not the
-earlier queued-review event. The recorder writes `slack-arrival.json` after the
+earlier queued-review event. The take's `slack-arrival.json` marks when the
 terminal shows delivery; the separate `slack-queued.json` is never an arrival cue.
 One initial gesture establishes the overview. Pane close-ups and returns use
 real title-bar double taps, with touch indicators preserved by the compositor.

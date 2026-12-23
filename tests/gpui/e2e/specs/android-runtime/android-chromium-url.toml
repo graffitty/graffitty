@@ -1,0 +1,4 @@
+name = "android-chromium-url"
+goal = "Navigate a real Chromium and see each new URL in the address bar within seconds."
+instructions = "android-chromium-url.md"
+runtime = "android"

@@ -1,5 +1,5 @@
 //! Client-side dictation (UI-06C): the device transcribes with its own
-//! Gemini or OpenAI key, as Godot's `ClientDictation.gd`.
+//! Gemini or OpenAI key.
 //!
 //! - The chosen provider and each provider's model live in
 //!   `<config_dir>/client-dictation.conf` (INI `[dictation]` / `provider=...`,
@@ -60,9 +60,9 @@ fn known(name: &str) -> Option<&'static str> {
     PROVIDERS.iter().find(|p| **p == name).copied()
 }
 
-/// A Godot ConfigFile (`client-dictation.conf`): `[dictation]` /
-/// `provider="gemini"` (or unquoted), and `[models]` / `gemini="<model>"`.
-/// The provider is required. A model the provider no longer offers is its default.
+/// A ConfigFile (`client-dictation.conf`): `[dictation]` / `provider="gemini"` (or
+/// unquoted), and `[models]` / `gemini="<model>"`. The provider is required. A
+/// model the provider no longer offers is its default.
 fn parse(document: &str) -> Option<Preference> {
     let mut section = "";
     let mut choice = None;
@@ -370,7 +370,7 @@ mod tests {
             let preference = Preference { choice, models: BTreeMap::new() };
             assert_eq!(parse(&document(&preference)), Some(preference));
         }
-        // Accepts both Godot ConfigFile quoted strings and plain INI values.
+        // Accepts both ConfigFile quoted strings and plain INI values.
         assert_eq!(chosen("[dictation]\nprovider=gemini\n"), Some(Choice::Client("gemini")));
         assert_eq!(chosen("[dictation]\n\nprovider=\"openai\"\n"), Some(Choice::Client("openai")));
         assert_eq!(chosen("[dictation]\nprovider=openrouter\n"), None);

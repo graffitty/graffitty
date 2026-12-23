@@ -1,7 +1,7 @@
-// lightning.metal for wgpu: Godot's cursor_lightning.gdshaderinc (adapted
-// from Kitty's cursor trail, copyright 2026 Kovid Goyal, GPLv3), ported line
-// for line. Writes premultiplied linear light (`bolt_fragment_linear`) or,
-// for the pane-local fallback, premultiplied sRGB (`bolt_fragment`).
+// lightning.metal for wgpu: cursor_lightning (adapted from Kitty's cursor
+// trail, copyright 2026 Kovid Goyal, GPLv3), ported line for line. Writes
+// premultiplied linear light (`bolt_fragment_linear`) or, for the pane-local
+// fallback, premultiplied sRGB (`bolt_fragment`).
 diagnostic(off, derivative_uniformity);
 
 struct Lightning {
@@ -146,7 +146,7 @@ fn bolt_fragment(input: BoltVarying) -> @location(0) vec4<f32> {
 }
 
 // Workspace canvas: linear light for `sheet_warp.wgsl`, as Metal's bolt_fragment
-// and Godot's `use_hdr_2d` canvas blend it.
+// and `use_hdr_2d` canvas blend it.
 @fragment
 fn bolt_fragment_linear(input: BoltVarying) -> @location(0) vec4<f32> {
     return bolt_light(input);

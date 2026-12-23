@@ -232,7 +232,7 @@ How it judges (frames from terminal_bench/workspace/dock_toggle.rs):
    FIT_WATCH_FRAMES frames: any claim now would be accepted, so the owner
    client seeing the area change hands, the window becoming its owner, or a
    claim in flight after the return fails. Claims the fit sent before the pan
-   are reported (`claims.fit`: Godot claims only once a fit lands).
+   are reported (`claims.fit`).
 19. Opt-in (`--panel-open`; `judge_panel`, `judge_panel_landing`): the
    docks hidden, Agents opened by its menu action (`Action::Agents`) shows
    them as Cmd+B does, in Main View (`panel-open-main`) and zoomed out
@@ -274,7 +274,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks
+import quiet_server as checks
 
 # Device pixels a Main View frame may step back against the motion.
 TOLERANCE = 2.
@@ -2667,7 +2667,7 @@ def check_rule15():
 
 
 # Rule 17 (`--typing`): device px Cmd+B may add to the typing camera's own
-# motion (Godot's flat_3d_dock_slide_smoke TYPING_DRIFT_PX), and
+# motion, and
 # dock_toggle.rs TYPING_LEAD.
 TYPING_DRIFT_PX = 1.
 TYPING_LEAD_MS = 120

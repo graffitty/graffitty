@@ -1,18 +1,18 @@
 //! Graffitty: the copy of the frame that `QuadComposite::BlurredBackdrop`
-//! quads sample, with its mip chain, as gpui-apple's `copy_backdrop` (Godot's
-//! panel_backdrop.gdshader reads the screen texture's mips).
+//! quads sample, with its mip chain, as gpui-apple's `copy_backdrop`.
 
 const MIP_SHADER: &str = include_str!("backdrop_mips.wgsl");
 
-/// How each mip level blurs the one above, as the Godot renderer of the
-/// platform: `panel_backdrop.gdshader` reads `log2(radius)` into the chain, so
-/// the chain sets the blur amount.
+/// How each mip level blurs the one above: `panel_backdrop` reads
+/// `log2(radius)` into the chain, so the chain sets the blur amount.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MipKernel {
-    /// Godot Mobile (Android, iOS): `blur_raster.glsl`'s 13-tap downsample.
+    /// Graffitty Mobile (Android, iOS): `blur_raster.glsl`'s 13-tap
+    /// downsample.
     Raster,
-    /// Godot Forward+ (desktop): `copy.glsl`'s 2x2 average and 7-tap
-    /// Gaussian. About 2.3 times the Raster spread at the same radius.
+    /// Graffitty Forward+ (desktop): `copy.glsl`'s 2x2 average and
+    /// 7-tap Gaussian. About 2.3 times the Raster spread at the same
+    /// radius.
     Forward,
 }
 

@@ -313,7 +313,7 @@ Ctrl, then press the backslash key. Verify one right split, no literal `\`
 or `₩` in the terminal, and normal Hangul composition on the next key. Repeat
 with the ABC input source and after cancelling the prefix with Escape. A key
 after the prefix never types into the pane, even when its action cannot run
-there. The GPUI `commands.rs` shortcut tests cover only the chord resolution;
+there. The `commands.rs` shortcut tests cover only the chord resolution;
 no macOS keyboard run is recorded.
 
 Graffitty's shortcuts come only from `client.toml` `[bindings]` and the shared
@@ -386,7 +386,7 @@ normal keyboard mode continue using standard IME input.
 - Verify an ordinary Android text field still receives standard
   key events; the private channel is capability-negotiated, not package-guessed.
 
-Adapter instrumentation and Godot state tests cover command ordering, mirrored
+Adapter instrumentation covers command ordering, mirrored
 state, stale-peer rejection and complete gestures. Actual keyboard touches,
 native Shift rendering, terminal bytes and both device geometries require their
 own recorded E2E evidence.
@@ -424,10 +424,9 @@ keyboard that supplies an image through `InputConnection.commitContent`.
   localized failure. Android temporary URI grants must be released and stale
   editor callbacks ignored. iOS must respect its native paste permission.
 
-Reuse `tests/android/test_android_runtime.py android-bracketed-paste` for shared
-transport/PTY checks, `tests/android/test_android_ime.py` for native Android content
-callbacks, and `tests/godot/test_remote_controller.py` for CLI/remote transfer.
-Record physical clipboard, keyboard and agent acceptance separately; simulated
+Run `uv run tests/gpui/e2e/run.py android-runtime/android-bracketed-paste` for
+shared transport and PTY checks, and `tests/android/test_android_ime.py` for native
+Android content callbacks. Record physical clipboard, keyboard and agent acceptance separately; simulated
 touch, compilation and adapter instrumentation do not establish those passes.
 
 ## IN-10 — Prefix split characters follow the keyboard layout
@@ -442,7 +441,7 @@ touch, compilation and adapter instrumentation do not establish those passes.
 Expected: produced punctuation selects the split direction. Shift, Option, and
 AltGr used to produce the character do not change that direction. Explicit
 user-defined modifier shortcuts retain priority. Physical-device acceptance is
-pending; shared Rust and Godot key-event tests are supporting checks.
+pending; shared Rust key-event tests are supporting checks.
 
 ## IN-11 — iOS and iPadOS composition and hardware keyboards
 
@@ -485,7 +484,7 @@ keyboard speeds up, and never sends text. Record the terminal bytes.
 
 Software keyboards were checked in the iPad simulator; physical-device and
 hardware-keyboard acceptance is pending. See
-[Korean input](../../docs/developers/internals/korean-input.md#ios-and-ipados).
+[Korean input](../../docs/developers/internals/korean-input.md#platform-code).
 
 On a short landscape screen, open the terminal keyboard with a bottom panel docked.
 Verify the full cursor cell fits above the accessory row, side docks retain their

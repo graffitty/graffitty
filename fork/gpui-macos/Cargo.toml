@@ -50,6 +50,8 @@ screen-capture = [
     "dep:objc2-core-media",
     "dep:objc2-screen-capture-kit",
 ]
+# Graffitty: `render_to_image` for the windowless test app.
+e2e = ["gpui/e2e", "gpui_wgpu?/e2e"]
 test-support = [
     "gpui/test-support",
     "gpui_apple/test-support",

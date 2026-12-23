@@ -67,7 +67,7 @@ def build(kind):
     if kind not in ("cli", "server", "core"):
         raise ValueError(f"Unknown build target: {kind}")
     args = ["cargo", "build", "--release", "--locked", "-p", "graffitty-cli"]
-    # Freeze Git metadata once before Cargo. GDScript/docs edits must not make
+    # Freeze Git metadata once before Cargo. UI/docs edits must not make
     # every native build script watch and rebuild the entire repository.
     run("uv", "run", ROOT / "tools/build_info.py")
     # macOS and Linux link the pinned static FFmpeg; Windows prepares its own
@@ -114,8 +114,6 @@ def format_sources():
         )
     ):
         run("clang-format", "-i", "--style=file", "--fail-on-incomplete-format", source)
-    for script in git_files("*.gd"):
-        run("gdscript-formatter", script)
     run(
         "oxfmt",
         "--write",
@@ -128,137 +126,19 @@ def format_sources():
     )
 
 
-def xdg_path(name, fallback):
-    value = Path(os.environ.get(name) or fallback)
-    return value if value.is_absolute() else Path(fallback)
-
-
-def godot():
-    launch = os.environ.get("GRAFFITTY_GODOT")
-    if not launch:
-        launch = shutil.which("godot")
-    if not launch and sys.platform == "darwin":
-        launch = "/Applications/Godot.app/Contents/MacOS/Godot"
-    launch = launch or "godot"
-    if not shutil.which(launch):
-        raise RuntimeError(
-            "Godot not found. Set GRAFFITTY_GODOT to the native Godot 4.8 executable or add it to PATH."
-        )
-    return launch
-
-
-def godot_release(platform=None):
-    """The Godot release pinned in mise.toml for development and all packages."""
-    # Packaging runs on Python 3.11+; other tasks still import this module on 3.9.
-    import tomllib
-
-    return tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["godot"]
-
-
-def require_godot(launch, platform=None):
-    """Fail unless `launch` is the pinned release (4.8-stable reports 4.8.stable.*).
-    A GRAFFITTY_GODOT shared between machines would otherwise export with the
-    wrong engine and templates. Returns the reported version."""
-    release = godot_release(platform)
-    probe = subprocess.run([str(launch), "--version"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-    lines = probe.stdout.strip().splitlines()
-    reported = lines[-1].strip() if lines and probe.returncode == 0 else ""
-    if not reported.startswith(release.replace("-", ".") + "."):
-        raise SystemExit(f"{platform or 'This'} package uses Godot {release}; {launch} is "
-                         f"{reported or 'unknown'}. Pass --godot or set GRAFFITTY_GODOT.")
-    return reported
-
-
-def prepare_godot_links(project):
-    """Restore Git symlinks checked out as text files on Windows."""
-    if os.name != "nt":
-        return False
-    entries = run(
-        "git", "ls-files", "--stage", "-z", "--", project, capture_output=True
-    ).stdout.split(b"\0")
-    changed = False
-    for entry in filter(None, entries):
-        metadata, name = entry.split(b"\t", 1)
-        mode, oid, stage_number = metadata.split()
-        if mode != b"120000" or stage_number != b"0":
-            continue
-        link = ROOT / os.fsdecode(name)
-        if link.is_symlink():
-            continue
-        contents = run(
-            "git", "cat-file", "blob", oid.decode(), capture_output=True
-        ).stdout
-        if not link.is_file() or link.read_bytes() != contents:
-            raise RuntimeError(f"Cannot restore modified Git link: {link}")
-        target = os.fsdecode(contents)
-        resolved = (link.parent / target).resolve()
-        if not resolved.is_relative_to(ROOT.resolve()) or not resolved.exists():
-            raise RuntimeError(
-                f"Missing or external target for Git link {link}: {resolved}"
-            )
-        link.unlink()
-        try:
-            link.symlink_to(Path(target), target_is_directory=resolved.is_dir())
-        except OSError:
-            link.write_bytes(contents)
-            raise RuntimeError(
-                "Enable Windows Developer Mode or run with symlink privileges to restore Godot's shared resource links."
-            )
-        changed = True
-    return changed
-
-
 def dev(extra):
-    reload_scripts = "--reload" in extra
-    if not reload_scripts:
-        run("mise", "run", "dev:build")
-    launch = godot()
+    run("mise", "run", "dev:build")
     env = os.environ.copy()
     env.setdefault("GRAFFITTY_INITIAL_PWD", env.get("MISE_ORIGINAL_CWD", str(ROOT)))
-    env.setdefault(
-        "GRAFFITTY_SERVER", str(ROOT / "dist/bin" / ("gft" + SUFFIX))
-    )
-    env["PATH"] = str(ROOT / "dist/bin") + os.pathsep + env.get("PATH", "")
-    if not reload_scripts:
-        restart_if_requested(env["GRAFFITTY_SERVER"], descriptor_path(env, extra), env)
+    gft = ROOT / "dist/bin" / ("gft" + SUFFIX)
+    env.setdefault("GRAFFITTY_SERVER", str(gft))
+    # A Graffitty pane exports the CLI of its own server; use this checkout's.
+    env["GRAFFITTY_BIN"] = str(gft)
     # Development uses dist/bin through PATH; it must not replace an installed
     # release launcher or register another Graffitty application.
-    run("uv", "run", "tools/build_info.py")
-    project = ROOT / "frontends/godot/project"
-    links_changed = prepare_godot_links(project)
-    # A fresh checkout has no extension registry. Import before running the
-    # scene so Godot discovers the native classes and prepares its resources.
-    if links_changed or not (project / ".godot/extension_list.cfg").is_file():
-        run(launch, "--headless", "--editor", "--path", project, "--import", env=env)
-    if os.name != "nt":
-        config = xdg_path("XDG_CONFIG_HOME", Path.home() / ".config")
-        override = project / "override.cfg"
-        if not override.exists() or override.is_symlink():
-            override.unlink(missing_ok=True)
-            override.symlink_to(config / "graffitty/override.cfg")
-    fallback = (
-        Path(os.environ.get("LOCALAPPDATA", Path.home())) / "graffitty/state"
-        if os.name == "nt"
-        else Path.home() / ".local/state"
-    )
-    directory = xdg_path("XDG_STATE_HOME", fallback) / "graffitty"
-    directory.mkdir(parents=True, exist_ok=True)
-    command = [
-        launch,
-        "--log-file",
-        str(directory / "graffitty.log"),
-        "--path",
-        str(project),
-        "res://scenes/terminal.tscn",
-        "--resolution",
-        "1600x1000",
-        "--",
-        *extra,
-    ]
-    if os.name != "nt":
-        command = [sys.executable, str(ROOT / "tools/dev_instance.py"), *command]
-    run(*command, env=env)
+    env["PATH"] = str(gft.parent) + os.pathsep + env.get("PATH", "")
+    restart_if_requested(env["GRAFFITTY_SERVER"], descriptor_path(env, extra), env)
+    run(target_directory() / "debug" / ("graffitty-gpui" + SUFFIX), *extra, env=env)
 
 
 def android_sdk():
@@ -287,7 +167,6 @@ def main():
             "dev",
             "format",
             "remote:server",
-            "remote:share",
             "android:vm",
         ),
     )
@@ -301,16 +180,6 @@ def main():
             format_sources()
         elif args.task == "remote:server":
             run(ROOT / "dist/bin" / ("gft" + SUFFIX), "server", *extra)
-        elif args.task == "remote:share":
-            run(
-                godot(),
-                "--path",
-                ROOT / "frontends/godot/project",
-                "res://scenes/terminal.tscn",
-                "--",
-                "--remote-listen=127.0.0.1:7183",
-                *extra,
-            )
         elif args.task == "android:vm":
             run(
                 android_sdk() / "emulator" / ("emulator" + SUFFIX),

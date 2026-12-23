@@ -1,16 +1,16 @@
-//! `[window] max_fps` and `inactive_max_fps` (Godot's
-//! TerminalApplication.update_frame_limit): an unfocused window drops to the
-//! inactive rate, bounded by max_fps; recent pointer input keeps full rate.
+//! `[window] max_fps` and `inactive_max_fps`: an unfocused window drops to
+//! the inactive rate, bounded by max_fps; recent pointer input keeps full
+//! rate.
 use graffitty_client_config::config::WindowSection;
 use std::time::Duration;
 
-/// Godot's defaults.
+/// The defaults.
 const MAX_FPS: i64 = 120;
 const INACTIVE_MAX_FPS: i64 = 30;
 
 /// The window's (frame cap, inactive frame cap) as minimum frame intervals.
 pub(crate) fn intervals(window: Option<&WindowSection>) -> (Duration, Duration) {
-    // Godot's WindowSettings.validate: each between 1 and 240.
+    // WindowSettings.validate: each between 1 and 240.
     let rate = |value: Option<i64>, default| value.filter(|fps| (1..=240).contains(fps)).unwrap_or(default);
     let max = rate(window.and_then(|w| w.max_fps), MAX_FPS);
     let inactive = rate(window.and_then(|w| w.inactive_max_fps), INACTIVE_MAX_FPS).min(max);

@@ -191,14 +191,15 @@ impl ClientTransport {
         match self { Self::Local(peer) => peer.relay_reads(), Self::Network(_) => Ok(()) }
     }
 
-    /// Display identity learned from the authenticated owner's ready message.
-    pub fn remote_hostname(&self) -> &str {
-        match self { Self::Network(peer) => &peer.hostname, Self::Local(_) => "" }
+    /// The ready message that ended a network sign-in: the server's identity
+    /// and what it offers.
+    pub fn remote_ready(&self) -> &Value {
+        match self { Self::Network(peer) => &peer.ready, Self::Local(_) => &Value::Null }
     }
 
-    /// How a remote connection's chromium video travels (Godot's
-    /// `RemoteConnection.video_transport`), for the status line's WS fallback
-    /// warning. Local connections share GPU textures and return `None`.
+    /// How a remote connection's chromium video travels, for the status
+    /// line's WS fallback warning. Local connections share GPU textures and
+    /// return `None`.
     pub fn video_transport(&self, streaming: bool) -> Option<Value> {
         match self {
             Self::Network(peer) => Some(peer.video_transport(streaming)),
@@ -213,7 +214,7 @@ pub struct NetworkPeer {
     socket: Socket,
     channel: auth::Channel,
     failed: bool,
-    hostname: String,
+    ready: Value,
     probe_due: Arc<Mutex<Instant>>,
     awaiting_pong: bool,
     write_pending: bool,
@@ -235,7 +236,7 @@ impl NetworkPeer {
             socket,
             channel,
             failed: false,
-            hostname: String::new(),
+            ready: Value::Null,
             probe_due: Arc::new(Mutex::new(Instant::now() + PROBE_INTERVAL)),
             awaiting_pong: false,
             write_pending: false,
@@ -711,7 +712,7 @@ impl Handshake {
         tcp(&self.socket)?.set_write_timeout(None)?;
         tcp(&self.socket)?.set_nonblocking(true)?;
         let mut peer = NetworkPeer::new(self.socket, channel);
-        peer.hostname = response["hostname"].as_str().unwrap_or_default().into();
+        peer.ready = response.clone();
         if response["video_datagram"].is_object() {
             peer.start_video_datagrams(&response["video_datagram"], key);
         }
@@ -1062,6 +1063,12 @@ pub fn write_connection(path: &Path, mut connection: SavedConnection, mode: Conn
         }
     }
     if let Some(existing) = connections.iter_mut().find(|entry| entry.url == connection.url) {
+        // Only signing in learns these (`update_server_identity`). An editor
+        // that never had them, or moved the address, must not erase them.
+        for (new, known) in [(&mut connection.hostname, &existing.hostname), (&mut connection.platform, &existing.platform),
+            (&mut connection.username, &existing.username)] {
+            if new.is_empty() { new.clone_from(known); }
+        }
         *existing = connection.clone();
     } else {
         connections.push(connection.clone());
@@ -1280,7 +1287,7 @@ mod tests {
         else {
             panic!("Unexpected 2FA");
         };
-        assert_eq!(connection.remote_hostname(), "Build Host");
+        assert_eq!(connection.remote_ready()["hostname"], "Build Host");
         connection
     }
 
@@ -2280,6 +2287,24 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_server_keeps_what_signing_in_learned() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("connections.json");
+        let entry = |name: &str, url: &str| serde_json::from_value::<SavedConnection>(json!({"name": name, "url": url})).unwrap();
+        let (old, new) = ("ws://192.0.2.78:8080", "ws://192.0.2.79:8080");
+        upsert_connection(&path, entry("Desk", old)).unwrap();
+        update_server_identity(&path, old, "MyMac", "macos", "developer").unwrap();
+        for (name, url, previous) in [("Desk local", old, old), ("Desk local", new, old), ("Again", new, new)] {
+            let saved = put_connection(&path, entry(name, url), Some(previous)).unwrap();
+            assert_eq!((saved.name.as_str(), saved.platform.as_str(), saved.hostname.as_str(), saved.username.as_str()),
+                (name, "macos", "MyMac", "developer"));
+            assert_eq!(load_connections(&path).unwrap()[0].platform, "macos");
+        }
+        update_server_identity(&path, new, "Box", "linux", "developer").unwrap();
+        assert_eq!(load_connections(&path).unwrap()[0].platform, "linux", "Signing in to another machine replaces it");
+    }
+
+    #[test]
     fn server_identity_updates_preserve_custom_name_and_clear_unavailable_metadata() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("connections.json");
@@ -2559,7 +2584,7 @@ mod tests {
             else {
                 panic!("Unexpected 2FA");
             };
-            assert_eq!(connection.remote_hostname(), "Build Host");
+            assert_eq!(connection.remote_ready()["hostname"], "Build Host");
             drop(connection);
             worker.join().unwrap().unwrap();
         }

@@ -1,4 +1,4 @@
-//! Provider discovery and blocking I/O, run off the Godot main thread.
+//! Provider discovery and blocking I/O, run off the UI thread.
 #[cfg(unix)]
 use std::os::unix::{fs::{FileTypeExt, MetadataExt}, net::UnixStream};
 use serde_json::{Value, json};
@@ -11,8 +11,8 @@ use std::{
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// Godot parses JSON numbers as doubles and writes PIDs/offsets as `123.0`.
-// Accept exact whole numbers, rejecting fractions and unsafe float integers.
+// PIDs and offsets may arrive as doubles such as `123.0`. Accept exact whole
+// numbers, rejecting fractions and unsafe float integers.
 fn integer(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| {
         let n = value.as_f64()?;
@@ -308,8 +308,7 @@ pub fn scan(roots: &Value) -> Value {
     for root in roots.as_array().into_iter().flatten() {
         let Some(p) = crate::sessions::foreground(integer(&root["pid"]).unwrap_or(-1), &table)
         else {
-            // Godot's process-running API only tracks its own children. Agents
-            // are grandchildren launched by the PTY shell; use the OS snapshot.
+            // Agents are grandchildren launched by the PTY shell; use the OS snapshot.
             if let (Some(key), Some(pid)) = (root["node"].as_str(), integer(&root["agent_pid"])) {
                 // A registered process can leave the shell tree. Permission errors
                 // give no exit evidence, so retain the last observation.

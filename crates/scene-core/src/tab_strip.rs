@@ -1,6 +1,5 @@
-//! Shared tab strip geometry and motion for Godot (`TabStrip`, `TabStripNavigation`,
-//! `ChromiumTabStrip`) and GPUI (`tab_bar`, `tab_drag`, `window_drop`,
-//! `browser`, `browser_tabs`).
+//! Tab strip geometry and motion (`tab_bar`, `tab_drag`, `window_drop`, `browser`,
+//! `browser_tabs`).
 //!
 //! Pure math over caller-supplied strip width, tab counts, min/max widths,
 //! measured ordinal width, and pointer coordinates. Window chrome margins,
@@ -369,7 +368,7 @@ pub fn animated_viewport_width(
 /// Close-button visibility and hit-target mounting for one tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CloseActionVisibility {
-    /// Shown right now for the given hover/selection state (imperative UIs like Godot).
+    /// Shown right now for the given hover/selection state.
     pub visible: bool,
     /// Shown even without pointer hover (declarative UIs like GPUI initial opacity).
     pub always_visible: bool,
@@ -585,10 +584,10 @@ mod tests {
         }
     }
 
-    /// Golden fixture matching Godot `TabStrip._fit` + `TabStripNavigation.layout`
-    /// for desktop, narrow, overflowing, closing-mode, touch, and external-hint strips.
+    /// Golden fixture, narrow, overflowing, closing-mode, touch, and external-hint
+    /// strips.
     #[test]
-    fn golden_godot_tab_widths_and_positions() {
+    fn golden_reference_tab_widths_and_positions() {
         // 1. Desktop wide: 3 tabs capped at 240 pt -> stride 243, strip_width 729.
         let wide = layout(workspace_input(1000.0, 3));
         assert!(!wide.overflow);
@@ -642,9 +641,9 @@ mod tests {
         assert_eq!(closing.tabs[2], TabSlot { x: 206.0, width: 100.0 });
     }
 
-    /// Golden fixture matching Godot `tab_placement_test.gd` (`TabStrip._placement`).
+    /// Golden fixture matching `tab_placement_test` (`TabStrip._placement`).
     #[test]
-    fn golden_godot_drop_slot_and_external_hint() {
+    fn golden_reference_drop_slot_and_external_hint() {
         // 3 tabs of width 100 (stride 103), no open placeholder.
         let cases_no_gap: &[(f32, usize, Option<usize>)] = &[
             (-20.0, 0, None),
@@ -686,8 +685,7 @@ mod tests {
         }
     }
 
-    /// Mirrors `tab_placement_test.gd::test_a_resting_pointer_never_flips_its_slot`
-    /// and `test_moving_right_never_moves_the_slot_left`.
+    /// Moving right never moves the slot left.
     #[test]
     fn stationary_pointer_is_stable_and_sweep_is_monotonic() {
         for &width in &[40.0, 104.0, 157.0, 220.0] {
@@ -716,7 +714,6 @@ mod tests {
         }
     }
 
-    /// Mirrors `tab_placement_test.gd::test_an_incoming_slot_keeps_the_held_tab_under_the_pointer`.
     #[test]
     fn incoming_slot_preserves_tab_width_and_held_hover_target() {
         let base = LayoutInput {
@@ -774,7 +771,6 @@ mod tests {
         assert_eq!(indicator_x(5, 125.0, 0.0, 420.0), 418.0);
     }
 
-    /// Mirrors `tab_placement_test.gd::test_chromium_swaps_at_half_overlap_from_any_grab_point`.
     #[test]
     fn midpoint_drop_swaps_at_half_overlap_from_any_grab_point() {
         for grab in [10.0, 100.0, 190.0] {
@@ -911,16 +907,15 @@ mod tests {
         assert_eq!(reveal_scroll_offset(123.0, 0.0, 64.0, 544.0, 123.0), 0.0);
     }
 
-    /// Mirrors `tab_close_mode_test.gd`: pin the pointer and touch close-exit
-    /// timeout literals so symbol-only tests cannot hide a duration regression.
+    /// Pin the pointer and touch close-exit timeout literals so symbol-only
+    /// tests cannot hide a duration regression.
     #[test]
     fn close_exit_durations_match_pointer_and_touch_contract() {
         assert_eq!(CLOSE_EXIT_DURATION, Duration::from_millis(300));
         assert_eq!(TOUCH_CLOSE_EXIT_DURATION, Duration::from_secs(2));
     }
 
-    /// Mirrors `tab_placement_test.gd::test_the_middle_of_a_tab_targets_that_tab`
-    /// and covers the full `1..=12` tab range and `x < -20` sweep stability.
+    /// And covers the full `1..=12` tab range and `x < -20` sweep stability.
     #[test]
     fn middle_of_every_tab_targets_that_tab_and_extended_counts_stay_stable() {
         for &width in &[40.0, 104.0, 157.0, 220.0] {
@@ -959,9 +954,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `window_scale_smoke.gd` width sweep (`1600 -> 533 -> 800`): the tab
-    /// strip reflows within the native window width without distorting tab minimums
-    /// or leaking overflow across resizes.
+    /// Width sweep (`1600 -> 533 -> 800`): the tab strip reflows within the native
+    /// window width without distorting tab minimums or leaking overflow across
+    /// resizes.
     #[test]
     fn strip_reflows_cleanly_across_wide_narrow_and_medium_widths() {
         let mut strip_widths = Vec::new();

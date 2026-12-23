@@ -230,7 +230,7 @@ def main():
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
     result = dict(platform=platform.platform(), server=str(args.server),
-                  excludes="Client VT decoding, Godot rendering and display; Python subscriber overhead is included.",
+                  excludes="Client VT decoding, rendering and display; Python subscriber overhead is included.",
                   rows=[])
     for case in CASES:
         for route in ["ipc", "websocket"]:

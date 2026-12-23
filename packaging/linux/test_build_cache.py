@@ -35,15 +35,15 @@ class BuildCacheTest(unittest.TestCase):
 
     def test_without_a_cache_sources_go_in_the_build_folder(self):
         build = self.root / "build"
-        self.assertEqual(build_native.sources_for(None, build, "godot", "4.7.2-stable"), build / "godot")
+        self.assertEqual(build_native.sources_for(None, build, "neovim", "v0.12.4"), build / "neovim")
 
     def test_the_cache_keeps_only_the_pinned_version(self):
-        (self.cache / "godot-4.7.1-stable").mkdir()
         (self.cache / "neovim-v0.11.0").mkdir()
-        path = build_native.sources_for(self.cache, self.root / "build", "godot", "4.7.2-stable")
-        self.assertEqual(path, self.cache / "godot-4.7.2-stable")
-        self.assertFalse((self.cache / "godot-4.7.1-stable").exists())
-        self.assertTrue((self.cache / "neovim-v0.11.0").exists(), "other sources are left alone")
+        (self.cache / "cef-0123456789abcdef").mkdir()
+        path = build_native.sources_for(self.cache, self.root / "build", "neovim", "v0.12.4")
+        self.assertEqual(path, self.cache / "neovim-v0.12.4")
+        self.assertFalse((self.cache / "neovim-v0.11.0").exists())
+        self.assertTrue((self.cache / "cef-0123456789abcdef").exists(), "other sources are left alone")
 
     def test_a_clean_cached_checkout_keeps_its_build_objects(self):
         destination = self.cache / "demo-v1"
@@ -71,9 +71,6 @@ class BuildCacheTest(unittest.TestCase):
         self.assertEqual((destination / "main.o").read_text(), "compiled")
         self.assertTrue(build_native.clean_at("snapshot", destination, commit))
         self.assertFalse(build_native.clean_at("snapshot", destination, "0" * 40))
-
-    def test_godot_engine_is_pinned_in_mise_toml(self):
-        self.assertRegex(build_native.godot_version(), r"^\d+\.\d+(\.\d+)?-\w+$")
 
 
 if __name__ == "__main__":

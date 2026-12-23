@@ -1,10 +1,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Flat 3D's wall (flat_world.rs): each output pixel's ray from the leaned
-// camera meets the canvas wall; the saddle and typing wave bend the sheet there
-// and a 4-level separable sigma=1.5 Gaussian pyramid blurs it by depth
-// (terminal_sheet_common.gdshaderinc + TerminalBlur.gd).
+// Flat 3D's wall (flat_world.rs): each output pixel's ray from the leaned camera
+// meets the canvas wall; the saddle and typing wave bend the sheet there and a
+// 4-level separable sigma=1.5 Gaussian pyramid blurs it by depth.
 struct Wall {
     float4 viewport;      // source texels: x, y, width, height
     float4 rect;          // leaned frustum at unit depth: left, bottom, width, height
@@ -75,7 +74,7 @@ static float4 encode_output(float4 c, bool linear_light) {
     return premul_linear_to_srgb(c);
 }
 
-// Godot terminal_sheet_common.gdshaderinc: additive linear gloss over ink only.
+// Graffitty terminal_sheet_common: additive linear gloss over ink only.
 // Unpremultiplied `lit += content_gloss * lean^3 * 0.12 * ink.a`, then premultiplied
 // by `ink.a` yields `ink_lin.rgb + 0.12 * content_gloss * lean^3 * ink_lin.a^2`.
 static float4 apply_gloss(float4 ink_lin, float2 page_p, constant Wall &wall) {
@@ -107,7 +106,7 @@ static float wave_depth(float2 p, constant Wall &wall) {
     return d;
 }
 
-// TerminalBlur.gd / terminal_blur.gdshader: separable sigma=1.5 Gaussian.
+// TerminalBlur / terminal_blur: separable sigma=1.5 Gaussian.
 fragment float4 blur_ink(float4 position [[position]], constant BlurPass &pass [[buffer(0)]],
                          texture2d<float> src [[texture(0)]]) {
     constexpr sampler lin(coord::pixel, filter::linear, address::clamp_to_edge);
@@ -218,7 +217,7 @@ fragment float4 wall_ink(float4 position [[position]], constant Wall &wall [[buf
     }
     if (cover > 0.0 && (wall.wave_params.x != 0.0 || wall.wave_meta.x > 0u)) {
         // Typing ripple & splashes: 4-iteration fixed-point inverse projection
-        // in canvas logical pixels (terminal_sheet_common.gdshaderinc).
+        // in canvas logical pixels.
         float2 displayed = uv * wall.saddle.xy;
         float2 p = displayed;
         for (int i = 0; i < 4; ++i) {

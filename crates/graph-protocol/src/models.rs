@@ -164,7 +164,7 @@ fn integer_offset<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<u64, D::Error> {
     let value = Value::deserialize(deserializer)?;
-    // Godot's JSON bridge represents integers as doubles. Accept only exact,
+    // The JSON bridge represents integers as doubles. Accept only exact,
     // nonnegative safe integers; never round a transcript checkpoint.
     value
         .as_u64()

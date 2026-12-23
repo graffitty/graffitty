@@ -1,6 +1,6 @@
 # Prepared node sessions in Bistro World
 
-Record one continuous desktop recording using `NodeSessionsDemo.gd`. Prepare Parallel,
+Record one continuous desktop recording. Prepare Parallel,
 SystemOne, and the GGP example off camera, in that order, in Bistro World. Before
 the delivered edit, prepare the Parallel reviewer and start the three workers, then
 click the SystemOne session. The Parallel fixtures use their own `parallel-clock`;
@@ -15,15 +15,15 @@ click the Custom nodes session to reveal the prepared GGP inspector and Python
 example. Keep both session-click transitions continuous. The
 Python node still starts and connects during its spoken instructions.
 
-Run:
+No recorder exists yet for the current app. Record this scenario into `TAKE` first.
+Then split it:
 
 ```sh
-python3 videos/main-demo/recording/systemone/record.py --chapter node-sessions --output videos/main-demo/assets/takes/node-sessions/TAKE
 python3 videos/main-demo/recording/node-sessions/split_take.py videos/main-demo/assets/takes/node-sessions/TAKE
 ```
 
-For a film including Watcher, use `recording/watcher/record.py --output TAKE`
-and run this same splitter on that complete take. It retains the same four
+For a film including [Watcher](../watcher/scenario.md), run this same splitter on
+the complete take. It retains the same four
 session entries throughout all node chapters and saves the uppercase source
 separately from the Watcher source. Append its `watcher` child take last.
 

@@ -42,7 +42,7 @@ pub struct SpawnOptions {
 }
 
 pub fn protected_environment(key: &str) -> bool {
-    key.starts_with("GRAFFITTY_") || key.starts_with("CODEX_") || key == "GODOT_AGENT_SOCKET"
+    key.starts_with("GRAFFITTY_") || key.starts_with("CODEX_")
 }
 
 impl SpawnOptions {

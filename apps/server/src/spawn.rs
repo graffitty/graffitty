@@ -144,7 +144,6 @@ mod tests {
             "GRAFFITTY_SURFACE_ID",
             "CODEX_THREAD_ID",
             "CODEX_HOME",
-            "GODOT_AGENT_SOCKET",
             "A=B",
             "BAD KEY",
             "1NAME",

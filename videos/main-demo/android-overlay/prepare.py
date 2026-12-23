@@ -8,7 +8,7 @@ p=argparse.ArgumentParser();p.add_argument('take',type=Path);p.add_argument('--a
 take=a.take.resolve()
 assert not json.loads((take/'capture.json').read_text()).get('failures')
 output=repo/'videos/artifacts/android-demo/android-phone-native.mp4'
-subprocess.run(['python3',str(repo/'videos/main-demo/recording/android/compose.py'),str(take),'--output',str(output)],check=True)
+subprocess.run(['python3',str(repo/'videos/main-demo/android-overlay/compose.py'),str(take),'--output',str(output)],check=True)
 shutil.copyfile(output,project/'assets/phone-native.mp4')
 probe=json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','json',str(output)]))['streams'][0]
 duration=int(probe['nb_frames'])/60

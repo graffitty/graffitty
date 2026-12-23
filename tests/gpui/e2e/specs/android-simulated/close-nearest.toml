@@ -1,0 +1,4 @@
+name = "close-nearest"
+goal = "Close the focused pane among distant and nearby neighbors; focus and pan to the nearest survivor without zoom or typing effects."
+instructions = "close-nearest.md"
+record_client = true

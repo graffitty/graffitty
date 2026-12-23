@@ -1,1 +1,0 @@
-../../../../tools/build_info.py

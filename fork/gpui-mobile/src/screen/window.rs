@@ -76,6 +76,10 @@ impl WindowShared {
     fn input_kind(&self) -> Option<gpui::TextInputKind> {
         self.input_handler.try_borrow().ok()?.as_ref().map(PlatformInputHandler::text_input_kind)
     }
+
+    fn raises_keyboard(&self) -> bool {
+        self.input_handler.try_borrow().is_ok_and(|handler| handler.as_ref().is_some_and(PlatformInputHandler::raises_keyboard))
+    }
 }
 
 struct Screen {
@@ -317,7 +321,7 @@ pub(crate) fn frame(signal_at: Option<Instant>, signal_source: gpui::FrameReques
         call!(
             window,
             request_frame,
-            RequestFrameOptions { require_presentation: force_render, force_render, signal_at, signal_source }
+            RequestFrameOptions { require_presentation: force_render, presentation_can_wait: false, force_render, signal_at, signal_source }
         );
     }
     if with_screen(|screen| screen.gestures.animating()) {
@@ -712,7 +716,13 @@ fn keyboard_visible() -> bool {
 
 /// The OS hid the keyboard on its own (the user dismissed it).
 pub(crate) fn keyboard_hidden() {
-    with_screen(|screen| screen.keyboard_visible = false);
+    // A keyboard that never came changes no inset, so nothing else would redraw.
+    if with_screen(|screen| std::mem::replace(&mut screen.keyboard_visible, false)) {
+        for window in all_windows() {
+            window.force_render.set(true);
+            schedule_frame();
+        }
+    }
 }
 
 /// System bars cover the surface above and left of `origin` (logical pixels).
@@ -1146,7 +1156,7 @@ impl MobileWindow {
             let raise = with_screen(|screen| std::mem::take(&mut screen.raise_keyboard));
             match self.shared.input_kind() {
                 None => set_keyboard_visible(false),
-                Some(kind) if raise && kind != gpui::TextInputKind::Terminal => set_keyboard_visible(true),
+                Some(kind) if raise && kind != gpui::TextInputKind::Terminal && self.shared.raises_keyboard() => set_keyboard_visible(true),
                 Some(_) => sync_keyboard_kind(),
             }
         }

@@ -1128,6 +1128,7 @@ impl WaylandWindowStatePtr {
             require_presentation,
             signal_at,
             signal_source,
+            presentation_can_wait: false,
         });
         self.update_ime_enabled();
         drop(callbacks);
@@ -1377,7 +1378,7 @@ impl WaylandWindowStatePtr {
 
     pub fn handle_fractional_scale_event(&self, event: wp_fractional_scale_v1::Event) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            self.rescale(scale as f32 / 120.0);
+            self.rescale(fractional_scale(scale));
             self.request_redraw();
         }
     }
@@ -1677,17 +1678,10 @@ impl WaylandWindowStatePtr {
     pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
         let (size, scale) = {
             let mut state = self.state.borrow_mut();
-            if size.is_none_or(|size| size == state.bounds.size)
-                && scale.is_none_or(|scale| scale == state.scale)
-            {
+            let Some(changed) = resized(state.bounds.size, state.scale, size, scale) else {
                 return;
-            }
-            if let Some(size) = size {
-                state.bounds.size = size;
-            }
-            if let Some(scale) = scale {
-                state.scale = scale;
-            }
+            };
+            (state.bounds.size, state.scale) = changed;
             let device_bounds = state.bounds.to_device_pixels(state.scale);
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);
@@ -1837,6 +1831,49 @@ impl WaylandWindowStatePtr {
 
     pub fn primary_output_scale(&self) -> i32 {
         self.state.borrow_mut().primary_output_scale()
+    }
+}
+
+/// The scale of `wp_fractional_scale_v1`, which counts in 120ths.
+fn fractional_scale(preferred: u32) -> f32 {
+    preferred as f32 / 120.0
+}
+
+/// A surface's logical size and scale after a change of either, or `None`
+/// when nothing changes. A new scale never changes the logical size.
+fn resized(
+    size: Size<Pixels>,
+    scale: f32,
+    new_size: Option<Size<Pixels>>,
+    new_scale: Option<f32>,
+) -> Option<(Size<Pixels>, f32)> {
+    let changed = (new_size.unwrap_or(size), new_scale.unwrap_or(scale));
+    (changed != (size, scale)).then_some(changed)
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::{fractional_scale, resized};
+    use gpui::{DevicePixels, px, size};
+
+    #[test]
+    fn a_window_keeps_its_logical_size_between_125_and_200_percent_outputs() {
+        let logical = size(px(793.), px(631.));
+        let mut state = resized(logical, 1., None, Some(fractional_scale(150))).unwrap();
+        for (preferred, scale, width, height) in
+            [(240, 2., 1586, 1262), (150, 1.25, 991, 789), (240, 2., 1586, 1262)]
+        {
+            state = resized(state.0, state.1, None, Some(fractional_scale(preferred))).unwrap();
+            assert_eq!(state, (logical, scale));
+            assert_eq!(
+                state.0.to_device_pixels(state.1),
+                size(DevicePixels(width), DevicePixels(height)),
+            );
+            // The same output again asks for no new buffer.
+            assert_eq!(resized(state.0, state.1, Some(logical), Some(scale)), None);
+        }
+        let wider = size(px(900.), px(631.));
+        assert_eq!(resized(state.0, state.1, Some(wider), None), Some((wider, 2.)));
     }
 }
 

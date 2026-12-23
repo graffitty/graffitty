@@ -1,4 +1,4 @@
-//! The on-screen keyboard's effects on the workspace, from Godot's
+//! The on-screen keyboard's effects on the workspace, from
 //! `AndroidKeyboardInsets.update_inset`.
 
 /// A modal dialog with nothing to type into: the close confirmation, or the

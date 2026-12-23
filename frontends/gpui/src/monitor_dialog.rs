@@ -1,13 +1,13 @@
-//! View → Multi-Monitor: Godot's SubtabArrangement dialog and its SubtabGrid.
-//! Turn the mode on or off, choose the number of windows, drag their numbers
-//! into an arrangement, then Apply. Dropping one number on another swaps them.
+//! View → Multi-Monitor: SubtabArrangement dialog and its SubtabGrid. Turn the
+//! mode on or off, choose the number of windows, drag their numbers into an
+//! arrangement, then Apply. Dropping one number on another swaps them.
 use super::*;
 use std::cell::Cell as Shared;
 
 /// One window's place in the arrangement, in whole cells.
 pub(super) type Slot = [i32; 2];
 const SIDES: [Slot; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-/// Godot's dialog: 490 × 360 asked, grown to fit its content.
+/// The dialog: 490 × 360 asked, grown to fit its content.
 const SIZE: (f32, f32) = (490., 368.);
 const TITLE_BAR: f32 = 28.;
 const ACCENT: u32 = 0xc6a0f6;
@@ -69,9 +69,9 @@ pub(super) fn dragged(original: &[Slot], held: usize, target: Slot) -> Option<Ve
     connected(&draft).then_some(draft)
 }
 
-/// The server's slot positions after Apply: the chosen cells, then each slot
-/// past `wanted` that still holds a tab OR an active swapped monitor window
-/// (`SubtabArrangement.gd:apply` lines 59-70), where it was or right of the others.
+/// The server's slot positions after Apply: the chosen cells, then each slot past
+/// `wanted` that still holds a tab OR an active swapped monitor window, where it
+/// was or right of the others.
 pub(super) fn applied(
     cells: &[Slot],
     previous: &[[i32; 4]],
@@ -259,7 +259,7 @@ impl Desktop {
         let enabled = self.monitor.is_some();
         let busy = self.monitor_apply.is_some() || self.monitor_peer.is_some();
         let size = size(px(SIZE.0), px(SIZE.1));
-        // Godot centers a native dialog on its owner's screen.
+        // Graffitty centers a native dialog on its owner's screen.
         let display = win.display(cx).map(|d| d.id());
         let bounds = Bounds::centered(display, size, cx);
         self.monitor_dialog = Some(cx.open_window(
@@ -283,6 +283,7 @@ impl Desktop {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window, cx);
+                    crate::dock::keep_dialog_size(window);
                     Dialog {
                         owner,
                         focus,
@@ -307,7 +308,7 @@ impl Desktop {
         Ok(())
     }
 
-    /// Godot's Apply: store the arrangement, then start, resize or stop the mode.
+    /// The Apply: store the arrangement, then start, resize or stop the mode.
     fn apply_monitor_dialog(&mut self, apply: Apply, cx: &mut Context<Self>) -> Result<bool> {
         if apply.enabled && self.start_remote_monitor_expansion(&apply, cx)? {
             return Ok(true);
@@ -386,8 +387,8 @@ impl Desktop {
         Ok(())
     }
 
-    /// Godot keeps an open dialog's Number of Windows in step when a window
-    /// closes; at one window its Multi-Monitor switch turns off.
+    /// Graffitty keeps an open dialog's Number of Windows in step when a
+    /// window closes; at one window its Multi-Monitor switch turns off.
     pub(super) fn monitor_dialog_count(&mut self, count: usize, cx: &mut App) {
         if let Some(handle) = self.monitor_dialog {
             let _ = handle.update(cx, |dialog, _, cx| {
@@ -452,20 +453,6 @@ impl Desktop {
 }
 
 impl Dialog {
-    /// Native smoke fixture for closing a form while its Apply is pending.
-    pub(super) fn replay_apply_and_close(&mut self, stale: bool, count: usize, win: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        self.enabled = true;
-        self.set_count(count);
-        if stale {
-            self.previous = vec![[99, 0, 1, 1]];
-        }
-        self.apply(win, cx);
-        anyhow::ensure!(self.busy, "Apply did not take ownership of the form");
-        self.apply(win, cx);
-        win.remove_window();
-        Ok(())
-    }
-
     fn label(&self, source: &str, cx: &App) -> String {
         let locale = graffitty_client_core::localization::effective(None, &cx.global::<language::Preference>().0);
         graffitty_client_core::localization::text(locale, source).into_owned()
@@ -644,7 +631,8 @@ impl Dialog {
                         for (i, [x, y]) in cells.iter().enumerate() {
                             let tile = Bounds::new(origin + point(px(*x as f32 * unit), px(*y as f32 * unit)), size(px(unit), px(unit)));
                             win.paint_quad(fill(tile, rgb(if held == Some(i) { 0x44546b } else { 0x38404c })));
-                            // Godot strokes a 1-point outline centered on the tile's edge.
+                            // Graffitty strokes a 1-point outline centered on the tile's
+                            // edge.
                             win.paint_quad(outline(
                                 Bounds::new(tile.origin - point(px(0.5), px(0.5)), tile.size + size(px(1.), px(1.))),
                                 rgb(0xadc7e3),
@@ -675,7 +663,7 @@ impl Dialog {
     }
 }
 
-/// Godot's CheckBox icons: an outlined square, or an accent square with a check.
+/// CheckBox icons: an outlined square, or an accent square with a check.
 fn check_icon(checked: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -731,7 +719,7 @@ impl Render for Dialog {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.label("Multi-Monitor", cx);
         win.set_window_title(&title);
-        // Godot's 20-point dialog text sits a point lower in its line than GPUI's.
+        // The 20-point dialog text sits a point lower in its line than GPUI's.
         let text = |color: u32| div().pt(px(2.)).text_size(px(20.)).text_color(rgb(color)).whitespace_nowrap();
         let button = |id: &'static str, label: String, focused: bool, disabled: bool| {
             div()
@@ -750,7 +738,7 @@ impl Render for Dialog {
                 .when(!disabled, |b| b.hover(|s| s.bg(rgb(0x424c5b))).active(|s| s.bg(rgb(0x2a313c))))
                 .child(text(if disabled { 0x838c99 } else { 0xeef2f8 }).child(label))
                 .when(focused, |b| {
-                    // Godot's focus box grows 2 points past the button's border.
+                    // The focus box grows 2 points past the button's border.
                     b.child(div().absolute().top(px(-3.)).left(px(-3.)).right(px(-3.)).bottom(px(-3.))
                         .rounded(px(11.)).border_2().border_color(rgb(ACCENT)))
                 })
@@ -768,7 +756,7 @@ impl Render for Dialog {
             .items_center()
             .rounded(px(3.))
             .border_b_2()
-            // Godot's LineEdit: 60 % black and 60 % dark gray over the panel.
+            // LineEdit: 60 % black and 60 % dark gray over the panel.
             .border_color(rgb(0x0e1013))
             .bg(rgb(0x1e1f22))
             .child(text(0xdfdfdf).child(shown))
@@ -1062,7 +1050,7 @@ mod tests {
 
     #[test]
     fn the_board_fits_cells_with_a_margin_and_at_most_64_points() {
-        // Godot's 466 × 150 board: five in a row are 50 points each.
+        // The 466 × 150 board: five in a row are 50 points each.
         let (unit, offset) = fit(&[[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]], size(px(466.), px(150.)));
         assert_eq!(unit, 50.);
         assert_eq!(offset, point(108., 50.));

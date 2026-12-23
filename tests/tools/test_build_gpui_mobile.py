@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -97,7 +98,7 @@ class GpuiMobileBuildTests(unittest.TestCase):
             self.assertEqual(env["TARGET_SYS"], "iOS")
             self.assertIn("-u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang", env["HOST_CC"])
             self.assertEqual(env["CFLAGS_aarch64_apple_ios"], "-O2")
-            self.assertEqual(env["IPHONEOS_DEPLOYMENT_TARGET"], mobile.godot_ios_build().MIN_IOS)
+            self.assertEqual(env["IPHONEOS_DEPLOYMENT_TARGET"], mobile.MIN_IOS)
             for key, value in xcode.items():
                 self.assertNotIn(key, env)
 
@@ -250,7 +251,7 @@ class GpuiMobileBuildTests(unittest.TestCase):
         # GraffittyActivity (NativeActivity plus the composing editor) is in classes.dex.
         self.assertEqual(application.get(f"{ANDROID}hasCode"), "true")
         self.assertEqual(application.get(f"{ANDROID}debuggable"), "false")
-        # Saved servers and remembered state stay off Auto Backup, as Godot's export.
+        # Saved servers and remembered state stay off Auto Backup.
         self.assertEqual(application.get(f"{ANDROID}allowBackup"), "false")
         activity = application.find("activity")
         self.assertEqual(activity.get(f"{ANDROID}name"), "com.graffitty.gpui.GraffittyActivity")
@@ -434,6 +435,44 @@ def android_launch_resources():
         return {str(p.relative_to(res)): p.read_bytes() for p in res.rglob("*") if p.is_file()}
 
 
+class PermissionPromptTests(unittest.TestCase):
+    def setUp(self):
+        self.catalog = json.loads((ROOT / "crates/client-core/localization.json").read_text(encoding="utf-8"))
+
+    def test_purpose_strings_are_catalog_messages_with_translations(self):
+        for key in (mobile.LOCAL_NETWORK_MESSAGE, mobile.MICROPHONE_MESSAGE):
+            messages = self.catalog["messages"][key]
+            # The English source is the catalog key, so Info.plist cannot drift from it.
+            self.assertEqual(messages["en-US"], key)
+            self.assertGreater(len(key.split()), 8)  # a purpose, not a UI label
+            self.assertEqual(set(messages), set(self.catalog["locales"]))
+            for locale in self.catalog["locales"]:
+                if locale != "en-US":
+                    self.assertNotEqual(messages[locale], key, locale)
+
+    def test_audio_errors_have_catalog_translations(self):
+        # Static dictation errors from the iOS/device capture adapters.
+        errors = {
+            "crates/dictation-audio/src/ios.rs": [
+                "Allow microphone access, then tap Record again.",
+                "Microphone permission was not answered. Tap Record again.",
+                "Microphone is already active",
+                "Microphone was interrupted by a call or another app. Recording stopped. Review the transcript.",
+                "The microphone is in use by a call or another app. Try again when it is free.",
+                "Could not start the microphone audio session.",
+            ],
+            "crates/dictation-audio/src/device.rs": ["Microphone capture stopped unexpectedly"],
+        }
+        for path, messages in errors.items():
+            source = (ROOT / path).read_text(encoding="utf-8")
+            for message in messages:
+                self.assertIn(f'"{message}"', source, f"{path} no longer emits this; update the catalog")
+                self.assertEqual(set(self.catalog["messages"][message]), set(self.catalog["locales"]), message)
+                for locale in self.catalog["locales"]:
+                    if locale != "en-US":
+                        self.assertNotEqual(self.catalog["messages"][message][locale], message, (locale, message))
+
+
 class MobileLaunchScreenTests(unittest.TestCase):
     """The native screens own the complete artwork through the first GPUI frame."""
 
@@ -473,13 +512,13 @@ class MobileLaunchScreenTests(unittest.TestCase):
         self.assertEqual(icon.find("monochrome").get(f"{ANDROID}drawable"), "@mipmap/icon_monochrome")
 
     def test_native_launch_geometry_matches_on_both_platforms(self):
-        self.assertEqual(mobile.godot_ios_build().LAUNCH_LOGO_POINTS, 288)
+        self.assertEqual(mobile.LAUNCH_LOGO_POINTS, 288)
         _, storyboard = ios_artwork_inputs()
         root = ET.fromstring(storyboard)
         view = root.find(".//viewController/view")
         views = {v.get("image"): v for v in root.iter("imageView")}
         wall, logo = views["LaunchWall"], views["SplashImage"]
-        self.assertEqual(wall.get("contentMode"), "scaleToFill")
+        self.assertEqual((wall.get("contentMode"), wall.get("clipsSubviews")), ("scaleAspectFill", "YES"))
         self.assertEqual(logo.get("contentMode"), "scaleAspectFit")
         sizes = {c.get("firstAttribute"): float(c.get("constant")) for c in logo.iter("constraint")}
         self.assertEqual(sizes, {"width": 288, "height": 288})
@@ -533,8 +572,10 @@ class MobileLaunchScreenTests(unittest.TestCase):
         self.assertEqual(body.count("new ImageView("), 1)
         self.assertIn("onSizeChanged(int w, int h", body)
         self.assertIn("Bitmap.createBitmap(w, h", body)
-        self.assertLess(body.index("artwork.setBounds(0, 0, w, h)"), body.index("artwork.draw(new Canvas(frame))"))
+        self.assertLess(body.index("artwork.setBounds(left, top, left + side, top + side)"), body.index("artwork.draw(new Canvas(frame))"))
         self.assertLess(body.index("artwork.draw(new Canvas(frame))"), body.index("setImageBitmap(frame)"))
+        # A square around the screen: no direction is squashed.
+        self.assertIn("int side = Math.max(w, h);", body)
         # NativeActivity draws into the decor surface itself. A normal child
         # gets layout callbacks but may never receive onDraw.
         self.assertNotIn("decor.addView(", body)

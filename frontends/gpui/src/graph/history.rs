@@ -28,7 +28,7 @@ mod theme {
     pub(super) const DISABLED_TEXT: u32 = 0x838c99;
     /// Flat controls' hover (bulk delete, rows, settings toggle).
     pub(super) const FLAT_HOVER: u32 = 0x30343b;
-    /// Godot's destructive red, for icons.
+    /// The destructive red, for icons.
     pub(super) const DANGER: u32 = 0xff625c;
     /// The same red lightened just enough for 4.5:1 text on hovered and
     /// selected rows.
@@ -60,9 +60,9 @@ pub(super) struct History {
     error: Option<String>,
     graph: Value,
     pending: Option<(String, std::time::Instant)>,
-    /// Pausing a wire with queued messages waits for this confirmation,
-    /// as in Godot: the wire, how many messages it would cancel, and the
-    /// wire's `created_revision` when asked (`pause_revision`).
+    /// Pausing a wire with queued messages waits for this confirmation:
+    /// the wire, how many messages it would cancel, and the wire's
+    /// `created_revision` when asked (`pause_revision`).
     confirm_pause: Option<(graffitty_protocol::graph::Edge, u64, u64)>,
     confirm_delete: Option<DeleteConfirmation>,
     /// The `graph.queue.delete` request in flight.
@@ -71,7 +71,7 @@ pub(super) struct History {
     messages: MessageCache,
     /// Connection settings are folded until opened.
     settings_open: bool,
-    /// An open Godot OptionButton list: its command, (value, label, enabled)
+    /// An open OptionButton list: its command, (value, label, enabled)
     /// items, and where it drops down.
     choice: Option<(&'static str, Vec<(&'static str, &'static str, bool)>, Point<Pixels>)>,
     /// Set by `inspect_wire` so `sync_queue_window` raises an existing window.
@@ -362,11 +362,6 @@ impl Desktop {
         self.graph.history.inspector.open
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn history_pending(&self) -> bool {
-        self.graph.history.request.is_some()
-    }
-
     fn cancel_history_tickets(&mut self, tickets: &[u64]) {
         if tickets.is_empty() {
             return;
@@ -473,10 +468,6 @@ impl Desktop {
             self.graph.history.raise.set(true);
             self.refresh_history(&graph);
         }
-    }
-
-    pub(crate) fn inspected_wire(&self) -> Option<&str> {
-        self.history_open().then_some(self.graph.history.inspector.edge.as_str())
     }
 
     fn history_error_text(&self, error: &anyhow::Error, disconnected: bool) -> String {
@@ -723,7 +714,7 @@ impl Desktop {
     }
 
     /// The focused Queue Inspector field while it owns typing: input
-    /// methods and phone keyboards compose into it (Godot's LineEdit).
+    /// methods and phone keyboards compose into it.
     pub(crate) fn history_ime(&self) -> Option<&crate::address_field::Field> {
         let free = self.editor.is_none()
             && !self.palette.open
@@ -778,8 +769,8 @@ impl Desktop {
             })
     }
 
-    /// Godot's OptionButton: the chosen item with an arrow; a click drops
-    /// down the items.
+    /// OptionButton: the chosen item with an arrow; a click drops down
+    /// the items.
     fn history_choice(
         &self,
         command: &'static str,
@@ -986,8 +977,8 @@ impl Desktop {
         }
     }
 
-    /// Godot's GraphQueueInspector dialog: the wire, a card with Pending and
-    /// History tabs over its rows, and folded Connection settings.
+    /// GraphQueueInspector dialog: the wire, a card with Pending and History
+    /// tabs over its rows, and folded Connection settings.
     pub(crate) fn history_panel(&self, cx: &mut Context<Self>) -> Div {
         self.history_dialog(false, cx)
     }
@@ -1036,7 +1027,7 @@ impl Desktop {
                 .rounded(px(12.))
                 .text_color(rgb(theme::BUTTON_TEXT))
                 .bg(rgb(if pressed { PRESSED } else { SURFACE }))
-                // Godot keeps DialogTheme's hover for an unpressed tab.
+                // Graffitty keeps DialogTheme's hover for an unpressed tab.
                 .when(!pressed, |d| d.hover(|s| s.bg(rgb(theme::BUTTON_HOVER))))
                 .cursor_pointer()
                 .child(label)
@@ -1180,7 +1171,8 @@ impl Desktop {
                 );
             rows = rows.child(item);
             if row.expanded {
-                // The timeline Godot shows under an expanded row, selectable (GE-13).
+                // The timeline Graffitty shows under an expanded row, selectable
+                // (GE-13).
                 let view = crate::selectable::TextView::Delivery(delivery_key(&row.id));
                 let id = SharedString::from(format!("history-details-{}", row.id));
                 let (message_value, message_loading) = match history.messages.entry(&row.id) {
@@ -1426,8 +1418,8 @@ impl Desktop {
                 .label("Pause connection and cancel %d pending messages?")
                 .replacen("%d", &pending.to_string(), 1);
             confirm(text, "confirm-pause-cancel", "confirm-pause", self.label("Pause connection"), |ui, _cx| {
-                // Like Godot (GraphQueueInspector.gd), check created_revision == pause_revision
-                // so a recreated wire is never paused by a stale confirmation.
+                // Check created_revision == pause_revision so a recreated wire is never paused
+                // by a stale confirmation.
                 if let Some((edge, _, pause_revision)) = ui.graph.history.confirm_pause.take()
                     && let Some(current) = ui.connection.client.graph().and_then(|g| {
                         g.edges.iter().find(|e| e.key() == edge.key())
@@ -1545,11 +1537,10 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// Godot paints the inspector with DialogTheme's #242830 panel and its
-    /// message text in a #151820 read-only field (GraphQueueInspector.gd:626).
-    /// GPUI's frame was #20242c, darker than every other GPUI dialog.
+    /// The inspector is a #242830 panel with its message text in a #151820
+    /// read-only field.
     #[test]
-    fn inspector_surfaces_match_godots_dialog_and_message_field() {
+    fn inspector_surfaces_match_references_dialog_and_message_field() {
         assert_eq!(FRAME, 0x242830);
         assert_eq!(READONLY, 0x151820);
         assert_eq!(SURFACE, 0x20242d, "GraphQueueInspector.SURFACE");
@@ -1573,7 +1564,7 @@ mod tests {
         aa(BUTTON_TEXT, &[SURFACE, PRESSED, BUTTON, BUTTON_HOVER, BUTTON_ACTIVE]);
         // Red text (Delete All, failed rows), idle, hovered and selected.
         aa(DANGER_TEXT, &[FRAME, SURFACE, SELECTED, FLAT_HOVER]);
-        // Godot's red trash icons: 3:1 for graphics.
+        // The red trash icons: 3:1 for graphics.
         for bg in [SURFACE, SELECTED, FLAT_HOVER] {
             assert!(contrast(DANGER, bg) >= 3., "danger icon on {bg:06x}");
         }

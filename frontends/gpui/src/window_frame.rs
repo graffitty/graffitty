@@ -1,6 +1,5 @@
 //! Linux and Windows: the tab bar is the title bar, with Minimize,
-//! Maximize/Restore and Close at its ends (Godot's WindowFrameLinux,
-//! NativeWindowFrame and WindowFrameWindows).
+//! Maximize/Restore and Close at its ends.
 //!
 //! - **Windows**: the frame stays native; the buttons are caption hit areas
 //!   (`WindowControlArea`), so Windows runs them, snaps and resizes.
@@ -113,18 +112,42 @@ enum Mode {
 }
 
 fn mode(window: &Window) -> Mode {
-    if window.is_fullscreen() {
+    if cfg!(target_os = "macos") {
         return Mode::System;
     }
     if cfg!(windows) {
-        return Mode::Windowed;
+        return if window.is_fullscreen() { Mode::System } else { Mode::Windowed };
     }
-    match window.window_decorations() {
-        Decorations::Client { tiling } if !cfg!(target_os = "macos") => {
-            if window.is_maximized() || tiling.is_tiled() { Mode::Square } else { Mode::Windowed }
-        }
-        _ => Mode::System,
+    client_mode(window.is_fullscreen(), window.is_maximized(), window.window_decorations())
+}
+
+/// The frame Graffitty draws where the desktop leaves it to the app.
+fn client_mode(fullscreen: bool, maximized: bool, decorations: Decorations) -> Mode {
+    match decorations {
+        Decorations::Client { .. } if fullscreen => Mode::System,
+        Decorations::Client { tiling } if maximized || tiling.is_tiled() => Mode::Square,
+        Decorations::Client { .. } => Mode::Windowed,
+        Decorations::Server => Mode::System,
     }
+}
+
+/// Where a `w` by `h` window is resized from, clockwise from the top-left
+/// (WindowFrameLinux.update_regions). Only a windowed frame has these.
+fn resize_regions(mode: Mode, w: f32, h: f32) -> Option<[(ResizeEdge, CursorStyle, [f32; 4]); 8]> {
+    if mode != Mode::Windowed {
+        return None;
+    }
+    let c = CORNER.min(0.5 * w.min(h));
+    Some([
+        (ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight, [0., 0., c, c]),
+        (ResizeEdge::Top, CursorStyle::ResizeUpDown, [c, 0., w - 2. * c, EDGE]),
+        (ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft, [w - c, 0., c, c]),
+        (ResizeEdge::Left, CursorStyle::ResizeLeftRight, [0., c, EDGE, h - 2. * c]),
+        (ResizeEdge::Right, CursorStyle::ResizeLeftRight, [w - EDGE, c, EDGE, h - 2. * c]),
+        (ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft, [0., h - c, c, c]),
+        (ResizeEdge::Bottom, CursorStyle::ResizeUpDown, [c, h - EDGE, w - 2. * c, EDGE]),
+        (ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight, [w - c, h - c, c, c]),
+    ])
 }
 
 fn button_width() -> f32 {
@@ -175,7 +198,8 @@ impl Desktop {
                 Button::Close => ("Close window", "M4 4l8 8M12 4l-8 8", "M0.5 0.5l9 9M9.5 0.5l-9 9"),
             };
             let id = ("window-frame", button as usize);
-            // Godot sets accessibility names only, with no hover tooltips.
+            // Graffitty sets accessibility names only, with no hover
+            // tooltips.
             let face = div()
                 .id(id)
                 .role(Role::Button)
@@ -254,24 +278,12 @@ impl Desktop {
     /// Linux client frame: the 5 pt resize edges and 12 pt corners, and
     /// the opaque window's outline, while windowed.
     pub(crate) fn frame_edges(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        if !cfg!(any(target_os = "linux", target_os = "freebsd")) || mode(window) != Mode::Windowed {
+        if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
             return None;
         }
         let _ = cx;
         let view = window.viewport_size();
-        let [w, h] = [f32::from(view.width), f32::from(view.height)];
-        let c = CORNER.min(0.5 * w.min(h));
-        // WindowFrameLinux.update_regions, clockwise from the top-left.
-        let regions: [(ResizeEdge, CursorStyle, [f32; 4]); 8] = [
-            (ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight, [0., 0., c, c]),
-            (ResizeEdge::Top, CursorStyle::ResizeUpDown, [c, 0., w - 2. * c, EDGE]),
-            (ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft, [w - c, 0., c, c]),
-            (ResizeEdge::Left, CursorStyle::ResizeLeftRight, [0., c, EDGE, h - 2. * c]),
-            (ResizeEdge::Right, CursorStyle::ResizeLeftRight, [w - EDGE, c, EDGE, h - 2. * c]),
-            (ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft, [0., h - c, c, c]),
-            (ResizeEdge::Bottom, CursorStyle::ResizeUpDown, [c, h - EDGE, w - 2. * c, EDGE]),
-            (ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight, [w - c, h - c, c, c]),
-        ];
+        let regions = resize_regions(mode(window), f32::from(view.width), f32::from(view.height))?;
         let edges = regions.into_iter().enumerate().map(|(index, (edge, cursor, [x, y, w, h]))| {
             div()
                 .id(("window-edge", index))
@@ -441,6 +453,47 @@ pub(crate) fn set_folder_service_notifier(callback: impl Fn() + Send + Sync + 's
 mod tests {
     use super::{Button::*, button_layout};
 
+    /// Only a free-standing window has edges to resize from. A maximized or
+    /// tiled one is square to the screen's edge, a fullscreen one has no frame.
+    #[test]
+    fn maximized_tiled_and_fullscreen_windows_have_no_resize_edges() {
+        use super::{Mode, client_mode, resize_regions};
+        use gpui::{Decorations, Tiling};
+        let free = Decorations::Client { tiling: Tiling::default() };
+        let half = Decorations::Client { tiling: Tiling { left: true, top: true, bottom: true, right: false } };
+        for (fullscreen, maximized, decorations, expected) in [
+            (false, false, free, Mode::Windowed),
+            (false, true, free, Mode::Square),
+            (false, false, half, Mode::Square),
+            (false, false, Decorations::Client { tiling: Tiling::tiled() }, Mode::Square),
+            (true, false, free, Mode::System),
+            (true, true, half, Mode::System),
+            (false, false, Decorations::Server, Mode::System),
+            (false, true, Decorations::Server, Mode::System),
+        ] {
+            let mode = client_mode(fullscreen, maximized, decorations);
+            assert_eq!(mode, expected, "fullscreen {fullscreen}, maximized {maximized}, {decorations:?}");
+            assert_eq!(resize_regions(mode, 800., 600.).is_some(), mode == Mode::Windowed);
+        }
+    }
+
+    #[test]
+    fn resize_edges_line_the_whole_window_without_overlap() {
+        use super::{Mode, resize_regions};
+        for (w, h) in [(800., 600.), (20., 400.), (400., 16.)] {
+            let regions = resize_regions(Mode::Windowed, w, h).unwrap().map(|(_, _, area)| area);
+            // Walk the window's border: exactly one region holds each point.
+            let border = (0..w as usize).flat_map(|x| [(x as f32 + 0.5, 0.5), (x as f32 + 0.5, h - 0.5)])
+                .chain((0..h as usize).flat_map(|y| [(0.5, y as f32 + 0.5), (w - 0.5, y as f32 + 0.5)]));
+            for (x, y) in border {
+                let holding = regions.iter().filter(|[left, top, width, height]| {
+                    x >= *left && x < left + width && y >= *top && y < top + height
+                }).count();
+                assert_eq!(holding, 1, "{w}x{h} at {x},{y}");
+            }
+        }
+    }
+
     #[test]
     fn the_default_layout_puts_all_three_right() {
         assert_eq!(button_layout(":minimize,maximize,close"), [vec![], vec![Minimize, Maximize, Close]]);
@@ -459,8 +512,7 @@ mod tests {
         assert_eq!(button_layout("close:close,maximize"), [vec![Close, Minimize], vec![Maximize]]);
     }
 
-    /// Mirrors `window_frame_linux_test.gd::test_desktop_button_layout` for
-    /// left-only close and explicit split control layouts.
+    /// For left-only close and explicit split control layouts.
     #[test]
     fn button_layout_handles_left_close_only_and_split_controls() {
         use super::LINUX_BUTTON;
@@ -477,10 +529,9 @@ mod tests {
         }
     }
 
-    /// Mirrors Godot `linux_window_frame_smoke.gd`: Linux decoration preference
-    /// routing (`client` default vs `system`), constant 132pt logical caption width
-    /// across all button layouts and scales, and 5pt edge / 12pt corner / `#515662`
-    /// outline geometry constants.
+    /// Linux decoration preference routing (`client` default vs `system`), constant
+    /// 132pt logical caption width across all button layouts and scales, and 5pt
+    /// edge / 12pt corner / `#515662` outline geometry constants.
     #[test]
     fn decorations_and_caption_width_match_linux_window_frame_contract() {
         use super::{CORNER, EDGE, LINUX_BUTTON, OUTLINE, WINDOWS_BUTTON, button_width, decorations};
@@ -526,8 +577,8 @@ mod tests {
             assert_eq!(total_width, 132., "caption controls must reserve 132pt for layout {spec:?}");
         }
 
-        // Physical edge and caption button widths match `roundi(5 * scale)` and `roundi(44 * scale)`
-        // at each fractional scale exercised by `linux_window_frame_smoke.gd`.
+        // Physical edge and caption button widths match `roundi(5 * scale)` and `roundi(44 *
+        // scale)` at each fractional scale.
         for (scale, expected_edge_px, expected_button_px) in [
             (1.0_f32, 5, 44),
             (1.25_f32, 6, 55),
@@ -540,11 +591,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `windows_window_frame_smoke.gd` / `test_windows_window_frame.py`:
-    /// Windows keeps the native frame (`decorations == None`), reserves zero left
-    /// margin and `3 * 46 = 138 pt` (> 90 pt) on the right for
-    /// `[Minimize, Maximize, Close]`, paints Close hover `#c42b1c`, and scales
-    /// the caption button band consistently across 1.0–2.0 DPI factors.
+    /// Windows keeps the native frame (`decorations == None`), reserves zero left margin and `3 * 46 = 138 pt`
+    /// (> 90 pt) on the right for `[Minimize, Maximize, Close]`, paints Close
+    /// hover `#c42b1c`, and scales the caption button band consistently across
+    /// 1.0–2.0 DPI factors.
     #[test]
     fn windows_caption_contract_reserves_right_only_buttons_and_close_hover_color() {
         use super::{

@@ -40,8 +40,7 @@ python3 videos/shared/typing/build.py --archive videos/shared/datasets/Keystroke
 
 The archive SHA-256, sampling criteria, and counts are recorded in the model.
 Capture metadata records the schedule hash and actual key frames for verification.
-Only the demo's recording scripts use this helper; interactive terminal input and
-E2E replay defaults retain their original behavior. Held Vim navigation keys use
+These schedules are for demo recordings only. Held Vim navigation keys use
 regular autorepeat, rather than simulated prose typing. The MarkdownPreview
 command retains its separate two-second pause and camera hold before Enter.
 

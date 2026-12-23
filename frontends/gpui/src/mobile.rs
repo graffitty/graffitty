@@ -1,9 +1,9 @@
 //! The iOS and Android remote client.
 //!
 //! Phones cannot run the session server, so the app opens on the server
-//! list, as the Godot client does (`servers::home`). Each connected server
-//! opens the ordinary desktop window above it. Touch controls and in-app
-//! menus are always on.
+//! list, as the Graffitty client does (`servers::home`). Each connected
+//! server opens the ordinary desktop window above it. Touch controls and
+//! in-app menus are always on.
 use super::*;
 
 #[cfg(target_os = "android")]
@@ -173,6 +173,8 @@ pub(crate) fn run() -> Result<()> {
         #[cfg(target_os = "android")]
         gpui_mobile::android::window::set_frame_intervals(Some(frame_interval), Some(inactive_frame_interval));
         cx.activate(true);
+        #[cfg(all(target_os = "android", feature = "e2e"))]
+        crate::e2e::serve(cx);
     };
     #[cfg(target_os = "android")]
     application().with_assets(dock::Icons).run(launch);

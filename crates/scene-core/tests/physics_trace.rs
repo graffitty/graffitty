@@ -1,11 +1,11 @@
-//! Replay the same collision chain as Godot's scene_core_conformance.gd.
+//! Replay the same collision chain.
 use glam::Vec2;
 use graffitty_scene_core::pane_physics::{Movable, PanePhysics, Placement, Rect, Rectangles};
 
 #[test]
 fn dragging_across_a_pane_releases_the_chain_on_the_short_axis() {
     let trace: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../frontends/godot/project/tests/fixtures/scene_core_godot.json"
+        "fixtures/scene_core.json"
     ))
     .unwrap();
     let pane = |x| Rect {

@@ -50,7 +50,7 @@ class GpuSender {
             if (same_device(hello, identity(d)))
                 physical_ = d;
         if (!physical_)
-            throw std::runtime_error("CEF host and Godot must use the same Vulkan GPU and driver");
+            throw std::runtime_error("CEF host and the app must use the same Vulkan GPU and driver");
         buffer_support(physical_);
         vkGetPhysicalDeviceQueueFamilyProperties(physical_, &count, nullptr);
         std::vector<VkQueueFamilyProperties> queues(count);
@@ -204,7 +204,7 @@ class GpuSender {
               "DMA-BUF memory types");
         auto bits = requirements.memoryTypeBits & properties.memoryTypeBits;
         if (!bits)
-            throw std::runtime_error("DMA-BUF is incompatible with Godot's GPU");
+            throw std::runtime_error("DMA-BUF is incompatible with the app's GPU");
         VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
         dedicated.image = image.image;
         VkImportMemoryFdInfoKHR import{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};

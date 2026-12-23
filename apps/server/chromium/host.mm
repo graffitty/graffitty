@@ -424,7 +424,7 @@ static void hideNativeSession() {
     }
     [super sendEvent:e];
 }
-// The Godot tab owns the session. App-menu/Dock Quit only dismisses its UI.
+// The Graffitty tab owns the session. App-menu/Dock Quit only dismisses its UI.
 - (void)terminate:(id)sender {
     hideNativeSession();
 }
@@ -433,7 +433,7 @@ static void hideNativeSession() {
 // Test-only observation, never a visibility guard: count even momentary window
 // orders that view().endpoint snapshots miss. Always call the original implementation.
 static void installPresentationAudit() {
-    if (!getenv("GODOT_CHROMIUM_AUDIT"))
+    if (!getenv("GRAFFITTY_CHROMIUM_AUDIT"))
         return;
     presentationAudited = true;
     Method method = class_getInstanceMethod(NSWindow.class, @selector(orderWindow:relativeTo:));
@@ -908,7 +908,7 @@ class App final : public CefApp, public CefBrowserProcessHandler {
         std::string enabled = c->GetSwitchValue("enable-features");
         c->AppendSwitchWithValue("enable-features",
             enabled + (enabled.empty() ? "" : ",") + "ForceMacVSyncTimerForDebugging");
-        if (getenv("GODOT_CHROMIUM_AUDIT")) {
+        if (getenv("GRAFFITTY_CHROMIUM_AUDIT")) {
             c->AppendSwitch("graffitty-capture-debug");
         }
         // Alloy uses only the bridge's omnibox classification, not its tab strip.

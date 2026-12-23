@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Stage a native Linux desktop bundle from current source and built dependencies.
 
-`--gpui <binary>` stages the Graffitty release: dist/linux-<arch>/ and
-dist/graffitty-linux-<arch>.tar.gz. `--godot <editor>` stages the Godot
-regression bundle instead: dist/godot-linux-<arch>/ and
-dist/graffitty-godot-linux-<arch>.tar.gz.
+Writes dist/linux-<arch>/ and dist/graffitty-linux-<arch>.tar.gz.
 """
 import argparse
 import hashlib
@@ -17,43 +14,33 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-from check_godot import failed as godot_failed
 from shared_libraries import bundle, needed
 from abi import audit
 
-GODOT_PROJECT = ROOT / "frontends/godot/project"
 CHROMIUM_FILES = ("graffitty_chromium", "libcef.so", "icudtl.dat", "LICENSE.txt", "CREDITS.html")
-# Notices for code in both frontends' gft and the shared Rust crates.
-SHARED_NOTICES = (
+NOTICES = (
     ("LICENSE", "Graffitty-LICENSE.txt"),
     ("NOTICE", "Graffitty-NOTICE.txt"),
-    ("frontends/godot/extension/fonts/OFL.txt", "bundled-fonts-OFL.txt"),
+    ("fonts/OFL.txt", "bundled-fonts-OFL.txt"),
     ("licenses/godotty-MIT.txt", "godotty-LICENSE.txt"),
     ("licenses/herdr-Apache-2.0.txt", "herdr-LICENSE.txt"),
     ("licenses/herdr-app-Apache-2.0.txt", "herdr-app-LICENSE.txt"),
     ("licenses/herdr-core-Apache-2.0.txt", "herdr-core-LICENSE.txt"),
     ("licenses/vue-flow-MIT.txt", "vue-flow-LICENSE.txt"),
     ("fork/portable-pty/LICENSE.md", "portable-pty-LICENSE.txt"),
+    # GPUI (Zed Industries) under Apache-2.0; fork/gpui-linux and fork/gpui-wgpu carry the same text.
+    ("fork/gpui/LICENSE-APACHE", "gpui-LICENSE.txt"),
 )
-# GPUI (Zed Industries) under Apache-2.0; fork/gpui-linux and fork/gpui-wgpu carry the same text.
-GPUI_NOTICES = (("fork/gpui/LICENSE-APACHE", "gpui-LICENSE.txt"),)
 
 
-def release(frontend, arch):
-    """The bundle folder and archive a frontend's build writes under dist/
-    (build_native.release). Both archives hold one `graffitty` folder."""
-    if frontend == "godot":
-        return f"godot-linux-{arch}", f"graffitty-godot-linux-{arch}.tar.gz"
+def release(arch):
+    """The bundle folder and archive a build writes under dist/
+    (build_native.release). The archive holds one `graffitty` folder."""
     return f"linux-{arch}", f"graffitty-linux-{arch}.tar.gz"
 
 
 def triple(arch):
     return f"{'aarch64' if arch == 'arm64' else arch}-unknown-linux-gnu"
-
-
-def godot_extension(arch):
-    return GODOT_PROJECT / f"addons/graffitty/bin/libgraffitty.linux.{arch}.so"
 
 
 def ffmpeg_license(arch):
@@ -62,37 +49,23 @@ def ffmpeg_license(arch):
 
 
 def copy_tree(source, destination):
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(
-        ".godot", ".git", "__pycache__"))
+    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".git", "__pycache__"))
 
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    frontend = parser.add_mutually_exclusive_group(required=True)
-    frontend.add_argument("--gpui", type=Path, help="Release graffitty-gpui executable (the Graffitty app)")
-    frontend.add_argument("--godot", help="Godot regression bundle: native Godot with matching export templates")
-    parser.add_argument("--godot-source", type=Path, default=ROOT / "build/native/godot",
-                        help="Godot only: matching Godot source tree for engine/third-party notices")
-    parser.add_argument("--template", type=Path, help="Godot only: release template built in the same container")
+    parser.add_argument("--gpui", type=Path, required=True, help="Release graffitty-gpui executable (the Graffitty app)")
     parser.add_argument("--server", type=Path, required=True, help="Freshly built gft executable")
     parser.add_argument("--chromium-runtime", type=Path, required=True, help="Matching complete Linux CEF host runtime")
     parser.add_argument("--filetree-runtime", type=Path, default=ROOT / "dist/filetree",
                         help="Bundled filetree from tools/build_filetree_runtime.py")
-    args = parser.parse_args(argv)
-    if args.gpui and args.template:
-        parser.error("--template belongs to the Godot regression bundle (--godot)")
-    return parser, args
+    return parser, parser.parse_args(argv)
 
 
 def missing_inputs(args, arch):
     """Every problem with the inputs, before anything is written."""
     problems = []
-    godot = args.godot is not None
-    files = [args.server, args.filetree_runtime / "manifest.json", ffmpeg_license(arch)]
-    if godot:
-        files += [godot_extension(arch), args.godot_source / "LICENSE.txt", args.godot_source / "COPYRIGHT.txt"]
-    else:
-        files.append(args.gpui)
+    files = [args.server, args.filetree_runtime / "manifest.json", ffmpeg_license(arch), args.gpui]
     problems += [f"Build the native dependency first: {path}" for path in files if not path.is_file()]
     manifest = args.filetree_runtime / "manifest.json"
     if manifest.is_file() and json.loads(manifest.read_text())["platform"] != f"linux-{'aarch64' if arch == 'arm64' else arch}":
@@ -100,33 +73,6 @@ def missing_inputs(args, arch):
     problems += [f"Missing Chromium runtime file: {name}" for name in CHROMIUM_FILES
                  if not (args.chromium_runtime / name).is_file()]
     return problems
-
-
-def export_godot(args, arch, output, build):
-    source = GODOT_PROJECT
-    stage = build / f"linux-{arch}/project"
-    if stage.exists():
-        shutil.rmtree(stage)
-    stage.mkdir(parents=True)
-    for directory in ("scenes", "config", "presets", "mods", "graffitty", "assets/icons",
-                      "assets/branding/exports", "addons/source_assets"):
-        copy_tree(source / directory, stage / directory)
-    native = stage / "addons/graffitty/bin"
-    native.mkdir(parents=True)
-    shutil.copy2(godot_extension(arch), native)
-    shutil.copy2(source / "addons/graffitty/graffitty.gdextension", native.parent)
-    (stage / "project.godot").write_text((source / "project.godot").read_text())
-    preset = (Path(__file__).with_name("export_presets.cfg")).read_text()
-    if args.template:
-        preset += "\ncustom_template/release=" + json.dumps(str(args.template.resolve())) + "\n"
-    (stage / "export_presets.cfg").write_text(preset.replace('@ARCH@', arch))
-    for flags in (("--editor", "--import"),
-                  ("--export-release", "Linux", str(output / "gft-gui"))):
-        result = subprocess.run([args.godot, "--headless", "--path", str(stage), *flags],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        print(result.stdout, end="")
-        if godot_failed(result.returncode, result.stdout):
-            raise RuntimeError("Godot import/export failed")
 
 
 def stage_gpui(gpui, output):
@@ -162,18 +108,12 @@ def stage_shared(args, output):
 def stage_licenses(args, arch, output):
     licenses = output / "licenses"
     licenses.mkdir()
-    if args.godot:
-        shutil.copy2(args.godot_source / "LICENSE.txt", licenses / "Godot-LICENSE.txt")
-        shutil.copy2(args.godot_source / "COPYRIGHT.txt", licenses / "Godot-COPYRIGHT.txt")
-        accesskit_licenses = args.godot_source / "bin/build_deps/accesskit/licenses"
-        if accesskit_licenses.is_dir():
-            shutil.copytree(accesskit_licenses, licenses / "accesskit")
     shutil.copy2(ffmpeg_license(arch), licenses / "FFmpeg-LGPLv2.1.txt")
     shutil.copy2(output / "chromium-linux/LICENSE.txt", licenses / "CEF-LICENSE.txt")
     shutil.copy2(output / "chromium-linux/CREDITS.html", licenses / "Chromium-CREDITS.html")
     for path in sorted((output / "filetree/licenses").iterdir()):
         shutil.copy2(path, licenses / ("filetree-" + path.name))
-    for path, name in SHARED_NOTICES + (() if args.godot else GPUI_NOTICES):
+    for path, name in NOTICES:
         shutil.copy2(ROOT / path, licenses / name)
 
 
@@ -192,25 +132,21 @@ def write_checksums(output):
     (output / "SHA256SUMS").write_text("".join(checks))
 
 
-def prepare(args, arch, dist=ROOT / "dist", build=ROOT / "build"):
+def prepare(args, arch, dist=ROOT / "dist"):
     """Stages the bundle and writes its archive. Returns the archive path."""
-    frontend = "godot" if args.godot else "gpui"
-    folder, archive_name = release(frontend, arch)
+    folder, archive_name = release(arch)
     output, archive = dist / folder, dist / archive_name
     # Never replace an installed or running runtime.
     if output.exists() or archive.exists():
         raise SystemExit(f"Move the previous generated bundle/archive first: {output}, {archive}")
     output.mkdir(parents=True)
-    if args.godot:
-        export_godot(args, arch, output, build)
-    else:
-        stage_gpui(args.gpui, output)
+    stage_gpui(args.gpui, output)
     stage_shared(args, output)
     bundle(output, runtimes=("chromium-linux",))
     abi = audit(output, arch)
     stage_licenses(args, arch, output)
     (output / "build.json").write_text(json.dumps({
-        "abi": abi, "architecture": arch, "frontend": frontend, **source_state(),
+        "abi": abi, "architecture": arch, "frontend": "gpui", **source_state(),
     }, indent=2) + "\n")
     (output / "PLATFORM").write_text(f"linux-{arch}\n")
     write_checksums(output)

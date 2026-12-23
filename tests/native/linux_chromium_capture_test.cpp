@@ -1,5 +1,5 @@
 // Diagnostic-only readback of the actual immutable Vulkan capture allocation.
-#include "../../frontends/godot/extension/src/chromium_gpu_linux.cpp"
+#include "linux_vulkan_receiver.h"
 #include <cstdio>
 
 namespace {

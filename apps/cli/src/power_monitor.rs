@@ -1,4 +1,4 @@
-//! OS power-source events. A private helper isolates native event loops from Godot.
+//! OS power-source events. A private helper isolates native event loops from the app.
 use serde_json::json;
 use std::io::{self, Write};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

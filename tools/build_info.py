@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--cargo", action="store_true", help="Emit Cargo build-script directives")
     args = parser.parse_args()
     root = args.root.resolve()
-    target = root / "frontends/godot/project/graffitty/build-info.json"
+    target = root / "build/build-info.json"
     if not (root / ".git").exists() and target.exists():
         version = json.loads(target.read_text(encoding="utf-8"))
     elif not (root / ".git").exists() and os.environ.get(EXPLICIT) is not None:

@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,31 +16,6 @@ from private_session_e2e import PrivateClient
 
 @unittest.skipUnless(os.name == "posix", "Unix PTY foreground process groups")
 class ForegroundApps(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("godot"), "Godot frontend")
-    def test_real_frontend_settles_once_and_typing_reactivates_in_both_builtin_worlds(self):
-        with tempfile.TemporaryDirectory(prefix="gft-foreground-ui-") as tmp:
-            root = Path(tmp).resolve()
-            env = {k: v for k, v in os.environ.items()
-                   if not k.startswith(("GRAFFITTY_", "CODEX_"))}
-            for kind in ("CONFIG", "STATE", "DATA", "CACHE"):
-                env[f"XDG_{kind}_HOME"] = str(root / kind.lower())
-            # The replay stages its own fake nvim under XDG_CACHE_HOME.
-            env["ZDOTDIR"] = str(root)
-            with PrivateServer(env, root, shutil.which("zsh") or shutil.which("bash")):
-                # A replay drives the real frontend; packaged apps omit test scripts.
-                launch = ["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"),
-                          "--script", "res://tests/foreground_effects.gd"]
-                try:
-                    result = subprocess.run(launch + ["--", "--workspace=main"], env=env,
-                                            capture_output=True, text=True, timeout=40)
-                except subprocess.TimeoutExpired as error:
-                    output = (error.stdout or b"") + (error.stderr or b"")
-                    self.fail("Frontend timed out:\n" + output.decode(errors="replace"))
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 0, output)
-                self.assertIn("FOREGROUND_EFFECTS_REPLAY_PASS", output)
-                self.assertNotIn("ERROR:", output)
-
     def test_owner_reports_apps_suspend_resume_restart_and_integration_identity(self):
         with tempfile.TemporaryDirectory(prefix="gft-foreground-") as tmp:
             root = Path(tmp).resolve()

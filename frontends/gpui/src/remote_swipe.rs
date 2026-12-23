@@ -1,4 +1,4 @@
-//! Three-finger server switching on phones (GE-07), as Godot's `RemoteSwipe`.
+//! Three-finger server switching on phones (GE-07).
 //!
 //! - Fingers left: the next connected server; right: the previous one, in
 //!   the order they connected. Disconnected servers are skipped.
@@ -23,9 +23,9 @@ use super::*;
 use graffitty_scene_core::page_transition;
 use std::time::{Duration, Instant};
 
-/// Godot's settle tween.
+/// The settle tween.
 const SETTLE: Duration = Duration::from_millis(240);
-/// Godot's end-of-list resistance: at most this far, in pixels...
+/// The end-of-list resistance: at most this far, in pixels...
 const RESIST: f32 = 40.;
 /// ...approached over this much finger travel.
 const RESIST_TRAVEL: f32 = 160.;
@@ -74,7 +74,7 @@ impl Settle {
     /// The swipe's progress at `now`, and whether the settle is over.
     fn progress(&self, now: Instant) -> (f32, bool) {
         let t = (now.saturating_duration_since(self.started).as_secs_f32() / SETTLE.as_secs_f32()).min(1.);
-        // Godot's TRANS_CUBIC, EASE_OUT.
+        // TRANS_CUBIC, EASE_OUT.
         let eased = 1. - (1. - t).powi(3);
         (self.from + (self.to - self.from) * eased, t >= 1.)
     }
@@ -97,14 +97,15 @@ struct Active {
 pub(crate) struct RemoteSwipe {
     /// A swipe under the fingers.
     active: Option<Active>,
-    /// Godot ignores new swipes while its tween runs.
+    /// Graffitty ignores new swipes while its tween runs.
     settle: Option<Settle>,
     /// The page transition to or from the server list.
     page: Option<Page>,
     /// The incoming server, drawn beside this window's desktop.
     beside: Option<Beside>,
-    /// This desktop is being drawn beside another server's swipe.
-    guest: bool,
+    /// This desktop is being drawn beside another server's swipe, by that
+    /// server's window.
+    guest: Option<gpui::WeakEntity<Desktop>>,
 }
 
 /// RemoteSwipe._begin: the target workspace, live while the fingers move.
@@ -118,7 +119,30 @@ impl RemoteSwipe {
     /// Drawn by another window beside its swipe: only the tab bar and
     /// workspace, with no window side effects.
     pub(crate) fn guest(&self) -> bool {
-        self.guest
+        self.guest.is_some()
+    }
+}
+
+impl Desktop {
+    /// The desktops of the other windows that can be read now, then the servers
+    /// kept behind any window (`background_server`). A guest is drawn
+    /// inside its host's draw, which takes that window out of `cx`: the host's
+    /// desktop itself can still be read.
+    pub(super) fn other_desktops<'a>(&self, cx: &'a App) -> Vec<(WindowHandle<Desktop>, &'a Desktop)> {
+        let host = self.remote_swipe.guest.as_ref().and_then(gpui::WeakEntity::upgrade)
+            .and_then(|host| host.try_read(cx));
+        cx.windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<Desktop>())
+            .filter(|handle| handle.window_id() != self.host_window.window_id())
+            .filter_map(|handle| {
+                let other = handle.try_read(cx)
+                    .or_else(|| host.filter(|host| host.host_window.window_id() == handle.window_id()))?;
+                Some((handle, other))
+            })
+            .chain(crate::background_servers::all(cx).filter(|other| !std::ptr::eq(*other, self))
+                .filter_map(|other| Some((other.host_window.downcast::<Desktop>()?, other))))
+            .collect()
     }
 }
 
@@ -126,7 +150,7 @@ impl RemoteSwipe {
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 struct Page {
     entering: bool,
-    /// Its first drawn frame; the spring starts there (Godot's `_frame_ready`).
+    /// Its first drawn frame; the spring starts there.
     started: Option<Instant>,
     created: Instant,
     width: Option<f32>,
@@ -201,7 +225,7 @@ fn accepts(commit: bool, target: bool, progress: f32, direction: f32) -> bool {
 }
 
 impl Desktop {
-    /// Counts as one of Godot's `federation.connections` with tabs.
+    /// Counts as one of `federation.connections` with tabs.
     fn switchable(&self) -> bool {
         self.remote_url.is_some() && !self.messages.server_lost() && self.workspace_topology_ready
     }
@@ -250,9 +274,10 @@ impl Desktop {
             let target = neighbour(&order, index, direction).flatten();
             let track = Track { direction, width, target: target.is_some() };
             self.remote_swipe.active = Some(Active { track, target, progress: 0. });
-            // Godot opens the target workspace as the swipe starts.
+            // Graffitty opens the target workspace as the swipe starts.
             if let Some(desktop) = target.and_then(|t| t.entity(cx).ok()) {
-                desktop.update(cx, |incoming, _| incoming.remote_swipe.guest = true);
+                let host = cx.weak_entity();
+                desktop.update(cx, |incoming, _| incoming.remote_swipe.guest = Some(host));
                 self.remote_swipe.beside = Some(Beside { desktop, x: track.incoming(0.) });
             }
         }
@@ -290,7 +315,7 @@ impl Desktop {
                 match raised {
                     Ok(()) => {
                         self.remote_swipe.beside = None;
-                        self.remote_swipe.guest = true;
+                        self.remote_swipe.guest = target.entity(cx).ok().map(|host| host.downgrade());
                     }
                     Err(_) => self.remote_swipe.settle = Some(settle(false, 0.)),
                 }
@@ -310,7 +335,7 @@ impl Desktop {
     /// The incoming server stops being drawn beside this one.
     fn release_beside(&mut self, cx: &mut Context<Self>) {
         if let Some(beside) = self.remote_swipe.beside.take() {
-            beside.desktop.update(cx, |incoming, _| incoming.remote_swipe.guest = false);
+            beside.desktop.update(cx, |incoming, _| incoming.remote_swipe.guest = None);
         }
     }
 
@@ -483,7 +508,7 @@ impl Element for Slid {
 }
 
 /// The incoming server's desktop as drawn beside a swipe: its tab bar and
-/// workspace, as Godot slides `layout_root`.
+/// workspace.
 pub(super) fn guest(compact: bool, bar: impl IntoElement, body: impl IntoElement) -> AnyElement {
     div()
         .size_full()

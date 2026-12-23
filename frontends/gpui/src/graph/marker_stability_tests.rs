@@ -146,7 +146,7 @@ fn zoom_in_pins_arrival_marker_and_outgoing_keeps_screen_offset() {
     }
 
     // Outgoing queue markers sit 12 screen points (at most 20% of projected
-    // length) from the output, matching Godot's `queue_indicator_position`.
+    // length) from the output.
     for scale in [0.45_f32, 1.0, 2.5] {
         let wire = make_wire("a", &route_a, origin, scale);
         let (screen_pos, fraction) = queue_marker(std::slice::from_ref(&wire), &wire, false, scale);

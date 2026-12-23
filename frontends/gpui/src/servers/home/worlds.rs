@@ -473,19 +473,19 @@ impl Chooser {
         }
         list = list.child(self.personal_section(&personal, &snapshot, worlds, installer.is_some(), cx));
         let list = list.child(crate::elastic::bar(lists));
+        // On desktop the page is its whole window, whose title bar names it.
+        // On a phone it is a card over the server list.
+        let card = self.is_home();
         let height = f32::from(window.viewport_size().height) * 0.85;
         let panel = div()
-            .w(px(560.))
-            .max_w_full()
-            .max_h(px(height))
-            .m(px(16.))
+            .when(card, |d| d.w(px(560.)).max_w_full().max_h(px(height)).m(px(16.)).rounded(px(8.)))
+            .when(!card, |d| d.size_full())
             .p(px(16.))
-            .rounded(px(8.))
             .bg(rgb(0x24252b))
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(div().text_size(px(18.)).child(self.label("Install Worlds", cx)))
+            .when(card, |d| d.child(div().text_size(px(18.)).child(self.label("Install Worlds", cx))))
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
             .child(
                 div().flex().justify_end().child(page_button("home-worlds-close", self.label("Close", cx), false, false).on_click(

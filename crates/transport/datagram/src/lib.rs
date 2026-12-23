@@ -164,6 +164,7 @@ fn padded(shard: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// One sealed datagram waiting for pacing budget.
 struct Queued {
     session: u64,
+    frame: u64,
     /// Part of a keyframe: a later keyframe does not flush it.
     key: bool,
     packet: Vec<u8>,
@@ -179,6 +180,30 @@ struct Sent {
     at: Instant,
     resent: Option<Instant>,
     probed: Option<Instant>,
+    /// Datagrams of its latest transmission: all shards, then those resent.
+    datagrams: usize,
+}
+
+/// What a NACK says about a frame's latest transmission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loss {
+    /// At least this many of its datagrams never arrived.
+    pub lost: usize,
+    pub sent: usize,
+    /// More were missing than a report can list.
+    pub unlisted: bool,
+}
+
+/// Fewer datagrams than this say little about the link: random loss can take
+/// most of a small frame.
+const TELLING: usize = 32;
+
+impl Loss {
+    /// Whether the link overflowed, rather than lost packets at random.
+    /// Random loss up to about 20% mostly stays within parity.
+    pub fn congestion(&self) -> bool {
+        self.sent >= TELLING && (self.unlisted || self.lost * 20 > self.sent * 7)
+    }
 }
 
 /// Retained for retransmission until acknowledged, too old or over budget.
@@ -299,11 +324,13 @@ impl Sender {
             at: now,
             resent: None,
             probed: None,
+            datagrams: 0,
         };
         let data = fragments(sent.message.len());
+        let sent = Sent { datagrams: data + parity(data), ..sent };
         for index in 0..data {
             let packet = self.fragment(&sent, index as u16, data_shard(&sent.message, index))?;
-            self.queue.push_back(Queued { session, key, packet });
+            self.queue.push_back(Queued { session, frame, key, packet });
         }
         let recovery = reed_solomon_simd::encode(
             data,
@@ -313,7 +340,7 @@ impl Sender {
         .map_err(|error| error.to_string())?;
         for (offset, shard) in recovery.iter().enumerate() {
             let packet = self.fragment(&sent, (data + offset) as u16, shard)?;
-            self.queue.push_back(Queued { session, key, packet });
+            self.queue.push_back(Queued { session, frame, key, packet });
         }
         self.history_bytes += sent.message.len();
         self.history.push_back(sent);
@@ -403,23 +430,34 @@ impl Sender {
         self.cipher.seal(&rtp.encode(), &body)
     }
 
+    /// Whether some of a frame still waits for pacing budget.
+    fn waiting(&self, session: u64, frame: u64) -> bool {
+        self.urgent.iter().chain(&self.queue).any(|q| q.session == session && q.frame == frame)
+    }
+
     /// Retransmit what a NACK names, if this link still holds the frame.
-    /// Returns whether the report described a frame this link sent.
-    pub fn nack(&mut self, nack: &Nack, now: Instant) -> Result<bool> {
+    ///
+    /// Returns the loss, or nothing when the report shows none: the frame is
+    /// unknown, was just resent, or is still being sent. A paced frame can
+    /// pause long enough for its receiver to miss shards that never left.
+    pub fn nack(&mut self, nack: &Nack, now: Instant) -> Result<Option<Loss>> {
         self.stats.nacks += 1;
         let Some(position) = self
             .history
             .iter()
             .position(|s| s.session == nack.session && s.frame == nack.frame)
         else {
-            return Ok(false);
+            return Ok(None);
         };
+        if self.waiting(nack.session, nack.frame) {
+            return Ok(None);
+        }
         let sent = &self.history[position];
         if sent
             .resent
             .is_some_and(|at| now.saturating_duration_since(at) < RESEND_SPACING)
         {
-            return Ok(true);
+            return Ok(None);
         }
         // Retransmissions carry data shards; parity only helps the first time.
         let count = fragments(sent.message.len());
@@ -432,19 +470,29 @@ impl Sender {
                 .filter(|&i| (i as usize) < count)
                 .collect()
         };
+        // The first transmission's parity made up for as many losses again.
+        let absorbed = if sent.resent.is_none() { parity(count) } else { 0 };
+        let unlisted = nack.missing.is_empty();
+        let loss = Loss {
+            lost: (if unlisted { count.min(MAX_MISSING + 1) } else { indices.len() } + absorbed).min(sent.datagrams),
+            sent: sent.datagrams,
+            unlisted,
+        };
         let sent = Sent {
             message: sent.message.clone(),
             resent: None,
             probed: None,
+            datagrams: indices.len(),
             ..*sent
         };
         for index in indices {
             let packet = self.fragment(&sent, index, data_shard(&sent.message, index as usize))?;
-            self.urgent.push_back(Queued { session: sent.session, key: sent.key, packet });
+            self.urgent.push_back(Queued { session: sent.session, frame: sent.frame, key: sent.key, packet });
             self.stats.retransmitted += 1;
         }
         self.history[position].resent = Some(now);
-        Ok(true)
+        self.history[position].datagrams = sent.datagrams;
+        Ok(Some(loss))
     }
 
     /// Tail-loss probe: a session's newest frame still unacknowledged after
@@ -458,7 +506,7 @@ impl Sender {
         for position in newest.into_values() {
             let sent = &self.history[position];
             let since = sent.probed.or(sent.resent).unwrap_or(sent.at).max(sent.at);
-            if now.saturating_duration_since(since) < after {
+            if now.saturating_duration_since(since) < after || self.waiting(sent.session, sent.frame) {
                 continue;
             }
             let last = fragments(sent.message.len()) as u16 - 1;
@@ -469,7 +517,7 @@ impl Sender {
                 ..*sent
             };
             let packet = self.fragment(&sent, last, data_shard(&sent.message, last as usize))?;
-            self.urgent.push_back(Queued { session: sent.session, key: sent.key, packet });
+            self.urgent.push_back(Queued { session: sent.session, frame: sent.frame, key: sent.key, packet });
             self.history[position].probed = Some(now);
             self.stats.probes += 1;
         }
@@ -538,6 +586,8 @@ struct Partial {
     bytes: usize,
     first: Instant,
     last: Instant,
+    /// When a shard it still lacked last arrived.
+    progress: Instant,
     reported: Reports,
 }
 
@@ -618,8 +668,13 @@ impl Reports {
 const REPORTS: u8 = 3;
 /// Packets of one frame may arrive slightly out of order.
 const REORDER: Duration = Duration::from_millis(3);
-/// No frame waits longer than this, whatever the round trip.
+/// A repair is still arriving until its frame has been quiet this long.
+const REPAIRED: Duration = Duration::from_millis(10);
+/// No frame waits longer than this for its next shard, whatever the round trip.
 const ABANDON: Duration = Duration::from_millis(600);
+/// A large keyframe on a narrow link needs seconds. It stays while shards
+/// arrive, but the owner restarts a stream unacknowledged for five seconds.
+const LONGEST: Duration = Duration::from_secs(4);
 /// Memory bound for incomplete frames.
 const PARTIAL_BYTES: usize = 32 * 1024 * 1024;
 
@@ -787,6 +842,7 @@ impl Receiver {
                 bytes: 0,
                 first: now,
                 last: now,
+                progress: now,
                 reported: Reports::default(),
             });
         if (
@@ -807,6 +863,9 @@ impl Receiver {
         partial.shards[index as usize] = Some(shard.into());
         partial.received += 1;
         partial.bytes += shard.len();
+        partial.progress = now;
+        // The repair works: it may take more rounds.
+        partial.reported.count = partial.reported.count.min(1);
         self.partial_bytes += shard.len();
         // The frame before this one, unless already delivered or under way.
         if previous != 0
@@ -918,7 +977,8 @@ impl Receiver {
                 continue;
             }
             if partial.reported.exhausted(now, retry)
-                || now.saturating_duration_since(partial.first) >= ABANDON
+                || now.saturating_duration_since(partial.progress) >= ABANDON
+                || now.saturating_duration_since(partial.first) >= LONGEST
             {
                 abandon.push((session, frame));
                 continue;
@@ -926,7 +986,9 @@ impl Receiver {
             // Wait briefly for reordered fragments unless a later frame
             // already shows that this one's transmission ended.
             let ended = newest.get(&session).is_some_and(|&n| n > frame);
-            if (ended || now.saturating_duration_since(partial.last) >= REORDER)
+            let quiet = now.saturating_duration_since(partial.last);
+            let missed = if partial.reported.count == 0 { ended || quiet >= REORDER } else { quiet >= REPAIRED };
+            if missed
                 && partial.reported.due(now, retry)
             {
                 // Parity already covers part of the loss: ask only for as many
@@ -1180,7 +1242,7 @@ mod tests {
                 missing: vec![1, 3]
             }]
         );
-        assert!(sender.nack(&feedback.nacks[0], now).unwrap());
+        assert!(sender.nack(&feedback.nacks[0], now).unwrap().is_some());
         let resent = transmit(&mut sender, now, |_| false);
         assert_eq!(resent.len(), 2, "Only the missing data shards are resent");
         for packet in resent {
@@ -1253,6 +1315,51 @@ mod tests {
             receiver.receive(&packet, later).unwrap();
         }
         assert_eq!(receiver.take(), vec![message(2, 50), message(3, 50)]);
+    }
+
+    #[test]
+    fn only_heavy_loss_of_a_telling_frame_is_congestion() {
+        let loss = |lost, sent, unlisted| Loss { lost, sent, unlisted }.congestion();
+        assert!(!loss(26, 120, false), "Random loss beyond parity");
+        assert!(loss(60, 120, false));
+        assert!(loss(270, 1333, true), "More was lost than a report lists");
+        assert!(!loss(3, 3, true), "A small frame lost whole");
+    }
+
+    #[test]
+    fn a_report_about_a_frame_still_being_sent_is_no_loss() {
+        let (mut sender, mut receiver) = link();
+        let now = Instant::now();
+        sender.send(1, 1, message(1, FRAGMENT_DATA * 40), now).unwrap();
+        sender.set_rate(1.0);
+        let mut first = Vec::new();
+        sender.poll(now, |packet| { first.push(packet.to_vec()); Ok(()) }).unwrap();
+        for packet in &first {
+            receiver.receive(packet, now).unwrap();
+        }
+        let later = now + Duration::from_millis(20);
+        let report = receiver.poll(later).unwrap().remove(0);
+        let nack = sender.open(&report).unwrap().nacks.remove(0);
+        assert_eq!(sender.nack(&nack, later).unwrap(), None);
+        assert_eq!(sender.stats.retransmitted, 0);
+        for packet in transmit(&mut sender, later, |_| false) {
+            receiver.receive(&packet, later).unwrap();
+        }
+        assert_eq!(receiver.take().len(), 1);
+    }
+
+    #[test]
+    fn a_slow_frame_is_kept_while_its_shards_arrive() {
+        let (mut sender, mut receiver) = link();
+        let mut now = Instant::now();
+        sender.send(1, 1, message(1, FRAGMENT_DATA * 300), now).unwrap();
+        // 360 datagrams, 5 ms apart: three times as long as `ABANDON`.
+        for packet in transmit(&mut sender, now, |_| false) {
+            now += Duration::from_millis(5);
+            receiver.receive(&packet, now).unwrap();
+            receiver.poll(now + Duration::from_millis(4)).unwrap();
+        }
+        assert_eq!((receiver.take().len(), receiver.stats.abandoned), (1, 0));
     }
 
     #[test]

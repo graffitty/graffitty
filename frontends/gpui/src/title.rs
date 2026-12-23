@@ -279,12 +279,12 @@ pub(super) fn tab_progress(progress: &graffitty_terminal_core::progress::Progres
     (progress.state != 0 && progress.value >= 0).then_some(progress.value)
 }
 
-/// The 3 px OSC 9;4 bar under a pane's title (Godot's PaneProgress): where
-/// its fill sits across `width` at `seconds`, and its colour. None hides it.
+/// The 3 px OSC 9;4 bar under a pane's title: where its fill sits across
+/// `width` at `seconds`, and its colour. None hides it.
 ///
 /// Errors fill red and pauses yellow. Busy (state 3) or a missing percentage
-/// sweeps a block twice the bar's height wide, as Godot's indeterminate
-/// ProgressBar does, at half the bar's width per second.
+/// sweeps a block twice the bar's height wide, at half the bar's width per
+/// second.
 pub(super) fn progress_fill(state: u8, value: i16, width: f32, height: f32, seconds: f32) -> Option<(f32, f32, u32)> {
     if state == 0 || width <= 0. {
         return None;
@@ -616,12 +616,12 @@ mod fit_tests {
         }
     }
 
-    /// Mirrors `typing_effects_focus_smoke.gd` L18-42: when intentional
-    /// navigation zoom sits just below the desktop compact-header threshold
-    /// (`0.49 < 15 / 30`), driving typing `PaneZoom` 1.1x across 80 frames
-    /// (cancelled at frame 40) crosses `0.50` in live scale both ways while
-    /// keeping `compact_header`, pane-local header geometry, and fitted title
-    /// `(text, size, offset, clipped)` invariant on every frame.
+    /// L18-42: when intentional navigation zoom sits just below the desktop
+    /// compact-header threshold (`0.49 < 15 / 30`), driving typing `PaneZoom`
+    /// 1.1x across 80 frames (cancelled at frame 40) crosses `0.50` in live
+    /// scale both ways while keeping `compact_header`, pane-local header
+    /// geometry, and fitted title `(text, size, offset, clipped)` invariant
+    /// on every frame.
     #[test]
     fn typing_pane_zoom_across_compact_threshold_preserves_compact_mode_and_title_geometry() {
         use crate::framing::compact_header;

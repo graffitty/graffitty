@@ -151,7 +151,7 @@ pub(super) struct Departure {
     /// None while the arriving panes have yet to draw.
     started: Cell<Option<Instant>>,
     direction: f32,
-    /// False after an interrupted switch: Godot's sheet is hidden then, so
+    /// False after an interrupted switch: The sheet is hidden then, so
     /// only the arrival zooms in (Flat2DWorld._start_transition_2d).
     pub outgoing: bool,
 }
@@ -276,7 +276,7 @@ pub(super) fn zoom(
 }
 
 /// Parameters for a single sharp Push/Pull tab-transition graph pass painted
-/// above the tab's live panes (Godot's `TabTransition2D.set_progress`).
+/// above the tab's live panes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct TabGraphPass {
     pub ratio: f32,
@@ -384,9 +384,9 @@ pub(super) fn main_view_alpha(departure: Option<&Departure>, retired: &[Retired]
 }
 
 impl Desktop {
-    /// Clear `self.departure`. Mirrors Godot's `Flat2DWorld._finish_transition_2d`:
-    /// landing a Push/Pull transition resets any unfinished camera glide so
-    /// handoff stays on the exact unglided target projection without a jump.
+    /// Clear `self.departure`. Mirrors `Flat2DWorld._finish_transition_2d`: landing
+    /// a Push/Pull transition resets any unfinished camera glide so handoff stays
+    /// on the exact unglided target projection without a jump.
     pub(crate) fn clear_departure(&mut self) {
         if self.departure.take().is_some() {
             self.glide = None;
@@ -403,10 +403,12 @@ impl Desktop {
         retire(&mut self.retired_tabs, departure, arriving, now);
     }
 
-    /// Keep the retired Push/Pull layers still fading whose tab is open.
+    /// Keep the retired Push/Pull layers still fading whose tab is open, or
+    /// closed while it was leaving.
     pub(crate) fn prune_retired_tabs(&mut self, now: Instant) {
-        let tabs = &self.state.tabs;
-        self.retired_tabs.retain(|layer| layer.opacity(now).is_some() && tabs.contains_key(&layer.layer.tab));
+        let (tabs, kept) = (&self.state.tabs, &self.transition_tabs);
+        self.retired_tabs.retain(|layer| layer.opacity(now).is_some()
+            && (tabs.contains_key(&layer.layer.tab) || kept.get(&layer.layer.tab).is_some_and(|tab| tab.closed.is_some())));
     }
 
     /// Clear all retired Push/Pull layers.
@@ -517,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn push_pull_runs_on_godot_clocks() {
+    fn push_pull_runs_on_reference_clocks() {
         assert_eq!(DURATION, 0.42);
         assert_eq!(RETIRE_DURATION, 0.18);
         assert_eq!(smooth(0.), 0.);
@@ -1024,9 +1026,8 @@ mod tests {
 
     #[test]
     fn interrupted_push_pull_at_180ms_preserves_displayed_fade_and_restores_destination() {
-        // Mirrors Godot bistro_tab_arrival_smoke.gd:
-        // 1) 14 -> 13 arrival midpoint has active fade in (0.1, 0.9) and settles at scale 1.0.
-        // 2) 13 -> 14 interrupted after 180 ms by 14 -> 13 preserves exact displayed fade & scale
+        // 1) 14 -> 13 arrival midpoint has active fade in (0.1, 0.9) and settles at scale 1.0. 2)
+        // 13 -> 14 interrupted after 180 ms by 14 -> 13 preserves exact displayed fade & scale
         //    on both retired layers, retires them after RETIRE_DURATION, and lands tab 13 live.
         use std::rc::Rc;
 

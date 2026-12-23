@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyte>=0.8,<1"]
 # ///
-"""Real SystemOne CLI + Godot graph + Ratatui PTY; only Decisions HTTP is mocked.
+"""Real SystemOne CLI + graph authority + Ratatui PTY; only Decisions HTTP is mocked.
 Build: cargo build --manifest-path apps/cli/Cargo.toml
 Run: uv run tests/graph/test_systemone_node.py
 """

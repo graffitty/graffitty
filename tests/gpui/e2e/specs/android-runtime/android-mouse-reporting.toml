@@ -1,0 +1,4 @@
+name = "android-mouse-reporting"
+goal = "Observe actual SGR mouse bytes from the server PTY: plain pan is not selection, double tap clicks, held double tap right-clicks, and drag reports motion."
+instructions = "android-mouse-reporting.md"
+runtime = "android"

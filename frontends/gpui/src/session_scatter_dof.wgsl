@@ -1,5 +1,5 @@
-// Ink depth of field for the session switch's 3D flight on wgpu: Godot's
-// InkDepthOfField.gd as fragment passes. The circle of confusion is
+// Ink depth of field for the session switch's 3D flight on wgpu:
+// InkDepthOfField as fragment passes. The circle of confusion is
 // depth_blur::ink_coc; the bands are depth_blur::ink_bands.
 //
 // 1. dof_tile: the largest radius per 8×8 tile, so bands skip empty ink.

@@ -56,7 +56,7 @@ failed expansion when the server does not apply it.
 
 **Remove the mobile directory import on 2027-01-17.** From 2026-12-17, GPUI on
 Android and iOS may import missing config, data and state files once at startup
-from the previous private GPUI folders and the iOS Godot Documents folders.
+from the previous private GPUI folders and the iOS Documents folders.
 Keep existing destination files and the originals. Never import caches.
 Use a completion marker only. The removal date is a maintenance instruction.
 On or after 2027-01-17, remove `frontends/gpui/src/mobile_import.rs`, its
@@ -114,31 +114,19 @@ Don't:
 - Call a build, unit test, simulated touch, or install a physical-device E2E pass.
 - Commit device addresses, credentials, permission DBs, private artifacts.
 
-## Frontend ownership and the 0.0.16 cutover
+## Frontend ownership
 
 **GPUI is the primary frontend for desktop and mobile.** Implement new features
 in the shared core and GPUI. Starting with **0.0.16**, ship GPUI as **Graffitty**
 on every platform. Use the plain product name for the app, launcher, menus,
 installer, store listing and documentation. Keep renderer names internal.
 
-**Graffitty Godot** is the legacy regression reference. Keep its source and
-tests in this repository while platform coverage remains unproven. Maintain
-it for comparisons and regression fixes. Do not require new GPUI features to
-be backported or treat intentional differences as release blockers.
+## Shared Rust core
 
-Before removing Godot from the repository, map every existing regression
-scenario to GPUI coverage on each supported platform. Record actual GPUI
-results and remaining gaps in `tests/e2e/coverage.md`. A ported test, a build
-or a run on one platform alone cannot establish parity. Remove Godot code,
-packaging and test infrastructure only after all required GPUI checks pass
-across the platform matrix. The 0.0.16 release alone does not authorize removal.
-
-## Shared Rust core for Godot and GPUI
-
-- Implement shared behavior once in framework-independent Rust crates under `crates/`. This applies even when only one frontend ships a feature.
-- Keep workspace state, commands, layout, camera and projection math, graph routing and animation timing in the core. Use plain Rust inputs and outputs. Core crates must build and run their tests without Godot, GPUI or a GPU.
-- Keep dependencies pointing from frontend adapters to the core. Convert framework events and types at the boundary. Keep widgets, drawing, GPU resources and platform integration in the adapters. GDScript is for UI only.
-- Test shared behavior in Rust. Verify GPUI and any existing Godot adapter for the same behavior. Keep legacy Godot-only fixtures available for regression comparisons.
+- Implement shared behavior once in framework-independent Rust crates under `crates/`.
+- Keep workspace state, commands, layout, camera and projection math, graph routing and animation timing in the core. Use plain Rust inputs and outputs. Core crates must build and run their tests without GPUI or a GPU.
+- Keep dependencies pointing from frontend adapters to the core. Convert framework events and types at the boundary. Keep widgets, drawing, GPU resources and platform integration in the adapters.
+- Test shared behavior in Rust, and verify that GPUI behaves the same.
 
 When changing core dependencies, check the full tree for UI or renderer dependencies.
 
@@ -176,26 +164,23 @@ A clean build must work without a Bistro checkout or installed pack.
 
 ## Installing
 
-Keep one installed copy **per frontend**. Godot and GPUI can coexist and
-share the same server. Replace each app in place.
+Keep one installed copy. Replace the app in place.
 
 Use these identities for 0.0.16 onward. Use `com.graffitty.app` for desktop
 app identity and `com.graffitty.client` for mobile. Keep install paths stable
 for self-update. Keep the Windows installer GUID separate from its AppUserModelID.
 
-| Platform | Graffitty (GPUI) | Graffitty Godot (regression only) |
-| --- | --- | --- |
-| macOS | `/Applications/Graffitty.app` · `com.graffitty.app` | `/Applications/Graffitty Godot.app` · `com.graffitty.app.godot` |
-| Windows | `%LOCALAPPDATA%\Programs\Graffitty` | `%LOCALAPPDATA%\Programs\Graffitty Godot` |
-| Linux | `graffitty` | `graffitty-godot` |
-| iOS and Android | `com.graffitty.client` | `com.graffitty.client.godot` |
+| Platform | Graffitty |
+| --- | --- |
+| macOS | `/Applications/Graffitty.app` · `com.graffitty.app` |
+| Windows | `%LOCALAPPDATA%\Programs\Graffitty` |
+| Linux | `graffitty` |
+| iOS and Android | `com.graffitty.client` |
 
-Do not use a GPUI-specific bundle or application ID for the main app. Keep
-Godot installs, shortcuts and signing identifiers separate. Never publish
-a Godot test build to the main store track. At cutover, update package
-metadata, signing checks, updater targets, notification helpers, launch
-commands and tests together. Verify both identities before replacing either
-app. Preserve user data and live sessions.
+Do not use a GPUI-specific bundle or application ID. Change package metadata,
+signing checks, updater targets, notification helpers, launch commands and
+tests together. Verify the identity before replacing the app. Preserve user
+data and live sessions.
 
 **Use release builds for GPUI installs, user previews and benchmarks.**
 Build desktop GPUI with `cargo build --release -p graffitty-gpui --bin graffitty-gpui`.
@@ -211,12 +196,12 @@ Do:
 
 - macOS: package outside the repo (Spotlight indexes `dist/`).
 - macOS: run `lsregister -u` on the staged copy before moving it in.
-- macOS Godot (regression only): build per `docs/developers/build-and-run/packaging-macos.md` ("Preparing a release"), then restart the server (below). A stale server rejects new holders, so no pane or session can be created.
-- Android Godot (regression only): verify its distinct package ID before installing. `GRAFFITTY_ANDROID_KEYSTORE=<local .properties> mise run android:build`, then `adb -s <device> install --no-incremental -r build/android/graffitty.apk`. Incremental installation has returned success before a loader failure removed the app and its data. Always use the full transfer.
+- macOS: restart the server after installing (below). A stale server rejects new holders, so no pane or session can be created.
+- Android: always use the full transfer (`--no-incremental`). Incremental installation has returned success before a loader failure removed the app and its data.
 
 Don't:
 
-- Keep backups or duplicate installations of either frontend.
+- Keep backups or duplicate installations.
 
 ## Building a release
 
@@ -226,7 +211,7 @@ Do:
 
 - Set the app version in the package metadata listed there.
 - Build every platform with `GRAFFITTY_BUILD_VERSION=<version>`; otherwise the app reports the last tag plus commits.
-- iOS: use the unsigned GPUI device release. Reserve `tools/build_ios.py --ipa` for Godot regression tests.
+- iOS: use the unsigned GPUI device release.
 
 ## Restarting
 
@@ -247,8 +232,7 @@ Don't:
 ## Graph wire styles
 
 A wire's pattern tells the user whether delivery is automatic. Full rules and
-the wire-pattern logic live in `docs/developers/automation-and-extensions/agent-graph.md` and
-`frontends/godot/project/scenes/AgentGraphOverlay.gd` (`wire_pattern`).
+the wire-pattern logic live in `docs/developers/automation-and-extensions/agent-graph.md`.
 
 | Pattern | Meaning | Examples |
 | --- | --- | --- |
@@ -270,7 +254,7 @@ Don't:
 
 ## Documentation scope
 
-- Document the GPUI behavior and controls under the name **Graffitty**. Restrict Godot instructions to explicitly labelled regression and developer material.
+- Document the GPUI behavior and controls under the name **Graffitty**.
 - Do not document experimental frontends or present them as user options.
 
 ## Localize UI

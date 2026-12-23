@@ -1,19 +1,17 @@
-//! A flat world's own `[worlds.<id>]` table (`flat-2d` or `flat-3d`), read
-//! and checked as Godot's FlatWorldSettings through world_config.gd's
-//! `load_settings`: an invalid table is skipped with a warning, never clamped.
-//! View-menu transition choices are remembered in it. Its `terminal` table
-//! overrides the user's [terminal] while the world is active.
-//! A personal landscape (any world ID besides `flat-2d`, `flat-3d` and
-//! `bistro`) also takes optional weather, lighting and surface_order, checked
-//! by graffitty_world_core's landscape settings.
-//! The scenery worlds (`bistro` and every personal landscape) take
+//! A flat world's own `[worlds.<id>]` table (`flat-2d` or `flat-3d`), read and
+//! checked: an invalid table is skipped with a warning, never clamped. View-menu
+//! transition choices are remembered in it. Its `terminal` table overrides the
+//! user's [terminal] while the world is active. A personal landscape (any world ID
+//! besides `flat-2d`, `flat-3d` and `bistro`) also takes optional weather,
+//! lighting and surface_order, checked by graffitty_world_core's landscape
+//! settings. The scenery worlds (`bistro` and every personal landscape) take
 //! WorldSettings' render_scale, motion_render_scale, [sheet] and [window] as well.
 use super::*;
 use graffitty_client_config::config::{self as client_config, Settings, TerminalSection, WindowSection};
 use graffitty_world_core::scenery::LandscapeSettings;
 use serde::Deserialize as _;
 
-/// Scene backdrop settings (`[worlds.<id>.backdrop]`), mirroring Godot's
+/// Scene backdrop settings (`[worlds.<id>.backdrop]`), mirroring
 /// `[scene.world]` (`mode`, `wallpaper`, `color`) plus optional `opacity`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct BackdropSettings {
@@ -184,7 +182,7 @@ impl Default for FlatWorld {
         Self {
             ignored_table: false,
             tab_switch: tab_transition::Mode::PushPull,
-            // Match Godot's FlatWorldSettings for both flat worlds.
+            // Match FlatWorldSettings for both flat worlds.
             session_switch: session_transition::Mode::FlyAway,
             session_table: Value::Null,
             corner_radius: 12.,
@@ -252,7 +250,7 @@ fn restore_terminal(current: Option<TerminalSection>, previous: &FlatWorld) -> O
     TerminalSection::deserialize(toml::Value::Table(now)).ok()
 }
 
-/// world_config.gd `apply` + FlatWorldSettings.validate over one table,
+/// world_config `apply` + FlatWorldSettings.validate over one table,
 /// its `terminal` override over the user's [terminal].
 fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Result<FlatWorld, Vec<String>> {
     let mut world = FlatWorld { user_terminal: user.cloned(), ..FlatWorld::default() };
@@ -423,7 +421,7 @@ fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Resul
             }
         }
     }
-    // world_config.gd validates only a table that applied cleanly:
+    // world_config validates only a table that applied cleanly:
     // WorldSettings' ranges, then the landscape's own.
     if scenery && errors.is_empty() {
         errors.extend(scenery_errors(&world.scenery));
@@ -470,9 +468,7 @@ fn restore_window(current: Option<WindowSection>, previous: &FlatWorld) -> Optio
 
 /// Effective `[window]` for `id`: flat worlds keep the user's `[window]`
 /// verbatim; scenery worlds (Bistro and personal landscapes) inherit the user's
-/// `[window]` (defaulting unset `background_blur` to `false` as Godot's
-/// `WorldSettings._init`), overridden by any explicit `[worlds.<id>.window]`
-/// keys.
+/// `[window]`, overridden by any explicit `[worlds.<id>.window]` keys.
 fn effective_window(
     user: Option<&WindowSection>,
     overlay: Option<&toml::Table>,
@@ -505,7 +501,7 @@ pub(super) fn configure(settings: &mut Settings, previous: &FlatWorld, world: fr
     let (mut world, warning) = load(settings, world, user.as_ref());
     world.user_window = user_window.clone();
     world.has_user_window = true;
-    // Godot's 3D worlds fly away and in unless their table says otherwise.
+    // The 3D worlds fly away and in unless their table says otherwise.
     world.session_switch = session_transition::Mode::configured(id, &world.session_table);
     settings.terminal = match &world.terminal_overlay {
         Some(overlay) => overlay_terminal(user.as_ref(), overlay).ok(),
@@ -526,8 +522,8 @@ pub(crate) struct SetWorldSetting {
 }
 
 /// The setting's current value: the table's, else the default of `world`'s
-/// settings class. A setting the class lacks has none (world_config.gd
-/// setting_value's null), so another world's entry is never ticked.
+/// settings class. A setting the class lacks has none, so another world's
+/// entry is never ticked.
 fn setting_value(table: Option<&toml::Value>, world: &str, setting: &str) -> Option<toml::Value> {
     let mut current = table;
     for part in setting.split('.') {
@@ -588,7 +584,7 @@ fn setting_value(table: Option<&toml::Value>, world: &str, setting: &str) -> Opt
     })
 }
 
-/// world_config.gd setting_is: the setting equals `value` as its type.
+/// world_config setting_is: the setting equals `value` as its type.
 pub(super) fn setting_is(table: Option<&toml::Value>, world: &str, setting: &str, value: &toml::Value) -> bool {
     match (setting_value(table, world, setting), value) {
         (Some(current), value) if number(&current).is_some() => number(&current) == number(value),
@@ -603,7 +599,7 @@ pub(super) fn setting_is(table: Option<&toml::Value>, world: &str, setting: &str
     }
 }
 
-/// world_config.gd set_setting over `[worlds.<id>]`: the table with the
+/// world_config set_setting over `[worlds.<id>]`: the table with the
 /// setting changed, or why it was refused (the table is then unchanged).
 fn set_setting(table: Option<&toml::Value>, id: &str, setting: &str, value: &toml::Value, user: Option<&TerminalSection>) -> Result<toml::Value, String> {
     let parts: Vec<&str> = setting.split('.').collect();
@@ -793,8 +789,8 @@ impl Desktop {
                 |_, _, _| (),
                 move |bounds, _, win, _| {
                     let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                    // Godot's 5×5 Gaussian steps half the radius: about the
-                    // spread of a backdrop at half the radius.
+                    // The 5×5 Gaussian steps half the radius: about the spread of
+                    // a backdrop at half the radius.
                     win.paint_layer(bounds, |win| {
                         dock::paint_rounded_backdrop(
                             bounds.origin,
@@ -1078,7 +1074,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
     }
 
     #[test]
-    fn an_invalid_landscape_table_is_rejected_with_godots_messages() {
+    fn an_invalid_landscape_table_is_rejected_with_references_messages() {
         let errors = |source: &str| check(&table(source), HILL, None).err().unwrap();
         assert_eq!(errors("[weather]\nkind = 1"), ["Invalid type for worlds.snowy-hill.weather.kind"]);
         assert_eq!(errors("[lighting]\nstrength = 'bright'"), ["Invalid type for worlds.snowy-hill.lighting.strength"]);
@@ -1117,7 +1113,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
     }
 
     #[test]
-    fn godot_world_settings_keys_keep_weather_and_transitions() {
+    fn reference_world_settings_keys_keep_weather_and_transitions() {
         let source = "render_scale = 0.6\nmotion_render_scale = 0.5\n\
             [sheet]\npadding = 24\ncontent_gloss = 0.3\ncorner_radius = 12.5\nedge_blur = 0\n\
             [window]\nmax_fps = 60\ninactive_max_fps = 20\nbackground_blur = false\n[window.macos]\nblur_radius = 10\n\
@@ -1151,7 +1147,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
     }
 
     #[test]
-    fn scenery_keys_are_checked_with_godots_messages() {
+    fn scenery_keys_are_checked_with_references_messages() {
         let errors = |source: &str| check(&table(source), "bistro", None).err().unwrap();
         assert_eq!(errors("render_scale = 0.1"), ["render_scale must be between 0.25 and 1.0"]);
         assert_eq!(errors("motion_render_scale = 2"), ["motion_render_scale must be between 0.25 and 1.0"]);
@@ -1596,9 +1592,9 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
 
     #[test]
     fn bistro_terminal_window_blur_radius_parses_validates_and_reaches_configured_world() {
-        // Mirrors Godot bistro_backdrop_blur_replay.gd config path:
-        // `[worlds.bistro.terminal_window] blur_radius = 8` must parse, round-trip,
-        // reject out-of-range values without clamping, and configure World::Bistro.
+        // Config path: `[worlds.bistro.terminal_window] blur_radius = 8` must parse,
+        // round-trip, reject out-of-range values without clamping, and configure
+        // World::Bistro.
         assert!(setting_is(None, "bistro", "terminal_window.blur_radius", &toml::Value::Integer(0)));
 
         let parsed = check(&table("[terminal_window]\nblur_radius = 8"), "bistro", None).unwrap();
@@ -1685,9 +1681,9 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
 
     #[test]
     fn flat_3d_and_bistro_blur_radius_load_per_world_and_preserve_terminal_alpha() {
-        // Mirrors terminal_backdrop_blur_smoke.gd config assertions:
-        // blur_radius defaults to 0, rejects -1 and 33 on flat-3d, loads 4 for flat-3d
-        // and 8 for bistro from client.toml, and preserves user terminal.background.alpha = 0.85.
+        // Config assertions: blur_radius defaults to 0, rejects -1 and 33 on flat-3d, loads 4 for
+        // flat-3d and 8 for bistro from client.toml, and preserves user terminal.background.alpha
+        // = 0.85.
         use graffitty_client_config::{
             bindings::Platform,
             config::{Dirs, parse, resolve_documents},
@@ -1735,11 +1731,11 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
         }
     }
 
-    /// Mirrors `world_setting_menu_test.gd` persistence and reload precedence:
-    /// `setting_value` reads defaults and updated values (and `None` for missing
-    /// keys), `set_setting` + `remembered::remember` persists choices for the next
-    /// launch while refusing `[worlds.<id>.terminal]`, and `client.toml` keys win
-    /// over remembered choices while preserving remembered siblings.
+    /// Persistence and reload precedence: `setting_value` reads defaults and
+    /// updated values (and `None` for missing keys), `set_setting` +
+    /// `remembered::remember` persists choices for the next launch while refusing
+    /// `[worlds.<id>.terminal]`, and `client.toml` keys win over remembered
+    /// choices while preserving remembered siblings.
     #[test]
     fn remembered_world_setting_survives_reload_below_client_toml() {
         use super::setting_value;
@@ -1869,9 +1865,9 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
         }
     }
 
-    /// Mirrors `world_settings_test.gd` missing boundary, typed-conversion,
-    /// combined sheet + session_switch tuning, and multi-document layering +
-    /// caller-terminal isolation assertions.
+    /// Missing boundary, typed-conversion, combined sheet + session_switch
+    /// tuning, and multi-document layering + caller-terminal isolation
+    /// assertions.
     #[test]
     fn scenery_rejects_nan_padding_zero_render_scales_and_keeps_session_tuning_with_sheet() {
         use graffitty_client_config::{

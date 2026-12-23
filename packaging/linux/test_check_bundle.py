@@ -1,6 +1,5 @@
-"""check_bundle.py accepts the Graffitty (GPUI) release bundle and names what
-is wrong otherwise. The Godot bundle is checked only as a regression bundle.
-Fixtures are fake ELF headers; nothing from a bundle is run."""
+"""check_bundle.py accepts the Graffitty release bundle and names what is wrong
+otherwise. Fixtures are fake ELF headers; nothing from a bundle is run."""
 import hashlib
 import importlib.util
 import json
@@ -40,10 +39,10 @@ def write_sums(bundle):
         "".join(f"{hashlib.sha256((bundle / n).read_bytes()).hexdigest()}  {n}\n" for n in names))
 
 
-def write_bundle(bundle, arch="x86_64", godot=False):
-    """A minimal exported bundle: the GPUI release, or the Godot regression one."""
+def write_bundle(bundle, arch="x86_64"):
+    """A minimal release bundle."""
     (bundle / "tools").mkdir(parents=True)
-    (bundle / "gft-gui").write_bytes(elf(arch, b"\0" * 12 + check_bundle.GODOT_PACK_MAGIC if godot else b"app"))
+    (bundle / "gft-gui").write_bytes(elf(arch, b"app"))
     (bundle / "tools/gft").write_bytes(elf(arch, b"cli"))
     for name in ("gft-gui", "tools/gft"):
         (bundle / name).chmod(0o755)
@@ -57,7 +56,7 @@ def write_bundle(bundle, arch="x86_64", godot=False):
     (bundle / "filetree/vi").symlink_to("nvim/bin/nvim")
     (bundle / "install.py").write_text("")
     (bundle / "PLATFORM").write_text(f"linux-{arch}\n")
-    (bundle / "build.json").write_text(json.dumps({"architecture": arch, "frontend": "godot" if godot else "gpui"}))
+    (bundle / "build.json").write_text(json.dumps({"architecture": arch, "frontend": "gpui"}))
     write_sums(bundle)
     return bundle
 
@@ -78,8 +77,8 @@ class ReleaseBundleTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
-    def assertProblem(self, text, godot_regression=False):
-        found = check_bundle.problems(self.bundle, godot_regression)
+    def assertProblem(self, text):
+        found = check_bundle.problems(self.bundle)
         self.assertTrue(any(text in problem for problem in found), found)
 
     def test_the_gpui_release_bundle_passes(self):
@@ -105,7 +104,7 @@ class ReleaseBundleTests(unittest.TestCase):
         app = self.bundle / "gft-gui"
         app.chmod(0o644)
         self.assertProblem("gft-gui is not executable")
-        app.write_text("#!/bin/sh\nexec godot\n")
+        app.write_text("#!/bin/sh\nexec app\n")
         app.chmod(0o755)
         write_sums(self.bundle)
         self.assertProblem("gft-gui is not a 64-bit ELF executable")
@@ -115,11 +114,6 @@ class ReleaseBundleTests(unittest.TestCase):
         (self.bundle / "tools/gft").unlink()
         (self.bundle / "tools/gft").symlink_to("../gft-gui")
         self.assertProblem("tools/gft is not a regular file")
-
-    def test_a_godot_export_is_not_the_release_app(self):
-        (self.bundle / "gft-gui").write_bytes(elf(tail=b"pck" + check_bundle.GODOT_PACK_MAGIC))
-        write_sums(self.bundle)
-        self.assertProblem("gft-gui is a Godot export")
 
     def test_platform_build_and_icons_agree(self):
         (self.bundle / "build.json").write_text(json.dumps({"architecture": "arm64"}))
@@ -131,8 +125,8 @@ class ReleaseBundleTests(unittest.TestCase):
         (self.bundle / "icons/hicolor/512x512/apps/graffitty.png").unlink()
         self.assertProblem("missing the 512x512 application icon")
 
-    def test_manifest_must_identify_the_selected_frontend(self):
-        (self.bundle / "build.json").write_text(json.dumps({"architecture": "x86_64", "frontend": "godot"}))
+    def test_manifest_must_identify_the_frontend(self):
+        (self.bundle / "build.json").write_text(json.dumps({"architecture": "x86_64", "frontend": "other"}))
         write_sums(self.bundle)
         self.assertProblem("build.json frontend must be gpui")
 
@@ -160,7 +154,7 @@ class ReleaseBundleTests(unittest.TestCase):
         self.assertEqual(name, build_native.release("x86_64")[1])
         self.assertEqual(check_bundle.archive_problems(archive(self.root, self.bundle, name)), [])
         self.assertEqual(check_bundle.main([str(self.root / name)]), 0)
-        wrong = archive(self.root, self.bundle, check_bundle.archive_name("x86_64", godot_regression=True))
+        wrong = archive(self.root, self.bundle, check_bundle.archive_name("arm64"))
         self.assertTrue(any("should be named" in p for p in check_bundle.archive_problems(wrong)))
         stray = self.root / "stray.tar.gz"
         with tarfile.open(stray, "w:gz") as tar:
@@ -176,41 +170,6 @@ class ReleaseBundleTests(unittest.TestCase):
         (self.bundle / "gft").unlink()
         self.assertNotEqual(subprocess.run(["sh"], input=script, text=True, env=env, check=False).returncode, 0)
         self.assertProblem("gft is not a symlink to tools/gft")
-
-
-class GodotRegressionBundleTests(unittest.TestCase):
-    """Regression only: the Godot bundle keeps its own archive name and app."""
-
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name)
-        self.bundle = write_bundle(self.root / "godot-linux-arm64", "arm64", godot=True)
-
-    def tearDown(self):
-        self.temporary.cleanup()
-
-    def test_godot_regression_bundle_passes_only_as_regression(self):
-        self.assertEqual(check_bundle.problems(self.bundle, godot_regression=True), [])
-        self.assertTrue(any("Godot export" in p for p in check_bundle.problems(self.bundle)))
-        self.assertEqual(check_bundle.main([str(self.bundle)]), 1)
-        self.assertEqual(check_bundle.main(["--godot-regression", str(self.bundle)]), 0)
-
-    def test_godot_regression_bundle_needs_a_godot_app_and_its_own_archive_name(self):
-        name = check_bundle.archive_name("arm64", godot_regression=True)
-        self.assertEqual(name, build_native.release("arm64", godot_regression=True)[1])
-        self.assertEqual(check_bundle.archive_problems(archive(self.root, self.bundle, name), True), [])
-        (self.bundle / "gft-gui").write_bytes(elf("arm64", b"app"))
-        write_sums(self.bundle)
-        self.assertTrue(any("not a Godot export" in p
-                            for p in check_bundle.problems(self.bundle, godot_regression=True)))
-
-    def test_godot_regression_bundle_may_omit_the_gft_link_but_not_misdirect_it(self):
-        (self.bundle / "gft").unlink()
-        write_sums(self.bundle)
-        self.assertEqual(check_bundle.problems(self.bundle, godot_regression=True), [])
-        (self.bundle / "gft").symlink_to("gft-gui")
-        write_sums(self.bundle)
-        self.assertTrue(any("not tools/gft" in p for p in check_bundle.problems(self.bundle, godot_regression=True)))
 
 
 if __name__ == "__main__":

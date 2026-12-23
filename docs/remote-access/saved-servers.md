@@ -8,6 +8,8 @@ On iPhone and iPad, tap **‹** immediately to the left of the tab strip’s **�
 
 On desktop, connect once with `gft remote connect user@computer` to save the SSH destination after login and show its session in the current window. You can also add or edit `ssh://user@computer` in **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers…**. A bare hostname uses WebSocket on port 7183.
 
+If that server has its own password (`gft server --set-password`), `gft remote connect` asks for it in the terminal. If you chose **Remember password on this device**, Graffitty uses the saved one.
+
 An SSH entry keeps the destination and selected session across tunnel restarts. A direct WebSocket address for the same computer has a separate entry. Clicking it opens a fresh tunnel; key-based SSH connections open in the current app. Expand **Connection log** below the SSH server status to read live SSH output. Scroll over a long log with the trackpad or mouse wheel to read earlier lines inside the card. Collapse the log to return to the compact card.
 
 From **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers…**, click **Connect** to open a saved SSH server in the background. If OpenSSH needs input, **Servers** opens and focuses the answer field so you can type immediately.
@@ -30,9 +32,9 @@ Use **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" 
 
 | Action | Result |
 | --- | --- |
-| Connect | Use the current desktop window. Select **This Computer** in the Sessions panel to return to your local session. |
+| Connect | Use the current desktop window. The server it showed stays connected. Select **This Computer** or another server in the Sessions panel to go back to it without signing in again. |
 | Open in new window | Keep it beside the current workspace |
-| Disconnect | Keep the saved server and its running sessions |
+| Disconnect | End the connection to this server only. Keep the saved server and its running sessions |
 | Remove | Forget the bookmark and saved password; does not stop the server |
 
 - Switching servers restores each view's selected session, tab, pane, and camera.

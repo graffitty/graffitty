@@ -21,12 +21,14 @@ pub struct History {
 /// AppNotifications levels, by their accent colour.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Level {
+    Success,
     Warning,
     Error,
 }
 impl Level {
     fn accent(self) -> u32 {
         match self {
+            Level::Success => 0x9ece6a,
             Level::Warning => 0xe0af68,
             Level::Error => 0xf7768e,
         }
@@ -53,13 +55,18 @@ enum Key {
     Upload(PathBuf, String, u64, String),
     Disconnect,
     Message(&'static str, String),
-    /// A translated notice at Godot's "error" level (accent #f7768e).
+    /// A translated notice at the "error" level (accent #f7768e).
     Error(&'static str, &'static str),
     /// AppNotifications.update_storage: the server cannot save its state.
     Storage(PathBuf),
     /// AppNotifications.post: a catalog-key title, a body translated when
     /// posted, at a level.
     Notice(Level, &'static str, String),
+    /// Sessions restored in the background: a translated body and the first
+    /// one's server and ID, for Open session.
+    Restored(String, String, String),
+    /// Agents whose hooks an older Graffitty installed.
+    OldHooks(Vec<&'static str>),
     /// A mod's `notify(spec)`: its own title and body, shown as written.
     Plain(String, String),
 }
@@ -93,6 +100,20 @@ impl History {
         entry.stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         self.entries.push_back(entry);
         self.entries.back_mut().unwrap()
+    }
+    /// Records an upload's progress. Returns its entry when it is new and
+    /// needs a toast; later progress shows in the same card.
+    fn update_upload(&mut self, key: Key, progress: Progress) -> Option<u64> {
+        let entry = self.entry(key, false);
+        // Two windows can receive the same transfer at different times.
+        if entry.progress.as_ref().is_some_and(|p| {
+            !matches!(p.state, TransferState::Receiving) || p.received > progress.received
+        }) {
+            return None;
+        }
+        let fresh = entry.progress.is_none();
+        entry.progress = Some(progress);
+        fresh.then_some(entry.id)
     }
     // Only merge a fresh message into a card still queued in this window.
     // Uploads and retryable storage status have their own identity and actions.
@@ -130,19 +151,14 @@ impl History {
         self.push_entry(Key::Message(title, body.chars().take(16384).collect()))
             .id
     }
-    #[cfg(any(debug_assertions, feature = "terminal-bench"))]
-    pub(crate) fn latest_mod_title(&self) -> Option<&str> {
-        match &self.entries.back()?.key {
-            Key::Plain(title, _) => Some(title),
-            _ => None,
-        }
-    }
+    #[cfg(test)]
     pub fn latest_message(&self) -> Option<(&str, &str)> {
         match &self.entries.back()?.key {
             Key::Message(title, body) => Some((title, body)),
             _ => None,
         }
     }
+    #[cfg(test)]
     pub fn uploaded(&self, id: &str) -> Option<&Progress> {
         self.entries
             .iter()
@@ -336,18 +352,8 @@ impl Desktop {
             id,
             progress.id.clone(),
         );
-        let history = cx.default_global::<History>();
-        let entry = history.entry(key, false);
-        // Two windows can receive the same transfer at different times.
-        if entry.progress.as_ref().is_some_and(|p| {
-            !matches!(p.state, TransferState::Receiving) || p.received > progress.received
-        }) {
-            return;
-        }
-        let fresh = entry.progress.is_none();
-        entry.progress = Some(progress);
-        if fresh {
-            self.toasts.push(entry.id);
+        if let Some(id) = cx.default_global::<History>().update_upload(key, progress) {
+            self.toasts.push(id);
         }
     }
     /// AppNotifications.update_storage from a `storage_status` message (or a
@@ -381,7 +387,7 @@ impl Desktop {
     }
 
     /// Resolves this server's open storage notice once no live window remains
-    /// connected to it, matching Godot's `AppNotifications.update_storage`.
+    /// connected to it.
     pub fn storage_disconnected(&mut self, cx: &mut Context<Self>) {
         let descriptor = self.connection.descriptor.clone();
         self.storage_left_server(&descriptor, cx);
@@ -413,6 +419,25 @@ impl Desktop {
         }
         let entry = history.push_entry(Key::Notice(level, title, body.chars().take(16384).collect()));
         entry.timeout = clamp_timeout(seconds);
+        let id = entry.id;
+        self.deliver_notice(id, cx);
+    }
+
+    /// Says that sessions were restored behind what this window shows.
+    pub(super) fn restored_notice(&mut self, server: &str, sessions: &Value, cx: &mut App) {
+        let sessions: Vec<_> = sessions.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
+        let Some(first) = sessions.first() else { return };
+        let body = self.label("Sessions restored: %d").replace("%d", &sessions.len().to_string());
+        let entry = cx.default_global::<History>().push_entry(Key::Restored(body, server.to_owned(), (*first).to_owned()));
+        entry.timeout = clamp_timeout(30.);
+        let id = entry.id;
+        self.deliver_notice(id, cx);
+    }
+
+    /// Offers to update the hooks of `agents`; nothing changes before the click.
+    pub(super) fn old_hooks_notice(&mut self, agents: Vec<&'static str>, cx: &mut App) {
+        let entry = cx.default_global::<History>().push_entry(Key::OldHooks(agents));
+        entry.timeout = clamp_timeout(30.);
         let id = entry.id;
         self.deliver_notice(id, cx);
     }
@@ -456,7 +481,7 @@ impl Desktop {
         }
     }
 
-    /// Godot's "Server disconnected" notification, naming the server.
+    /// the "Server disconnected" notification, naming the server.
     pub fn disconnected_notice(&mut self, cx: &mut Context<Self>) {
         let _ = cx
             .default_global::<History>()
@@ -590,6 +615,11 @@ impl Desktop {
             (self.label(title), self.label(body), 0xf7768e)
         } else if let Key::Plain(title, body) = &entry.key {
             (title.clone(), body.clone(), 0x7aa2f7)
+        } else if let Key::Restored(body, ..) = &entry.key {
+            (self.label("Checkpoint restored"), body.clone(), 0x9ece6a)
+        } else if let Key::OldHooks(agents) = &entry.key {
+            (self.label("Agent setup is outdated"),
+                self.label("Update it so that agents report their status: %s").replace("%s", &agents.join(", ")), 0xe0af68)
         } else if matches!(entry.key, Key::Storage(_)) {
             let full = entry.faults.iter().any(|(_, fault)| fault == "full");
             (self.label(if full { "Storage full" } else { "Storage quota exceeded" }), self.storage_text(entry), 0xe0af68)
@@ -614,8 +644,8 @@ impl Desktop {
             .text_color(rgb(accent))
             .child(title);
         let card = div().rounded(px(9.)).bg(rgb(0x1a1e29));
-        // Godot's NotificationCard.Mark: a 16 pt ring (1.7 stroke) with a
-        // check at the success level, else an "i" (a stroke under a dot).
+        // NotificationCard.Mark: a 16 pt ring (1.7 stroke) with a check at
+        // the success level, else an "i" (a stroke under a dot).
         let success = accent == 0x9ece6a;
         let mark = canvas(
             |_, _, _| (),
@@ -678,8 +708,8 @@ impl Desktop {
             // The toast's close button sits over this corner.
             row = row.child(div().w(px(30.)).flex_shrink_0());
         }
-        // One card for toasts and history, as in Godot: a 1 pt border at 55%
-        // of the level colour, 3 pt on the left, no time stamp on a toast.
+        // One card for toasts and history: a 1 pt border at 55% of the level
+        // colour, 3 pt on the left, no time stamp on a toast.
         let mut card = card
             .flex_shrink_0()
             .flex()
@@ -705,18 +735,9 @@ impl Desktop {
         {
             let entry_id = entry.id;
             let descriptor = descriptor.clone();
+            let owner = owner.clone();
             card = card.child(div().flex().child(
-                div()
-                    .id(("storage-retry", entry.id))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .rounded(px(4.))
-                    .bg(rgb(0x343b46))
-                    .border_1()
-                    .border_color(rgb(0x515c6c))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x3d4552)))
-                    .child(self.label("Retry"))
+                notice_button("storage-retry", entry.id, self.label("Retry"))
                     .on_click(move |_, _, cx| {
                         // NotificationCard: Retry asks the server to save again.
                         cx.stop_propagation();
@@ -755,19 +776,40 @@ impl Desktop {
                     }),
             ));
         }
+        let id = entry.id;
+        match &entry.key {
+            Key::Restored(_, server, session) => {
+                let (server, session) = (server.clone(), session.clone());
+                card = card.child(div().flex().child(notice_button("open-restored", id, self.label("Open session")).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = owner.update(cx, |ui, cx| {
+                        ui.toasts.cards.retain(|card| card.id != id);
+                        ui.open_session_here(server.clone(), session.clone(), cx);
+                        cx.notify();
+                    });
+                })));
+            }
+            Key::OldHooks(agents) if !entry.resolved => {
+                let agents = agents.clone();
+                card = card.child(div().flex().child(notice_button("update-hooks", id, self.label("Update")).on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(entry) = cx.global_mut::<History>().entries.iter_mut().find(|e| e.id == id) {
+                        entry.resolved = true;
+                    }
+                    let _ = owner.update(cx, |ui, cx| {
+                        ui.toasts.cards.retain(|card| card.id != id);
+                        ui.update_agent_hooks(agents.clone(), cx);
+                        cx.notify();
+                    });
+                })));
+            }
+            _ => {}
+        }
         if let Some(p) = &entry.progress {
-            let fraction = if p.total == 0 {
-                if matches!(p.state, TransferState::Complete) {
-                    1.
-                } else {
-                    0.
-                }
-            } else {
-                (p.received as f32 / p.total as f32).clamp(0., 1.)
-            };
+            let fraction = upload_fraction(p);
             let percent = (fraction * 100.).floor() as u32;
-            // Godot's card shows the same bar and humanized sizes in a toast
-            // as in the history list.
+            // The card shows the same bar and humanized sizes in a toast as
+            // in the history list.
             let bar = upload_progress_bar(fraction, accent, matches!(p.state, TransferState::Receiving));
             let label = format!(
                 "{} / {} · {percent}%",
@@ -780,6 +822,20 @@ impl Desktop {
         }
         card
     }
+}
+
+fn notice_button(name: &'static str, id: u64, label: String) -> Stateful<Div> {
+    div()
+        .id((name, id))
+        .px(px(12.))
+        .py(px(4.))
+        .rounded(px(4.))
+        .bg(rgb(0x343b46))
+        .border_1()
+        .border_color(rgb(0x515c6c))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0x3d4552)))
+        .child(label)
 }
 
 /// A recessed track and lit, brushed fill keep received bytes visually distinct.
@@ -815,6 +871,66 @@ fn upload_progress_bar(fraction: f32, accent: u32, active: bool) -> Div {
                     win.request_animation_frame();
                 }
             }).size_full()))
+}
+
+/// How full an upload's bar is. An empty file is full once it is complete.
+fn upload_fraction(p: &Progress) -> f32 {
+    if p.total == 0 {
+        f32::from(matches!(p.state, TransferState::Complete))
+    } else {
+        (p.received as f32 / p.total as f32).clamp(0., 1.)
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::{History, Key, Progress, TOAST_TIMEOUT, Toasts, upload_fraction};
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn progress(received: usize, total: usize, state: &str) -> Progress {
+        serde_json::from_value(json!({"id": "u1", "name": "photo.png", "received": received, "total": total, "state": state})).unwrap()
+    }
+
+    #[test]
+    fn one_toast_follows_an_upload_and_older_progress_never_moves_it_back() {
+        let key = || Key::Upload("server.json".into(), "$1".into(), 7, "u1".into());
+        let mut history = History::default();
+        let mut toasts = Toasts::default();
+        let id = history.update_upload(key(), progress(25, 100, "receiving")).expect("a new upload shows a toast");
+        toasts.push(id);
+        assert_eq!(history.update_upload(key(), progress(60, 100, "receiving")), None, "the same card is updated");
+        assert_eq!(history.update_upload(key(), progress(40, 100, "receiving")), None);
+        let shown = |history: &History| {
+            assert_eq!(history.entries.len(), 1);
+            upload_fraction(history.entries[0].progress.as_ref().unwrap())
+        };
+        assert_eq!(shown(&history), 0.6, "a late, older report is ignored");
+
+        // It stays while bytes arrive, however long that takes.
+        let start = Instant::now();
+        let card = &mut toasts.cards[0];
+        assert_eq!(card.count_down(&history.entries[0], start), None);
+        let done = start + Duration::from_secs(300);
+        assert_eq!(card.count_down(&history.entries[0], done), None);
+        assert_eq!(history.update_upload(key(), progress(100, 100, "complete")), None);
+        assert_eq!(card.count_down(&history.entries[0], done), Some(done + TOAST_TIMEOUT), "the full time starts at the end");
+        // Another window reports the end later.
+        assert_eq!(history.update_upload(key(), progress(80, 100, "receiving")), None);
+        assert_eq!(shown(&history), 1.);
+        assert_eq!(card.count_down(&history.entries[0], done + Duration::from_secs(1)), Some(done + TOAST_TIMEOUT));
+
+        let other = Key::Upload("server.json".into(), "$1".into(), 8, "u1".into());
+        assert!(history.update_upload(other, progress(0, 5, "receiving")).is_some(), "another pane's upload has its own card");
+    }
+
+    #[test]
+    fn an_empty_file_is_full_only_when_complete() {
+        assert_eq!(upload_fraction(&progress(0, 0, "receiving")), 0.);
+        assert_eq!(upload_fraction(&progress(0, 0, "complete")), 1.);
+        assert_eq!(upload_fraction(&progress(0, 0, "failed")), 0.);
+        assert_eq!(upload_fraction(&progress(9, 4, "receiving")), 1., "never past the end");
+    }
 }
 
 fn upload_size(bytes: usize) -> String {
@@ -924,6 +1040,23 @@ impl Swipe {
 }
 
 impl Toast {
+    /// When a resting card leaves. The countdown waits while its upload runs
+    /// and while a pointer holds the card.
+    fn count_down(&mut self, entry: &Entry, now: Instant) -> Option<Instant> {
+        let remaining = *self.remaining.get_or_insert(entry.timeout);
+        let active = entry.progress.as_ref().is_some_and(|p| matches!(p.state, TransferState::Receiving));
+        if self.leaving.is_some() {
+            self.deadline = None;
+        } else if active || self.hovered || self.swipe.is_some() {
+            if let Some(d) = self.deadline.take() {
+                self.remaining = Some(d.saturating_duration_since(now));
+            }
+        } else {
+            return Some(*self.deadline.get_or_insert(now + remaining));
+        }
+        None
+    }
+
     /// NotificationCard._release_drag: a swiped card leaves from where it
     /// is; another springs back.
     fn release(&mut self, width: f32, now: Instant) {
@@ -995,11 +1128,6 @@ impl Toasts {
         !self.cards.is_empty()
     }
 
-    pub(super) fn first_card_settled(&self) -> bool {
-        self.cards.front().is_some_and(|card| card.leaving.is_none()
-            && card.shown.is_some_and(|shown| !toast_motion(shown.elapsed(), None).2))
-    }
-
     /// NotificationOverlay._updated: a card already showing restarts its
     /// countdown (NotificationCard.refresh); otherwise it joins the queue.
     pub fn show(&mut self, id: u64) {
@@ -1014,7 +1142,7 @@ impl Toasts {
         }
     }
     pub fn push(&mut self, id: u64) {
-        // Retain visible cards when the backlog reaches Godot's 100 queued notices.
+        // Retain visible cards when the backlog reaches the 100 queued notices.
         if self.cards.len() >= 103 {
             self.cards.remove(3);
         }
@@ -1144,7 +1272,6 @@ impl Desktop {
                 continue;
             };
             let shown = *toast.shown.get_or_insert(now);
-            let remaining = *toast.remaining.get_or_insert(entry.timeout);
             let (opacity, offset, moving) = toast_motion(now - shown, toast.leaving.map(|l| now - l));
             let lift = toast.lift.map_or(0., |(at, distance)| lift_offset(now - at, distance));
             // A dragged card follows the pointer; a released one springs back.
@@ -1166,18 +1293,7 @@ impl Desktop {
             if moving || toast.leaving.is_some() {
                 win.request_animation_frame();
             }
-            let active = entry
-                .progress
-                .as_ref()
-                .is_some_and(|p| matches!(p.state, TransferState::Receiving));
-            if toast.leaving.is_some() {
-                toast.deadline = None;
-            } else if active || toast.hovered || toast.swipe.is_some() {
-                if let Some(d) = toast.deadline.take() {
-                    toast.remaining = Some(d.saturating_duration_since(now));
-                }
-            } else {
-                let deadline = *toast.deadline.get_or_insert(now + remaining);
+            if let Some(deadline) = toast.count_down(entry, now) {
                 next = Some(next.map_or(deadline, |d: Instant| d.min(deadline)));
             }
             let card = self
@@ -1514,7 +1630,7 @@ mod toast_tests {
     }
 
     #[test]
-    fn toasts_slide_in_and_out_like_godot() {
+    fn toasts_slide_in_and_out_like_reference() {
         let (opacity, offset, moving) = super::toast_motion(Duration::ZERO, None);
         assert_eq!((opacity, offset, moving), (0., 32., true));
         let (opacity, offset, moving) = super::toast_motion(Duration::from_millis(300), None);
@@ -1565,7 +1681,7 @@ mod toast_tests {
     }
 
     #[test]
-    fn notice_timeouts_are_clamped_like_godot() {
+    fn notice_timeouts_are_clamped_like_reference() {
         assert_eq!(super::clamp_timeout(0.2), Duration::from_secs(1));
         assert_eq!(super::clamp_timeout(20.), Duration::from_secs(20));
         assert_eq!(super::clamp_timeout(600.), Duration::from_secs(60));
@@ -1717,7 +1833,7 @@ fn toast_body(body: String) -> String {
 #[cfg(test)]
 mod toast_body_tests {
     #[test]
-    fn long_toasts_are_cut_like_godot() {
+    fn long_toasts_are_cut_like_reference() {
         assert_eq!(super::toast_body("short".into()), "short");
         let long = "é".repeat(501);
         let cut = super::toast_body(long);
@@ -1726,7 +1842,7 @@ mod toast_body_tests {
     }
 }
 
-/// The storage faults Godot's RemoteConnection keeps from `storage_status`.
+/// The storage faults RemoteConnection keeps from `storage_status`.
 fn storage_faults(status: &Value) -> Vec<(String, String)> {
     ["recovery", "layout", "checkpoint"]
         .into_iter()

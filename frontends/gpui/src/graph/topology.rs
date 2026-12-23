@@ -1,11 +1,11 @@
 //! Reroute drawing geometry. Topology (segments, cuts, pruning, ids) lives in
-//! `graffitty_workspace_core::graph_visual`, shared with Godot's extension.
+//! `graffitty_workspace_core::graph_visual`, shared with the extension.
 use graffitty_scene_core::glam;
 pub(crate) use graffitty_workspace_core::graph_visual::{Cut, Segment, endpoint};
 
-/// Godot's `reroute_direction`: the mean of the reroute's incoming and
-/// outgoing hops over every unique segment, so a shared stem leaves its
-/// reroute once for all its branches. `position` places a socket or reroute.
+/// `reroute_direction`: the mean of the reroute's incoming and outgoing hops
+/// over every unique segment, so a shared stem leaves its reroute once for
+/// all its branches. `position` places a socket or reroute.
 pub(crate) fn reroute_direction(
     id: &str,
     segments: &[Segment],

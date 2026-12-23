@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# dependencies = ["uiautomator2==3.7.0", "websocket-client>=1.8,<2", "psutil>=7,<8"]
+# dependencies = ["websocket-client>=1.8,<2", "psutil>=7,<8"]
 # ///
 """Stress Linux, macOS, and Windows streaming with isolated GPU fixtures.
 
@@ -24,7 +24,7 @@ import time
 import traceback
 from urllib.parse import urlsplit
 
-from test_desktop_chromium import Matrix, quote
+from desktop_chromium_matrix import Matrix, quote
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / d) for d in ("tests/platform/linux", "tests/support")]
 from headless_remote_e2e import Client
 from chromium_video_e2e import evaluate
@@ -202,10 +202,10 @@ def main(exercise_fn=exercise, description=__doc__, test_origin=False):
     if args.seconds<90 or not 1<=args.pressure_viewers<=12: p.error('Use >=90 seconds and 1..12 pressure viewers')
     if args.platform=='linux' and not args.ozone: p.error('Linux requires --ozone')
     if args.platform=='windows' and not all((args.ssh,args.remote_dir,args.python,args.principal_task)): p.error('Windows requires SSH, remote directory, Python and interactive principal task')
-    args.listen='127.0.0.1:0';args.url=None;args.adb='unused';args.backend=args.backend or ['chrome','alloy']
+    args.listen='127.0.0.1:0';args.backend=args.backend or ['chrome','alloy']
     args.test_origin = test_origin
     matrix=Matrix(args)
-    sources={Path(__file__).resolve(),Path(sys.argv[0]).resolve(),matrix.helper,Path(__file__).with_name('test_desktop_chromium.py')}
+    sources={Path(__file__).resolve(),Path(sys.argv[0]).resolve(),matrix.helper,Path(__file__).with_name('desktop_chromium_matrix.py')}
     (matrix.out/'source-hashes.json').write_text(json.dumps({f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in sources},indent=2))
     results={}
     for backend in args.backend:

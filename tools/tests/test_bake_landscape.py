@@ -4,7 +4,7 @@ attenuation, and per-face chart isolation in the baked light atlas.
 uv run --python 3.12 --with numpy --with embreex python -m unittest tools/tests/test_bake_landscape.py
 
 Expected values restate the scene's lighting (key, fill, ambient,
-Godot SpotLight3D attenuation, exposure 2^-1.8) independently of the baker.
+SpotLight3D attenuation, exposure 2^-1.8) independently of the baker.
 """
 import contextlib
 import io
@@ -46,7 +46,7 @@ def lambert(normal, sun=1.0):
 
 
 def spot(p, normal, light):
-    """One Godot SpotLight3D's contribution, light packed as the baker reads it."""
+    """One SpotLight3D's contribution, light packed as the baker reads it."""
     light = np.asarray(light, "f8")
     rel = light[:3] - p
     d = np.linalg.norm(rel)
@@ -166,7 +166,7 @@ class SpotAttenuation(unittest.TestCase):
         with_light = shade(self.FAR, points, normals, light)
         return with_light - shade(self.FAR, points, normals)
 
-    def test_range_cone_and_incidence_follow_godot_spot_lights(self):
+    def test_range_cone_and_incidence_follow_spot_lights(self):
         a20, a29 = math.radians(20), math.radians(29)
         cases = [([d, 0, 0], [-1, 0, 0]) for d in (1, 2, 5, 9.5)]
         cases += [

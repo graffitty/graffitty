@@ -1059,8 +1059,8 @@ impl PlatformGestures for AndroidGestures {
         }
     }
 
-    /// Graffitty's screen recognizes every gesture itself, tuned to match
-    /// the Godot client; GPUI's portable recognizer stays out of the way.
+    /// Graffitty's screen recognizes every gesture itself; GPUI's
+    /// portable recognizer stays out of the way.
     fn native_recognizers(&self) -> GestureKinds {
         GestureKinds::ALL
     }

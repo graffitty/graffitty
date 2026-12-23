@@ -170,8 +170,8 @@ mod tests {
         }
     }
 
-    /// Godot's dock_slide_backdrop_smoke on wgpu: the offscreen WGSL pass keeps
-    /// the captured pre-slide workspace even after the live workspace reflows,
+    /// The offscreen WGSL pass keeps the
+    /// captured pre-slide workspace even after the live workspace reflows,
     /// fills mid-slide gaps with full and partial-opacity backdrops, and stays
     /// scoped below `frame[1]` so the tab bar rows stay untouched.
     #[test]

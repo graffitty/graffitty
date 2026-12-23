@@ -12,13 +12,12 @@ mise run dev
 | Task | Command |
 | --- | --- |
 | Build without installing or opening a window | `mise run cli:build` |
-| Launch a custom world | `mise run dev -- --plugin=/absolute/path/custom-world` (folder holding `custom-world.pck` and `custom-world.json`) |
+| Launch a custom world | `mise run dev -- --plugin=/absolute/path/custom-world` (folder holding [`init.lua`](../worlds-and-plugins/authoring-a-world.md)) |
 | Rebuild CLI and server | `mise run core:build` |
 | Run the headless server | `gft server` |
 
 - Development binaries are staged in `dist/bin/` and installed to `~/.local/bin`.
 - Keep `~/.local/bin` on PATH.
-- `GRAFFITTY_GODOT` selects a custom Godot executable.
 - See [development launches](development-launches.md) before restarting a running app or server.
 
 ## Change CLI behavior
@@ -61,5 +60,4 @@ cargo test -p graffitty-cli icat::
 cargo build -p graffitty-cli
 python3 -m unittest discover -s tests/server -p test_icat.py -v
 python3 -m unittest discover -s tests/server -p test_graffitty_cli.py -v
-python3 -m unittest discover -s tests/godot -p test_effects_capture.py -v
 ```

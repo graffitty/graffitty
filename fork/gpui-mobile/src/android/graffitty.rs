@@ -3,7 +3,7 @@
 //! gpui-mobile owns the activity's event loop, the native surface and its
 //! wgpu renderer ([`AndroidWindow`]). This module puts Graffitty's mobile
 //! screen on that surface (a stack of GPUI windows, [`crate::screen`]),
-//! feeds it touches and keys, and drives `GraffittyActivity`: the Godot
+//! feeds it touches and keys, and drives `GraffittyActivity`: the Graffitty
 //! client's composing keyboard editor (TerminalIme), haptics, the clipboard
 //! and links.
 //!
@@ -150,8 +150,8 @@ pub fn launch_opacity(opacity: f32) {
 }
 
 /// True when the app may record audio. Otherwise asks Android for the
-/// microphone and returns false: the user answers, then presses again
-/// (Godot's `OS.request_permission`). A failed call lets capture report.
+/// microphone and returns false: the user answers, then presses again. A
+/// failed call lets capture report.
 pub fn request_microphone() -> bool {
     with_activity(|env, activity| env.call_method(activity, "gpuiRequestMicrophone", "()Z", &[])?.z())
         .inspect_err(|error| log::error!("Could not ask for the microphone: {error}"))
@@ -160,7 +160,7 @@ pub fn request_microphone() -> bool {
 
 /// Probes Android's `MediaCodecList(REGULAR_CODECS)` for hardware-accelerated,
 /// non-secure, non-tunneled video decoders (AV1, HEVC, H.264), returning
-/// `codec=implName` lines (matching Godot's `ChromiumVideoSupport.gd`).
+/// `codec=implName` lines.
 pub fn probe_video_decoders() -> String {
     super::jni::probe_video_decoders()
 }
@@ -697,8 +697,8 @@ pub(crate) fn tick_keyboard_recovery() {
     screen::end_composition();
 }
 
-/// Whether a queued `EditorMessage::Image` still belongs to the active
-/// terminal keyboard session (matching Godot's `AndroidTerminalIme._native_image`).
+/// Whether a queued `EditorMessage::Image` still belongs to the active terminal
+/// keyboard session.
 fn image_allowed(
     generation: i32,
     current_epoch: i32,
@@ -789,7 +789,7 @@ pub(crate) fn poll() {
                 continue;
             }
             EditorMessage::Back => {
-                // The same Back as KEYCODE_BACK below, which API 33+ no longer sends.
+                // API 33+: the Back gesture, button and key. Older Android: KEYCODE_BACK below.
                 screen::back();
                 continue;
             }
@@ -1186,10 +1186,12 @@ pub(crate) fn read_input(app: &AndroidApp) {
                     return if code == Keycode::Back { InputStatus::Handled } else { InputStatus::Unhandled };
                 }
                 if code == Keycode::Back {
-                    // Like the Godot client, Back switches screens or closes
-                    // a dialog, and never leaves the app. API 33+ sends
-                    // EditorMessage::Back instead.
-                    screen::back();
+                    // Like the Graffitty client, Back switches screens or closes a
+                    // dialog, and never leaves the app. On API 33+ a Back key
+                    // comes here and also as EditorMessage::Back.
+                    if AndroidApp::sdk_version() < 33 {
+                        screen::back();
+                    }
                     return InputStatus::Handled;
                 }
                 if code == Keycode::Del && EDITOR_SHOWN.load(Ordering::Relaxed) && screen::has_marked_text() {

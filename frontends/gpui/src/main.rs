@@ -2,6 +2,7 @@
 mod mobile_import;
 mod adaptive;
 mod backdrop;
+mod background_servers;
 mod elastic;
 mod app_log;
 mod selectable;
@@ -43,6 +44,7 @@ mod gpu_canvas;
 mod graph;
 mod graphics;
 mod ime;
+mod agent_hooks;
 mod agent_sounds;
 mod attention;
 mod mod_panel;
@@ -99,7 +101,8 @@ mod resize_bands;
 mod resources;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod record_script;
-mod smoke;
+#[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+mod e2e;
 mod status;
 mod tab_bar;
 mod tab_families;
@@ -184,6 +187,22 @@ struct NavigationInput {
 struct TransitionTab {
     panes: Vec<SessionId>,
     rects: BTreeMap<String, [f32; 4]>,
+    /// Set when the tab closed: what the server no longer describes.
+    closed: Option<ClosedTab>,
+}
+
+/// The shown tab as it was before the server closed it, so Push/Pull can draw
+/// it leaving. Its panes are gone: their last pictures stay, nothing streams.
+struct ClosedTab {
+    tab: u64,
+    layout: graffitty_workspace_core::tiling::TabLayout,
+    area: [f32; 4],
+    metadata: BTreeMap<u64, Value>,
+    strips: Vec<(String, graffitty_mods::Frame, [f32; 4], f32)>,
+    /// The tab orders that still hold it: they give the switch its direction.
+    strip_order: Vec<u64>,
+    visible: Vec<u64>,
+    subtabs: Option<graffitty_workspace_core::state::Subtabs>,
 }
 
 enum TilingEdit {
@@ -239,7 +258,7 @@ struct Desktop {
     monitor_peer: Option<async_channel::Receiver<WindowHandle<Desktop>>>,
     monitor_apply: Option<(u64, monitor_dialog::Apply)>,
     monitor_dialog: Option<WindowHandle<monitor_dialog::Dialog>>,
-    /// Godot's `subtab_window_count`: the last applied number of windows.
+    /// `subtab_window_count`: the last applied number of windows.
     monitor_window_count: Option<usize>,
     monitor_display: Option<DisplayId>,
     main_work_window: bool,
@@ -298,6 +317,12 @@ struct Desktop {
     docks: dock::DockLayout,
     resource_samples: BTreeMap<u64, resources::Snapshot>,
     resource_subscription: Option<bool>,
+    /// The server's whole computer (`system_usage`), unlike `resource_samples`,
+    /// which is what each pane uses. Null before the first sample.
+    system_usage: Value,
+    /// Whether this server can send it, and what it was last asked.
+    system_usage_offered: bool,
+    system_usage_subscription: Option<bool>,
     strip_owner: gpui::EntityId,
     host_window: AnyWindowHandle,
     resource_server: String,
@@ -312,7 +337,7 @@ struct Desktop {
     /// The saved URL this remote window connected to: its Sessions group.
     remote_url: Option<String>,
     /// The network server's password, kept for this window's life so a
-    /// dropped link signs in again (Godot's RemoteConnection token).
+    /// dropped link signs in again.
     remote_password: Option<String>,
     /// RemoteConnection's status while the link is down; the Servers card shows it.
     remote_status: Option<servers::Status>,
@@ -325,6 +350,8 @@ struct Desktop {
     /// RemoteClient.local_return: the local server descriptor and session a
     /// swapped-in remote window returns to on Disconnect.
     local_return: Option<(std::path::PathBuf, String)>,
+    /// How that local session looked, for its return.
+    home_view: Option<view_state::HomeView>,
     /// Isolated local server lifetime parked while this window shows a remote server.
     parked_server: Option<graffitty_client_core::server::ServerOwner>,
     /// ModService: the Sessions row being switched to, and the last failure.
@@ -339,14 +366,16 @@ struct Desktop {
     /// Zooms caught while a dock slide held its frame, replayed in their
     /// window once the live workspace shows (`dock_slide::HeldZooms`).
     held_zooms: dock_slide::HeldZooms<WindowId, ScrollEvent>,
-    /// A selected tab the strip scrolls into view at the next render, as
-    /// Godot's TabStrip._ensure_tab_visible.
+    /// A selected tab the strip scrolls into view at the next render.
     reveal_tab: Option<u64>,
     /// A tab this window created whose topology has not arrived yet
     /// (`CreatedTab`): it is selected once the topology has it.
     created_tab: Option<CreatedTab>,
-    /// Where the pointer was when the current key went down: Godot zooms
-    /// the panel under it with the font-size keys.
+    /// Tabs and panes being created: the request, and whether another tab
+    /// was picked since. Such a creation leaves the selection alone.
+    creations: Vec<(u64, bool)>,
+    /// Where the pointer was when the current key went down: Graffitty
+    /// zooms the panel under it with the font-size keys.
     key_pointer: Option<Point<Pixels>>,
     tab_hit_bounds: Rc<std::cell::RefCell<Vec<(u64, Bounds<Pixels>)>>>,
     dragging_tab: Option<u64>,
@@ -355,7 +384,7 @@ struct Desktop {
     lists: elastic::Lists,
     tab_strip: tab_bar::TabStrip,
     tab_drag: tab_drag::TabDrag,
-    /// The tab under the pointer: like Godot, only it and the active tab show a close button.
+    /// The tab under the pointer:, only it and the active tab show a close button.
     hovered_tab: Option<u64>,
     detach_transfer: Option<DetachRequest>,
     presentation: Option<presentation::Presentation>,
@@ -371,7 +400,7 @@ struct Desktop {
     /// The empty subtab tab whose menu is open: (family anchor, slot, at).
     empty_context: Option<(u64, usize, Point<Pixels>)>,
     mouse_bindings: Vec<mouse_bindings::MouseBinding>,
-    /// Mirrors shared `rename::LocalSessionDefaults::environment` for smoke checks.
+    /// Mirrors shared `rename::LocalSessionDefaults::environment` for tests.
     session_environment: BTreeMap<String, String>,
     selection_word_boundaries: Option<Vec<char>>,
     copy_on_select: graffitty_client_config::config::CopyOnSelect,
@@ -391,7 +420,7 @@ struct Desktop {
     confirm_selected: bool,
     cancel_close_focus: FocusHandle,
     kill_server_focus: FocusHandle,
-    /// Godot's DiagnosticPanel text view: focused by a click, it takes the copy shortcut.
+    /// DiagnosticPanel text view: focused by a click, it takes the copy shortcut.
     message_focus: FocusHandle,
     /// The "Graffitty log" viewer's text, for its copy shortcut.
     log_focus: FocusHandle,
@@ -404,7 +433,9 @@ struct Desktop {
     /// Wakes the poll loop; a reconnected client subscribes it again.
     wake_sender: async_channel::Sender<()>,
     reconnecting: bool,
-    /// The app came back while a reconnect waits out its backoff: Godot's
+    /// The window's typing goes to a terminal, or did before the link dropped.
+    terminal_typing: bool,
+    /// The app came back while a reconnect waits out its backoff:
     /// RemoteConnection dials again at once (the system dropped a
     /// backgrounded app's socket, and the server is reachable straight away).
     resume_reconnect: Rc<std::cell::Cell<bool>>,
@@ -419,7 +450,8 @@ struct Desktop {
     /// The painted tab showed its Main View and selection outlines.
     painted_indicators: bool,
     indicator_fade: framing::IndicatorFade,
-    port_fade: framing::IndicatorFade,
+    /// Reroute handles, which show while the graph can be edited.
+    handle_fade: framing::IndicatorFade,
     painted_area: [f32; 4],
     // Keep blink phase and window focus from the frame the departure freezes.
     painted_ink: std::collections::HashMap<u64, (bool, terminal::Look, f32, Option<adaptive::InkLens>)>,
@@ -433,6 +465,8 @@ struct Desktop {
     /// The tabs Push/Pull still draws besides the active one
     /// (`tab_transition::live_tabs`), drawn live from their panes' streams.
     transition_tabs: BTreeMap<u64, Rc<TransitionTab>>,
+    /// The shown tab, closed by the topology being applied.
+    closed_tab: Option<ClosedTab>,
     #[cfg(target_os = "macos")]
     animation_frame_fallback: Option<Task<()>>,
     pane_rects: BTreeMap<String, graffitty_workspace_core::tiling::Rect>,
@@ -480,12 +514,21 @@ struct Desktop {
     browser_streams: std::cell::RefCell<BTreeMap<u64, browser::Stream>>,
     video_viewports: BTreeMap<u64, u32>,
     stream_background: bool,
+    /// Connected but not shown: another desktop has its window (`background_servers`).
+    background_server: bool,
+    /// Held while this desktop is shown.
+    #[cfg(target_os = "macos")]
+    pinch_monitor: Option<framing::PinchMonitor>,
+    /// The user ends this connection: leaving the window drops it.
+    disconnecting: bool,
     pending_tab_tiling: std::collections::BTreeSet<u64>,
     pending_physics: BTreeMap<u64, bool>,
     tiling_defaults_synced: Option<String>,
+    /// The session this window just created: its first tab is a new tab too.
+    fresh_session: Option<String>,
     tiling_requests: BTreeMap<u64, TilingEdit>,
     pending_monitor_family_tab: Option<u64>,
-    /// The page size last asked of each Chromium, as Godot's `_preview_size`.
+    /// The page size last asked of each Chromium.
     browser_pages: BTreeMap<u64, [u32; 2]>,
     browser_resolution: BTreeMap<u64, u32>,
     browser_scale: BTreeMap<u64, graffitty_client_core::chromium_presentation::PageScale>,
@@ -501,9 +544,9 @@ struct Desktop {
     page_drag: Option<browser::PageDrag>,
     /// Each Chromium strip's scroll (sheet points) and the page last scrolled into view.
     page_scroll: std::cell::RefCell<BTreeMap<u64, (f32, Option<u64>)>>,
-    /// Each Chromium pane's first page, Godot's agent tab.
+    /// Each Chromium pane's first page, the agent tab.
     browser_primary: std::cell::RefCell<BTreeMap<u64, i64>>,
-    /// The shown view is below 95% of Main's zoom: Godot's `is_overview`.
+    /// The shown view is below 95% of Main's zoom: `is_overview`.
     zoomed_out: std::cell::Cell<bool>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     gpu: chromium_gpu::Gpu,
@@ -556,10 +599,10 @@ struct Desktop {
     /// draws with its own state (`frame_view`).
     frame_views: frame_view::FrameViews,
     /// That fit was a fresh Fit to Pane: if the view already showed its
-    /// target, Godot's fallback applies on the next frame.
+    /// target, the fallback applies on the next frame.
     fit_fallback: Option<u64>,
-    /// Workspace size, sheet top, tab, area and deliberate view of the last
-    /// frame: a resize away from Main View keeps that view (Godot's overview camera).
+    /// Workspace size, sheet top, tab, area and deliberate view of the last frame: a
+    /// resize away from Main View keeps that view.
     resize_anchor: Option<framing::ResizeAnchor>,
     /// WorkspaceView.inset_shift: how far a phone keyboard and its chrome
     /// moved the view's centre on screen.
@@ -577,7 +620,7 @@ struct Desktop {
     main_size: framing::MainSize,
     navigation: framing::Navigation,
     previous_navigation: framing::Navigation,
-    /// Godot's per-tab `navigation` (RemoteViewState): each tab's framing,
+    /// The per-tab `navigation` (RemoteViewState): each tab's framing,
     /// zoom and pan, kept across tab and session switches. Tab IDs are the
     /// server's terminal IDs, unique across its sessions.
     tab_views: BTreeMap<u64, (framing::FrameMode, framing::Navigation)>,
@@ -653,6 +696,30 @@ impl Desktop {
             }
         }
         self.poll_chromium_resources(cx);
+        self.sync_system_usage_subscription(cx);
+    }
+
+    /// Every connected server reports its computer while any window's
+    /// Sessions panel, or a custom mod, can show it.
+    fn sync_system_usage_subscription(&mut self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        let reads = !self.background_server && (self.docks.panel_visible(1) || self.settings.mods.values()
+            .any(|spec| spec.enabled != Some(false) && spec.entry.as_deref().is_some_and(|entry| !entry.starts_with("res://mods/"))));
+        if cx.try_global::<resources::SystemUsageReaders>().is_some_and(|readers| readers.0.contains_key(&id)) != reads {
+            let readers = &mut cx.default_global::<resources::SystemUsageReaders>().0;
+            if reads { readers.insert(id, self.host_window); } else { readers.remove(&id); }
+        }
+        let wanted = cx.try_global::<resources::SystemUsageReaders>().is_some_and(|readers| !readers.0.is_empty());
+        // A server sends this before a session is chosen too.
+        if !self.system_usage_offered || self.messages.server_lost()
+            || self.system_usage_subscription.unwrap_or(false) == wanted
+        {
+            return;
+        }
+        match self.connection.client.send(&json!({"type":"system_usage_subscription","enabled":wanted})) {
+            Ok(_) => self.system_usage_subscription = Some(wanted),
+            Err(error) => self.result(Err(error), cx),
+        }
     }
     fn poll(&mut self, cx: &mut Context<Self>) -> Result<bool> {
         #[cfg(target_os = "windows")]
@@ -675,6 +742,7 @@ impl Desktop {
                     // RemoteConnection: a new connection starts with no faults.
                     self.storage_notice(None, cx);
                     self.check_remote_access();
+                    self.check_agent_hooks(cx);
                     self.attention_ready_event(v["epoch"].as_str());
                     let previous = std::mem::replace(
                         &mut self.workspace,
@@ -693,8 +761,10 @@ impl Desktop {
                         member.clear_session_closed(self.host_window);
                     }
                     self.restoring_session = None;
+                    self.fresh_session = fresh_session(&v);
                     self.resource_server = v["hostname"].as_str().unwrap_or_default().into();
                     self.server_platform = v["platform"].as_str().unwrap_or_default().trim().into();
+                    self.system_usage_offered = v["system_usage_subscription"] == true;
                     self.learn_server_identity(&v);
                     self.remember_ssh_session();
                     self.sync_resource_subscription(cx);
@@ -709,6 +779,10 @@ impl Desktop {
                         self.storage_notice(Some(&v["status"]), cx);
                     }
                 }
+                Event::Message(v) if v["type"] == "system_usage" => {
+                    self.system_usage = v;
+                    resources::notify_system_usage_readers(cx);
+                }
                 Event::Message(v) if v["type"] == "session_list" => {
                     self.resource_revision += 1;
                     self.attention.catalog_revision = v["revision"].as_u64().unwrap_or(0);
@@ -722,6 +796,7 @@ impl Desktop {
                     if v["type"] == "session_switched" || v["type"] == "session_closed" =>
                 {
                     self.remote_initial_session = None;
+                    self.fresh_session = fresh_session(&v);
                     self.session_status.clear();
                     let restored = take_restored_session(
                         &mut self.restoring_session,
@@ -779,6 +854,7 @@ impl Desktop {
                             member.note_session_closed(self.host_window, &self.workspace);
                         }
                         let mut fallback = None;
+                        let transferred = TransferClose::closes(self.transfer_close.as_ref(), v["workspace"].as_str());
                         if !monitor_secondary {
                             let shown = cx.windows().into_iter()
                                 .filter(|handle| *handle != self.host_window)
@@ -793,6 +869,15 @@ impl Desktop {
                             fallback = graffitty_client_core::remote_state::fallback_session(
                                 &self.sessions, &self.workspace, &self.last_session, &shown,
                             );
+                            // RemoteClient._local_session_closed: every other
+                            // session has a window, so this one has nothing to show.
+                            if fallback.is_none() && !transferred
+                                && self.should_fallback_on_session_close(v["workspace"].as_str())
+                            {
+                                if let Some(member) = &monitor { member.stop(cx); }
+                                self.detach_window(cx);
+                                return Ok(true);
+                            }
                         }
                         // A transfer's close waits for its reply: the tab's
                         // destination shows instead, or this fallback if it failed.
@@ -868,7 +953,6 @@ impl Desktop {
                     self.strip_drop = None;
                     self.regroup_focus = None;
                     self.last_pane_by_tab.clear();
-                    smoke::trace_workspace(&self.workspace, format_args!("{} applied", v["type"]));
                     self.empty_slot = None;
                     self.select(None)?;
                     if v["type"] == "session_switched" { self.register_frontend()?; }
@@ -942,6 +1026,9 @@ impl Desktop {
                         self.pending_reveal = None;
                         self.view_state.clear_instant_reveal();
                     }
+                    self.closed_tab = self.tab
+                        .filter(|tab| same_workspace && !next.tabs.contains_key(tab))
+                        .and_then(|tab| self.closing_tab(tab));
                     self.state = next;
                     self.prune_tab_caches();
                     self.workspace_topology_ready = v["workspace"].as_str() == Some(self.workspace.as_str());
@@ -952,7 +1039,6 @@ impl Desktop {
                         }
                     }
                     self.observe_attention_epoch(v["epoch"].as_str());
-                    smoke::trace_workspace(&self.workspace, format_args!("workspace_state applied revision={}", self.state.revision));
                     self.main_size.topology_received(self.state.revision);
                     self.main_size.other_owners.clear();
                     self.main_size.self_owners.clear();
@@ -960,6 +1046,17 @@ impl Desktop {
                     self.pinned_tabs.clear();
                     let previous_metadata = std::mem::take(&mut self.metadata);
                     self.apply_metadata(&v, same_workspace.then_some(&previous_metadata), cx);
+                    // Panes that moved to another tab or window did not close.
+                    self.closed_tab = self.closed_tab.take().filter(|closed| closed.layout.windows.iter()
+                        .filter_map(|window| pane_id::parse(&window.key))
+                        .all(|id| !self.metadata.contains_key(&id) && !self.transferred_panes.contains(&id)))
+                        .map(|mut closed| {
+                            closed.metadata = closed.layout.windows.iter()
+                                .filter_map(|window| pane_id::parse(&window.key))
+                                .filter_map(|id| Some((id, previous_metadata.get(&id)?.clone())))
+                                .collect();
+                            closed
+                        });
                     self.reconcile_dictation_target();
                     if same_workspace {
                         self.transferred_panes.retain(|id| self.metadata.contains_key(id));
@@ -982,7 +1079,9 @@ impl Desktop {
                     self.drain_retired_overlay_windows(cx);
                     self.prune_closed_notifications(cx);
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
-                    self.gpu.retain_existing(|id| self.metadata.contains_key(&id));
+                    self.gpu.retain_existing(|id| self.metadata.contains_key(&id)
+                        || self.closed_tab.as_ref().is_some_and(|closed| closed.metadata.contains_key(&id))
+                        || closed_panes(&self.transition_tabs).any(|(pane, _)| pane == id));
                     self.sync_tiling_defaults()?;
                     self.flush_pending_tab_tiling()?;
                     self.tab_previews.retain(|id, _| self.metadata.contains_key(id));
@@ -1015,8 +1114,8 @@ impl Desktop {
                         if !self.apply_monitor_workspace_sync(cx)? {
                             // An empty slot stays shown until a tab fills it.
                             match self.settle_empty_slot() {
-                                Some(filled) => self.select(filled)?,
-                                None => self.select(tab)?,
+                                Some(filled) => self.select_for_app(filled)?,
+                                None => self.select_for_app(tab)?,
                             }
                         }
                         // The created pane takes focus once its tab shows, as
@@ -1037,7 +1136,6 @@ impl Desktop {
                     session: SessionId(id),
                     commit,
                 } if self.drawn_pane(id) => {
-                    smoke::trace_workspace(&self.workspace, format_args!("processing Scene t{id}"));
                     if !self.mirrors.contains_key(&id) {
                         let u = &commit.update;
                         let [w, h] = self.cell(id);
@@ -1051,7 +1149,6 @@ impl Desktop {
                         let theme =
                             terminal::apply_theme(mirror, &self.settings.settings.terminal)?;
                         if schedule_theme(&self.published_themes, &mut self.pending_themes, id, theme) {
-                            smoke::trace_workspace(&self.workspace, format_args!("terminal_theme selected t{id} from scene"));
                         }
                     }
                     dirty.insert(id);
@@ -1083,7 +1180,8 @@ impl Desktop {
                     if self.gpu.is_active(session.0) {
                         continue;
                     }
-                    if header["format"] == "png" {
+                    let format = video::Format::of(&header);
+                    if format == video::Format::Png {
                         if let Some(ack) = self.release_video(session.0) {
                             self.send_video_ack(ack)?;
                         }
@@ -1102,13 +1200,10 @@ impl Desktop {
                             self.retired_previews.push(previous);
                         }
                         chromium_changed = true;
-                    } else if header["format"] == "error" {
+                    } else if format == video::Format::Error {
                         let _ = self.video_error_frame(session.0, &header, datagram_held_ms);
                         chromium_changed = true;
-                    } else if let Some(codec) = header["format"]
-                        .as_str()
-                        .and_then(graffitty_chromium_video::Codec::parse)
-                    {
+                    } else if let video::Format::Encoded(codec) = format {
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         self.gpu.offer(session.0, &mut self.connection.client)?;
                         let frame = header["frame"].as_u64().unwrap_or(0);
@@ -1135,7 +1230,7 @@ impl Desktop {
                                 chromium_changed = true;
                             }
                         }
-                    } else {
+                    } else if let video::Format::Unsupported(format) = format {
                         if let Some(ack) = self.release_video(session.0) {
                             let _ = self.send_video_ack(ack);
                         }
@@ -1145,7 +1240,6 @@ impl Desktop {
                                 &json!({"type":"chromium_ack","session":session.0,"frame":frame,"held_ms":datagram_held_ms}),
                             );
                         }
-                        let format = header["format"].as_str().unwrap_or("unknown");
                         self.browser_notice.insert(session.0, format!("Unsupported Chromium video format: {format}"));
                         self.browser_info.insert(session.0);
                         chromium_changed = true;
@@ -1267,7 +1361,6 @@ impl Desktop {
                     snapshot.validate()?;
                     self.state = snapshot;
                     self.prune_tab_caches();
-                    smoke::trace_workspace(&self.workspace, format_args!("workspace_state reply applied revision={}", self.state.revision));
                     self.select(self.tab)?;
                 }
             } else if let Err(err) = reply {
@@ -1432,8 +1525,8 @@ impl Desktop {
                         WorkspaceTarget::Session(_) => false,
                     };
                     if still_present {
-                        // Godot's TerminalHost: unknown status never kills silently;
-                        // closing the session's last panes always confirms too.
+                        // TerminalHost: unknown status never kills silently; closing
+                        // the session's last panes always confirms too.
                         let idle = matches!(&reply, Ok(value) if value["confirmation_required"] == false)
                             && !self.affects_all_panes(target);
                         if idle {
@@ -1467,6 +1560,8 @@ impl Desktop {
                     changed = true;
                     continue;
                 }
+                let superseded = self.creations.iter().position(|(ticket, _)| *ticket == id)
+                    .is_some_and(|at| self.creations.swap_remove(at).1);
                 match reply {
                     Ok(value) => {
                         self.graph.pending_edits.retain(|&ticket| ticket != id);
@@ -1504,13 +1599,16 @@ impl Desktop {
                                 self.claim_created_tab(tab, cx);
                                 self.apply_new_tab_tiling(tab)?;
                             }
-                            let pane = value["created"].as_u64();
-                            self.created_tab = CreatedTab::awaiting(tab, pane, self.state.tabs.contains_key(&tab));
-                            if self.created_tab.is_none() {
-                                self.select(Some(tab))?;
+                            if !superseded {
+                                let pane = value["created"].as_u64();
+                                self.created_tab = CreatedTab::awaiting(tab, pane, self.state.tabs.contains_key(&tab));
+                                if self.created_tab.is_none() {
+                                    self.select_for_app(Some(tab))?;
+                                }
                             }
                         }
                         if let Some(id) = value["created"].as_u64()
+                            && !superseded
                             && self.created_tab.is_none_or(|created| created.pane != Some(id))
                         {
                             self.pane = Some(id);
@@ -1627,8 +1725,8 @@ impl Desktop {
             pane_drag::window_drop::refresh_receiver(self.host_window, cx);
         }
         #[cfg(target_os = "macos")]
-        if terminal_changed || chromium_changed || metadata_changed || self.state.revision != initial_revision || session_list_changed
-            || self.tab_menu.open != tab_menu_was_open
+        if !self.background_server && (terminal_changed || chromium_changed || metadata_changed || self.state.revision != initial_revision || session_list_changed
+            || self.tab_menu.open != tab_menu_was_open)
         {
             self.host_window.update(cx, |_, window, _| {
                 Self::request_redraw(window);
@@ -1677,7 +1775,6 @@ impl Desktop {
             .filter(|SessionId(id)| !transferred.contains(id))
             .collect();
         let client = &mut self.connection.client;
-        let workspace = &self.workspace;
         flush_pending_themes(
             &streamed,
             &shown,
@@ -1686,7 +1783,6 @@ impl Desktop {
             &mut self.published_themes,
             |id, theme| {
                 client.send(&json!({"type":"terminal_theme","session":id,"theme":theme}))?;
-                smoke::trace_workspace(workspace, format_args!("terminal_theme sent t{id}"));
                 Ok(())
             },
         )
@@ -1831,8 +1927,14 @@ impl Desktop {
         self.refresh_tab_menu(false);
     }
 
-    /// A pane's metadata, including one carried in from another session.
+    /// A pane's metadata, including one carried in from another session or
+    /// one that closed with its tab and is still leaving.
     fn pane_meta(&self, id: u64) -> &Value {
+        if !self.metadata.contains_key(&id)
+            && let Some((_, meta)) = closed_panes(&self.transition_tabs).find(|(pane, _)| *pane == id)
+        {
+            return meta;
+        }
         pane_drag::pane_meta(&self.metadata, self.geometry.as_ref(), self.arriving.as_ref(), id)
     }
     fn cell(&self, id: u64) -> [f32; 2] {
@@ -1864,6 +1966,9 @@ impl Desktop {
             return Ok(());
         }
         self.tiling_defaults_synced = Some(self.workspace.clone());
+        if self.fresh_session.take().as_deref() == Some(self.workspace.as_str()) {
+            self.pending_tab_tiling.extend(self.state.order.first());
+        }
         let (enabled, _) = self.configured_tiling();
         if let Some(enabled) = enabled && self.state.layout.default_enabled != enabled {
             self.request_tiling_edit(json!({
@@ -1979,7 +2084,7 @@ impl Desktop {
             mirror.vt.scroll_viewport(ScrollViewport::Bottom);
             let (spans, labels) = decorations?;
             selection::highlight(&mut frame, &spans, self.settings.settings.terminal.as_ref());
-            // Godot's quick select: green bold matches and yellow labels on black.
+            // The quick select: green bold matches and yellow labels on black.
             terminal::paint_quick_select(&mut frame, &labels);
             self.tab_previews.remove(&id);
             if self.arriving.as_ref().is_some_and(|arriving| arriving.pane == id) {
@@ -2015,8 +2120,9 @@ impl Desktop {
         Ok(())
     }
 
-    /// The graph's ports show and accept drags: its panel is open, or the
-    /// workspace is in Overview or zoomed out below the main view.
+    /// The graph's ports accept drags and its reroute handles show: its panel
+    /// is open, or the workspace is in Overview or zoomed out below the main
+    /// view. Ports are painted at every zoom.
     fn graph_editable(&self, window: &Window) -> bool {
         self.graph.open || self.tab.and_then(|id| self.tab_area(id)).is_some_and(|area| {
             self.framing == framing::FrameMode::Overview
@@ -2024,7 +2130,7 @@ impl Desktop {
         })
     }
 
-    /// Godot's camera point: the centre of the visible workspace.
+    /// The camera point: the centre of the visible workspace.
     fn view_centre(&self, window: &Window) -> [f32; 2] {
         let w = f32::from(window.viewport_size().width);
         let h = f32::from(window.viewport_size().height) - self.chrome_height();
@@ -2181,7 +2287,31 @@ impl Desktop {
         self.graph.retain_lane_tabs(|tab| tabs.contains_key(&tab));
     }
 
+    /// Selects a tab nobody picked (one just created, or the one left after a
+    /// close), so tabs still being created may take the selection later.
+    fn select_for_app(&mut self, tab: Option<u64>) -> Result<()> {
+        let creations = std::mem::take(&mut self.creations);
+        let result = self.select(tab);
+        self.creations = creations;
+        result
+    }
+
+    /// The shown `tab` as it is now, about to leave the workspace.
+    fn closing_tab(&self, tab: u64) -> Option<ClosedTab> {
+        Some(ClosedTab {
+            tab,
+            layout: self.state.layout.tabs.get(&tab)?.clone(),
+            area: self.state.tabs.get(&tab)?.area,
+            metadata: BTreeMap::new(),
+            strips: self.painted_strips.clone(),
+            strip_order: self.strip_order(),
+            visible: self.visible_tabs().into_owned(),
+            subtabs: self.state.subtabs.clone(),
+        })
+    }
+
     fn select(&mut self, tab: Option<u64>) -> Result<()> {
+        let closed = self.closed_tab.take().filter(|closed| self.tab == Some(closed.tab));
         if let Some(n) = SMOKE_TAB_SELECT_CALLS.get() {
             SMOKE_TAB_SELECT_CALLS.set(Some(n + 1));
         }
@@ -2199,6 +2329,7 @@ impl Desktop {
             if self.created_tab.is_some_and(|created| Some(created.tab) != tab) {
                 self.created_tab = None;
             }
+            for (_, superseded) in &mut self.creations { *superseded = true; }
             if self.monitor.is_some() {
                 self.pending_monitor_family_tab = tab;
             }
@@ -2225,13 +2356,18 @@ impl Desktop {
                 }
             }
             let strip_order = self.strip_order();
+            // A closed tab is only in the orders from before it closed.
+            let (strip_order, order, subtabs) = match &closed {
+                Some(closed) => (&closed.strip_order, &closed.visible, closed.subtabs.as_ref()),
+                None => (&strip_order, &visible, self.state.subtabs.as_ref()),
+            };
             self.departure = match (self.tab, tab) {
                 (Some(old), Some(next)) if self.tab_effect == tab_transition::Mode::PushPull
                     && self.effect_allows("tab_switch") => {
                     tab_transition::switch_direction(
-                        &strip_order,
-                        &visible,
-                        self.state.subtabs.as_ref(),
+                        strip_order,
+                        order,
+                        subtabs,
                         old,
                         next,
                     )
@@ -2247,8 +2383,9 @@ impl Desktop {
                 _ => None,
             };
             // The tab on screen keeps drawing live while it leaves or fades.
+            let closed_area = closed.as_ref().map(|closed| closed.area);
             if let Some(old) = self.tab {
-                self.keep_transition_tab(old);
+                self.keep_transition_tab(old, closed);
             }
             self.remember_tab_pane();
             if self.arriving.as_ref().is_some_and(|arriving| !arriving.lands_in(tab)) {
@@ -2262,7 +2399,7 @@ impl Desktop {
             }
             // The camera leaves the view painted for the departing tab.
             let glide_from = self.tab.filter(|_| tab.is_some())
-                .and_then(|old| Some((self.painted_tab.filter(|(t, _)| *t == old)?.1, self.state.tabs.get(&old)?.area)));
+                .and_then(|old| Some((self.painted_tab.filter(|(t, _)| *t == old)?.1, closed_area.or_else(|| Some(self.state.tabs.get(&old)?.area))?)));
             self.begin_glide(glide_from);
             self.painted_tab = None;
             self.painted_graph = Default::default();
@@ -2410,6 +2547,14 @@ impl Desktop {
         self.hold_carried_pane();
         self.connection.client.subscribe(&stream)?;
         self.subscribed = ids;
+        self.forget_unstreamed(stream, tab);
+        self.flush_terminal_assets()?;
+        Ok(())
+    }
+
+    /// Forgets what was kept for panes neither in `stream` nor closed and still leaving.
+    fn forget_unstreamed(&mut self, mut stream: Vec<SessionId>, tab: Option<u64>) {
+        stream.extend(closed_panes(&self.transition_tabs).map(|(id, _)| SessionId(id)));
         self.video_viewports
             .retain(|id, _| stream.contains(&SessionId(*id)));
         self.pending_terminal_assets
@@ -2445,8 +2590,6 @@ impl Desktop {
                 false
             }
         });
-        self.flush_terminal_assets()?;
-        Ok(())
     }
 
     /// The shown panes `ids`, then those of the tabs Push/Pull still draws
@@ -2455,22 +2598,23 @@ impl Desktop {
     fn transition_stream(&mut self, ids: &[SessionId]) -> Vec<SessionId> {
         let live = tab_transition::live_tabs(self.departure.as_deref(), &self.retired_tabs);
         let tabs = &self.state.tabs;
-        self.transition_tabs.retain(|tab, _| live.contains(tab) && tabs.contains_key(tab));
+        self.transition_tabs.retain(|tab, kept| live.contains(tab) && (kept.closed.is_some() || tabs.contains_key(tab)));
         streamed_panes(
             ids,
-            self.transition_tabs.values().flat_map(|tab| &tab.panes),
+            self.transition_tabs.values().filter(|tab| tab.closed.is_none()).flat_map(|tab| &tab.panes),
             &self.transferred_panes,
             graffitty_protocol::MAX_SESSION_SUBSCRIPTIONS,
         )
     }
 
     /// Keeps `tab`, the tab on screen as a switch begins, for Push/Pull to
-    /// draw live: its shown panes and where they are drawn.
-    fn keep_transition_tab(&mut self, tab: u64) {
+    /// draw live: its shown panes and where they are drawn. A `closed` tab
+    /// brings what the server no longer describes.
+    fn keep_transition_tab(&mut self, tab: u64, closed: Option<ClosedTab>) {
         let rects = self.pane_rects.iter()
             .map(|(key, &rect)| (key.clone(), self.displayed_pane_rect(key, rect, self.painted_area)))
             .collect();
-        self.transition_tabs.insert(tab, Rc::new(TransitionTab { panes: self.subscribed.clone(), rects }));
+        self.transition_tabs.insert(tab, Rc::new(TransitionTab { panes: self.subscribed.clone(), rects, closed }));
     }
 
     /// `id` is shown, or shown by a tab Push/Pull still draws.
@@ -2483,11 +2627,20 @@ impl Desktop {
     /// clock ended or was cut, a retired layer faded, or their tab closed.
     fn sync_transition_subscriptions(&mut self) -> Result<()> {
         let live = tab_transition::live_tabs(self.departure.as_deref(), &self.retired_tabs);
-        if self.transition_tabs.keys().all(|tab| live.contains(tab) && self.state.tabs.contains_key(tab)) {
+        if self.transition_tabs.iter().all(|(tab, kept)| live.contains(tab) && (kept.closed.is_some() || self.state.tabs.contains_key(tab))) {
             return Ok(());
         }
+        let closed = closed_panes(&self.transition_tabs).count();
         let ids = self.subscribed.clone();
         let stream = self.transition_stream(&ids);
+        if closed_panes(&self.transition_tabs).count() < closed {
+            // The server streams the same panes as before, so nothing below
+            // would drop the closed ones' last pictures.
+            self.forget_unstreamed(stream.clone(), self.tab);
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            self.gpu.retain_existing(|id| self.metadata.contains_key(&id)
+                || closed_panes(&self.transition_tabs).any(|(pane, _)| pane == id));
+        }
         if pane_subscription_due(
             self.workspace_topology_ready, &self.workspace, &self.subscribed,
             self.connection.client.subscribed(), &ids, &stream,
@@ -2649,14 +2802,6 @@ impl Desktop {
             return Ok(());
         }
         self.apply_spawn_defaults(&mut value);
-        if value["type"] == "create" && value["kind"] == "pane"
-            && std::env::args().any(|arg| arg == "--smoke-test")
-        {
-            let target = value["session"].as_u64().map(pane_id::address);
-            let tab = target.as_ref().and_then(|key| self.state.layout.tabs.iter()
-                .find(|(_, layout)| layout.window(key).is_some()).map(|(id, _)| id));
-            println!("Split request: active tab {:?}, target tab {tab:?}, target pane {target:?}", self.tab);
-        }
         let notice = match value["method"].as_str() {
             Some("window.set_title" | "chromium.set_title") => Some("Rename Pane"),
             Some("tab.set_title") => Some("Rename Tab…"),
@@ -2667,7 +2812,10 @@ impl Desktop {
             self.expect_session_reply(ticket, &value);
             ticket
         } else {
-            self.connection.client.request_async(value)?
+            let creates = value["type"] == "create";
+            let ticket = self.connection.client.request_async(value)?;
+            if creates { self.creations.push((ticket, false)); }
+            ticket
         };
         self.requests.push((ticket, notice));
         Ok(())
@@ -2713,9 +2861,8 @@ impl Desktop {
             cx.stop_propagation();
             return Ok(());
         }
-        // Commit pending preedit before Ctrl/Cmd chords (matching Godot's
-        // ime_shim.mm); navigation keys and Escape remain with the OS IME until
-        // it commits or cancels.
+        // Commit pending preedit before Ctrl/Cmd chords; navigation keys and
+        // Escape remain with the OS IME until it commits or cancels.
         if action != input::KeyAction::Release && (k.modifiers.control || k.modifiers.platform) {
             self.commit_active_preedit(window, cx);
         }
@@ -2879,15 +3026,15 @@ impl Desktop {
             cx.stop_propagation();
             return Ok(());
         }
-        // Godot's graph undo takes the platform shortcut before the panes.
+        // The graph undo takes the platform shortcut before the panes.
         if self.graph_undo_key(k, action)? {
             cx.stop_propagation();
             cx.notify();
             return Ok(());
         }
-        // The workspace graph is always editable, as in Godot: Escape cancels
-        // a wire or reroute drag. Other keys, Delete included, belong to the
-        // focused pane; reroutes are removed from their right-click menu.
+        // The workspace graph is always editable: Escape cancels a wire or
+        // reroute drag. Other keys, Delete included, belong to the focused
+        // pane; reroutes are removed from their right-click menu.
         if action == input::KeyAction::Press && (self.graph.drag.is_some() || self.graph.cut.is_some()) && k.key == "escape" {
             self.graph.drag = None;
             self.graph.cut = None;
@@ -3088,14 +3235,13 @@ impl Desktop {
             return Ok(());
         };
         // The native input method owns printable presses, unless Option-as-Alt
-        // sends terminal Alt directly without an active composition (matching
-        // Godot's ime_shim.mm). Kitty key reports still need their physical key
-        // identity when the terminal requests it, except while an input method
-        // composes or for non-ASCII committed text (e.g. Android Hangul
-        // syllables): like Godot, those must reach replace_text_in_range as
-        // UTF-8 instead of Kitty CSI-u encoding.
-        // Candidate selection and editing keys can have no character at all.
-        // The OS still needs the physical event while it owns marked text.
+        // sends terminal Alt directly without an active composition. Kitty key
+        // reports still need their physical key identity when the terminal
+        // requests it, except while an input method composes or for non-ASCII
+        // committed text (e.g. Android Hangul syllables):, those must reach
+        // replace_text_in_range as UTF-8 instead of Kitty CSI-u encoding.
+        // Candidate selection and editing keys can have no character at all. The
+        // OS still needs the physical event while it owns marked text.
         if action != input::KeyAction::Release
             && (key_release::TerminalKey {
                 key: &k.key,
@@ -3379,12 +3525,32 @@ impl Desktop {
     }
 }
 
-/// Godot leaves the Chromium page this far inside its pane on each side
-/// (one device pixel on a 2x display, measured), so the pane edge shows as
-/// a thin dark line beside the page.
+/// Graffitty leaves the Chromium page this far inside its pane on each
+/// side (one device pixel on a 2x display, measured), so the pane edge
+/// shows as a thin dark line beside the page.
 const PAGE_INSET: f32 = 0.5;
 
 impl Desktop {
+    /// No menu, dialog or other field takes the typing instead.
+    fn terminal_takes_text(&self) -> bool {
+        !self.graph.open && !self.palette.open && !self.tab_menu.open
+            && self.pending_close.is_none() && self.editor.is_none()
+    }
+
+    /// Sends typed and composed text to the focused terminal.
+    fn terminal_input(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (focus, entity) = (self.focus.clone(), cx.entity());
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let input = ElementInputHandler::new(bounds, entity).kind(gpui::TextInputKind::Terminal);
+                window.handle_input(&focus, input, cx)
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+
     /// This window's tab bar height: none while a landscape keyboard leaves
     /// too little room (AndroidKeyboardInsets.update_inset's compact chrome).
     /// The window height the workspace doesn't get: the tab bar above, and
@@ -3492,6 +3658,11 @@ impl TransferClose {
             _ => None,
         }
     }
+}
+
+/// The session a `ready` or `session_switched` message says this client created.
+fn fresh_session(message: &Value) -> Option<String> {
+    message["workspace"].as_str().filter(|_| message["created"] == true).map(str::to_owned)
 }
 
 #[derive(Clone)]
@@ -3756,12 +3927,6 @@ impl Render for Desktop {
         if self.fit_motion.as_ref().is_some_and(|m| m.finished()) {
             self.finish_strip_motion();
             self.fit_motion = None;
-            #[cfg(all(debug_assertions, target_os = "macos"))]
-            if std::env::var_os("GRAFFITTY_TEST_INDICATORS").is_some()
-                && let Some(dir) = std::env::var_os("GRAFFITTY_TEST_EVIDENCE")
-            {
-                std::fs::write(PathBuf::from(dir).join("first-fit.ready"), []).unwrap();
-            }
         }
         let pushing = self.advance_drag_physics() | self.edge_pan(window) | self.advance_pane_settle();
         let growing = self.typing_pane.advance(self.tab, self.pane, &self.settings.settings, std::time::Instant::now());
@@ -3784,8 +3949,9 @@ impl Render for Desktop {
                 None => { self.glide = None; false }
             }
         };
+        let carrying = self.flat_lens.advance_carry(frame_clock, waiting_departure);
         let shared_move = self.advance_shared_move();
-        if typing_animation || self.fit_motion.is_some() || pushing || wheeling || shared_move || gliding {
+        if carrying || typing_animation || self.fit_motion.is_some() || pushing || wheeling || shared_move || gliding {
             window.request_animation_frame();
         }
         for image in self.retired_previews.drain(..) {
@@ -3818,8 +3984,8 @@ impl Render for Desktop {
             f32::from(window.viewport_size().height) - self.chrome_height(),
         );
         // Cmd+B slides the docks and status bar over the stretched final
-        // workspace, as Godot's DockVisibilityTransition, holding the frame
-        // on screen until the workspace has reflowed.
+        // workspace, holding the frame on screen until the workspace has
+        // reflowed.
         let shown = self.docks.shown_insets(
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height) - self.chrome_height(),
@@ -4019,10 +4185,10 @@ impl Render for Desktop {
         if held_waits {
             window.request_animation_frame();
         }
-        // Godot mounts the Chromium links above the graph layer that paints
-        // the selection glow, so they go in after the indicators below.
-        // During Push/Pull, wires, ownership links, sockets and status strips
-        // draw inside each tab's own transition layer (TabTransition2D.build).
+        // Graffitty mounts the Chromium links above the graph layer that paints
+        // the selection glow, so they go in after the indicators below. During
+        // Push/Pull, wires, ownership links, sockets and status strips draw
+        // inside each tab's own transition layer (TabTransition2D.build).
         let mut ownership_links = (!layered_transition)
             .then(|| {
                 let area = live_area?;
@@ -4031,7 +4197,7 @@ impl Render for Desktop {
             })
             .flatten();
         let graph_editable = self.graph_editable(window);
-        let port_alpha = self.port_fade.sample(self.fit_motion.as_ref(), graph_editable);
+        let handle_alpha = self.handle_fade.sample(self.fit_motion.as_ref(), graph_editable);
         let mut live_diagram = None;
         // Pulses age only when this frame ticks the flow (macOS fallback).
         #[cfg(target_os = "macos")]
@@ -4039,7 +4205,7 @@ impl Render for Desktop {
         if let Some(tab) = self.tab.filter(|id| self.state.layout.tabs.contains_key(id))
             // A rejected delivery can outlive the last wire on the canvas.
             && self.connection.client.graph().is_some_and(|g| {
-                (port_alpha > 0. && !g.nodes.is_empty()) || !g.edges.is_empty() || !self.graph.live.flow.pulses.is_empty()
+                !g.nodes.is_empty() || !g.edges.is_empty() || !self.graph.live.flow.pulses.is_empty()
             })
         {
             self.tick_graph_flow(window);
@@ -4118,12 +4284,13 @@ impl Render for Desktop {
         let layers_trace = tab_transition::TraceScope::frame_layers(tab_transitioning);
         for (id, old, ratio, opacity, depth_blur) in tabs.into_iter().flatten() {
             let Some(area) = (if let Some(old) = old { Some(old.area) } else { self.tab_area(id) }) else { continue };
-            // A closed tab has nothing left to draw.
-            if !self.state.layout.tabs.contains_key(&id) { continue; }
             // A leaving or fading tab: its panes, as laid out when it left.
             let leaving: Option<Rc<TransitionTab>> = old.map(|_| self.transition_tabs.get(&id).cloned().unwrap_or_default());
+            let closed = leaving.as_ref().and_then(|tab| tab.closed.as_ref());
+            // A tab that closed earlier has nothing left to draw.
+            if closed.is_none() && !self.state.layout.tabs.contains_key(&id) { continue; }
             // Its status strips where they were, showing what they show now.
-            let leaving_strips = old.map(|old| self.transition_strips(&old.strip_layout));
+            let leaving_strips = old.map(|old| closed.map_or_else(|| self.transition_strips(&old.strip_layout), |closed| closed.strips.clone()));
             let mut layer = div().absolute().size_full();
             // Fly Away's arriving graph, sharp beneath the blurred tab layer.
             let mut sharp_graph: Option<AnyElement> = None;
@@ -4175,16 +4342,7 @@ impl Render for Desktop {
             } else {
                 projection
             };
-            #[cfg(debug_assertions)]
-            if std::env::var_os("GRAFFITTY_TEST_BORDER_FRAMES").is_some() {
-                let panes: BTreeMap<_, _> = self.pane_rects.iter().map(|(id, rect)| {
-                    let [x, y, w, h] = *rect;
-                    (id, json!({"logical":rect, "projected":[ox+(x-area[0])*scale, self.tab_bar_height()+oy+(y-area[1])*scale, w*scale,h*scale]}))
-                }).collect();
-                let dir = PathBuf::from(std::env::var_os("GRAFFITTY_TEST_EVIDENCE").unwrap());
-                std::fs::write(dir.join("paint-geometry.json"), json!({"area":area,"scale":scale,"origin":[ox,oy],"panes":panes,"focused":self.pane}).to_string()).unwrap();
-            }
-            let layout = &self.state.layout.tabs[&id];
+            let layout = closed.map_or_else(|| &self.state.layout.tabs[&id], |closed| &closed.layout);
             let [tile_x, tile_y, tile_w, tile_h] = layout.inner_area(area);
             let pane_borders = |tiled: bool, [x, y, w, h]: [f32; 4]| [
                 !tiled || x > tile_x + 0.01,
@@ -4203,10 +4361,10 @@ impl Render for Desktop {
             let intentional = self.base_projection(window, area);
             let main = self.fit_projection(window, area, framing::FrameMode::Main);
             if old.is_none() { self.zoomed_out.set(graffitty_scene_core::main_detent::zoomed_out(intentional.0, main.0)); }
-            // Godot's title_navigation_scale: the title keeps its screen size
-            // through navigation, fits and Cmd+B; only typing magnifies it. A
-            // departing tab keeps its original deliberate zoom so its header
-            // scales proportionally with the Push/Pull dolly instead of cancelling it.
+            // title_navigation_scale: the title keeps its screen size through
+            // navigation, fits and Cmd+B; only typing magnifies it. A departing tab
+            // keeps its original deliberate zoom so its header scales proportionally
+            // with the Push/Pull dolly instead of cancelling it.
             let navigation_zoom = if let Some(old) = old { old.navigation_zoom } else { self.deliberate_scale(window, area) }.max(0.01);
             let header_scale = pane_header::header_scale(scale, navigation_zoom);
             let show_indicators = old.map_or_else(|| graffitty_workspace_core::navigation::main_boundary_visible(
@@ -4232,8 +4390,8 @@ impl Render for Desktop {
                     .filter(|_| self.tab == Some(id) && live_area == Some(area) && live_projection == Some(projection));
                 match drawn {
                     _ if graph_kept => {}
-                    Some(drawn) => self.painted_graph = self.graph_transition_snapshot_of(window, id, area, projection, port_alpha, drawn),
-                    None => self.painted_graph = self.graph_transition_snapshot(window, id, area, projection, port_alpha),
+                    Some(drawn) => self.painted_graph = self.graph_transition_snapshot_of(window, id, area, projection, drawn),
+                    None => self.painted_graph = self.graph_transition_snapshot(window, id, area, projection),
                 }
                 if active_flight.is_some_and(session_transition::FlightFrame::landing_chrome)
                     && let Some(active) = self.session_flight.as_mut()
@@ -4246,12 +4404,6 @@ impl Render for Desktop {
             let mut raised_glow = None;
             let focus = old.map_or(self.pane, |old| old.focused);
             let focus_rects = leaving.as_ref().map_or(&self.pane_rects, |tab| &tab.rects);
-            #[cfg(debug_assertions)]
-            let show_indicators = show_indicators && std::env::var("GRAFFITTY_TEST_CORNER_LAYER").as_deref() != Ok("card");
-            #[cfg(debug_assertions)]
-            if std::env::var("GRAFFITTY_TEST_CORNER_LAYER").as_deref() == Ok("border") {
-                strips.clear();
-            }
             let sheet_origin = [ox - area[0] * scale, self.tab_bar_height() + oy - area[1] * scale];
             let mut workspace = mod_panel::Workspace::new(window, scale, sheet_origin, self.tab_bar_height());
             if old.is_none() {
@@ -4271,9 +4423,9 @@ impl Render for Desktop {
                 borders,
                 oversampling: workspace.oversampling(),
             };
-            // Godot's outlined_panes: while editing the graph, a Shift-click
-            // selection (panes or reroutes) is outlined instead of the focus.
-            let graph_selection = (show_indicators && port_alpha > 0.)
+            // outlined_panes: while editing the graph, a Shift-click selection
+            // (panes or reroutes) is outlined instead of the focus.
+            let graph_selection = (show_indicators && handle_alpha > 0.)
                 .then(|| self.graph.selected_reroutes.as_ref())
                 .flatten()
                 .filter(|(tab, _)| Some(*tab) == self.tab)
@@ -4306,7 +4458,7 @@ impl Render for Desktop {
                     let key = pane_id::address(id);
                     let rect = *focus_rects.get(&key)?;
                     let tiled = layout.enabled && layout.window(&key).is_some_and(|w| w.in_main());
-                    // Godot outlines the pane where it is drawn, magnified by
+                    // Graffitty outlines the pane where it is drawn, magnified by
                     // the typing zoom included.
                     let (visual, factor) = if old.is_none() {
                         self.displayed_pose(&key, rect, area)
@@ -4314,11 +4466,7 @@ impl Render for Desktop {
                     Some(panel_surface(visual, pane_borders(tiled, rect), factor))
                 });
                 let mask_strips = leaving_strips.as_ref().unwrap_or(&strips);
-                let masks = if std::env::var_os("GRAFFITTY_TEST_STRIP_EDGE").is_some() {
-                    Vec::new()
-                } else {
-                    self.strip_masks(mask_strips)
-                };
+                let masks = self.strip_masks(mask_strips);
                 indicators.push(framing::sheet_indicators(
                     [ox, oy, area[2] * scale, area[3] * scale],
                     selected.map(|panel| panel.rect),
@@ -4430,8 +4578,9 @@ impl Render for Desktop {
             if layered_transition {
                 let snap = old.map_or(&self.painted_graph, |old| &old.graph);
                 if active_flight.is_some() {
-                    // Fly Away blurs the arriving panes only; Godot fades its graph
-                    // layers without blur. Zoom the vectors instead of the texture.
+                    // Fly Away blurs the arriving panes only; Graffitty fades its
+                    // graph layers without blur. Zoom the vectors instead of the
+                    // texture.
                     if let Some(zoom) = sharp.filter(|zoom| !graph_empty && zoom.opacity > 0.) {
                         let snap = Rc::new(if ratio == 1. {
                             snap.zoomed(center, zoom.ratio)
@@ -4483,7 +4632,7 @@ impl Render for Desktop {
             // cannot cover the wire on the first live frame.
             if old.is_none() {
                 if let Some(diagram) = &live_diagram {
-                    layer = layer.child(self.graph_wires(diagram.clone(), port_alpha));
+                    layer = layer.child(self.graph_wires(diagram.clone()));
                 }
                 if let Some(links) = ownership_links.take() {
                     layer = layer.child(links);
@@ -4498,13 +4647,8 @@ impl Render for Desktop {
             let expanded = if old.is_none() { self.expansion.raised() } else { layout.expanded_tile().and_then(pane_id::parse) };
             let typing = old.is_none().then(|| self.typing_pane.raised()).flatten();
             // A moved Expand draws the sheet it leaves under the new one.
-            let raised = match moving.or(expanded).or(typing) {
-                Some(id) if moving.is_none() && expanded == Some(id) && old.is_none() => self.expansion.sheets(),
-                id => id.into_iter().collect(),
-            };
-            let carried = self.geometry.as_ref().and_then(|drag| drag.carried_pane(self.tab))
-                .or(self.arriving.as_ref().map(|arriving| arriving.pane))
-                .filter(|id| old.is_none() && !self.subscribed.contains(&SessionId(*id)));
+            let raised = if old.is_none() { self.raised_panes() } else { moving.or(expanded).into_iter().collect() };
+            let carried = if old.is_none() { self.carried_panes() } else { Vec::new() };
             // Pane headers, in the same world pixels as the panes: divider
             // grips leave their title and buttons to click and drag.
             let carried_out = old.is_none().then(|| pane_drag::window_drop::is_carried_out(window, cx)).flatten();
@@ -4512,7 +4656,7 @@ impl Render for Desktop {
             let viewport = window.viewport_size();
             let camera = graffitty_workspace_renderer::Camera {
                 offset: [ox, oy], area: [area[0], area[1]], scale, top: self.tab_bar_height(),
-                viewport: (old.is_none() && active_flight.is_none() && departure.is_none() && carried.is_none())
+                viewport: (old.is_none() && active_flight.is_none() && departure.is_none() && carried.is_empty())
                     .then_some([viewport.width.into(), viewport.height.into()]),
                 radius: self.pane_radius,
             };
@@ -4546,6 +4690,8 @@ impl Render for Desktop {
                 layer = div().absolute().size_full().occlude();
             }
             let mut behind = Vec::<AnyElement>::new();
+            // Header buttons of the panes drawn so far, in window pixels.
+            let mut lower_buttons = Vec::<[f32; 4]>::new();
             let flight_center = center;
             let center = if self.terminal_world().has_3d_wall() && active_flight.is_some() {
                 center
@@ -4595,7 +4741,8 @@ impl Render for Desktop {
                 let scale = projection.scale;
                 let header_scale = header_scale * factor;
                 let sheet_origin = projection.sheet_origin;
-                let meta = pane_drag::pane_meta(&self.metadata, self.geometry.as_ref(), self.arriving.as_ref(), id);
+                let meta = closed.and_then(|closed| closed.metadata.get(&id)).unwrap_or_else(||
+                    pane_drag::pane_meta(&self.metadata, self.geometry.as_ref(), self.arriving.as_ref(), id));
                 let focused = old.is_none() && self.pane == Some(id);
                 // A leaving tab's headers look as they did before the switch.
                 let header_focused = old.map_or(self.pane, |old| old.focused) == Some(id);
@@ -4657,7 +4804,7 @@ impl Render for Desktop {
                 } else {
                     let paint = |text: SharedString, x: f32, width: f32, inset: f32| {
                         let origin = [title_origin[0] + x, title_origin[1]];
-                        workspace.title(window, origin, text.clone(), width, header_scale, id == 2)
+                        workspace.title(window, origin, text.clone(), width, header_scale)
                             .unwrap_or_else(|| pane_header::title_text(window, text, scale, header_scale, x - inset))
                     };
                     let line_width = (wide + 2. * navigation_zoom) * header_scale;
@@ -4698,6 +4845,8 @@ impl Render for Desktop {
                         cx.listener(move |ui, _, window, cx| {
                             ui.click_pane(id, cx);
                             ui.focus.focus(window, cx);
+                            // A pane behind this one must not take the focus.
+                            cx.stop_propagation();
                             cx.notify();
                         }),
                     )
@@ -4726,7 +4875,7 @@ impl Render for Desktop {
                         if !matches!((button,action),(4,"scroll_up")|(5,"scroll_down")) {
                             let action=action.to_owned();
                             ui.pane=Some(id);
-                            let result=ui.run_mouse_binding(id,&action,cx);
+                            let result=ui.run_wheel_binding(id,&action,event.delta,cx);
                             ui.result(result,cx);
                             cx.stop_propagation();
                             cx.notify();
@@ -4761,10 +4910,11 @@ impl Render for Desktop {
                 // Kept content draws with the images, caret and scroll taken
                 // with it, never the live terminal's resized grid (`frame_view`).
                 let held_view = held.map(|(frame, _)| self.frame_views.of(id, frame).unwrap_or_default());
-                if let Some(frame) = held.map(|(frame, _)| frame)
+                let drawn = held.map(|(frame, _)| frame)
                     .or_else(|| self.frames.get(&id))
                     .or_else(|| self.tab_previews.get(&id))
-                    .or_else(|| pane_drag::carried_frame(self.geometry.as_ref(), self.arriving.as_ref(), id)) {
+                    .or_else(|| pane_drag::carried_frame(self.geometry.as_ref(), self.arriving.as_ref(), id));
+                if let Some(frame) = drawn {
                     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
                     if opacity.is_some() && active_flight.is_none() {
                         let live = self.frames.get(&id).is_some_and(|f| Rc::ptr_eq(f, frame));
@@ -4784,15 +4934,7 @@ impl Render for Desktop {
                     // Server insets start at the outer pane edge. GPUI positions
                     // absolute children inside the border.
                     let layout_inset = |i: usize| inset(i) - px(if borders[i] { 1. } else { 0. });
-                    if focused
-                        && !self.graph.open
-                        && !self.palette.open
-                        && !self.tab_menu.open
-                        && self.pending_close.is_none()
-                        && self.editor.is_none()
-                    {
-                        let focus = self.focus.clone();
-                        let entity = cx.entity();
+                    if focused && self.terminal_takes_text() {
                         // Claude Code and other TUIs hide the terminal cursor:
                         // compose where it is anyway, as the sparks do.
                         let [col, row] = caret.unwrap_or_default().map(f32::from);
@@ -4807,25 +4949,6 @@ impl Render for Desktop {
                             ),
                             size(px(cell[0] * scale), px(cell[1] * scale)),
                         ));
-                        let input = canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, cx| {
-                                window.handle_input(
-                                    &focus,
-                                    ElementInputHandler::new(bounds, entity)
-                                        .kind(gpui::TextInputKind::Terminal),
-                                    cx,
-                                )
-                            },
-                        )
-                        .absolute()
-                        .size_full();
-                        // The arriving terminal accepts text while its live layer is hidden.
-                        if active_flight.is_some_and(|frame| !frame.show_live) {
-                            world = world.child(input);
-                        } else {
-                            pane = pane.child(input);
-                        }
                     }
                     let origin = point(
                         px(ox + (x - area[0]) * scale) + inset(0),
@@ -4844,15 +4967,12 @@ impl Render for Desktop {
                     {
                         capture.surface = surface;
                     }
-                    if cx.has_global::<smoke::LinkProbe>() && focused {
-                        cx.global_mut::<smoke::LinkProbe>().surface = Some(surface);
-                    }
                     if focused && old.is_none() {
                         self.touch_selection.surface = Some(surface);
                     }
                     let mut fx = if focused {
-                        // Godot projects the wave around the full sheet in canvas coordinates.
-                        // Dock and tab insets reserve space inside that sheet.
+                        // Graffitty projects the wave around the full sheet in canvas
+                        // coordinates. Dock and tab insets reserve space inside that sheet.
                         let viewport = window.viewport_size();
                         let sheet_rect = [
                             -x - f32::from(inset(0)) / scale,
@@ -4876,7 +4996,7 @@ impl Render for Desktop {
                     if fx.active || bell_tint.is_some() {
                         window.request_animation_frame();
                     }
-                    // Godot's terminal blink: the focused cursor and SGR 5 text.
+                    // The terminal blink: the focused cursor and SGR 5 text.
                     let (mut look, period) = terminal::Look::new(self.settings.settings.terminal.as_ref());
                     // Flat 3D decodes the capture as a single ink texture.
                     look.linear_dim = !self.terminal_world().has_3d_wall();
@@ -4917,12 +5037,8 @@ impl Render for Desktop {
                             (f32::from(vp.height) - self.chrome_height()).max(1.),
                         )
                         .max(Vec2::ONE);
-                        let tilt = self.adaptive.tilt();
-                        let zoom = self.adaptive.zoom();
-                        let frame = self
-                            .adaptive
-                            .wall_frame(canvas_size, dock_shift)
-                            .unwrap_or_else(|| flat_world::lean_frame_shifted(canvas_size, tilt, dock_shift));
+                        let flat_world::WallPose { tilt, zoom, frame, .. } = self.wall_pose(canvas_size, dock_shift);
+                        let frame = frame.unwrap_or_else(|| flat_world::lean_frame_shifted(canvas_size, tilt, dock_shift));
                         let (extent, _) = flat_world::wall_extent(canvas_size);
                         let grid_canvas = Vec2::new(
                             f32::from(origin.x),
@@ -5024,8 +5140,8 @@ impl Render for Desktop {
                         ));
                     }
                 } else if id >= pane_id::CHROMIUM_BASE {
-                    // Godot draws the chrome across the whole pane, over the
-                    // 1 pt seam border a tiled neighbour adds.
+                    // Graffitty draws the chrome across the whole pane, over the 1
+                    // pt seam border a tiled neighbour adds.
                     let chrome_width = w * scale;
                     if !presenting {
                         pane = pane.child(div().h(px(pane_header::HEIGHT * scale))).child(
@@ -5087,6 +5203,9 @@ impl Render for Desktop {
                         scale,
                         cx,
                     ).child(self.touch_page_surface()));
+                    if !presenting {
+                        pane = pane.children(self.browser_info_line(id, chrome, w * scale, scale, window));
+                    }
                     if let Some(find) = self.find_bar(id, chrome, w * scale, scale, window, cx) {
                         pane = pane.child(find);
                     }
@@ -5113,8 +5232,7 @@ impl Render for Desktop {
                 }
                 // Zoomed out, the title keeps its screen size and covers terminal
                 // rows: they show at half strength under it, so the title reads
-                // over them (Godot's WorkspacePane.set_title_inset and
-                // title_ink_coverage, title_content_alpha 0.5).
+                // over them.
                 if id < pane_id::CHROMIUM_BASE {
                     if band > body_top {
                         let border = if borders[1] { 1. } else { 0. };
@@ -5128,7 +5246,7 @@ impl Render for Desktop {
                                 .bg(Rgba { a: 0.5, ..self.pane_fill }),
                         );
                     }
-                    // Godot's WorkspacePane: the progress bar sits under the title's cut.
+                    // WorkspacePane: the progress bar sits under the title's cut.
                     let border = if borders[1] { 1. } else { 0. };
                     if let Some(bar) = self.mirrors.get(&id)
                         .and_then(|m| title::progress_bar(&m.progress, band.max(body_top) - border, w * scale, scale, window))
@@ -5139,7 +5257,7 @@ impl Render for Desktop {
                 // The projected header can overlap terminal rows in Overview. Give its
                 // visible controls the hit priority they have in the reference frontend.
                 // WorkspacePane._edge_at: a header button is never a resize edge.
-                let button_holes: Vec<[f32; 4]> = if presenting {
+                let mut button_holes: Vec<[f32; 4]> = if presenting {
                     Vec::new()
                 } else {
                     header_layout
@@ -5183,15 +5301,6 @@ impl Render for Desktop {
                     self.mod_panels.borrow().header_display_scale.set(window.scale_factor());
                     pane = pane.child(self.pane_header(id, &key, title_ink, header_layout, scale, header_scale, header_left, borders, cx));
                 }
-                #[cfg(all(debug_assertions, target_os = "macos"))]
-                if smoke::drop_frame_directory().is_some() {
-                    // Tag the painted pane edges so the fixture can recover bounds
-                    // and drag phase from each drawable that reaches the display.
-                    let phase = if self.geometry.is_some() { 1 } else if self.pending_drop.is_some() { 2 } else { 0 };
-                    let color = 0x1de800 | (phase << 8) | (id as u32 & 255);
-                    pane = pane.child(div().absolute().size_full().border_2().border_color(rgb(color)));
-                    window.request_animation_frame();
-                }
                 // TerminalWorld._build_ink_view: the glass behind a translucent pane.
                 let glass = [ox + (x - area[0]) * scale, oy + (y - area[1]) * scale, w * scale, h * scale];
                 if landing.is_some() && !landing_sheet && !covered { continue; }
@@ -5231,9 +5340,17 @@ impl Render for Desktop {
                     if let Some(panel) = panel { layer = layer.child(panel.paint(workspace, self.terminal_world())); }
                     layer = layer.child(pane);
                 }
-                // Godot resizes a floating pane from every edge; touch reaches outside it.
+                // Graffitty resizes a floating pane from every edge; touch reaches outside
+                // it.
+                let (left, top) = (ox + (x - area[0]) * scale, oy + (y - area[1]) * scale);
+                let own_buttons = button_holes.len();
                 if !tiled && old.is_none() {
-                    let (left, top) = (ox + (x - area[0]) * scale, oy + (y - area[1]) * scale);
+                    // The bands reach past the pane, but not over a button
+                    // another pane still shows there.
+                    let body = [left, top, w * scale, h * scale];
+                    button_holes.extend(lower_buttons.iter()
+                        .flat_map(|&button| pane_drag::carve(button, &[body]))
+                        .map(|[bx, by, bw, bh]| [bx - left, by - top, bw, bh]));
                     let mut pieces = pane_drag::band_pieces([left, top], [w * scale, h * scale], scale, self.touch.enabled,
                         self.resize_glow(id, scale, window), &button_holes);
                     if presenting {
@@ -5250,6 +5367,7 @@ impl Render for Desktop {
                         layer = layer.child(self.resize_band_element(pieces, key.clone(), scale, cx));
                     }
                 }
+                lower_buttons.extend(button_holes[..own_buttons].iter().map(|&[bx, by, bw, bh]| [left + bx, top + by, bw, bh]));
                 #[cfg(native_metal)]
                 if blur_radius > 0.45 {
                     layer = layer.child(sheet_rect(visual)
@@ -5304,9 +5422,9 @@ impl Render for Desktop {
                     ));
                 }
             }
-            // Godot cross-fades the tabs: the departing one at 1 - phase, the
-            // arriving one at phase. Each component fades live with its tab;
-            // the window background stays visible.
+            // Graffitty cross-fades the tabs: the departing one at 1 - phase,
+            // the arriving one at phase. Each component fades live with its
+            // tab; the window background stays visible.
             let layer = match opacity {
                 Some(alpha) if alpha <= 0. => div(),
                 Some(alpha) => layer.opacity(alpha),
@@ -5406,8 +5524,8 @@ impl Render for Desktop {
             }
         }
         drop(layers_trace);
-        // Live carried panes from another window (`LivePaneDrag.gd`), clipped
-        // to this canvas and drawn beneath `window_drop::hint` tiling outlines.
+        // Live carried panes from another window, clipped to this canvas and
+        // drawn beneath `window_drop::hint` tiling outlines.
         if let (Some(area), Some(proj)) = (live_area, live_projection)
             && let Some(carried) = self.live_carried_panes(area, proj, window, cx)
         {
@@ -5438,8 +5556,8 @@ impl Render for Desktop {
         {
             world = world.child(self.pane_strips(window, area, proj, strips, cx));
         }
-        if port_alpha > 0. && let Some(diagram) = &live_diagram {
-            world = world.child(self.graph_handles(diagram, port_alpha));
+        if handle_alpha > 0. && let Some(diagram) = &live_diagram {
+            world = world.child(self.graph_handles(diagram, handle_alpha));
         }
         if graph_editable && let Some(diagram) = live_diagram {
             world = world.child(self.graph_diagram(window, diagram, cx));
@@ -5688,12 +5806,23 @@ impl Render for Desktop {
             }
             .any(),
         );
+        // On the window, not on the pane: a tab animation, a pane without its
+        // first picture or a reconnect can skip the pane for a frame, and one
+        // frame without a text input closes a phone's keyboard.
+        self.terminal_typing = self.tab.is_some()
+            || self.terminal_typing && self.remote_url.is_some()
+                && (self.reconnecting || !self.workspace_topology_ready && !self.messages.server_lost());
+        let terminal_input = (self.terminal_typing && self.terminal_takes_text()
+            && self.pane.is_none_or(|id| id < pane_id::CHROMIUM_BASE))
+            .then(|| self.terminal_input(cx));
         let desktop = div()
             .when(terminal_context, |root| root.key_context("Terminal"))
             .size_full()
             .flex()
             .flex_col()
             .child(framing::activity_listener(cx.weak_entity()))
+            // First, so a focused page or field registered later wins.
+            .children(terminal_input)
             .capture_key_down(cx.listener(|ui, e: &KeyDownEvent, _, cx| {
                 if !e.is_held {
                     ui.note_main_activity(true, cx);
@@ -5712,7 +5841,6 @@ impl Render for Desktop {
             .child(pane_drag::capture(cx))
             .child(dock::capture(cx))
             .child(pointer::capture(cx))
-            .children(pane_drag::window_drop::hint(window, cx))
             // TerminalHost._files_dropped: a drop anywhere in the window.
             .on_drop(cx.listener(|ui, paths: &ExternalPaths, _, cx| ui.drop_files(paths.paths().to_vec(), cx)))
             .track_focus(&self.focus)
@@ -5759,6 +5887,8 @@ impl Render for Desktop {
                 root.child(remote_swipe::slid(swipe, bar))
             })
             .child(remote_swipe::slid(swipe, body))
+            // Over the panes: beneath them the drop outlines would not show.
+            .children(pane_drag::window_drop::hint(window, cx))
             // Dialog backdrops must occlude both the floating buttons and their raw hitboxes.
             .when(self.touch.enabled || touch::DESKTOP_MENU || self.dictation.shown() || self.touch.status_mic_held(), |root| {
                 root.child(remote_swipe::slid(self.page_offset(), self.touch_layer(window, cx)))
@@ -5850,7 +5980,7 @@ fn local_launch() -> Result<Launch> {
 }
 
 /// The `gft` CLI beside the app (or `tools\gft.exe` on Windows), or
-/// `GRAFFITTY_BIN` (Godot's executables.cli).
+/// `GRAFFITTY_BIN`.
 fn cli_binary() -> Result<PathBuf> {
     Ok(match std::env::var_os("GRAFFITTY_BIN") {
         Some(path) => PathBuf::from(path),
@@ -5885,6 +6015,8 @@ fn application() -> Application {
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(any(target_os = "macos", windows), feature = "e2e"))]
+    e2e::install();
     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
     if std::env::args().nth(1).as_deref() == Some("--bench-terminal") {
         return terminal_bench::run();
@@ -5904,7 +6036,7 @@ fn main() -> Result<()> {
         Ok(configuration) => configuration,
         Err(error) => {
             eprintln!("Configuration error: {error}");
-            std::process::exit(2);
+            app_log::exit(2);
         }
     };
     // This launch's `--no-fx` and `--plugin=` apply to its own window only.
@@ -5920,19 +6052,18 @@ fn main() -> Result<()> {
         Ok(plan) => plan,
         Err(error) => {
             eprintln!("{error}");
-            std::process::exit(1);
+            app_log::exit(1);
         }
     };
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let recording = record_plan.is_some();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let recording = false;
-    let smoke = std::env::args().any(|a| a == "--smoke-test");
-    let isolated = smoke || recording || std::env::args().skip(1).any(|arg| arg == "--isolated");
+    let isolated = recording || std::env::args().skip(1).any(|arg| arg == "--isolated");
     launch::validate_attach(&args)?;
     let handover_failure = match if isolated { app_socket::Handover::Run } else { app_socket::hand_over(&args) } {
         app_socket::Handover::Run => None,
-        app_socket::Handover::Exit(code) => std::process::exit(code),
+        app_socket::Handover::Exit(code) => app_log::exit(code),
         app_socket::Handover::Alone(reason) => Some(reason),
     };
     #[cfg(not(target_os = "windows"))]
@@ -5945,7 +6076,7 @@ fn main() -> Result<()> {
     let launch_failed = startup_failed.clone();
     let app = application().with_assets(dock::Icons);
     #[cfg(target_os = "macos")]
-    if !smoke {
+    {
         let reopen_settings = app_settings.clone();
         app.on_reopen(move |cx| app_socket::reopen_desktop(&reopen_settings, cx));
     }
@@ -6019,8 +6150,8 @@ fn main() -> Result<()> {
         if isolated {
             cx.set_global(placement::Isolated);
         }
-        if smoke {
-            // Native menus run a modal loop the fixtures cannot click.
+        if cfg!(feature = "e2e") {
+            // Native menus run a modal loop the cases cannot click.
             cx.set_global(context_menu::InAppMenus);
         }
         agent_sounds::install(settings.settings.sounds.clone().unwrap_or_default(), &config_file, cx);
@@ -6049,7 +6180,7 @@ fn main() -> Result<()> {
                     app_socket::release();
                     eprintln!("{message}");
                     let _ = std::io::Write::flush(&mut std::io::stderr());
-                    std::process::exit(1);
+                    app_log::exit(1);
                 }
             }
         };
@@ -6089,19 +6220,19 @@ fn main() -> Result<()> {
             let _ = handle.update(cx, |ui, _, cx| ui.post_handover_failure(reason, cx));
         }
         // TerminalApplication._open_startup_servers and TerminalHost's `--chromium`.
-        if !smoke {
-            match remote_launch::requested(&args).then(|| remote_launch::prepare(&args)) {
-                Some(Some(prepared)) => {
-                    remote_launch::present_with(handle, prepared, servers::prompt_code_required, cx)
-                }
-                Some(None) => eprintln!("Cannot read remote connection settings"),
-                None => {}
+        match remote_launch::requested(&args).then(|| remote_launch::prepare(&args)) {
+            Some(Some(prepared)) => {
+                remote_launch::present_with(handle, prepared, servers::prompt_code_required, cx)
             }
-            if args.iter().any(|arg| arg == "--chromium") {
-                launch::open_chromium(handle, cx);
-            }
+            Some(None) => eprintln!("Cannot read remote connection settings"),
+            None => {}
+        }
+        if args.iter().any(|arg| arg == "--chromium") {
+            launch::open_chromium(handle, cx);
         }
         checkpoints::install(&choice, cx);
+        #[cfg(all(any(target_os = "macos", windows), feature = "e2e"))]
+        e2e::serve(cx);
         #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
         if cx.has_global::<terminal_bench::WorkspaceTrial>() {
             if args.iter().any(|arg| arg == "--bench-fly-away-order") {
@@ -6118,22 +6249,10 @@ fn main() -> Result<()> {
             return;
         }
         cx.activate(true);
-        if std::env::args().any(|arg| arg == "--visual-fixture") {
-            smoke::visual_fixture(handle, cx);
-        }
-        if smoke && std::env::args().any(|arg| arg == "--test-display-hotplug") {
-            smoke::hotplug(handle, cx);
-        } else if smoke && std::env::args().any(|arg| arg == "--test-display-disconnect") {
-            smoke::physical_disconnect(handle, cx);
-        } else if smoke && std::env::args().any(|a|matches!(a.as_str(), "--test-checkpoint-menu" | "--test-checkpoint-relaunch" | "--test-checkpoint-save-error")) {
-            checkpoints::smoke::run(handle,std::env::args().any(|a|a=="--test-checkpoint-relaunch"),cx);
-        } else if smoke {
-            smoke::verify(handle, cx);
-        }
     });
     #[cfg(target_os = "windows")]
     if startup_failed.load(std::sync::atomic::Ordering::Relaxed) {
-        std::process::exit(1);
+        app_log::exit(1);
     }
     Ok(())
 }
@@ -6269,7 +6388,7 @@ fn world_background(
     }
 }
 
-/// Match Godot's Android canvas over white before the glass samples it.
+/// Match the Android canvas over white before the glass samples it.
 /// Keep transparent worlds and wallpaper layers clear.
 fn android_world_fill(mut fill: Rgba) -> Rgba {
     if fill.a > 0. && fill.a < 1. {
@@ -6630,7 +6749,7 @@ mod android_color_tests {
     use serde_json::json;
 
     #[test]
-    fn android_world_matches_godot_under_glass() {
+    fn android_world_matches_reference_under_glass() {
         let background = serde_json::from_value(json!({"color":"#3b4452","alpha":0.85})).unwrap();
         let fill = android_world_fill(terminal_background(&background));
         let bytes = [fill.r, fill.g, fill.b, fill.a].map(|v| (v * 255.).round() as u8);
@@ -6650,7 +6769,7 @@ fn terminal_background(background: &graffitty_client_config::config::BackgroundS
         .unwrap_or(0.85)
         .clamp(0., 1.) as f32;
     // Flat 2D encodes its premultiplied linear HDR canvas through
-    // linear_canvas_composite.gdshader. GPUI accepts straight sRGB colors.
+    // linear_canvas_composite. GPUI accepts straight sRGB colors.
     if pane_fill.a > 0. && pane_fill.a < 1. {
         let alpha = pane_fill.a;
         for channel in [&mut pane_fill.r, &mut pane_fill.g, &mut pane_fill.b] {
@@ -6671,8 +6790,7 @@ fn terminal_background(background: &graffitty_client_config::config::BackgroundS
 }
 
 /// Whether a key event commits pending terminal IME composition before
-/// shortcut and terminal-key dispatch (matching Godot's `ime_shim.mm`:
-/// Ctrl/Cmd chords, plus macOS Option-as-Alt when a terminal pane owns input).
+/// shortcut and terminal-key dispatch.
 fn commits_preedit_before_chord(
     action: input::KeyAction,
     modifiers: Modifiers,
@@ -6803,7 +6921,7 @@ fn open_restored_desktop_with_backdrop(
 }
 
 /// TerminalApplication.open_remote_server in place: `window` now presents
-/// `connection`; its previous desktop is released.
+/// `connection`; a server it showed stays connected (`background_servers`).
 fn swap_desktop(
     window: WindowHandle<Desktop>,
     connection: Connection,
@@ -7083,6 +7201,7 @@ fn desktop_window(
                 })
                 .detach();
                 cx.observe_window_bounds(window, |ui: &mut Desktop, win, cx| {
+                    if ui.background_server { return; }
                     if let Some(saved) = placement::Saved::capture(ui, win, cx) {
                         ui.placement = Some(saved);
                     }
@@ -7109,14 +7228,21 @@ fn desktop_window(
                     ui.sync_resource_subscription(cx)
                 })
                 .detach();
+                cx.observe_global::<resources::SystemUsageReaders>(|ui: &mut Desktop, cx| ui.sync_system_usage_subscription(cx))
+                    .detach();
                 let monitor_id = cx.entity_id();
                 cx.on_release(move |ui: &mut Desktop, cx| {
-                    tab_bar::live_tear::source_closed(ui.host_window, cx);
+                    cx.defer(background_servers::window_closed);
+                    // Another desktop has the window: its caches stay.
+                    let shown = !ui.background_server;
+                    if shown { tab_bar::live_tear::source_closed(ui.host_window, cx); }
                     if let Some(peer) = ui.monitor_peer.take() { peer.close(); }
-                    #[cfg(retained_ink)]
-                    terminal_cache::close_window(ui.host_window.window_id());
-                    terminal_runs::close_window(ui.host_window.window_id());
-                    session_transition::forget_painted(ui.host_window.window_id());
+                    if shown {
+                        #[cfg(retained_ink)]
+                        terminal_cache::close_window(ui.host_window.window_id());
+                        terminal_runs::close_window(ui.host_window.window_id());
+                        session_transition::forget_painted(ui.host_window.window_id());
+                    }
                     browser_tabs::retain(monitor_id, |_| false);
                     server_fonts::window_closed(monitor_id, cx);
                     notifications::window_closed(monitor_id, &ui.connection.descriptor, cx);
@@ -7139,7 +7265,7 @@ fn desktop_window(
                         cx.global_mut::<resources::Monitors>().0.remove(&monitor_id);
                     }
                     resources::notify_monitors(cx);
-                    if ui.placement.is_some()
+                    if shown && ui.placement.is_some()
                         && let Err(e) = placement::store(ui, cx, false)
                     {
                         ui.view_save_failed(&e, cx);
@@ -7192,6 +7318,7 @@ fn desktop_window(
                 })
                 .detach();
                 cx.observe_window_activation(window, |ui: &mut Desktop, win, cx| {
+                    if ui.background_server { return; }
                     // A scene back from the background redraws its released scenery.
                     #[cfg(all(target_os = "ios", feature = "world-preview", wgpu_renderer))]
                     if win.is_window_active() && ui.preview.is_some() {
@@ -7412,6 +7539,11 @@ fn desktop_window(
                         });
                     });
                 }
+                #[cfg(target_os = "macos")]
+                framing::listen_for_sidecar(window, cx);
+                #[cfg(target_os = "macos")]
+                let pinch_monitor = framing::listen_for_pinch(window, cx);
+                #[cfg(not(target_os = "macos"))]
                 framing::listen_for_pinch(window, cx);
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
@@ -7505,6 +7637,9 @@ fn desktop_window(
                     docks,
                     resource_samples: Default::default(),
                     resource_subscription: None,
+                    system_usage: Value::Null,
+                    system_usage_offered: false,
+                    system_usage_subscription: None,
                     strip_owner: cx.entity_id(),
                     host_window: window.window_handle(),
                     resource_server: String::new(),
@@ -7518,6 +7653,7 @@ fn desktop_window(
                     ssh_tunnel: None,
                     ssh_sign_in: None,
                     local_return: None,
+                    home_view: None,
                     parked_server: None,
                     session_switching: None,
                     session_status: String::new(),
@@ -7581,6 +7717,7 @@ fn desktop_window(
                     held_zooms: Default::default(),
                     reveal_tab: None,
                     created_tab: None,
+                    creations: Vec::new(),
                     key_pointer: None,
                     tab_hit_bounds: Default::default(),
                     hovered_header: None,
@@ -7613,6 +7750,7 @@ fn desktop_window(
                     wake,
                     wake_sender,
                     reconnecting: false,
+                    terminal_typing: false,
                     resume_reconnect: Rc::default(),
                     focus,
                     state: Default::default(),
@@ -7623,13 +7761,14 @@ fn desktop_window(
                     departure: None,
                     retired_tabs: Vec::new(),
                     transition_tabs: Default::default(),
+                    closed_tab: None,
                     #[cfg(target_os = "macos")]
                     animation_frame_fallback: None,
                     tab_previews: Default::default(),
                     painted_tab: None,
                     painted_indicators: false,
                     indicator_fade: Default::default(),
-                    port_fade: Default::default(),
+                    handle_fade: Default::default(),
                     painted_area: [0.; 4],
                     painted_ink: Default::default(),
                     painted_navigation_zoom: 1.,
@@ -7680,9 +7819,14 @@ fn desktop_window(
                     browser_streams: Default::default(),
                     video_viewports: Default::default(),
                     stream_background: false,
+                    background_server: false,
+                    #[cfg(target_os = "macos")]
+                    pinch_monitor,
+                    disconnecting: false,
                     pending_tab_tiling: Default::default(),
                     pending_physics: Default::default(),
                     tiling_defaults_synced: None,
+                    fresh_session: None,
                     tiling_requests: Default::default(),
                     pending_monitor_family_tab: None,
                     browser_pages: Default::default(),
@@ -7774,20 +7918,7 @@ fn desktop_window(
     };
     let handle = match into {
         Some(handle) => {
-            let mut parked = None;
-            handle.update(cx, |previous, window, cx| {
-                previous.prepare_monitor_close(cx);
-                parked = previous.connection.take_owner().or_else(|| previous.parked_server.take());
-                window.replace_root(cx, build);
-                window.refresh();
-            })?;
-            if let Some(owner) = parked {
-                let _ = handle.update(cx, |next, _, _| {
-                    if let Some(owner) = next.connection.adopt_owner(owner) {
-                        next.parked_server = Some(owner);
-                    }
-                });
-            }
+            background_servers::swap_root(handle, |window, cx| { window.replace_root(cx, build); }, cx)?;
             return Ok(handle);
         }
         None => cx.open_window(options, move |window, cx| {
@@ -7810,7 +7941,7 @@ fn desktop_window(
 /// Whether the active input source composes text (Korean, Japanese, Chinese).
 /// Where an input method composes: the search status prompt during terminal
 /// search, nothing during copy-mode navigation or Quick Select, otherwise the
-/// terminal cursor tracked even while a TUI hides it (Godot's cursor_cell).
+/// terminal cursor tracked even while a TUI hides it.
 fn composition_cursor(frame: &Frame, mirror: Option<&Mirror>) -> Option<[u16; 2]> {
     if let Some(m) = mirror {
         if m.tools.mode() == Some("search") && frame.rows > 0 && frame.columns > 0 {
@@ -7941,6 +8072,7 @@ impl Desktop {
         self.upload_input = Default::default();
         self.staged_drops.clear();
         self.requests.clear();
+        self.creations.clear();
         self.workspace_requests.clear();
         self.session_switching = None;
         self.session_status.clear();
@@ -7997,9 +8129,9 @@ impl Desktop {
         if !self.reconnecting { self.recovery_stopped(&error, cx); }
     }
 
-    /// Like Godot, re-attaches a lost server in the background: at once,
-    /// then with `reconnect_delay` backoff (250 ms doubling, at most 30 s).
-    /// A network window signs in again ([`Self::reconnect_remote`]).
+    /// Re-attaches a lost server in the background: at once, then with
+    /// `reconnect_delay` backoff (250 ms doubling, at most 30 s). A network
+    /// window signs in again ([`Self::reconnect_remote`]).
     fn reconnect(&mut self, cx: &mut Context<Self>) {
         if self.reconnecting {
             return;
@@ -8215,6 +8347,8 @@ impl Desktop {
         // The new server session starts with nothing subscribed: `select`
         // subscribes the shown panes again, and pages offer GPU frames again.
         self.resource_subscription = None;
+        self.system_usage_subscription = None;
+        self.system_usage = Value::Null;
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.gpu.forget_server();
         self.messages.restore_server();
@@ -8230,6 +8364,11 @@ impl Desktop {
     }
 }
 
+
+/// The panes, with their metadata, of closed tabs Push/Pull still draws.
+fn closed_panes(tabs: &BTreeMap<u64, Rc<TransitionTab>>) -> impl Iterator<Item = (u64, &Value)> {
+    tabs.values().filter_map(|tab| tab.closed.as_ref()).flat_map(|closed| closed.metadata.iter().map(|(&id, meta)| (id, meta)))
+}
 
 /// The panes to stream: the shown `ids` first, then the panes of the tabs
 /// Push/Pull still draws (`leaving`), without repeats or panes handed to

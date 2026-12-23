@@ -39,7 +39,7 @@ impl CellMetrics {
             + (self.face.gap * size).ceil()
     }
     pub fn cell_size(self, size: f32) -> (u32, u32) {
-        // Godot's AUTO subpixel positioning keeps fractional advances through
+        // The AUTO subpixel positioning keeps fractional advances through
         // 20px, then snaps larger glyph advances to integer pixels.
         let advance = if size <= 20. {
             (size * self.face.advance * 64.).round() / 64.

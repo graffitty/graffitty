@@ -20,15 +20,13 @@ Park the pointer in empty workspace while explaining `bat node.py`, so it does
 not cover `Node` or any other code. Regenerate changed narration as complete
 sentences and transcribe the exported audio to check the actual spoken words.
 
-The shared desktop recorder stages real programs and uses the existing pointer,
-typing, physics and navigation helpers. Only the introductory agent's answer is
-scripted; Python execution, Pydantic validation, graph routing and inspection are real.
+Only the introductory agent's answer is scripted. Python execution, Pydantic validation, graph routing and inspection are real.
+
+No recorder exists yet for the current app. Record this scenario into `TAKE` first.
+Then append and render it:
 
 ```sh
-python3 videos/main-demo/recording/systemone/record.py --chapter protocol \
-  --output videos/main-demo/assets/takes/protocol-demo/my-take
-python3 videos/main-demo/composition/append_protocol.py \
-  videos/main-demo/assets/takes/protocol-demo/my-take
+python3 videos/main-demo/composition/append_protocol.py TAKE
 cd videos/main-demo/composition
 python3 music.py --prepare
 python3 render_protocol.py

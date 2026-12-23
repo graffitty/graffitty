@@ -16,7 +16,7 @@ pub(super) const LINE: f32 = 22.;
 /// DictationBar._fit_preview: one to four lines plus 16 px.
 const LINES: f32 = 4.;
 const PAD: f32 = 8.;
-/// Godot's default scrollbar width and shortest thumb.
+/// The default scrollbar width and shortest thumb.
 const BAR_WIDTH: f32 = 8.;
 const MIN_THUMB: f64 = 20.;
 
@@ -78,8 +78,8 @@ impl Preview {
     }
 }
 
-/// Godot ScrollBar's thumb drag: the offset moves by the pointer's travel
-/// over the track left beside the thumb, in proportion to the range.
+/// ScrollBar's thumb drag: the offset moves by the pointer's travel over
+/// the track left beside the thumb, in proportion to the range.
 fn drag_offset(at_press: f32, travel: f32, track: f32, thumb: f32, range: f32) -> f32 {
     (at_press + travel / (track - thumb).max(1.) * range).clamp(0., range.max(0.))
 }

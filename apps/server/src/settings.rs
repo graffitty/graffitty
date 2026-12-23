@@ -22,6 +22,19 @@ pub struct Settings {
     pub checkpoints: Checkpoints,
     pub dictation: crate::dictation::Config,
     pub resource_monitor: ResourceMonitor,
+    pub system_usage: SystemUsage,
+}
+/// CPU, memory, GPU and battery of the whole computer, for the Sessions panel
+/// and mods. Unlike `ResourceMonitor`, not only what Graffitty's panes use.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SystemUsage {
+    pub refresh_seconds: u64,
+}
+impl Default for SystemUsage {
+    fn default() -> Self {
+        Self { refresh_seconds: 5 }
+    }
 }
 /// Process accounting for terminals and Chromium panes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -443,6 +456,9 @@ impl Settings {
         if !(1..=86400).contains(&self.checkpoints.interval_seconds) || !(1..=10000).contains(&self.checkpoints.history) {
             return Err("checkpoints.interval_seconds must be 1–86400; checkpoints.history must be 1–10000".into());
         }
+        if !(1..=3600).contains(&self.system_usage.refresh_seconds) {
+            return Err("system_usage.refresh_seconds must be 1–3600".into());
+        }
         self.filetree.validate()?;
         if !self.chromium.profile.is_empty() {
             let path = Path::new(&self.chromium.profile);
@@ -556,6 +572,17 @@ mod tests {
         for key in ["cpu_percent", "interval"] {
             assert!(parse(&format!("[resource_monitor]\n{key}='all_cores'")).is_err());
         }
+    }
+    #[test]
+    fn system_usage_refreshes_every_five_seconds_unless_configured() {
+        assert_eq!(parse("").unwrap().system_usage.refresh_seconds, 5);
+        let configured = parse("[system_usage]\nrefresh_seconds = 30").unwrap();
+        configured.validate().unwrap();
+        assert_eq!(configured.system_usage.refresh_seconds, 30);
+        for seconds in [0, 3601] {
+            assert!(parse(&format!("[system_usage]\nrefresh_seconds = {seconds}")).unwrap().validate().is_err());
+        }
+        assert!(parse("[system_usage]\ninterval = 5").is_err());
     }
     #[test]
     fn chromium_backend_defaults_to_chrome_and_accepts_only_current_names() {

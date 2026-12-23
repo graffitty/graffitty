@@ -1,7 +1,7 @@
 //! Microphone dictation, kept tied to the pane it started on.
 //!
-//! - Server dictation runs on the window's own connection, local or network,
-//!   like Godot's DictationTranscriber. No second attach, so no second login.
+//! - Server dictation runs on the window's own connection, local or network.
+//!   No second attach, so no second login.
 //! - The recording thread streams to the selected device provider or sends
 //!   Opus packets to the UI thread for server dictation.
 //! - The bar shows the live transcript while recording (UI-06S, [`preview`]).
@@ -19,7 +19,7 @@
 //! | [`Desktop::cancel_dictation`] | slide away, moved button | Discard; nothing is typed. |
 //!
 //! - Release twice (the microphone drained, the provider still finishing):
-//!   send the transcript as it stands, as Godot's second Stop does.
+//!   send the transcript as it stands.
 //! - An empty final transcript closes the bar without sending.
 //! - Each call counts as microphone activity: the key dialog waits until
 //!   none for [`KEY_OFFER_IDLE`], so a double-tap and hold can still move it.
@@ -68,7 +68,7 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(60);
 /// after the last microphone call, so it never takes a double-tap's second tap.
 pub const KEY_OFFER_IDLE: Duration = Duration::from_millis(450);
 
-/// Dictation.gd's texts, translated by the shared catalog.
+/// Dictation's texts, translated by the shared catalog.
 const KEY_STATUS: &str = "Dictation needs an API key.";
 const MOVE_HINT: &str = "To move the floating button, double-tap, hold, then drag.";
 const CLOSED: &str = "The destination pane is closed. Your draft is still here.";
@@ -944,8 +944,7 @@ impl Desktop {
                 return Ok(());
             }
             // Capture already drained (second stop, or Enter/Stop after pause):
-            // cancel pending provider processing and send the draft immediately
-            // (matching Dictation.gd:289).
+            // cancel pending provider processing and send the draft immediately.
             self.dictation.end_capture();
             self.dictation.submit = None;
             self.drive_dictation(cx);
@@ -2835,7 +2834,7 @@ mod tests {
         wire.answer(1, json!({"job": "j"}));
         live.step(&mut wire, start + POLL_EVERY).unwrap();
 
-        // Interim transcript arrives while finger is down (matching dictation_config_e2e.gd).
+        // Interim transcript arrives while finger is down.
         wire.answer(wire.last().0, json!({"done": false, "text": "안녕 draft"}));
         let t1 = start + POLL_EVERY * 2;
         assert!(live.step(&mut wire, t1).unwrap().is_none());
@@ -2892,10 +2891,10 @@ mod tests {
         assert!(!setup_d.shown());
     }
 
-    /// Mirrors `dictation_smoke.gd`: live server uploads use compact Opus
-    /// (< 960 B for a 100 ms / 9600 B PCM chunk), and canceling via `×`
-    /// (`discard`) forgets any in-flight poll so late replies cannot reopen
-    /// the preview bar or repopulate the draft.
+    /// Live server uploads use compact Opus (< 960 B for a 100 ms / 9600 B
+    /// PCM chunk), and canceling via `×` (`discard`) forgets any in-flight
+    /// poll so late replies cannot reopen the preview bar or repopulate the
+    /// draft.
     #[test]
     fn discard_during_inflight_poll_ignores_late_response_and_opus_stays_compact() {
         let start = Instant::now();

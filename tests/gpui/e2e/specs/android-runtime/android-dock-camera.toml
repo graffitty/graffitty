@@ -1,0 +1,4 @@
+name = "android-dock-camera"
+goal = "Keep the real terminal cursor visible during typing zoom with left, right and resized double sidebars; preserve pinch anchoring."
+instructions = "android-dock-camera.md"
+runtime = "android"

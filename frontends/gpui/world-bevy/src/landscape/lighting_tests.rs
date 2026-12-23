@@ -48,7 +48,7 @@ fn filmic(value: f64) -> u8 {
 }
 
 #[test]
-fn baked_light_and_emission_match_godot_on_both_target_formats() {
+fn baked_light_and_emission_match_reference_on_both_target_formats() {
     let Some((device, queue)) = crate::test_gpu::gles_limited_device(None) else {
         return;
     };

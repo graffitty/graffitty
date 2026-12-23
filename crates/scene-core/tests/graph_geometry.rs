@@ -1,4 +1,5 @@
-//! Compare the portable router with fixtures exported by the actual Godot code.
+//! Compare the portable router with fixtures exported by the actual Graffitty
+//! code.
 use glam::Vec2;
 use graffitty_scene_core::graph_geometry as geometry;
 use serde_json::Value;
@@ -76,10 +77,10 @@ fn port_banks_collapse_at_the_fit_and_expand_only_with_margin_under_zoom_jitter(
 }
 
 /// The reported zoom-out flicker: pinch jitter of +-3% around the zoom where a
-/// five-port bank stops fitting. Deciding on the fit alone (release Godot's
-/// `port_row_pitch < 0`) flips compact every few frames, and every flip moves
-/// the bank's displayed sockets between spread rows and a single point.
-/// With the expand margin the bank flips at most once.
+/// five-port bank stops fitting. Deciding on the fit alone flips compact every
+/// few frames, and every flip moves the bank's displayed sockets between
+/// spread rows and a single point. With the expand margin the bank flips at
+/// most once.
 #[test]
 fn zoom_jitter_at_the_fit_threshold_flips_a_bank_at_most_once() {
     for (count, hit) in [(5_usize, 44_f32), (5, 28.), (3, 44.), (9, 28.)] {
@@ -311,9 +312,9 @@ fn compare(actual: &[Vec2], expected: &Value, label: &str) {
 }
 
 #[test]
-fn godot_controls_feedback_sampling_arc_lengths_and_arrows() {
+fn reference_controls_feedback_sampling_arc_lengths_and_arrows() {
     let reference: Value =
-        serde_json::from_str(include_str!("fixtures/graph-geometry-godot.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/graph-geometry.json")).unwrap();
     for (index, fixture) in reference["fixtures"].as_array().unwrap().iter().enumerate() {
         let a = point(&fixture["a"]);
         let b = point(&fixture["b"]);

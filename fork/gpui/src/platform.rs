@@ -57,7 +57,7 @@ use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use collections::FxHashMap;
 use futures::channel::oneshot;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+#[cfg(any(test, feature = "test-support", feature = "bench-support", feature = "e2e"))]
 use image::RgbaImage;
 use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
 use image::{DynamicImage, Frame, Rgba};
@@ -1086,6 +1086,8 @@ pub enum FrameRequestSource {
 pub struct RequestFrameOptions {
     /// Whether a presentation is required.
     pub require_presentation: bool,
+    /// Graffitty: the required presentation may wait for the frame limit.
+    pub presentation_can_wait: bool,
     /// Force refresh of all rendering states when true.
     pub force_render: bool,
     /// When the platform first requested this frame, before main-thread dispatch.
@@ -1528,7 +1530,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "e2e"))]
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
@@ -2282,6 +2284,13 @@ impl PlatformInputHandler {
         self.handler.apple_press_and_hold_enabled()
     }
 
+    /// Graffitty tests: see [`Window::compose`].
+    #[cfg(feature = "e2e")]
+    pub(crate) fn compose(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        let end = text.encode_utf16().count();
+        self.handler.replace_and_mark_text_in_range(None, text, Some(end..end), window, cx);
+    }
+
     pub fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
         self.handler.replace_text_in_range(None, input, window, cx);
     }
@@ -2421,6 +2430,11 @@ impl PlatformInputHandler {
     /// Graffitty: see [`InputHandler::text_input_kind`].
     pub fn text_input_kind(&self) -> crate::TextInputKind {
         self.handler.text_input_kind()
+    }
+
+    /// Graffitty: see [`InputHandler::raises_keyboard`].
+    pub fn raises_keyboard(&self) -> bool {
+        self.handler.raises_keyboard()
     }
 
     /// See [`InputHandler::text_input_configuration`].
@@ -2615,6 +2629,14 @@ pub trait InputHandler: 'static {
     fn text_input_kind(&self) -> crate::TextInputKind {
         crate::TextInputKind::Text
     }
+
+    /// Whether a tap that this input had the focus for opens the on-screen
+    /// keyboard. A large input, such as a web page, keeps the focus while
+    /// buttons elsewhere are tapped, and can leave the keyboard closed.
+    fn raises_keyboard(&self) -> bool {
+        true
+    }
+
     /// Returns whether this handler is accepting text input to be inserted.
     fn accepts_text_input(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
         true

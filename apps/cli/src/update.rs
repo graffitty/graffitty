@@ -179,33 +179,21 @@ fn parked_launcher_with(
     windows: bool,
     resolve: impl FnOnce(&Path) -> PathBuf,
 ) -> PathBuf {
+    const APP: &str = "Graffitty.exe";
     let path = Path::new(executable);
     let cleaned = if windows
         && let Some(name) = path.file_name().and_then(|n| n.to_str())
     {
-        let stripped = ["Graffitty.exe", "GraffittyRuntime.exe"].into_iter().find_map(|base| {
-            let prefix = format!("{base}{ASIDE}");
-            name.get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
-                .then_some(base)
-        });
-        match stripped {
-            Some(base) => path.with_file_name(base),
-            None => path.to_owned(),
+        let prefix = format!("{APP}{ASIDE}");
+        if name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix)) {
+            path.with_file_name(APP)
+        } else {
+            path.to_owned()
         }
     } else {
         path.to_owned()
     };
-    let launcher = if windows
-        && cleaned
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("GraffittyRuntime.exe"))
-    {
-        cleaned.with_file_name("Graffitty.exe")
-    } else {
-        cleaned
-    };
-    resolve(&launcher)
+    resolve(&cleaned)
 }
 
 fn parked_launchers(executables: &Value) -> Vec<PathBuf> {
@@ -406,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn parked_launchers_resolve_runtime_aside_and_versioned_paths_and_deduplicate() {
+    fn parked_launchers_resolve_aside_and_versioned_paths_and_deduplicate() {
         let root = tempfile::tempdir().unwrap();
         let local_app_data = root.path().join("LocalAppData");
         let standalone = root.path().join(".graffitty/packages/standalone");
@@ -418,8 +406,6 @@ mod tests {
             fs::create_dir_all(dir).unwrap();
             fs::write(dir.join("Graffitty.exe"), "app").unwrap();
         }
-        fs::write(prev.join("GraffittyRuntime.exe"), "runtime").unwrap();
-        fs::write(legacy.join("GraffittyRuntime.exe"), "runtime").unwrap();
 
         let current = standalone.join("current");
         let programs = local_app_data.join("Programs/Graffitty");
@@ -428,28 +414,26 @@ mod tests {
 
         let stable_app = programs.join("Graffitty.exe");
         let unmanaged_custom = root.path().join("dev/custom/Graffitty.exe");
-        let unmanaged_godot = local_app_data.join("Programs/Graffitty Godot/Graffitty.exe");
-        for path in [&unmanaged_custom, &unmanaged_godot] {
+        let unmanaged_install = local_app_data.join("Programs/Custom/Graffitty.exe");
+        for path in [&unmanaged_custom, &unmanaged_install] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "other").unwrap();
         }
 
         let recorded = json!([
             prev.join("Graffitty.exe").to_string_lossy(),
-            prev.join("GraffittyRuntime.exe").to_string_lossy(),
-            legacy.join("GraffittyRuntime.exe").to_string_lossy(),
+            legacy.join("Graffitty.exe").to_string_lossy(),
             current.join("Graffitty.exe").to_string_lossy(),
             programs.join("Graffitty.exe.old-42-abcd").to_string_lossy(),
-            programs.join("GraffittyRuntime.exe.old-42-abcd").to_string_lossy(),
             programs.join("Graffitty.exe").to_string_lossy(),
             unmanaged_custom.to_string_lossy(),
-            unmanaged_godot.to_string_lossy(),
+            unmanaged_install.to_string_lossy(),
         ]);
         let resolve = |path: &Path| {
             graffitty_platform::install::stable_path_with(path, Some(&local_app_data), true)
         };
         let launchers = parked_launchers_with(&recorded, true, resolve);
-        assert_eq!(launchers, vec![stable_app, unmanaged_custom.clone(), unmanaged_godot.clone()]);
+        assert_eq!(launchers, vec![stable_app, unmanaged_custom.clone(), unmanaged_install.clone()]);
 
         // Without Programs\Graffitty pointing into releases (e.g. foreign junction),
         // fall back to standalone\current rather than hijacking the foreign target.
@@ -460,7 +444,7 @@ mod tests {
         create_dir_link(&foreign_local.join("Programs/Graffitty"), &foreign_target);
 
         let fallback_recorded = json!([
-            legacy.join("GraffittyRuntime.exe").to_string_lossy(),
+            legacy.join("Graffitty.exe").to_string_lossy(),
             prev.join("Graffitty.exe").to_string_lossy(),
             unmanaged_custom.to_string_lossy(),
         ]);

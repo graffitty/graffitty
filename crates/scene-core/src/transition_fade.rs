@@ -101,9 +101,9 @@ mod tests {
         assert!(samples.windows(2).all(|w| w[1] <= w[0]), "monotone fade");
     }
 
-    /// Godot's arrival (`Flat2DWorld._update_transition_2d`): progress =
-    /// 1 - (t - arrive_at) / duration, clamped. Invisible until the last 30%,
-    /// half way at the last 15%, whole once landed.
+    /// The arrival (`Flat2DWorld._update_transition_2d`): progress = 1 - (t -
+    /// arrive_at) / duration, clamped. Invisible until the last 30%, half way
+    /// at the last 15%, whole once landed.
     #[test]
     fn arriving_graph_appears_over_the_last_thirty_percent() {
         let alpha = |arrive: f32| graph_alpha(arrival_progress(arrive));

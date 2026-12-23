@@ -4,7 +4,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
         && std::env::var_os("CARGO_FEATURE_DEVICE_CAPTURE").is_some()
     {
-        // iOS 16 is the minimum (tools/build_ios.py sets it); keep a bare
+        // iOS 16 is the minimum (tools/build_gpui_mobile.py sets it); keep a bare
         // `cargo check --target` from compiling the adapter for an older OS.
         if std::env::var_os("IPHONEOS_DEPLOYMENT_TARGET").is_none() {
             // SAFETY: build scripts are single-threaded at this point.

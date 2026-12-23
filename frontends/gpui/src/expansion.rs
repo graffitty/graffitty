@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(bounds(Vec::<[f32; 4]>::new()), None);
     }
 
-    /// Mirrors `expanded_depth_smoke.gd`: restoring (or focus-driven collapse)
+    /// Expanded depth: restoring (or focus-driven collapse)
     /// eases the expanded sheet back to its tile, clears frosted glass at rest,
     /// and restores pointer hit-testing on the former background pane.
     #[test]

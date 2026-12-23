@@ -1,5 +1,5 @@
-//! AAudio input uses the device capture clock instead of Godot's mixer buffer.
-//! The stream stays alive until all samples through stop have been read, and
+//! AAudio input uses the device capture clock instead of the mixer buffer. The
+//! stream stays alive until all samples through stop have been read, and
 //! recovers from confirmed transient overruns or device disconnects.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod recovery;

@@ -1,6 +1,6 @@
-//! An SSH server's tunnel, as Godot's `SshTunnel.gd` runs it: `gft remote
-//! connect --stdio` signs in over OpenSSH, forwards the server's port, and
-//! reports progress, login prompts and the local endpoint as JSON lines.
+//! An SSH server's tunnel: `gft remote connect --stdio` signs in over
+//! OpenSSH, forwards the server's port, and reports progress, login
+//! prompts and the local endpoint as JSON lines.
 //!
 //! Only this pipe receives the login prompts. Closing stdin ends the CLI,
 //! which closes the tunnel; server shells keep running.

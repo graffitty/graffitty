@@ -1,0 +1,4 @@
+name = "android-tab-reorder"
+goal = "Drag a tab with one finger to the end, preserve its selected state and order through server updates, and send input afterward."
+instructions = "android-tab-reorder.md"
+runtime = "android"

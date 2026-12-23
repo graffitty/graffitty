@@ -1,9 +1,8 @@
 //! macOS's spark, sheet-warp and lightning passes on wgpu (Android, Linux,
-//! Windows, macos-wgpu): Godot's needle sparks (`sparks.wgsl`) and the cursor
+//! Windows, macos-wgpu): The needle sparks (`sparks.wgsl`) and the cursor
 //! bolt (`lightning.wgsl`) render in linear light (`Rgba16Float`, or
 //! `Rgba8UnormSrgb` on GLES) and composite over the rendered workspace in
-//! linear light (`sheet_warp.wgsl`), matching Godot's `use_hdr_2d` canvas +
-//! `linear_canvas_encode` and Metal's `sheet.metal` / `lightning.metal`.
+//! linear light (`sheet_warp.wgsl`).
 use super::*;
 use crate::layer_pass_wgpu::pool::{Kind, Policy, TargetPool};
 use gpui_wgpu::{LayerCommands, wgpu};
@@ -42,7 +41,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// Match Godot's `use_hdr_2d` (`Rgba16Float`) when half-float render+filter is
+/// Match `use_hdr_2d` (`Rgba16Float`) when half-float render+filter is
 /// supported; fall back to `Rgba8UnormSrgb` on GLES so overlapping sparks still
 /// blend in linear light and hardware-decode cleanly on sample.
 fn linear_format(half_float: bool) -> wgpu::TextureFormat {
@@ -508,7 +507,7 @@ fn with_state<R>(
 
 /// Warps `source` (optional typing wave) and composites the cursor `bolt` and
 /// `instances` in linear light over the rendered canvas in one command
-/// submission, matching Godot's HDR canvas (`use_hdr_2d`) +
+/// submission, matching the HDR canvas (`use_hdr_2d`) +
 /// `linear_canvas_encode` and Metal's `warp_sheet` / `lightning.metal`.
 pub(super) fn composite_sheet(
     commands: &LayerCommands,
@@ -653,7 +652,7 @@ pub(super) fn composite_sheet(
     Some(commands.shared_layer(output_texture).with_linear_light(source.is_linear_light()))
 }
 
-/// Godot's needle sparks over transparent `size` device pixels (pane-local
+/// The needle sparks over transparent `size` device pixels (pane-local
 /// fallback when not composited over the full workspace canvas). Accumulates
 /// overlapping sparks in linear light, then encodes premultiplied sRGB.
 pub(super) fn sparks(
@@ -833,7 +832,7 @@ mod gpu_tests {
         mapped.chunks(row as usize).flat_map(|r| &r[..(w * bytes_per_pixel) as usize]).copied().collect()
     }
 
-    /// Effects.gd's default bolt across the canvas, ending under a 6x10 cursor.
+    /// Effects's default bolt across the canvas, ending under a 6x10 cursor.
     fn bolt(live_rect: [f32; 4]) -> Lightning {
         Lightning {
             centers: [8., 16., 56., 16.],
@@ -1011,7 +1010,8 @@ mod gpu_tests {
                     continue;
                 }
                 assert_eq!(got[3], 255, "({x}, {y}): coverage is preserved");
-                // Godot: band = clamp(1 + d / width), ink *= 1 - shadow * band².
+                // Graffitty: band = clamp(1 + d / width), ink *= 1 - shadow *
+                // band².
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let d = -(px.min(py).min(W as f32 - px).min(H as f32 - py));
                 let band = (1. + d / 8.).clamp(0., 1.);
@@ -1055,7 +1055,7 @@ mod gpu_tests {
             }
             let got = rgb(&run.out, x, y);
             for c in 0..3 {
-                // Godot's use_hdr_2d blend: premultiplied light over the canvas in linear light.
+                // use_hdr_2d blend: premultiplied light over the canvas in linear light.
                 let want = (linear_to_srgb(light[c] + base * (1. - a)) * 255.).round();
                 assert!((f32::from(got[c]) - want).abs() <= 1., "({x}, {y}) channel {c}: got {got:?}, want {want}, light {light:?}");
                 // The old sRGB layer: straight sRGB light over the canvas in sRGB.

@@ -1,7 +1,6 @@
 //! A tab switch glides the canvas camera from the pose on screen, keeping its
-//! velocity, to the arriving tab's view, as Godot's Flat2DWorld._goto and
-//! _step_canvas_navigation over scene-core's CameraMotion. A layout change
-//! mid-flight keeps the deadline (`retarget_remaining`).
+//! velocity, to the arriving tab's view. A layout change mid-flight keeps the
+//! deadline (`retarget_remaining`).
 use super::*;
 use graffitty_scene_core::{Pose, camera_motion::{CameraMotion, Frame}};
 use std::time::Instant;
@@ -65,6 +64,7 @@ impl Desktop {
         let effects_on = self.settings.settings.effects.as_ref().is_none_or(|e| e.profile.as_deref() != Some("off"));
         if !effects_on {
             self.glide = None;
+            self.flat_lens.drop_carry();
             return;
         }
         // _navigation_duration: Push/Pull lands with its arrival.
@@ -76,6 +76,12 @@ impl Desktop {
                 self.glide = Some(Glide { motion: None, from, seconds: Some(seconds), last: session_transition::frame_instant(), shown: None, start: None });
             }
             _ => self.glide = None,
+        }
+        // The 3D wall leaves the typing lean on the same clock.
+        if self.glide.is_some() && self.terminal_world().has_3d_wall() {
+            self.flat_lens.carry_pose(session_transition::frame_instant(), seconds);
+        } else {
+            self.flat_lens.drop_carry();
         }
     }
 
@@ -178,11 +184,11 @@ mod tests {
         assert!((end.0 - 1.).abs() < 1e-4 && end.1.abs() < 1e-2 && end.2.abs() < 1e-2);
     }
 
-    /// Mirrors `tab_camera_landing_smoke.gd` quarter-sample, deceleration and
-    /// Push/Pull deadline assertions on `Glide::advance`: at `0.25 * landing`,
-    /// reciprocal zoom (`1/scale`) and canvas pan follow the 3D dolly quintic
-    /// value `0.103515625`, camera motion continues across `0.75 -> 0.875`, and
-    /// `Glide` lands with `tab_transition::Departure` at `0.42` s.
+    /// Quarter-sample, deceleration and Push/Pull deadline assertions on
+    /// `Glide::advance`: at `0.25 * landing`, reciprocal zoom (`1/scale`) and
+    /// canvas pan follow the 3D dolly quintic value `0.103515625`, camera
+    /// motion continues across `0.75 -> 0.875`, and `Glide` lands with
+    /// `tab_transition::Departure` at `0.42` s.
     #[test]
     fn glide_follows_3d_dolly_quintic_at_quarter_and_decelerates_to_push_pull_deadline() {
         use super::{Glide, Instant, tab_transition};
@@ -245,10 +251,10 @@ mod tests {
         assert!((dep.phase_at(t100) - 1.).abs() < 1e-6, "tab effect and camera share the 0.42 s deadline");
     }
 
-    /// Mirrors `tab_camera_landing_smoke.gd::interrupted_2d_flight`: interrupting
-    /// at `landing / 3` preserves displayed pose and velocity; a late destination
-    /// change mid-flight (`retarget_remaining`) preserves pose, velocity and the
-    /// original landing deadline; handoff to the live target has no second jump.
+    /// Interrupting at `landing / 3` preserves displayed pose and velocity; a
+    /// late destination change mid-flight (`retarget_remaining`) preserves pose,
+    /// velocity and the original landing deadline; handoff to the live target has
+    /// no second jump.
     #[test]
     fn interrupted_glide_and_late_destination_change_preserve_pose_velocity_and_deadline() {
         use super::{Glide, Instant, tab_transition};

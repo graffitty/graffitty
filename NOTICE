@@ -3,11 +3,10 @@ Copyright 2026 Kiyoon Kim
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-The Godot native extension in frontends/godot/extension is forked from godotty
+The box-drawing sprites in crates/terminal-core/src/sprite.rs come from godotty
 v0.9.6 (https://github.com/ingur/godotty, commit
 bad2d0a9712ba12eb13f6f4b34a64497fdd1498f), Copyright (c) 2026 ingur, under the
-MIT License. Its notice is kept in licenses/godotty-MIT.txt and ships with the
-addon as addons/graffitty/godotty-LICENSE.
+MIT License. Its notice is in licenses/godotty-MIT.txt.
 
 Other third-party components keep their own licenses; see the licenses/
 directory and the license files beside each component.

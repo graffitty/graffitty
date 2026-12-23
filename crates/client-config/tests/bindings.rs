@@ -58,6 +58,28 @@ fn apple_default_close_shortcuts_separate_pane_tab_and_window() {
 }
 
 #[test]
+fn apple_defaults_add_cmd_ctrl_hjkl_to_the_prefix_focus_keys() {
+    let focus = [
+        (Action::FocusLeft, "H", "Left"),
+        (Action::FocusDown, "J", "Down"),
+        (Action::FocusUp, "K", "Up"),
+        (Action::FocusRight, "L", "Right"),
+    ];
+    for os in Platform::ALL {
+        let resolved = InputConfig::default().resolve(os, &default_bindings(os)).unwrap();
+        for (action, letter, arrow) in focus {
+            for bound in [format!("Prefix+{letter}"), format!("Prefix+{arrow}")] {
+                assert_eq!(resolved.action_for(&key(&bound, os)), Some(action), "{os:?} {bound}");
+            }
+            let direct = resolved.action_for(&key(&format!("Cmd+Ctrl+{letter}"), os));
+            let apple = matches!(os, Platform::Macos | Platform::Ios);
+            assert_eq!(direct, apple.then_some(action), "{os:?} {letter}");
+            assert_eq!(resolved.action_for(&key(&format!("Cmd+Ctrl+{arrow}"), os)), None, "{os:?} {arrow}");
+        }
+    }
+}
+
+#[test]
 fn default_prefix_is_ctrl_a_on_all_platforms() {
     for os in Platform::ALL {
         let bindings = InputConfig::default()

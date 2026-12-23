@@ -181,6 +181,7 @@ pub struct ElementInputHandler<V> {
     view: Entity<V>,
     element_bounds: Bounds<Pixels>,
     kind: TextInputKind,
+    raises_keyboard: bool,
 }
 
 impl<V: 'static> ElementInputHandler<V> {
@@ -192,12 +193,20 @@ impl<V: 'static> ElementInputHandler<V> {
             view,
             element_bounds,
             kind: TextInputKind::default(),
+            raises_keyboard: true,
         }
     }
 
     /// What the input is, for an on-screen keyboard (ordinary text by default).
     pub fn kind(mut self, kind: TextInputKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Whether the tap that led to this frame opens the on-screen keyboard
+    /// (by default yes). See [`InputHandler::raises_keyboard`].
+    pub fn raises_keyboard(mut self, raises: bool) -> Self {
+        self.raises_keyboard = raises;
         self
     }
 }
@@ -232,6 +241,10 @@ impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
 
     fn text_input_kind(&self) -> TextInputKind {
         self.kind
+    }
+
+    fn raises_keyboard(&self) -> bool {
+        self.raises_keyboard
     }
 
     fn selected_text_range(

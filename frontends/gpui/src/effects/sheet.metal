@@ -21,7 +21,7 @@ float depth(float2 p, constant Sheet& sheet) {
     return z;
 }
 
-// Same inverse projection and four refinements as terminal_sheet_common.gdshaderinc.
+// Same inverse projection and four refinements as terminal_sheet_common.
 float3 srgb2linear(float3 v);
 float3 linear2srgb(float3 v);
 
@@ -144,8 +144,7 @@ kernel void world_to_terminal_root(texture2d<float, access::sample> world [[text
                                    texture2d<float, access::write> output [[texture(1)]],
                                    constant ViewportReplay& u [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {
     if (p.x >= output.get_width() || p.y >= output.get_height()) return;
-    // Each output device pixel samples its own point, as Godot's flat world
-    // presents the terminal at the display's density.
+    // Each output device pixel samples its own point.
     float2 root = (float2(p) + .5) / u.density.z + u.placement.zw - u.placement.xy;
     constexpr sampler bilinear(coord::pixel, filter::linear, address::clamp_to_edge);
     float4 light = world.sample(bilinear, root * u.density.xy - u.world_offset.xy);

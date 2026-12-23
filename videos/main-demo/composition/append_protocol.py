@@ -20,10 +20,6 @@ def main():
     capture = json.loads((take / 'capture.json').read_text())
     evidence = json.loads((take / 'graph-evidence.json').read_text())
     assert not capture['failures'], capture['failures']
-    replay = 'PROTOCOLDEMO'
-    if capture.get('continuous_workspace'):
-        replay = 'WATCHERDEMO' if 'Watcher' in capture['session_navigation']['prepared'] else 'NODESESSIONSDEMO'
-    assert replay + '_REPLAY_PASS' in (take / 'godot.log').read_text(), 'The recording must also pass its rendering diagnostic guard'
     assert evidence['command'] == 'uv run node.py'
     assert evidence['delivered'] and evidence['original_session_reference']
     assert evidence['empty_manual_sessions']

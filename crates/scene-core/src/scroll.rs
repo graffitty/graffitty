@@ -457,8 +457,8 @@ pub struct ScrollGesture {
 
 /// A rubber band and the gesture bookkeeping around it.
 ///
-/// Terminals, mod lists and Godot scrollers drive one each, so a pull past
-/// either end stretches and springs back the same way everywhere.
+/// Terminals, mod lists and Graffitty scrollers drive one each, so a pull
+/// past either end stretches and springs back the same way everywhere.
 #[derive(Clone, Debug)]
 pub struct ElasticGesture {
     pub elastic: Elastic,
@@ -595,10 +595,10 @@ impl ElasticGesture {
 /// A scrollbar thumb as `(start, length)` along a `track`, macOS style.
 ///
 /// `page` of `max + page` content shows from `offset` (any one unit). At rest
-/// this is Godot's own layout, so a drawn thumb matches the one a pointer
-/// grabs: `min_length` plus the page's share of the rest of the track. A
-/// rubber-band `stretch` (either sign) leaves that share of the view empty; the
-/// thumb shortens by it and stays against the pulled end.
+/// this is the resting layout, so a drawn thumb matches the one a pointer grabs:
+/// `min_length` plus the page's share of the rest of the track. A rubber-band
+/// `stretch` (either sign) leaves that share of the view empty; the thumb
+/// shortens by it and stays against the pulled end.
 pub fn scroll_thumb(track: f64, offset: f64, max: f64, page: f64, stretch: f64, min_length: f64) -> (f64, f64) {
     let (max, page) = (max.max(0.0), page.max(0.0));
     let content = max + page;
@@ -984,8 +984,9 @@ mod tests {
     }
 
     #[test]
-    fn thumbs_rest_like_godot_and_shrink_against_a_pulled_end() {
-        // Godot: start = (track - min) * offset / content, length = min + (track - min) * page / content.
+    fn thumbs_rest_like_reference_and_shrink_against_a_pulled_end() {
+        // Graffitty: start = (track - min) * offset / content, length = min + (track - min) * page
+        // / content.
         let (start, length) = scroll_thumb(200.0, 300.0, 600.0, 200.0, 0.0, 20.0);
         assert!((start - 180.0 * 300.0 / 800.0).abs() < 1e-9 && (length - (20.0 + 180.0 * 0.25)).abs() < 1e-9);
         assert_eq!(scroll_thumb(200.0, 600.0, 600.0, 200.0, 0.0, 20.0).0 + length, 200.0, "the end touches the track's end");

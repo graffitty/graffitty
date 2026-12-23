@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_parallel_node import ROOT, rpc, wait, stop
+from test_parallel_node import GRAPH_HOST, ROOT, rpc, wait, stop
 
 
 class PayloadInspectorIntegration(unittest.TestCase):
@@ -15,9 +15,7 @@ class PayloadInspectorIntegration(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="inspect-", dir="/tmp") as folder:
             folder = Path(folder)
             with (folder / "host.log").open("w+") as host_log, (folder / "events.jsonl").open("w+") as output:
-                host = subprocess.Popen(
-                    ["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"), "--script", "tests/jev_node_host.gd"],
-                    env={**os.environ, "JEV_TEST_DIRECTORY": str(folder)}, stdout=host_log, stderr=host_log)
+                host = subprocess.Popen([*GRAPH_HOST, str(folder)], stdout=host_log, stderr=host_log)
                 node = None
                 try:
                     wait(lambda: (folder / "ready.json").exists())

@@ -32,8 +32,7 @@ impl Graphics {
     }
 
     /// Resolve visible image placements for `visible_rows`, including any
-    /// `extra_rows` revealed at the bottom edge by fractional scrolling
-    /// (matching Godot's `paint_images` + `extra_rows`).
+    /// `extra_rows` revealed at the bottom edge by fractional scrolling.
     pub fn refresh_visible(
         &mut self,
         id: u64,
@@ -447,11 +446,11 @@ mod tests {
         run_image_scenario(ImageScenario::PlacementReuse);
     }
 
-    /// Mirrors `android_images.gd` against GPUI's `Graphics::refresh_visible`,
-    /// `Mirror::apply_scene`, and `terminal-core`'s `Publisher`: pre-existing
-    /// image (9001), live inline (9002), server temp-file PNG (9003) resolved
-    /// without client filesystem access, disconnect/reset + reconnect restore,
-    /// original-ID delete (9002), and 180-line Unicode scrollback retention.
+    /// Against GPUI's `Graphics::refresh_visible`, `Mirror::apply_scene`, and
+    /// `terminal-core`'s `Publisher`: pre-existing image (9001), live inline
+    /// (9002), server temp-file PNG (9003) resolved without client filesystem
+    /// access, disconnect/reset + reconnect restore, original-ID delete
+    /// (9002), and 180-line Unicode scrollback retention.
     #[test]
     fn refresh_visible_tracks_preexisting_inline_file_reconnect_delete_and_unicode_scrollback() {
         run_image_scenario(ImageScenario::ReconnectAndScrollback);
@@ -687,9 +686,9 @@ mod tests {
         assert!(mirror.text(true).unwrap().contains("HISTORY_000 한글"));
     }
 
-    /// Mirrors `presentation_lifecycle_smoke.gd` L74-83: hiding a pane drops
-    /// its layer reference while shared textures remain live for other visible
-    /// panes, and late unreferenced image delivery allocates no GPU texture.
+    /// L74-83: hiding a pane drops its layer reference while shared textures
+    /// remain live for other visible panes, and late unreferenced image
+    /// delivery allocates no GPU texture.
     #[test]
     fn hiding_pane_releases_layer_reference_and_late_unreferenced_asset_allocates_no_texture() {
         use graffitty_client_core::{mirror::Mirror, scene::Pixels};

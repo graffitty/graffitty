@@ -1,7 +1,7 @@
 //! The session switch's flying pieces on wgpu (Android, Linux, Windows):
 //! `render::draw` of session_transition, with session_scatter.wgsl.
 //!
-//! With a lens, the 3D flight also gets Godot's ink depth of field
+//! With a lens, the 3D flight also gets the ink depth of field
 //! (session_scatter_dof.wgsl). Flat 2D and dof off run the plain pass only;
 //! the depth-of-field pipelines compile on first use.
 use super::scatter::{Camera, NEAR, Vertex};
@@ -40,7 +40,7 @@ struct Dof {
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// View depth and tile radii.
 const VIEW_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-/// Band sums: premultiplied ink, blendable (Godot uses rgba16f too).
+/// Band sums: premultiplied ink, blendable.
 const BAND: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The clear view depth: no piece, beyond the far plane.
 const FAR: f64 = 1000.;
@@ -321,10 +321,10 @@ pub fn draw(
     });
     let color_view = color.create_view(&Default::default());
     let depth_view = depth.create_view(&Default::default());
-    // Empty flights stay transparent, so they skip the blur too.
-    // Some GLES devices can draw the pieces but lack the float targets for blur.
-    // A capped mobile target is stretched back over the screen. Godot blurs
-    // 3D flights at native size, so the lens shrinks with the raster.
+    // Empty flights stay transparent, so they skip the blur too. Some GLES
+    // devices can draw the pieces but lack the float targets for blur. A capped
+    // mobile target is stretched back over the screen. Graffitty blurs 3D flights
+    // at native size, so the lens shrinks with the raster.
     let native = crate::layer_pass_wgpu::bounded_extent([bw, bh], backing, device.limits().max_texture_dimension_2d);
     let scale = native.map_or(1., |native| raster_scale([width, height], native));
     let lens = lens.map(|l| l.at_raster_scale(scale)).filter(|&l| {
@@ -423,7 +423,8 @@ fn raster_scale([w, h]: [u32; 2], [nw, nh]: [u32; 2]) -> f32 {
     ((f64::from(w) * f64::from(h)) / (f64::from(nw.max(1)) * f64::from(nh.max(1)))).sqrt() as f32
 }
 
-/// Godot skips the effect without a radius, a floor or a limit.
+/// Graffitty skips the effect without a radius, a floor or a
+/// limit.
 fn dof_active(lens: InkLens) -> bool {
     (lens.radius > 0. || lens.minimum > 0.) && lens.limit > 0.
 }
@@ -1008,10 +1009,10 @@ mod tests {
     }
 
     /// r61: a defocused near flight (A, painted first) must not cut a hole
-    /// in a later, farther flight (B). Godot gives each group its own depth
-    /// (TransitionInk.gd) and composites later groups over earlier ones, so
-    /// B stays whole. The control shares depth and must show the hole, which
-    /// proves the probe sees the failure.
+    /// in a later, farther flight (B). Graffitty gives each group its own
+    /// depth and composites later groups over earlier ones, so B stays
+    /// whole. The control shares depth and must show the hole, which proves
+    /// the probe sees the failure.
     #[test]
     fn a_blurred_near_flight_does_not_cut_a_later_flight() {
         let instance = gpui_wgpu::WgpuContext::instance(None);
@@ -1130,9 +1131,8 @@ mod tests {
         readback.slice(..).get_mapped_range().expect("mapped readback").to_vec()
     }
 
-    /// Mirrors dust_transition_smoke.gd on wgpu: 45 dense lines of magenta text
-    /// render intact at phase = 0.0 (> 1000 magenta pixels) and leave zero
-    /// residual ink at phase = 1.0.
+    /// On wgpu: 45 dense lines of magenta text render intact at phase = 0.0 (>
+    /// 1000 magenta pixels) and leave zero residual ink at phase = 1.0.
     #[test]
     fn dense_departure_renders_intact_at_zero_and_empty_at_one() {
         use super::super::{Clock, Pane, Scatter, scatter, vertices};
@@ -1212,8 +1212,8 @@ mod tests {
         }
     }
 
-    /// 256×256 transparent canvas with Godot `ink_dof_smoke.gd`'s 8×56 white
-    /// vertical stroke at `(124, 100)`.
+    /// 256×256 transparent canvas with an 8×56 white vertical
+    /// stroke at `(124, 100)`.
     fn thin_stroke_source(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1284,9 +1284,9 @@ mod tests {
         alphas.iter().map(|&a| f64::from(a) / 255.0).sum()
     }
 
-    /// Mirrors `ink_dof_smoke.gd` thin-stroke defocus and in-focus footprint checks:
-    /// horizontal/vertical spread into transparency, rounded-corner propagation,
-    /// softened stroke edge, normalized coverage conservation, and in-focus sharpness.
+    /// Thin-stroke defocus and in-focus footprint checks: horizontal/vertical spread
+    /// into transparency, rounded-corner propagation, softened stroke edge, normalized
+    /// coverage conservation, and in-focus sharpness.
     #[test]
     fn thin_stroke_dof_spreads_both_axes_preserves_coverage_and_focus_footprint() {
         let instance = gpui_wgpu::WgpuContext::instance(None);
@@ -1326,8 +1326,8 @@ mod tests {
         }
     }
 
-    /// Mirrors `ink_dof_smoke.gd` uniform-floor vs variable-depth kernel parity
-    /// across band radii and between-band radii.
+    /// Uniform-floor vs variable-depth kernel parity across band radii and
+    /// between-band radii.
     #[test]
     fn uniform_floor_matches_variable_depth_kernel_across_bands() {
         let instance = gpui_wgpu::WgpuContext::instance(None);
@@ -1359,9 +1359,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `ink_dof_smoke.gd` mixed-depth overlap: a focused 2×56 foreground
-    /// stroke at `z = -1` occluding the middle of a defocused 8×56 stroke at
-    /// `z = -2` preserves 2D blur coverage `0.09995 ± 0.01` at `(127, 96)`.
+    /// Mixed-depth overlap: a focused 2×56 foreground stroke at `z = -1`
+    /// occluding the middle of a defocused 8×56 stroke at `z = -2` preserves 2D
+    /// blur coverage `0.09995 ± 0.01` at `(127, 96)`.
     #[test]
     fn mixed_depth_overlap_preserves_two_dimensional_blur_coverage() {
         let instance = gpui_wgpu::WgpuContext::instance(None);
@@ -1389,9 +1389,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `ink_dof_smoke.gd` nearby release cohort coherence: strokes at
-    /// `z = -2` and `z = -1.94` under `departure_lens(0.0263, 8, 0.08)` agree
-    /// within `< 0.015` alpha across the stroke neighborhood.
+    /// Nearby release cohort coherence: strokes at `z = -2` and `z = -1.94`
+    /// under `departure_lens(0.0263, 8, 0.08)` agree within `< 0.015` alpha
+    /// across the stroke neighborhood.
     #[test]
     fn nearby_departure_cohorts_share_coherent_blur() {
         let instance = gpui_wgpu::WgpuContext::instance(None);
@@ -1409,7 +1409,7 @@ mod tests {
         let lens = InkLens { focus: 2., radius: 8., depth_range, limit: 24., minimum };
 
         // Left stroke at x=92..100 (z=-2.0) and right cohort at x=156..164 (z=-1.94),
-        // matching Godot's x = ±0.5 shift on a 4-unit ortho view (64 px apart).
+        // matching the x = ±0.5 shift on a 4-unit ortho view (64 px apart).
         let mut verts = Vec::with_capacity(8);
         verts.extend_from_slice(&dof_quad(camera, [0., 0., 128., 256.], [32., 0., 160., 256.], 2.0));
         verts.extend_from_slice(&dof_quad(camera, [128., 0., 256., 256.], [96., 0., 224., 256.], 1.94));
@@ -1504,10 +1504,10 @@ mod tests {
         color
     }
 
-    /// Mirrors `scatter_color_smoke.gd` on wgpu: 16×16 dense grid capped to 12
-    /// multiline blocks preserves coloured, dim (`α = 0.45`) and antialiased
-    /// ink at `Clock::Departure(0.)` and `Clock::Arrival(0.)` for both display
-    /// and linear-light encodings.
+    /// On wgpu: 16×16 dense grid capped to 12 multiline blocks preserves
+    /// coloured, dim (`α = 0.45`) and antialiased ink at
+    /// `Clock::Departure(0.)` and `Clock::Arrival(0.)` for both display and
+    /// linear-light encodings.
     #[test]
     fn colored_dim_antialiased_ink_matches_live_on_departure_and_arrival() {
         use super::super::{Clock, Pane, Scatter, scatter, vertices};
@@ -1599,10 +1599,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `scatter_depth_smoke.gd` Part B on wgpu: 3D prism volume leaves
-    /// rest & landing byte-identical to flat quads, shades tumbling side faces
-    /// (`0.55`), never leaks adjacent red neighbour pixels, and clips behind
-    /// the near plane while still fully opaque (`flight = 0.79`).
+    /// Part B on wgpu: 3D prism volume leaves rest & landing byte-identical to
+    /// flat quads, shades tumbling side faces (`0.55`), never leaks adjacent
+    /// red neighbour pixels, and clips behind the near plane while still fully
+    /// opaque (`flight = 0.79`).
     #[test]
     fn letter_prism_shades_sides_clamps_neighbors_and_clips_past_eye() {
         use super::super::scatter;
@@ -1695,12 +1695,11 @@ mod tests {
         }
     }
 
-    /// Mirrors `scatter_visibility_smoke.gd` Part 1 on wgpu: production
-    /// `Scatter::build` + `vertices(..., Clock::Departure(phase))` flies
-    /// first-cohort green ink in front of a closer opaque red backing at
-    /// `phase ∈ [0.3, 0.15]` (`> 100` green pixels) and restores resting
-    /// stacking behind it at `phase == 0.0` (initially and after return), in
-    /// either submission order.
+    /// Part 1 on wgpu: production `Scatter::build` + `vertices(...,
+    /// Clock::Departure(phase))` flies first-cohort green ink in front of a
+    /// closer opaque red backing at `phase ∈ [0.3, 0.15]` (`> 100` green
+    /// pixels) and restores resting stacking behind it at `phase == 0.0`
+    /// (initially and after return), in either submission order.
     #[test]
     fn flying_cohort_clears_closer_backing_and_restores_stacking_at_zero() {
         use super::super::{Clock, Pane, Scatter, scatter, vertices};
@@ -1782,11 +1781,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `scatter_visibility_smoke.gd` Part 3 on wgpu: translucent
-    /// (`α = 0.5`) premultiplied ink in the last release cohort stays within
-    /// `< 0.03` RGBA between rest (`Clock::Departure(0.0)`), flight start
-    /// (`Clock::Departure(0.0005)`), and the source panel for both display and
-    /// linear-light encodings.
+    /// Part 3 on wgpu: translucent (`α = 0.5`) premultiplied ink in the last
+    /// release cohort stays within `< 0.03` RGBA between rest
+    /// (`Clock::Departure(0.0)`), flight start (`Clock::Departure(0.0005)`),
+    /// and the source panel for both display and linear-light encodings.
     #[test]
     fn translucent_unreleased_cohort_matches_between_rest_and_flight_start() {
         use super::super::{Clock, Pane, Scatter, scatter, vertices};
@@ -1918,7 +1916,7 @@ mod dof_tests {
     }
 
     /// The mobile cap's raster scale shrinks the lens so the stretched blur
-    /// keeps Godot's native on-screen radius; desktop keeps it.
+    /// keeps the native on-screen radius; desktop keeps it.
     #[test]
     fn a_capped_mobile_flight_shrinks_its_lens() {
         use graffitty_scene_core::scatter_motion::overlay_size;

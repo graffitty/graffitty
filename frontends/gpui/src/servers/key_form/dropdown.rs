@@ -1,4 +1,4 @@
-//! The model list (Godot's OptionButton popup).
+//! The model list.
 //!
 //! - It floats below the model button, or above it when only that side has
 //!   room, and stays inside the safe area ([`graffitty_client_core::dropdown`]).

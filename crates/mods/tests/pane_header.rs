@@ -13,7 +13,7 @@ fn host() -> Mods {
 
 fn folder() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../frontends/godot/project/mods/pane-header")
+        .join("../../frontends/gpui/mods/pane-header")
 }
 
 fn props(width: f32) -> serde_json::Value {
@@ -211,7 +211,7 @@ fn touch_header_reserves_space_for_expand_only_when_available() {
     }
 }
 
-/// Mirrors `pane_header_covered_input_smoke.gd` at the shared `pane-header` mod
+/// Pane header covered input at the shared `pane-header` mod
 /// boundary: tapping `expand` emits `PaneHeaderAction("expand")` once while
 /// tapping `title` emits nothing; under `covered: true`, only `expand` remains
 /// live and other actions (`close`, `split_right`, `split_down`, `filetree`,

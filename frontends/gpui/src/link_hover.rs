@@ -1,17 +1,17 @@
 //! Hovering a terminal: links a left click would open (per the mouse
 //! bindings, held modifiers and mouse tracking) underline, show a pointing
 //! hand and their URI as a tooltip; elsewhere the application's OSC 22
-//! pointer or an I-beam.
-//! Godot: extension terminal.rs update_hover/pointer_shape,
-//! WorkspacePointer.gd _refresh_link/_make_custom_tooltip.
+//! pointer or an I-beam. Graffitty: extension terminal.rs
+//! update_hover/pointer_shape, WorkspacePointer
+//! _refresh_link/_make_custom_tooltip.
 use super::*;
 use graffitty_terminal_core::protocol::HyperlinkMatch;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-/// Godot's `gui/timers/tooltip_delay_sec` default.
+/// `gui/timers/tooltip_delay_sec` default.
 const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
-/// Godot's `display/mouse_cursor/tooltip_position_offset` default.
+/// `display/mouse_cursor/tooltip_position_offset` default.
 const TOOLTIP_OFFSET: f32 = 10.;
 
 /// The pointer over a terminal and the link under it.
@@ -24,8 +24,8 @@ pub(super) struct Hover {
     since: Instant,
 }
 
-/// OSC 22 names as Godot's `pointer_shape`; "" is the terminal's I-beam.
-/// GPUI has no wait, progress, help or move cursor: those keep the arrow.
+/// OSC 22 names; "" is the terminal's I-beam. GPUI has no wait, progress,
+/// help or move cursor: those keep the arrow.
 pub(super) fn cursor_style(name: &str) -> CursorStyle {
     match name {
         "pointer" => CursorStyle::PointingHand,
@@ -41,13 +41,12 @@ pub(super) fn cursor_style(name: &str) -> CursorStyle {
     }
 }
 
-/// The tooltip's wrap width: Godot's min(560, max(80, viewport − 32)).
+/// The tooltip's wrap width: The min(560, max(80, viewport − 32)).
 fn tooltip_width(viewport: f32) -> f32 {
     (viewport - 32.).max(80.).min(560.)
 }
 
-/// `frame` with the hovered link's cells underlined (SGR 4), as Godot
-/// draws a single underline in the text colour under a hovered link,
+/// `frame` with the hovered link's cells underlined (SGR 4),
 /// including blank cells omitted from the snapshot.
 fn underline(frame: &Frame, cells: &HashSet<(u16, u32)>) -> Frame {
     let mut frame = frame.clone();
@@ -98,7 +97,7 @@ impl Desktop {
     }
 
     /// The pointer moved over `surface`: find the link under it, restart the
-    /// tooltip timer unless the same tip is showing (Godot's Viewport).
+    /// tooltip timer unless the same tip is showing.
     pub(super) fn hover_terminal(&mut self, surface: pointer::Surface, at: Point<Pixels>, mods: Modifiers, cx: &mut Context<Self>) {
         let link = self.clickable_link(surface, at, mods);
         let now = Instant::now();
@@ -138,8 +137,8 @@ impl Desktop {
         }
     }
 
-    /// Re-find the hovered link after the pane's text changed (Godot's
-    /// refresh_hover on every frame): the pane and its link's cells.
+    /// Re-find the hovered link after the pane's text changed: the
+    /// pane and its link's cells.
     pub(super) fn refresh_link_hover(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<(u64, Rc<HashSet<(u16, u32)>>)> {
         if !window.allows_hover_tooltips() {
             self.link_hover = None;
@@ -214,7 +213,7 @@ mod tests {
     use gpui::CursorStyle;
 
     #[test]
-    fn osc22_names_map_like_godot() {
+    fn osc22_names_map_like_reference() {
         assert_eq!(cursor_style(""), CursorStyle::IBeam);
         assert_eq!(cursor_style("text"), CursorStyle::IBeam);
         assert_eq!(cursor_style("pointer"), CursorStyle::PointingHand);

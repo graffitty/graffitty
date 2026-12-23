@@ -1,7 +1,7 @@
-//! Godot's TabStrip touch model on phones: a finger on a tab selects it and
-//! drags it once it moves 6 pt; held still 0.5 s on a tab or its × it opens
-//! the tab menu while still down. The strip itself never scrolls under a
-//! finger (‹ › and the all-tabs menu reach the rest).
+//! TabStrip touch model on phones: a finger on a tab selects it and drags
+//! it once it moves 6 pt; held still 0.5 s on a tab or its × it opens the
+//! tab menu while still down. The strip itself never scrolls under a finger
+//! (‹ › and the all-tabs menu reach the rest).
 //!
 //! The strip claims the contact from GPUI's recognizer, which would scroll
 //! the strip and drag only after its own long press.
@@ -191,6 +191,8 @@ impl Desktop {
             dragging: false,
             began: Instant::now(),
         });
+        // As a mouse press does, take the shared size back from another client.
+        self.note_main_activity(true, cx);
         // The emulated press selects the tab; a × press does not.
         if !on_close && !was_selected {
             let result = self.select(Some(tab));
@@ -238,14 +240,30 @@ impl Desktop {
                     let tab = touch.tab;
                     self.dragging_tab = Some(tab);
                     self.tab_strip.dropped = None;
+                    self.tab_strip.empty_drag = None;
+                    self.tab_strip.spring_hover = None;
+                    self.tab_strip.spring_origin = None;
                     self.tab_drag = Default::default();
+                    self.tab_strip.carried = self.snapshot_tab(tab);
                 }
-                if touch.dragging {
-                    let id = touch.tab;
+                if self.tab_strip.touch.as_ref().is_some_and(|t| t.dragging) {
+                    let id = self.tab_strip.touch.as_ref().map(|t| t.tab).unwrap_or_default();
                     if self.update_tab_sessions_drop(id, e.position, window, cx) {
                         self.tab_drag = Default::default();
                         cx.notify();
                         return true;
+                    }
+                    // As the mouse does: a pause over another tab opens it,
+                    // and the workspace then previews joining it.
+                    if e.position.y < px(self.tab_bar_height()) {
+                        self.track_tab_drag_spring(id, e.position, window, cx);
+                    } else {
+                        self.tab_strip.spring_hover = None;
+                    }
+                    if self.touch_tab_joins(id, e.position, window) {
+                        self.cross_window_tab_motion(id, None, "", e.position, false, window, cx);
+                    } else {
+                        pane_drag::window_drop::clear(cx);
                     }
                     self.update_tab_drag_target(id, e.position.x, Instant::now());
                     window.request_animation_frame();
@@ -265,6 +283,13 @@ impl Desktop {
         true
     }
 
+    /// Whether a finger lifting at `at` joins the dragged tab into the shown one.
+    fn touch_tab_joins(&self, tab: u64, at: Point<Pixels>, window: &Window) -> bool {
+        self.tab.is_some_and(|shown| shown != tab)
+            && !tab_bar::in_reorder_band(at, window.viewport_size(), self.tab_bar_height())
+            && self.on_canvas(at, window)
+    }
+
     /// Clears any active strip touch contact or touch drag on window blur.
     pub(super) fn cancel_tab_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_tab_touch(true, window, cx);
@@ -276,7 +301,14 @@ impl Desktop {
             // TabStrip.commit_drag.
             let lifted = self.tab_lift_at(touch.point);
             self.dragging_tab = None;
-            let handled = !cancelled && self.finish_tab_sessions_drop(touch.tab, touch.point, window, cx);
+            pane_drag::window_drop::clear(cx);
+            let mut handled = !cancelled && self.finish_tab_sessions_drop(touch.tab, touch.point, window, cx);
+            if !handled && !cancelled && self.touch_tab_joins(touch.tab, touch.point, window)
+                && self.merge_tab_into_own_canvas(touch.tab, touch.point, window, cx)
+            {
+                self.keep_tab_drag_destination(cx);
+                handled = true;
+            }
             if !handled {
                 self.restore_tab_drag_previews(cx);
             }

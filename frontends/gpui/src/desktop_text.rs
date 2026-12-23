@@ -1,5 +1,5 @@
-//! Linux: GNOME's text-scaling factor scales UI text, not the terminal
-//! (Godot's DesktopText.install, ClientConfig.linux_text_scale).
+//! Linux: GNOME's text-scaling factor scales UI text, not the
+//! terminal.
 
 /// Sets [`gpui::UiTextScale`] when the desktop scales text.
 pub(crate) fn install(cx: &mut gpui::App) {

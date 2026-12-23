@@ -578,7 +578,7 @@ mod tests {
             let error = super::shown(Some(&bad)).unwrap_err();
             assert_eq!(api::error_details(&error)["code"], "invalid_params", "{bad}");
         }
-        // The limits GPUI and Godot trim to are accepted.
+        // The limits clients trim to are accepted.
         assert_eq!(super::shown(Some(&Value::Array(vec![json!({"tabs":[1],"plugin":"x".repeat(100)}); 64]))).unwrap().len(), 64);
     }
 

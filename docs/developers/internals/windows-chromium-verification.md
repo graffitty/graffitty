@@ -7,9 +7,8 @@ These are recorded results, not a new test run. Build using
 
 | Date / scope | Result | Limit |
 | --- | --- | --- |
-| 2026-09-24, Godot 4.7.2/Windows 11/GTX 1660 SUPER | Full D3D12-validation run, 3D world, tabs/order/identity, terminal/close checks passed; zero export errors | Functional, not throughput/general GPU acceptance |
-| 2026-10-01, renamed CEF capture switch | Standalone animated GPU capture passed, no visible windows | Full Godot run above not repeated with this runtime |
-| 2026-10-26, standalone Chrome/Alloy | Storage, tabs, popups, Inspect, presentation, resize/backpressure, owner replacement passed; clean exit, zero GPU errors | Actual D3D readback test, not full Godot |
+| 2026-10-01, renamed CEF capture switch | Standalone animated GPU capture passed, no visible windows | Host only, not the desktop app |
+| 2026-10-26, standalone Chrome/Alloy | Storage, tabs, popups, Inspect, presentation, resize/backpressure, owner replacement passed; clean exit, zero GPU errors | Actual D3D readback test, not the desktop app |
 | 2026-10-26, physical Android tablet | Both backends passed 42 checks, HEVC NVENC/D3D11 → Qualcomm decoder | Streaming through SSH, not Windows frontend or throughput |
 | 2026-11-20, Windows / Intel Iris Xe / driver 30.0.100.9836 | A real 960×540 Chromium pane streamed through H.264 QSV. The Windows D3D11VA decoder reproduced two page colors within three levels per channel. Seven crate tests passed, including H.264/HEVC scaling, static updates, recovery keyframes and zero encoder readbacks. | AV1 encode unavailable. Hardware MFTs emitted no first D3D11 packet and failed the probe. AMD AMF hardware unavailable. |
 | 2026-11-20, Windows Server 2025 Hyper-V, Microsoft Basic Render Driver | Chrome (984×605) and Alloy (1000×700) delivered WebSocket PNG updates. Every pixel matched opaque RGB (208,32,32) and then (32,64,208). A video-only client received the no-hardware-codec error for each backend. | Embedded browser panes through a WebSocket client. |
@@ -40,10 +39,9 @@ python tests/chromium/chromium_native_backend_e2e.py --host dist/chromium-window
 ```powershell
 cargo +1.94.0 test -p graffitty-chromium-video shared_gpu::tests --lib
 cargo +1.94.0 test -p graffitty-session-transport --lib
-uv run tests/godot/test_dashboard.py test --headful --suite chromium
 ```
 
-The Windows `chromium-native` supplement checks tabs, page identity/zoom,
+The Windows `chromium-native` scenario checks tabs, page identity/zoom,
 native presentation, and GPU import on return. Keep native-window PNGs with
 replay footage.
 

@@ -11,7 +11,7 @@ and decoded 60 changing frames. All fixtures cleaned up.
 
 Three staged runs plus a release run covered eight cycles/backend; two-display
 follow-up added two. Staged recovery+decode took 2.74–2.96 s/cycle.
-Native IPC GPU, video, popup/tab, Godot capture/minimize, and Chrome power-assertion
+Native IPC GPU, video, popup/tab, capture/minimize, and Chrome power-assertion
 regressions also passed against the rebuilt release.
 
 ## Failure and correction
@@ -30,7 +30,7 @@ No installed application was replaced by these tests.
 ## Window-manager-aware follow-up
 
 Native resize/detach passed 3/3 after isolating newly detached fixture windows as
-well as the original from AeroSpace tiling. Two-display Godot placement/GPU movement
+well as the original from AeroSpace tiling. Two-display placement/GPU movement
 passed 4/4 Chrome and 4/4 Alloy with monitor-aware fixture moves.
 Original nonisolated/non-monitor-aware failures remain failures.
 

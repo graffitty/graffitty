@@ -1,5 +1,5 @@
-//! Godot's DialogTheme and DialogActionLayout for in-window dialogs: one
-//! panel, title, button and action row for every dialog.
+//! DialogTheme and DialogActionLayout for in-window dialogs: one panel,
+//! title, button and action row for every dialog.
 use gpui::{BoxShadow, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, div, hsla, point, px, rgb};
 
 /// UIAccent.ACCENT: the focus ring.
@@ -12,6 +12,16 @@ pub(crate) fn fit_scale(viewport: Size<Pixels>, min_size: [f32; 2]) -> f32 {
     let avail_w = (f32::from(viewport.width) - 24.).max(1.);
     let avail_h = (f32::from(viewport.height) - 44.).max(1.);
     (avail_w / min_size[0].max(1.)).min(avail_h / min_size[1].max(1.)).clamp(0.45, 1.)
+}
+
+/// The frame's padding at full size.
+const PADDING: f32 = 12.;
+
+/// Widens a scrolling list in [`panel_scaled`] into the frame's right padding.
+/// Its rows keep their width, and its scroll bar runs beside them.
+pub(crate) fn beside_bar<E: Styled>(list: E, factor: f32) -> E {
+    let gutter = px(PADDING * factor.clamp(0.45, 1.) - 1.);
+    list.mr(-gutter).pr(gutter)
 }
 
 /// DialogTheme's embedded frame: #242830, radius 18, a #414853 border and a
@@ -31,7 +41,7 @@ pub(crate) fn panel_scaled(factor: f32) -> Div {
             spread_radius: px(0.),
             inset: false,
         }])
-        .p(px(12. * f))
+        .p(px(PADDING * f))
         .text_size(px(20. * f))
         .text_color(rgb(0xd8dde6))
 }
@@ -178,9 +188,9 @@ mod tests {
         assert!((landscape - 256. / 360.).abs() < 1e-4);
     }
 
-    /// Mirrors `dialog_theme_smoke.gd`: dialog panel corners, minimum button
-    /// height and radius, keyboard-focus accent ring, and checkbox separation
-    /// without button padding leaking into checkbox rows.
+    /// Dialog panel corners, minimum button height and radius, keyboard-focus
+    /// accent ring, and checkbox separation without button padding leaking
+    /// into checkbox rows.
     #[test]
     fn dialog_chrome_matches_theme_metrics_focus_ring_and_checkbox_separation() {
         let mut panel = panel_scaled(1.0);
@@ -256,10 +266,10 @@ mod tests {
         assert_eq!(overlay_style.padding.bottom, Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(12.)))));
     }
 
-    /// Mirrors `responsive_dialogs_smoke.gd` action row and button chrome
-    /// invariants: buttons wrap whole-button right-aligned with 8 pt gaps,
-    /// keep `whitespace_nowrap` + 14 pt horizontal padding + 42 pt height at
-    /// scale 1.0, and preserve semantic action colours and focus rings.
+    /// Action row and button chrome invariants: buttons wrap whole-button
+    /// right-aligned with 8 pt gaps, keep `whitespace_nowrap` + 14 pt
+    /// horizontal padding + 42 pt height at scale 1.0, and preserve semantic
+    /// action colours and focus rings.
     #[test]
     fn action_row_wraps_right_aligned_and_semantic_buttons_keep_nowrap_and_focus_ring() {
         let mut action_row = actions();

@@ -76,6 +76,19 @@ impl Drop for ChromiumMonitor {
     }
 }
 
+/// The whole computer's usage; `null` where it does not tell.
+pub fn system_usage(usage: &terminal_resource_monitor::SystemUsage) -> Value {
+    json!({
+        "type": "system_usage",
+        "system_cpu_percent": usage.system_cpu_percent,
+        "system_gpu_percent": usage.system_gpu_percent,
+        "system_memory_used": usage.system_memory_used,
+        "system_memory_total": usage.system_memory_total,
+        "system_battery_percent": usage.system_battery_percent,
+        "system_ac_power": usage.system_ac_power,
+    })
+}
+
 pub fn snapshot(s: Snapshot) -> Value {
     let processes: Vec<Value> = s
         .processes

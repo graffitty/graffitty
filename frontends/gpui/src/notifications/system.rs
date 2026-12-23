@@ -1,6 +1,6 @@
-//! Terminal notifications (OSC 9 / 777 / 99): Godot's SystemNotifications.
-//! Desktop shows them through one `gft --desktop-notification` helper;
-//! a phone, which has no helper, drops them as Godot does.
+//! Terminal notifications (OSC 9 / 777 / 99): SystemNotifications. Desktop
+//! shows them through one `gft --desktop-notification` helper; a phone,
+//! which has no helper, drops them.
 use super::*;
 use graffitty_terminal_core::notification_protocol::{Assembler, Command, Notification, reply};
 use std::{
@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Godot's SystemNotifications.native_supported: the helper is a desktop executable.
+/// SystemNotifications.native_supported: the helper is a desktop executable.
 const NATIVE: bool = cfg!(not(any(target_os = "android", target_os = "ios")));
 /// SystemNotifications.command "?": what the native helper can show.
 const CAPABILITIES: &str = "a=focus,report:c=1:o=always,unfocused,invisible:p=title,body,icon,buttons,alive,close,?:s=system,silent,error,warn,warning,info,question:w=1";
@@ -341,7 +341,7 @@ fn resolve_freedesktop_icon(name: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// NotificationIcons.gd built-in fallback SVGs for universal icon names.
+/// NotificationIcons built-in fallback SVGs for universal icon names.
 fn builtin_icon_svg(name: &str) -> Option<String> {
     let path = match name {
         "error" => r#"<path d="m80 80 96 96m0-96-96 96"/>"#,
@@ -593,6 +593,9 @@ fn focus_candidates<T: Copy + PartialEq>(
 /// _focus_notification: the first target pane shown in the notifying window
 /// (or a peer window on the same server and workspace) gets focus.
 fn focus(owner: &Entity<Desktop>, targets: &[String], cx: &mut App) {
+    if owner.read(cx).background_server {
+        crate::background_servers::present(owner.clone(), |_, _, _| Ok(()), cx);
+    }
     let (owner_window, descriptor, workspace) = {
         let ui = owner.read(cx);
         (
@@ -618,6 +621,12 @@ fn focus(owner: &Entity<Desktop>, targets: &[String], cx: &mut App) {
                 .update(cx, |ui, window, cx| {
                     let id = pane_id::parse(target).filter(|_| ui.tab_of(target).is_some())?;
                     let _ = ui.reveal(id);
+                    // Asking for the fit already shown would switch back from it.
+                    let fit = crate::framing::FrameMode::Pane(id);
+                    if ui.framing != fit || ui.navigation != Default::default() {
+                        let _ = ui.fit_view(fit);
+                        ui.fit_requested = true;
+                    }
                     window.activate_window();
                     cx.notify();
                     Some(())
@@ -701,7 +710,7 @@ impl Desktop {
                     }
                 }
                 Some(Command::Show(n)) => {
-                    let focused = cx.active_window() == Some(self.host_window);
+                    let focused = self.looked_at(cx);
                     let visible = focused && self.tab_of(&pane_id::address(id)) == self.tab;
                     let focused = focused && self.pane == Some(id);
                     if (n.occasion == "unfocused" && focused) || (n.occasion == "invisible" && visible) {

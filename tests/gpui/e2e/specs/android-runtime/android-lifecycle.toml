@@ -1,0 +1,4 @@
+name = "android-lifecycle"
+goal = "Preserve remote sessions and release held inputs through real Android lifecycle changes."
+instructions = "android-lifecycle.md"
+runtime = "android"

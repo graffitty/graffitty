@@ -1,0 +1,10 @@
+name = "remote-access-startup"
+instructions = "remote-access.md"
+goal = "Remote sharing defaults closed and can be enabled, stopped, and restarted without restarting local terminals."
+verify = "runtime_remote_access"
+tool_budget = 40
+turn_timeout_seconds = 180
+
+[[stages]]
+name = "Runtime sharing"
+tools = []

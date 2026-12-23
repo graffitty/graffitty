@@ -1,4 +1,4 @@
-//! Command-line launch options: Godot's SpawnPreferences.options,
+//! Command-line launch options: SpawnPreferences.options,
 //! SharedWorkspace._ready and paths.launch_directory.
 use graffitty_client_core::server::AttachOptions;
 use serde_json::{Map, Value, json};
@@ -9,8 +9,8 @@ pub(crate) fn args() -> Vec<String> {
     std::env::args().skip(1).collect()
 }
 
-/// Whether this is a packaged app (Godot's "template" feature): an
-/// executable inside a macOS `.app` bundle or outside a cargo `target` tree.
+/// Whether this is a packaged app: an executable inside a macOS `.app`
+/// bundle or outside a cargo `target` tree.
 pub(crate) fn packaged() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     if exe.ancestors().any(|dir| dir.extension().is_some_and(|ext| ext == "app")) {
@@ -84,7 +84,7 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// Godot's String.simplify_path for an absolute path.
+/// String.simplify_path for an absolute path.
 fn simplify(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for component in path.components() {

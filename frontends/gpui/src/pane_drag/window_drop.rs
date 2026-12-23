@@ -1,4 +1,4 @@
-//! Drops on another window, Godot's MERGE drag mode: a pane moves into that
+//! Drops on another window, the MERGE drag mode: a pane moves into that
 //! window's tab ("Move here"); a tab joins it as its layout preview shows.
 use super::*;
 use super::tab_join;
@@ -57,9 +57,9 @@ fn strip_caption(shown: Option<&str>, carried: &str) -> String {
     shown.filter(|caption| !caption.is_empty()).unwrap_or(carried).to_owned()
 }
 
-/// Live panes carried from another window into this window's canvas
-/// (Godot's `LivePaneDrag.gd`), rendered inside target `world` at target
-/// canvas projection below `WorkspaceDropPreview` tiling outlines.
+/// Live panes carried from another window into this window's canvas,
+/// rendered inside target `world` at target canvas projection below
+/// `WorkspaceDropPreview` tiling outlines.
 #[derive(Clone)]
 pub(crate) struct LiveCarry {
     pub source: WeakEntity<Desktop>,
@@ -226,7 +226,7 @@ pub(crate) struct Hint {
     /// TabStrip.set_external_drop_hint: the strip slot a new tab would
     /// take there, and its title.
     pub strip: Option<(usize, String)>,
-    /// Live carried panes previewed in `window`'s canvas (`LivePaneDrag.gd`).
+    /// Live carried panes previewed in `window`'s canvas.
     pub live: Option<LiveCarry>,
 }
 
@@ -298,8 +298,8 @@ pub(crate) fn outside_source(position: Point<Pixels>, win: &Window, source: &Des
 }
 
 /// The frontmost other window in `member`'s multi-monitor group under
-/// `position` (Godot's `DragMode.SUBTAB`). Works even when the target window
-/// currently shows an empty subtab slot.
+/// `position`. Works even when the target window currently shows an empty
+/// subtab slot.
 fn subtab_target_at(
     position: Point<Pixels>,
     win: &Window,
@@ -427,8 +427,7 @@ pub(crate) fn live_carry(window: &Window, cx: &mut App) -> Option<LiveCarry> {
     live
 }
 
-/// Keys currently carried out of `window` into another window's live preview
-/// (hidden in the source window while carried, matching Godot's `LivePaneDrag`).
+/// Keys currently carried out of `window` into another window's live preview.
 pub(crate) fn is_carried_out(window: &Window, cx: &App) -> Option<Vec<String>> {
     let own = window.window_handle();
     let hint = cx.try_global::<Hints>()?.current.as_ref()?;
@@ -456,6 +455,19 @@ pub(crate) fn refresh_receiver(source_window: AnyWindowHandle, cx: &mut App) {
 
 /// The strip hint for a drag titled `title` over `target`'s strip, its
 /// slot kept while the pointer stays over its placeholder.
+/// The slot `target`'s strip holds open for the drag from `source_window`.
+fn strip_gap(target: &Target, source_window: AnyWindowHandle, cx: &App) -> Option<usize> {
+    cx.try_global::<Hints>().and_then(|h| h.current.as_ref())
+        .filter(|h| h.window == target.window.into() && h.is_active(Some(source_window), cx))
+        .and_then(|h| h.strip.as_ref()).map(|(index, _)| *index)
+}
+
+/// The tab of `target`'s strip the drag rests on, wherever its open slot moved it.
+fn strip_hover(target: &Target, source_window: AnyWindowHandle, cx: &mut App) -> Option<u64> {
+    let gap = strip_gap(target, source_window, cx);
+    target.window.update(cx, |ui, _, _| ui.strip_hovered(target.local, gap)).ok().flatten()
+}
+
 fn strip_target(
     source: WeakEntity<Desktop>,
     source_window: AnyWindowHandle,
@@ -464,9 +476,7 @@ fn strip_target(
     title: String,
     cx: &mut App,
 ) -> Option<Hint> {
-    let gap = cx.try_global::<Hints>().and_then(|h| h.current.as_ref())
-        .filter(|h| h.window == target.window.into() && h.is_active(Some(source_window), cx))
-        .and_then(|h| h.strip.as_ref()).map(|(index, _)| *index);
+    let gap = strip_gap(target, source_window, cx);
     let hint = target.window.update(cx, |ui, _, _| ui.strip_drop_hint(target.local, gap)).ok()?;
     Some(Hint { window: target.window.into(), source, source_window, drag, zone: None, layout: Vec::new(), edges: Vec::new(), clip: Bounds::default(), scale: 1.,
         strip: Some((hint.index, title)), live: None })
@@ -533,10 +543,10 @@ fn set_hint(hint: Option<Hint>, cx: &mut App) {
     }
 }
 
-/// Builds a live cross-window pane drop preview on `target` (`LivePaneDrag.gd` +
-/// `WorkspaceDropPreview.gd`): places `keys` in target canvas coordinates using
-/// `grab_offset`, clamps to reachable bounds (unless `hand`), computes a tiling
-/// proposal when hovering a tiling Main area, and returns `Hint` with `live`.
+/// Builds a live cross-window pane drop preview on `target`: places `keys` in
+/// target canvas coordinates using `grab_offset`, clamps to reachable bounds
+/// (unless `hand`), computes a tiling proposal when hovering a tiling Main area,
+/// and returns `Hint` with `live`.
 #[allow(clippy::too_many_arguments)]
 fn build_live_pane_hint(
     source: WeakEntity<Desktop>,
@@ -662,8 +672,7 @@ fn build_live_pane_hint(
         .flatten()
 }
 
-/// End a cross-window drag's hint at once, as Godot's cancel_drag clears
-/// every window's drop hint.
+/// End a cross-window drag's hint at once.
 pub(crate) fn clear(cx: &mut App) {
     if cx.try_global::<Hints>().is_some_and(|h| h.current.is_some()) {
         set_hint(None, cx);
@@ -804,9 +813,9 @@ impl Desktop {
         pane_components(panes, &edges)
     }
 
-    /// A pane drag outside this window: previews live carried panes (`LivePaneDrag.gd`)
-    /// and tiling snap outlines on the window under the pointer, or its new tab in
-    /// that window's strip. Returns whether another window takes the drag.
+    /// A pane drag outside this window: previews live carried panes and tiling snap
+    /// outlines on the window under the pointer, or its new tab in that window's strip.
+    /// Returns whether another window takes the drag.
     pub(super) fn cross_window_motion(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
         let strips = self.strip_pane().is_some();
         let target = self.moving_key().filter(|_| outside).and_then(|(key, extent, scale)| {
@@ -1204,8 +1213,8 @@ impl Desktop {
             set_hint(None, cx);
             return !in_tab_bar(win, self.tab_bar_height());
         }
-        // Spring-hover merge over own canvas: when a tab drag paused over a
-        // sibling tab in its own bar, moving onto the own canvas previews
+        // Spring-hover merge over this window's canvas: when a tab drag paused over a
+        // sibling tab in its own bar, moving onto that canvas previews
         // joining that sibling tab instead of detaching.
         let carried = self.carried_tab(tab);
         if inside && self.tab.is_some_and(|shown| shown != tab) && self.on_canvas(position, win) {
@@ -1263,6 +1272,8 @@ impl Desktop {
             return true;
         }
         let target = (!inside).then(|| target_at(position, win, self, self.monitor.is_none(), cx)).flatten();
+        let over = target.as_ref().map(|t| (t.window, t.strip.then(|| strip_hover(t, win.window_handle(), cx)).flatten()));
+        self.track_far_tab_spring(tab, over, win, cx);
         if let Some(target) = target.as_ref().filter(|t| t.strip) {
             let shown = self.state.tabs.contains_key(&tab).then(|| self.tab_caption(tab));
             let title = strip_caption(shown.as_deref(), title);
@@ -1442,10 +1453,10 @@ impl Desktop {
         true
     }
 
-    /// The dragged tab's layout, its area and where its strip tab was
-    /// grabbed (Godot's drag.rectangles and drag.grab_offset). While this
-    /// window still shows the origin session, refreshes from live topology so
-    /// panes added mid-drag match the released tab set, while preserving `grab`.
+    /// The dragged tab's layout, its area and where its strip tab was grabbed.
+    /// While this window still shows the origin session, refreshes from live
+    /// topology so panes added mid-drag match the released tab set, while
+    /// preserving `grab`.
     fn carried_tab(&self, tab: u64) -> Option<Rc<CarriedTab>> {
         match self.tab_strip.carried.as_ref().filter(|s| s.tab == tab) {
             Some(saved) if !prefer_live_carried_tab(&saved.origin, &self.workspace) => Some(saved.clone()),
@@ -1494,9 +1505,9 @@ impl Desktop {
     }
 
     /// Move `keys` from `origin`'s tab into this window's shown tab, around
-    /// `at`, one revision-checked transfer after another (Godot's
-    /// merge_workspace moves pane by pane). With a `plan`, each pane goes to
-    /// its planned place and the plan's layout follows the last one.
+    /// `at`, one revision-checked transfer after another. With a `plan`,
+    /// each pane goes to its planned place and the plan's layout follows the
+    /// last one.
     #[allow(clippy::too_many_arguments)]
     fn receive_panes(&mut self, mut keys: Vec<String>, origin: &str, origin_tab: u64, at: Point<Pixels>, size: [f32; 2],
         plan: Option<Rc<Proposal>>, restore_main: bool, source_rollback: Option<SourceRollback>,
@@ -1790,7 +1801,7 @@ impl Desktop {
 
 impl Desktop {
     /// A Shift-press on a title drags the pane off as its own window, even
-    /// within this one (Godot's begin_header_drag `detach`).
+    /// within this one.
     pub(crate) fn mark_detach(&mut self, shift: bool) {
         if let Some(drag) = &mut self.geometry {
             drag.detach = shift && matches!(drag.handle, Handle::Position(_));

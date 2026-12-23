@@ -1,0 +1,4 @@
+name = "android-touch-menus"
+goal = "Keep Android menus compact, scroll without activating or highlighting commands, and preserve submenu and Back behavior."
+instructions = "android-touch-menus.md"
+runtime = "android"

@@ -1,4 +1,4 @@
-//! Paint the tab opening on the logical grid used by Godot's tab_frame shader.
+//! Paint the tab opening on the logical grid used by tab_frame shader.
 use gpui::{Bounds, Pixels, Rgba, Window, fill, point, px, size};
 
 fn box_distance(x: f32, y: f32, half_width: f32, half_height: f32) -> f32 {
@@ -152,10 +152,10 @@ pub(super) fn paint(
 mod tests {
     use super::{Opening, box_distance};
 
-    /// Mirrors `tab_frame_smoke.gd` geometry at 1× scale: selected tab interior,
-    /// bottom seam, and both curved feet have zero chrome coverage (world passes
-    /// through), while top rounded-corner cutouts, the top inset, non-foot side
-    /// borders, and regions outside the feet stay solid (`coverage == 1.0`).
+    /// Geometry at 1× scale: selected tab interior, bottom seam, and both curved
+    /// feet have zero chrome coverage (world passes through), while top
+    /// rounded-corner cutouts, the top inset, non-foot side borders, and regions
+    /// outside the feet stay solid (`coverage == 1.0`).
     #[test]
     fn selected_tab_opening_reveals_body_and_curved_feet_while_filling_top_corners_and_outside() {
         let opening = Opening {

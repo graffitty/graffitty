@@ -1,8 +1,7 @@
 """New Window opens a separate numbered session with one fresh terminal.
 
-Godot (`TerminalApplication.open_session_window`) and GPUI
-(`Desktop::create_window_session`, and the remote New Window path) send the
-same pair over their own connection to the source session:
+The app (`Desktop::create_window_session`, and the remote New Window path)
+sends this pair over its own connection to the source session:
 `create {kind: tab, session: <focused pane>}`, then `session_transfer {tab}`.
 `application.open_window` without `fresh_session` runs that New Window action.
 

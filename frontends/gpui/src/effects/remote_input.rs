@@ -1,7 +1,6 @@
 //! Keys the server typed into a pane (`gft terminal press`, demo typing)
-//! burst the same effects as local typing, at each key's cell, as Godot's
-//! `RemoteClient._input_activity`. Observational only: nothing is sent and
-//! focus does not move.
+//! burst the same effects as local typing, at each key's cell.
+//! Observational only: nothing is sent and focus does not move.
 use super::*;
 
 /// One `terminal_input` key: its cell before input and the typed code point
@@ -20,13 +19,15 @@ fn keys(message: &Value) -> Vec<([u16; 2], Option<char>)> {
         .collect()
 }
 
+/// The terminal whose keys show: the focused one, once it is painted.
+fn shown_pane(message: &Value, focused: Option<u64>, painted: impl Fn(u64) -> bool) -> Option<u64> {
+    message["session"].as_u64().filter(|&id| focused == Some(id) && id < pane_id::CHROMIUM_BASE && painted(id))
+}
+
 impl Desktop {
     /// RemoteClient._input_activity: only the focused pane's keys show.
     pub(crate) fn terminal_input_effects(&mut self, message: &Value) {
-        let Some(id) = message["session"].as_u64().filter(|id| self.pane == Some(*id) && *id < pane_id::CHROMIUM_BASE) else { return };
-        if !self.frames.contains_key(&id) {
-            return;
-        }
+        let Some(id) = shown_pane(message, self.pane, |id| self.frames.contains_key(&id)) else { return };
         let keys = keys(message);
         if keys.is_empty() {
             return;
@@ -49,6 +50,18 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn another_viewers_typing_shows_only_in_the_focused_visible_pane() {
+        use super::{pane_id::CHROMIUM_BASE, shown_pane};
+        let message = |id: u64| json!({"type": "terminal_input", "session": id, "keys": [{"unicode": 97, "cell": [0, 0]}]});
+        assert_eq!(shown_pane(&message(7), Some(7), |_| true), Some(7));
+        assert_eq!(shown_pane(&message(7), Some(7), |_| false), None, "the pane is not painted");
+        assert_eq!(shown_pane(&message(7), Some(8), |_| true), None, "another pane has the focus");
+        assert_eq!(shown_pane(&message(7), None, |_| true), None);
+        assert_eq!(shown_pane(&message(CHROMIUM_BASE), Some(CHROMIUM_BASE), |_| true), None, "a page has no typing effects");
+        assert_eq!(shown_pane(&json!({"type": "terminal_input"}), Some(7), |_| true), None);
+    }
 
     #[test]
     fn keys_carry_their_cell_and_code_point() {

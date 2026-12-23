@@ -26,37 +26,6 @@ class TrackpadTests(unittest.TestCase):
             )
             subprocess.run([str(executable)], check=True, timeout=15)
 
-    def test_native_pinch_and_pan(self):
-        with tempfile.TemporaryDirectory(prefix="graffitty-trackpad-") as directory:
-            executable = Path(directory) / "trackpad-test"
-            compiled = subprocess.run(
-                [
-                    "clang++",
-                    "-std=c++17",
-                    "-fobjc-arc",
-                    str(ROOT / "tests/native/trackpad_test.mm"),
-                    str(ROOT / "frontends/godot/extension/src/trackpad.mm"),
-                    "-framework",
-                    "AppKit",
-                    "-o",
-                    str(executable),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=60,
-            )
-            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            result = subprocess.run(
-                [str(executable)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("PASS native Mac", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

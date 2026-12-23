@@ -6,8 +6,8 @@
 //! profile. A desktop window has one profile: the unqualified base file,
 //! which also seeds each new screen's profile.
 //!
-//! Adapters choose the size unit (GPUI logical points, Godot pixels) and the
-//! file format; the key, the file name and the seeding rule live here.
+//! Adapters choose the size unit and the file format; the key, the file name
+//! and the seeding rule live here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ mod tests {
         let base = Path::new("/config/touch-buttons.json");
         assert_eq!(path(base, ""), base, "desktop keeps its regular layout file");
         assert_eq!(path(base, "1080x2520"), Path::new("/config/touch-buttons.json.display-1080x2520"));
-        // Godot's virtual paths take the same suffix.
+        // The virtual paths take the same suffix.
         assert_eq!(path(Path::new("user://touch-menu.conf"), "2520x1080"), Path::new("user://touch-menu.conf.display-2520x1080"));
         let files: BTreeSet<_> = SCREENS.iter().map(|s| path(base, &key(Some(*s)))).collect();
         assert_eq!(files.len(), 4);

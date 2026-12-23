@@ -1,5 +1,5 @@
-//! Godot's LineEdit for the Chromium address: a caret and a selection that
-//! keys, clicks and drags move, scrolled so the caret stays in view.
+//! LineEdit for the Chromium address: a caret and a selection that keys,
+//! clicks and drags move, scrolled so the caret stays in view.
 use graffitty_terminal_core::{text_words, utf16};
 
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -278,9 +278,9 @@ pub(super) enum KeyEdit {
     Paste,
 }
 
-/// LineEdit's keys (Godot's ui_text_* actions): `mac` uses Command for
-/// edges and clipboard, Alt for words, and Control+A/E for line ends;
-/// elsewhere Control does clipboard and words. Undoable edits are recorded.
+/// LineEdit's keys: `mac` uses Command for edges and clipboard, Alt for
+/// words, and Control+A/E for line ends; elsewhere Control does clipboard
+/// and words. Undoable edits are recorded.
 pub(super) fn edit_key(field: &mut Field, history: &mut History, k: &gpui::Keystroke, mac: bool) -> KeyEdit {
     let m = k.modifiers;
     let command = if mac { m.platform } else { m.control };
@@ -420,8 +420,8 @@ fn is_control_character(c: char) -> bool {
 }
 
 /// The text a field draws: with `controls`, each control character shows
-/// as its code in brackets, as Godot draws it in a hex box. Also each char
-/// boundary's (field byte, drawn byte).
+/// as its code in brackets. Also each char boundary's (field byte, drawn
+/// byte).
 pub(super) fn shown(text: &str, controls: bool) -> (String, Vec<(usize, usize)>) {
     let mut drawn = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len() + 1);

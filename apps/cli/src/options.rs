@@ -386,9 +386,6 @@ pub struct WorldInstall {
     /// World to install.
     #[usage(choices("bistro"))]
     pub id: String,
-    /// Release tag to install, such as v0.0.1 (default: the latest release).
-    #[usage(long)]
-    pub version: Option<String>,
 }
 
 #[derive(Args)]

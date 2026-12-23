@@ -30,16 +30,16 @@ fn trail_color(color: &graffitty_client_config::config::Color) -> String {
 }
 
 impl Desktop {
-    /// Godot's SettleEffects (the typing group): pane zoom, the typing camera
-    /// and the sheet's wave return to rest now; the next key starts them again.
+    /// SettleEffects (the typing group): pane zoom, the typing camera and the
+    /// sheet's wave return to rest now; the next key starts them again.
     pub(super) fn settle_typing_effects(&mut self) {
         let mut expire = control::Expire::default();
         self.decorations.gate.settle(&control::resolve(Some(&["typing".into()]), None), &mut expire);
         self.expire_effect_triggers(expire);
     }
 
-    /// Godot's TerminalHost._expire_effect_triggers: a settle or hold that
-    /// covers pane zoom or the whole typing group ends that activity now.
+    /// TerminalHost._expire_effect_triggers: a settle or hold that covers
+    /// pane zoom or the whole typing group ends that activity now.
     fn expire_effect_triggers(&mut self, expire: control::Expire) {
         if expire.pane_zoom {
             self.typing_pane.cancel();
@@ -50,9 +50,9 @@ impl Desktop {
         }
     }
 
-    /// Godot's refresh_app_context and EffectControl.advance, each frame: the
-    /// focused pane's effect holds and `[[rules]]` reach the gate, and every
-    /// effect's weight eases toward it.
+    /// refresh_app_context and EffectControl.advance, each frame: the focused
+    /// pane's effect holds and `[[rules]]` reach the gate, and every effect's
+    /// weight eases toward it.
     pub(super) fn sync_effect_context(&mut self, window: &mut Window) {
         let meta = self.pane.filter(|id| *id < pane_id::CHROMIUM_BASE).and_then(|id| self.metadata.get(&id));
         let context = control::AppContext::new(
@@ -62,8 +62,8 @@ impl Desktop {
         let holds = meta.map_or(&Value::Null, |m| &m["effect_holds"]);
         let expire = self.decorations.gate.update(self.settings.rules.as_deref().unwrap_or_default(), context, holds);
         self.expire_effect_triggers(expire);
-        // Mirror Godot's EffectProfiles.apply: `profile = "off"` holds every effect
-        // in the gate so weights ease out over `leave_duration` instead of snapping.
+        // Mirror EffectProfiles.apply: `profile = "off"` holds every effect in the
+        // gate so weights ease out over `leave_duration` instead of snapping.
         let profile_off = self.settings.settings.effects.as_ref().and_then(|e| e.profile.as_deref()) == Some("off");
         let profile_expire = self.decorations.sync_profile_off_hold(profile_off);
         self.expire_effect_triggers(profile_expire);
@@ -113,7 +113,7 @@ impl Desktop {
         {
             self.messages.warn(error);
         }
-        // Godot's EffectProfiles.apply: selecting `"off"` holds every effect so
+        // EffectProfiles.apply: selecting `"off"` holds every effect so
         // sheet/lens/camera weights ease out smoothly over `leave_duration`;
         // leaving `"off"` releases that hold without snapping state.
         let expire = self.decorations.sync_profile_off_hold(name == "off");
@@ -233,7 +233,7 @@ pub struct TerminalFx {
     ripple: Ripple,
     splashes: Vec<(Instant, [f32; 2])>,
     seed: u32,
-    /// Outlives pane and profile changes, as Godot's host-owned gate.
+    /// Outlives pane and profile changes.
     pub gate: control::Gate,
     /// Active gate hold for the `"off"` effects profile (`EffectProfiles._release`).
     profile_off_hold: Option<u64>,
@@ -312,8 +312,8 @@ struct Spark {
     glint: f32,
 }
 
-/// Deterministic horizontal turbulence for Flames (`TerminalParticles2D.gd:168`):
-/// uniform jitter in `[-45, 45]` px/s².
+/// Deterministic horizontal turbulence for Flames: uniform jitter in `[-45, 45]`
+/// px/s².
 fn flame_jitter(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
     let u = (*seed >> 8) as f32 / 16777216.;
@@ -321,8 +321,7 @@ fn flame_jitter(seed: &mut u32) -> f32 {
 }
 
 impl Spark {
-    /// Step a Flames particle up to age `t` in 120 Hz substeps, matching
-    /// `TerminalParticles2D.gd:154-170`.
+    /// Step a Flames particle up to age `t` in 120 Hz substeps:154-170`.
     fn advance_flame(&mut self, t: f32) {
         let mut remaining = (t - self.integrated).clamp(0., 0.25);
         self.integrated = t;
@@ -436,9 +435,9 @@ struct SheetWave {
     rings: Vec<([f32; 2], f32, f32)>,
 }
 /// The focused cursor's drawn size and horizontal shift, as terminal.rs
-/// paints it (Godot's get_cursor_render_info rect): a configured shape wins,
-/// a beam or underline is the font's underline thickness unless set, and a
-/// beam straddles the cell's left edge.
+/// paints it: a configured shape wins, a beam or underline is the font's
+/// underline thickness unless set, and a beam straddles the cell's left
+/// edge.
 fn rendered_cursor(frame: &Frame, settings: &Settings, cell: [f32; 2], underline_thickness: f32) -> ([f32; 2], f32) {
     let (look, _) = terminal::Look::new(settings.terminal.as_ref());
     let style = look.shape.unwrap_or(frame.cursor_style);
@@ -499,8 +498,7 @@ impl TerminalFx {
             && self.gate.allows(name)
             && settings.effects.as_ref().is_none_or(|e| e.profile.as_deref() != Some("off"))
     }
-    /// Install or release the gate hold for `effects.profile == "off"`,
-    /// mirroring Godot's `EffectProfiles.apply`.
+    /// Install or release the gate hold for `effects.profile == "off"`.
     pub(super) fn sync_profile_off_hold(&mut self, off: bool) -> control::Expire {
         let mut expire = control::Expire::default();
         if off {
@@ -544,7 +542,7 @@ impl TerminalFx {
         self.pulse_after(id, frame, cell, settings, key, mirror, 0);
     }
 
-    /// Godot's set_preedit burst: at the character an input method is
+    /// set_preedit burst: at the character an input method is
     /// composing, `advance` cells after the cursor, on every change.
     pub fn pulse_after(
         &mut self,
@@ -556,7 +554,7 @@ impl TerminalFx {
         mirror: Option<&Mirror>,
         advance: u16,
     ) {
-        // Godot bursts at the keystroke's pre-input cursor cell, shown or not.
+        // Graffitty bursts at the keystroke's pre-input cursor cell, shown or not.
         // Claude Code and other TUIs hide the terminal cursor and draw their own.
         let at = frame.and_then(|frame| {
             mirror.and_then(|m| m.logical_cursor).or_else(|| match frame.cursor.as_slice() {
@@ -624,10 +622,8 @@ impl TerminalFx {
             }
             let count = config.and_then(|c| c.amount).unwrap_or(6).max(1) as usize;
             let scale = config.and_then(|c| c.scale).unwrap_or(1.).max(0.01) as f32;
-            // Draw sparks on the world overlay across all platforms so they are never clipped to pane bounds.
-            let (origin, zoom) = self.projection.unwrap_or(([0.; 2], 1.));
-            let source = [origin[0] + source[0] * zoom, origin[1] + source[1] * zoom];
-            let unit = unit * zoom;
+            // Sparks fly in pane coordinates. `take_world_light` puts them on the
+            // world overlay, where pane bounds never clip them.
             for _ in 0..count.min(2048usize.saturating_sub(self.embers.len())) {
                 let ember = sparks::Ember::new(
                     now,
@@ -806,12 +802,6 @@ impl TerminalFx {
                 }
                 _ => None,
             };
-            #[cfg(debug_assertions)]
-            let dt = if let Some(age) = std::env::var("GRAFFITTY_TEST_TRAIL_MS").ok().and_then(|s| s.parse::<f32>().ok()) {
-                if frame.cursor.as_slice() == [24, 7] {
-                    if self.trail.active() { 0. } else { age / 1000. }
-                } else { dt }
-            } else { dt };
             if cfg.style == TrailStyle::Lightning {
                 paint.lightning = self.trail.update_lightning(&cfg, cursor, dt, emit_trail).map(|(old, new, seed, age)| {
                     let live = cursor.unwrap_or(new);
@@ -831,13 +821,6 @@ impl TerminalFx {
             } else {
                 paint.quads = self.trail.update(&cfg, cursor, dt, emit_trail);
             }
-            #[cfg(debug_assertions)]
-            if frame.cursor.as_slice() == [24, 7] && std::env::var_os("GRAFFITTY_TEST_TRAIL_MS").is_some() {
-                static LOG: std::sync::Once = std::sync::Once::new();
-                if self.trail.active() || dt >= 0.14 {
-                    LOG.call_once(|| eprintln!("Frozen trail {} ms", dt * 1000.));
-                }
-            }
             paint.active = self.trail.needs_frame();
         }
         self.refresh_tints(now, frame);
@@ -847,7 +830,8 @@ impl TerminalFx {
         for p in &mut self.burst {
             let t = p.start.elapsed().as_secs_f32();
             if p.preset == ParticlePreset::Glitter {
-                // Integrate velocity after drag, as in the 120 Hz Godot particle steps.
+                // Integrate velocity after drag, as in the 120 Hz Graffitty particle
+                // steps.
                 let steps = (t * 120.).floor();
                 let remainder = t - steps / 120.;
                 let decay = 0.99_f32.powf(steps);
@@ -882,9 +866,9 @@ impl TerminalFx {
             color.a *= 1. - age;
             paint.particle_dots.push(ParticleDot { center, diameter, color });
         }
-        let spark_lens = self.spark_lens;
+        let (spark_lens, zoom) = (self.spark_lens, self.projection.map_or(1., |(_, zoom)| zoom));
         self.embers.retain_mut(|ember| {
-            if let Some(instance) = ember.advance(now, spark_lens) {
+            if let Some(instance) = ember.advance(now, spark_lens, zoom) {
                 paint.sparks.push(instance);
                 true
             } else {
@@ -897,21 +881,7 @@ impl TerminalFx {
         let life = splash.and_then(|s| s.life).unwrap_or(0.45).max(0.001) as f32;
         self.splashes
             .retain(|(start, _)| start.elapsed().as_secs_f32() < life);
-        #[cfg(debug_assertions)]
-        let now = if let Some(key) = self.ripple.last_key
-            && std::env::var_os("GRAFFITTY_TEST_RIPPLE_1100").is_some()
-        {
-            now.min(key + std::time::Duration::from_millis(1100))
-        } else { now };
         let amplitude = self.ripple.sample(now, settings) * self.gate.weight("sheet.ripple");
-        #[cfg(debug_assertions)]
-        if let Some(key) = self.ripple.last_key
-            && now.duration_since(key) == std::time::Duration::from_millis(1100)
-            && std::env::var_os("GRAFFITTY_TEST_RIPPLE_1100").is_some()
-        {
-            static LOG: std::sync::Once = std::sync::Once::new();
-            LOG.call_once(|| eprintln!("Frozen ripple 1100 ms, phase {}, amplitude {}", self.ripple.phase, amplitude));
-        }
         if (self.ripple.last_key.is_some() && self.gate.weight("sheet.ripple") > 0.) || !self.splashes.is_empty() {
             let [left, top, width, height] = sheet_rect;
             let side = width.min(height).max(1.);
@@ -948,8 +918,8 @@ impl TerminalFx {
     }
 }
 /// The typing ripple and splashes warping the whole Flat 2D workspace
-/// canvas, as Godot's sheet_2d: other panes, headers, borders and
-/// backgrounds bend with the focused terminal.
+/// canvas: other panes, headers, borders and backgrounds bend with
+/// the focused terminal.
 pub(crate) struct SheetWarp {
     wave: SheetWave,
     /// The focused grid's origin in the window, and its zoom.
@@ -1003,8 +973,7 @@ impl SheetWarp {
     }
 }
 
-/// World-space light composited over the workspace canvas in linear light
-/// (Godot's `use_hdr_2d` canvas, Metal's `warp_sheet` and `lightning.metal`):
+/// World-space light composited over the workspace canvas in linear light:
 /// needle sparks and, off native Metal, the focused pane's cursor bolt.
 #[derive(Default)]
 pub(crate) struct WorldLight {
@@ -1067,20 +1036,22 @@ impl Paint {
         self.wave.take().map(|wave| SheetWarp { wave, grid, scale })
     }
 
-    /// Moves needle sparks and, with a world `projection` off native Metal,
-    /// the cursor bolt to the workspace canvas pass so they blend over the
+    /// Moves needle sparks, placed by this frame's world `projection`, and off
+    /// native Metal the cursor bolt to the workspace canvas pass so they blend over the
     /// rendered panes in linear light instead of as sRGB layers. Native Metal
     /// draws the bolt in the pane's own linear pass (`sheet_filter.rs`).
     pub fn take_world_light(&mut self, projection: Option<([f32; 2], f32)>) -> Option<WorldLight> {
+        let mut sparks = std::mem::take(&mut self.sparks);
+        if let Some((origin, zoom)) = projection {
+            for spark in &mut sparks { spark.project(origin, zoom); }
+        }
         let light = WorldLight {
-            sparks: std::mem::take(&mut self.sparks),
+            sparks,
             #[cfg(not(native_metal))]
             bolt: projection.and_then(|(origin, zoom)| {
                 self.lightning.take().map(|bolt| WorldBolt { bolt, origin, zoom })
             }),
         };
-        #[cfg(native_metal)]
-        let _ = projection;
         (!light.is_empty()).then_some(light)
     }
 }
@@ -1212,9 +1183,9 @@ impl Element for WarpedCanvas {
 
 impl Paint {
     /// The world overlay over every pane for non-needle effects: dots, glitter
-    /// and cursor trail quads, as Godot's effect overlay. Needle sparks and
-    /// (off native Metal) the cursor bolt are composited in linear light by
-    /// [`warp_canvas`] via [`Self::take_world_light`].
+    /// and cursor trail quads. Needle sparks and (off native Metal) the cursor
+    /// bolt are composited in linear light by [`warp_canvas`] via
+    /// [`Self::take_world_light`].
     pub fn spark_overlay(&mut self, projection: Option<([f32; 2], f32)>) -> Option<impl IntoElement + use<>> {
         let loose = projection.map(|projection| (projection, Paint {
             quads: std::mem::take(&mut self.quads),
@@ -1365,12 +1336,11 @@ mod tests {
         assert!(super::plain_raster(None, 1., 2., 0.25, 4.).is_none());
     }
 
-    /// Mirrors `zoom_raster_quality.gd` (plain-raster unit scope): across a
-    /// 1x -> 2x -> 4x -> 6x -> 1x zoom sweep, `plain_raster` scales retained
-    /// texel extent proportionally with native density, refuses stretched
-    /// `source_scale` or grids exceeding the 4M px budget / platform `MAX_SIDE`,
-    /// and restores the exact rest raster at 1x.
-    /// Note: production `viewport_raster` (`&Window`) and live terminal
+    /// (plain-raster unit scope): across a 1x -> 2x -> 4x -> 6x -> 1x zoom
+    /// sweep, `plain_raster` scales retained texel extent proportionally with
+    /// native density, refuses stretched `source_scale` or grids exceeding the
+    /// 4M px budget / platform `MAX_SIDE`, and restores the exact rest raster at
+    /// 1x. Note: production `viewport_raster` (`&Window`) and live terminal
     /// grid/font invariance remain in the live-window E2E gap.
     #[cfg(retained_ink)]
     #[test]
@@ -1561,7 +1531,7 @@ mod tests {
         assert!(ripple.last_key.is_none());
     }
 
-    /// Godot's SettleEffects: the wave stops rising and fades out, and the next key restarts it.
+    /// SettleEffects: the wave stops rising and fades out, and the next key restarts it.
     #[test]
     fn a_settled_ripple_fades_until_the_next_key() {
         let mut fx = TerminalFx::default();
@@ -1650,7 +1620,9 @@ mod tests {
         let birth = fx.ripple.last_key.unwrap();
         assert_eq!(fx.embers.len(), 6);
         for ember in &mut fx.embers {
-            let [x, y, ..] = ember.advance(birth, None).unwrap().position_velocity;
+            let mut spark = ember.advance(birth, None, zoom).unwrap();
+            spark.project([20., 80.], zoom);
+            let [x, y, ..] = spark.position_velocity;
             let distance = (x - (20. + 45. * zoom)).hypot(y - (80. + 91. * zoom));
             assert!(distance <= 3. * zoom, "birth distance {distance}");
         }
@@ -1658,8 +1630,9 @@ mod tests {
 
     #[test]
     fn typing_in_the_lower_pane_sparks_at_its_hidden_cursor() {
-        // Claude Code hides the hardware cursor and draws its own. Godot still
-        // bursts at the keystroke's cursor cell; so must the lower pane here.
+        // Claude Code hides the hardware cursor and draws its own. Graffitty
+        // still bursts at the keystroke's cursor cell; so must the lower pane
+        // here.
         let cfg = Settings::default();
         let cell = [9., 18.];
         let mut lower = Mirror::new(80, 24, (9, 18), Default::default()).unwrap();
@@ -1675,9 +1648,10 @@ mod tests {
         effects.projection = Some((origin, 1.));
         effects.pulse(2, Some(&frame), cell, &cfg, Some('x'), Some(&lower));
         let source = [origin[0] + 4.5 * cell[0], origin[1] + 3.5 * cell[1]];
-        let paint = effects.frame(2, &frame, cell, [0., 0., 720., 432.], &cfg, 1.);
-        assert_eq!(paint.sparks.len(), 6);
-        for spark in &paint.sparks {
+        let mut paint = effects.frame(2, &frame, cell, [0., 0., 720., 432.], &cfg, 1.);
+        let light = paint.take_world_light(effects.projection).unwrap();
+        assert_eq!(light.sparks.len(), 6);
+        for spark in &light.sparks {
             let [x, y, ..] = spark.position_velocity;
             assert!((x - source[0]).abs() < 12. && (y - source[1]).abs() < 12., "{x},{y} vs {source:?}");
         }
@@ -1856,10 +1830,10 @@ mod tests {
         assert_eq!(light.logical_bounds().collect::<Vec<_>>(), vec![world.bounds()]);
     }
 
-    /// Mirrors `frontends/godot/project/tests/foreground_effects.gd::exercise_selectors`:
-    /// `active` rule excluding `sparks` still emits sparks, blocks splashes,
-    /// fades the sheet ripple under repeated typing, preserves an overlapping
-    /// all-effects hold when removed, and restores sparks when released.
+    /// Effect selectors:
+    /// `active` rule excluding `sparks` still emits sparks, blocks splashes, fades the
+    /// sheet ripple under repeated typing, preserves an overlapping all-effects hold when
+    /// removed, and restores sparks when released.
     #[test]
     fn while_active_exclude_sparks_emits_sparks_blocks_splashes_fades_ripple_and_keeps_overlapping_hold() {
         use super::control::{self, AppContext};
@@ -1972,10 +1946,10 @@ mod tests {
                 "sparks" => {
                     assert!(!fx.embers.is_empty());
                     assert!(fx.embers.iter().all(|e| e.tint_source().is_some()));
-                    let before = fx.embers[0].advance(birth, None).unwrap().tint;
+                    let before = fx.embers[0].advance(birth, None, 1.).unwrap().tint;
                     assert!((before[0] - before[1]).abs() < 1e-4 && (before[0] - before[2]).abs() < 1e-4);
                     fx.refresh_tints(later, &red_frame);
-                    let after = fx.embers[0].advance(birth, None).unwrap().tint;
+                    let after = fx.embers[0].advance(birth, None, 1.).unwrap().tint;
                     assert!(after[0] > after[1] + 0.3 && after[0] > after[2] + 0.3, "sparks did not recolor: {after:?}");
                 }
                 "dots" => {
@@ -2040,10 +2014,10 @@ mod tests {
                 if preset == "sparks" {
                     assert!(!fx.embers.is_empty());
                     assert!(fx.embers.iter().all(|e| e.tint_source().is_none()));
-                    let initial_tint = fx.embers[0].advance(birth, None).unwrap().tint;
+                    let initial_tint = fx.embers[0].advance(birth, None, 1.).unwrap().tint;
                     assert!(initial_tint[0] > initial_tint[1] + 0.3 && initial_tint[0] > initial_tint[2] + 0.3);
                     fx.refresh_tints(birth + Duration::from_millis(100), &after);
-                    let post_tint = fx.embers[0].advance(birth, None).unwrap().tint;
+                    let post_tint = fx.embers[0].advance(birth, None, 1.).unwrap().tint;
                     assert_eq!(post_tint, initial_tint, "deleted glyph color must not be resampled");
                 } else {
                     assert!(!fx.burst.is_empty());
@@ -2079,9 +2053,9 @@ mod tests {
         assert!(fx.burst.iter().all(|p| p.color.r >= 0.8 && p.color.g >= 0.8 && p.color.b >= 0.8));
     }
 
-    /// Mirrors `presentation_lifecycle_smoke.gd` L173-188: every particle preset
-    /// caps 100×64 bursts at 2048, expires back to empty/idle as time advances,
-    /// and clears immediately when ownership switches to another pane.
+    /// L173-188: every particle preset caps 100×64 bursts at 2048, expires back
+    /// to empty/idle as time advances, and clears immediately when ownership
+    /// switches to another pane.
     #[test]
     fn all_particle_presets_stay_bounded_expire_to_idle_and_cancel_on_owner_switch() {
         use std::time::Duration;
@@ -2120,7 +2094,7 @@ mod tests {
             let mut now = fx.last.unwrap();
             for _ in 0..20 {
                 now += Duration::from_millis(250);
-                fx.embers.retain_mut(|ember| ember.advance(now, None).is_some());
+                fx.embers.retain_mut(|ember| ember.advance(now, None, 1.).is_some());
             }
             assert!(fx.embers.is_empty(), "sparks expire completely after 5 s");
             fx.ripple.last_key = None;
@@ -2478,7 +2452,7 @@ fn viewport_raster(bounds: Bounds<Pixels>, scale: f32, window: &Window) -> Optio
     // Budget the source including any visible left gutter and the bilinear tap padding.
     let width = f32::from(grid.right() - clip.left()).ceil();
     let height = f32::from(grid.size.height).ceil();
-    let native = ((backing * scale * 2.).ceil() * 0.5).max(1.);
+    let native = super::terminal::glyph_strike(backing * scale);
     let source_scale = (native / scale)
         .min(8189. / width.max(height))
         .min((4_000_000. / ((width + 3.) * (height + 3.))).sqrt());
@@ -2521,9 +2495,8 @@ pub(crate) fn paint_terminal_viewport(
         let device = f32::from(edge) * backing;
         (device - device.round()).abs() > 0.001
     });
-    let local = ((source_scale - backing).abs() > 0.001 || fractional_origin)
-        && std::env::var_os("GRAFFITTY_TEST_VIEWPORT_GEOMETRY").is_none();
-    // Godot's flat world draws the terminal at the display's own density.
+    let local = (source_scale - backing).abs() > 0.001 || fractional_origin;
+    // The flat world draws the terminal at the display's own density.
     let density = backing.max(1.);
 
     let first_pixel = first_ink_pixel(f32::from(bounds.left()), backing, source_scale, local);
@@ -2532,24 +2505,15 @@ pub(crate) fn paint_terminal_viewport(
     if visible.is_empty() { return; }
     let target = visible.map(|v| px((f32::from(v) * backing).round() / backing));
     if target.is_empty() { return; }
-    let mut ratio = [density; 2];
+    let ratio = [density; 2];
     // Sample in the window's world-viewport grid, including when the pane is clipped.
-    let mut origin = [0.; 2];
-    let mut world_offset = [target.left(), target.top()].map(|v| {
+    let origin = [0.; 2];
+    let world_offset = [target.left(), target.top()].map(|v| {
         let texel = (f32::from(v) * density).floor() - 1.;
         texel - texel.rem_euclid(2.)
     });
-    let mut world_size = [target.size.width, target.size.height]
+    let world_size = [target.size.width, target.size.height]
         .map(|n| (f32::from(n) * density).ceil() as u64 + 4);
-    // A source-substitution test reads the complete reference world by absolute texel.
-    if let Ok(value) = std::env::var("GRAFFITTY_TEST_VIEWPORT_GEOMETRY")
-        && let Ok([ww, wh, rw, rh, rx, ry]) = serde_json::from_str::<[f32; 6]>(&value)
-    {
-        ratio = [ww / rw, wh / rh];
-        origin = [f32::from(bounds.left()) - rx, f32::from(bounds.top()) - ry];
-        world_offset = [0.; 2];
-        world_size = [ww as u64, wh as u64];
-    }
     let uniforms = [
         ratio[0],
         ratio[1],
@@ -2594,9 +2558,7 @@ pub(crate) fn paint_terminal_viewport(
             )
         })
     };
-    if lightning.is_none() && wave.is_none()
-        && std::env::var_os("GRAFFITTY_TEST_VIEWPORT_GEOMETRY").is_none()
-    {
+    if lightning.is_none() && wave.is_none() {
         let map = [native / (scale * backing), -f32::from(bounds.left()) * native / scale,
             -f32::from(bounds.top()) * native / scale];
         if let Some(ink) = retained

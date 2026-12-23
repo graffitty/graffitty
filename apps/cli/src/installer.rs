@@ -1,5 +1,5 @@
-//! `gft self update` and `gft world install`: fetch an installer script, then
-//! run it. The script, not this binary, holds the install steps.
+//! `gft self update` fetches the installer script, then runs it. The script,
+//! not this binary, holds the install steps.
 //!
 //! Graffitty has one installer, the current one on its website. It is the
 //! same script a first install runs, it upgrades from every earlier version,
@@ -7,7 +7,9 @@
 //! frozen in each release could never be repaired. The website also says what
 //! the latest version is and where its archives are stored.
 //!
-//! A world's installer still comes from the release tag of its repository.
+//! `gft world install` runs no script. It reads the same published world.json
+//! as the app's Install button and shares its installer crate.
+use graffitty_world_installer::{CATALOG, Installer, Stage};
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -21,14 +23,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(crate) fn script_url(windows: bool) -> &'static str {
     if windows { "https://graffitty.com/install.ps1" } else { "https://graffitty.com/install.sh" }
 }
-/// A world's installer, at the root of its repository. It takes the release tag as
-/// its only argument.
-const WORLD_SCRIPT: &str = if cfg!(windows) { "install.ps1" } else { "install.sh" };
-
-/// Downloadable worlds `gft world install` knows: id and repository.
-const BISTRO_REPO: &str = "graffitty/bistro-world";
-pub const WORLDS: &[(&str, &str)] = &[("bistro", BISTRO_REPO)];
-
 pub fn self_update(version: Option<&str>, handoff: bool) -> Result<()> {
     let exe = dunce::canonicalize(std::env::current_exe()?)?;
     let env = self_update_env(&exe, version, handoff)?;
@@ -75,15 +69,16 @@ fn self_update_env_with(
     Ok(env)
 }
 
-pub fn world_install(id: &str, version: Option<&str>) -> Result<()> {
-    let repo = WORLDS.iter().find(|(known, _)| *known == id).map(|(_, repo)| *repo).ok_or_else(|| {
-        let known: Vec<_> = WORLDS.iter().map(|(id, _)| *id).collect();
-        format!("unknown world {id:?}; available: {}", known.join(", "))
-    })?;
-    let tag = release_tag(version, repo)?;
-    println!("Installing {id} {tag} from {repo}");
-    let script = fetch_script(repo, &tag, WORLD_SCRIPT)?;
-    install_world(&worlds_dir()?, id, &tag, &script)
+pub fn world_install(id: &str) -> Result<()> {
+    if !CATALOG.iter().any(|entry| entry.id == id) {
+        let known: Vec<_> = CATALOG.iter().map(|entry| entry.id).collect();
+        return Err(format!("unknown world {id:?}; available: {}", known.join(", ")).into());
+    }
+    let worlds = worlds_dir()?;
+    install_world(Installer::catalog_only(worlds.clone()), id)?;
+    println!("Installed at {}", worlds.join(id).display());
+    println!("Restart Graffitty and choose it under View > World");
+    Ok(())
 }
 
 fn worlds_dir() -> Result<PathBuf> {
@@ -93,84 +88,78 @@ fn worlds_dir() -> Result<PathBuf> {
     Ok(base.join("graffitty/worlds"))
 }
 
-const RECEIPT: &str = ".gft-release";
-
-fn install_world(worlds: &Path, id: &str, tag: &str, script: &[u8]) -> Result<()> {
-    std::fs::create_dir_all(worlds)?;
-    let stage = tempfile::Builder::new().prefix(".gft-world-").tempdir_in(worlds)?;
-    run(script, &[tag.to_owned()], &[("XDG_DATA_HOME", stage.path().as_os_str().to_owned())])?;
-    let ready = stage.path().join("graffitty/worlds").join(id);
-    if !ready.symlink_metadata()?.is_dir() || std::fs::read_dir(&ready)?.next().is_none() {
-        return Err("World installer did not produce a world folder".into());
-    }
-    std::fs::write(ready.join(RECEIPT), tag)?;
-    let installed = worlds.join(id);
-    let old = stage.path().join("previous");
-    let replacing = installed.try_exists()?;
-    if replacing {
-        std::fs::rename(&installed, &old)?;
-    }
-    if let Err(error) = std::fs::rename(&ready, &installed) {
-        if replacing && std::fs::rename(&old, &installed).is_err() {
-            let saved = stage.keep().join("previous");
-            return Err(format!("{error}. Previous world preserved at {}", saved.display()).into());
+/// Installs `id` and waits, showing progress in a terminal. Ctrl-C stops the
+/// download and removes its partial files; a second one exits at once.
+fn install_world(installer: Installer, id: &str) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    let release = installer.latest(id)?;
+    println!("Installing {} {} ({} MB)", release.manifest.name, release.manifest.version, release.size / 1_000_000);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let signal = stopped.clone();
+    ctrlc::set_handler(move || {
+        if signal.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
         }
+    })?;
+    let mut err = std::io::stderr();
+    let terminal = err.is_terminal();
+    installer.install(id);
+    loop {
+        let status = installer.status(id);
+        if !status.busy {
+            break;
+        }
+        if stopped.load(Ordering::Relaxed) {
+            installer.cancel(id);
+        }
+        if terminal {
+            let step = match status.stage {
+                Stage::Downloading => "Downloading",
+                Stage::Verifying => "Verifying",
+                Stage::Extracting => "Unpacking",
+                _ => "Installing",
+            };
+            let percent = (status.bytes * 100).checked_div(status.total_bytes).unwrap_or(0);
+            let _ = write!(err, "\r{step:<11} {percent:>3}%");
+            let _ = err.flush();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if terminal {
+        let _ = write!(err, "\r{:16}\r", "");
+    }
+    if let Some(error) = installer.last_error(id) {
         return Err(error.into());
+    }
+    // A cancelled job records no error. One that finished first is installed.
+    if stopped.load(Ordering::Relaxed) && installer.installed_version(id).as_ref() != Some(&release.manifest.version) {
+        return Err("cancelled".into());
     }
     Ok(())
 }
 
-fn installed_tag(dir: &Path) -> Result<Option<String>> {
-    use sha2::{Digest, Sha256};
-    let receipt = dir.join(RECEIPT);
-    if receipt.is_symlink() { return Ok(None); }
-    if receipt.try_exists()? {
-        return checked_tag(std::fs::read_to_string(receipt)?.trim().to_owned()).map(Some);
-    }
-    // The first two official releases had no receipt. Identify their
-    // published packs exactly. Never infer a version from an engine or date.
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_file()
-            || !matches!(entry.file_name().to_str(), Some("bistro.pck" | "bistro.json" | "LICENSE.txt" | ".DS_Store"))
-        {
-            return Ok(None);
-        }
-    }
-    let pack = dir.join("bistro.pck");
-    if !pack.is_file() || pack.is_symlink() { return Ok(None); }
-    let mut digest = Sha256::new();
-    use std::io::Read;
-    let mut file = std::fs::File::open(pack)?;
-    let mut buf = [0; 65536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 { break; }
-        digest.update(&buf[..n]);
-    }
-    let hash: String = digest.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok(match hash.as_str() {
-        "13e89208319d523833132d4cb70b959e54868e8b1811b3a4c8b114d2614b5cb4" => Some("v0.0.1".into()),
-        "fb55fd2bab243ae832630c44b776e8aaa6c46f9e47e0b7445f8833ed81812f37" => Some("v0.0.2".into()),
-        _ => None,
-    })
+/// Whether `published` is a newer release than `installed`. Build metadata
+/// alone never counts.
+fn newer(published: &str, installed: &str) -> Result<bool> {
+    let version = semver::Version::parse;
+    Ok(version(published)?.cmp_precedence(&version(installed)?).is_gt())
 }
 
-fn newer_bistro(dir: &Path, latest: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
-    if !dir.is_dir() || dir.is_symlink() { return Ok(None); }
-    let Some(current) = installed_tag(dir)? else {
-        eprintln!("Bistro version unknown. Keeping the installed folder.");
-        return Ok(None);
-    };
-    let tag = latest()?;
-    let version = |s: &str| semver::Version::parse(s.trim_start_matches('v'));
-    Ok(version(&tag)?.cmp_precedence(&version(&current)?).is_gt().then_some(tag))
-}
-
+/// Updates an installed Bistro whose world.json names an older version.
 pub fn update_worlds() -> Result<()> {
-    let dir = worlds_dir()?.join("bistro");
-    if let Some(tag) = newer_bistro(&dir, || release_tag(None, BISTRO_REPO))? {
-        world_install("bistro", Some(&tag))?;
+    let worlds = worlds_dir()?;
+    let dir = worlds.join("bistro");
+    if !dir.is_dir() || dir.is_symlink() {
+        return Ok(());
+    }
+    let installer = Installer::catalog_only(worlds);
+    let Some(installed) = installer.installed_version("bistro") else {
+        eprintln!("Bistro version unknown. Keeping the installed folder.");
+        return Ok(());
+    };
+    if newer(&installer.latest("bistro")?.manifest.version, &installed)? {
+        install_world(installer, "bistro")?;
     }
     Ok(())
 }
@@ -266,7 +255,6 @@ const LINUX_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } 
 ///
 /// - `gft-gui` is the app's own executable, and `gft` links to `tools/gft`.
 /// - `PLATFORM` names this CPU, and `build.json` names the GPUI frontend.
-///   A Godot regression bundle (`graffitty-godot`) never updates itself.
 /// - `current` may point at a newer version. Its replaced version keeps
 ///   running and can still update.
 fn linux_installation(root: &Path, platform: &str) -> Option<Vec<(&'static str, OsString)>> {
@@ -294,15 +282,6 @@ fn checked_tag(tag: String) -> Result<String> {
     Ok(tag)
 }
 
-/// A world's tag: `requested`, or its repository's latest release when nothing
-/// (or `latest`) is requested.
-fn release_tag(requested: Option<&str>, repo: &str) -> Result<String> {
-    match requested {
-        Some(version) if version != "latest" => requested_tag(version),
-        _ => checked_tag(latest_tag(repo)?),
-    }
-}
-
 /// The bytes at `url`.
 pub(crate) fn fetch(url: &str) -> Result<Vec<u8>> {
     let response = client()?.get(url).send()?;
@@ -319,28 +298,6 @@ pub(crate) fn client() -> Result<reqwest::blocking::Client> {
         .user_agent(concat!("gft/", env!("GRAFFITTY_VERSION")))
         .timeout(Duration::from_secs(60))
         .build()?)
-}
-
-fn latest_tag(repo: &str) -> Result<String> {
-    let response = client()?
-        .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
-        .header("Accept", "application/vnd.github+json")
-        .send()?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!("no published release found at https://github.com/{repo}/releases").into());
-    }
-    let release: Value = response.error_for_status()?.json()?;
-    Ok(release["tag_name"].as_str().ok_or("the latest release has no tag")?.to_string())
-}
-
-/// `path` as committed at `tag`.
-fn fetch_script(repo: &str, tag: &str, path: &str) -> Result<Vec<u8>> {
-    let url = format!("https://raw.githubusercontent.com/{repo}/refs/tags/{tag}/{path}");
-    let response = client()?.get(&url).send()?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!("{repo} has no {path} at {tag}").into());
-    }
-    Ok(response.error_for_status()?.bytes()?.to_vec())
 }
 
 fn script_file(script: &[u8]) -> Result<tempfile::NamedTempFile> {
@@ -443,30 +400,10 @@ mod tests {
 
     #[test]
     fn only_a_newer_release_updates_an_installed_bistro() {
-        let t = tempfile::tempdir().unwrap();
-        let dir = t.path().join("bistro");
-        assert_eq!(newer_bistro(&dir, || panic!()).unwrap(), None);
-        std::fs::create_dir(&dir).unwrap();
-        assert_eq!(newer_bistro(&dir, || panic!()).unwrap(), None);
-        std::fs::write(dir.join("local-file"), "personal").unwrap();
-        assert_eq!(newer_bistro(&dir, || panic!()).unwrap(), None);
-        std::fs::remove_file(dir.join("local-file")).unwrap();
-        std::fs::write(dir.join(RECEIPT), "v0.0.9").unwrap();
-        for tag in ["v0.0.8", "v0.0.9", "v0.0.9+rebuilt", "v0.0.9-rc.1"] {
-            assert_eq!(newer_bistro(&dir, || Ok(tag.into())).unwrap(), None);
+        for published in ["0.0.8", "0.0.9", "0.0.9+rebuilt", "0.0.9-rc.1"] {
+            assert!(!newer(published, "0.0.9").unwrap(), "{published}");
         }
-        assert_eq!(newer_bistro(&dir, || Ok("v0.0.10".into())).unwrap().as_deref(), Some("v0.0.10"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn staged_world_install_records_the_tag_and_survives_a_failed_update() {
-        let t = tempfile::tempdir().unwrap();
-        let script = br#"mkdir -p "$XDG_DATA_HOME/graffitty/worlds/bistro"
-echo content > "$XDG_DATA_HOME/graffitty/worlds/bistro/asset""#;
-        install_world(t.path(), "bistro", "v0.0.3", script).unwrap();
-        assert!(install_world(t.path(), "bistro", "v0.0.4", b"exit 1").is_err());
-        assert_eq!(installed_tag(&t.path().join("bistro")).unwrap().as_deref(), Some("v0.0.3"));
+        assert!(newer("0.0.10", "0.0.9").unwrap());
     }
 
     #[test]
@@ -484,7 +421,6 @@ echo content > "$XDG_DATA_HOME/graffitty/worlds/bistro/asset""#;
         assert_eq!(requested_tag("0.2.0").unwrap(), "v0.2.0");
         assert_eq!(requested_tag("v0.2.0").unwrap(), "v0.2.0");
         assert!(requested_tag("main").is_err());
-        assert_eq!(release_tag(Some("0.2.0"), "graffitty/bistro-world").unwrap(), "v0.2.0");
     }
 
     #[test]
@@ -501,7 +437,7 @@ echo content > "$XDG_DATA_HOME/graffitty/worlds/bistro/asset""#;
 
     #[test]
     fn unknown_worlds_are_refused_before_any_download() {
-        let error = world_install("nowhere", Some("v0.0.1")).unwrap_err().to_string();
+        let error = world_install("nowhere").unwrap_err().to_string();
         assert!(error.contains("available: bistro"), "{error}");
     }
 
@@ -538,12 +474,12 @@ echo content > "$XDG_DATA_HOME/graffitty/worlds/bistro/asset""#;
         assert_eq!(found("0.0.16"), expected);
         assert_eq!(found("0.0.17"), expected);
 
-        // Not the Graffitty release: a Godot regression bundle, another CPU,
-        // or a bundle missing the app, its gft link or its metadata.
-        let godot = temporary.path().join("graffitty-godot/installs");
-        linux_release(&godot.join("0.0.16"), platform, "godot");
-        std::os::unix::fs::symlink("0.0.16", godot.join("current")).unwrap();
-        assert_eq!(linux_installation(&godot.join("0.0.16"), platform), None, "Godot never updates itself");
+        // Not the Graffitty release: another app, another CPU, or a bundle
+        // missing the app, its gft link or its metadata.
+        let other = temporary.path().join("other/installs");
+        linux_release(&other.join("0.0.16"), platform, "other");
+        std::os::unix::fs::symlink("0.0.16", other.join("current")).unwrap();
+        assert_eq!(linux_installation(&other.join("0.0.16"), platform), None, "another app");
         assert_eq!(linux_installation(&installs.join("0.0.16"), "linux-arm64"), None, "another CPU");
         let broken: [(&str, fn(&Path)); 6] = [
             ("no app", |root| std::fs::remove_file(root.join("gft-gui")).unwrap()),
@@ -704,9 +640,9 @@ echo content > "$XDG_DATA_HOME/graffitty/worlds/bistro/asset""#;
         link_dir(&r2, &stable);
 
         // Reject non-install locations, hidden staging dirs, nested dirs, and incomplete bundles.
-        let godot = programs.join("Graffitty Godot");
-        windows_release(&godot);
-        assert_eq!(found(&godot), None, "Godot regression install never self-updates");
+        let other = programs.join("Other App");
+        windows_release(&other);
+        assert_eq!(found(&other), None, "an install outside the managed releases never self-updates");
 
         let dev = temporary.path().join("target").join("debug");
         windows_release(&dev);

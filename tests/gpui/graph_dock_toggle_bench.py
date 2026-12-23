@@ -39,7 +39,7 @@ import statistics
 import subprocess
 import sys
 
-import screen_checks as checks
+import quiet_server as checks
 from graph_tab_push_bench import count_wire_pixels, metric_stats, prepare_graph_workspace, verify_wire_classifier
 
 DEFAULT_EDGES = 300

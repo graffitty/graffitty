@@ -20,14 +20,14 @@ impl Pipelines {
         let source = concat!(
             include_str!("sheet.metal"),
             "\n#define vec2 float2\n#define vec3 float3\n#define vec4 float4\n#define atan(y,x) atan2(y,x)\n#define saturate spark_saturate\n",
-            include_str!("../../../godot/project/scenes/terminal_particle_light.gdshaderinc"),
-            include_str!("../../../godot/project/scenes/terminal_spark_quad.gdshaderinc"),
+            include_str!("particle_light.metal"),
+            include_str!("spark_quad.metal"),
             include_str!("spark_pass.metal"),
-            include_str!("../../../godot/project/scenes/cursor_lightning.gdshaderinc"),
+            include_str!("cursor_lightning.metal"),
             include_str!("lightning.metal"),
         );
         let options = metal::CompileOptions::new();
-        // Godot uses Metal fast trig in the hash that shapes each spark fork.
+        // Metal fast trig is part of the hash that shapes each spark fork.
         options.set_fast_math_enabled(true);
         let lib = device.new_library_with_source(source, &options)?;
         let sheet = device.new_compute_pipeline_state_with_function(
@@ -78,9 +78,6 @@ fn pipelines(device: &metal::DeviceRef) -> Option<Pipelines> {
     })
 }
 
-#[path = "viewport_capture.rs"]
-mod viewport_capture;
-
 pub(super) fn viewport_replay(
     source: &TextureRef,
     commands: &CommandBufferRef,
@@ -96,7 +93,6 @@ pub(super) fn viewport_replay(
 ) -> Option<Texture> {
     let device = source.device();
     let pipelines = pipelines(device)?;
-    let saved = viewport_capture::saved_texture(device);
     let mut params = [0f32; 32];
     params[28..30].copy_from_slice(&workspace.raster_origin());
     let raster = workspace.raster_per_window_point();
@@ -117,25 +113,8 @@ pub(super) fn viewport_replay(
         - world_offset[1]).clamp(0., world_size[1] as f32) as u64;
     params[18] = first_foreground_row as f32;
     params[..12].copy_from_slice(uniforms);
-    let mut input = match &saved {
-        Some((ink, values)) => {
-            params[8..16].copy_from_slice(values);
-            ink.clone().unwrap_or_else(|| source.to_owned())
-        }
-        None => source.to_owned(),
-    };
-    #[cfg(debug_assertions)]
-    let trace = lightning.is_some() && std::env::var_os("GRAFFITTY_TEST_TRACE_TRAIL").is_some() && {
-        static CAPTURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        !CAPTURED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    };
-    #[cfg(not(debug_assertions))]
-    let trace = false;
-    let capture = saved.is_some() && viewport_capture::arm();
-    if capture {
-        viewport_capture::readback(source, commands, "own-ink.bgra8", 4);
-    }
-    let direct = saved.is_none() && lightning.is_none()
+    let mut input = source.to_owned();
+    let direct = lightning.is_none()
         && graffitty_workspace_renderer::coincident_grids(
             [uniforms[0], uniforms[1]], uniforms[2], [uniforms[4], uniforms[5]], [uniforms[6], uniforms[7]]);
     for ((size, format), pipeline) in [
@@ -176,11 +155,6 @@ pub(super) fn viewport_replay(
         );
         encoder.end_encoding();
         if let Some((bolt, scale, offset)) = lightning && format == metal::MTLPixelFormat::RGBA16Float && first_foreground_row < size[1] {
-            if trace {
-                viewport_capture::readback(&output, commands, "trail-before-metal.rgbah", 8);
-                let directory = std::path::PathBuf::from(std::env::var_os("GRAFFITTY_TEST_EVIDENCE").unwrap());
-                std::fs::write(directory.join("trail-world.json"), serde_json::to_vec(&(size, world_offset, uniforms)).unwrap()).unwrap();
-            }
             let pass = metal::RenderPassDescriptor::new();
             let color = pass.color_attachments().object_at(0)?;
             color.set_texture(Some(&output));
@@ -200,21 +174,6 @@ pub(super) fn viewport_replay(
             encoder.set_vertex_bytes(1, std::mem::size_of_val(&view) as u64, view.as_ptr().cast());
             encoder.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
             encoder.end_encoding();
-        }
-        if trace {
-            if format == metal::MTLPixelFormat::RGBA16Float {
-                viewport_capture::readback(&output, commands, "trail-world-metal.rgbah", 8);
-            } else {
-                viewport_capture::readback(&output, commands, "trail-root-metal.bgra", 4);
-            }
-        }
-        if capture {
-            if format == metal::MTLPixelFormat::RGBA16Float {
-                viewport_capture::readback(&output, commands, "world-metal.rgba16f", 8);
-            } else {
-                viewport_capture::readback(&output, commands, "root-metal.bgra8", 4);
-                viewport_capture::record_geometry(size, [source.width(), source.height()], uniforms);
-            }
         }
         input = output;
     }
@@ -446,47 +405,5 @@ mod tests {
             halo_pixels += 1;
         }
         assert!(halo_pixels >= 32, "Expected low-alpha spark coverage, found {halo_pixels}");
-    }
-
-    #[test]
-    #[ignore = "requires the Godot graphical renderer and a Metal device"]
-    fn compare_frozen_sparks_with_godot() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let dir = tempfile::tempdir().unwrap();
-        let reference = dir.path().join("godot.png");
-        let status = Command::new("godot")
-            .arg("--path")
-            .arg(root.join("frontends/godot/project"))
-            .arg("--script")
-            .arg(root.join("tests/gpui/spark_reference.gd"))
-            .env("GRAFFITTY_SPARK_REFERENCE", &reference)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let expected = image::open(reference).unwrap().to_rgb8();
-        let (w, h) = expected.dimensions();
-        let device = metal::Device::system_default().unwrap();
-        let raw = frozen_sparks(&device, w, h, 255);
-        let mut different = 0;
-        let mut max = 0;
-        for (bgra, rgb) in raw.chunks_exact(4).zip(expected.pixels()) {
-            let delta = (0..3).map(|i| bgra[2 - i].abs_diff(rgb[i])).max().unwrap();
-            different += usize::from(delta != 0);
-            max = max.max(delta);
-        }
-        if let Some(dir) = std::env::var_os("GRAFFITTY_TEST_EVIDENCE") {
-            let gpu = image::RgbImage::from_fn(w, h, |x, y| {
-                let i = ((y * w + x) * 4) as usize;
-                image::Rgb([raw[i + 2], raw[i + 1], raw[i]])
-            });
-            gpu.save(Path::new(&dir).join("gpui-sparks.png")).unwrap();
-            expected
-                .save(Path::new(&dir).join("godot-sparks.png"))
-                .unwrap();
-        }
-        assert_eq!(
-            different, 0,
-            "{different} pixels differ, maximum channel error {max}"
-        );
     }
 }

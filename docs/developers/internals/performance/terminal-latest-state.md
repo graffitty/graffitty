@@ -4,10 +4,8 @@ Recorded evidence; these results apply to the named runs and artifacts.
 
 ## Recorded outcome
 
-Fifteen targeted tests passed. The isolated Android before/after pair delivered
-final sequence 2400 in both runs and **did not establish a performance improvement**.
-A broader client-core copy-mode color assertion remained failed.
-The table retains exact metrics, not a 60 FPS or transport-latency claim.
+Fifteen targeted tests passed. A broader client-core copy-mode color assertion
+remained failed. This is not a 60 FPS or transport-latency claim.
 
 ## Boundaries
 
@@ -17,7 +15,7 @@ The table retains exact metrics, not a 60 FPS or transport-latency claim.
 | Transaction | May supersede obsolete unfinished delta; allow an in-progress snapshot to finish |
 | Worker mailbox | Replace unconsumed pane commits with complete snapshot; fold safe same-size/limit deltas on worker |
 | Credit | Preparation AND presentation delivery must finish; ≤128 KiB /8 packets outstanding |
-| UI | ≤8 prepared items/poll; Godot handles≤2 ms; WebSocket yields after32 packets or2 ms |
+| UI | ≤8 prepared items/poll; WebSocket yields after32 packets or2 ms |
 
 No arbitrary packet drops, invalid delta bases, or truncated snapshots.
 Resize/limit changes stay ordered when folding is unsafe. Assets/errors are
@@ -39,28 +37,6 @@ Profiler records scheduling/CPU/thermals without screen recording and restores
 perf_harden. Foreground/PID changes invalidate intervals. Empty FrameTimeline
 is not zero jank or measurable FPS.
 
-SM-F966N exploration found VkThread19.39s scheduled CPU/20s and 40,221 stacks:
-libc 54.61%, Godot 44.88%, extension 0.19% self cycles. App switching and missing
-FrameTimeline prevent a controlled idle baseline or GPU utilization inference.
-
-The valid synthetic before sequence ended before a later background sample;
-do not label the entire monitoring period foreground-valid. Earlier switched-app,
-ADB-timeout, orientation, and reused-workload attempts are excluded.
-Final markers were sampled every250 ms, so ~250 ms differences do not prove latency.
-Production Android/Windows binaries were not updated by this experiment.
-
-## Recorded measurements
-
-### Isolated device comparison (2026-10-22)
-
-| Load phase | Before | After |
-| --- | ---: | ---: |
-| Mean frame interval | 16.70 ms | 16.72 ms |
-| P95 frame interval | 28.98 ms | 29.45 ms |
-| Maximum interval | 57.74 ms | 73.44 ms |
-| Intervals above 33.33 ms | 2 | 2 |
-| Final sequence | 2400 | 2400 |
-
 ## Commands and examples
 
 ### Tests
@@ -70,7 +46,6 @@ mise exec -- cargo test -p graffitty-client-core scene_mailbox --lib
 mise exec -- cargo test -p graffitty-client-core scene_worker --lib
 mise exec -- cargo test -p graffitty-client-core --test private_replay
 mise exec -- cargo test -p graffitty-server terminal_scene::tests --lib
-mise exec -- cargo check --locked --manifest-path frontends/godot/extension/Cargo.toml
 ```
 
 ### Android measurement
@@ -113,10 +88,6 @@ Compare the same wire count and ratio across runs. At 1.0 the snapshot
 shares its routes. At 0.85 the renderer computes new screen coordinates.
 The reported microseconds cover one snapshot on the CPU, excluding paint
 and presentation.
-
-## Evidence files
-
-- `build/android-latest-state/benchmark/`
 
 ### Compare text paths during tab switches
 

@@ -22,132 +22,6 @@ from headless_remote_e2e import BINARY, ROOT
 from private_session_e2e import PrivateClient
 
 
-def desktop_handoff(tmp, home, env):
-    """Run the CLI in a live local pane and select an existing session over SSH."""
-    import shlex
-    from contextlib import ExitStack
-    from e2e_server import PrivateServer
-
-    cli = Path(os.environ.get("GRAFFITTY_TEST_CLI", BINARY)).resolve()
-    godot = os.environ.get("GRAFFITTY_TEST_GODOT") or shutil.which("godot")
-    assert godot, "Godot is required for the desktop handoff"
-    runtime = tmp / "headless-godot"
-    runtime.write_text(f'#!/bin/sh\nexec {shlex.quote(godot)} --headless "$@"\n')
-    runtime.chmod(0o700)
-    env = {k: v for k, v in env.items() if not k.startswith(("GRAFFITTY_", "GFT_", "CODEX_"))}
-    env["GRAFFITTY_GODOT"] = str(runtime)
-    remote_env = dict(env, HOME=str(home))
-    for key, subdir in [("STATE", ".local/state"), ("DATA", ".local/share"),
-                        ("CONFIG", ".config"), ("CACHE", ".cache")]:
-        remote_env[f"XDG_{key}_HOME"] = str(home / subdir)
-    binary = home / ".local/bin/gft"
-    binary.parent.mkdir(parents=True)
-    binary.symlink_to(cli)
-    descriptor = home / ".local/state/graffitty/server.json"
-
-    def sessions(settings):
-        return json.loads(subprocess.check_output([cli, "session", "list", "--json"], env=settings))
-
-    def wait(check, message):
-        deadline = time.monotonic() + 45
-        while not check():
-            assert time.monotonic() < deadline, message
-            time.sleep(.1)
-
-    with ExitStack() as stack:
-        remote_log = tmp / "remote-server.log"
-        log = stack.enter_context(remote_log.open("w"))
-        remote_shell = tmp / "pane-shell"
-        remote_shell.write_text('#!/bin/sh\numask 077\n'
-                                f'printf "%s\n%s\n" "$GRAFFITTY_SOCKET" "$GRAFFITTY_TOKEN" > "{tmp}/$GRAFFITTY_PANE.context"\n'
-                                'exec /bin/sh\n')
-        remote_shell.chmod(0o700)
-        remote = subprocess.Popen([cli, "server", "--connection", descriptor, "--shell", remote_shell],
-                                  env=remote_env, stdout=log, stderr=subprocess.STDOUT)
-        stack.callback(lambda: remote.poll() is None and (remote.terminate(), remote.wait(10)))
-        wait(descriptor.exists, "Remote owner did not start")
-        remote_env["GRAFFITTY_SERVER_DESCRIPTOR"] = str(descriptor)
-        for _ in range(3):
-            subprocess.run([cli, "session", "new", "-d"], env=remote_env, check=True)
-        assert any(row["id"] == "$3" for row in sessions(remote_env))
-        finished = tmp / "command-status"
-        # Use the test's ssh config even if the login shell replaced PATH.
-        command = (f'PATH={shlex.quote(str(tmp / "bin"))}:"$PATH" '
-                   f'GRAFFITTY_GODOT={shlex.quote(str(runtime))} '
-                   f"{shlex.quote(str(cli))} remote connect --workspace '$3' fixture")
-        command += f'; echo $? > {shlex.quote(str(finished))}'
-        start = tmp / "start-connect"
-        shell = tmp / "test-shell"
-        shell.write_text(f'#!/bin/sh\nwhile [ ! -f "{start}" ]; do sleep .1; done\n'
-                         f'{{ {command}; }} >"{tmp / "remote-cli.log"}" 2>&1\nexec /bin/sh\n')
-        shell.chmod(0o700)
-        local = stack.enter_context(PrivateServer(env, tmp, str(shell)))
-        # Pane shells discover the server through its standard state directory.
-        state = Path(env["XDG_STATE_HOME"]) / "graffitty"
-        state.parent.mkdir(parents=True, exist_ok=True)
-        state.symlink_to(local.descriptor.parent, target_is_directory=True)
-        app = subprocess.Popen([runtime, "--path", ROOT / "frontends/godot/project",
-                                "res://scenes/terminal.tscn"], env=env)
-        stack.callback(lambda: app.poll() is None and (app.terminate(), app.wait(10)))
-        wait(lambda: any(row["attached"] for row in sessions(env)), "Local window did not open")
-        original = sessions(env)
-        start.touch()
-        # Remote viewers claim the pane over the network. The session list's
-        # attached flag tracks ownership of the local frontend API.
-        wait(lambda: any('(network) shows' in line and '"t3"' in line
-                         for line in remote_log.read_text().splitlines()),
-             "Remote window did not display pane t3 in session $3")
-        wait(finished.exists, "CLI did not return to its shell after handing off the window")
-        assert finished.read_text().strip() == "0"
-        saved = json.loads((state / "remote-connections.json").read_text())
-        assert [row["url"] for row in saved] == ["ssh://fixture"]
-        assert saved[0]["initial_session"] == "$3"
-        # Count presented workspace windows in the process that accepted the handoff.
-        app_record = next(path for path in (state / "dev-app.json", state / "app.json") if path.exists())
-        def one_window():
-            info = json.loads(app_record.read_text())
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.settimeout(5)
-                sock.connect(info["socket"])
-                sock.sendall(json.dumps({"version": 1, "id": 1, "token": info["token"],
-                                         "method": "application.launch_info", "params": {}}).encode() + b"\n")
-                reply = json.loads(sock.makefile("rb").readline())
-            return reply.get("result", {}).get("window_count") == 1
-        wait(one_window, "Remote session did not reuse the original window")
-        assert {row["id"] for row in sessions(env)} == {row["id"] for row in original}, "Remote launch changed the local sessions"
-        def close_shell(pane):
-            endpoint, token = (tmp / f"{pane}.context").read_text().splitlines()
-            pane_env = dict(remote_env, GRAFFITTY_SOCKET=endpoint, GRAFFITTY_TOKEN=token, GRAFFITTY_PANE=pane)
-            subprocess.run([cli, "terminal", "press", "Ctrl+d"], env=pane_env, check=True)
-
-        def showing(pane):
-            return any("(network) shows" in line and f'"{pane}"' in line
-                       for line in remote_log.read_text().splitlines())
-
-        forward_pid = int((tmp / "forward-pid").read_text())
-        os.kill(forward_pid, 0)
-        close_shell("t3")
-        wait(lambda: showing("t1") or showing("t2"), "Closing the remote shell did not present a surviving session")
-        sibling = "t1" if showing("t1") else "t2"
-        last = "t2" if sibling == "t1" else "t1"
-        close_shell(sibling)
-        wait(lambda: showing(last), "Second shell close did not present the last remote session")
-        local_log = local.directory / "server.log"
-        offset = len(local_log.read_bytes())
-        close_shell(last)
-        wait(lambda: '(local) shows Some(' in local_log.read_bytes()[offset:].decode(errors="replace"),
-             "Closing the last remote shell did not restore the local workspace")
-        wait(one_window, "Returned local workspace did not keep its original window")
-        def tunnel_reaped():
-            try:
-                os.kill(forward_pid, 0)
-                return False
-            except ProcessLookupError:
-                return True
-        wait(tunnel_reaped, "Leaving the final remote session leaked the SSH forward")
-        print("PASS SSH CLI returned, tunnel survived, Ctrl+D selected remote siblings and restored the local window")
-
-
 def main():
     sshd = shutil.which("sshd") or "/usr/sbin/sshd"
     # Keep the terminal holder socket under the macOS sockaddr_un path limit.
@@ -206,8 +80,7 @@ LogLevel ERROR
         wrapper = tmp / "bin"
         wrapper.mkdir()
         (wrapper / "ssh").write_text(
-            f'#!/bin/sh\nfor arg do if [ "$arg" = "-N" ]; then echo $$ > "{tmp}/forward-pid"; break; fi; done\n'
-            f'exec /usr/bin/ssh -F "{client_config}" "$@"\n'
+            f'#!/bin/sh\nexec /usr/bin/ssh -F "{client_config}" "$@"\n'
         )
         (wrapper / "ssh").chmod(0o700)
         log = (tmp / "sshd.log").open("w")
@@ -220,42 +93,6 @@ LogLevel ERROR
             env = dict(os.environ, PATH=str(wrapper) + os.pathsep + os.environ["PATH"])
             for category, suffix in [("STATE", "state"), ("CONFIG", "config"), ("DATA", "data"), ("CACHE", "cache")]:
                 env[f"XDG_{category}_HOME"] = str(tmp / f"local-{suffix}")
-            if "--server-card" in sys.argv or "--sessions-connect" in sys.argv:
-                from e2e_server import PrivateServer
-                env = {key: value for key, value in env.items() if not key.startswith(("GRAFFITTY_", "GFT_"))}
-                binary = home / ".local/bin/gft"
-                binary.parent.mkdir(parents=True)
-                binary.symlink_to(BINARY.resolve())
-                if "--server-card" in sys.argv:
-                    known.write_text("")
-                    client_config.write_text(client_config.read_text().replace("StrictHostKeyChecking yes", "StrictHostKeyChecking ask"))
-                    subprocess.run(["ssh-keygen", "-qp", "-P", "", "-N", "fixture-passphrase",
-                                    "-f", str(tmp / "identity")], check=True, stdout=subprocess.DEVNULL)
-                # Exercise a server password challenge through the same askpass IPC
-                # as OpenSSH without changing the machine's account password.
-                ssh = wrapper / "ssh"
-                ssh.write_text(ssh.read_text().replace("exec /usr/bin/ssh", (
-                    'if [ "$1" = "-N" ] && [ "${GFT_TEST_REQUIRE_PASSWORD:-yes}" = yes ]; then\n'
-                    '  reply=$("$SSH_ASKPASS" "fixture account password:") || exit 1\n'
-                    '  [ "$reply" = "fixture-password" ] || exit 1\n'
-                    'fi\nexec /usr/bin/ssh'
-                )))
-                env["GFT_TEST_MIN_SSH_PROMPTS"] = "3"
-                env["GFT_TEST_SSH_HOLD_SECONDS"] = "15"
-                env["SSH_AUTH_SOCK"] = str(tmp / "unused-agent")
-                with PrivateServer(env, tmp, "/bin/sh"):
-                    if "--sessions-connect" in sys.argv:
-                        for challenge in ("no", "yes"):
-                            subprocess.run(["godot", "--headless", "--path", ROOT / "frontends/godot/project",
-                                            "--script", "tests/sessions_ssh_connect.gd"],
-                                           env=dict(env, GFT_TEST_REQUIRE_PASSWORD=challenge), timeout=65, check=True)
-                        return
-                    subprocess.run(["godot", "--headless", "--path", ROOT / "frontends/godot/project",
-                                    "--script", "tests/ssh_server_card.gd"], env=env, timeout=75, check=True)
-                return
-            if "--desktop-handoff" in sys.argv:
-                desktop_handoff(tmp, home, env)
-                return
             env = {key: value for key, value in env.items() if not key.startswith(("GRAFFITTY_", "GFT_"))}
             cli_log = (tmp / "cli.log").open("w")
             out_path = tmp / "cli.out"

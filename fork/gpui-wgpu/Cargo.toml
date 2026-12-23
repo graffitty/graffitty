@@ -40,6 +40,8 @@ default = []
 font-kit = ["dep:font-kit"]
 # Graffitty bench: per-thread renderer work counts (`take_render_counts`).
 render-counts = []
+# Graffitty: `render_to_image` for the windowless test app.
+e2e = ["gpui/e2e", "dep:image"]
 test-support = [
     "gpui/test-support",
     "dep:image",

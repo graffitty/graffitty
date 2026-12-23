@@ -18,6 +18,9 @@ history = 20 # Retained automatic checkpoints; explicit saves use the manual tag
 [resource_monitor]
 cpu_percent_scale = "all_cores" # 100% is every core; "one_core": 100% is one busy core.
 
+[system_usage]
+refresh_seconds = 5 # How often the whole computer's CPU, memory, GPU and battery are read.
+
 [chromium]
 backend = "chrome" # Native Chrome tabs and window; or "alloy" for windowless embedded pages.
 profile = "" # Temporary by default; use an absolute server directory to persist.
@@ -69,7 +72,7 @@ enabled = false
 bind_address = "127.0.0.1"
 port = 7183
 
-# Fonts are loaded by the server and downloaded/cached by Godot clients.
+# Fonts are loaded by the server and downloaded/cached by Graffitty clients.
 # No client-side font installation is required.
 [terminal.font]
 size = 16

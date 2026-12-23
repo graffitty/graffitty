@@ -24,7 +24,7 @@ pub enum Event {
 pub struct Events {
     pub epoch: u64,
     queue: Rc<RefCell<VecDeque<Event>>>,
-    /// OSC 22 pointer shapes, one stack per screen (Godot's Integration.pointers).
+    /// OSC 22 pointer shapes, one stack per screen.
     pointers: protocol::Pointers,
 }
 impl Events {
@@ -160,15 +160,14 @@ macro_rules! build_default_hyperlink_pattern {
     };
 }
 
-/// Built-in plain URL pattern shared by GPUI and Godot (exposed via
-/// `Terminal.default_hyperlink_pattern()`).
+/// Built-in plain URL pattern.
 ///
 /// Uses pure regular-expression constructs (no lookarounds or backreferences) so
-/// `fancy_regex` delegates to linear-time `regex::Regex` and Godot's PCRE2
-/// `RegEx` compiles it without capture groups. Excludes surrounding delimiters
-/// and trailing sentence/Markdown punctuation while preserving internal
-/// apostrophes, `~` paths (including `/~` endings), bracketed IPv6 hosts, and
-/// bounded balanced `(...)` (depth <= 2), `[...]`, and `{...}` groups.
+/// `fancy_regex` delegates to linear-time `regex::Regex` and the PCRE2 `RegEx`
+/// compiles it without capture groups. Excludes surrounding delimiters and
+/// trailing sentence/Markdown punctuation while preserving internal apostrophes,
+/// `~` paths (including `/~` endings), bracketed IPv6 hosts, and bounded
+/// balanced `(...)` (depth <= 2), `[...]`, and `{...}` groups.
 pub const DEFAULT_HYPERLINK_PATTERN: &str = build_default_hyperlink_pattern!(
     scheme = r#"https?://|ftp://|file://"#,
     core = r#"[^\s\x00-\x1f\x7f<>"'`|()\[\]{}.,;:!?*~]"#,

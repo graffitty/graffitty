@@ -61,13 +61,13 @@ def float_test_windows(pid, owner, timeout=15):
 def move_test_window(pid, owner, screen):
     """Move this fixture's floating window into the destination workspace.
 
-    Godot indexes NSScreen.screens from 0. AeroSpace's format field indexes
+    `screen` indexes NSScreen.screens from 0. AeroSpace's format field indexes
     the same array from 1. Use that field to translate screen positions.
     AeroSpace monitor IDs can differ from their positions in the array.
     """
     assert screen >= 0
     isolation = float_test_windows(pid, owner)
-    assert len(isolation['after']) == 1, 'Expected one fixture Godot window'
+    assert len(isolation['after']) == 1, 'Expected one fixture window'
     binary = shutil.which('aerospace')
     monitors = json.loads(subprocess.check_output([
         binary, 'list-monitors', '--format',
@@ -93,8 +93,8 @@ def main():
     output = args.evidence.resolve()
     assert output.is_relative_to(Path(os.environ['GRAFFITTY_GPU_EVIDENCE']).resolve())
     assert not output.exists(), 'Use a fresh movement evidence path'
-    # This adapter is launched asynchronously by the test Godot process. It
-    # cannot target an arbitrary PID, and must not block Godot's AX event loop.
+    # This adapter is launched asynchronously by the test app. It
+    # cannot target an arbitrary PID, and must not block the app's AX event loop.
     pid = os.getppid()
     owner = SimpleNamespace(pid=pid, poll=lambda: None if os.getppid() == pid else 1)
     value = move_test_window(pid, owner, args.move_parent_to_screen)

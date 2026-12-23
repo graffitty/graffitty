@@ -24,7 +24,7 @@ areas and the floating/split iPad keyboard. Hardware modifiers, CJK composition,
 keyboard avoidance, app background/resume and saved control positions need real
 device checks; Android's Java IME/inset bridge is not used on iOS. Existing Android
 passes do not establish iOS behavior. Reuse the remote-client harness rather than
-adding a separate runner. Build instructions: `frontends/godot/ios/README.md`.
+adding a separate runner. Build instructions: [Android and iOS builds](../../docs/developers/build-and-run/gpui-mobile.md).
 
 For an iPad update, launch the preceding TestFlight build, background it,
 then update in place. Open Graffitty without deleting the app. Verify that
@@ -230,13 +230,9 @@ underlying pane input.
     whole track turns the pressed-button purple, and lifting sends. Below that
     it stays neutral and lifting does nothing.
   - A hold still moves it after a rise short of the 16 px hold slop: the
-    track hides and the button returns to the finger's start (`SlideTrack.gd`,
-    `RemoteManager.add_keyboard_button`, `_keyboard_drag`,
-    `FloatingButtons.set_swipe`).
+    track hides and the button returns to the finger's start.
 - While a floating button is pressed, slid or moved, nothing else reacts: no
-  graph wire highlights or tooltips under or away from the finger
-  (`WorkspaceView.graph_pointer_allowed` yields to `touch_chrome`, which
-  includes the held gesture's shield).
+  graph wire highlights or tooltips under or away from the finger.
 - View → Terminal Touch Scrolling (One Finger / Three Fingers): with Three
   Fingers a one-finger drag on a terminal selects and three fingers scroll.
   Read from client.toml `[touch] scroll_fingers`; the menu choice is
@@ -372,7 +368,7 @@ Rotating or folding during a drag cancels it rather than saving old coordinates 
 the new profile. This supersedes the previous rotation-shared two-profile policy.
 The profile key (`WxH` of the oriented display), its file (`<base>.display-WxH`)
 and seeding from the unqualified default file come from scene-core
-`floating_profile` (`FloatingLayoutProfile.gd`); the desktop keeps the base file.
+`floating_profile`; the desktop keeps the base file.
 Unit tests with injected display sizes do not constitute a physical fold/unfold pass.
 
 ## UI-05 — Menus and confirmation dialogs
@@ -396,8 +392,8 @@ options. Verify navigation errors appear even with information switched off.
 With two tabs open, tap the inactive tab, then switch back the same way.
 Each press selects its target once. Releasing keeps that selection.
 Tap the active tab twice. The first release arms the prefix and the second
-clears it. Neither tap selects the tab again. The GPUI `--test-touch-tab-close`
-replay counts selection calls on press and release for these four taps.
+clears it. Neither tap selects the tab again. No test counts the selections for
+these four taps.
 
 Hold the tab × to open its menu and release to leave the tab open. A short tap
 closes as usual. Close Tab has red text and a red trash icon. All rows fit when
@@ -414,9 +410,9 @@ its Back row, the pane-title menu, and the hyperlink and Chromium context menus.
 Touch menus show outlined unchecked squares or radio circles before focus, with
 distinct checked and disabled states. Toggling updates the indicator without moving
 the label or replacing a command icon; ordinary commands have no checkbox.
-On Android (phone and tablet) and iPad, in Godot and GPUI, open the ⋯ menu's
+On Android (phone and tablet) and iPad, open the ⋯ menu's
 View group: the panel toggles (Agents, Pane Status, Resource Monitor, Status
-Line, Messages, Notifications in Godot; GPUI adds Sessions) sit under a
+Line, Messages, Notifications, Sessions) sit under a
 localized **── Panels ──** heading, with a plain line after the group and
 before **Fit to Pane**. The heading cannot be focused, tapped or selected with
 the keyboard. Repeat in Korean and one other language. On desktop, the floating
@@ -515,7 +511,10 @@ sockets, then Alt-drag the output from Read to Send and back. The waypoint
 must survive both changes. Right-click the waypoint and remove it from its
 menu. The wire must remain connected. Click the wire, edit the message limit
 and deadline in Queue Inspector, then press Escape there to close it.
-Run `python3 tests/gpui/tab_layout.py --case graph` on macOS.
+Run `uv run tests/gpui/e2e/run.py agent-graph/graph agent-graph/wire-menu` for wires, their
+menu, moving a waypoint and opening the Queue Inspector. No app case reconnects a wire
+around a waypoint, removes one from its menu, or types a limit or deadline. Check
+those by hand.
 
 Queue Inspector on touch: tap a graph wire to open it. With deliveries flowing,
 the dialog must hold one steady layout and scale (no alternating frames). Toggle
@@ -534,8 +533,6 @@ its wire beside its socket on every frame. Apart from its slow pulse it never
 blinks out, and it moves only where the ports compact or spread at the fit
 threshold, not with jitter there. During a tab's graph drawing it appears only
 once its part of the wire is drawn, and is gone before that part retracts.
-Automated: `tests/graph_queue_indicator_trace_smoke.gd`
-(`tests/godot/test_session_effects.py --case queue-trace`).
 Press and hold 18 pt beside an isolated straight wire on touch. Release in
 place and verify the wire menu opens without panning or dragging a pane.
 Repeat 25 pt away, then right-click 18 pt away with a mouse in desktop
@@ -589,13 +586,12 @@ must have no highlighted row. Moving a mouse over it restores hover.
 A resize or scroll keeps the highlight while the row stays under
 the finger, and clears it once the row moves away. Disabled rows, separators and headings never show it. Check
 the floating main menu, each submenu level, and the pane-title, hyperlink, tab,
-wire and text-selection popups on Android and iOS. Godot: `TouchMenu.gd`
-(`_move`, `_finish`), unit `tests/unit/touch_menu_press_test.gd`. A mouse
-press there still shows again on return, as desktop buttons do. GPUI: `context_menu.rs`
+wire and text-selection popups on Android and iOS. A mouse
+press there still shows again on return, as desktop buttons do. `context_menu.rs`
 (`touch_step`, `press_listener`) owns this for every presenter; touch lifts
 activate there, and `on_click` serves only mouse and keyboard. Mobile submenus reuse the bounded presenter
 with an arrow and a Back label. Desktop submenus open alongside their parent
-(Godot `TouchMenu.gd` `_open_flyout`). Hovering or clicking a submenu row opens it
+(`context_menu.rs`). Hovering or clicking a submenu row opens it
 and keeps the parent open. Right or Enter opens it on its first row. Left or Esc
 closes one level. A command closes every level.
 Keep disabled and checked states, shortcut hints and command IDs intact.
@@ -913,9 +909,8 @@ the middle, outside the window, or cancel: keep the original dock. Only the
 View → Status Line toggle hides it. Toggling back restores its edge/height.
 Restore a saved folded bar and verify its contents are shown; a disallowed
 floating placement must use its default dock. Check desktop mouse and Android
-touch paths independently, at 1× and non-integer scale. Reuse
-`status_line_smoke.gd` (mouse and `--android` touch injection) and the existing
-Android docking harness for physical acceptance.
+touch paths independently, at 1× and non-integer scale, then
+on a physical device.
 
 Click/tap a docked panel title without moving: only that panel folds to its title.
 Tap again to restore its expanded proportions; adjacent panels use released space.
@@ -946,7 +941,7 @@ controls must stay sharp, with no doubled tint, stale blur rectangle, pointer
 interception or capture feedback. Closing/hiding removes the floating backdrop.
 While a drag hovers a dock, the live preview already shows the docked tint and
 blur. Releasing onto the dock must not change the panel's transparency or make
-its glass appear (`mod_backdrop_test.gd`, `list_docking_smoke.gd`).
+its glass appear.
 Other embedded windows are composited later; their content is not part of the
 parent-scene blur. Desktop renderer/fixture tests are not physical-device passes.
 
@@ -1096,7 +1091,7 @@ the body is the move/undock drag target (double-click floats). Growing the band
 restores the full readout. Verify docking beside/above Agents and Sessions, live
 updates, close/reopen and saved placement, manager isolation, and zero input leakage.
 
-Android retains the Godot embedded Window but now shares docking and persistence.
+Android shares docking and persistence with the desktop.
 Dock layout follows panel minimum-size, visibility and host geometry changes.
 After the layout settles, an untouched panel must not keep recalculating its
 layout. Resource samples, pane changes, connection state and saved-server edits
@@ -1383,7 +1378,7 @@ to cancel" sits left of the held button. Holding still shows nothing else.
 Rising 10 px fades in the slide track (the keyboard button's, UI-02): the
 button's width, ↵ fixed at its top, the button travelling up it to cover ↵, the
 whole track purple from 80 px, where lifting sends. Sliding toward cancel fades
-the track (`SlideTrack.gd`, `Dictation._drag`).
+the track.
 
 Releasing a hold of 350 ms or more sends; a shorter first tap keeps recording
 until the next press. A press while the bar shows a recording, a draft or an
@@ -1392,8 +1387,6 @@ The microphone takes no press while capture drains or sent text is unanswered.
 These hold, latch, slide and send/cancel decisions come from shared Rust
 (`graffitty_scene_core::mic_gesture`).
 
-Use `tests/android/dictation_e2e.py` for real Godot/server transport with synthetic capture
-and a provider fixture; it also asserts that the wire payload is compressed.
 Rust codec/RPC tests cover exact decoded sample counts and protocol rejection.
 These are not physical-device microphone passes. On Android, repeat short-word,
 stop-during-setup, cancel/restart, and delayed-network cases using actual capture,
@@ -1446,9 +1439,7 @@ error bar visible.
   returns as it settles (GE-12). Mouse wheels do not stretch. Draft editing after
   recording retains normal caret scrolling and cancels pending transcription.
 
-Reuse `tests/android/dictation_e2e.py` / `tests/dictation_smoke.gd` for the
-production preview and two-finger hold, and `tests/selectable_text_smoke.gd` for
-wheel, pan, drag, scrollbar, layout and elastic-boundary checks. Desktop simulated
+Desktop simulated
 events do not establish physical Android/iOS touch or microphone acceptance.
 
 ### UI-06C — Client-side dictation credentials and model selection
@@ -1735,7 +1726,7 @@ In Graffitty, open a side panel and the status bar, then use
   when the server's area arrives, is a failure. Flat 2D may hold the old
   frame, unscaled, until the reflow lands. Press Cmd+B again mid-slide: the
   docks and panes continue from the frame on screen, and a held frame keeps
-  the pane's size. GPUI: `dock_slide.rs` `dock_slide_projection`,
+  the pane's size. Code: `dock_slide.rs` `dock_slide_projection`,
   `framing.rs` `drives_main_area`.
 - In Flat 2D delay the layout acknowledgment by 227 ms. Check that the old
   frame holds until the acknowledgment and a single slide follows. Repeat
@@ -1748,8 +1739,7 @@ In Graffitty, open a side panel and the status bar, then use
 - Drag a floating pane by its header and toggle the sidebar. Release when
   the dock has travelled halfway, both while hiding and while showing it.
   The pane follows the remaining dock motion without a jump and stops
-  following the pointer. Run `tests/godot/test_graph_dock_slide_sync.py
-  --smoke pane-drag` to check the release frame.
+  following the pointer. Check the release frame.
 - Mid-slide, Cmd+wheel or Cmd+scroll (Ctrl off macOS) over the workspace
   between the moving docks zooms at once and leaves Main View, in Flat 2D and
   3D. Docks sliding in stop it only where they are drawn, not at their final
@@ -1759,8 +1749,7 @@ In Graffitty, open a side panel and the status bar, then use
   the live slide starts; further zoom input first applies the rest, so it
   is never late; the hold and the layout do
   not change, and nothing jumps. Clicks, plain scrolls and input over the
-  moving docks reach nothing. Godot:
-  `tests/sidebar_toggle_mid_gesture_smoke.gd`; GPUI: `dock_slide.rs`
+  moving docks reach nothing. Code: `dock_slide.rs`
   `slide_scroll`, `framing.rs` `on_shown_canvas`. In Flat 2D, compare
   `main-six-rest` and `main-six-slide` in `dock_toggle_probe.py`. Each of
   six trackpad steps must zoom the very next draw around the same centre.
@@ -1783,9 +1772,7 @@ In Graffitty, open a side panel and the status bar, then use
   return to Main View (or another tab) takes it and reflows the panes once.
   A viewport resize or Android keyboard while held still changes the area.
 
-Reuse `frontends/godot/project/tests/list_docking_smoke.gd` for dock lifecycle
-coverage and `tests/unit/camera_dock_hold_test.gd` for the navigated camera.
-Desktop headless checks do not establish Android/iOS device acceptance.
+Desktop checks do not establish Android/iOS device acceptance.
 
 Font shortcuts after touching floating controls must resize the focused terminal.
 A touch-emulated mouse position over a docked panel must not redirect Ctrl+=,
@@ -1867,10 +1854,7 @@ one-finger drag with Three Fingers scrolling) and lift the finger.
   visible with **Copy** immediately reachable. Terminal selection omits
   **Select All**.
 
-Code: `scenes/input/TouchSelection.gd`, `scenes/input/TouchTextSelection.gd`,
-`scenes/SelectableText.gd`, `MobilePointer._touch_released`,
-`Terminal.touch_selection*` (Rust). Headless: `tests/touch_selection_smoke.gd`,
-`tests/touch_text_selection_smoke.gd`, `tests/selectable_text_smoke.gd`.
+Code: `frontends/gpui/src/touch_selection.rs`.
 Record each platform separately; a pass on Android does not establish iOS.
 
 
@@ -2039,15 +2023,9 @@ and Fly away and in, and repeat with depth effects on and off.
 - Outside a switch, nothing changes: zooming out still shows the indicator, and typing back
   into Main View still hides it (UI-04, UI-08). Selection glows, graph wires
   and pane chrome still fly with the transition.
-- GPUI hides the indicator for both tab and session switches. Compare both clients
-  on the same session.
+- The indicator hides for both tab and session switches.
 
-Code: `TerminalWorld._workspace_border_captures` (shared by the Flat 2D
-`TabTransition2D` and the 3D transition layers). Headless:
-`tests/unit/switch_animation_test.gd`
-`test_transitions_never_capture_the_main_view_indicator` (needs the native extension).
-
-## UI-19 — Pane titles fade with the terminal background in transitions (Godot)
+## UI-19 — Pane titles fade with the terminal background in transitions
 
 Show several terminal panes with titles, with standard headers and with compact
 title bands. Switch tabs with Push/Pull, and sessions with Fly away and with
@@ -2062,14 +2040,8 @@ Fly away and in. Do this in Flat 2D and Flat 3D, with depth effects on and off.
   off. This covers an interrupted switch and a switch back mid-flight.
 - Letters still fly separately from the backing (unchanged).
 
-Code: `WorkspacePane.take_transition_header` feeds the header strip to
-`TabTransition2D._pane_panel` (Flat 2D: the panels' shared `progress`, or
-`depth_alpha` in depth mode) and to `TerminalWorld._build_frame_pieces` (3D:
-the `panel` backing flight in `_layer_fly`, or `DepthMotion.phase`). These are
-the same alpha paths the terminal background takes. Live titles return through
-`WorkspaceView._update_compact_headers` in `_finish_transition_2d` and
-`_finish_tab_transition`. No headless test covers this: WorkspacePane and the
-flights need the native extension. A source reading is not a pass.
+Code: `frontends/gpui/src/tab_transition.rs` and `session_transition.rs`.
+A source reading is not a pass.
 
 ## UI-20 — Foreground 3D scenery never hides terminal, graph or pane ink
 
@@ -2090,28 +2062,16 @@ frame.
 - During a plain flight the terminal and graph still move through the world in
   3D, but stay drawn over the scenery object the whole way. When the flight
   lands nothing pops in over it.
-- GPUI: Bevy scenery is a separate layer underneath; panes, graph and chrome
-  always draw over it. Compare both clients on the same world.
+- Bevy scenery is a separate layer underneath. Panes, graph and chrome always
+  draw over it.
 
-Code: `TerminalWorld._ink_should_be_active` (on whenever the displayed wall
-exists, flights included) / `_set_ink_active` keep terminal walls and
-transition layers on `INK_MASK` and the `TransitionInk` slots, which the world
-camera excludes; `terminal_ink_composite.gdshader` draws them over the scenery.
-GPUI: `world_preview::canvas_layer` (`paint_imported_layer`) mounted before the
-workspace (`scenery_mount`). Rendered pixel test (needs a window; SKIP under `--headless`):
-`tests/transition_occlusion_pixels.gd`. It proves that compositing, plus a
-control showing the failure when ink is off. Full-app rendered smoke on a
-private server with the public Bistro pack (`--headful` on Windows):
-`tests/godot/session_occluder_e2e.py` with `tests/session_occluder_smoke.gd`. It
-checks `ink_active` on every switching frame (departure, arrival, handoff,
-interrupted switch back, and a plain navigation flight with the tab effect off) and classifies samples over a magenta box on the view
-axis as opaque ink, translucent glass (predicted glass-over-box against
-box-only colour) or empty gap. A smoke pass is not a device pass.
+Code: `world_preview::canvas_layer` (`paint_imported_layer`), mounted before the
+workspace (`scenery_mount`). A desktop pass is not a device pass.
 
 ### Multiple return wires
 
 Connect seven distinct outputs to the same input to their left. Pan and
-zoom in both frontends. Check that the seven vertical runs stay separate
+zoom. Check that the seven vertical runs stay separate
 until they curve into the common socket.
 
 ### Flat 3D typing and session arrival
@@ -2291,14 +2251,13 @@ local window in focus while testing the remote machine.
    entry. The app must never fall back to the local machine or ask for a
    saved WebSocket password for that SSH profile.
 
-`Checkpoints.menu_action` sends `checkpoint_save {shown}`,
+The client sends `checkpoint_save {shown}`,
 `checkpoint_info {history_only}` and `checkpoint_restore {tag, path}` on
 the chosen machine's connection. The server (`apps/server/src/checkpoint_commands.rs`)
 captures its own sessions, applies `workspace_core::checkpoint::apply_presentations`
 and runs its own CLI with fixed arguments. A remote restore imports through a
 connection of its own to that server (`restore_remote`). Unit tests:
-`tests/unit/checkpoint_server_test.gd` (Godot), `checkpoint_commands` tests
-(server) and `presentations_change_only_the_session_holding_a_shown_tab`
+`checkpoint_commands` tests (server) and `presentations_change_only_the_session_holding_a_shown_tab`
 (workspace-core).
 
 ## Session windows and checkpoint verification

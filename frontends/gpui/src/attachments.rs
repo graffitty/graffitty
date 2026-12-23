@@ -613,10 +613,10 @@ impl Desktop {
     }
 }
 
-/// What a terminal paste takes from an iOS pasteboard (Godot
-/// `clipboard.rs`): its image uploads once, without the text beside it. An
-/// image it cannot read or that exceeds 32 MiB fails the paste instead of
-/// pasting that text. Without an image the clipboard pastes as usual.
+/// What a terminal paste takes from an iOS pasteboard: its image uploads
+/// once, without the text beside it. An image it cannot read or that
+/// exceeds 32 MiB fails the paste instead of pasting that text. Without an
+/// image the clipboard pastes as usual.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 enum TerminalPaste<I> {

@@ -1,0 +1,4 @@
+name = "android-chromium-backend"
+goal = "Control native browser tabs and popups from Android and verify their actual rendered pixels."
+instructions = "android-chromium-backend.md"
+runtime = "android"

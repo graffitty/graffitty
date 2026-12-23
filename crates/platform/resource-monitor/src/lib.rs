@@ -1,9 +1,16 @@
-//! Native workload accounting. No Godot calls or UI work on the sampler thread.
+//! Native workload accounting. No Graffitty calls or UI work on the sampler
+//! thread.
+//!
+//! - `Service`: what each terminal and Chromium pane uses.
+//! - `SystemMonitor`: what the whole computer uses.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+mod system;
+pub use system::{SystemMonitor, SystemUsage};
 
 #[cfg(target_os = "macos")]
 mod macos;

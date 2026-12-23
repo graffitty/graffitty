@@ -1,8 +1,8 @@
 //! The dictation microphone button's gesture: hold to talk, tap to latch,
 //! slide up to send with Enter, slide left to cancel.
 //!
-//! Godot (`Dictation.gd`) and GPUI (`touch.rs`) pass their pointer events in
-//! and act on the answers. They keep the press state; nothing is mirrored here.
+//! `touch.rs` passes its pointer events in and acts on the answers. It keeps
+//! the press state; nothing is mirrored here.
 
 use std::time::Duration;
 

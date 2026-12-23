@@ -1,7 +1,7 @@
-//! Server-card reorder by finger, as Godot's `ServerReorder.gd` on touch:
-//! a finger arms the card, and only a 0.35 s hold lifts it. Moving more
-//! than 12 pt first is a swipe that scrolls the list (disarm), and a second
-//! finger cancels. Mouse presses keep [`Chooser::arm`]'s 8 pt slop.
+//! Server-card reorder by finger: a finger arms the card, and only a 0.35 s
+//! hold lifts it. Moving more than 12 pt first is a swipe that scrolls the
+//! list (disarm), and a second finger cancels. Mouse presses keep
+//! [`Chooser::arm`]'s 8 pt slop.
 use super::*;
 use crate::server_reorder::{HOLD, TOUCH_SLOP};
 

@@ -1,5 +1,4 @@
-//! What the world shows behind the panes (Godot's TerminalWorld world_mode,
-//! _build_backdrop and _load_background_config): configured via world settings
+//! What the world shows behind the panes: configured via world settings
 //! (`[worlds.<id>.backdrop]`) and overridden by launch flags `--world=color|
 //! wallpaper|transparent`, `--wallpaper=<image>`, `--opacity=<0..1>` and
 //! `--bg=<color>`.
@@ -45,9 +44,8 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 impl Backdrop {
-    /// Builds a backdrop from `[worlds.<id>.backdrop]` settings (matching
-    /// Godot's `TerminalWorld._fx_apply_scene` `scene.world` table).
-    /// `"3d"` leaves the backdrop unset so 3D scenery is untouched.
+    /// Builds a backdrop from `[worlds.<id>.backdrop]` settings. `"3d"`
+    /// leaves the backdrop unset so 3D scenery is untouched.
     pub(crate) fn from_settings(
         mode: Option<String>,
         wallpaper: Option<String>,
@@ -73,8 +71,8 @@ impl Backdrop {
 
     /// Combines configured `settings` with explicit launch `cli` flags:
     /// `--world=` or `--wallpaper=` overrides settings' mode, wallpaper, and
-    /// color (mirroring `TerminalWorld.gd:2779-2789`), while `--bg=` and
-    /// `--opacity=` override their individual fields.
+    /// color, while `--bg=` and `--opacity=` override their individual
+    /// fields.
     pub(crate) fn merge(settings: &Self, cli: &Self) -> Self {
         let cli_mode = cli.mode.is_some() || cli.wallpaper.is_some();
         Self {
@@ -301,9 +299,9 @@ mod tests {
         assert_eq!(Backdrop::merge(&flat_settings, &explicit).section(&background()).alpha, Some(0.3));
     }
 
-    /// Mirrors `rendering_defaults_smoke.gd` L24-64: default #282c34 at 0.85,
-    /// alpha 0.35, custom #123456, platform world_background tinting, and
-    /// native window transparency toggling when background_blur is off.
+    /// L24-64: default #282c34 at 0.85, alpha 0.35, custom #123456, platform
+    /// world_background tinting, and native window transparency toggling when
+    /// background_blur is off.
     #[test]
     fn rendering_defaults_background_alpha_custom_color_and_native_window_transparency() {
         use gpui::WindowBackgroundAppearance;
@@ -388,10 +386,10 @@ mod tests {
         );
     }
 
-    /// Mirrors `world_background_smoke.gd` opacity/color and wallpaper alpha
-    /// configuration contracts: `opacity = 0.0` and `1.0` match exact sRGB/alpha
-    /// and window transparency, and a wallpaper with `--opacity=0.4` clears the
-    /// world fill so opacity applies once on the wallpaper element.
+    /// Opacity/color and wallpaper alpha configuration contracts: `opacity =
+    /// 0.0` and `1.0` match exact sRGB/alpha and window transparency, and a
+    /// wallpaper with `--opacity=0.4` clears the world fill so opacity applies
+    /// once on the wallpaper element.
     #[test]
     fn world_background_opacity_endpoints_and_single_wallpaper_opacity() {
         use gpui::WindowBackgroundAppearance;

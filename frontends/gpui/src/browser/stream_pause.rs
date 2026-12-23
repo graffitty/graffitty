@@ -1,5 +1,5 @@
 //! Off-screen and unreadably small browser panes pause their stream (height
-//! 0) and show gray over their last picture: Godot's
+//! 0) and show gray over their last picture:
 //! RemoteClient.chromium_stream_paused and WorkspacePane's frozen overlay.
 use super::*;
 use std::time::{Duration, Instant};
@@ -287,7 +287,7 @@ mod tests {
         assert!(!stream.pause.step(50., start, false));
         assert!(stream.pause.step(50., start + Duration::from_secs(1), false));
         assert!(stream.pause.step(110., start + Duration::from_secs(2), false));
-        // Back from another tab: warmed like Godot, 110 streams.
+        // Back from another tab: warmed, 110 streams.
         streams.retain(|&pane, _| pane != 7);
         let stream = streams.entry(7).or_default();
         assert!(!stream.pause.step(110., start, false));

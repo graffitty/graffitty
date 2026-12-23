@@ -54,7 +54,7 @@ def prepare(checks, local, name):
 
 def run(binary, folder, world):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import screen_checks as checks
+    import quiet_server as checks
 
     folder.mkdir(parents=True, exist_ok=False)
     env = checks.isolated_env(folder)
@@ -85,7 +85,7 @@ def measure(path, name):
     blue = (b > .63 * 255) & (a > .63 * 255)
     mask = blue & (high > .63 * 255) & (low < .4 * 255)
     opposite = blue & (low > .63 * 255) & (high < .4 * 255)
-    # Godot samples every fourth pixel. Use all pixels for sub-grid motion.
+    # Every fourth pixel finds the marker; all of them measure sub-grid motion.
     samples = int(mask[::4, ::4].sum())
     if not samples or mask.sum() > mask.size / 2:
         raise ValueError(f"{path.name}: missing or screen-filling {name} marker")

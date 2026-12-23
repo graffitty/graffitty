@@ -131,7 +131,7 @@ const DETACH: u32 = 0x287346;
 const DANGER: u32 = 0xff625c;
 
 /// RemoteClient: every window's close button routes through
-/// `request_close_window` (Godot's TerminalApplication.bind_window).
+/// `request_close_window`.
 pub(super) fn watch_close(window: &mut Window, cx: &mut Context<Desktop>) {
     let desktop = cx.weak_entity();
     window.on_window_should_close(cx, move |_, cx| {
@@ -146,6 +146,11 @@ pub(super) fn watch_close(window: &mut Window, cx: &mut Context<Desktop>) {
 
 impl Desktop {
     pub(super) fn detach_window(&mut self, cx: &mut Context<Self>) {
+        if self.background_server {
+            self.leave_background(cx);
+            return;
+        }
+        self.disconnecting = true;
         self.prepare_monitor_close(cx);
         // RemoteClient.detach: a swapped-in remote window shows its local session again.
         if self.connection.client.is_remote()
@@ -451,8 +456,8 @@ impl Desktop {
             _ => Ok(()),
         }
     }
-    /// Godot's close and kill confirmations: title, text, confirm button and
-    /// the confirm button's DialogActionStyle colour (and trash icon).
+    /// The close and kill confirmations: title, text, confirm button and the
+    /// confirm button's DialogActionStyle colour (and trash icon).
     fn close_labels(&self, target: Target) -> (String, String, &'static str, Option<(u32, bool)>) {
         let (title, message, button) = match target {
             Target::Application if self.close_state.quit_owns_server => (
@@ -501,8 +506,8 @@ impl Desktop {
             Target::Workspace(target) => self.affects_all_panes(target),
         };
         let mut message = self.label(message);
-        // UIAccent.DANGER with a trash icon, as Godot's `_style_close_button`
-        // gives Close Pane, Close Tab, Close Window and Close Session alike.
+        // UIAccent.DANGER with a trash icon, Close Tab, Close Window and Close
+        // Session alike.
         let danger = Some((DANGER, true));
         if self.closes_owned_server(target) {
             return (self.label(title), message, button, danger);
@@ -695,7 +700,7 @@ impl Desktop {
         .into_any_element()
     }
 
-    /// Godot's AcceptDialog for a failed session command or Kill Server.
+    /// AcceptDialog for a failed session command or Kill Server.
     pub fn failure_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, text) = self.close_state.failure.clone()?;
         let measure = self.close_state.viewport.clone();
@@ -851,9 +856,9 @@ mod close_impact_tests {
         assert!(!Target::Workspace(WorkspaceTarget::Tab(1)).survives_switch());
     }
 
-    /// A tab's terminal owns a chromium in another tab. Closing
-    /// the tab retires that chromium too and ends the session, so the
-    /// dialog warns (and names the server's fate), as Godot.
+    /// A tab's terminal owns a chromium in another tab. Closing the
+    /// tab retires that chromium too and ends the session, so the
+    /// dialog warns (and names the server's fate).
     #[test]
     fn closing_a_tab_counts_the_chromiums_its_terminals_own_elsewhere() {
         let page = pane_id::CHROMIUM_BASE + 1;
@@ -880,11 +885,10 @@ mod close_impact_tests {
         assert!(!closes_every_pane(&metadata, WorkspaceTarget::Session(1)));
     }
 
-    /// Mirrors `tab_close_selection_smoke.gd` and `window_close_smoke.gd`:
-    /// closing the last remaining pane (or the sole tab holding all panes)
-    /// triggers the session/server-stop impact path, Detach keeps its green
-    /// style distinct from destructive red actions, and server-stop warning
-    /// strings are localized.
+    /// Closing the last remaining pane (or the
+    /// sole tab holding all panes) triggers the session/server-stop impact
+    /// path, Detach keeps its green style distinct from destructive red
+    /// actions, and server-stop warning strings are localized.
     #[test]
     fn final_pane_close_impact_and_server_stop_labels_match_close_policy() {
         use super::{DANGER, DETACH};
@@ -930,7 +934,7 @@ mod close_impact_tests {
 mod pane_label_tests {
     use super::{pane_close_text, pane_id, BTreeMap, json};
 
-    /// Godot's close_pane_label_test: a Filetree with an open viewer is not a browser.
+    /// close_pane_label_test: a Filetree with an open viewer is not a browser.
     #[test]
     fn filetree_close_names_the_filetree_even_with_its_viewer_open() {
         let viewer = pane_id::CHROMIUM_BASE + 2;

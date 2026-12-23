@@ -1,7 +1,6 @@
-"""Real FastAPI processes + real Godot graph/socket; only Jev is mocked."""
+"""Real FastAPI processes + real graph authority and socket; only Jev is mocked."""
 import json
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -19,7 +18,7 @@ import pytest
 from test_node import event_file
 
 EXAMPLE = Path(__file__).resolve().parents[1]
-GODOT_PROJECT = EXAMPLE.parents[1] / "frontends/godot/project"
+ROOT = EXAMPLE.parents[1]
 
 
 def wait_until(check, timeout=15):
@@ -55,12 +54,11 @@ def stop(process):
             process.wait(timeout=3)
 
 
-@pytest.mark.skipif(not shutil.which("godot"), reason="Requires Godot extension")
 @pytest.mark.parametrize("provider,custom", [("codex", False), ("claude", True)])
 def test_real_host_routing(provider, custom):
     executable = "graph_fixture.exe" if os.name == "nt" else "graph_fixture"
     fixture = os.environ.get("GRAFFITTY_GRAPH_FIXTURE") or (
-        GODOT_PROJECT.resolve().parents[2] / "target/debug/examples" / executable
+        ROOT / "target/debug/examples" / executable
     )
     assert Path(fixture).is_file(), (
         f"Missing graph fixture at {fixture}. Run "
@@ -102,8 +100,7 @@ def test_real_host_routing(provider, custom):
         processes = []
         try:
             with (directory / "host.log").open("w+") as host_log, (directory / "node.log").open("w+") as node_log:
-                host = subprocess.Popen(["godot", "--headless", "--path", str(GODOT_PROJECT), "--script", "tests/jev_node_host.gd"],
-                    env={**os.environ, "JEV_TEST_DIRECTORY": str(directory)}, stdout=host_log, stderr=host_log,
+                host = subprocess.Popen([sys.executable, str(ROOT / "tests/support/graph_host.py"), str(directory)], stdout=host_log, stderr=host_log,
                     start_new_session=True)
                 processes.append(host)
                 ready = directory / "ready.json"

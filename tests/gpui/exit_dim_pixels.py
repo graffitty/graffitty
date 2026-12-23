@@ -179,7 +179,7 @@ def capture(gpui: Path, evidence: Path, *, plugin: str, paint: str) -> dict:
     script = scripted.parse_script(json.dumps(SCRIPT).encode())
     evidence.parent.mkdir(parents=True, exist_ok=True)
     scripted.new_private_folder(evidence)
-    import screen_checks as checks
+    import quiet_server as checks
 
     script_path = evidence / "script.json"
     script_path.write_text(json.dumps(script, indent=2) + "\n", encoding="utf-8")
@@ -650,7 +650,7 @@ class LaunchTests(unittest.TestCase):
         fake = types.SimpleNamespace(isolated_env=isolated_env, PrivateServer=expand_pixels._FakeServer,
                                      PrivateClient=Client, live_layout_hash=lambda: "same",
                                      LIVE_LAYOUT=Path("layout"))
-        self.enterContext(mock.patch.dict(sys.modules, {"screen_checks": fake}))
+        self.enterContext(mock.patch.dict(sys.modules, {"quiet_server": fake}))
         self.enterContext(mock.patch.object(expand_pixels.time, "sleep"))
         self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.mock = mock

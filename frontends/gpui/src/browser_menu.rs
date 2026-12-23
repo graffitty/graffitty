@@ -39,13 +39,18 @@ struct AbandonedMenu {
     deadline: std::time::Instant,
 }
 
+/// Chromium marks a menu's access key with `&` and writes a real `&` as `&&`.
+fn plain_label(label: &str) -> String {
+    label.split("&&").map(|part| part.replace('&', "")).collect::<Vec<_>>().join("&")
+}
+
 /// ChromiumContextMenu._fill as native rows: separators (4), submenus (5),
 /// check (2) and radio (3) items with their checked state; tags are command IDs.
 fn native_rows(items: &[Value]) -> Vec<gpui::PopupMenuItem> {
     items
         .iter()
         .map(|item| {
-            let label = item["label"].as_str().unwrap_or("").replace('&', "");
+            let label = plain_label(item["label"].as_str().unwrap_or(""));
             let enabled = item["enabled"] != false;
             match item["type"].as_i64().unwrap_or(1) {
                 4 => gpui::PopupMenuItem::Separator,
@@ -1019,7 +1024,7 @@ impl Desktop {
                 }
                 let enabled = item["enabled"] != false;
                 let submenu = item["type"] == 5;
-                let label = item["label"].as_str().unwrap_or("").replace('&', "");
+                let label = plain_label(item["label"].as_str().unwrap_or(""));
                 let lit = open == Some(index) || (level == deepest && menu.selected == Some(index));
                 list = list.child(
                     div()
@@ -1106,6 +1111,13 @@ mod tests {
 
     fn state_with(active: Option<Menu>) -> State {
         State { active, ..Default::default() }
+    }
+
+    #[test]
+    fn menu_labels_drop_access_keys_and_keep_ampersands() {
+        for (label, shown) in [("&Back", "Back"), ("Emoji && Symbols", "Emoji & Symbols"), ("A&&&B", "A&B"), ("", "")] {
+            assert_eq!(super::plain_label(label), shown);
+        }
     }
 
     #[test]

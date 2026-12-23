@@ -1,5 +1,5 @@
-//! Graph edit undo/redo shared by GPUI and Godot: one step per edit, covering
-//! wires, reroutes and pane geometry of the tab it was made in.
+//! Graph edit undo/redo: one step per edit, covering wires, reroutes and pane
+//! geometry of the tab it was made in.
 //!
 //! The server stays the authority. A restore plan only lists the wire
 //! requests and the layout edit to send, and it refuses to overwrite anything
@@ -18,7 +18,7 @@ pub struct Snap<I, L> {
     pub tab: u64,
     /// Wires without server revisions: recreating a wire assigns new ones.
     pub edges: BTreeMap<String, Edge>,
-    /// Routes of live wires only, as both frontends prune the rest.
+    /// Routes of live wires only; the rest are pruned.
     pub visual: GraphVisual,
     pub items: BTreeMap<String, I>,
     pub layout: L,

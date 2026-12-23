@@ -1,0 +1,4 @@
+name = "android-native-shortcuts"
+goal = "Verify Ctrl font shortcuts and real PTY control bytes through an installed Android keyboard and the native input bridge."
+instructions = "android-native-shortcuts.md"
+runtime = "android"

@@ -1,39 +1,7 @@
-# Resource monitor API
+# Resource monitor snapshots
 
-Subscribe to a monitor from a custom world. For app controls, see
+Read these fields when you present resource measurements. For app controls, see
 [Resource Monitor](../../everyday-use/resource-monitor.md).
-
-## World/plugin API
-
-`host.resource_monitor_for(id)` accepts a terminal or successfully launched
-browser session ID. The monitor survives world changes.
-
-```gdscript
-var monitor = host.resource_monitor_for(terminal_id)
-monitor.snapshot_changed.connect(_on_resources)
-_on_resources(monitor.snapshot())
-
-func _on_resources(data: Dictionary) -> void:
-    if data.get("status") != "running":
-        my_label.text = data.get("status", "unavailable")
-        return
-    my_label.text = "%s: %.1f MiB" % [data.get("memory_label", "Memory"),
-        float(data.memory_current) / 1048576.0]
-```
-
-Connect first, then read the snapshot.
-
-## Methods and signals
-
-| API | Purpose |
-| --- | --- |
-| `snapshot()` | Current dictionary |
-| `set_enabled(bool)`, `set_interval(seconds)` | Configure collection |
-| `pause()`, `resume()`, `reset()` | Control observation history |
-| `snapshot_changed(Dictionary)` | New measurement |
-| `state_changed(String)` | Lifecycle change |
-
-Convenience properties: `cpu_percent`, `cpu_valid`, `cpu_time`, `memory_current`, `status`.
 
 ## Snapshot fields
 
@@ -69,8 +37,7 @@ Missing/error measurements must not become zero.
 
 Terminal intervals accept numbers/seconds or strings such as `250ms`;
 range 0.1–3600 seconds, default 5 seconds. Browser collection uses 1 second.
-Override collection from the client command line with `--resource-interval=1s`
-or disable it with `--resource-monitor=off`. Set CPU scaling in `server.toml`:
+Set CPU scaling in `server.toml`:
 
 ```toml
 [resource_monitor]

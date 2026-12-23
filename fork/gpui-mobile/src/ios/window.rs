@@ -575,8 +575,7 @@ fn register_text_input_view_class() -> &'static AnyClass {
                     // iOS Korean keyboard composes without `markedTextRange`,
                     // rewriting the syllable before the caret on each jamo. Hold a
                     // trailing Hangul jamo/syllable in the scratch view as preedit
-                    // until a non-Hangul character arrives or composition finishes
-                    // (matching Godot's `ios_terminal_ime.m`).
+                    // until a non-Hangul character arrives or composition finishes.
                     let (prefix, held) = split_trailing_hangul(&unsent, finishing);
                     if let Some(held) = held {
                         *(*this).get_mut_ivar::<Bool>("gpui_marked_text") = Bool::YES;
@@ -2309,7 +2308,7 @@ impl IosWindow {
                     // Defer `unmarkText` to the next run-loop turn so hiding
                     // during a GPUI update never re-enters `EntityInputHandler`,
                     // while committing any open Hangul/CJK syllable and clearing
-                    // GPUI's preedit (matching Godot's `ios_terminal_ime.m`).
+                    // GPUI's preedit.
                     let _: () = msg_send![
                         self.text_input_view,
                         performSelector: sel!(unmarkText),
@@ -2386,9 +2385,8 @@ impl IosWindow {
 
     /// Flush and clear any active IME composition in `text_input_view` without
     /// re-entering GPUI's `PlatformInputHandler`, returning the committed text
-    /// (if any) so the caller can insert it synchronously ahead of a key event
-    /// (analogous to Godot's `ios_terminal_ime_finish` and Android's
-    /// `finish_composition`).
+    /// (if any) so the caller can insert it synchronously ahead of a key
+    /// event.
     pub fn finish_composition(&self) -> Option<String> {
         if self.text_input_view.is_null() {
             return None;
@@ -2946,7 +2944,7 @@ impl PlatformWindow for IosPlatformWindow {
         self.scale_factor.get()
     }
 
-    /// Godot's `Input.vibrate_handheld(25)`: a medium Taptic impact.
+    /// `Input.vibrate_handheld(25)`: a medium Taptic impact.
     fn haptic(&self, kind: gpui::Haptic) {
         let style: isize = match kind {
             // UIImpactFeedbackStyleMedium
@@ -2963,7 +2961,7 @@ impl PlatformWindow for IosPlatformWindow {
         }
     }
 
-    /// Godot's clear colour behind the drawable: the Metal view (and its
+    /// The clear colour behind the drawable: the Metal view (and its
     /// window) show it where a rotation or keyboard resize has not been
     /// drawn yet, instead of black.
     fn set_safe_area_color(&self, color: gpui::Rgba) {
@@ -3479,10 +3477,10 @@ impl PlatformAtlas for FallbackAtlas {
     }
 }
 
-/// Invisible padding kept before scratch's caret (as Godot's
-/// `ios_terminal_ime.m`). Holding the software Backspace repeats only while
-/// UIKit sees text before the caret, and scratch is otherwise empty between
-/// compositions, so a held key deleted once. Padding is never forwarded.
+/// Invisible padding kept before scratch's caret. Holding the software
+/// Backspace repeats only while UIKit sees text before the caret, and
+/// scratch is otherwise empty between compositions, so a held key deleted
+/// once. Padding is never forwarded.
 const SCRATCH_PAD: char = '\u{200B}';
 const SCRATCH_PADDING: usize = 8;
 

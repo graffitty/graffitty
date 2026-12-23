@@ -238,7 +238,7 @@ try {
     $userFiles = @(
         (Join-Path $root 'config\graffitty\client.toml'),
         (Join-Path $root 'config\graffitty\server.toml'),
-        (Join-Path $root 'data\graffitty\worlds\mine.pck')
+        (Join-Path $root 'data\graffitty\worlds\mine\world.json')
     )
     function Write-UserFiles {
         foreach ($file in $userFiles + @((Join-Path $env:LOCALAPPDATA 'graffitty\server.json'), (Join-Path $env:LOCALAPPDATA 'graffitty\auth.json'))) {
@@ -257,7 +257,7 @@ try {
     }
     # Simulates an older fixed-directory installation at %LOCALAPPDATA%\Programs\Graffitty.
     function Install-OldFixed {
-        foreach ($relative in @('Graffitty.exe', 'tools\gft.exe', 'tools\gft-gui.cmd', 'tools\gft-gui.exe', 'Graffitty.pck', 'tools\gft.exe.old-1',
+        foreach ($relative in @('Graffitty.exe', 'tools\gft.exe', 'tools\gft-gui.cmd', 'tools\gft-gui.exe', 'retired.dat', 'tools\gft.exe.old-1',
                 'filetree\plugins\dropped\init.lua', 'shell-integration\old.ps1', 'chromium-windows\VkLayer_khronos_validation.dll',
                 'unins000.exe', 'unins000.dat')) {
             Write-Fixture (Join-Path $destination $relative) 'old'
@@ -492,7 +492,7 @@ try {
                     Install-Graffitty
                     $active = Assert-ActiveRelease '1.2.3' $completeHash
                     Assert ((Read-Installed 'Graffitty.exe') -eq 'new' -and (Read-Installed 'tools\gft.exe') -eq 'new') 'Migrated upgrade left old files active'
-                    Assert ($null -eq (Read-Installed 'Graffitty.pck')) 'The old external pack survived in the new release'
+                    Assert ($null -eq (Read-Installed 'retired.dat')) 'A retired file survived in the new release'
                     Assert ($null -eq (Read-Installed 'filetree\plugins\dropped\init.lua')) 'Dropped plugin survived in the new release'
                     Assert (-not ($script:calls -contains 'gft.exe internal update prepare')) 'Migration must not park'
                     Assert (-not ($script:calls -contains 'gft.exe internal update finish')) 'Default migration must not call finish'

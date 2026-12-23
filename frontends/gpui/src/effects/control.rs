@@ -1,6 +1,6 @@
 //! The effect gate: one-shot settles, holds (the user's switches, the Off
 //! profile, the focused pane's effect holds, `[[rules]]` scopes) and each
-//! effect's eased weight. Godot's EffectControl, PaneEffectHolds and
+//! effect's eased weight. EffectControl, PaneEffectHolds and
 //! ContextRules.
 use graffitty_client_config::config::{Names, Rule, RuleAction, RuleEvent};
 use graffitty_protocol::osc::EFFECTS;
@@ -10,7 +10,7 @@ use std::time::Instant;
 
 pub type Name = &'static str;
 
-/// Godot's graffitty/effects.gd GROUPS (`all` is every effect).
+/// The graffitty/effects GROUPS (`all` is every effect).
 fn group(name: &str) -> Option<&'static [Name]> {
     Some(match name {
         "all" => &EFFECTS,
@@ -40,7 +40,7 @@ fn expand<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Name> {
     selected
 }
 
-/// Godot's Effects.resolve: `include` (default `all`) minus `exclude`.
+/// Effects.resolve: `include` (default `all`) minus `exclude`.
 pub fn resolve(include: Option<&[String]>, exclude: Option<&[String]>) -> Vec<Name> {
     let excluded = expand(exclude.into_iter().flatten().map(String::as_str));
     let included = match include {
@@ -66,7 +66,7 @@ pub fn resolve_holds(holds: &Value) -> Vec<Name> {
     resolve(Some(&names("off")), Some(&names("on")))
 }
 
-/// The focused pane and the program in it (Godot's ContextRules context).
+/// The focused pane and the program in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppContext {
     pub pane: String,
@@ -99,7 +99,7 @@ fn names_match(expected: &Option<Names>, actual: &str) -> bool {
     }
 }
 
-/// graffitty/rule.gd:matches. Scoped (`active`) rules match any event.
+/// graffitty/rule:matches. Scoped (`active`) rules match any event.
 fn rule_matches(rule: &Rule, event: Option<RuleEvent>, context: &AppContext) -> bool {
     (rule.event == RuleEvent::Active || event == Some(rule.event))
         && names_match(&rule.app, &context.app)
@@ -203,8 +203,8 @@ impl Gate {
         moving
     }
 
-    /// Godot's TerminalHost.refresh_app_context: apply the focused pane's
-    /// holds, then run the rules for its context.
+    /// TerminalHost.refresh_app_context: apply the focused pane's holds,
+    /// then run the rules for its context.
     pub fn update(&mut self, rules: &[Rule], context: AppContext, holds: &Value) -> Expire {
         let mut expire = Expire::default();
         self.update_pane_holds(resolve_holds(holds), &mut expire);
@@ -393,10 +393,9 @@ mod tests {
         assert_eq!(gate.weight("sheet.ripple"), 1.);
     }
 
-    /// Mirrors `frontends/godot/project/tests/foreground_effects.gd`: one-shot
-    /// settle preserves weights and reactivates on keystroke without re-firing
-    /// on repeated polls; `active` exclude + overlapping all-effects hold +
-    /// one-shot exclude keep exact reference-counted hold semantics.
+    /// Foreground effects: /// one-shot settle preserves weights and reactivates on keystroke without
+    /// re-firing on repeated polls; `active` exclude + overlapping all-effects
+    /// hold + one-shot exclude keep exact reference-counted hold semantics.
     #[test]
     fn foreground_settle_exclude_and_overlapping_holds_preserve_weights() {
         let mut gate = Gate::default();

@@ -1,0 +1,100 @@
+import json
+
+
+def play(t):
+    t.open_tabs(3)
+    t.select_tab(0)
+    first, second_tab, last = t.order()
+    gft = '"$GRAFFITTY_BIN" '
+
+    def command(line, index, title, message):
+        t.type(line, enter=True)
+        t.wait(lambda: t.titles()[index] == title, f"{message} ({title})")
+
+    def terminal_title(pane):
+        return t.state()["metadata"][str(pane)]["title"]
+
+    t.say("Name this tab")
+    command(gft + "tab rename Build", 0, "Build", "The tab it runs in is named")
+    t.say("Name the second tab from here")
+    command(gft + "tab rename --tab 2 Logs", 1, "Logs", "The second tab is named")
+    t.check(t.titles()[0] == "Build", "The first still reads Build")
+    t.say("List the tabs")
+    path = t.home / "tabs.json"
+    t.type(f"{gft}tab list > {path}.new; mv {path}.new {path}", enter=True)
+    t.wait(path.is_file, "tab list answers", quiet=True)
+    listed = json.loads(path.read_text())
+    tabs = (listed.get("result") or listed)["tabs"]
+    t.check(len(tabs) == 3 and [n["title"] for n in tabs] == t.titles() and tabs[0].get("self") is True
+            and [n.get("position") for n in tabs] == [1, 2, 3] and tabs[0]["pid"] > 0,
+            f"tab list gives positions, titles, the caller and shell pids ({tabs})")
+    t.say("A program sets its own title, as shells and vim do: the name stays")
+    pane = t.state()["pane"]
+    t.type("printf '\\033]0;other\\007'", enter=True)
+    t.wait(lambda: terminal_title(pane) == "other", "The pane takes the program's title")
+    t.check(t.titles()[0] == "Build", "The tab still reads Build")
+    t.say("Drag Build to the end of the bar")
+    t.drag(t.find(f"tab-{first}").at(.3), t.find(f"tab-{last}").at(.9), 1.2)
+    t.wait(lambda: t.order() == [second_tab, last, first], "Build moves to the end")
+    t.settle()
+    t.check(t.titles()[2] == "Build", f"The name moves with the tab ({t.titles()})")
+    command(gft + 'tab rename --tab 1 "Moved Logs"', 0, "Moved Logs", "Positions follow the reordered bar")
+    t.check(t.titles()[2] == "Build", "Build keeps its name")
+    command(gft + f"tab rename --tab-id {second_tab} Logs", 0, "Logs", "A stable tab ID survives reordering")
+    command(gft + 'tab rename --target :2 "By position"', 1, "By position", "A positional target follows the visible order")
+    command(gft + f'tab rename --target "@{last}" "By identity"', 1, "By identity", "A tab target finds the same tab")
+    t.shot("named")
+    t.say("No title returns the tab to automatic")
+    t.check(t.state()["tab"] == first, "The dragged Build tab stays selected")
+    command(gft + "tab rename", 2, "other", "Build reads the shell's title again")
+
+    t.say("Automatic names follow the focused pane and its reported path")
+    t.keys("ctrl+a")
+    t.keys("\\")
+    t.wait(lambda: len(t.tab_panes()) == 2 and t.state()["pane"] != pane and t.state()["ready"], "A second pane opens in the same tab")
+    second = t.settle()["pane"]
+    reads = lambda title, message: t.wait(lambda: t.titles()[2] == title, f"{message} ({title})")
+    header = lambda which: t.click(t.find(f"pane-header-{which}").at(.2))
+    t.type("printf '\\033]2;right-pane\\007'", enter=True)
+    reads("right-pane", "The automatic tab follows the focused pane's title")
+    t.check(terminal_title(second) == "right-pane", "The pane shows the same title")
+    header(pane)
+    reads("other", "Focusing the first pane changes the tab title")
+    t.check(t.state()["pane"] == pane, "It has the keyboard")
+    header(second)
+    reads("right-pane", "And back")
+    t.type("printf '\\033]2;\\007\\033]7;file://localhost/tmp/title%%20path\\007'", enter=True)
+    reads("/tmp/title path", "An empty program title falls back to the decoded path")
+    t.check(terminal_title(second) == "/tmp/title path", "Its header shows the path too")
+    command(gft + 'pane rename "Pinned pane"', 2, "Pinned pane", "An explicit pane name overrides the path")
+    t.run("printf '\\033]0;changed-behind-pin\\007'; echo sent-$((1+1))", second, "sent-2")
+    t.wait(lambda: t.state()["metadata"][str(second)]["automatic_title"] == "changed-behind-pin", "The program sets another title behind it")
+    t.check(t.titles()[2] == "Pinned pane", "It cannot replace an explicit pane name")
+    command(gft + 'tab rename "user@host: exact"', 2, "user@host: exact", "Renaming from the split names its own tab")
+    header(pane)
+    t.wait(lambda: t.state()["pane"] == pane, "The first pane takes the keyboard", quiet=True)
+    t.check(t.titles()[2] == "user@host: exact", "An explicit tab name survives focus changes")
+    command(gft + 'tab rename ""', 2, "other", "Clearing the tab name resumes the focused pane's title")
+    header(second)
+    reads("Pinned pane", "The second pane keeps its explicit name")
+    command(gft + 'pane rename ""', 2, "changed-behind-pin", "Clearing the pane name restores the latest program title")
+
+    t.say("Rename the pane through its dialog")
+    t.action("RenamePane")
+    t.wait(lambda: t.state()["editor"], "The rename field opens")
+    t.keys("cmd+a")
+    t.type("Dialog pane name")
+    t.check(t.state()["editor"]["text"] == "Dialog pane name", "The field receives the complete name")
+    t.shot("rename-dialog")
+    t.keys("enter")
+    t.wait(lambda: not t.state()["editor"], "Enter closes the dialog")
+    reads("Dialog pane name", "The dialog names the pane")
+    t.run("printf '\\033]0;after-dialog\\007'; echo sent-$((2+1))", second, "sent-3")
+    t.wait(lambda: t.state()["metadata"][str(second)]["automatic_title"] == "after-dialog", "A program title arrives after it", quiet=True)
+    t.check(t.titles()[2] == "Dialog pane name", "The dialog's name survives program titles")
+    t.action("RenamePane")
+    t.wait(lambda: t.state()["editor"], "The rename field opens again", quiet=True)
+    t.keys("cmd+a")
+    t.keys("backspace")
+    t.keys("enter")
+    reads("after-dialog", "Clearing the dialog name restores the latest program title")

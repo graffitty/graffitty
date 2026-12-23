@@ -1,6 +1,4 @@
-//! Closing the focused pane focuses its nearest survivor and reveals it,
-//! as Godot's TerminalHost `_pane_close_origin` / `_finish_pane_close` and
-//! WorkspaceView `pan_after_close`.
+//! Closing the focused pane focuses its nearest survivor and reveals it.
 use super::*;
 
 /// The view a close left, captured before the closed pane's rect is gone.
@@ -8,14 +6,14 @@ pub(super) struct Origin {
     tab: u64,
     key: String,
     rects: BTreeMap<String, [f32; 4]>,
-    /// Away from Main View (Godot's `overview`).
+    /// Away from Main View.
     overview: bool,
     /// The deliberate view then (no typing camera), when it was drawn.
     view: Option<(f32, f32, f32)>,
 }
 
-/// Godot's `_finish_pane_close`: the shown survivor whose centre was
-/// closest to the closed pane's, by the rects before the close.
+/// `_finish_pane_close`: the shown survivor whose centre was closest
+/// to the closed pane's, by the rects before the close.
 pub(super) fn nearest_survivor<'a>(
     rects: &BTreeMap<String, [f32; 4]>,
     closed: &str,
@@ -39,7 +37,7 @@ pub(super) fn nearest_survivor<'a>(
 
 impl Desktop {
     /// Before `select(tab)` rearranges: the focused pane of the shown tab
-    /// left the workspace (Godot's `focused not in remaining`).
+    /// left the workspace.
     pub(super) fn pane_close_origin(&self, next: Option<u64>) -> Option<Origin> {
         let (tab, id) = (self.tab?, self.pane?);
         if next != Some(tab) || self.geometry.is_some() {
@@ -81,7 +79,7 @@ impl Desktop {
         self.request_pane_focus(nearest)
     }
 
-    /// Godot's `pan_after_close`, once the window can project the sheet.
+    /// `pan_after_close`, once the window can project the sheet.
     pub(super) fn pan_after_close(&mut self, win: &Window) {
         if win.window_handle() != self.host_window { return; }
         let Some((id, origin)) = self.close_reveal.take() else { return };

@@ -1,0 +1,9 @@
+name = "scroll-row-continuity"
+goal = "Every rendered glyph row survives fractional scroll transitions"
+instructions = "scroll-row-continuity.md"
+verify = "visual_continuity"
+tool_budget = 100
+turn_timeout_seconds = 180
+[[stages]]
+name = "Row continuity"
+tools = []

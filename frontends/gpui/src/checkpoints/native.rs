@@ -234,9 +234,9 @@ pub(crate) fn published_on(descriptor: &Path, cx: &App) -> Option<u64> {
     connected_on(histories(cx), descriptor).map(|entry| entry.published)
 }
 
-/// Godot's `Checkpoints.history`: the window's own server's checkpoints
-/// (path, saved at, label) per tag, newest first, from the watcher's cache,
-/// so the palette never waits on a server. None for a retrying server.
+/// `Checkpoints.history`: the window's own server's checkpoints (path,
+/// saved at, label) per tag, newest first, from the watcher's cache, so the
+/// palette never waits on a server. None for a retrying server.
 pub(crate) fn saved_on(
     descriptor: &Path,
     translate: &impl Fn(&str) -> String,
@@ -487,7 +487,7 @@ mod tests {
         by_machine, checked_rows, json, reconcile, history_source, saved_rows,
     };
 
-    /// Godot's command line lists the focused window's server. A remote
+    /// The command line lists the focused window's server. A remote
     /// window's palette gets that server's rows, never This Computer's, and
     /// a retrying server lists nothing until it reconnects.
     #[test]

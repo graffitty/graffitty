@@ -7,11 +7,11 @@ use std::cell::RefCell;
 /// `raised` lists the panes drawn above the rest, bottom to top (a moved
 /// Expand keeps the sheet it leaves under the new one).
 pub(super) fn pane_layers(
-    panes: &[SessionId], raised: Vec<u64>, carried: Option<u64>,
+    panes: &[SessionId], raised: Vec<u64>, carried: Vec<u64>,
 ) -> impl DoubleEndedIterator<Item = SessionId> {
     let below: Vec<SessionId> = panes.iter().copied().filter(|p| !raised.contains(&p.0)).collect();
     let above: Vec<SessionId> = raised.into_iter().map(SessionId).filter(|p| panes.contains(p)).collect();
-    below.into_iter().chain(above).chain(carried.map(SessionId))
+    below.into_iter().chain(above).chain(carried.into_iter().map(SessionId))
 }
 
 /// Use the same displayed transform for picking and pane attachments.
@@ -434,7 +434,7 @@ impl SheetGrid {
     pub fn new(window: &Window, zoom: f32, anchor: [f32; 2]) -> Self {
         let backing = window.scale_factor();
         Self {
-            // Godot's flat world samples at the display's own density.
+            // The flat world samples at the display's own density.
             world: backing.max(1.),
             source: backing / zoom,
             anchor,
@@ -523,11 +523,6 @@ pub(super) struct StripMask {
     pub snapped: [f32; 2],
     pub radius: f32,
     pub opacity: f32,
-}
-
-/// Control rounds its sheet-local translation before the workspace raster transform.
-pub(super) fn snapped_card(card: [f32; 2], sheet_origin: [f32; 2], zoom: f32) -> [f32; 2] {
-    std::array::from_fn(|i| sheet_origin[i] + (((card[i] - sheet_origin[i]) / zoom) + 0.5).floor() * zoom)
 }
 
 pub(super) fn rounded_coverage(
@@ -635,9 +630,9 @@ impl PaneSurface {
             gpui::BorderStyle::Solid,
         );
         win.with_content_mask(Some(gpui::ContentMask { bounds: view }), |win| {
-            // Godot draws the sheet's 1-unit StyleBoxFlat border and the camera
-            // scales it. wgpu keeps that stroke fractional, so it thins as you
-            // zoom out instead of snapping to a whole device pixel.
+            // Graffitty draws the sheet's 1-unit StyleBoxFlat border and the
+            // camera scales it. wgpu keeps that stroke fractional, so it thins
+            // as you zoom out instead of snapping to a whole device pixel.
             if WGPU_RENDERER {
                 win.paint_unsnapped_quad(pane);
             } else {
@@ -646,7 +641,8 @@ impl PaneSurface {
         });
     }
 
-    // Godot leaves a texel centered exactly on the straight top border transparent.
+    // Graffitty leaves a texel centered exactly on the straight top border
+    // transparent.
     fn on_straight_top_border(&self, p: [f32; 2], source: f32) -> bool {
         let [_, _, w, h] = self.rect;
         let radius = (self.radius * self.scale).min(w * 0.5).min(h * 0.5) * source;
@@ -920,55 +916,8 @@ pub(super) fn sheet_indicators(
                     glow_alpha * workspace_outline::glow_alpha(d, workspace_outline::GLOW_WIDTH * texels_per_sheet_point)
                 }
             };
-            #[cfg(debug_assertions)]
-            if std::env::var_os("GRAFFITTY_TEST_PANE_EDGE").is_some()
-                && let Some(panel) = panel
-                && let Some(directory) = std::env::var_os("GRAFFITTY_TEST_EVIDENCE")
-                && let dir = std::path::PathBuf::from(directory)
-                && let Ok(bytes) = std::fs::read(dir.join("pane-edge.json"))
-                && let Ok(info) = serde_json::from_slice::<Value>(&bytes)
-                && let Ok([x, y]) = serde_json::from_value::<[f32; 2]>(info["window"].clone())
-                && (pane[0] - x).abs().max((pane[1] - y).abs()) < 0.01
-            {
-                let tint = rgb(workspace_outline::TINT);
-                let shadow = [tint.r, tint.g, tint.b].map(srgb_decode);
-                let fill = [panel.fill.r, panel.fill.g, panel.fill.b]
-                    .map(|c| srgb_decode(c * panel.fill.a));
-                let samples: Vec<_> = (-12..12)
-                    .map(|row| {
-                        let p = [(800.5 - pane[0]) * grid.source, row as f32 + 0.5];
-                        let under = mask(p);
-                        let [area, stroke] = panel.coverage(p, grid.source);
-                        let opacity = area * panel.fill.a + stroke;
-                        let rgb: [f32; 3] = std::array::from_fn(|i| {
-                            shadow[i] * under * (1. - opacity) + fill[i] * area
-                        });
-                        [rgb[0], rgb[1], rgb[2], opacity + under * (1. - opacity)]
-                    })
-                    .collect();
-                std::fs::write(
-                    dir.join("gpui-pane-edge.json"),
-                    serde_json::to_vec(&samples).unwrap(),
-                )
-                .unwrap();
-                if !dir.join("gpui-pane-curve.json").exists() {
-                    let mut samples = Vec::with_capacity(40 * 40);
-                    for y in -4..36 {
-                        for x in -4..36 {
-                            let p = [x as f32 + 0.5, y as f32 + 0.5];
-                            let [fill, stroke] = panel.coverage(p, grid.source);
-                            samples.push([fill, stroke, mask(p)]);
-                        }
-                    }
-                    std::fs::write(
-                        dir.join("gpui-pane-curve.json"),
-                        serde_json::to_vec(&samples).unwrap(),
-                    )
-                    .unwrap();
-                }
-            }
-            // Spans are device pixels, so the glow fades per pixel as Godot's
-            // shadow does, not in one-point steps.
+            // Spans are device pixels, so the glow fades per pixel, not in
+            // one-point steps.
             let d = win.scale_factor();
             thread_local! {
                 static LAST: RefCell<Option<(IndicatorRaster, Rc<Vec<PanelSpan>>)>> = const { RefCell::new(None) };
@@ -1128,8 +1077,9 @@ pub(super) fn sheet_indicators(
     .size_full()
 }
 
-/// Paint the translucent sheet and selection shadow together. Godot blends the
-/// shadow in linear light before encoding the premultiplied canvas for display.
+/// Paint the translucent sheet and selection shadow together. Graffitty blends
+/// the shadow in linear light before encoding the premultiplied canvas for
+/// display.
 pub(super) fn selection_backdrop(
     rect: Bounds<Pixels>,
     radius: Pixels,
@@ -1201,9 +1151,9 @@ pub(super) fn selection_backdrop(
 /// backdrop fill, so Push/Pull, Fly Away, Chromium, and graph-selection
 /// outlines animate with their panes and scale smoothly with zoom.
 ///
-/// `linear`: blend in linear light, as Godot does, on wgpu (Flat 2D, including
-/// linear-light transition captures). Leave it off in Flat 3D where pane fills
-/// stay in sRGB source-over.
+/// `linear`: blend in linear light, on wgpu (Flat 2D, including linear-light
+/// transition captures). Leave it off in Flat 3D where pane fills stay in sRGB
+/// source-over.
 pub(super) fn selection_glow(rect: Bounds<Pixels>, radius: Pixels, scale: f32, linear: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -1220,7 +1170,7 @@ pub(super) fn selection_glow(rect: Bounds<Pixels>, radius: Pixels, scale: f32, l
 /// wgpu so fractional bounds and zoom-scaled stroke widths keep their
 /// antialiasing ramp instead of snapping to whole device pixels.
 ///
-/// `linear`: blend in linear light on wgpu, matching Godot and native
+/// `linear`: blend in linear light on wgpu, matching Graffitty and native
 /// `sheet_indicators` (Flat 2D, including linear-light transition captures).
 /// Leave it off in Flat 3D where pane fills stay in sRGB source-over.
 pub(super) fn main_view_outline(rect: Bounds<Pixels>, scale: f32, linear: bool) -> impl IntoElement {
@@ -1347,8 +1297,8 @@ pub(super) fn save_main_view_size(fit: bool, cx: &App) -> Result<()> {
 /// (`Capture`, `Wait`) keeps the server's area until the reflow is in. A
 /// slide over the live workspace (glass or a 3D world, or a navigated view)
 /// drives the final area from its first frame: the fit then follows the
-/// sliding docks in one motion, as Godot's `main_frame` does, instead of
-/// jumping when the server's new area lands mid-slide.
+/// sliding docks in one motion, instead of jumping when the server's new
+/// area lands mid-slide.
 fn drives_main_area(fit_main_view: bool, fitting: bool, slide: Option<super::dock::SlideHold>, area: [f32; 4]) -> bool {
     fit_main_view
         && !fitting
@@ -1432,9 +1382,9 @@ pub(super) struct MainSize {
     /// The area edit whose `layout_applied` has not arrived: until then this
     /// client lacks some of the reflowed terminals.
     pub(super) layout: Option<(u64, u64, [f32; 4])>,
-    /// Godot's `RemoteSessionBackend.content_rect`: while this window drives a
-    /// tab's Main area, render and arrange against its live usable area right
-    /// away instead of letterboxing the server's stale area during keyboard or
+    /// `RemoteSessionBackend.content_rect`: while this window drives a tab's
+    /// Main area, render and arrange against its live usable area right away
+    /// instead of letterboxing the server's stale area during keyboard or
     /// window resizes.
     pub(super) driven: Option<(u64, [f32; 4])>,
     /// The `(tab, area)` last used to arrange `Desktop::pane_rects`.
@@ -1453,7 +1403,7 @@ pub(super) struct MainSize {
     /// Last time we sent `main_view { active: true }` (`_main_activity_at`).
     last_activity: Option<std::time::Instant>,
     /// Pre-toggle dock insets held for the shared Main View area while zoomed
-    /// out or off centre (`CameraDockHold.gd`).
+    /// out or off centre.
     dock_hold: graffitty_scene_core::main_detent::DockHold,
     /// Temporary Main View pin held across a dock toggle while a pane press or
     /// drag is active (`drag_keeps_view`), released once the press/drag ends.
@@ -1563,8 +1513,8 @@ impl MainSize {
     }
 
     /// Hold the pre-toggle dock insets for the shared Main View layout area
-    /// while navigated (`CameraDockHold.gd`), so hiding or showing side panels
-    /// while zoomed out never offers a resized area to the server.
+    /// while navigated, so hiding or showing side panels while zoomed out
+    /// never offers a resized area to the server.
     pub(super) fn hold_layout(&mut self, navigated: bool, insets: [f32; 4], tab: Option<u64>) {
         self.dock_hold.hold_layout(navigated, insets, tab);
     }
@@ -1624,7 +1574,7 @@ impl MainSize {
         self.dock_hold.release_layout();
     }
 
-    /// Godot's `RemoteSessionBackend.note_activity` + `RemoteConnection.report_main_activity`:
+    /// `RemoteSessionBackend.note_activity` + `RemoteConnection.report_main_activity`:
     /// - Input on the owner refreshes the server's 3 s quiet hold (throttled to 1 s),
     ///   without sending redundant claims.
     /// - Discrete input (`claim = true`) on a non-owner requests a claim (unless one
@@ -1933,8 +1883,8 @@ impl FitMotion {
     }
 }
 
-/// Godot's `WorkspaceView.spans_main_area`: a pane inside the main area that
-/// spans its full width or height (one side of a split) fits to Main View.
+/// `WorkspaceView.spans_main_area`: a pane inside the main area that spans
+/// its full width or height (one side of a split) fits to Main View.
 pub fn spans_main_area([x, y, w, h]: [f32; 4], [ax, ay, aw, ah]: [f32; 4]) -> bool {
     let inside = x >= ax - 1. && y >= ay - 1. && x + w <= ax + aw + 1. && y + h <= ay + ah + 1.;
     inside
@@ -1942,7 +1892,7 @@ pub fn spans_main_area([x, y, w, h]: [f32; 4], [ax, ay, aw, ah]: [f32; 4]) -> bo
             || ((y - ay).abs() <= 1. && (y + h - ay - ah).abs() <= 1.))
 }
 
-/// Godot's Main View detent (`WorkspaceView._magnetize_navigation`) backed by
+/// The Main View detent (`WorkspaceView._magnetize_navigation`) backed by
 /// `graffitty_scene_core::main_detent::MainDetent`.
 pub(super) struct MainMagnet {
     detent: graffitty_scene_core::main_detent::MainDetent,
@@ -1988,7 +1938,7 @@ impl MainMagnet {
     }
 }
 
-/// Godot's wheel zoom (`WorkspaceView.wheel_zoom`) backed by
+/// The wheel zoom (`WorkspaceView.wheel_zoom`) backed by
 /// `graffitty_scene_core::main_detent::WheelZoomAccumulator`.
 #[derive(Default)]
 pub(super) struct WheelZoom {
@@ -2064,7 +2014,7 @@ impl WheelZoom {
     }
 }
 
-/// Godot's macOS mapping of one scroll event to a workspace zoom: a phased
+/// The macOS mapping of one scroll event to a workspace zoom: a phased
 /// (trackpad) scroll zooms at once like a pan gesture; an unphased one is a
 /// wheel notch that eases. Returns `(immediate factor, wheel notches)`.
 pub fn scroll_zoom(event: &ScrollEvent) -> (f32, f32) {
@@ -2083,8 +2033,8 @@ pub fn scroll_zoom(event: &ScrollEvent) -> (f32, f32) {
 }
 
 impl Desktop {
-    /// Godot's `WorkspaceView.content_rect`: this window's live Main area while
-    /// it drives `tab`, otherwise the server's last reported area.
+    /// `WorkspaceView.content_rect`: this window's live Main area while it
+    /// drives `tab`, otherwise the server's last reported area.
     pub(super) fn tab_area(&self, tab: u64) -> Option<[f32; 4]> {
         // The offer can change the target before we capture the old frame.
         if self.tab == Some(tab)
@@ -2163,9 +2113,9 @@ impl Desktop {
         }
         let present = self.main_presented();
         let fit_main_view = !cx.has_global::<FollowServer>();
-        // Match Godot's RemoteSessionBackend.content_rect: drive the local Main
-        // area immediately while this window owns Main View (outside FitReflow
-        // and a Cmd+B slide's held frame, which waits for the reflow).
+        // Match RemoteSessionBackend.content_rect: drive the local Main area
+        // immediately while this window owns Main View (outside FitReflow and a
+        // Cmd+B slide's held frame, which waits for the reflow).
         self.main_size.driven = present
             .as_ref()
             .filter(|(tab, _)| drives_main_tab(self.drive_gate(win, *tab, area, fit_main_view)))
@@ -2173,7 +2123,11 @@ impl Desktop {
         self.sync_driven_layout();
         // Overview is visible with empty focus. Its owner can still resize floating panes.
         let reported = present.clone().or_else(|| self.tab.map(|tab| (tab, String::new())));
-        if self.main_size.presented != reported {
+        // A tab moving to another window has left this one without its panes.
+        // If it was the last, its session ends and the server refuses a report.
+        let leaving = present.is_none()
+            && super::TransferClose::closes(self.transfer_close.as_ref(), Some(&self.workspace));
+        if self.main_size.presented != reported && !leaving {
             // Passive presentation updates never refresh human-activity hold
             // (`RemoteConnection.report_main_view`); real input does via `note_main_activity`.
             self.request(
@@ -2208,10 +2162,6 @@ impl Desktop {
             || self.main_size.offered.is_some_and(|(t, a)| t == tab && main_follow::same_area(a, area)) {
             return Ok(());
         }
-        #[cfg(debug_assertions)]
-        if std::env::var_os("GRAFFITTY_TEST_BORDER_FRAMES").is_some() {
-            eprintln!("Main size offer viewport {:?} insets {:?} prior {:?} offered {:?}", win.viewport_size(), insets, self.state.tabs[&tab].area, area);
-        }
         if sidebar_drag && self.docks.slide.is_none() {
             self.capture_reflow_step(std::time::Instant::now());
         }
@@ -2224,9 +2174,9 @@ impl Desktop {
         Ok(())
     }
 
-    /// Godot's `TerminalHost._input` → `RemoteSessionBackend.note_activity`:
-    /// holds this client's owned Main View against steals during ongoing input,
-    /// and claims another client's Main View on discrete presses/typing.
+    /// `TerminalHost._input` → `RemoteSessionBackend.note_activity`: holds this
+    /// client's owned Main View against steals during ongoing input, and claims
+    /// another client's Main View on discrete presses/typing.
     pub(super) fn note_main_activity(&mut self, claim: bool, cx: &mut Context<Self>) {
         if self.workspace.is_empty()
             || !self.workspace_topology_ready
@@ -2273,8 +2223,8 @@ impl Desktop {
             .map(|(tab, pane)| (tab, pane_id::address(pane)))
     }
 
-    /// Godot's Main View (`not overview`): Main framing, or a pane fit that
-    /// lands on the main area (Godot's fit then shows Main), not navigated.
+    /// The Main View (`not overview`): Main framing, or a pane fit that
+    /// lands on the main area, not navigated.
     pub(super) fn frames_main(&self) -> bool {
         if self.navigation != Navigation::default() {
             return false;
@@ -2318,8 +2268,8 @@ impl Desktop {
             .then_some(area)
     }
 
-    /// Godot's `toggle_fit_pane` for a title double-click: the same framing
-    /// as Cmd+Enter, animated from the view on screen.
+    /// `toggle_fit_pane` for a title double-click: the same framing as
+    /// Cmd+Enter, animated from the view on screen.
     pub(super) fn animate_pane_fit(&mut self, id: u64, win: &Window, cx: &App) -> Result<()> {
         // Right after Cmd+B or a soft-keyboard resize the view is rebased on
         // the next frame, which skips that while a fit runs: start from the
@@ -2333,8 +2283,8 @@ impl Desktop {
         };
         let area = fit_hold_area(tab, tab_area, self.painted_tab, self.painted_area);
         let start = self.sheet_projection(win, area);
-        // Godot compares its navigation camera: a running fit's sample, never
-        // the typing zoom.
+        // Graffitty compares its navigation camera: a running fit's sample,
+        // never the typing zoom.
         let stable = if self.fit_motion.is_some() { start } else { self.base_projection(win, area) };
         if self.toggle_pane_framing(id)? {
             self.pane_fit_fallback(id, win, area, stable);
@@ -2360,9 +2310,9 @@ impl Desktop {
         Ok(())
     }
 
-    /// Godot's `_toggle_fit_frame` endpoints: a pane fitted through its
-    /// fallback returns; otherwise fit the pane (Main View when it spans
-    /// Main), or return from it. True for a fresh fit to the pane.
+    /// `_toggle_fit_frame` endpoints: a pane fitted through its fallback
+    /// returns; otherwise fit the pane (Main View when it spans Main),
+    /// or return from it. True for a fresh fit to the pane.
     pub(super) fn toggle_pane_framing(&mut self, id: u64) -> Result<bool> {
         let target = pane_toggle_target(self.framing, self.navigation, self.previous_framing, id);
         if target == FrameMode::PaneOverview(id) {
@@ -2374,8 +2324,8 @@ impl Desktop {
         Ok(self.framing == FrameMode::Pane(id) && previous != FrameMode::Pane(id))
     }
 
-    /// Godot: a view already at the pane's fit gets a useful return view, the
-    /// pane at 30 % coverage, instead of animating to where it is.
+    /// Graffitty: a view already at the pane's fit gets a useful return view,
+    /// the pane at 30 % coverage, instead of animating to where it is.
     pub(super) fn pane_fit_fallback(&mut self, id: u64, win: &Window, area: [f32; 4], stable: (f32, f32, f32)) {
         if already_fitted(stable, self.base_projection(win, area)) {
             self.framing = FrameMode::PaneOverview(id);
@@ -2508,7 +2458,7 @@ pub(super) fn rebase_navigation_for_frame(
     Some(navigation.rebased(framing, target, new_fit))
 }
 
-/// Godot's navigation camera across a window resize: the canvas point at the
+/// The navigation camera across a window resize: the canvas point at the
 /// view's centre keeps its place there and the zoom stays. `view` is the
 /// projection (screen = scale * sheet + offset) for a workspace of `old`
 /// size; the result is the same view for `new`.
@@ -2516,10 +2466,9 @@ pub fn resized_view(view: (f32, f32, f32), old: [f32; 2], new: [f32; 2]) -> (f32
     (view.0, view.1 + (new[0] - old[0]) * 0.5, view.2 + (new[1] - old[1]) * 0.5)
 }
 
-/// A phone's keyboard, key strip or compact chrome changes only the
-/// workspace's height: the view stays where it is on screen, zoom included
-/// (AndroidKeyboardInsets.gd:update_inset → WorkspaceView.gd:keep_screen_position).
-/// `top` is the sheet's screen top before and after.
+/// A phone's keyboard, key strip or compact chrome changes only the workspace's
+/// height: the view stays where it is on screen, zoom included. `top` is the
+/// sheet's screen top before and after.
 pub fn inset_view(view: (f32, f32, f32), top: [f32; 2]) -> (f32, f32, f32) {
     (view.0, view.1, view.2 + top[0] - top[1])
 }
@@ -2559,19 +2508,20 @@ pub fn compact_header(touch: bool, shown: f32, viewport: [f32; 2], pane: [f32; 4
     shown < fit * 0.5
 }
 
-/// Godot's `_inspection_target(key)`: a pane spanning Main (`main`, the
-/// tiling area) fits the main `area` exactly; any other pane fits at 90 %.
+/// `_inspection_target(key)`: a pane spanning Main (`main`, the tiling
+/// area) fits the main `area` exactly; any other pane fits at 90 %.
 pub fn pane_fit_target(rect: [f32; 4], main: [f32; 4], area: [f32; 4]) -> ([f32; 4], f32) {
     if spans_main_area(rect, main) { (area, 1.) } else { (rect, 0.9) }
 }
 
-/// What a title double-click or Cmd+Enter fits (Godot's `_toggle_fit_frame`).
-/// At the 30 % fallback it returns. Once navigated away from it, Godot drops
-/// both endpoints, so the pane is fitted afresh from the navigated view.
+/// What a title double-click or Cmd+Enter fits. At the 30 % fallback it
+/// returns. Once navigated away from it, Graffitty drops both endpoints, so
+/// the pane is fitted afresh from the navigated view.
 pub(super) fn pane_toggle_target(framing: FrameMode, navigation: Navigation, back: FrameMode, id: u64) -> FrameMode {
-    // Godot reverses only the same pane's toggle (`previous.key == key`). A
-    // 30 % view whose return is another pane's fit was reached by reversing
-    // that pane's toggle, so this pane's double-click fits it afresh.
+    // Graffitty reverses only the same pane's toggle (`previous.key ==
+    // key`). A 30 % view whose return is another pane's fit was reached by
+    // reversing that pane's toggle, so this pane's double-click fits it
+    // afresh.
     let foreign = matches!(back, FrameMode::Pane(other) | FrameMode::PaneOverview(other) if other != id);
     if framing == FrameMode::PaneOverview(id) && navigation == Navigation::default() && !foreign {
         framing
@@ -2601,7 +2551,7 @@ pub(super) fn fit_endpoints(shown: Framed, back: Framed, target: FrameMode) -> (
     }
 }
 
-/// Godot's `_toggle_fit_frame` test: the view is at the fit target.
+/// `_toggle_fit_frame` test: the view is at the fit target.
 pub fn already_fitted(view: (f32, f32, f32), target: (f32, f32, f32)) -> bool {
     (view.0 - target.0).abs() < 0.001 && (view.1 - target.1).abs() < 1. && (view.2 - target.2).abs() < 1.
 }
@@ -3373,16 +3323,29 @@ impl Desktop {
             .zip(self.sheet_to_canvas_point(end, window))
     }
 
-    pub(super) fn displayed_pane_order(&self) -> impl DoubleEndedIterator<Item = SessionId> + '_ {
-        let raised = match self.geometry.as_ref().and_then(pane_drag::Drag::moving_pane) {
+    /// The panes above the rest, bottom to top. With nothing moving, expanded
+    /// or typed in, that is the focused pane, so all its edges can be
+    /// reached.
+    pub(super) fn raised_panes(&self) -> Vec<u64> {
+        match self.geometry.as_ref().and_then(pane_drag::Drag::moving_pane) {
             Some(id) => vec![id],
             None if self.expansion.raised().is_some() => self.expansion.sheets(),
-            None => self.typing_pane.raised().into_iter().collect(),
-        };
-        let carried = self.geometry.as_ref().and_then(|drag| drag.carried_pane(self.tab))
-            .or_else(|| self.arriving.as_ref().map(|arrival| arrival.pane))
-            .filter(|id| !self.subscribed.contains(&SessionId(*id)));
-        pane_layers(&self.subscribed, raised, carried)
+            None => self.typing_pane.raised().or(self.pane).into_iter().collect(),
+        }
+    }
+
+    pub(super) fn displayed_pane_order(&self) -> impl DoubleEndedIterator<Item = SessionId> + '_ {
+        let raised = self.raised_panes();
+        pane_layers(&self.subscribed, raised, self.carried_panes())
+    }
+
+    /// Panes shown here before they belong here: a drag's connected group,
+    /// or one arriving from another session. The held pane comes last.
+    pub(super) fn carried_panes(&self) -> Vec<u64> {
+        let mut carried = self.geometry.as_ref().map_or_else(Vec::new, |drag| drag.carried_panes(self.tab));
+        if carried.is_empty() { carried.extend(self.arriving.as_ref().map(|arrival| arrival.pane)); }
+        carried.retain(|id| !self.subscribed.contains(&SessionId(*id)));
+        carried
     }
 
     pub(super) fn pane_at(&self, position: Point<Pixels>, window: &Window, cx: &App) -> Option<String> {
@@ -3448,7 +3411,7 @@ impl Desktop {
         ]
     }
 
-    /// A terminal's cursor cell on the canvas, as Godot's IME anchor.
+    /// A terminal's cursor cell on the canvas.
     fn cursor_canvas(&self, id: u64, rect: [f32; 4]) -> Option<[f32; 4]> {
         let cursor = self.frames.get(&id)?.cursor.as_slice();
         let (&col, &row) = (cursor.first()?, cursor.get(1)?);
@@ -3458,9 +3421,9 @@ impl Desktop {
         Some([rect[0] + inset(0, 12.) + col as f32 * cell[0], rect[1] + inset(1, 38.) + row as f32 * cell[1], cell[0], cell[1]])
     }
 
-    /// Godot's `WorkspaceView.reveal_navigation_target`: after keyboard
-    /// navigation, a pane inside the main area returns the view to Main; a
-    /// clipped or offscreen one pans (never zooms) into view with its cursor.
+    /// `WorkspaceView.reveal_navigation_target`: after keyboard navigation, a
+    /// pane inside the main area returns the view to Main; a clipped or
+    /// offscreen one pans (never zooms) into view with its cursor.
     /// Cross-session agent arrivals snap without `FitMotion` so the arrival
     /// flight captures the target already framed.
     pub(super) fn reveal_navigation_target(&mut self, id: u64, win: &Window) {
@@ -3588,9 +3551,9 @@ impl Desktop {
         self.main_size.request_claim(self.tab);
     }
 
-    /// Away from Main View a window resize keeps the camera (Godot's
-    /// overview navigation): the canvas point at the view's centre and the
-    /// zoom stay. Main View refits. Call before anything projects the sheet.
+    /// Away from Main View a window resize keeps the camera: the canvas
+    /// point at the view's centre and the zoom stay. Main View refits. Call
+    /// before anything projects the sheet.
     pub(super) fn anchor_navigation_on_resize(&mut self, win: &Window) {
         // Restore any pending saved view before anchoring and `sync_main_size`,
         // so the first frame's anchor and Main-View gate both see the restored camera.
@@ -3702,7 +3665,7 @@ impl Desktop {
 
     /// The sheet projection of deliberate navigation, a running fit's sample
     /// included, without typing zoom (`adaptive`) or camera glide (`glide`):
-    /// Godot's `_status_navigation_transform()`.
+    /// `_status_navigation_transform()`.
     pub(super) fn deliberate_projection(&self, win: &Window, area: [f32; 4]) -> (f32, f32, f32) {
         let base = self.base_projection(win, area);
         self.fit_motion
@@ -3711,7 +3674,7 @@ impl Desktop {
     }
 
     /// The sheet scale of deliberate navigation, a running fit's sample
-    /// included, without the typing camera: Godot's `navigation_zoom`.
+    /// included, without the typing camera: `navigation_zoom`.
     pub(super) fn deliberate_scale(&self, win: &Window, area: [f32; 4]) -> f32 {
         let base = self.base_projection(win, area);
         // A fit's zoom does not depend on the centre it pivots about.
@@ -3818,7 +3781,7 @@ impl Desktop {
         }
         self.rebase_dock_change(win);
         self.wheel.cancel();
-        // Godot's one-finger pan leaves the Main View detent.
+        // The one-finger pan leaves the Main View detent.
         self.magnet.release();
         self.take_over_dock_slide(win);
         self.interrupt_fit(win);
@@ -4033,7 +3996,7 @@ impl WorkspaceGestureOverlays {
 
 impl Desktop {
     /// Whether an in-window modal dialog, popup menu, or full-window overlay
-    /// blocks workspace pinch/pan gestures (matching Godot's GUI input occlusion).
+    /// blocks workspace pinch/pan gestures.
     pub(super) fn blocks_workspace_gesture(&self) -> bool {
         WorkspaceGestureOverlays {
             palette: self.palette.open,
@@ -4067,7 +4030,7 @@ impl Desktop {
 impl Desktop {
     /// `began` is where the gesture started. It alone decides whether the gesture
     /// acts on the workspace: the pinch-pan center moves with the fingers and may
-    /// leave the window without ending the pan (Godot's trackpad anchor).
+    /// leave the window without ending the pan.
     pub(super) fn transform_workspace_from(
         &mut self,
         factor: f32,
@@ -4513,28 +4476,47 @@ impl Desktop {
 }
 
 #[cfg(target_os = "macos")]
-pub fn listen_for_pinch(window: &Window, cx: &mut Context<Desktop>) {
+type PinchSender = async_channel::Sender<(f32, f32, f32, f32, f32, f32, f32)>;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn gft_monitor_pinch(
+        view: *mut std::ffi::c_void,
+        sender: *const std::ffi::c_void,
+        deliver: extern "C" fn(*const std::ffi::c_void, f32, f32, f32, f32, f32, f32, f32),
+    ) -> *mut std::ffi::c_void;
+    fn gft_remove_pinch_monitor(monitor: *mut std::ffi::c_void);
+}
+
+/// A window's trackpad pinches. The first native monitor of a window keeps
+/// each pinch, so only the desktop the window shows may hold one.
+#[cfg(target_os = "macos")]
+pub(super) struct PinchMonitor {
+    monitor: *mut std::ffi::c_void,
+    /// The native monitor sends through this address until it is removed.
+    _sender: Box<PinchSender>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PinchMonitor {
+    fn drop(&mut self) {
+        // SAFETY: `monitor` came from `gft_monitor_pinch` and is removed once.
+        unsafe { gft_remove_pinch_monitor(self.monitor) };
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[must_use]
+pub(super) fn listen_for_pinch(window: &Window, cx: &mut Context<Desktop>) -> Option<PinchMonitor> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
-    type Sender = async_channel::Sender<(f32, f32, f32, f32, f32, f32, f32)>;
+    type Sender = PinchSender;
     extern "C" fn deliver(sender: *const c_void, factor: f32, x: f32, y: f32, dx: f32, dy: f32, ax: f32, ay: f32) {
         let _ = unsafe { &*sender.cast::<Sender>() }.try_send((factor, x, y, dx, dy, ax, ay));
     }
-    unsafe extern "C" {
-        fn gft_monitor_pinch(
-            view: *mut c_void,
-            sender: *const c_void,
-            deliver: extern "C" fn(*const c_void, f32, f32, f32, f32, f32, f32, f32),
-        ) -> *mut c_void;
-        fn gft_remove_pinch_monitor(monitor: *mut c_void);
-    }
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
+    let RawWindowHandle::AppKit(view) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
     };
-    let RawWindowHandle::AppKit(view) = handle.as_raw() else {
-        return;
-    };
-    listen_for_sidecar(view.ns_view.as_ptr(), window, cx);
     let (sender, receiver) = async_channel::unbounded();
     let sender = Box::new(sender);
     let monitor = unsafe {
@@ -4544,11 +4526,6 @@ pub fn listen_for_pinch(window: &Window, cx: &mut Context<Desktop>) {
             deliver,
         )
     };
-    cx.on_release(move |_, _| {
-        unsafe { gft_remove_pinch_monitor(monitor) };
-        drop(sender);
-    })
-    .detach();
     cx.spawn_in(window, async move |ui, cx| {
         while let Ok(first) = receiver.recv().await {
             if ui
@@ -4573,12 +4550,18 @@ pub fn listen_for_pinch(window: &Window, cx: &mut Context<Desktop>) {
         }
     })
     .detach();
+    Some(PinchMonitor { monitor, _sender: sender })
 }
 
 /// Sidecar contacts share the touchscreen path, including hit testing for docked panels.
 #[cfg(target_os = "macos")]
-fn listen_for_sidecar(view: *mut std::ffi::c_void, window: &Window, cx: &mut Context<Desktop>) {
+pub(super) fn listen_for_sidecar(window: &Window, cx: &mut Context<Desktop>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
+    let Ok(RawWindowHandle::AppKit(view)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else {
+        return;
+    };
+    let view: *mut c_void = view.ns_view.as_ptr();
     type Sender = async_channel::Sender<gpui::TouchEvent>;
     extern "C" fn deliver(sender: *const c_void, id: i32, phase: i32, x: f32, y: f32) {
         let phase = match phase {
@@ -4605,8 +4588,10 @@ fn listen_for_sidecar(view: *mut std::ffi::c_void, window: &Window, cx: &mut Con
         drop(sender);
     }).detach();
     let handle = window.window_handle();
-    cx.spawn(async move |_, cx| {
+    cx.spawn(async move |ui, cx| {
         while let Ok(mut touch) = receiver.recv().await {
+            // Each desktop of the window listens; only the one shown forwards.
+            if ui.read_with(cx, |ui, _| ui.background_server).unwrap_or(true) { continue; }
             if handle.update(cx, |_, win, cx| {
                 touch.position = touch.position * win.logical_units_per_point();
                 touch.modifiers = win.modifiers();
@@ -4636,11 +4621,11 @@ mod wheel_tests {
         assert_eq!(straight.a, alpha);
     }
 
-    /// Mirrors Godot `pane_alpha_smoke.gd` surface math: `PaneSurface` at
-    /// `bg_color = (0.1, 0.2, 0.3, 0.35)` and `radius = 12` keeps exact center
-    /// alpha `0.35`, leaves outer corners completely transparent (`0.0`), keeps
-    /// interior pixel `(14, 585)` fully covered inside the rounded corner, and
-    /// routes Flat 2D vs Flat 3D panel fills without altering opacity.
+    /// Surface math: `PaneSurface` at `bg_color = (0.1, 0.2, 0.3, 0.35)` and
+    /// `radius = 12` keeps exact center alpha `0.35`, leaves outer corners
+    /// completely transparent (`0.0`), keeps interior pixel `(14, 585)` fully
+    /// covered inside the rounded corner, and routes Flat 2D vs Flat 3D panel
+    /// fills without altering opacity.
     #[test]
     fn pane_surface_rounded_coverage_and_alpha_match_pane_alpha_smoke() {
         use super::{PaneSurface, World, pane_panel_fill, rounded_coverage, srgb_decode, srgb_encode};
@@ -4685,7 +4670,7 @@ mod wheel_tests {
         assert_eq!(rounded_coverage([14., 585.], [0., 0.], [800., 600.], 12., 1.), 1.);
         assert_eq!(rounded_coverage([400., 300.], [0., 0.], [800., 600.], 12., 1.), 1.);
 
-        // Straight top border texel stays excluded (Godot parity); bottom border strokes.
+        // Straight top border texel stays excluded; bottom border strokes.
         assert_eq!(panel.coverage([400., 0.], 1.), [0., 0.]);
         assert_eq!(panel.coverage([400., 599.5], 1.), [0., 1.]);
 
@@ -4696,10 +4681,10 @@ mod wheel_tests {
         assert_eq!(borderless.coverage([14., 585.], 1.), [1., 0.]);
     }
 
-    /// Mirrors `rendering_defaults_smoke.gd` L14-20: applying shared renderer
-    /// defaults to empty settings picks `flat-2d` / `off` for software adapters
-    /// while preserving normal hardware/headless defaults and explicit choices
-    /// when resolved through `World::from_settings`.
+    /// L14-20: applying shared renderer defaults to empty settings picks
+    /// `flat-2d` / `off` for software adapters while preserving normal
+    /// hardware/headless defaults and explicit choices when resolved through
+    /// `World::from_settings`.
     #[test]
     fn software_and_hardware_renderer_defaults_resolve_world_and_effects_profile() {
         use super::World;
@@ -4764,11 +4749,11 @@ mod wheel_tests {
     fn hit_order_prioritizes_carried_then_raised_then_last_painted() {
         use super::{pane_layers, SessionId};
         let panes = [SessionId(2), SessionId(10), SessionId(3)];
-        assert_eq!(pane_layers(&panes, vec![2], Some(5)).rev().map(|p| p.0).collect::<Vec<_>>(), [5, 2, 3, 10]);
-        assert_eq!(pane_layers(&panes, Vec::new(), None).rev().map(|p| p.0).collect::<Vec<_>>(), [3, 10, 2]);
+        assert_eq!(pane_layers(&panes, vec![2], vec![5]).rev().map(|p| p.0).collect::<Vec<_>>(), [5, 2, 3, 10]);
+        assert_eq!(pane_layers(&panes, Vec::new(), Vec::new()).rev().map(|p| p.0).collect::<Vec<_>>(), [3, 10, 2]);
         // A moved Expand: the new sheet over the one it leaves, both over the rest.
-        assert_eq!(pane_layers(&panes, vec![3, 2], None).rev().map(|p| p.0).collect::<Vec<_>>(), [2, 3, 10]);
-        assert_eq!(pane_layers(&panes, vec![7], None).rev().map(|p| p.0).collect::<Vec<_>>(), [3, 10, 2], "an absent pane is not drawn");
+        assert_eq!(pane_layers(&panes, vec![3, 2], Vec::new()).rev().map(|p| p.0).collect::<Vec<_>>(), [2, 3, 10]);
+        assert_eq!(pane_layers(&panes, vec![7], Vec::new()).rev().map(|p| p.0).collect::<Vec<_>>(), [3, 10, 2], "an absent pane is not drawn");
     }
 
     use super::{Point, ScrollDelta, ScrollEvent, TouchPhase, WheelZoom, point, px, scroll_zoom, spans_main_area};
@@ -4898,11 +4883,11 @@ mod wheel_tests {
         assert_eq!(fade.sample(None, false), 0.);
     }
 
-    /// Mirrors `fit_toggle_smoke.gd`: Main View's outline (`indicator_fade`)
-    /// and graph ports (`port_fade`) stay locked together linearly during
-    /// Fit to Pane / Fit to Main View flights and clear to 0 on landing at Main.
+    /// Main View's outline (`indicator_fade`) and reroute handles (`handle_fade`) stay
+    /// locked together linearly during Fit to Pane / Fit to Main View flights
+    /// and clear to 0 on landing at Main.
     #[test]
-    fn indicator_fade_and_port_fade_stay_synchronized_across_fit_motion_and_clear_at_main() {
+    fn indicator_fade_and_handle_fade_stay_synchronized_across_fit_motion_and_clear_at_main() {
         use std::time::Duration;
         use graffitty_workspace_core::navigation::main_boundary_visible;
 
@@ -4912,8 +4897,8 @@ mod wheel_tests {
         assert!(main_boundary_visible(overview, main));
 
         let mut indicator_fade = super::IndicatorFade::default();
-        let mut port_fade = super::IndicatorFade::default();
-        assert_eq!((indicator_fade.sample(None, false), port_fade.sample(None, false)), (0., 0.));
+        let mut handle_fade = super::IndicatorFade::default();
+        assert_eq!((indicator_fade.sample(None, false), handle_fade.sample(None, false)), (0., 0.));
 
         // Leaving Main View (0.15 s -> 0.5, 0.30 s -> 1.0).
         let mut out = super::FitMotion::new((1., 0., 0.));
@@ -4922,14 +4907,14 @@ mod wheel_tests {
             out.tick(out_began + Duration::from_millis(step * 15));
         }
         let mid_ind = indicator_fade.sample(Some(&out), true);
-        let mid_port = port_fade.sample(Some(&out), true);
+        let mid_handle = handle_fade.sample(Some(&out), true);
         assert!((mid_ind - 0.5).abs() < 0.02, "midway outline alpha {mid_ind}");
-        assert!((mid_ind - mid_port).abs() < 1e-6, "outline {mid_ind} != port {mid_port}");
+        assert!((mid_ind - mid_handle).abs() < 1e-6, "outline {mid_ind} != handle {mid_handle}");
         for step in 11..=20 {
             out.tick(out_began + Duration::from_millis(step * 15));
         }
         assert!(out.finished());
-        assert_eq!((indicator_fade.sample(Some(&out), true), port_fade.sample(Some(&out), true)), (1., 1.));
+        assert_eq!((indicator_fade.sample(Some(&out), true), handle_fade.sample(Some(&out), true)), (1., 1.));
 
         // Returning to Main View (0.075 s -> 0.75, 0.15 s -> 0.5, landed -> 0.0).
         let mut back = super::FitMotion::new((0.3, 350., 245.));
@@ -4939,19 +4924,19 @@ mod wheel_tests {
             back.tick(back_began + Duration::from_millis(step * 15));
         }
         let q_ind = indicator_fade.sample(Some(&back), false);
-        let q_port = port_fade.sample(Some(&back), false);
+        let q_handle = handle_fade.sample(Some(&back), false);
         assert!((q_ind - 0.75).abs() < 0.02, "quarter return alpha {q_ind}");
-        assert!((q_ind - q_port).abs() < 1e-6, "outline {q_ind} != port {q_port}");
+        assert!((q_ind - q_handle).abs() < 1e-6, "outline {q_ind} != handle {q_handle}");
 
         for step in 6..=10 {
             back.tick(back_began + Duration::from_millis(step * 15));
         }
         let half_ind = indicator_fade.sample(Some(&back), false);
-        let half_port = port_fade.sample(Some(&back), false);
+        let half_handle = handle_fade.sample(Some(&back), false);
         assert!((half_ind - 0.5).abs() < 0.02, "halfway return alpha {half_ind}");
-        assert!((half_ind - half_port).abs() < 1e-6);
+        assert!((half_ind - half_handle).abs() < 1e-6);
 
-        assert_eq!((indicator_fade.sample(None, false), port_fade.sample(None, false)), (0., 0.));
+        assert_eq!((indicator_fade.sample(None, false), handle_fade.sample(None, false)), (0., 0.));
     }
 
     #[test]
@@ -5026,7 +5011,7 @@ mod wheel_tests {
         assert_eq!(super::inset_shift([42., 0.], [800., 542.]), -171.);
     }
 
-    /// Cmd+Enter and a title double-click share one target, Godot's: a
+    /// Cmd+Enter and a title double-click share one target, Graffitty's: a
     /// split pane fits Main View, a stashed or small one fits at 90 %; a view
     /// already there takes the 30 % fallback.
     #[test]
@@ -5052,13 +5037,13 @@ mod wheel_tests {
     }
 
     #[test]
-    fn pane_fit_matches_godot_inspection_target() {
+    fn pane_fit_matches_reference_inspection_target() {
         use super::{already_fitted, pane_fit_target};
         let area = [0., 32., 1000., 600.];
         assert_eq!(pane_fit_target([0., 32., 500., 600.], area, area), (area, 1.));
         assert_eq!(pane_fit_target([1100., 40., 400., 300.], area, area), ([1100., 40., 400., 300.], 0.9));
         assert_eq!(pane_fit_target([100., 100., 300., 200.], area, area), ([100., 100., 300., 200.], 0.9));
-        // Godot: centre within one pixel and zoom within 0.001.
+        // Graffitty: centre within one pixel and zoom within 0.001.
         assert!(already_fitted((1., 10., 20.), (1.0005, 10.9, 19.2)));
         assert!(!already_fitted((1., 10., 20.), (1.002, 10., 20.)));
         assert!(!already_fitted((1., 10., 20.), (1., 11.5, 20.)));
@@ -5088,7 +5073,7 @@ mod wheel_tests {
     }
 
     #[test]
-    fn split_panes_fit_main_view_like_godot() {
+    fn split_panes_fit_main_view_like_reference() {
         let main = [0., 0., 800., 600.];
         assert!(spans_main_area([0., 0., 400., 600.], main));
         assert!(spans_main_area([0., 300., 800., 300.], main));
@@ -5101,7 +5086,7 @@ mod wheel_tests {
     }
 
     #[test]
-    fn scroll_zoom_splits_wheel_and_trackpad_like_godot() {
+    fn scroll_zoom_splits_wheel_and_trackpad_like_reference() {
         // A mouse notch is at least one 1.15x step; accelerated notches count 0.3 each.
         assert_eq!(scroll_zoom(&scroll(1., false, TouchPhase::Unphased)), (1., 1.));
         assert_eq!(scroll_zoom(&scroll(-10., false, TouchPhase::Unphased)), (1., -3.));
@@ -5114,7 +5099,7 @@ mod wheel_tests {
     }
 
     #[test]
-    fn wheel_notch_eases_out_like_godot() {
+    fn wheel_notch_eases_out_like_reference() {
         let start = std::time::Instant::now();
         let mut wheel = WheelZoom::default();
         let total = WheelZoom::STEP.ln();
@@ -5658,7 +5643,7 @@ mod pane_toggle_tests {
         (shown, back)
     }
 
-    /// Godot `_toggle_fit_frame` reverses only the same pane's toggle
+    /// `_toggle_fit_frame` reverses only the same pane's toggle
     /// (`previous.key == key`). Returning from pane B's fit to pane A's 30 %
     /// view must not make A's next double-click show B's fit.
     #[test]
@@ -5674,8 +5659,8 @@ mod pane_toggle_tests {
         assert_eq!(view, (fit(OTHER), overview));
         let view = click_on(OTHER, view, false);
         assert_eq!(view, (overview, fit(OTHER)));
-        // Was: A's double-click swapped to B's fit. Godot fits A and keeps
-        // this view as A's return.
+        // Was: A's double-click swapped to B's fit. Graffitty fits A and
+        // keeps this view as A's return.
         let view = click_on(ID, view, false);
         assert_eq!(view, (fit(ID), overview));
         let view = click_on(ID, view, false);
@@ -5705,7 +5690,7 @@ mod pane_toggle_tests {
 
     /// #192: double-clicking a title from a zoomed-out view must reach the
     /// pane's fit (Main View when the pane spans it) on every other click,
-    /// never toggle between two zoomed-out views. Godot `_toggle_fit_frame`.
+    /// never toggle between two zoomed-out views. `_toggle_fit_frame`.
     #[test]
     fn repeated_title_double_clicks_from_a_zoomed_out_view_alternate_with_the_pane_fit() {
         let fit = Framed { mode: FrameMode::Pane(ID), navigation: Navigation::default() };
@@ -5789,8 +5774,8 @@ mod pane_toggle_tests {
         assert!(should_return_to_main_on_typing(panned.is_pan_only(), false, main, inside));
         assert!(!should_return_to_main_on_typing(panned.is_pan_only(), false, main, outside));
 
-        // 2) Zooming out then back to Main's exact scale stays a chosen view,
-        // even after another pan (Godot: test_zooming_back_to_the_departure_scale_is_still_a_chosen_view).
+        // 2) Zooming out then back to Main's exact scale stays a chosen view, even after another
+        // pan.
         let zoomed_out = panned.transformed(FrameMode::Main, 0.5, 0.5, [15., -6.]);
         assert!(!zoomed_out.is_pan_only());
         let zoomed_back = zoomed_out.transformed(FrameMode::Main, 2.0, 1.0, [30., -12.]);
@@ -5827,9 +5812,9 @@ mod pane_toggle_tests {
         assert!(restored_pan.is_pan_only());
     }
 
-    /// Mirrors `fit_toggle_smoke.gd` lines 41-64: Fit to Main View toggles
-    /// cleanly between a manually navigated overview and Main across 6+1+1
-    /// rapid presses, and a fresh manual zoom updates the return endpoint.
+    /// Lines 41-64: Fit to Main View toggles cleanly between a manually
+    /// navigated overview and Main across 6+1+1 rapid presses, and a fresh
+    /// manual zoom updates the return endpoint.
     #[test]
     fn rapid_fit_to_main_toggles_preserve_custom_overview_and_main_endpoints() {
         let custom = Framed {
@@ -5863,11 +5848,11 @@ mod pane_toggle_tests {
         assert_eq!(click(to_pane, false).0, custom2, "reversing returns to the new manual view");
     }
 
-    /// Mirrors `fit_toggle_smoke.gd` lines 29-38 on the keyboard `FitToPane`
-    /// (`begin_requested_fit`) path: for a single pane spanning Main, 6 rapid
-    /// mid-flight toggles (0.07 s apart) + 7th + 8th preserve the original 30 %
-    /// `PaneOverview` and `Main` endpoints without capturing intermediate
-    /// projections (because `stable` comes from `previous_framing`).
+    /// Lines 29-38 on the keyboard `FitToPane` (`begin_requested_fit`) path:
+    /// for a single pane spanning Main, 6 rapid mid-flight toggles (0.07 s
+    /// apart) + 7th + 8th preserve the original 30 % `PaneOverview` and `Main`
+    /// endpoints without capturing intermediate projections (because `stable`
+    /// comes from `previous_framing`).
     #[test]
     fn rapid_keyboard_fit_to_pane_from_single_main_pane_preserves_fallback_and_main_endpoints() {
         use super::{FitMotion, already_fitted};
@@ -6020,9 +6005,9 @@ mod main_view_outline_tests {
         assert!(native.background.composite == QuadComposite::Normal);
     }
 
-    /// Mirrors `local_workspace_smoke.gd` Main View boundary visibility across
-    /// startup Main View, Overview, return to Main, 1.5x zoomed navigation,
-    /// same-zoom (+100, 0) panning, and matching both Main pan and zoom.
+    /// Main View boundary visibility across startup Main View, Overview,
+    /// return to Main, 1.5x zoomed navigation, same-zoom (+100, 0) panning,
+    /// and matching both Main pan and zoom.
     #[test]
     fn main_boundary_visibility_transitions_across_overview_main_zoom_pan_and_exact_navigation_return() {
         use super::{DockFrame, FrameMode, Navigation};
@@ -6274,11 +6259,11 @@ mod main_claim_tests {
         assert!(!ms.drives_tab(1));
     }
 
-    /// Mirrors `main_view_claim_smoke.gd` end-to-end ownership lifecycle:
-    /// initial attach claims desktop fit; phone claim letterboxes desktop;
-    /// active-phone retries stay refused; idle desktop resize (`1100x760`)
-    /// retains phone's portrait area; discrete key input after quiet period
-    /// reclaims Main View at the resized window's `window_fit_rect`.
+    /// End-to-end ownership lifecycle: initial attach claims desktop fit;
+    /// phone claim letterboxes desktop; active-phone retries stay refused;
+    /// idle desktop resize (`1100x760`) retains phone's portrait area;
+    /// discrete key input after quiet period reclaims Main View at the
+    /// resized window's `window_fit_rect`.
     #[test]
     fn idle_resize_under_other_owner_stays_letterboxed_then_key_reclaims_resized_fit() {
         use super::DockFrame;
@@ -6358,12 +6343,11 @@ mod main_claim_tests {
         assert!(!ms.should_offer(Some(1), resized_fit, Some(resized_fit), true));
     }
 
-    /// Mirrors `local_workspace_smoke.gd::check_window_resizing`: rapid burst
-    /// resizes followed by `[800x1100, 1400x700, 1280x800]` converge to each
-    /// viewport's full Main area, reflow a single tiled pane centered within
-    /// 4 px and filled within 20 px at zoom == 1.0 (no font scaling), yield
-    /// more rows and fewer columns in portrait than landscape, and emit no
-    /// repeat workspace offers once settled.
+    /// Rapid burst resizes followed by `[800x1100, 1400x700, 1280x800]`
+    /// converge to each viewport's full Main area, reflow a single tiled pane
+    /// centered within 4 px and filled within 20 px at zoom == 1.0 (no font
+    /// scaling), yield more rows and fewer columns in portrait than
+    /// landscape, and emit no repeat workspace offers once settled.
     #[test]
     fn burst_resize_and_aspect_ratio_reflow_settle_without_font_scaling_or_repeat_offers() {
         use super::DockFrame;
@@ -6465,10 +6449,10 @@ mod main_claim_tests {
         assert!(grids[0].1 > grids[1].1 && grids[0].0 < grids[1].0, "grids={grids:?}");
     }
 
-    /// Mirrors `remote_area_handoff_smoke.gd`: an idle 1260x780 desktop
-    /// observing an external phone claim `[0, 35, 412, 290]` keeps the peer's
-    /// area without re-claiming, centers it within 6 px of the desktop body,
-    /// and encloses all four projected corners inside the viewport.
+    /// An idle 1260x780 desktop observing an external phone claim `[0, 35,
+    /// 412, 290]` keeps the peer's area without re-claiming, centers it
+    /// within 6 px of the desktop body, and encloses all four projected
+    /// corners inside the viewport.
     #[test]
     fn idle_desktop_centers_and_encloses_external_phone_area_claim_without_reclaiming() {
         use super::DockFrame;
@@ -6700,11 +6684,10 @@ mod main_claim_tests {
         assert!(ms.should_offer(Some(1), main_area, Some(shown), true));
     }
 
-    /// Mirrors Godot `dock_slide_resize_smoke.gd` odd pixel sizes (`1501x683` <->
-    /// `1387x611`, 2x logical `750.5x341.5` <-> `693.5x305.5`) and zoomed-out
-    /// Cmd+B + resize cases: whole logical pixel `DockFrame::area()`, zero claims
-    /// while zoomed out across resizes, and a single settled claim on return to
-    /// Main View with no late correcting claim.
+    /// Odd pixel sizes (`1501x683` <-> `1387x611`, 2x logical `750.5x341.5` <->
+    /// `693.5x305.5`) and zoomed-out Cmd+B + resize cases: whole logical pixel
+    /// `DockFrame::area()`, zero claims while zoomed out across resizes, and a
+    /// single settled claim on return to Main View with no late correcting claim.
     #[test]
     fn zoomed_out_dock_slide_resize_at_odd_sizes_never_claims_and_settles_to_whole_logical_px() {
         use super::DockFrame;
@@ -6781,10 +6764,10 @@ mod main_claim_tests {
 
     #[test]
     fn follow_server_shrink_retains_large_owner_area_and_projects_all_corners_without_crop() {
-        // Mirrors retained_terminal_crop_smoke.gd: with Follow Server (`fit_main_view = false`),
-        // shrinking a client window from 2560x1600 to 1600x1000 and 1400x900 must keep the
-        // owner's larger Main area instead of claiming/shrinking it, and fit_in_insets must
-        // project every corner (LEFT_TOP..RIGHT_BOTTOM) inside the smaller viewport without crop.
+        // With Follow Server (`fit_main_view = false`), shrinking a client window from 2560x1600
+        // to 1600x1000 and 1400x900 must keep the owner's larger Main area instead of
+        // claiming/shrinking it, and fit_in_insets must project every corner
+        // (LEFT_TOP..RIGHT_BOTTOM) inside the smaller viewport without crop.
         use graffitty_scene_core::main_detent::fit_in_insets;
 
         const OWNER: [f32; 4] = [0., 34., 2560., 1566.];
@@ -6923,10 +6906,9 @@ mod main_claim_tests {
         assert!(slide_ms.should_offer(Some(1), landing, Some(ime_area), true));
     }
 
-    /// Mirrors `size_owner_layout_signature_test.gd` on GPUI's reactive `MainSize`:
-    /// `other -> none`, `none -> other`, and `other -> self` update ownership/drive/resize
-    /// state on an unchanged area, whereas repeated same-owner metadata and revision updates
-    /// leave ownership, driven area, and offer state intact.
+    /// On GPUI's reactive `MainSize`: `other -> none`, `none -> other`, and `other -> self`
+    /// update ownership/drive/resize state on an unchanged area, whereas repeated same-owner
+    /// metadata and revision updates leave ownership, driven area, and offer state intact.
     #[test]
     fn size_owner_transitions_update_drive_and_resize_while_same_owner_revisions_preserve_state() {
         let area = [0., 34., 480., 860.];
@@ -7128,7 +7110,7 @@ mod discovery_tests {
         Ok(())
     }
 
-    /// Mirrors `test_world_pack_switch.py` (`FOLDER_SMOKE`): spaced folder paths
+    /// Spaced folder paths
     /// with trailing `/` or `\` resolve to the same custom world as the bare
     /// folder path, while `.pck`/`.PCK` files, stale folders missing `init.lua`,
     /// and unknown IDs are refused.
@@ -7692,13 +7674,13 @@ mod input_after_dock_change_tests {
         assert_eq!(size.tab_area(TAB, Some(old)), Some(old), "another client's area wins");
     }
 
-    /// Mirrors `sidebar_toggle_detent_reply_smoke.gd` for both `wheel-hide` and
-    /// `pinch-show`: after Cmd+B finishes in Overview, a wheel or pinch detent
-    /// snap drives and offers the docks' landing area, then an immediate zoom
-    /// out (`0.8x`) leaves Main View before the server replies. An unrelated
-    /// refresh while unanswered must keep the snap's multi-pane layout rects
-    /// within `0.5 px`, and the server reply applying `landing` must settle
-    /// with zero layout movement and `tab_area == landing`.
+    /// For both `wheel-hide` and `pinch-show`: after Cmd+B finishes in
+    /// Overview, a wheel or pinch detent snap drives and offers the docks'
+    /// landing area, then an immediate zoom out (`0.8x`) leaves Main View
+    /// before the server replies. An unrelated refresh while unanswered must
+    /// keep the snap's multi-pane layout rects within `0.5 px`, and the server
+    /// reply applying `landing` must settle with zero layout movement and
+    /// `tab_area == landing`.
     #[test]
     fn detent_snap_then_immediate_leave_keeps_offered_area_until_and_after_reply() {
         use super::{detent_area, detent_centers, drives_main_area};
@@ -8190,9 +8172,8 @@ mod input_after_dock_change_tests {
 
     #[test]
     fn pinch_after_adaptive_zoom_keeps_anchor_through_idle_dock_toggle_and_fit() {
-        // Mirrors Godot adaptive_projection_smoke.gd::check_trackpad_fit:
-        // adaptive zoom from overview -> trackpad magnify -> idle hold ->
-        // dock inset toggle round-trip -> Fit landing with zero residual correction.
+        // Adaptive zoom from overview -> trackpad magnify -> idle hold -> dock inset
+        // toggle round-trip -> Fit landing with zero residual correction.
         use super::{FitMotion, PlatformPinch};
         use gpui::{TouchPhase, point, px};
         use graffitty_scene_core::adaptive_projection::FlatAdaptiveProjection;
@@ -8344,10 +8325,9 @@ mod input_after_dock_change_tests {
         assert_eq!(motion.project_at(fit_target, centre, 1.0), fit_target);
     }
 
-    /// Mirrors Godot `inactive_window_resize_smoke.gd`: resizing across wide,
-    /// narrow-portrait, and short-landscape aspect ratios (`1600x900`, `533x900`,
-    /// `1200x500`) at both `1.0x` and `2.0x` zoom reflows both axes without
-    /// distorting scale or losing the centred canvas anchor.
+    /// Resizing across wide, narrow-portrait, and short-landscape aspect ratios
+    /// (`1600x900`, `533x900`, `1200x500`) at both `1.0x` and `2.0x` zoom reflows
+    /// both axes without distorting scale or losing the centred canvas anchor.
     #[test]
     fn inactive_window_resize_across_zooms_and_aspect_ratios_reflows_both_axes() {
         use super::DockFrame;
@@ -8431,13 +8411,13 @@ mod input_after_dock_change_tests {
         }
     }
 
-    /// Mirrors Godot `flat_3d_dock_slide_interrupt_smoke.gd` (`interrupt-reference`,
-    /// `interrupt-pan`, `interrupt-pinch`): from a zoomed-out Cmd+B hide, an
-    /// uninterrupted `FitToMainView` establishes `hidden_main`. Interrupting
-    /// `FitToMainView` 4 visible frames in with 6 frames of pan `(14, 9)` or
-    /// pinch `0.98` takes over the displayed `FitMotion` projection without a
-    /// jump, keeps the view off Main, and a second `FitToMainView` lands on
-    /// `hidden_main` within 0.25 px with no frame spike across the combined return.
+    /// (`interrupt-reference`, `interrupt-pan`, `interrupt-pinch`): from a
+    /// zoomed-out Cmd+B hide, an uninterrupted `FitToMainView` establishes
+    /// `hidden_main`. Interrupting `FitToMainView` 4 visible frames in with 6 frames
+    /// of pan `(14, 9)` or pinch `0.98` takes over the displayed `FitMotion`
+    /// projection without a jump, keeps the view off Main, and a second
+    /// `FitToMainView` lands on `hidden_main` within 0.25 px with no frame spike
+    /// across the combined return.
     #[test]
     fn fit_to_main_interrupted_by_pan_or_pinch_lands_on_uninterrupted_reference_without_jump() {
         use super::{DockFrame, FitMotion};
@@ -8561,9 +8541,9 @@ mod input_after_dock_change_tests {
                 corner_step(landed, reference_landing)
             );
 
-            // Check no frame spike across the entire combined return (first fit,
-            // gesture handover, gesture, second-fit handover, second fit),
-            // matching Godot `judge_handoff(label + "-main", stopped + back.slice(1))`.
+            // Check no frame spike across the entire combined return (first fit, gesture
+            // handover, gesture, second-fit handover, second fit), matching
+            // `judge_handoff(label + "-main", stopped + back.slice(1))`.
             let steps: Vec<f32> = frames.windows(2).map(|w| corner_step(w[0], w[1])).collect();
             for i in 0..steps.len() {
                 let prev = if i > 0 { steps[i - 1] } else { 0.0 };
@@ -8718,12 +8698,12 @@ mod animate_pane_fit_keyboard_tests {
         assert_eq!(fit_hold_area(1, square, Some((1, start)), [0.; 4]), square);
     }
 
-    /// Mirrors `main_area_keyboard.gd` (lines 190–221): in Overview/navigated
-    /// mode, 6-step keyboard opening and closing — both standard 35% and tall
-    /// landscape (`200 px < 220 px` compact chrome where tab bar `top` drops
-    /// to 0) — keeps all 4 pinned canvas points stationary on screen, keeps the
-    /// keyboard-free saved navigation center invariant across save/restore, and
-    /// never drives a new shared Main area claim while `presented == false`.
+    /// (lines 190–221): in Overview/navigated mode, 6-step keyboard opening and
+    /// closing — both standard 35% and tall landscape (`200 px < 220 px`
+    /// compact chrome where tab bar `top` drops to 0) — keeps all 4 pinned
+    /// canvas points stationary on screen, keeps the keyboard-free saved
+    /// navigation center invariant across save/restore, and never drives a new
+    /// shared Main area claim while `presented == false`.
     #[test]
     fn keyboard_open_close_round_trip_keeps_overview_navigation_and_saved_view_invariant() {
         use super::{DriveGate, FrameMode, Navigation, drives_main_tab, inset_shift, rebase_navigation_for_frame};
@@ -8863,9 +8843,9 @@ mod flat_2d_clip_tests {
         sheet_projection::{Sheet, flat_base_frame, ray_offset, wall_point, window_fraction},
     };
 
-    /// Mirrors flat_2d_foreground_clip_smoke.gd geometry: chrome top height
-    /// reserves the tab-bar band above the workspace body, hiding tabs restores
-    /// the full canvas, and 2D input/sheet projection round-trips across both states.
+    /// Geometry: chrome top height reserves the tab-bar band above the workspace
+    /// body, hiding tabs restores the full canvas, and 2D input/sheet projection
+    /// round-trips across both states.
     #[test]
     fn flat_2d_tab_bar_clip_preserves_canvas_area_restore_and_projection() {
         let viewport = size(px(1200.), px(800.));
@@ -9379,11 +9359,10 @@ mod main_view_gaps_tests {
     use graffitty_workspace_core::tiling::{TabLayout, Window as TilingWindow};
     use std::time::{Duration, Instant};
 
-    /// Mirrors `main_view_gaps_smoke.gd` layout, projection, and phase rules across
-    /// all 3 window aspect ratios (`16x10`: 1280x800, `2x1`: 1600x800, `1x1`: 900x900),
-    /// left/right docked panels, `tiling_gap = 16`, stashed pane reveal, pan nudge
-    /// return on typing, deliberate Overview persistence, and phone-shaped claim
-    /// letterboxing + reclaim.
+    /// Layout, projection, and phase rules across all 3 window aspect ratios (`16x10`:
+    /// 1280x800, `2x1`: 1600x800, `1x1`: 900x900), left/right docked panels,
+    /// `tiling_gap = 16`, stashed pane reveal, pan nudge return on typing, deliberate
+    /// Overview persistence, and phone-shaped claim letterboxing + reclaim.
     #[test]
     fn three_window_shapes_with_docks_gap_16_stash_reveal_overview_and_phone_claim() {
         const GAP: f32 = 16.;

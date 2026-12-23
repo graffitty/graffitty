@@ -4,11 +4,12 @@
 # ///
 """The sharing dialog's listener lives in remembered.toml and survives a server restart.
 
-Private servers on loopback only; no frontend and no real profile."""
+Private servers on loopback only; no app window and no real profile."""
 import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -39,14 +40,14 @@ class RememberedListenerTests(unittest.TestCase):
         env = _isolated_env(root)
         env.update(HOME=str(root / "home"), USERPROFILE=str(root / "home"))
         server = PrivateServer(env, root / name, TEST_SHELL, config=config)
-        prepare = e2e_server.clear_background
+        spawn = subprocess.Popen
 
-        def seed(owner_env):
+        def seed(*args, **options):
             if remembered is not None:
                 (server.descriptor.parent / "remembered.toml").write_bytes(remembered)
-            prepare(owner_env)
+            return spawn(*args, **options)
 
-        with patch.object(e2e_server, "clear_background", side_effect=seed):
+        with patch.object(e2e_server.subprocess, "Popen", side_effect=seed):
             server.__enter__()
         self.addCleanup(self.stop, server)
         return server

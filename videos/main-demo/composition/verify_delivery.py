@@ -172,12 +172,6 @@ def main():
     assert watcher_beats['Watcher: wire connected'] - watcher_beats['Watcher: connect'] <= 60, 'Connect during the spoken instruction without waiting'
     watcher_evidence = json.loads((watcher_take / 'watcher-evidence.json').read_text())
     assert watcher_beats['Watcher: result'] == watcher_evidence['released_frame'], 'Narrate the new email when it actually arrives'
-    for chapter in [*node_sessions, watcher]:
-        log = (ROOT.parents[2] / chapter['take'] / 'godot.log').read_text()
-        assert 'PASS Manual graph framing stays fixed after navigation without new typing' in log
-        assert 'FAIL Manual graph framing' not in log
-    assert 'PASS The submitted GGP prompt does not restart adaptive zoom after manual navigation' in (ROOT.parents[2] / protocol['take'] / 'godot.log').read_text()
-    assert 'PASS The Payload Inspector remains fully visible while Claude responds' in (ROOT.parents[2] / protocol['take'] / 'godot.log').read_text()
     email = json.loads((watcher_take / 'received-email.json').read_text())
     assert email['event']['text'] == (watcher_take / 'email.txt').read_text()
     assert email['duration'] > 3 and (watcher_take / email['podcast']).stat().st_size > 44

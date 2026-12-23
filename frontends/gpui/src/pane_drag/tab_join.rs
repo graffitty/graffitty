@@ -1,11 +1,11 @@
-//! A tab joining another window's tab lands as Godot previews it: its panes
-//! keep their arrangement around the pointer, and hover and release share one
-//! layout plan (TerminalApplication.preview_canvas_drop for a tab).
+//! A tab joining another window's tab lands: its panes keep their arrangement
+//! around the pointer, and hover and release share one layout plan
+//! (TerminalApplication.preview_canvas_drop for a tab).
 use graffitty_workspace_core::tiling::{Node, Proposal, Rect, TabLayout};
 use std::collections::BTreeMap;
 
 /// The carried tab's arranged panes, moved so their bounds' top-left sits
-/// `grab` up and left of `point` (Godot's `_tab_drop_rectangles`).
+/// `grab` up and left of `point`.
 pub(crate) fn placements(original: &BTreeMap<String, Rect>, point: [f32; 2], grab: [f32; 2]) -> BTreeMap<String, Rect> {
     let Some(bounds) = original.values().copied().reduce(union) else { return BTreeMap::new() };
     let offset = [point[0] - bounds[0] - grab[0], point[1] - bounds[1] - grab[1]];
@@ -23,7 +23,7 @@ pub(crate) fn plan(destination: &TabLayout, tab: u64, area: Rect, incoming: &Tab
         base.tiles = base.normalized_tiles();
     }
     let mut plan = base.preview_placements(tab, incoming.windows.clone(), first, area, point, &placed).ok()?;
-    // The carried tab's focused pane stays focused (Godot's _merge_tab_preview).
+    // The carried tab's focused pane stays focused.
     if plan.layout.window(&incoming.focused).is_some() {
         plan.layout.focused = incoming.focused.clone();
     }

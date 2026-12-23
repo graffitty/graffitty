@@ -1,15 +1,12 @@
 # Android agent handoff demo
 
-This is the source scenario for `AndroidDemo.gd`, following the repository's
-LLM E2E specification → replay workflow. The replay extends the same Android
-workspace scenario as the simulated and APK E2E tests. Use its shared
-`connect_graph_ports` action; do not replace interactions with graph RPC edits
+This is the source scenario for the Android chapter. Do not replace interactions with graph RPC edits
 or hard-coded pane rectangle assignments.
 
 ## Launch two agents
 
 Start in an isolated `/home/demo` Podman shell using the mobile UI profile,
-either in desktop Godot or on the connected Fold7.
+either on the desktop or on the connected Fold7.
 Click the visible right-split button. Type `codex` and `claude` quickly in their
 respective focused panes. Do not show Git setup commands or pause after launch.
 The opening must not briefly enter pane inspection or show a focus outline.
@@ -70,7 +67,7 @@ acknowledgment, so recompositing cannot make the notification arrive early.
 
 ## Capture and review
 
-Record the mobile UI at 1968×1968 application resolution in desktop Godot, or
+Record the mobile UI at 1968×1968 application resolution on the desktop, or
 capture the physical Fold7 at its native 1968×2184 ratio. Produce the final
 60fps video with the straight-on one-second Blender unfold followed by the
 live screen overlay. The compositor supplies Android system bars and the
@@ -79,11 +76,14 @@ Review the continuous recording, especially clicks, drags, size preservation,
 prompt legibility, readiness order and both graph edges. A still image is not
 sufficient evidence of smooth interaction.
 
-Use `videos/main-demo/recording/android/desktop.py --output <directory>` without
-a device. For physical-device capture, use `record.py` instead. Add
-`--through-wiring` for a focused
-wiring rehearsal. Omit `--through-wiring` for the complete sequence. Use
-`--skip-export` only for physical-device capture when the shared APK code has not changed.
+No recorder exists yet for the current app. Record this scenario into `TAKE` first.
+
+Pane close-ups use a title-bar double tap. The five output sockets must span the
+pane edge at 44 logical pixels of separation; the delivery verifier checks this.
+Keep the full opening single-pane recording, including the pointer approach and
+split-button click. The manager opening shows the stacked server cards, centered
+Graffitty logo and sticky Connection/Settings navigation. Shorten waits rather than
+speeding up footage.
 
 Keep the centered three-node overview visible during the Codex/Claude/Slack explanation. Label the panes above their titles: Implement, Reviewer, Slack notification. Connect the wires during the explanation, and finish the role explanation in this overview, then double-tap Claude’s title to type the reviewer prompt in close-up. Android connection must preserve the exact viewport dimensions; settle startup layout off the capture clock. Never speed up playback.
 

@@ -287,6 +287,7 @@ pub fn list(as_json: bool) -> Result<()> {
                 }
             );
         }
+        println!("{}/{} terminals in use", value["terminals"]["used"], value["terminals"]["limit"]);
     }
     Ok(())
 }
@@ -515,10 +516,10 @@ mod tests {
         assert_eq!(resolved_fallback[0], current.join("tools/gft.exe").to_string_lossy().as_ref());
         assert_eq!(&resolved_fallback[1..], &flags);
 
-        // Unmanaged dev and Godot regression servers keep their own binary and flags.
+        // Unmanaged dev and custom installs keep their own binary and flags.
         let dev_server = root.path().join("dev/target/debug/gft.exe");
-        let godot_server = local_app_data.join("Programs/Graffitty Godot/tools/gft.exe");
-        for server in [&dev_server, &godot_server] {
+        let custom_server = local_app_data.join("Programs/Custom/tools/gft.exe");
+        for server in [&dev_server, &custom_server] {
             fs::create_dir_all(server.parent().unwrap()).unwrap();
             fs::write(server, "other").unwrap();
             let resolved = resolve_cmd(server, Some(&new_cli), Some(&local_app_data));

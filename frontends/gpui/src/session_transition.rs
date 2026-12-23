@@ -1,7 +1,6 @@
-//! Freeze the departing session before the workspace mirror is replaced.
-//! Fly Away keeps the incoming sheet live and flies the old one's letters and
-//! dust in 3D, exactly as Godot's flat-2d switch (see `session_scatter`).
-pub(crate) mod window_replay;
+//! Freeze the departing session before the workspace mirror is replaced. Fly
+//! Away keeps the incoming sheet live and flies the old one's letters and
+//! dust in 3D, exactly as the flat-2d switch (see `session_scatter`).
 use super::*;
 use graffitty_client_config::bindings::Action;
 use std::{cell::RefCell, time::Instant};
@@ -44,7 +43,7 @@ impl Mode {
         }
     }
 
-    /// The effect a world uses when its table sets none. Godot's
+    /// The effect a world uses when its table sets none.
     /// SessionSwitchSettings flies away and in; FlatWorldSettings changes
     /// only `flat-2d` and `flat-3d` to fly away. Bistro and personal
     /// landscapes keep fly away and in.
@@ -105,7 +104,7 @@ mod world_default_tests {
 /// Text, styled text, CJK, icons and emoji form separate runs but share a flight.
 const GLYPH_BATCHES: usize = 5;
 
-/// Nerd Font glyph ranges (`TerminalWorld.gd:4153-4181`).
+/// Nerd Font glyph ranges.
 const NERD_RANGES: &[(u32, u32)] = &[
     (0xE000, 0xE00A),
     (0xE0A0, 0xE0A3),
@@ -134,7 +133,7 @@ const NERD_RANGES: &[(u32, u32)] = &[
     (0x2B58, 0x2B58),
 ];
 
-/// Box-drawing, block elements and braille (`TerminalWorld.gd:4183`).
+/// Box-drawing, block elements and braille.
 const BOX_RANGES: &[(u32, u32)] = &[
     (0x2500, 0x257F),
     (0x2580, 0x259F),
@@ -142,14 +141,14 @@ const BOX_RANGES: &[(u32, u32)] = &[
     (0x2800, 0x28FF),
 ];
 
-/// Emoji blocks, dingbats and variation selector-16 (`TerminalWorld.gd:4187`).
+/// Emoji blocks, dingbats and variation selector-16.
 const EMOJI_RANGES: &[(u32, u32)] = &[
     (0x1F000, 0x1FAFF),
     (0x2600, 0x27BF),
     (0xFE0F, 0xFE0F),
 ];
 
-/// Hangul, kana, CJK and fullwidth forms (`TerminalWorld.gd:4189-4205`).
+/// Hangul, kana, CJK and fullwidth forms.
 const CJK_RANGES: &[(u32, u32)] = &[
     (0x1100, 0x11FF),
     (0x2E80, 0x2EFF),
@@ -172,8 +171,8 @@ fn in_ranges(cp: u32, table: &[(u32, u32)]) -> bool {
     table.iter().any(|&(lo, hi)| cp >= lo && cp <= hi)
 }
 
-/// Classify a terminal cell into Godot's 5 semantic layers (`TerminalWorld._glyph_layer`):
-/// `0 = text`, `1 = styled`, `2 = cjk`, `3 = icons`, `4 = emoji`.
+/// Classify a terminal cell into the 5 semantic layers (`TerminalWorld._glyph_layer`): `0
+/// = text`, `1 = styled`, `2 = cjk`, `3 = icons`, `4 = emoji`.
 fn glyph_layer(cp: u32, style: u8, emoji_vs: bool) -> u8 {
     if in_ranges(cp, NERD_RANGES) || in_ranges(cp, BOX_RANGES) {
         return 3;
@@ -218,12 +217,12 @@ struct Pane {
     look: terminal::Look,
     lens: Option<adaptive::InkLens>,
     /// Occupied cells in drawing order (column, row, width, first
-    /// character): Godot's FlightGrid.cell calls, the cursor last.
+    /// character): FlightGrid.cell calls, the cursor last.
     occupied: Vec<(i32, i32, i32, u32)>,
     /// Semantic layer (`0..5`) per occupied `(column, row)`.
     cell_layers: std::collections::HashMap<(i32, i32), u8>,
-    /// Visible Kitty inline image placements for this pane (Godot's layer 1 << 19),
-    /// kept intact with the pane backing while glyphs scatter.
+    /// Visible Kitty inline image placements for this pane, kept intact with the
+    /// pane backing while glyphs scatter.
     graphics: Option<Rc<Vec<graphics::Layer>>>,
     /// Terminal cell decorations (underlines, semantic prompts, etc.) captured
     /// so transition snapshots preserve styled underlines.
@@ -389,7 +388,7 @@ impl Pane {
         self.baseline.map_or(self.cell[1] * 0.75, |b| b * self.scale)
     }
 
-    /// Godot's flight cuts, from the ink each glyph painted (window pixels).
+    /// The flight cuts, from the ink each glyph painted (window pixels).
     fn cuts(&self, ink: &[gpui::GlyphInk], backing: f32) -> (Vec<scatter::Cell>, usize) {
         let [gx, gy] = self.window_grid;
         let shifted = [gx, gy + self.shift_rows * self.cell[1]];
@@ -663,9 +662,9 @@ mod flight_grid_tests {
         assert_eq!(super::sheet_origin(area, projection, top), [-10., 29.]);
     }
 
-    /// Mirrors `frontends/godot/project/tests/flight_ink_smoke.gd`: loads the
-    /// deterministic `tests/fixtures/flight-ink.ttf` outlines, feeds the same
-    /// VT sequences into `Mirror`, and checks overhang merging (including spaces,
+    /// Flight ink: loads the
+    /// deterministic `tests/fixtures/flight-ink.ttf` outlines, feeds the same VT
+    /// sequences into `Mirror`, and checks overhang merging (including spaces,
     /// cursor and wide tails), single-layer dust coverage, and styled-neighbor
     /// merging under a `⏺\u{fe0e}` text-presentation cluster.
     #[test]
@@ -813,9 +812,9 @@ mod flight_grid_tests {
         );
     }
 
-    /// Mirrors `scatter_color_smoke.gd`'s zoomed capture density check for GPUI:
-    /// a 2× zoomed pane (`scale = 2.0`) keeps 2× logical cut dimensions and 2×
-    /// per-axis source texel bounds (4× texel area) at both 1× and 2× backing.
+    /// 's zoomed capture density check for GPUI: a 2× zoomed pane (`scale =
+    /// 2.0`) keeps 2× logical cut dimensions and 2× per-axis source texel bounds
+    /// (4× texel area) at both 1× and 2× backing.
     #[test]
     fn zoomed_pane_capture_preserves_scaled_texel_bounds() {
         use super::{Clock, Scatter, cut_coverage, scatter, vertices};
@@ -884,7 +883,7 @@ fn sheet_origin(area: [f32; 4], (scale, ox, oy): (f32, f32, f32), top: f32) -> [
     [ox - area[0] * scale, top + oy - area[1] * scale]
 }
 
-/// The captured terminals' foreground, drawn once: Godot's
+/// The captured terminals' foreground, drawn once:
 /// TerminalRenderSnapshot and its flight cuts.
 #[derive(Default)]
 struct Snapshot {
@@ -1074,7 +1073,7 @@ struct Seed {
     seed_at: [f32; 2],
 }
 
-/// Godot's dust split: some whole letters (in runs of up to three) and the
+/// The dust split: some whole letters (in runs of up to three) and the
 /// rest of the cuts broken into a grid of fragments each.
 #[derive(Default)]
 struct Scatter {
@@ -1190,7 +1189,7 @@ impl Scatter {
 }
 
 /// An authored 3D world's camera on a sheet: the frame and how far in front
-/// of it the sheet stands (Godot's TerminalSurface3D at its place).
+/// of it the sheet stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WorldWall {
     pub frame: WorldFrame,
@@ -1220,8 +1219,7 @@ struct Departing {
     scatter: Rc<RefCell<Option<Rc<Scatter>>>>,
     side: f32,
     settings: Rc<Value>,
-    /// Whether to skip dust splitting (both `FlyAway` and `FlyAwayAndIn`
-    /// enable dust, matching Godot's `TerminalWorld.dust_effect`).
+    /// Whether to skip dust splitting.
     whole: bool,
     /// The last frame the departing session drew, for its chrome.
     chrome: Option<gpui::FrameSnapshot>,
@@ -1240,7 +1238,7 @@ struct Departing {
     /// Each chrome region rasterized once, at its first paint.
     images: Rc<RefCell<Vec<Option<gpui::LayerTexture>>>>,
     /// Authored 3D worlds: the wall it was drawn on. Its pieces leave from
-    /// there while the camera flies on (Godot: unbound, live camera).
+    /// there while the camera flies on.
     wall: Option<WorldWall>,
 }
 
@@ -1329,6 +1327,9 @@ pub(crate) fn frame_instant() -> Instant {
     if let Some((now, _)) = bench::SIM_NOW.get() {
         return now;
     }
+    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    return crate::e2e::animation_now();
+    #[cfg(not(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e")))]
     Instant::now()
 }
 
@@ -1382,7 +1383,7 @@ pub(super) struct Flight {
     /// Its depth-of-field scratch (wgpu): this window's own, kept while it
     /// flies (an interrupting switch inherits it) and dropped with it.
     scratch: FlightScratch,
-    /// None when a switch interrupted the previous arrival: Godot's live
+    /// None when a switch interrupted the previous arrival: The live
     /// sheet is hidden then, so there is nothing new to capture.
     departure: Option<Departing>,
     arrival: Option<Arrival>,
@@ -1404,8 +1405,18 @@ pub(super) struct Flight {
     /// A pane drag's switch (SessionPanelDrag.reveal): hold the departing
     /// frame until the arriving session can draw, then swap in one frame.
     cut: bool,
+    /// Another desktop of this window drew the departing frame: a switch
+    /// between servers (`leave_for_server`).
+    server: bool,
     /// The authored world's cameras this frame (`observe_world`).
     world: Option<WorldCameras>,
+}
+
+/// A departing server's frame on its way to the next server's desktop.
+pub(super) struct ServerFlight {
+    flight: Flight,
+    world: framing::World,
+    snapshot: Option<gpui::FrameSnapshot>,
 }
 
 /// An interrupting switch's scratch: the flight it interrupts keeps
@@ -1453,9 +1464,9 @@ impl Flight {
         self.mode
     }
 
-    /// Decide how an unstarted flight resolves on this frame.
-    /// Empty destinations cancel immediately (even on the capture frame) to
-    /// match `world_preview::resolve_session_switch_state` and Godot's
+    /// Decide how an unstarted flight resolves on this frame. Empty
+    /// destinations cancel immediately (even on the capture frame) to match
+    /// `world_preview::resolve_session_switch_state` and
     /// `TerminalWorld._session_capture_held`.
     fn pending_action(
         &self,
@@ -1567,7 +1578,7 @@ impl Flight {
             .into_iter()
             .filter(|layer| layer.active(now))
             .collect();
-        // An unbound or already-finished departure is discarded, as Godot frees its snapshot.
+        // An unbound or already-finished departure is discarded.
         if let Some(departure) = self.departure.filter(|d| d.started.is_some() && d.progress(now) < 1.) {
             retiring.push(Retiring::Departure(departure));
         }
@@ -1618,6 +1629,51 @@ impl Desktop {
     /// `next` is the arriving session: a later one in server order blows the
     /// pieces left, an earlier one right (RemoteConnection.session_switch_side).
     pub(super) fn begin_session_flight(&mut self, next: &str, cut: bool) {
+        // The server just shown opens its session: the frame that leaves is
+        // still the other server's, which this flight already holds.
+        if self.session_flight.as_ref().is_some_and(|flight| flight.server && flight.started.is_none()) {
+            return;
+        }
+        let order: Vec<&str> = self.sessions.as_array().map_or(Vec::new(), |list| {
+            list.iter().filter_map(|session| session["id"].as_str()).collect()
+        });
+        let place = |id: &str| order.iter().position(|other| *other == id);
+        let side = match (place(&self.workspace), place(next)) {
+            (Some(leaving), Some(arriving)) if arriving < leaving => -1.,
+            _ => 1.,
+        };
+        self.begin_flight(side, cut);
+    }
+
+    /// This window is about to show another server: the flight its
+    /// desktop takes over with [`Self::arrive_from_server`].
+    pub(super) fn leave_for_server(&mut self) -> Option<ServerFlight> {
+        self.painted_tab?;
+        self.begin_flight(1., false);
+        let mut flight = self.session_flight.take()?;
+        flight.server = true;
+        self.flat_lens.cancel_session_bind();
+        Some(ServerFlight { flight, world: self.world, snapshot: self.flat_snapshot.take() })
+    }
+
+    /// The other half, before this desktop's first frame. A server listed
+    /// `earlier` in the Sessions panel blows the pieces right.
+    pub(super) fn arrive_from_server(&mut self, leaving: ServerFlight, earlier: bool) {
+        let ServerFlight { mut flight, world, snapshot } = leaving;
+        if self.world != world || self.session_effect == Mode::None || !self.effect_allows("session_switch") {
+            return;
+        }
+        flight.mode = self.session_effect;
+        if earlier {
+            flight.side = -1.;
+            if let Some(departure) = flight.departure.as_mut() { departure.side = -1.; }
+        }
+        if let Some(snapshot) = snapshot { self.flat_snapshot.keep(Some(snapshot)); }
+        if self.terminal_world().has_3d_wall() { self.flat_lens.begin_session_bind(); }
+        self.session_flight = Some(flight);
+    }
+
+    fn begin_flight(&mut self, side: f32, cut: bool) {
         // Push/Pull paints two transformed tabs. Neither matches the resting
         // glyph positions used for a session departure.
         let switching_tabs = self.departure.is_some() || !self.retired_tabs.is_empty();
@@ -1635,14 +1691,6 @@ impl Desktop {
             self.flat_lens.cancel_session_bind();
         }
         let now = frame_instant();
-        let order: Vec<&str> = self.sessions.as_array().map_or(Vec::new(), |list| {
-            list.iter().filter_map(|session| session["id"].as_str()).collect()
-        });
-        let place = |id: &str| order.iter().position(|other| *other == id);
-        let side = match (place(&self.workspace), place(next)) {
-            (Some(leaving), Some(arriving)) if arriving < leaving => -1.,
-            _ => 1.,
-        };
         // Flat2DWorld._retire_displayed_layers: an interrupted switch keeps
         // what is on screen and retires it, at most two layers.
         let (retiring, capture_sheet) = previous
@@ -1666,6 +1714,7 @@ impl Desktop {
             started: None,
             camera,
             cut,
+            server: false,
             world: None,
         });
     }
@@ -1707,8 +1756,8 @@ impl Desktop {
             scatter: Default::default(),
             side,
             settings: Rc::new(settings),
-            // Godot's TerminalWorld.dust_effect: both fly_away and fly_away_and_in
-            // split occupied cells into whole letters and 3D dust fragments.
+            // TerminalWorld.dust_effect: both fly_away and fly_away_and_in split
+            // occupied cells into whole letters and 3D dust fragments.
             whole: false,
             chrome: None,
             pane_rects: Rc::new(pane_rects),
@@ -1774,6 +1823,7 @@ impl Desktop {
             .is_some_and(|flight| flight.arrival_ready(|| self.arrival_geometry(now)))
     }
 
+    #[cfg(any(test, feature = "terminal-bench"))]
     pub(super) fn session_flight_frame(&mut self, w: &Window) -> Option<FlightFrame> {
         self.session_flight_frame_at(w, frame_instant())
     }
@@ -1843,6 +1893,8 @@ impl Desktop {
             .and_then(|tab_id| self.state.tabs.get(&tab_id).map(|tab| (tab_id, tab.area)))
             .filter(|_| {
                 self.workspace_topology_ready
+                    // A server shown for another of its sessions lands there.
+                    && !(flight.server && self.session_switching.is_some())
                     && self
                         .subscribed
                         .iter()
@@ -1854,9 +1906,7 @@ impl Desktop {
                 if flight.mode == Mode::FlyAwayAndIn && !flight.cut {
                     let area = self.tab_area(tab_id).unwrap_or(tab_area);
                     let projection = self.unglided_projection(w, area);
-                    let editable = self.graph_editable(w);
-                    let port_alpha = self.port_fade.sample(self.fit_motion.as_ref(), editable);
-                    let graph = self.graph_transition_snapshot(w, tab_id, area, projection, port_alpha);
+                    let graph = self.graph_transition_snapshot(w, tab_id, area, projection);
                     flight.arrival = Some(Arrival {
                         glyphs: Glyphs::capture(self, area, projection, Some(w)),
                         scatter: Default::default(),
@@ -1933,7 +1983,8 @@ impl Desktop {
             }
         }
         let flat_3d = self.world.path() == "flat-3d";
-        // Godot delays the live sheet by 80 ms, then applies TabDepthMotion.
+        // Graffitty delays the live sheet by 80 ms, then applies
+        // TabDepthMotion.
         let eased = tab_transition::smooth(arrive);
         let dof = self.effect_allows("camera.dof");
         let frame = FlightFrame {
@@ -2192,8 +2243,7 @@ pub(super) struct FlightFrame {
     lens: Option<FlightLens>,
 }
 
-/// The typing lens a 3D world's flight starts from (`TransitionInk.gd`:
-/// `terminal_effects.blur_radius` and `depth_range`).
+/// The typing lens a 3D world's flight starts from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FlightLens {
     radius: f32,
@@ -2201,8 +2251,8 @@ struct FlightLens {
 }
 
 impl FlightLens {
-    /// Godot gives transition ink a lens on 3D worlds only, with
-    /// `camera.dof` allowed and a typing lens open.
+    /// Graffitty gives transition ink a lens on 3D worlds only,
+    /// with `camera.dof` allowed and a typing lens open.
     fn of(dof: bool, three_d: bool, radius: f32, depth_range: f32) -> Option<Self> {
         (dof && three_d && radius.is_finite() && radius > 0.).then_some(Self { radius, depth_range })
     }
@@ -2239,8 +2289,8 @@ fn live_scale(eased: f32) -> f32 {
     2_f32.powf(eased - 1.)
 }
 
-// cell_shatter.gdshader moves an intact backing away from the eye by
-// 6% of its shorter side. Project that displacement at the sheet depth.
+// cell_shatter moves an intact backing away from the eye by 6% of its
+// shorter side. Project that displacement at the sheet depth.
 fn depth_scale(phase: f32, window: [f32; 2]) -> f32 {
     let focal = scatter::Camera::new(window).focal().max(1.);
     1. / (1. + 0.06 * window[0].min(window[1]) * phase / focal)
@@ -2257,14 +2307,13 @@ fn shrink(rect: [f32; 4], pane: [f32; 4], factor: f32) -> [f32; 4] {
 }
 
 /// How the arriving sheet is shown this frame: its final layout, scaled
-/// about `center` (world pixels) and faded, as Godot scales its capture.
+/// about `center` (world pixels) and faded.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ArrivalZoom {
     pub ratio: f32,
     pub opacity: f32,
     pub center: Option<[f32; 2]>,
-    /// Depth blur in physical device pixels on screen (matching Godot's
-    /// `tab_scatter_2d.gdshader`).
+    /// Depth blur in physical device pixels on screen.
     pub blur: f32,
 }
 
@@ -2307,7 +2356,7 @@ pub(super) fn covered_tiles(zoom: ArrivalZoom, cover: Option<[f32; 4]>, tint: [f
     })
 }
 
-/// Fly Away blurs only the arriving panes: Godot sets `depth_blur` on its
+/// Fly Away blurs only the arriving panes: Graffitty sets `depth_blur` on its
 /// panels and only fades the `graph_layer` groups (`TabTransition2D.set_progress`).
 /// The arriving graph keeps the sheet's zoom and opacity without the blur.
 /// Departing tabs and Push/Pull keep their graph inside the tab layer.
@@ -2477,8 +2526,7 @@ impl FlightFrame {
             .then(|| ArrivalZoom { center: Some(center), ..self.arrival_zoom() })
     }
 
-    /// Every retiring layer and departing chrome beneath the arriving sheet
-    /// (Godot adds later transition layers above earlier ones).
+    /// Every retiring layer and departing chrome beneath the arriving sheet.
     /// Applies to both Fly Away and Fly Away and In (`TabTransition2D.build`).
     pub fn backings(&self) -> Option<impl IntoElement> {
         let layers: Vec<Retiring> = self.retiring.iter().cloned()
@@ -2552,8 +2600,8 @@ impl FlightFrame {
             !self.retiring.is_empty() || (self.arrival.is_some() && self.departure.is_some()),
         );
         let flying = |world: Div, arrival: Arrival, clock: Clock| {
-            // Godot's TerminalWorld.dust_effect: fly_away_and_in arrivals split into
-            // whole letters + 3D dust fragments just like departures.
+            // TerminalWorld.dust_effect: fly_away_and_in arrivals split into whole
+            // letters + 3D dust fragments just like departures.
             let bound = arrival.wall.zip(camera);
             let motion = Motion { scatter: arrival.scatter, side: arrival.side, settings: arrival.settings, whole: false, clock, world: bound, lens };
             world.child(Flying { depth: depth.clone(), scratch: scratch.clone(), surfaces: arrival.glyphs.surfaces(workspace), glyphs: arrival.glyphs, motion })
@@ -2649,12 +2697,8 @@ impl gpu_canvas::Pass for Zoomed {
             if self.frosted_glass.is_none() && self.zoom.opacity <= 0. {
                 return;
             }
-            let probe = cx.try_global::<crate::smoke::DepthProbe>().filter(|_| self.frosted_glass.is_none()).map(|p| p.arrival.clone());
             frame.filter(child, w, cx, gpu_canvas::backend(|source, commands| {
                 let output = render::zoom(source, commands, rect_of(bounds), self.zoom, backing, self.frosted_glass, cover)?;
-                if let Some(samples) = &probe {
-                    samples.borrow_mut().push((self.zoom.ratio, self.zoom.opacity));
-                }
                 let image = crate::objc2_bridge::layer(output);
                 Some(image.with_snapshot_group(if self.frosted_glass.is_some() { BACKGROUND } else { ZOOMED }))
             }));
@@ -2681,7 +2725,6 @@ impl gpu_canvas::Pass for Zoomed {
                 backing,
             );
             let output = frame.extent();
-            let probe = cx.try_global::<crate::smoke::DepthProbe>().filter(|_| !tile_filter).map(|p| p.arrival.clone());
             let apply_filter = |texture: &gpui::LayerTexture, commands: &gpui_wgpu::LayerCommands| {
                 let filtered = if let Some(tint) = self.frosted_glass {
                     layer_blur::frosted_glass(commands, texture, region, output, zoom.blur, backing, cover, zoom.opacity, tint)
@@ -2691,9 +2734,6 @@ impl gpu_canvas::Pass for Zoomed {
                     layer_blur::blur(commands, texture, source_bounds, region, output, zoom.blur, backing)
                         .map(|layer| layer.with_linear_light(texture.is_linear_light()).with_snapshot_group(ZOOMED))
                 }?;
-                if let Some(samples) = &probe {
-                    samples.borrow_mut().push((zoom.ratio, zoom.opacity));
-                }
                 Some(filtered)
             };
             w.with_element_opacity(Some(if tile_filter { 1. } else { zoom.opacity }), |w| {
@@ -2820,8 +2860,8 @@ impl<T: Clone> FrameDepth<T> {
     }
 }
 
-/// Captured terminals in flight. Their foreground is drawn once, as Godot's
-/// TerminalRenderSnapshot; every piece samples its own cut of that image.
+/// Captured terminals in flight. Their foreground is drawn once; every
+/// piece samples its own cut of that image.
 struct Flying {
     depth: Option<Rc<FrameDepth<FlightTexture>>>,
     #[cfg_attr(native_metal, allow(dead_code))]
@@ -2948,12 +2988,12 @@ fn projected_ink_owner([x, y, w, h]: [f32; 4], grids: &[[f32; 4]]) -> Option<usi
 
 /// The departing session's chrome, cut from the last frame it drew.
 ///
-/// TabTransition2D groups it as Godot captures it: each pane (backing,
-/// header, focus border, cell backgrounds) and each pane-strip card fades
-/// with the backing and shrinks 6% about its own centre; graph wires only
-/// fade. Terminal text is not here: it flies.
-/// What a part of the departing chrome is, which sets its paint z-order
-/// (`Border < Wires < Pane < Sockets < Strip`) and shrink behavior.
+/// TabTransition2D groups it: each pane (backing, header, focus border,
+/// cell backgrounds) and each pane-strip card fades with the backing and
+/// shrinks 6% about its own centre; graph wires only fade. Terminal text
+/// is not here: it flies. What a part of the departing chrome is, which
+/// sets its paint z-order (`Border < Wires < Pane < Sockets < Strip`) and
+/// shrink behavior.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChromeKind {
     /// Main View boundary (`z = -1`, fades and shrinks 6% about its centre).
@@ -3093,8 +3133,7 @@ fn terminal_grid_pane(kind: gpui::SnapshotKind, rect: [f32; 4], grids: &[[f32; 4
 
 /// The departing session's chrome, cut from the last frame it drew.
 ///
-/// TabTransition2D groups it as Godot captures it, painted back-to-front in
-/// semantic order:
+/// TabTransition2D groups it, painted back-to-front in semantic order:
 /// 1. Main View border (`z = -1`, fades & shrinks 6% about its centre)
 /// 2. Wires, sockets and markers share the pane transform and fade (`z = -1`).
 /// 3. Panes — terminals and browsers (`z = 0`, fade & shrink 6%)
@@ -3243,7 +3282,7 @@ mod chrome {
             images.resize(captures().count(), None);
         }
         let shared_pivot = departing.flat_3d || !graph.is_empty();
-        let mut paint_kind = |kind: ChromeKind, w: &mut Window, cx: &App| {
+        let mut paint_kind = |kind: ChromeKind, w: &mut Window| {
             for (index, (group_index, region, linear)) in captures() {
                 if region.kind != kind {
                     continue;
@@ -3262,9 +3301,6 @@ mod chrome {
                 if !first {
                     let Some(image) = images.get(index).cloned().flatten() else { continue };
                     w.paint_layer_texture(shown, opacity, image);
-                    if kind == ChromeKind::Pane && let Some(probe) = cx.try_global::<crate::smoke::DepthProbe>() {
-                        probe.departure.borrow_mut().push((factor, opacity));
-                    }
                     continue;
                 }
                 let mut filled = std::collections::BTreeSet::new();
@@ -3327,15 +3363,12 @@ mod chrome {
                     };
                     let shown = Bounds::new(point(px(shown[0]), px(shown[1])), size(px(shown[2]), px(shown[3])));
                     w.paint_layer_texture(shown, opacity, image);
-                    if kind == ChromeKind::Pane && let Some(probe) = cx.try_global::<crate::smoke::DepthProbe>() {
-                        probe.departure.borrow_mut().push((factor, opacity));
-                    }
                 }
             });
         };
-        // Exact Godot TabTransition2D semantic z-order:
-        // Border (z=-1) -> Wires and sockets (z=-1) -> Panes (z=0) -> Strips (z=+2).
-        paint_kind(ChromeKind::Border, w, cx);
+        // Exact TabTransition2D semantic z-order: Border (z=-1) -> Wires and sockets
+        // (z=-1) -> Panes (z=0) -> Strips (z=+2).
+        paint_kind(ChromeKind::Border, w);
         // On a wall, the graph and background ride it too (after the first frame).
         let sheet_warp = if first || resting.is_none() { None } else { Some(warp.as_ref()) };
         let on_wall_or_flat = |w: &mut Window, paint: &mut dyn FnMut(&mut Window)| match sheet_warp {
@@ -3351,15 +3384,9 @@ mod chrome {
         // cannot recover it. Keep its ink intact behind the scattering text.
         let [x, y, width, height] = shrink(world, world, factor);
         let shown = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
-        let mut background = false;
-        on_wall_or_flat(w, &mut |w| background = w.paint_snapshot_group(frame, BACKGROUND, shown, fade));
-        if background
-            && let Some(probe) = cx.try_global::<crate::smoke::DepthProbe>()
-        {
-            probe.background.borrow_mut().push((width, fade));
-        }
-        paint_kind(ChromeKind::Pane, w, cx);
-        paint_kind(ChromeKind::Strip, w, cx);
+        on_wall_or_flat(w, &mut |w| { w.paint_snapshot_group(frame, BACKGROUND, shown, fade); });
+        paint_kind(ChromeKind::Pane, w);
+        paint_kind(ChromeKind::Strip, w);
     }
 
     /// The departing wall through the camera now: window pixels as captured
@@ -3565,6 +3592,7 @@ mod cut_tests {
 
     fn flight(cut: bool, started: Option<Instant>) -> Flight {
         Flight {
+            server: false,
             mode: Mode::FlyAway,
             scratch: Default::default(),
             departure: None,
@@ -3627,7 +3655,7 @@ mod cut_tests {
     }
 
     #[test]
-    fn fly_away_and_in_arrives_on_godots_clock() {
+    fn fly_away_and_in_arrives_on_references_clock() {
         // SwitchTimeline.arrival_start: 2.1 - ARRIVAL = 0.567 s, then 1.533 s.
         let mut flight = flight(false, Some(Instant::now()));
         flight.mode = Mode::FlyAwayAndIn;
@@ -3639,7 +3667,7 @@ mod cut_tests {
     }
 
     #[test]
-    fn fly_away_matches_godot_live_zoom_and_shallow_backing_motion() {
+    fn fly_away_matches_reference_live_zoom_and_shallow_backing_motion() {
         let mut switch = flight(false, Some(Instant::now()));
         switch.mode = Mode::FlyAway;
         let scale = |t| super::live_scale(super::tab_transition::smooth(switch.arrive(t)));
@@ -3669,7 +3697,7 @@ mod cut_tests {
     }
 
     #[test]
-    fn dust_fragments_match_godot_across_departure_and_arrival_clocks() {
+    fn dust_fragments_match_reference_across_departure_and_arrival_clocks() {
         let cell = [11., 24.];
         let pane = super::Pane::fixture([20., 10., 600., 400.], [32., 48.], cell, [576., 350.]);
         let cells: Vec<_> = (0..40).map(|col| super::scatter::Cell::new(col, 0, 1)).collect();
@@ -3701,11 +3729,11 @@ mod cut_tests {
     }
 
     #[test]
-    fn dense_text_fly_ratio_matrix_and_dust_budget_match_godot() {
+    fn dense_text_fly_ratio_matrix_and_dust_budget_match_reference() {
         use super::{Clock, Pane, Scatter, scatter, vertices};
 
-        // Mirrors dust_transition_smoke.gd: 45 dense lines (> DENSE_COUNT = 1200)
-        // across [0.0, 0.1, 0.2, 1.0] fly ratios.
+        // 45 dense lines (> DENSE_COUNT = 1200) across [0.0, 0.1, 0.2, 1.0] fly
+        // ratios.
         let cell = [10., 20.];
         let pane = Pane::fixture([20., 10., 600., 960.], [32., 48.], cell, [560., 910.]);
         let mut cells = Vec::with_capacity(45 * 55);
@@ -3982,8 +4010,7 @@ mod cut_tests {
 
     #[test]
     fn a_session_switch_retires_each_kind_of_interrupted_layer() {
-        // Same-kind interruptions only: a tab switch frees the whole flight
-        // (`Desktop::select`, Godot's `_clear_switch_visuals`).
+        // Same-kind interruptions only: a tab switch frees the whole flight.
         use super::{Arrival, Departing, Glyphs, LandingOutlines, Retiring, graph::diagram::TransitionSnapshot, landing, scatter};
         use std::{rc::Rc, time::Duration};
 
@@ -4218,10 +4245,10 @@ mod cut_tests {
         }
     }
 
-    /// Mirrors `scatter_interruption_smoke.gd`'s mid/late arrival interruption
-    /// invariants: `Clock::Retire` preserves the mirrored right-side path and
-    /// displayed flight pose, and subsequent rapid switches keep the existing
-    /// retirement clock (`started`) without restarting it until landing clears.
+    /// 's mid/late arrival interruption invariants: `Clock::Retire` preserves
+    /// the mirrored right-side path and displayed flight pose, and subsequent
+    /// rapid switches keep the existing retirement clock (`started`) without
+    /// restarting it until landing clears.
     #[test]
     fn interrupted_arrival_keeps_right_side_path_phase_and_retire_clock_across_rapid_switches() {
         use super::{Arrival, Clock, Glyphs, Retiring, graph::diagram::TransitionSnapshot, landing, scatter};
@@ -4425,6 +4452,7 @@ mod world_flight_tests {
 
     fn flight() -> Flight {
         Flight {
+            server: false,
             mode: Mode::FlyAwayAndIn, scratch: Default::default(), departure: Some(departing()), arrival: Some(arrival()), retiring: Vec::new(),
             side: 1., capture: false, captured_arrivals: 0, painted: Vec::new(), requested: Instant::now(), destination: Default::default(), started: None,
             camera: None, cut: false, world: None,
@@ -4448,12 +4476,12 @@ mod world_flight_tests {
         assert_eq!(flight.arrival.as_ref().unwrap().wall, Some(to));
     }
 
-    /// Mirrors `scatter_camera_flight_smoke.gd` for the default 2.1 s
-    /// `FlyAwayAndIn` session flight: departure/arrival stay world-anchored,
-    /// `CameraMotion::retarget_remaining` keeps the landing deadline, arrival
-    /// `fly = 1 - arrive(t)` tracks `remaining / scatter::ARRIVAL`, camera speed
-    /// falls monotonically across `[0.25, 0.1, 0.025]` s remaining while the live
-    /// wall stays hidden, and both camera and scatter land together at `2.1` s.
+    /// For the default 2.1 s `FlyAwayAndIn` session flight: departure/arrival
+    /// stay world-anchored, `CameraMotion::retarget_remaining` keeps the landing
+    /// deadline, arrival `fly = 1 - arrive(t)` tracks `remaining /
+    /// scatter::ARRIVAL`, camera speed falls monotonically across `[0.25, 0.1,
+    /// 0.025]` s remaining while the live wall stays hidden, and both camera and
+    /// scatter land together at `2.1` s.
     #[test]
     fn fly_away_and_in_arrival_phase_and_world_anchors_align_with_camera_motion_landing_and_retarget() {
         use graffitty_scene_core::camera_motion::CameraMotion;
@@ -5338,7 +5366,7 @@ mod chrome_tests {
         let regions = chrome_regions(&[(1, pane)], None, &[], [0., 40.], 1.);
         // A received queue indicator sits at the input socket on the pane's left edge
         // ([100, 200] canvas -> [100, 240] window), painting a r=4 disc and outer r=7
-        // ring strictly inside Pane.source's 12px chrome margin even when port_alpha == 0.
+        // ring strictly inside Pane.source's 12px chrome margin.
         let disc_quad = [100. - 4., 240. - 4., 8., 8.];
         let ring_quad = [100. - 7., 240. - 7., 14., 14.];
         assert_eq!(chrome_group(disc_quad, false, &[], world, &regions), Some(0), "without exclusion, indicator disc leaks into pane crop");
@@ -5356,7 +5384,7 @@ mod chrome_tests {
         use super::{Mode, landing, landing_sheet, live_scale};
         use crate::tab_transition;
         // 1. Default Fly Away (Flat 2D & Flat 3D): hidden during the 80 ms delay,
-        //    then zooms 0.5 -> 1.0 and fades 0 -> 1 on Godot's 0.42 s TabDepthMotion.
+        //    then zooms 0.5 -> 1.0 and fades 0 -> 1 on 0.42 s TabDepthMotion.
         let delay = 0.08_f32;
         assert!((landing(Mode::FlyAway) - (delay + tab_transition::DURATION)).abs() < 1e-6);
         let arrive_at = |t: f32| ((t - delay) / tab_transition::DURATION).clamp(0., 1.);
@@ -5385,7 +5413,7 @@ mod chrome_tests {
     }
 
     #[test]
-    fn fly_away_and_in_retiring_arrival_graph_fades_on_godot_curve() {
+    fn fly_away_and_in_retiring_arrival_graph_fades_on_reference_curve() {
         use graffitty_scene_core::{scatter_motion::DEPARTURE, transition_fade::arrival_progress};
         let center = [640., 360.];
         // Continuous handoff at elapsed = 0: no pop from the arriving sharp_graph.
@@ -5477,10 +5505,10 @@ mod chrome_tests {
         }
     }
 
-    /// Mirrors `scatter_status_quality_smoke.gd`'s scale-compensation &
-    /// high-DPI crop bounds invariants: a 2.5× scale-compensated status strip
-    /// keeps its logical anchor, exact `backing`-scaled device crop, and 1:1
-    /// aligned rect across 1× and 2× display densities without double scaling.
+    /// 's scale-compensation & high-DPI crop bounds invariants: a 2.5×
+    /// scale-compensated status strip keeps its logical anchor, exact
+    /// `backing`-scaled device crop, and 1:1 aligned rect across 1× and 2×
+    /// display densities without double scaling.
     #[test]
     fn compensated_strip_crop_avoids_double_scaling_across_display_densities() {
         let strip = [40., 60., 288., 32.];
@@ -5510,10 +5538,10 @@ mod chrome_tests {
         }
     }
 
-    /// Mirrors `scatter_residual_smoke.gd`'s chrome-layer separation: while
-    /// pane backings remain stationary at `progress = 0.0`, every terminal
-    /// foreground primitive (`Sprite`, `Shape`, `Surface`, projected ink) is
-    /// excluded from chrome so no duplicate text stays on the sheet.
+    /// 's chrome-layer separation: while pane backings remain stationary at
+    /// `progress = 0.0`, every terminal foreground primitive (`Sprite`,
+    /// `Shape`, `Surface`, projected ink) is excluded from chrome so no
+    /// duplicate text stays on the sheet.
     #[test]
     fn stationary_chrome_excludes_all_terminal_foreground_while_backings_stay_at_rest() {
         let world = [0., 40., 1280., 760.];
@@ -5544,8 +5572,8 @@ mod chrome_tests {
     }
 }
 
-/// `cell_shatter.gdshader`'s dust branch for any `flight` clock (departure,
-/// arrival, or interrupted retirement).
+/// `cell_shatter`'s dust branch for any `flight` clock (departure, arrival,
+/// or interrupted retirement).
 fn dust_corners_for_flight(camera: &scatter::Camera, piece: &scatter::Piece, flight: f32, side: f32) -> ([[f32; 3]; 4], f32) {
     let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -6186,7 +6214,7 @@ mod render {
         }
 
         #[test]
-        fn arrival_depth_blur_matches_godot_edge_width_across_scales_and_ratios() {
+        fn arrival_depth_blur_matches_reference_edge_width_across_scales_and_ratios() {
             let Some(device) = metal::Device::system_default() else { return };
             let queue = device.new_command_queue();
             let (w, h) = (256usize, 64usize);
@@ -6245,11 +6273,11 @@ mod render {
 
         /// `zoom_ink` on a sheet inside a poisoned capture: whatever lies beside the
         /// sheet never reaches the output, nothing draws beside the zoomed sheet,
-        /// and every pixel stays within Godot's tie bounds. [20, 10] is the anchor
-        /// whose samples and taps land exactly on the sheet edge; exact parity is
-        /// not claimed for those ties, only the bound.
+        /// and every pixel stays within the tie bounds. [20, 10] is the anchor whose
+        /// samples and taps land exactly on the sheet edge; exact parity is not
+        /// claimed for those ties, only the bound.
         #[test]
-        fn arrival_zoom_ignores_poison_beside_the_sheet_within_godot_tie_bounds() {
+        fn arrival_zoom_ignores_poison_beside_the_sheet_within_reference_tie_bounds() {
             const SHEET: [usize; 4] = [40, 24, 128, 48];
             const CAPTURE: [usize; 2] = [192, 96];
             const TIE: f32 = 1e-2;
@@ -6257,13 +6285,13 @@ mod render {
             const RED: usize = 2;
             const ALPHA: usize = 3;
             const LIMIT: f32 = 3.0;
-        /// Godot's panel reference (`tab_scatter_2d.gdshader`, zero-padded, inclusive
-        /// bounds) with every geometric tie - a sample or tap within `TIE` of the panel
-        /// edge - decided one way: `include` reads the edge texel, otherwise zero (a
-        /// tied pixel stays transparent). Ink is never negative, so whichever way a GPU
-        /// rounds each tie, its result lies between the two. Also returns the tie count
-        /// and the smallest distance of an untied sample or tap from the edge.
-        fn godot_tie_bound(panel: &[f32], [w, h]: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> (Vec<f32>, usize, f32) {
+        /// The panel reference with every geometric tie - a sample or tap within `TIE`
+        /// of the panel edge - decided one way: `include` reads the edge texel,
+        /// otherwise zero (a tied pixel stays transparent). Ink is never negative, so
+        /// whichever way a GPU rounds each tie, its result lies between the two. Also
+        /// returns the tie count and the smallest distance of an untied sample or tap
+        /// from the edge.
+        fn reference_tie_bound(panel: &[f32], [w, h]: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> (Vec<f32>, usize, f32) {
             use graffitty_scene_core::depth_blur::{depth_blur_active, depth_blur_mix, GAUSSIAN_5_WEIGHTS};
             let (wf, hf) = (w as f32, h as f32);
             let edge_distance = |x: f32, y: f32| x.abs().min((x - wf).abs()).min(y.abs()).min((y - hf).abs());
@@ -6349,10 +6377,10 @@ mod render {
                         let case = format!("center={center:?} ratio={ratio} blur={blur}");
                         let (a, b) = (run(&bright, center, ratio, blur), run(&dark, center, ratio, blur));
                         assert!(a == b, "{case}: capture texels beside the sheet reached the output");
-                        let (ink_lo, ties, untied) = godot_tie_bound(&ink_panel, [w, h], panel_region, blur, false);
-                        let (ink_hi, ..) = godot_tie_bound(&ink_panel, [w, h], panel_region, blur, true);
-                        let (alpha_lo, ..) = godot_tie_bound(&alpha_panel, [w, h], panel_region, blur, false);
-                        let (alpha_hi, ..) = godot_tie_bound(&alpha_panel, [w, h], panel_region, blur, true);
+                        let (ink_lo, ties, untied) = reference_tie_bound(&ink_panel, [w, h], panel_region, blur, false);
+                        let (ink_hi, ..) = reference_tie_bound(&ink_panel, [w, h], panel_region, blur, true);
+                        let (alpha_lo, ..) = reference_tie_bound(&alpha_panel, [w, h], panel_region, blur, false);
+                        let (alpha_hi, ..) = reference_tie_bound(&alpha_panel, [w, h], panel_region, blur, true);
                         // Ties and non-ties stay apart by far more than GPU interpolation error.
                         assert!(untied > 5.0 * TIE, "{case}: an untied tap sits {untied} texel from the edge");
                         if ties > 0 {
@@ -6594,10 +6622,10 @@ mod render {
             }
         }
 
-        /// Mirrors `scatter_color_smoke.gd` on Metal: 16×16 dense grid capped to
-        /// 12 multiline blocks preserves coloured, dim (`α = 0.45`) and
-        /// antialiased ink across 3D departure, 3D arrival (both `linear=false`
-        /// and `linear=true`), and 2D arrival handoff (`render::zoom`).
+        /// On Metal: 16×16 dense grid capped to 12 multiline blocks preserves
+        /// coloured, dim (`α = 0.45`) and antialiased ink across 3D departure,
+        /// 3D arrival (both `linear=false` and `linear=true`), and 2D arrival
+        /// handoff (`render::zoom`).
         #[test]
         fn colored_dim_antialiased_ink_matches_live_on_3d_departure_arrival_and_2d_handoff() {
             let Some(device) = metal::Device::system_default() else { return };
@@ -6676,10 +6704,10 @@ mod render {
             }
         }
 
-        /// Mirrors `scatter_depth_smoke.gd` Part B on Metal: 3D prism volume
-        /// matches flat quads at rest and landing, shades tumbling side faces
-        /// (`0.55`), blocks adjacent red neighbour leaks, and clips behind the
-        /// near plane while still fully opaque (`flight = 0.79`).
+        /// Part B on Metal: 3D prism volume matches flat quads at rest and
+        /// landing, shades tumbling side faces (`0.55`), blocks adjacent red
+        /// neighbour leaks, and clips behind the near plane while still fully
+        /// opaque (`flight = 0.79`).
         #[test]
         fn letter_prism_shades_sides_clamps_neighbors_and_clips_past_eye() {
             let Some(device) = metal::Device::system_default() else { return };
@@ -6748,10 +6776,9 @@ mod render {
             assert_eq!(flat, landed, "landing removes extra faces without changing text");
         }
 
-        /// Mirrors `scatter_residual_smoke.gd`'s glyph-layer check on Metal:
-        /// magenta departure text renders intact at `Clock::Departure(0.)`
-        /// (> 100 magenta pixels) and leaves zero magenta or alpha pixels at
-        /// `Clock::Departure(1.)`.
+        /// 's glyph-layer check on Metal: magenta departure text renders
+        /// intact at `Clock::Departure(0.)` (> 100 magenta pixels) and
+        /// leaves zero magenta or alpha pixels at `Clock::Departure(1.)`.
         #[test]
         fn magenta_departure_renders_at_rest_and_leaves_zero_residual_ink_at_one() {
             let Some(device) = metal::Device::system_default() else { return };
@@ -6790,12 +6817,11 @@ mod render {
             assert_eq!(end.chunks_exact(4).filter(|p| p[3] > 0).count(), 0, "zero residual alpha");
         }
 
-        /// Mirrors `scatter_visibility_smoke.gd` Part 1 on Metal: production
-        /// `Scatter::build` + `vertices(..., Clock::Departure(phase))` flies
-        /// first-cohort green ink in front of a closer opaque red backing at
-        /// `phase ∈ [0.3, 0.15]` (`> 100` green pixels) and restores resting
-        /// stacking behind it at `phase == 0.0` (both initially and after return),
-        /// in either submission order.
+        /// Part 1 on Metal: production `Scatter::build` + `vertices(...,
+        /// Clock::Departure(phase))` flies first-cohort green ink in front of a
+        /// closer opaque red backing at `phase ∈ [0.3, 0.15]` (`> 100` green
+        /// pixels) and restores resting stacking behind it at `phase == 0.0` (both
+        /// initially and after return), in either submission order.
         #[test]
         fn flying_cohort_clears_closer_backing_and_restores_stacking_at_zero() {
             let Some(device) = metal::Device::system_default() else { return };
@@ -6859,9 +6885,9 @@ mod render {
             }
         }
 
-        /// Mirrors `scatter_visibility_smoke.gd` Part 3 on Metal: translucent
-        /// (`α = 0.5`) premultiplied ink in the last release cohort renders
-        /// identically across rest (`Clock::Departure(0.0)`), flight start
+        /// Part 3 on Metal: translucent (`α = 0.5`) premultiplied ink in the
+        /// last release cohort renders identically across rest
+        /// (`Clock::Departure(0.0)`), flight start
         /// (`Clock::Departure(0.0005)`), and 2D handoff (`render::zoom`), with
         /// max RGB and alpha error `< 0.03`.
         #[test]
@@ -6954,7 +6980,7 @@ mod flight_lens_tests {
     }
 
     #[test]
-    fn departing_ink_follows_godots_envelope_and_stays_sharp_at_rest() {
+    fn departing_ink_follows_references_envelope_and_stays_sharp_at_rest() {
         let lens = Some(FlightLens { radius: 8., depth_range: 0.05 });
         let rest = scatter_ink_lens(lens, Clock::Departure(0.)).unwrap();
         assert_eq!((rest.depth_range, rest.minimum), (0.05, 0.), "phase zero keeps the captured lens");

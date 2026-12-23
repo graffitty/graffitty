@@ -26,6 +26,8 @@ export interface ServerInfo {
   platform: string;
   /** Saved in the client's connections, so it can be reordered. */
   saved: boolean;
+  /** `null` until it is connected and has sent a sample. */
+  system_usage: SystemUsage | null;
   sessions: SessionInfo[];
 }
 
@@ -113,6 +115,28 @@ export interface ResourceSample {
     session_id: string; session: string; queued: number; queued_label: string; detail: string;
   } | Record<string, never>;
 }
+
+/**
+ * What a server's whole computer uses, every program included. What Graffitty's
+ * own panes use is in `resources()` and `paneResources()`. `null`: that computer
+ * does not tell. `[system_usage] refresh_seconds` in its `server.toml` sets how
+ * often this changes.
+ */
+export interface SystemUsage {
+  /** 100 is every core busy. */
+  system_cpu_percent: number | null;
+  /** The average over all GPUs. */
+  system_gpu_percent: number | null;
+  /** Bytes. */
+  system_memory_used: number | null;
+  system_memory_total: number | null;
+  /** `null` without a battery. */
+  system_battery_percent: number | null;
+  system_ac_power: boolean | null;
+}
+
+/** The computer whose session this window shows; `null` before its first sample. `sessions()` has every server's. Live. */
+export function systemUsage(): SystemUsage | null;
 
 /** Resource samples for the focused pane, as the Pane Status window shows them. Live. */
 export function resources(): ResourceSample | null;
@@ -217,7 +241,7 @@ export function session(): { id: string; name: string; platform: string; server:
 
 /**
  * The window's effects profile, the names it can switch to, and the effects the
- * user switched off with `ToggleEffect` (names from graffitty/effects.gd, such as
+ * user switched off with `ToggleEffect` (effect names, such as
  * `camera.zoom`, `camera.tilt`, `pane_zoom`). Live.
  */
 export function effects(): { profile: string; profiles: { name: string; label: string }[]; disabled: string[] } | null;

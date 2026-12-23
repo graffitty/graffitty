@@ -394,10 +394,9 @@ const FRESH_QUIET: u32 = 2;
 const FRESH_BY_MS: f64 = 1300.;
 /// Frames watched after the fresh key.
 const FRESH_WATCH_FRAMES: u32 = 6;
-/// `TypingToggle`'s Cmd+B, on the typing clock from the key (`TypingClock`;
-/// Godot's DOCK_SLIDE_TYPE_LEAD_MS). Sent before the first frame drawn once
-/// the clock has reached it, so slow frames never send it early in camera
-/// time.
+/// `TypingToggle`'s Cmd+B, on the typing clock from the key. Sent before
+/// the first frame drawn once the clock has reached it, so slow frames
+/// never send it early in camera time.
 const TYPING_LEAD_MS: f64 = 120.;
 /// How long each typing phase records from the key on the typing clock: the
 /// lead, then 1.5 s. Every phase then covers the same camera time however

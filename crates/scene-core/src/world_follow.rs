@@ -201,7 +201,7 @@ fn limit_pan(side: Vec2, limit: f32) -> Vec2 {
     if length > 0. { side * (soft_limit(length, limit) / length) } else { side }
 }
 
-/// Godot supplies the fully framed terminal eye in world units. Recover
+/// Graffitty supplies the fully framed terminal eye in world units. Recover
 /// its zoom and pan relative to the authored place before limiting scenery.
 pub fn scenery_eye(rest: Vec3, forward: Vec3, terminal: Vec3, distance: f32) -> Vec3 {
     let distance = distance.max(1e-3);

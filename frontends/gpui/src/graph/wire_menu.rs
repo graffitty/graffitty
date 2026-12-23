@@ -6,8 +6,7 @@ impl Desktop {
         self.remove_wires(std::slice::from_ref(edge))
     }
 
-    /// Disconnect wires and drop their reroute routes, as Godot erases a
-    /// removed wire's route and prunes reroutes no route uses.
+    /// Disconnect wires and drop their reroute routes.
     pub(super) fn remove_wires(&mut self, edges: &[Edge]) -> Result<()> {
         self.disconnect_wires(edges)?;
         let Some(tab) = self.tab else { return Ok(()) };
@@ -53,7 +52,7 @@ impl Desktop {
                         ui.inspect_wire(key);
                         Ok(())
                     }
-                    // One undo step, as in Godot.
+                    // One undo step.
                     "Remove connection" => ui.graph_step(cx, |ui| ui.remove_wire(&edge)),
                     _ if (label == "Pause connection") != edge.muted => ui.graph_step(cx, |ui| ui.toggle_edge_mute(&edge)),
                     _ => Ok(()),
@@ -110,7 +109,7 @@ impl Desktop {
     }
 }
 
-/// A connection waiting for Godot's port menu on a compact node.
+/// A connection waiting for the port menu on a compact node.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PortChoice {
     pub(crate) at: Point<Pixels>,
@@ -210,7 +209,7 @@ impl Desktop {
         }
     }
 
-    /// Godot's `_choose_port` menu: the compact node's ports by name.
+    /// `_choose_port` menu: the compact node's ports by name.
     /// AgentGraphOverlay._choose_port: a PopupChrome menu of the ports.
     pub(crate) fn port_overlay(&self, _win: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let choice = self.graph.port_choice.as_ref()?;
@@ -234,8 +233,8 @@ impl Desktop {
 
 type Selection = (u64, std::collections::BTreeSet<String>);
 
-/// Right-clicking a reroute outside the selection selects only it (Godot's
-/// `open_reroute_menu`); inside it, the whole selection stays.
+/// Right-clicking a reroute outside the selection selects only it; inside
+/// it, the whole selection stays.
 pub(super) fn menu_selection(current: Option<Selection>, tab: u64, id: &str) -> Selection {
     match current {
         Some((t, ids)) if t == tab && ids.contains(id) => (t, ids),

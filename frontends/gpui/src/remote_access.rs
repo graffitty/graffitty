@@ -1,12 +1,10 @@
-//! Remote Access Settings, as Godot's `RemoteAccessSettings.gd` builds it:
-//! sharing on/off, the listen address and port, temporary or manual
-//! password (length, show/copy/regenerate; new password and confirmation),
-//! and Telegram two-factor authentication.
+//! Remote Access Settings: sharing on/off, the listen address and port,
+//! temporary or manual password (length, show/copy/regenerate; new
+//! password and confirmation), and Telegram two-factor authentication.
 //!
 //! The local server owns the listener and authentication: `auth_settings`
 //! reads them, `auth_reload` applies them. The password verifier is built
-//! here, so only it reaches the server (`auth`), as in Godot.
-pub(crate) mod replay;
+//! here, so only it reaches the server (`auth`).
 use super::*;
 use crate::address_field::Field;
 use crate::servers::{Status, edit_field, line_edit};
@@ -15,7 +13,7 @@ use std::{cell::Cell, rc::Rc};
 
 /// RemoteAccessSettings' temporary password lengths.
 const LENGTHS: [usize; 3] = [6, 8, 10];
-/// The Telegram credential name Godot starts with.
+/// The Telegram credential name Graffitty starts with.
 const DEFAULT_PROFILE: &str = "graffitty-2fa";
 
 #[derive(Default)]
@@ -108,6 +106,7 @@ impl Desktop {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     focus.focus(window, cx);
+                    crate::dock::keep_dialog_size(window);
                     Settings::new(owner, focus)
                 })
             },
@@ -562,7 +561,7 @@ impl Settings {
             .when(!enabled, |el| el.opacity(0.5))
     }
 
-    /// A choice of buttons (Godot's OptionButton), the chosen one in the accent.
+    /// A choice of buttons, the chosen one in the accent.
     fn choice<T: Copy + PartialEq + 'static>(&self, id: &'static str, options: Vec<(T, String)>, chosen: T, enabled: bool, choose: fn(&mut Self, T), cx: &mut Context<Self>) -> Div {
         div().flex().gap(px(6.)).children(options.into_iter().enumerate().map(|(index, (value, label))| {
             button((id, index), label, value == chosen, enabled).when(enabled, |b| {

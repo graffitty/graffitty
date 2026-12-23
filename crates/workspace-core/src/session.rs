@@ -13,12 +13,31 @@ impl fmt::Display for SessionId {
     }
 }
 
+/// Terminals one server holds, in attached and detached sessions together.
+/// Only stops a program that opens terminals without end. The operating system
+/// has its own limit, which people can raise: 511 on macOS, 4096 on Linux.
+pub const MAX_TERMINALS_PER_SERVER: usize = 65_536;
+
+/// Every terminal of a server may have a tab of its own in one session.
+pub const MAX_TABS_PER_SESSION: usize = MAX_TERMINALS_PER_SERVER;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     pub id: SessionId,
     /// None means tmux's numeric default name, displayed as just `$id` in the UI.
     pub name: Option<String>,
+    /// The saved session a checkpoint restore made this one from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// One saved session: its checkpoint's file name and its place in that file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub checkpoint: String,
+    pub window: usize,
 }
 
 impl Session {
@@ -83,6 +102,7 @@ impl Sessions {
         let session = Session {
             id,
             name: name.map(str::to_owned),
+            origin: None,
         };
         if self.name_exists(&session.target_name(), None) {
             return Err(SessionError::DuplicateName(session.target_name()));
@@ -104,6 +124,11 @@ impl Sessions {
             return Err(SessionError::DuplicateName(target));
         }
         self.entries.get_mut(&id).unwrap().name = name.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_origin(&mut self, id: SessionId, origin: Origin) -> Result<(), SessionError> {
+        self.entries.get_mut(&id).ok_or_else(|| SessionError::NotFound(id.to_string()))?.origin = Some(origin);
         Ok(())
     }
 

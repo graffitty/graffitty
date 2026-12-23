@@ -1,8 +1,7 @@
 //! Flat 3D: the laid-out workspace on a wall the camera leans toward the
 //! cursor, bent into a saddle + typing ripple/splash wave, with dock-slide
 //! camera parallax, switch lens blending, and a 4-level separable Gaussian DoF
-//! pyramid (matching Godot's `TerminalWorld.gd`, `TerminalBlur.gd`,
-//! `TerminalEffects.gd`, and `terminal_sheet_common.gdshaderinc`).
+//! pyramid.
 use super::*;
 use graffitty_client_config::config::EffectShape;
 use graffitty_scene_core::{
@@ -30,7 +29,7 @@ pub(crate) fn clear_wgpu_cache() {
     wgpu_pass::clear_cache();
 }
 
-/// Godot's Camera3D near plane.
+/// The Camera3D near plane.
 pub(super) const NEAR: f32 = 0.05;
 /// TerminalWorld._update_terminal_lens: terminal_effects.blur_limit.
 const BLUR_LIMIT: f32 = 24.;
@@ -494,6 +493,50 @@ struct LensTransition {
     from_focus: f32,
     from_zoom: f32,
     from_optics: [f32; 3],
+    /// The wall pose eases too (`PoseCarry`): focus and zoom are measured on
+    /// it each frame instead of held from the departing one.
+    follows_pose: bool,
+}
+
+/// A tab switch keeps the wall pose on screen, the typing lean included, and
+/// eases it to the arriving tab's over the camera glide's clock.
+#[derive(Clone, Copy, Debug)]
+struct PoseCarry {
+    from: WallPose,
+    elapsed: f32,
+    duration: f32,
+    last: Instant,
+}
+
+impl PoseCarry {
+    fn blend(&self, to: WallPose, lean: impl Fn(Vec2) -> Frame) -> WallPose {
+        let from = self.from;
+        if self.elapsed <= 0. {
+            return from;
+        }
+        let w = graffitty_scene_core::transition_fade::phase_f32((self.elapsed / self.duration).clamp(0., 1.));
+        let mix = |a: f32, b: f32| a + (b - a) * w;
+        let tilt = from.tilt.lerp(to.tilt, w);
+        let frame = (from.frame.is_some() || to.frame.is_some()).then(|| {
+            let a = from.frame.unwrap_or_else(|| lean(from.tilt));
+            let b = to.frame.unwrap_or_else(|| lean(to.tilt));
+            Frame {
+                transform: graffitty_scene_core::Pose {
+                    translation: a.transform.translation.lerp(b.transform.translation, w),
+                    rotation: a.transform.rotation.slerp(b.transform.rotation, w),
+                },
+                rect: std::array::from_fn(|i| mix(a.rect[i], b.rect[i])),
+            }
+        });
+        WallPose {
+            tilt,
+            frame,
+            curvature: mix(from.curvature, to.curvature),
+            zoom: mix(from.zoom, to.zoom),
+            offset: from.offset.lerp(to.offset, w),
+            focus: from.focus.lerp(to.focus, w),
+        }
+    }
 }
 
 /// Flat 3D wall pose frozen alongside optics during a session switch bind wait.
@@ -520,7 +563,7 @@ impl Default for WallPose {
     }
 }
 
-/// Full Flat 3D lens state (`TerminalWorld.gd` switch lens blend + `LensFade`).
+/// Full Flat 3D lens state.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct LensState {
     fade: LensFade,
@@ -529,9 +572,46 @@ pub(super) struct LensState {
     transition: Option<LensTransition>,
     frozen_bind: Option<ResolvedLens>,
     frozen_pose: Option<WallPose>,
+    carry: Option<PoseCarry>,
 }
 
 impl LensState {
+    /// Leave from the wall pose on screen, for `duration` seconds.
+    pub(super) fn carry_pose(&mut self, now: Instant, duration: f32) {
+        self.carry = Some(PoseCarry { from: self.pose, elapsed: 0., duration: duration.max(0.05), last: now });
+        if let Some(transition) = &mut self.transition {
+            transition.follows_pose = true;
+        }
+    }
+
+    pub(super) fn drop_carry(&mut self) {
+        self.carry = None;
+    }
+
+    /// One frame of the carried pose; `held` while the switch waits for the
+    /// arriving panes. False once it has landed.
+    pub(super) fn advance_carry(&mut self, now: Instant, held: bool) -> bool {
+        let Some(carry) = &mut self.carry else { return false };
+        if !held {
+            carry.elapsed += now.saturating_duration_since(carry.last).as_secs_f32();
+        }
+        carry.last = now;
+        if carry.elapsed >= carry.duration {
+            self.carry = None;
+        }
+        self.carry.is_some()
+    }
+
+    /// The lean drawn when the camera's own is `live`.
+    pub(super) fn carried_tilt(&self, live: Vec2) -> Vec2 {
+        self.carried(WallPose { tilt: live, ..Default::default() }, |tilt| lean_frame_shifted(Vec2::ONE, tilt, Vec2::ZERO)).tilt
+    }
+
+    /// The pose drawn when the camera's own is `live`.
+    fn carried(&self, live: WallPose, lean: impl Fn(Vec2) -> Frame) -> WallPose {
+        self.carry.map_or(live, |carry| carry.blend(live, lean))
+    }
+
     pub(super) fn resolved(&self) -> ResolvedLens {
         self.resolved
     }
@@ -544,6 +624,11 @@ impl LensState {
     /// `depth_range` (unlike `active`, which also covers `LensFade`).
     pub(super) fn transitioning(&self) -> bool {
         self.transition.is_some()
+    }
+
+    /// The blend measures focus on the pose drawn, not on the departing one.
+    pub(super) fn follows_pose(&self) -> bool {
+        self.transition.is_some_and(|transition| transition.follows_pose)
     }
 
     /// Preview the lens optics after `finish_session_bind` has run for `elapsed`
@@ -574,7 +659,7 @@ impl LensState {
         (resolved, preview.transitioning())
     }
 
-    /// Snapshot current optics on a non-instant tab switch (`TerminalWorld.gd:2459-2464`).
+    /// Snapshot current optics on a non-instant tab switch.
     pub(super) fn begin_tab_switch(&mut self, now: Instant, duration: f32) {
         if self.resolved.blur_radius <= 1e-4 && self.resolved.defocus_weight <= 1e-4 {
             return;
@@ -585,18 +670,20 @@ impl LensState {
             from_focus: self.resolved.focus_depth,
             from_zoom: self.resolved.lens_zoom,
             from_optics: [self.resolved.blur_radius, self.resolved.depth_range, self.resolved.defocus_weight],
+            follows_pose: false,
         });
     }
 
     /// Snapshot & freeze live lens and 3D wall pose while waiting for a session
-    /// switch bind (`TerminalWorld.gd:2326-2344`).
+    /// switch bind.
     pub(super) fn begin_session_bind(&mut self) {
         self.frozen_bind = Some(self.resolved);
         self.frozen_pose = Some(self.pose);
         self.transition = None;
+        self.carry = None;
     }
 
-    /// Release bind freeze and start arriving switch lens blend (`TerminalWorld.gd:2363-2375`).
+    /// Release bind freeze and start arriving switch lens blend.
     pub(super) fn finish_session_bind(&mut self, now: Instant, duration: f32) {
         self.frozen_pose = None;
         let Some(captured) = self.frozen_bind.take() else {
@@ -613,6 +700,7 @@ impl LensState {
             from_focus: captured.focus_depth,
             from_zoom: captured.lens_zoom,
             from_optics: [0., captured.depth_range, captured.defocus_weight],
+            follows_pose: false,
         });
     }
 
@@ -657,7 +745,7 @@ impl LensState {
             return frozen;
         }
         let fade = self.fade.step(moving, now);
-        // TerminalWorld.gd:2851-2852: suppress live aperture during session flight.
+        // TerminalWorld: suppress live aperture during session flight.
         let cur_blur = if session_flight_active { 0. } else { live_blur * fade };
         let cur_defocus = if session_flight_active { 0. } else { live_defocus_weight * fade };
         let cur_optics = [cur_blur, live_depth_range.max(MIN_DEPTH_RANGE), cur_defocus];
@@ -665,8 +753,11 @@ impl LensState {
         let resolved = if let Some(tr) = self.transition {
             let p = (now.saturating_duration_since(tr.started).as_secs_f32() / tr.duration).clamp(0., 1.);
             let smooth = p * p * (3. - 2. * p);
-            let focus_depth = transition_focus_depth(tr.from_focus, live_focus_depth, p);
-            let lens_zoom = tr.from_zoom + (live_zoom - tr.from_zoom) * smooth;
+            let (focus_depth, lens_zoom) = if tr.follows_pose {
+                (live_focus_depth, live_zoom)
+            } else {
+                (transition_focus_depth(tr.from_focus, live_focus_depth, p), tr.from_zoom + (live_zoom - tr.from_zoom) * smooth)
+            };
             let [blur_radius, depth_range, defocus_weight] = blend_lens(tr.from_optics, cur_optics, smooth);
             if p >= 1. {
                 self.transition = None;
@@ -693,7 +784,7 @@ impl Desktop {
     }
 
     /// The saddle bend now, radians. Effects.frame: only the active state
-    /// bends, and only a saddle (flat.conf's typing 1.5°); Godot's floating
+    /// bends, and only a saddle (flat.conf's typing 1.5°); the floating
     /// world flattens it in overview.
     pub(super) fn flat_curvature(&self) -> f32 {
         if !self.terminal_world().has_3d_wall() || self.framing == framing::FrameMode::Overview {
@@ -716,18 +807,7 @@ impl Desktop {
             self.flat_lens.resolve_pose(WallPose::default(), inputs.session_active);
             return Wall::default();
         };
-        let curvature = self.adaptive.fitted_curvature(self.flat_curvature());
-        let pose = self.flat_lens.resolve_pose(
-            WallPose {
-                tilt: camera.tilt,
-                frame: camera.frame,
-                curvature,
-                zoom: camera.zoom,
-                offset: camera.offset,
-                focus: camera.focus,
-            },
-            inputs.session_active,
-        );
+        let pose = self.flat_lens.resolve_pose(camera.pose, inputs.session_active);
         let effects_cfg = self.settings.settings.effects.as_ref();
         let sheet = effects_cfg.and_then(|e| e.sheet.as_ref());
         let has_wave = wave.is_some_and(|w| w.amplitude != 0. || w.count > 0);
@@ -821,6 +901,21 @@ impl Desktop {
         )
     }
 
+    /// Where the 3D wall stands this frame: the typing camera's pose, or on
+    /// its way there from the tab just left.
+    pub(super) fn wall_pose(&self, size: Vec2, dock_shift: Vec2) -> WallPose {
+        let camera = &self.adaptive;
+        let (zoom, offset) = (camera.zoom(), camera.offset());
+        self.flat_lens.carried(WallPose {
+            tilt: camera.tilt(),
+            frame: camera.wall_frame(size, dock_shift),
+            curvature: camera.fitted_curvature(self.flat_curvature()),
+            zoom,
+            offset,
+            focus: (camera.focus() - Vec2::Y * self.tab_bar_height()) * zoom + offset,
+        }, |tilt| lean_frame_shifted(size, tilt, dock_shift))
+    }
+
     /// This frame's live lens optics and, in 3D worlds, the wall camera.
     fn wall_inputs(&self, window: &Window, dock_shift: Vec2) -> (LensInputs, Option<WallCamera>) {
         let now = crate::session_transition::frame_instant();
@@ -834,7 +929,6 @@ impl Desktop {
             return (inputs, None);
         }
         let vp = window.viewport_size();
-        let tab_bar = self.tab_bar_height();
         let size = Vec2::new(f32::from(vp.width), (f32::from(vp.height) - self.chrome_height()).max(1.)).max(Vec2::ONE);
         let effects_cfg = self.settings.settings.effects.as_ref();
         let sheet = effects_cfg.and_then(|e| e.sheet.as_ref());
@@ -845,12 +939,9 @@ impl Desktop {
                 / window.scale_factor().max(1.)
         };
         let camera = &self.adaptive;
-        let zoom = camera.zoom();
-        let tilt = camera.tilt();
-        let offset = camera.offset();
-        let focus = (camera.focus() - Vec2::Y * tab_bar) * zoom + offset;
-        let wall_frame = camera.wall_frame(size, dock_shift);
-        let frame = wall_frame.unwrap_or_else(|| lean_frame_shifted(size, tilt, dock_shift));
+        let pose = self.wall_pose(size, dock_shift);
+        let WallPose { tilt, zoom, offset, focus, .. } = pose;
+        let frame = pose.frame.unwrap_or_else(|| lean_frame_shifted(size, tilt, dock_shift));
         let live_focus_depth = depth(&frame, wall_surface_point(size, focus, edge_margin)).max(0.051);
         let live_depth_range = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE]
             .map(|c| depth(&frame, wall_surface_point(size, offset + c * size * zoom, edge_margin)).max(0.051))
@@ -869,7 +960,7 @@ impl Desktop {
             defocus: camera.lens_weight(),
             zoom,
         };
-        (inputs, Some(WallCamera { edge_margin, tilt, zoom, offset, focus, frame: wall_frame }))
+        (inputs, Some(WallCamera { edge_margin, pose }))
     }
 }
 
@@ -903,11 +994,7 @@ impl LensInputs {
 /// The Flat 3D wall camera `flat_wall` reads alongside the lens.
 struct WallCamera {
     edge_margin: f32,
-    tilt: Vec2,
-    zoom: f32,
-    offset: Vec2,
-    focus: Vec2,
-    frame: Option<Frame>,
+    pose: WallPose,
 }
 
 pub(super) type Snapshot = Rc<SurfaceState>;
@@ -1099,9 +1186,9 @@ mod metal_pass {
                     let lh = (out_h >> (k + 1)).max(1) as f32;
                     let h_u = BlurPass {
                         region: prev_region,
-                        // TerminalBlur.gd: horizontal axis steps in destination
-                        // texels (`1 / lw` = `prev_region[2] / lw` source texels)
-                        // so each 2× downsample blurs isotropically (σ = 3,6,12,24).
+                        // TerminalBlur: horizontal axis steps in destination texels
+                        // (`1 / lw` = `prev_region[2] / lw` source texels) so each 2×
+                        // downsample blurs isotropically (σ = 3,6,12,24).
                         axis: [(prev_region[2] / lw).max(1.0), 0.0, 0.0, if k == 0 { 1.0 } else { 0.0 }],
                         target: [lw, lh, 0.0, 0.0],
                     };
@@ -1286,9 +1373,9 @@ mod tests {
         }
     }
 
-    /// Mirrors `zoom_raster_quality.gd`: sweeping Flat 3D zoom across
-    /// `[1.0, 2.0, 4.0, 6.0, 1.0]` on a 1600×1000 window preserves terminal
-    /// pointer coordinates within `< 2.0 px` for both flat rest and tilted/curved walls.
+    /// Sweeping Flat 3D zoom across `[1.0, 2.0, 4.0, 6.0, 1.0]` on a 1600×1000 window
+    /// preserves terminal pointer coordinates within `< 2.0 px` for both flat rest and
+    /// tilted/curved walls.
     #[test]
     fn zoom_sweep_1x_to_6x_preserves_pointer_coordinates_within_two_pixels() {
         let canvas = Vec2::new(1600., 966.);
@@ -1572,6 +1659,43 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_switch_leaves_from_the_lean_on_screen_and_lands_flat() {
+        let t0 = Instant::now();
+        let mut lens = LensState::default();
+        let tilt = Vec2::new(8f32.to_radians(), -4f32.to_radians());
+        let departing = WallPose {
+            tilt, frame: Some(lean_frame(SIZE, tilt)), curvature: 0.02,
+            zoom: 1.8, offset: Vec2::new(-80., -30.), focus: Vec2::new(640., 360.),
+        };
+        let active = lens.advance(t0, false, false, 25., 0.12, 8., 1., 1.8);
+        lens.resolve_pose(departing, false);
+        lens.begin_tab_switch(t0, SWITCH_LENS_DURATION);
+        lens.carry_pose(t0, 0.4);
+        let flat = WallPose::default();
+        let shown = |lens: &LensState| lens.carried(flat, |tilt| lean_frame(SIZE, tilt));
+
+        // The wait for the arriving panes keeps the pose, focus and zoom on screen.
+        let waited = t0 + Duration::from_millis(900);
+        assert!(lens.advance_carry(waited, true));
+        assert_eq!(shown(&lens), departing);
+        let first = lens.advance(t0, true, false, 25., 0.12, 0., 0., 1.8);
+        assert_eq!((first.focus_depth, first.lens_zoom), (active.focus_depth, 1.8));
+
+        // Then it eases without a jump, focus measured on the pose drawn.
+        let mut last = departing.tilt.length();
+        for frame in 1..24 {
+            assert!(lens.advance_carry(waited + Duration::from_millis(frame * 16), false));
+            let now = shown(&lens).tilt.length();
+            assert!(now <= last && last - now < departing.tilt.length() * 0.12, "{last} -> {now}");
+            last = now;
+        }
+        assert!(!lens.advance_carry(waited + Duration::from_millis(400), false));
+        assert_eq!(shown(&lens), flat);
+        let moving = lens.advance(t0 + Duration::from_millis(200), true, false, 12., 0.12, 0., 0., 1.);
+        assert_eq!((moving.focus_depth, moving.lens_zoom), (12., 1.));
+    }
+
+    #[test]
     fn preview_session_flight_resolves_destination_handoff_without_mutating_bind() {
         let t0 = Instant::now();
         let mut lens = LensState::default();
@@ -1666,11 +1790,10 @@ mod tests {
         assert_eq!(lens.resolve_pose(WallPose::default(), true), WallPose::default());
     }
 
-    /// Mirrors `session_capture_release_test.gd` (`test_a_stale_capture_releases_the_camera_before_any_ink_frame`
-    /// and `test_a_landing_without_a_surface_ends_the_session_effect`):
-    /// an idle window that resolves its pose before any ink/optics frame drops
-    /// both frozen pose and frozen optics, and cancelling a bind before a tab
-    /// switch leaves the tab switch blending cleanly without leaking the bind.
+    /// An idle window that resolves
+    /// its pose before any ink/optics frame drops both frozen pose and frozen optics, and
+    /// cancelling a bind before a tab switch leaves the tab switch blending cleanly without leaking
+    /// the bind.
     #[test]
     fn stale_session_bind_releases_through_pose_before_advance_and_tab_switch_does_not_leak() {
         let t0 = Instant::now();
@@ -1918,10 +2041,10 @@ mod tests {
         }
     }
 
-    /// Mirrors Godot `flat_3d_overview_fit_smoke.gd` at the GPUI `Wall` adapter:
-    /// extreme `MIN_ZOOM` (`0.05`) off-center `(0.82, 0.78)` typing approach
-    /// produces finite `Wall::camera_frame`, finite shader `Uniforms`, and
-    /// reversible `Wall::project`/`Wall::unproject` without projection fallback.
+    /// At the GPUI `Wall` adapter: extreme `MIN_ZOOM` (`0.05`) off-center
+    /// `(0.82, 0.78)` typing approach produces finite `Wall::camera_frame`,
+    /// finite shader `Uniforms`, and reversible
+    /// `Wall::project`/`Wall::unproject` without projection fallback.
     #[test]
     fn extreme_minimum_overview_zoom_wall_uniforms_and_projection_stay_finite() {
         use graffitty_scene_core::{
@@ -2005,15 +2128,14 @@ mod tests {
         }
     }
 
-    /// Mirrors Godot `flat_3d_dock_slide_smoke.gd`: across a Flat 3D Main View
-    /// dock slide (hide and show), a non-zero `dock_shift` control moves
-    /// off-sheet 3D anchors (in front and behind) past 0.25 px while pinning
-    /// upright sheet corners, proving the check catches camera parallax; during
-    /// the actual slide (`sliding_main_projection` + `TileSlide`), `Wall` keeps
-    /// `dock_shift == Vec2::ZERO` (invariant uniforms and 3D anchors), the
-    /// sliding pane tracks the dock edge without backward steps, and every
-    /// frame's shown pane center round-trips back to the laid-out pane center
-    /// within 0.5 px.
+    /// Across a Flat 3D Main View dock slide (hide and show), a non-zero
+    /// `dock_shift` control moves off-sheet 3D anchors (in front and behind)
+    /// past 0.25 px while pinning upright sheet corners, proving the check
+    /// catches camera parallax; during the actual slide
+    /// (`sliding_main_projection` + `TileSlide`), `Wall` keeps `dock_shift ==
+    /// Vec2::ZERO` (invariant uniforms and 3D anchors), the sliding pane tracks
+    /// the dock edge without backward steps, and every frame's shown pane
+    /// center round-trips back to the laid-out pane center within 0.5 px.
     #[test]
     fn flat_3d_dock_slide_keeps_off_sheet_3d_anchors_and_wall_uniforms_invariant() {
         use crate::dock_slide::{main_rect, resting_placement, sliding_main_projection};
@@ -2041,8 +2163,8 @@ mod tests {
             let frame0 = wall.camera_frame(SIZE);
             let baseline_uniforms = wall.uniforms(SIZE, [0., 0., SIZE.x, SIZE.y], [SIZE.x, SIZE.y]);
 
-            // Same 7 fixed 3D anchors as flat_3d_dock_slide_smoke.gd::anchors():
-            // 4 sheet corners + in front, behind, beside the sheet.
+            // 7 fixed 3D anchors: 4
+            // sheet corners + in front, behind, beside the sheet.
             let origin = wall_point(SIZE, Vec2::ZERO);
             let du = wall_point(SIZE, Vec2::new(SIZE.x, 0.)) - origin;
             let dv = wall_point(SIZE, Vec2::new(0., SIZE.y)) - origin;
@@ -2204,10 +2326,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `tests/godot/test_dock_slide_3d.py` `--window wide|tall`:
-    /// both wide (`1500×620`, 2× `750×310`) and tall (`900×1260`, 2× `450×630`)
-    /// non-square viewports keep Flat 3D `Wall` camera uniforms and off-sheet
-    /// 3D anchors invariant across hide/show dock slides while sliding pane edges
+    /// Both
+    /// wide (`1500×620`, 2× `750×310`) and tall (`900×1260`, 2× `450×630`)
+    /// non-square viewports keep Flat 3D `Wall` camera uniforms and off-sheet 3D
+    /// anchors invariant across hide/show dock slides while sliding pane edges
     /// monotonically and preserving `< 0.5 px` pointer hit-test round-trip.
     #[test]
     fn wide_and_tall_flat_3d_dock_slides_keep_3d_anchors_and_hit_testing_invariant() {
@@ -2425,9 +2547,9 @@ mod tests {
         assert!(sharpest(2) < sharpest(60) && sharpest(2) * 2 < sharp, "far side {} vs focus {}", sharpest(2), sharpest(60));
     }
 
-    /// Mirrors `world_foreground_clip_smoke.gd` on Metal: clipping the wall
-    /// viewport below the tab-bar band keeps upright and tilted+blurred pixels
-    /// free of tab-bar bleed and leaves uncovered corners fully transparent.
+    /// On Metal: clipping the wall viewport below the tab-bar band keeps
+    /// upright and tilted+blurred pixels free of tab-bar bleed and leaves
+    /// uncovered corners fully transparent.
     #[cfg(native_metal)]
     #[test]
     fn metal_wall_viewport_clip_keeps_body_free_of_tab_bar_bleed_and_preserves_transparent_outside() {

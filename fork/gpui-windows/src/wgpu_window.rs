@@ -100,9 +100,12 @@ impl WgpuWindowRenderer {
             preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
         };
         let compositor_gpu = compositor_gpu(directx_devices);
-        let mut renderer =
-            WgpuRenderer::new(shared_context(), &window, config, compositor_gpu)
-                .context("Creating wgpu renderer")?;
+        #[cfg(not(feature = "e2e"))]
+        let renderer = WgpuRenderer::new(shared_context(), &window, config, compositor_gpu);
+        // Windowless tests run on a desktop that Windows never displays.
+        #[cfg(feature = "e2e")]
+        let renderer = WgpuRenderer::offscreen(shared_context(), config, compositor_gpu);
+        let mut renderer = renderer.context("Creating wgpu renderer")?;
         // DirectWrite's rendering parameters, as the DirectX 11 renderer
         // uploads them: same subpixel order, gamma and enhanced contrast.
         let font = font_rendering_params();
@@ -179,7 +182,7 @@ impl WgpuWindowRenderer {
 
     /// The window's scene through a filtered layer, read back without
     /// presenting.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", feature = "e2e"))]
     pub(crate) fn render_to_image(
         &mut self,
         scene: &Scene,

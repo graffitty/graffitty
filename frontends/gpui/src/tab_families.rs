@@ -1,5 +1,5 @@
-//! Godot's TerminalTabBar.present_tabs: with multi-monitor subtabs, the strip
-//! shows one tab per family (its last shown member), numbered by family, and
+//! TerminalTabBar.present_tabs: with multi-monitor subtabs, the strip shows
+//! one tab per family (its last shown member), numbered by family, and
 //! dragging it reorders whole families.
 use std::collections::BTreeMap;
 
@@ -85,8 +85,9 @@ pub(crate) fn reorder_families(subtabs: &Subtabs, source: u64, target: u64) -> O
     Some(rows.into_iter().flatten().flatten().collect())
 }
 
-/// A family reorder in flight: Godot retries it up to three times while the
-/// server reports a revision conflict and the families stay as they were.
+/// A family reorder in flight: Graffitty retries it up to three times while
+/// the server reports a revision conflict and the families stay as they
+/// were.
 pub(crate) struct FamilyReorder {
     pub(crate) ticket: u64,
     pub(crate) attempt: u8,
@@ -149,11 +150,11 @@ mod tests {
         assert!(!retries("Unknown tab", 0, true));
     }
 
-    /// Mirrors `monitor_subtabs.gd` ordinal and family-reorder rules:
-    /// single-window mode omits subscripts for lone slot-1 families (`"1"`)
-    /// while showing subscripts for multi-slot (`"2₁"`) or slot-2-only (`"3₂"`)
-    /// families; monitor mode always numbers with slot subscripts; dragging a
-    /// secondary-slot tab reorders the whole family and dragging back restores order.
+    /// Ordinal and family-reorder rules: single-window mode omits subscripts for lone
+    /// slot-1 families (`"1"`) while showing subscripts for multi-slot (`"2₁"`) or
+    /// slot-2-only (`"3₂"`) families; monitor mode always numbers with slot
+    /// subscripts; dragging a secondary-slot tab reorders the whole family and
+    /// dragging back restores order.
     #[test]
     fn single_window_vs_monitor_ordinals_and_secondary_family_reorder_round_trip() {
         let layout = subtabs(vec![

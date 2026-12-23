@@ -109,8 +109,9 @@ impl Composition {
     }
 
     /// `frame` without the cells the composition at `[col, row]` covers, or
-    /// the caret: like ghostty and Godot, neither glyph nor background shows
-    /// under it, so no edge of a TUI's own cursor block peeks out at any zoom.
+    /// the caret: like ghostty and Graffitty, neither glyph nor background
+    /// shows under it, so no edge of a TUI's own cursor block peeks out at any
+    /// zoom.
     pub(crate) fn uncover(&self, frame: &graffitty_protocol::Frame, [col, row]: [u16; 2]) -> graffitty_protocol::Frame {
         let (drawn, _) = self.cells(frame.columns.saturating_sub(col));
         let end = col + drawn.last().map_or(0, |(_, at, width)| at + width);
@@ -130,8 +131,8 @@ impl Composition {
     }
 
     /// `mark`, returning the composed character and its cell advance when
-    /// this is a keystroke (Godot's `set_preedit` emits `keystroke`): the
-    /// marked text changed and is not empty. Moving the mark is not typing.
+    /// this is a keystroke: the marked text changed and is not empty.
+    /// Moving the mark is not typing.
     pub(crate) fn mark_typed(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>) -> Option<(char, u16)> {
         let before = self.text.clone();
         self.mark(range, text, selected);
@@ -230,8 +231,7 @@ impl ImeModal {
     }
 }
 
-/// Whether a terminal tool mode suppresses OS IME composition (Godot's
-/// `terminal.rs`: copy-mode navigation suppresses IME, while search accepts it).
+/// Whether a terminal tool mode suppresses OS IME composition.
 pub(crate) fn tool_suppresses_ime(mode: Option<&str>) -> bool {
     matches!(mode, Some("copy_mode" | "quick_select"))
 }
@@ -590,10 +590,10 @@ impl EntityInputHandler for Desktop {
             touch::PreSceneFallback::Keep => {}
         }
         let text = fallback_owned.as_deref().unwrap_or(text);
-        // Keep IME commit boundaries for both finishing a local composition
-        // and non-ASCII committed text (matching Godot's `is_ime_commit`), so
-        // an immediately-following Right Arrow / shortcut waits for zsh to
-        // update POSTDISPLAY even if the keyboard cleared composing spans first.
+        // Keep IME commit boundaries for both finishing a local composition and
+        // non-ASCII committed text, so an immediately-following Right Arrow /
+        // shortcut waits for zsh to update POSTDISPLAY even if the keyboard
+        // cleared composing spans first.
         let finished_composition = cfg!(any(target_os = "macos", target_os = "android", target_os = "ios"))
             && (!self.composition.text.is_empty() || !text.is_ascii());
         #[cfg(target_os = "macos")]
@@ -684,9 +684,9 @@ impl EntityInputHandler for Desktop {
             }
             return;
         }
-        // Godot's set_preedit is a keystroke on every composition change:
-        // sparks at the character composed, then the typing zoom and camera.
-        // Nothing reaches the PTY until the commit.
+        // set_preedit is a keystroke on every composition change: sparks at
+        // the character composed, then the typing zoom and camera. Nothing
+        // reaches the PTY until the commit.
         if let Some((ch, advance)) = self.composition.mark_typed(range, text, selected)
             && let Some(id) = self.pane.filter(|id| *id < pane_id::CHROMIUM_BASE && self.editor.is_none() && !self.palette.open && !self.tab_menu.open)
             && !self.mirrors.get(&id).is_some_and(|m| m.tools.active())
@@ -849,8 +849,8 @@ impl Desktop {
         discard_macos_marked_text(cx);
     }
 
-    /// Commits and clears any active IME preedit/marked text ahead of a
-    /// Ctrl/Cmd shortcut (matching Godot's `ime_shim.mm` `commit_terminal_marked`).
+    /// Commits and clears any active IME preedit/marked text ahead of a Ctrl/Cmd
+    /// shortcut.
     pub(crate) fn commit_active_preedit(&mut self, win: &mut Window, cx: &mut Context<Self>) {
         if self.dictation.owns_keyboard()
             || self.ime_field().is_some()
@@ -965,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn preedit_snaps_to_cells_and_marks_like_godot() {
+    fn preedit_snaps_to_cells_and_marks_like_reference() {
         let mut c = Composition::default();
         c.mark(None, "a한", None);
         let (drawn, rule) = c.cells(80);

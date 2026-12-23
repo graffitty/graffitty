@@ -224,7 +224,8 @@ mod tests {
     fn probes(w: u32, h: u32) -> [(u32, u32); 8] {
         [(w/4, h/4), (3*w/4, h/4), (w/4, 3*h/4), (3*w/4, 3*h/4), (0, 0), (w-1, 0), (0, h-1), (w-1, h-1)]
     }
-    /// The conversion the Godot client applies to NV12: BT.601 limited range.
+    /// The conversion the Graffitty client applies to NV12: BT.601 limited
+    /// range.
     fn nv12_rgb(pixels: &[u8], x: u32, y: u32, w: u32, h: u32) -> [f32; 3] {
         let (w, h, x, y) = (w as usize, h as usize, x as usize, y as usize);
         let luma = (f32::from(pixels[y * w + x]) - 16.0) * 1.164_384;

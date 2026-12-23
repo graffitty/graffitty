@@ -1,9 +1,9 @@
-//! Godot's Diagnostics log for GPUI: everything the app prints to stderr is
-//! also kept in a log file, which the messages panel's "Open log" shows.
+//! The app's log: everything it prints to stderr is also kept in a log
+//! file, which the messages panel's "Open log" shows.
 //!
 //! The file is `--log-file PATH`, else `graffitty-gpui.log` in Graffitty's
-//! state directory. Like Godot, an existing file over 8 MiB moves to
-//! `PATH.1` at startup and new lines are appended.
+//! state directory. An existing file over 8 MiB moves to `PATH.1` at
+//! startup and new lines are appended.
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -23,7 +23,7 @@ fn chosen(args: &[String]) -> Option<PathBuf> {
     Some(crate::commands::state_directory()?.join("graffitty-gpui.log"))
 }
 
-/// Moves a full log aside, as Godot's Diagnostics.start does.
+/// Moves a full log aside.
 fn rotate(path: &Path) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > ROTATE_BYTES) {
         let old = PathBuf::from(format!("{}.1", path.display()));
@@ -44,37 +44,67 @@ pub fn start() {
     let _ = PATH.set(path);
 }
 
+/// Ends the process once the worker has copied everything printed so far.
+/// `process::exit` alone can end it first and lose the reason.
+pub fn exit(code: i32) -> ! {
+    use std::io::Write;
+    if path().is_some() {
+        *COPIED.0.lock().unwrap() = false;
+        let mut stderr = std::io::stderr();
+        if stderr.write_all(&[MARK]).and_then(|()| stderr.flush()).is_ok() {
+            let copied = COPIED.0.lock().unwrap();
+            let _ = COPIED.1.wait_timeout_while(copied, std::time::Duration::from_secs(2), |copied| !*copied);
+        }
+    }
+    std::process::exit(code)
+}
+
+/// A byte no message contains: everything before it has been copied.
+const MARK: u8 = 0;
+static COPIED: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// The worker: copies stderr's pipe to the terminal and the log.
+#[cfg(any(unix, windows))]
+fn copy(mut reader: impl std::io::Read, mut terminal: Option<std::fs::File>, mut file: std::fs::File) {
+    use std::io::Write;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        let marked = buffer[..n].contains(&MARK);
+        for part in buffer[..n].split(|&byte| byte == MARK) {
+            if let Some(terminal) = terminal.as_mut() {
+                let _ = terminal.write_all(part);
+            }
+            let _ = file.write_all(part);
+        }
+        if marked {
+            *COPIED.0.lock().unwrap() = true;
+            COPIED.1.notify_all();
+        }
+    }
+}
+
 #[cfg(unix)]
-fn tee_stderr(mut file: std::fs::File) -> bool {
-    use std::io::{ErrorKind, Read, Write};
+fn tee_stderr(file: std::fs::File) -> bool {
     use std::os::fd::{AsFd, AsRawFd};
 
     let Ok(original) = std::io::stderr().as_fd().try_clone_to_owned() else { return false };
-    let Ok((mut reader, writer)) = std::io::pipe() else { return false };
-    let mut terminal = std::fs::File::from(original);
-    let worker = std::thread::Builder::new().name("app-log".into()).spawn(move || {
-        let mut buffer = [0u8; 8192];
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let _ = terminal.write_all(&buffer[..n]);
-                    let _ = file.write_all(&buffer[..n]);
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            }
-        }
-    });
+    let Ok((reader, writer)) = std::io::pipe() else { return false };
+    let terminal = std::fs::File::from(original);
+    let worker = std::thread::Builder::new().name("app-log".into()).spawn(move || copy(reader, Some(terminal), file));
     // Redirect only after the reader exists. On failure the writer drops,
     // the reader sees EOF and the original stderr stays available.
     worker.is_ok() && unsafe { libc::dup2(writer.as_raw_fd(), libc::STDERR_FILENO) } >= 0
 }
 
 #[cfg(windows)]
-fn tee_stderr(mut file: std::fs::File) -> bool {
+fn tee_stderr(file: std::fs::File) -> bool {
     use std::ffi::c_void;
-    use std::io::{Read, Write};
     use std::os::windows::io::{FromRawHandle, RawHandle};
 
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
@@ -123,7 +153,7 @@ fn tee_stderr(mut file: std::fs::File) -> bool {
         let has_original = !original.is_null() && original != INVALID_HANDLE;
         let proc = GetCurrentProcess();
         let mut dup_original: *mut c_void = std::ptr::null_mut();
-        let mut terminal = if has_original
+        let terminal = if has_original
             && DuplicateHandle(
                 proc,
                 original,
@@ -235,21 +265,10 @@ fn tee_stderr(mut file: std::fs::File) -> bool {
             return false;
         }
 
-        let mut reader = std::fs::File::from_raw_handle(read_handle as RawHandle);
+        let reader = std::fs::File::from_raw_handle(read_handle as RawHandle);
         let spawned = std::thread::Builder::new()
             .name("app-log".into())
-            .spawn(move || {
-                let mut buffer = [0u8; 8192];
-                while let Ok(n) = reader.read(&mut buffer) {
-                    if n == 0 {
-                        break;
-                    }
-                    if let Some(t) = terminal.as_mut() {
-                        let _ = t.write_all(&buffer[..n]);
-                    }
-                    let _ = file.write_all(&buffer[..n]);
-                }
-            });
+            .spawn(move || copy(reader, terminal, file));
         match spawned {
             Ok(_) => {
                 // `write_handle` (STD_ERROR_HANDLE) and CRT fd 2 stay open for

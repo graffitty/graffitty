@@ -1,0 +1,4 @@
+name = "android-ui"
+record_client = true
+goal = "Exercise the full Android client with real touch events: messages, dialogs, floating keyboard and microphone buttons, toolbar, and return to trackpad."
+instructions = "android-ui.md"

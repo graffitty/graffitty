@@ -1,11 +1,10 @@
-//! Flat 3D and Flat 2D adaptive camera parity: what GPUI displays must match
-//! Godot's one-frame camera, landmark by landmark, while easing, at rest, and
-//! across manual navigation takeover and resume.
+//! Flat 3D and Flat 2D adaptive camera parity: what the app displays must
+//! match the one-frame reference camera, landmark by landmark, while easing,
+//! at rest, and across manual navigation takeover and resume.
 //!
-//! `Godot` mirrors `TerminalWorld.gd` (`_camera_fx_frame`,
-//! `_contain_adaptive_camera_frame`) and `WorkspaceView.gd`
-//! (`_take_over_adaptive_navigation`). `Gpui` forwards directly to the shared
-//! [`FlatAdaptiveProjection`] used by GPUI's `advance_typing` and `framing`.
+//! `Reference` applies the camera in one frame. `Gpui` forwards directly to
+//! the shared [`FlatAdaptiveProjection`] used by GPUI's `advance_typing` and
+//! `framing`.
 use crate::{
     Pose,
     adaptive_projection::{
@@ -20,12 +19,12 @@ use crate::{
 use glam::{Vec2, Vec3};
 
 const DT: f32 = 1. / 60.;
-const NEAR: f32 = 0.05; // GPUI flat_world::NEAR; Godot cam.near
+const NEAR: f32 = 0.05; // GPUI flat_world::NEAR; Graffitty cam.near
 const IN: f32 = 10.;
 const OUT: f32 = 1.5;
 const TOL: f32 = 0.02; // window px
 
-/// The typing destination both frontends receive (adaptive_fit + framing_tilt).
+/// The typing destination the app receives (adaptive_fit + framing_tilt).
 #[derive(Clone, Copy)]
 pub struct Goal {
     pub center: Vec2,
@@ -126,14 +125,14 @@ fn gpui() -> impl Shown {
     Gpui::default()
 }
 
-/// Godot's displayed frame. Base = flat wall camera, Main = whole sheet, focus = sheet center.
+/// The displayed frame. Base = flat wall camera, Main = whole sheet, focus = sheet center.
 #[derive(Default)]
-struct Godot {
+struct Reference {
     proj: AdaptiveProjection,
     nav: Option<(f32, Vec2)>,
     shown: Option<Frame>,
 }
-impl Godot {
+impl Reference {
     fn reference(&self, size: Vec2, dock: Vec2) -> Frame {
         let base = flat_base_frame(size, dock);
         let s = Sheet::flat(size);
@@ -145,7 +144,7 @@ impl Godot {
         self.shown.unwrap_or_else(|| self.reference(size, dock))
     }
 }
-impl Shown for Godot {
+impl Shown for Reference {
     fn step(&mut self, size: Vec2, dock: Vec2, goal: Option<Goal>, dt: f32) {
         let (base, s, reference) = (flat_base_frame(size, dock), Sheet::flat(size), self.reference(size, dock));
         let fitted = goal.map_or(reference, |g| {
@@ -214,24 +213,24 @@ fn gap(a: &impl Shown, b: &impl Shown, size: Vec2, dock: Vec2, content: [f32; 4]
 
 /// Type for `typing` frames, then idle as long; returns the worst gap and its frame.
 fn run(size: Vec2, dock: Vec2, g: Goal, typing: usize, takeover: Option<usize>) -> (f32, usize) {
-    let (mut godot, mut gpui) = (Godot::default(), gpui());
+    let (mut reference, mut gpui) = (Reference::default(), gpui());
     let mut worst = (0f32, 0);
     let frames = if takeover.is_some() { 4 * typing } else { 2 * typing };
     for f in 0..frames {
         let phase = f / typing; // 0 type, 1 idle, 2 resume, 3 idle
         if f == 2 * typing {
-            godot.resume();
+            reference.resume();
             gpui.resume();
         }
         let goal = (phase % 2 == 0).then_some(g);
-        godot.step(size, dock, goal, DT);
+        reference.step(size, dock, goal, DT);
         gpui.step(size, dock, goal, DT);
-        let d = gap(&godot, &gpui, size, dock, g.content);
+        let d = gap(&reference, &gpui, size, dock, g.content);
         if d > worst.0 { worst = (d, f); }
         if Some(f) == takeover {
-            godot.take_over(size, dock);
+            reference.take_over(size, dock);
             gpui.take_over(size, dock);
-            let d = gap(&godot, &gpui, size, dock, g.content);
+            let d = gap(&reference, &gpui, size, dock, g.content);
             assert!(d <= TOL, "takeover handoff differs by {d} px");
         }
     }
@@ -239,24 +238,24 @@ fn run(size: Vec2, dock: Vec2, g: Goal, typing: usize, takeover: Option<usize>) 
 }
 
 #[test]
-fn godot_drops_lean_before_widening_for_wide_docked_content() {
-    // Wide docked content: Godot keeps zoom 1, drops lean to 0, then widens.
-    // A canvas pre-pass (`contain_canvas`) would instead shrink zoom to 0.891 and keep lean.
+fn reference_drops_lean_before_widening_for_wide_docked_content() {
+    // Wide docked content: Graffitty keeps zoom 1, drops lean to 0, then widens. A canvas
+    // pre-pass (`contain_canvas`) would instead shrink zoom to 0.891 and keep lean.
     let g = goal(WIDE, DOCKED, [100., 300., 1400., 300.], -LEAN);
     let (base, s) = (flat_base_frame(WIDE, Vec2::ZERO), Sheet::flat(WIDE));
     let pan = (g.center / WIDE - Vec2::splat(0.5)) * 2.;
     let points: Vec<Vec3> = grid(g.content).map(|p| wall_point(WIDE, p)).collect();
-    let godot = contain_adaptive_sheet(base, g.zoom, pan, g.tilt, Vec3::ZERO, s.u, s.v, &points, g.visible, NEAR);
+    let reference = contain_adaptive_sheet(base, g.zoom, pan, g.tilt, Vec3::ZERO, s.u, s.v, &points, g.visible, NEAR);
     let flat = frame_sheet(base, g.zoom, pan, Vec2::ZERO, Vec3::ZERO, s.u, s.v);
-    assert_eq!((g.zoom, godot.tilt_weight), (1., 0.));
-    assert!((godot.frame.rect[2] / flat.rect[2] - 1.1218).abs() < 1e-3);
+    assert_eq!((g.zoom, reference.tilt_weight), (1., 0.));
+    assert!((reference.frame.rect[2] / flat.rect[2] - 1.1218).abs() < 1e-3);
     assert!((contain_canvas(WIDE, g.visible, g.content, g.center, g.zoom).1 - 0.8914).abs() < 1e-3);
     let (d, f) = run(WIDE, Vec2::ZERO, g, 360, None);
     assert!(d <= TOL, "wide docked lean: {d} px at frame {f}");
 }
 
 #[test]
-fn leaning_with_dock_shift_matches_godot_while_easing_and_at_rest() {
+fn leaning_with_dock_shift_matches_reference_while_easing_and_at_rest() {
     for (name, size, visible, content) in [
         ("mid full", WIDE, FULL, [600., 350., 400., 200.]),
         ("corner docked", WIDE, DOCKED, [1150., 650., 380., 200.]),
@@ -268,14 +267,14 @@ fn leaning_with_dock_shift_matches_godot_while_easing_and_at_rest() {
 }
 
 #[test]
-fn takeover_while_leaning_hands_over_godots_framing_and_resumes_alike() {
+fn takeover_while_leaning_hands_over_references_framing_and_resumes_alike() {
     let g = goal(WIDE, DOCKED, [1150., 650., 380., 200.], LEAN);
     let (d, f) = run(WIDE, SHIFT, g, 90, Some(45));
     assert!(d <= TOL, "takeover: {d} px at frame {f}");
 }
 
 #[test]
-fn untilted_flat_3d_matches_godot_and_uses_crisp_2d_canvas_without_wall_warp() {
+fn untilted_flat_3d_matches_reference_and_uses_crisp_2d_canvas_without_wall_warp() {
     for (name, size, dock, visible, content) in [
         ("mid full", WIDE, Vec2::ZERO, FULL, [600., 350., 400., 200.]),
         ("corner docked+shift", WIDE, SHIFT, DOCKED, [1150., 650., 380., 200.]),
@@ -296,7 +295,7 @@ fn untilted_flat_3d_matches_godot_and_uses_crisp_2d_canvas_without_wall_warp() {
 }
 
 #[test]
-fn flat_2d_canvas_matches_godot_flat_2d_world() {
+fn flat_2d_canvas_matches_reference_flat_2d_world() {
     let canvas_frame = |center: Vec2| Frame {
         transform: Pose::from_translation(Vec3::new(center.x, center.y, 1.0)).looking_to(-Vec3::Z, Vec3::Y),
         rect: [-0.5, -0.5, 1.0, 1.0],
@@ -308,7 +307,7 @@ fn flat_2d_canvas_matches_godot_flat_2d_world() {
         ("2d tall corner docked", TALL, DOCKED, [500., 800., 300., 200.]),
     ] {
         let g = goal(size, visible, content, Vec2::ZERO);
-        let (mut godot, mut gpui) = (AdaptiveProjection::default(), FlatAdaptiveProjection::default());
+        let (mut one_frame, mut gpui) = (AdaptiveProjection::default(), FlatAdaptiveProjection::default());
         let reference = canvas_frame(size * 0.5);
         let marks: Vec<Vec2> = (0..25)
             .map(|i| Vec2::new((i % 5) as f32, (i / 5) as f32) / 4. * size)
@@ -326,9 +325,9 @@ fn flat_2d_canvas_matches_godot_flat_2d_world() {
             } else {
                 (1.0, Vec2::ZERO)
             };
-            godot.target(reference, target, Vec3::ZERO);
-            godot.advance(DT, IN, OUT);
-            let gf = godot.apply(reference, Vec3::ZERO);
+            one_frame.target(reference, target, Vec3::ZERO);
+            one_frame.advance(DT, IN, OUT);
+            let gf = one_frame.apply(reference, Vec3::ZERO);
             let eye = gf.transform.translation;
             let gz = 1.0 / (gf.rect[2] * eye.z.max(1e-4));
             let go = size * 0.5 - Vec2::new(eye.x, eye.y) * gz;

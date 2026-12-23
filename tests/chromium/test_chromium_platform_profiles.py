@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# dependencies = ["uiautomator2==3.7.0", "websocket-client>=1.8,<2", "psutil>=7,<8"]
+# dependencies = ["websocket-client>=1.8,<2", "psutil>=7,<8"]
 # ///
 """Persistent profile close/reopen, storage durability and exclusive ownership.
 
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from test_chromium_platform_isolation import Workspace
 from test_chromium_platform_stress import main, evaluate, eventually
-from test_desktop_chromium import quote
+from desktop_chromium_matrix import quote
 
 
 def exercise(matrix, out, descriptor):

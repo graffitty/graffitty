@@ -33,6 +33,9 @@ Split shortcuts use the characters shown; type them using your keyboard layout.
 | **R** | Settle typing effects |
 | **E** | Balance tiled splits, or resize a floating pane to Main View |
 
+On macOS and iOS, **Cmd+Ctrl+H/J/K/L** also focuses the pane to the left, below, above
+or right, without the prefix.
+
 Press the prefix twice to send that key to the terminal program.
 Text fields keep their normal Select All shortcut.
 

@@ -1,8 +1,8 @@
 //! A wgpu full-resolution separable 5+5 Gaussian filter pass (`layer_blur.wgsl`)
-//! matching Godot's `tab_scatter_2d.gdshader` (`dFdx(UV) * depth_blur` physical
-//! screen pixels and `mix(sharp, sum, smoothstep(0.45, 1.25, depth_blur))`) via
-//! shared `graffitty_scene_core::depth_blur::DepthBlurPlan`. Both passes read
-//! and write only the sheet, as Godot's own quad does.
+//! matching `tab_scatter_2d` (`dFdx(UV) * depth_blur` physical screen pixels and
+//! `mix(sharp, sum, smoothstep(0.45, 1.25, depth_blur))`) via shared
+//! `graffitty_scene_core::depth_blur::DepthBlurPlan`. Both passes read and write
+//! only the sheet.
 use crate::layer_pass_wgpu::{self as pass, Cache};
 use gpui_wgpu::LayerCommands;
 use graffitty_scene_core::depth_blur::{self, DepthBlurPlan};
@@ -41,7 +41,7 @@ pub fn clear_targets() {
 
 /// `region` (zoomed source texels) of the sheet at `source_bounds` (device
 /// texels of the capture) over an output of `size` device pixels, blurred by
-/// `blur` physical device pixels on screen (Godot's `tab_scatter_2d.gdshader`).
+/// `blur` physical device pixels on screen.
 ///
 /// Below the 0.45 px threshold a zoom in is a plain crop; a zoom out still
 /// runs one sharp pass, so capture texels beside the sheet stay hidden on
@@ -143,8 +143,8 @@ mod tests {
 
 /// `layer_blur.wgsl` on a real GPU (macos-wgpu), with `layer_pass_wgpu`'s
 /// bindings and sampler: an offset sheet inside a poisoned capture, zoomed out
-/// and in, blurred and sharp. Godot's side is an independent 2D model of
-/// `tab_scatter_2d.gdshader` on the sheet as its own panel texture.
+/// and in, blurred and sharp. The side is an independent 2D model of
+/// `tab_scatter_2d` on the sheet as its own panel texture.
 #[cfg(all(test, target_os = "macos"))]
 mod gpu {
     use gpui_wgpu::wgpu;
@@ -380,7 +380,7 @@ mod gpu {
         }
     }
 
-    /// Bilinear on one panel: zero off it, clamp-to-edge on it (Godot's texture()).
+    /// Bilinear on one panel: zero off it, clamp-to-edge on it.
     fn sample(panel: &[f32], w: usize, h: usize, x: f32, y: f32) -> f32 {
         if x < 0.0 || y < 0.0 || x > w as f32 || y > h as f32 {
             return 0.0;
@@ -394,9 +394,9 @@ mod gpu {
         top * (1.0 - ty) + bottom * ty
     }
 
-    /// `tab_scatter_2d.gdshader` on the sheet as its own panel: 5x5 taps,
+    /// `tab_scatter_2d` on the sheet as its own panel: 5x5 taps,
     /// zero-padded, mixed by smoothstep(0.45, 1.25); nothing off the quad.
-    fn godot(panel: &[f32], region: [f32; 4], blur: f32) -> Vec<f32> {
+    fn reference(panel: &[f32], region: [f32; 4], blur: f32) -> Vec<f32> {
         let (w, h) = (SHEET[2] as usize, SHEET[3] as usize);
         let (tex_x, tex_y) = (region[2] / w as f32, region[3] / h as f32);
         let mix = depth_blur::depth_blur_mix(blur);
@@ -423,7 +423,7 @@ mod gpu {
     }
 
     #[test]
-    fn offset_sheet_blurs_like_godot_without_reading_or_drawing_beside_itself() {
+    fn offset_sheet_blurs_like_reference_without_reading_or_drawing_beside_itself() {
         let gpu = Gpu::new();
         let bright = capture(255);
         let dark = capture(0);
@@ -458,7 +458,7 @@ mod gpu {
                     let a = gpu.blur(&bright, region, blur);
                     let b = gpu.blur(&dark, region, blur);
                     assert!(a == b, "{case}: capture texels beside the sheet reached the output");
-                    let (ink_ref, alpha_ref) = (godot(&ink_panel, panel_region, blur), godot(&alpha_panel, panel_region, blur));
+                    let (ink_ref, alpha_ref) = (reference(&ink_panel, panel_region, blur), reference(&alpha_panel, panel_region, blur));
                     // 8-bit temp and GPU filter precision; the per-pass ramp mix adds <= 2.5/255.
                     let limit = if depth_blur::depth_blur_active(blur) && blur < depth_blur::DEPTH_BLUR_FULL { 5.0 } else { 3.0 };
                     let (mut worst, mut beside, mut drawn) = (0.0_f32, 0, 0);
@@ -477,7 +477,7 @@ mod gpu {
                     }
                     assert_eq!(beside, 0, "{case}: drew a halo or capture texels beside the zoomed sheet");
                     assert!(drawn > 0, "{case}: the sheet drew nothing");
-                    assert!(worst <= limit, "{case}: {worst:.1}/255 from Godot's panel (limit {limit})");
+                    assert!(worst <= limit, "{case}: {worst:.1}/255 from the reference panel (limit {limit})");
                 }
             }
         }
@@ -487,13 +487,13 @@ mod gpu {
     const ALPHA: usize = 3;
     /// 8-bit temp and GPU filtering; the per-pass ramp mix adds <= 2.5/255.
     const LIMIT: f32 = 5.0;
-    /// Godot's panel reference (`tab_scatter_2d.gdshader`, zero-padded, inclusive
-    /// bounds) with every geometric tie - a sample or tap within `TIE` of the panel
-    /// edge - decided one way: `include` reads the edge texel, otherwise zero (a
-    /// tied pixel stays transparent). Ink is never negative, so whichever way a GPU
-    /// rounds each tie, its result lies between the two. Also returns the tie count
-    /// and the smallest distance of an untied sample or tap from the edge.
-    fn godot_tie_bound(panel: &[f32], [w, h]: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> (Vec<f32>, usize, f32) {
+    /// The panel reference with every geometric tie - a sample or tap within `TIE`
+    /// of the panel edge - decided one way: `include` reads the edge texel,
+    /// otherwise zero (a tied pixel stays transparent). Ink is never negative, so
+    /// whichever way a GPU rounds each tie, its result lies between the two. Also
+    /// returns the tie count and the smallest distance of an untied sample or tap
+    /// from the edge.
+    fn reference_tie_bound(panel: &[f32], [w, h]: [usize; 2], region: [f32; 4], blur: f32, include: bool) -> (Vec<f32>, usize, f32) {
         use graffitty_scene_core::depth_blur::{depth_blur_active, depth_blur_mix, GAUSSIAN_5_WEIGHTS};
         let (wf, hf) = (w as f32, h as f32);
         let edge_distance = |x: f32, y: f32| x.abs().min((x - wf).abs()).min(y.abs()).min((y - hf).abs());
@@ -542,12 +542,12 @@ mod gpu {
         }
         (out, ties, untied)
     }
-    /// The [20, 10] anchor whose samples and taps land exactly on the sheet
-    /// edge (ratio 0.75), plus untied centres: whatever lies beside the sheet
-    /// never reaches the output, nothing draws beside the zoomed sheet, and every
-    /// pixel stays within Godot's tie bounds. No exact parity is claimed for ties.
+    /// The [20, 10] anchor whose samples and taps land exactly on the sheet edge
+    /// (ratio 0.75), plus untied centres: whatever lies beside the sheet never
+    /// reaches the output, nothing draws beside the zoomed sheet, and every pixel
+    /// stays within the tie bounds. No exact parity is claimed for ties.
     #[test]
-    fn tied_anchor_ignores_poison_beside_the_sheet_within_godot_tie_bounds() {
+    fn tied_anchor_ignores_poison_beside_the_sheet_within_reference_tie_bounds() {
         let gpu = Gpu::new();
         let (bright, dark) = (capture(255), capture(0));
         let sheet_ink = |x: usize, y: usize| ink(x as u32, y as u32);
@@ -569,10 +569,10 @@ mod gpu {
                     let case = format!("center={center:?} ratio={ratio} blur={blur}");
                     let (a, b) = (run(&bright, center, ratio, blur), run(&dark, center, ratio, blur));
                     assert!(a == b, "{case}: capture texels beside the sheet reached the output");
-                    let (ink_lo, ties, untied) = godot_tie_bound(&ink_panel, [w, h], panel_region, blur, false);
-                    let (ink_hi, ..) = godot_tie_bound(&ink_panel, [w, h], panel_region, blur, true);
-                    let (alpha_lo, ..) = godot_tie_bound(&alpha_panel, [w, h], panel_region, blur, false);
-                    let (alpha_hi, ..) = godot_tie_bound(&alpha_panel, [w, h], panel_region, blur, true);
+                    let (ink_lo, ties, untied) = reference_tie_bound(&ink_panel, [w, h], panel_region, blur, false);
+                    let (ink_hi, ..) = reference_tie_bound(&ink_panel, [w, h], panel_region, blur, true);
+                    let (alpha_lo, ..) = reference_tie_bound(&alpha_panel, [w, h], panel_region, blur, false);
+                    let (alpha_hi, ..) = reference_tie_bound(&alpha_panel, [w, h], panel_region, blur, true);
                     // Ties and non-ties stay apart by far more than GPU interpolation error.
                     assert!(untied > 5.0 * TIE, "{case}: an untied tap sits {untied} texel from the edge");
                     if ties > 0 {
@@ -825,10 +825,9 @@ mod gpu {
         }
     }
 
-    /// Mirrors `scatter_color_smoke.gd`'s 2D arrival handoff (`progress = 0.0`)
-    /// on wgpu: `layer_blur.wgsl`'s sharp pass preserves coloured, dim
-    /// (`α = 0.45`) and antialiased ink across both display and linear-light
-    /// encodings.
+    /// 's 2D arrival handoff (`progress = 0.0`) on wgpu: `layer_blur.wgsl`'s
+    /// sharp pass preserves coloured, dim (`α = 0.45`) and antialiased ink
+    /// across both display and linear-light encodings.
     #[test]
     fn sharp_2d_arrival_preserves_colored_dim_antialiased_ink() {
         let gpu = Gpu::new();
@@ -937,7 +936,7 @@ mod gpu {
     }
 
     /// A display capture is tinted later in display space (`t + (1 - t.a) * out`).
-    /// The glass is pre-compensated so an opaque glass pixel lands on Godot's
+    /// The glass is pre-compensated so an opaque glass pixel lands on the
     /// linear-light composite of the pane fill, then premultiplied by its alpha.
     #[test]
     fn display_glass_precompensates_the_display_space_tint() {
@@ -953,8 +952,8 @@ mod gpu {
                 let want = if k == 3 {
                     byte(opacity)
                 } else {
-                    let godot = encode(decode(FILL[k]) * tint[3] + transmission * decode(f32::from(stored) / 255.));
-                    byte(opacity * (godot - tint[k]) / transmission)
+                    let reference = encode(decode(FILL[k]) * tint[3] + transmission * decode(f32::from(stored) / 255.));
+                    byte(opacity * (reference - tint[k]) / transmission)
                 };
                 assert!(got.abs_diff(want) <= 1, "c={c:?}: byte {i} = {got}, want {want}");
             }

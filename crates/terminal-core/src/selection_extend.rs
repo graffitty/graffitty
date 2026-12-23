@@ -1,5 +1,5 @@
 //! Shift+click and Shift+drag resize a mouse selection instead of starting
-//! anew. Shared by the Godot and GPUI terminals.
+//! anew.
 //!
 //! - Outside the selection, the end on the press's side moves there: the
 //!   selection grows that way.

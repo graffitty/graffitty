@@ -30,15 +30,15 @@ Record exactly one delivered receipt, preparation before arrival, silence before
 arrival, and the podcast's duration as private evidence. Do not call a fixture
 recording a live-provider or physical-device E2E pass.
 
-Generate narration first so capture holds use measured durations. Run the
-existing private-server recorder, then split and assemble all four node chapters:
+Generate narration first so capture holds use measured durations.
+No recorder exists yet for the current app. Record this scenario into `TAKE` first.
+Then split and assemble all four node chapters:
 
 ```sh
-python3 videos/main-demo/recording/watcher/record.py --output TAKE
 python3 videos/main-demo/recording/node-sessions/split_take.py TAKE
 python3 videos/main-demo/composition/append_watcher.py TAKE/watcher
 ```
 
-Capture remains in the macOS background GPU guard and does not touch the user's
+Capture must stay in the background and not touch the user's
 live sessions. Verify narration starts at the recorded click, before transition
 completion, and verify real delivery and the playable artifact before export.

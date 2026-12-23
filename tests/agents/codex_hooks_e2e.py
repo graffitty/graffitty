@@ -5,9 +5,6 @@ and private receiver.
     python3 tests/agents/codex_hooks_e2e.py local
     python3 tests/agents/codex_hooks_e2e.py daemon
 
-Add `--graph` to check automatic discovery, native lifecycle, and draft
-preservation.
-
 Requires Codex 0.158 or newer with a complete local CLI (npm, bun, or
 standalone). The test installs a private daemon package from that CLI.
 
@@ -108,10 +105,8 @@ threading.Thread(target=mock.serve_forever, daemon=True).start()
     + '"]\ntrust_level = "trusted"\n'
 )
 
-# Graph discovery must work without hooks or launch interception.
-if "--graph" not in sys.argv:
-    subprocess.run([str(repo / "dist/bin/gft"), "integrate", "agent", "codex", "--apply"],
-                   env={**os.environ, "CODEX_HOME": str(home)}, check=True)
+subprocess.run([str(repo / "dist/bin/gft"), "integrate", "agent", "codex", "--apply"],
+               env={**os.environ, "CODEX_HOME": str(home)}, check=True)
 
 # Install a private daemon package from the CLI under test. The install
 # runs offline. `remove_private_package()` deletes it after the test.
@@ -121,52 +116,6 @@ if "--graph" not in sys.argv:
 # absolute path under the temporary home. Sharing the directory would
 # break the real account's daemon when that temporary path is removed.
 (home / "auth.json").write_text('{"OPENAI_API_KEY":"test-key"}')
-sys.path[:0] = [str(Path(__file__).resolve().parents[2] / d) for d in ("tests/support",)]
-if "--graph" in sys.argv:
-    import subprocess
-
-    (d / "bin").mkdir()
-    (d / "bin/gft").symlink_to(Path(os.environ.get("GRAFFITTY_TEST_SERVER", repo / "target/debug/gft")).resolve())
-    shell_config = d / "zsh"
-    shell_config.mkdir()
-    (shell_config / ".zshrc").write_text(
-        f'export PATH="{d / "bin"}:$PATH"\n'
-        "alias cod='codex --dangerously-bypass-approvals-and-sandbox'\n"
-    )
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("GRAFFITTY_")}
-    env.update(CODEX_HOME=str(home), ZDOTDIR=str(shell_config), GRAFFITTY_CODEX_TEST_MODE=mode,
-               GRAFFITTY_CODEX_TEST_WORK=str(d / "work"))
-    # The Godot client attaches to the server named by XDG_STATE_HOME (by
-    # default the live one), and that server builds every pane's environment
-    # from its own.
-    #
-    # Own a private server and private state instead; otherwise `cod` runs
-    # under the real default account instead of this isolated CODEX_HOME,
-    # inside terminals added to the live workspace.
-    for kind in ("CONFIG", "STATE", "CACHE", "DATA"):
-        env["XDG_" + kind + "_HOME"] = str(d / "xdg" / kind.lower())
-    from e2e_server import PrivateServer
-
-    try:
-        with PrivateServer(env, d, "/bin/zsh") as owner:
-            default_state = Path(env["XDG_STATE_HOME"]) / "graffitty"
-            default_state.mkdir(parents=True, exist_ok=True)
-            (default_state / "server.json").hardlink_to(owner.descriptor)
-            result = subprocess.run(
-                ["godot", "--headless", "--path", str(repo / "frontends/godot/project"), "--script",
-                 "tests/codex_graph_e2e.gd", "--", "--shell=/bin/zsh"],
-                env=env, timeout=120,
-            )
-        if mode == "daemon":
-            assert (home / "app-server-control/app-server-control.sock").exists(), "Expected real shared daemon"
-        else:
-            assert not (home / "app-server-control/app-server-control.sock").exists(), "--no-daemon must not start a shared daemon"
-    finally:
-        stop_private_daemon()
-        remove_private_package()
-    print("LOG HOME", home)
-    sys.exit(result.returncode)
 
 server = socket.socket(socket.AF_UNIX)
 server.bind(str(d / "api.sock"))

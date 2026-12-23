@@ -8,7 +8,7 @@ on X11 and native Wayland.
 1. [Build or restore CEF](../build-and-run/cef-linux.md).
 2. Build the Graffitty host with `apps/server/chromium/build-linux.sh`.
 3. Run the [functional matrix](linux-chromium-e2e.md).
-4. Check the [Godot frontend](linux-chromium-frontend.md) separately.
+4. Check the desktop app separately.
 
 ## Host startup
 
@@ -68,7 +68,7 @@ explicitly select `wayland`, `x11` or `headless`. Headless mode streams embedded
 panes without a compositor service or Xvfb. It reports
 `nativeWindowSupported=false` and rejects native-window presentation.
 
-A Godot client advertises PNG alongside its hardware video codecs. If there is
+A desktop client advertises PNG alongside its hardware video codecs. If there is
 no shared encoder and decoder, the server sends the latest PNG revision and
 the client acknowledges each received image. The server reuses Chrome's
 PNG bytes and encodes Alloy's pixels on the preview worker. Small previews are

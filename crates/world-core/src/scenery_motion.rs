@@ -51,9 +51,9 @@ mod tests {
     use super::*;
     use crate::landscape::render_scale;
 
-    /// Mirrors `tests/idle_rendering_smoke.gd` with scales 0.8 and 0.5.
+    /// Scenery drops from scale 0.8 to 0.5 while it moves.
     #[test]
-    fn matches_godot_scenery_scale_hysteresis() {
+    fn matches_reference_scenery_scale_hysteresis() {
         let scale = |moving| render_scale(0.8, 0.5, moving);
         let mut motion = SceneryMotion::default();
         let frame = 1. / 60.;

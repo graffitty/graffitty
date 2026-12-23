@@ -426,13 +426,13 @@ bundle_ok() {
 # without running it (Linux has no signature to check, unlike
 # verify_macos_release). From the cutover gft-gui is the desktop app itself:
 # a 64-bit little-endian ELF executable for $arch that carries the
-# com.graffitty.app app ID and no embedded Godot pack (the Godot regression
-# bundle). Earlier releases are the Godot app and keep the bundle_ok checks.
+# com.graffitty.app app ID. Earlier releases have no such identity and keep
+# the bundle_ok checks.
 verify_linux_release() {
   before_desktop_cutover "$version" && return 0
   release_app="$1/gft-gui"
   # prepare_bundle.py writes one top-level field per line with two spaces.
-  # Reject a mismatched regression bundle before replacing a running app.
+  # Reject a mismatched bundle before replacing a running app.
   release_info="$1/build.json"
   [ -f "$release_info" ] && [ ! -L "$release_info" ] || return 1
   [ "$(sed -n 's/^  "frontend": "\([^"]*\)",*$/\1/p' "$release_info")" = gpui ] || return 1
@@ -449,7 +449,6 @@ verify_linux_release() {
   [ "$#" -eq 20 ] && [ "$1 $2 $3 $4 $5 $6" = "127 69 76 70 2 1" ] || return 1
   shift 18
   [ "$1 $2" = "$release_machine 0" ] || return 1
-  [ "$(tail -c 4 "$release_app")" != GDPC ] || return 1
   LC_ALL=C tr -c 'a-z.' '\n' < "$release_app" | grep -qF com.graffitty.app
 }
 

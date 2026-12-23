@@ -1,0 +1,4 @@
+name = "android-remote-state"
+goal = "A phone and a computer on one server agree: Unicode, ANSI, graph and StatusStrip, shared resize, reconnect, latency and authentication."
+instructions = "android-remote-state.md"
+runtime = "android"

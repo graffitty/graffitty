@@ -181,7 +181,7 @@ pub fn configuration() -> Result<(Resolved, PathBuf, RememberedFile)> {
         }
     }
     let remembered = dirs.state.as_ref().unwrap().join("remembered.toml");
-    // graffitty/config.gd Bindings.platform: iOS has its own binding map;
+    // graffitty/config Bindings.platform: iOS has its own binding map;
     // desktop touch simulation uses Android's.
     let platform_name = if cfg!(target_os = "ios") {
         "ios"
@@ -936,8 +936,7 @@ fn action_applicable_for_pane(action: Action, focused_terminal: bool) -> bool {
 }
 
 /// Direct terminal shortcuts yield while a terminal modal tool (`copy_mode`,
-/// `search`, or `quick_select`) owns keyboard input, matching Godot
-/// (`TerminalHost.gd` `native` routing + `Terminal::handle_key` `modal_key`).
+/// `search`, or `quick_select`) owns keyboard input.
 fn modal_tool_yields_shortcut(prefix: bool, modal_tool_active: bool, action: Action) -> bool {
     !prefix && modal_tool_active && action.is_terminal()
 }
@@ -1018,8 +1017,8 @@ impl Desktop {
     ) -> Result<bool> {
         // A consumed press owns its repeats and release, even after the
         // condition stops holding (e.g. a program enters the alternate screen
-        // mid-hold): the program never saw the press. Godot's `quick_keys`
-        // swallow these echoes too.
+        // mid-hold): the program never saw the press. `quick_keys` swallow
+        // these echoes too.
         if event == input::KeyAction::Repeat && self.key_bindings.is_held(&k.key) {
             return Ok(true);
         }
@@ -1412,7 +1411,6 @@ impl Desktop {
                 "edit":{"op":"tab","tab":tab,"layout":layout,"settings":null}}),
                 TilingEdit::Expansion { tab, pane, expand: false })?;
         }
-        if action == Find && cx.has_global::<smoke::mouse_binding::Probe>() { cx.global_mut::<smoke::mouse_binding::Probe>().executions += 1; }
         match action {
             NewTab => {
                 let mut create = json!({"type":"create","kind":"tab","session":id.filter(|id|*id<pane_id::CHROMIUM_BASE)});
@@ -1470,8 +1468,8 @@ impl Desktop {
             ShowAllTabs=>self.toggle_tab_menu(),
             CloseWindow=>self.request_close_window(cx),
             NewWindow => {
-                // TerminalApplication.open_session_window: a window moving
-                // tabs, or already opening one, opens none (silently, as Godot).
+                // TerminalApplication.open_session_window: a window moving tabs,
+                // or already opening one, opens none.
                 if self.touch.enabled || !self.opens_session_window(cx) {
                     return Ok(());
                 }
@@ -1577,7 +1575,7 @@ impl Desktop {
                 }
             }
             NewChromium => self.create_chromium(None, None)?,
-            // Godot's _toggle_fit_frame animates; the next frame starts it.
+            // _toggle_fit_frame animates; the next frame starts it.
             FitToPane => if let Some(id) = id { self.fit_to_pane(id)?; },
             FitToMainView=>{
                 self.fit_view(framing::FrameMode::Main)?;
@@ -1656,7 +1654,6 @@ impl Desktop {
             NewSession=>self.request(json!({"type":"session_new"}))?,
             LastSession=>if let Some(target)=remote_state::last_session(&self.sessions,&self.last_session,&self.workspace) {
                 self.request(json!({"type":"session_switch","name":target}))?;
-                smoke::trace_workspace(&self.workspace, format_args!("LastSession session_switch sent target={target}"));
             },
             NextAgent | PreviousAgent => self.step_agent(action == NextAgent, cx)?,
             NextSession | PreviousSession => self.step_session(if action == NextSession { 1 } else { -1 }, cx)?,
@@ -1690,7 +1687,7 @@ impl Desktop {
             SaveCheckpoint=>self.checkpoint_save(cx),
             AllSessions=>self.toggle_panel(dock::SESSIONS, cx),
             IncreaseFontSize|DecreaseFontSize|ResetFontSize=>if let Some(panel)=self.panel_under_key_pointer() {
-                // Godot's TerminalHost._zoom_hovered_panel.
+                // TerminalHost._zoom_hovered_panel.
                 let direction = match action { IncreaseFontSize => 1, DecreaseFontSize => -1, _ => 0 };
                 self.zoom_panel(panel, direction, cx);
             } else if let Some(browser) = id.filter(|id| *id >= pane_id::CHROMIUM_BASE) {
@@ -1708,6 +1705,19 @@ impl Desktop {
                         }
                     }
                     cx.notify();
+                } else if let Some(m) = self.mirrors.get_mut(&id) && m.tools.active() {
+                    // The shown match, as the tool's own copy key takes it.
+                    let mut effect = m.with_tool_viewport(|tools, vt| {
+                        let (_, effect) = tools.key(vt, &json!({ "key": "c", "action": "key_press", "modal_action": "copy" }))?;
+                        tools.key(vt, &json!({ "key": "c", "action": "key_release" }))?;
+                        Ok(effect)
+                    })?;
+                    effect.copy = effect.copy.filter(|text| !text.is_empty());
+                    if effect.copy.is_some() {
+                        self.tool_effect(effect, cx)?;
+                    } else if let Some(m) = self.mirrors.get(&id) {
+                        selection::copy(m, graffitty_client_config::config::CopyOnSelect::Clipboard, cx)?;
+                    }
                 } else if let Some(m) = self.mirrors.get(&id) {
                     selection::copy(m, graffitty_client_config::config::CopyOnSelect::Clipboard, cx)?;
                 }
@@ -1742,7 +1752,7 @@ impl Desktop {
             }
             a if a.name().starts_with("SelectTab")=>{
                 let n=a.name().as_bytes().last().unwrap()-b'0';
-                let tabs=self.visible_tabs();let tab=if n==9{tabs.last()}else{tabs.get(n as usize-1)}.copied();if let Some(t)=tab{self.select(Some(t))?;if let Some(member)=self.monitor.clone(){member.sync_family_for_tab(t,self.state.subtabs.as_ref(),cx);}}
+                if let Some(t)=numbered_tab(&self.visible_tabs(),n){self.select(Some(t))?;if let Some(member)=self.monitor.clone(){member.sync_family_for_tab(t,self.state.subtabs.as_ref(),cx);}}
             }
             a if a.name().starts_with("SelectSession")=>{
                 let n=a.name().as_bytes().last().unwrap()-b'0';
@@ -1756,7 +1766,6 @@ impl Desktop {
         if let Some(mirror) = self.mirrors.get_mut(&id) {
             let theme = terminal::apply_theme(mirror, &self.settings.settings.terminal)?;
             if schedule_theme(&self.published_themes, &mut self.pending_themes, id, theme) {
-                smoke::trace_workspace(&self.workspace, format_args!("terminal_theme selected t{id} from catch_up"));
             }
         }
         Ok(())
@@ -1772,14 +1781,41 @@ impl Desktop {
     }
 }
 
-/// Godot's TerminalFontSizing: 10% steps, at least one point each, within 1..=72.
+/// Tab shortcuts count from one in the strip's order. Nine selects the last tab.
+fn numbered_tab(tabs: &[u64], number: u8) -> Option<u64> {
+    match number {
+        1..=8 => tabs.get(usize::from(number - 1)),
+        9 => tabs.last(),
+        _ => None,
+    }.copied()
+}
+
+#[cfg(test)]
+mod numbered_tab_tests {
+    use super::numbered_tab;
+
+    #[test]
+    fn nine_selects_the_last_tab_and_a_number_past_the_end_does_nothing() {
+        let three = [7, 3, 5];
+        assert_eq!([1, 2, 3].map(|n| numbered_tab(&three, n)), [Some(7), Some(3), Some(5)]);
+        assert_eq!((4..=8).filter_map(|n| numbered_tab(&three, n)).count(), 0);
+        assert_eq!(numbered_tab(&three, 9), Some(5));
+        let twelve: Vec<u64> = (20..32).collect();
+        assert_eq!(numbered_tab(&twelve, 8), Some(27));
+        assert_eq!(numbered_tab(&twelve, 9), Some(31), "nine is the last tab, not the ninth");
+        assert_eq!(numbered_tab(&[], 1), None);
+        assert_eq!(numbered_tab(&[], 9), None);
+    }
+}
+
+/// TerminalFontSizing: 10% steps, at least one point each, within 1..=72.
 pub(super) fn font_step(size: i64, increase: bool) -> i64 {
     let scaled = if increase { size as f64 * 1.1 } else { size as f64 / 1.1 };
     let next = if increase { (size + 1).max(scaled.round() as i64) } else { (size - 1).min(scaled.round() as i64) };
     next.clamp(1, 72)
 }
 
-/// Godot's terminal sequence/table action names mapped to shared actions.
+/// The terminal sequence/table action names mapped to shared actions.
 fn terminal_sequence_action(action: &str) -> Option<Action> {
     use Action::*;
     Some(match action {
@@ -1811,8 +1847,7 @@ fn scrolls_history(action: Action) -> bool {
 /// Whether a terminal shortcut runs instead of passing its key to the
 /// program. Scrollback and prompt jumps always fall through on the alternate
 /// screen, whatever their `when`, so full-screen programs keep
-/// Shift+PageUp/Home/End (Godot `perform_action`). Otherwise the user's
-/// `when` decides.
+/// Shift+PageUp/Home/End. Otherwise the user's `when` decides.
 fn shortcut_runs(action: Action, condition: Option<bindings::Condition>, prompt: bool, alt_screen: bool) -> bool {
     if alt_screen && scrolls_history(action) {
         return false;
@@ -1869,7 +1904,7 @@ mod shortcut_tests {
     }
 
     /// Scrollback keys always reach full-screen programs, even with an
-    /// explicit `when = "alt_screen"` (Godot `perform_action`).
+    /// explicit `when = "alt_screen"`.
     #[test]
     fn scrollback_shortcuts_fall_through_on_the_alternate_screen() {
         use super::{Action, shortcut_runs};
@@ -2271,8 +2306,8 @@ mod shortcut_tests {
 
     #[test]
     fn show_all_tabs_remapping_uses_public_action_without_hardcoded_v() {
-        // Mirrors tab_search_smoke.gd: remapping ShowAllTabs from Prefix+V to Prefix+G
-        // routes Ctrl+A G to ShowAllTabs and unbinds Ctrl+A V across platforms.
+        // Remapping ShowAllTabs from Prefix+V to Prefix+G routes Ctrl+A G to
+        // ShowAllTabs and unbinds Ctrl+A V across platforms.
         use super::{Action, Shortcut, prefixed_chord};
         use graffitty_client_config::{
             bindings::Platform,
@@ -2361,9 +2396,9 @@ mod shortcut_tests {
 
     #[test]
     fn filetree_prefix_shortcuts_and_bare_prefix_key_apply_to_terminal_and_chromium_panes() {
-        // Mirrors filetree_smoke.gd: Prefix+Tab closes filetree even while Chromium is focused,
-        // Prefix+Backspace reopens with focus, and bare Prefix+a matches the prefix key so
-        // WorkspacePrefix forwards Ctrl+A (Select All) to Chromium.
+        // Prefix+Tab closes filetree even while Chromium is focused, Prefix+Backspace reopens
+        // with focus, and bare Prefix+a matches the prefix key so WorkspacePrefix forwards
+        // Ctrl+A (Select All) to Chromium.
         use super::{Action, Shortcut, action_applicable_for_pane, key_chord, prefixed_chord};
         use graffitty_client_config::{
             bindings::{Modifiers as Keys, Platform},
@@ -2695,7 +2730,7 @@ mod window_transfer_tests {
 #[cfg(test)]
 mod font_step_tests {
     #[test]
-    fn steps_match_godot() {
+    fn steps_match_reference() {
         assert_eq!([14, 15, 17].map(|s| super::font_step(s, true)), [15, 17, 19]);
         assert_eq!([17, 15, 2, 1].map(|s| super::font_step(s, false)), [15, 14, 1, 1]);
         for size in 2..=72 {

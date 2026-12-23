@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * The GPUI client's activity: NativeActivity, plus the Godot client's terminal editor for the
+ * The GPUI client's activity: NativeActivity, plus the Graffitty client's terminal editor for the
  * on-screen keyboard. Korean syllables and SwiftKey suggestions reach GPUI as composition; keyboard
  * images and SwiftKey's shared Ctrl/Alt/Shift reach the app (see the "Composing keyboard editor"
  * contract in fork/gpui/src/platform/android.rs).
@@ -53,12 +53,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class GraffittyActivity extends NativeActivity {
     private TerminalIme ime;
     private FormField form;
+    /** Has the focus while no field does. Otherwise the keyboard app stays attached to the last
+     * field and swallows the next key of a hardware keyboard. */
+    private android.view.View rest;
     /** The current open/close; results from an older one are dropped. Touched on the UI thread. */
     private int generation;
     /** GPUI asked for the keyboard and the user has not dismissed it. Touched on the UI thread. */
     private boolean shown;
     /** Last measured keyboard height in pixels on API < 30, or -1 before first measurement. */
     private int lastKeyboardHeight = -1;
+    /** Counts requests to show or hide the keyboard; a new input target keeps the count. */
+    private int openings;
     /** {@link #gpuiKeyboard} kinds. */
     private static final int TEXT = 0, PASSWORD = 1, TERMINAL = 2, ADDRESS = 3;
     private static final int CLIPBOARD_LIMIT = 64 * 1024 * 1024;
@@ -78,7 +83,7 @@ public final class GraffittyActivity extends NativeActivity {
     /** This process already showed the launch artwork. Touched on the UI thread. */
     private static boolean launched;
     private android.view.View launchOverlay;
-    /** API 33+ Back; older Android sends KEYCODE_BACK to GPUI's input queue instead. */
+    /** API 33+ Back. GPUI's input queue may get the same KEYCODE_BACK, and acts on it only on older Android. */
     private OnBackInvokedCallback backCallback;
 
     @Override protected void onCreate(Bundle state) {
@@ -87,6 +92,12 @@ public final class GraffittyActivity extends NativeActivity {
         if (launched) showHome();
         else showLaunchArtwork();
         if (Build.VERSION.SDK_INT >= 35) fitNativeContent();
+        rest = new android.view.View(this);
+        rest.setFocusable(true);
+        rest.setFocusableInTouchMode(true);
+        rest.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addContentView(rest, new ViewGroup.LayoutParams(1, 1));
+        rest.requestFocus();
         if (Build.VERSION.SDK_INT >= 33) registerBack();
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (clipboard != null) {
@@ -121,10 +132,7 @@ public final class GraffittyActivity extends NativeActivity {
                 if (measured != 0 || !imeInsetsHidden()) return;
                 notifyImeHidden();
                 if (!shown || (height < 0 && previous <= 0)) return;
-                shown = false;
-                int dismissed = generation;
-                ime.close(dismissed);
-                nativeKeyboardHidden(dismissed);
+                keyboardDismissed();
             }
             public void modifierCommand(int from, String session, int sequence, String operation, int bit) {
                 // Closing the editor says bye after its generation ended. The
@@ -159,11 +167,16 @@ public final class GraffittyActivity extends NativeActivity {
         content.requestApplyInsets();
     }
 
-    // Target 36 on Android 16 never sends KEYCODE_BACK: without a callback
-    // Back leaves the app. Default priority keeps the keyboard's own callback,
+    // Target 36 on Android 16: without a callback the Back gesture leaves
+    // the app. Default priority keeps the keyboard's own callback,
     // registered when it opens, ahead of this one, so Back hides it first.
     private void registerBack() {
         backCallback = () -> {
+            // Back while the keyboard is still on its way only cancels it.
+            if (keyboardNeverCame()) {
+                keyboardDismissed();
+                return;
+            }
             // Before GPUI starts there is no screen to go back from.
             try { nativeBack(); } catch (UnsatisfiedLinkError notStarted) { }
         };
@@ -247,6 +260,21 @@ public final class GraffittyActivity extends NativeActivity {
         return measured == 0 && imeInsetsHidden();
     }
 
+    /** The terminal asked for the keyboard, and none is on the screen. A hardware keyboard may bring none. */
+    private boolean keyboardNeverCame() {
+        return shown && form == null && isKeyboardHidden()
+            && getResources().getConfiguration().keyboard == android.content.res.Configuration.KEYBOARD_NOKEYS;
+    }
+
+    /** The user closed the keyboard, or it never came. */
+    private void keyboardDismissed() {
+        shown = false;
+        int dismissed = generation;
+        ime.close(dismissed);
+        restFocus();
+        nativeKeyboardHidden(dismissed);
+    }
+
     private boolean imeInsetsHidden() {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsets root = getWindow().getDecorView().getRootWindowInsets();
@@ -260,11 +288,16 @@ public final class GraffittyActivity extends NativeActivity {
         try { nativeImeHidden(); } catch (UnsatisfiedLinkError notStarted) { }
     }
 
+    private void restFocus() {
+        if (form == null && !(getCurrentFocus() instanceof EditText)) rest.requestFocus();
+    }
+
     /** Called by GPUI on its own thread: `kind` is TEXT, PASSWORD, TERMINAL or ADDRESS. */
     public void gpuiKeyboard(boolean visible, int kind, int epoch) {
         runOnUiThread(() -> {
             generation = epoch;
             shown = visible;
+            int opening = ++openings;
             if (visible && Build.VERSION.SDK_INT < 30) {
                 int measured = measureLegacyKeyboardHeight();
                 if (measured >= 0) lastKeyboardHeight = measured;
@@ -286,8 +319,17 @@ public final class GraffittyActivity extends NativeActivity {
                 InputMethodManager manager = (InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
                 manager.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
                 ime.close(generation);
+                restFocus();
                 if (isKeyboardHidden()) notifyImeHidden();
-            } else if (kind == TERMINAL) ime.open(generation);
+            } else if (kind == TERMINAL) {
+                ime.open(generation);
+                // Back before the keyboard's first frame cancels it, and Android
+                // reports nothing. With a hardware keyboard none may ever come,
+                // and the key strip stays for it.
+                if (Build.VERSION.SDK_INT >= 30) rest.postDelayed(() -> {
+                    if (opening == openings && hasWindowFocus() && keyboardNeverCame()) keyboardDismissed();
+                }, 3000);
+            }
             else ime.openField(generation, kind == PASSWORD ? InputType.TYPE_TEXT_VARIATION_PASSWORD
                 : kind == ADDRESS ? InputType.TYPE_TEXT_VARIATION_URI : InputType.TYPE_TEXT_VARIATION_NORMAL);
         });
@@ -324,6 +366,7 @@ public final class GraffittyActivity extends NativeActivity {
                 // dismiss the keyboard just before a terminal takes it over.
                 form.remove();
                 form = null;
+                if (!shown) restFocus();
             }
             if (data.isEmpty()) return;
             try {
@@ -529,7 +572,7 @@ public final class GraffittyActivity extends NativeActivity {
     }
 
     /** Called by GPUI on its own thread: true when the microphone is allowed. Otherwise asks Android
-     * for it and returns false; the user taps the microphone again (Godot's OS.request_permission). */
+     * for it and returns false; the user taps the microphone again. */
     public boolean gpuiRequestMicrophone() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true;
         runOnUiThread(() -> requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 0));
@@ -547,7 +590,11 @@ public final class GraffittyActivity extends NativeActivity {
                 super.onSizeChanged(w, h, oldW, oldH);
                 if (w <= 0 || h <= 0) return;
                 Bitmap frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                artwork.setBounds(0, 0, w, h);
+                // The wall is square. Fill the screen and cut off the rest, so a
+                // narrow screen, such as a folded phone's, does not squash it.
+                int side = Math.max(w, h);
+                int left = (w - side) / 2, top = (h - side) / 2;
+                artwork.setBounds(left, top, left + side, top + side);
                 artwork.draw(new Canvas(frame));
                 setImageBitmap(frame);
             }
@@ -634,8 +681,7 @@ public final class GraffittyActivity extends NativeActivity {
 
     /**
      * Called by GPUI on its own thread: probes Android's hardware video decoders (API 29+,
-     * non-secure, non-tunneled) for AV1, HEVC, and H.264, returning {@code codec=implName} lines
-     * matching Godot's {@code ChromiumVideoSupport.gd}.
+     * non-secure, non-tunneled) for AV1, HEVC, and H.264, returning {@code codec=implName} lines.
      */
     public String gpuiProbeVideoDecoders() {
         return probeVideoDecoders();

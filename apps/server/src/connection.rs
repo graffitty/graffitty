@@ -25,7 +25,7 @@ fn rejected(message: impl Into<String>) -> Error {
     Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, message.into()))
 }
 
-/// Godot's bundled wslay rejects newer codes such as 1013 and hides the
+/// Some WebSocket clients reject newer codes such as 1013 and hide the
 /// original reason behind "Protocol error". Use the widely supported 1011,
 /// and keep the UTF-8 reason within a control frame's 123-byte allowance.
 pub fn failure_close(authenticated: bool, reason: &str) -> CloseFrame {
@@ -225,7 +225,7 @@ mod handshake_tests {
     use super::*;
     use std::io::Read;
     #[test]
-    fn failure_close_preserves_reason_with_a_godot_compatible_code() {
+    fn failure_close_preserves_reason_with_a_widely_supported_code() {
         let close = failure_close(true, "Formatter hyperlink cell mismatch");
         assert_eq!(u16::from(close.code), 1011);
         assert_eq!(close.reason, "Formatter hyperlink cell mismatch");

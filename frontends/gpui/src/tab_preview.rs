@@ -1,7 +1,7 @@
 //! While a tab is dragged, a borderless window carrying it follows the
-//! pointer, also outside the source window (Godot's TabDragPreview). It stays
-//! on top, never activates and lets the pointer through. Mobile has no second
-//! window, so the in-window chip stays there.
+//! pointer, also outside the source window. It stays on top, never activates
+//! and lets the pointer through. Mobile has no second window, so the
+//! in-window chip stays there.
 use super::*;
 
 /// Whether a native window replaces the in-window chip.
@@ -64,8 +64,8 @@ pub(crate) struct TabPreview {
     scale: f32,
     workspace_origin: [f32; 2],
     panes: Vec<PreviewPane>,
-    /// Intra-group graph connection wires `(start, end, color)` in workspace
-    /// coordinates below the header (`TabDragPreview.gd:67`, `WorkspaceDropPreview.gd:39-48`).
+    /// Intra-group graph connection wires `(start, end, color)` in workspace coordinates below
+    /// the header.
     wires: Vec<([f32; 2], [f32; 2], Rgba)>,
     group_outline: bool,
 }
@@ -248,7 +248,7 @@ impl Desktop {
     }
 }
 
-/// Wire segments and colors for a connected group preview (`WorkspaceDropPreview.gd:39-48`).
+/// Wire segments and colors for a connected group preview.
 fn group_wires(placed: &[(&str, [f32; 4])], edges: &[(String, String, bool)]) -> Vec<([f32; 2], [f32; 2], Rgba)> {
     let by_key: std::collections::HashMap<&str, [f32; 4]> = placed.iter().copied().collect();
     let mut out = Vec::new();
@@ -700,7 +700,7 @@ impl Render for TabPreview {
                         if let Ok(path) = stroke.build() {
                             win.paint_path(path, color);
                         }
-                        // Arrowhead matching `WorkspaceDropPreview.gd:47-48`.
+                        // Arrowhead:47-48`.
                         let dx = end[0] - start[0];
                         let dy = end[1] - start[1];
                         let len = dx.hypot(dy);
@@ -755,8 +755,8 @@ pub(crate) fn ns_window(win: &Window) -> Option<objc2::rc::Retained<objc2_app_ki
     view.window()
 }
 
-/// Borderless, out of the Window menu, and transparent to the pointer
-/// (Godot's FLAG_MOUSE_PASSTHROUGH).
+/// Borderless, out of the Window menu, and transparent to the
+/// pointer.
 #[cfg(target_os = "macos")]
 fn prepare(win: &Window) {
     if let Some(window) = ns_window(win) {
@@ -897,9 +897,9 @@ mod tests {
         assert_eq!(size, [100., 200.]);
     }
 
-    /// Mirrors `retained_handoff_smoke.gd`: a terminal frame captured into
-    /// `PreviewContent::Terminal` via `held_frame` remains intact after the
-    /// source terminal clears or its live subscription is removed.
+    /// A terminal frame captured into `PreviewContent::Terminal` via
+    /// `held_frame` remains intact after the source terminal clears or its
+    /// live subscription is removed.
     #[test]
     fn retained_terminal_frame_survives_source_clear_and_removal() {
         use super::{PreviewContent, PreviewPane, pane_drag::held_frame};
@@ -972,9 +972,8 @@ mod tests {
         );
     }
 
-    /// Mirrors `retained_handoff_smoke.gd` header clearance: the preview header
-    /// strip reserves `CHIP_ORIGIN[1] + CHIP` above both fitted workspace and
-    /// connected-group panes.
+    /// Header clearance: the preview header strip reserves `CHIP_ORIGIN[1] +
+    /// CHIP` above both fitted workspace and connected-group panes.
     #[test]
     fn preview_header_strip_stays_above_fitted_workspace_and_group_panes() {
         use super::{CHIP, CHIP_ORIGIN, MINIMUM, fit_group_scaled};

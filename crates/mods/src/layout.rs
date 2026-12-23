@@ -1,8 +1,9 @@
 //! Lay out a frozen UI description with taffy. The result contains
 //! rectangles, text runs, icons, and hit regions.
 //!
-//! Godot draws that list and uses the hit regions for input. The mod
-//! script runs in the Rust host. GPUI inspired the layout pipeline.
+//! The host draws that list and uses the hit regions for input. The
+//! mod script runs in the Rust host. GPUI inspired the layout
+//! pipeline.
 use std::collections::HashMap;
 
 use graffitty_scene_core::scroll::{ElasticGesture, Scroller};

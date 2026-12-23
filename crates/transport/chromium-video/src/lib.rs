@@ -1,5 +1,5 @@
-//! Hardware-only low-delay codecs shared by the session server and Godot client.
-//! No software encoder/decoder is advertised as hardware support.
+//! Hardware-only low-delay codecs shared by the session server and Graffitty
+//! client. No software encoder/decoder is advertised as hardware support.
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, Once, OnceLock, atomic::{AtomicU8, Ordering}};
 use std::time::{Duration, Instant};
@@ -558,7 +558,8 @@ mod tests {
                 };
                 let expected = expected.expect("Both decoders receive the same packets");
                 assert_eq!((frame.width, frame.height, frame.y.len(), frame.uv.len()), (256, 192, 256 * 192, 128 * 96 * 2));
-                // The GPU conversion the Godot client applies: BT.601 limited range.
+                // The GPU conversion the Graffitty client applies: BT.601 limited
+                // range.
                 let (y, u, v) = (frame.y[0] as f32, frame.uv[0] as f32 - 128.0, frame.uv[1] as f32 - 128.0);
                 let luma = (y - 16.0) * 1.164_384;
                 let rgb = [luma + 1.596_027 * v, luma - 0.391_762 * u - 0.812_968 * v, luma + 2.017_232 * u];

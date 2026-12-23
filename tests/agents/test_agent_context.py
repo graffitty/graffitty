@@ -1,4 +1,4 @@
-"""Exact-thread CLI routing through a private owner, without a Godot frontend."""
+"""Exact-thread CLI routing through a private owner, without an app window."""
 import json
 import os
 from pathlib import Path

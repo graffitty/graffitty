@@ -43,7 +43,7 @@ async-channel = "2"
 graffitty-client-config = { path = "../../crates/client-config" }
 # World tables (`[worlds.<id>]`) are TOML values (world_settings).
 toml = "1.2.1"
-# remote-views.json keys, as Godot's RemoteViewState (view_state).
+# remote-views.json keys (view_state).
 sha2 = "0.11.1"
 graffitty-terminal-core = { path = "../../crates/terminal-core" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -68,7 +68,7 @@ objc2-core-video = { version = "0.3", default-features = false, features = ["CVB
 block = "0.1.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSGeometry", "NSNotification", "NSProcessInfo", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAppearance", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphicsContext", "NSGraphics", "NSPasteboard", "NSPasteboardItem", "NSScreen", "NSWindow", "NSView"] }
 core-video = "0.4.3"
 core-foundation = "0.10"
 
@@ -117,6 +117,9 @@ world-preview = ["dep:graffitty-world-bevy"]
 # and DirectX 11 on Windows.
 default = ["macos-wgpu", "windows-wgpu", "world-preview"]
 terminal-bench = ["gpui_wgpu?/render-counts"]
+# The test app scripts drive (`src/e2e.rs`): windowless on macOS and Windows,
+# its own package on Android. Never ship it.
+e2e = ["gpui/e2e", "macos-wgpu", "gpui_macos/e2e", "windows-wgpu", "gpui_windows/e2e", "gpui_wgpu/e2e"]
 # Experimental: retain terminal ink on Android while navigating. Off until
 # device benchmarks justify it.
 android-retained-ink = []

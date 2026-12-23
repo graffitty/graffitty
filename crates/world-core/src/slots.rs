@@ -1,6 +1,6 @@
 //! Stable per-tab authored view slot assignment for 3D worlds (Snowy Hill, Bistro).
 //!
-//! Matches Godot's `TerminalWorld` place ownership policy:
+//! `TerminalWorld` place ownership policy:
 //! - Each open tab keeps its assigned slot across tab reorders and unrelated closes.
 //! - Closing a tab that owns an authored place returns that place to the free pool;
 //!   the next newly opened tab takes the earliest available place.
@@ -209,7 +209,7 @@ mod tests {
 }
 
 /// A server session keeps its authored place across tab changes and reconnects.
-/// Godot assigns places in the order each server first lists its sessions.
+/// Graffitty assigns places in the order each server first lists its sessions.
 #[derive(Default)]
 pub struct SessionPlaces {
     servers: BTreeMap<std::path::PathBuf, BTreeMap<String, usize>>,

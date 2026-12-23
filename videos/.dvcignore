@@ -5,7 +5,6 @@
 **/.thumbnails/
 **/.transcode-cache/
 **/node_modules/
-**/.godot/
 /*/assets/cache/
 
 # Recorded footage and evidence stay; disposable recorder environments do not.

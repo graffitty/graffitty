@@ -1,0 +1,9 @@
+name = "zoom-only"
+instructions = "zoom-only.md"
+goal = "Mac pinch with zoom-only intent stays anchored at the mouse, including asymmetric finger movement."
+verify = "visual_continuity"
+tool_budget = 40
+turn_timeout_seconds = 180
+[[stages]]
+name = "Zoom only"
+tools = []

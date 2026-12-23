@@ -1029,7 +1029,7 @@ mod tests {
         assert!(rebase(&before, &dropped, &moved).unwrap().is_none());
     }
 
-    /// Mirrors `monitor_subtabs.gd` cross-family hover-drop with a connected
+    /// Monitor subtabs cross-family hover-drop with a connected
     /// browser + terminal + hidden companion: the dragged anchor (`c2`) splits
     /// the destination Main tile in half, its floating companion (`t1`) moves
     /// preserving its relative offset from the anchor, and its hidden companion
@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(saved.windows[0].rect, [123.0, 145.0, 640.0, 380.0]);
     }
 
-    /// Mirrors `world_local_smoke.gd` workspace_state schema contract:
+    /// World local workspace_state schema contract:
     /// server tab settings omit `world`/`plugin` metadata, and deserializing a
     /// legacy snapshot containing `tabs[*].world` preserves layout without
     /// re-emitting `world`.
@@ -1184,8 +1184,7 @@ mod tests {
         }
     }
 
-    /// Mirrors `pane_to_tab_test.gd::test_new_pane_tab_preserves_owner_tiling_default`
-    /// and `test_only_pane_can_move_into_existing_tab_or_another_host`.
+    /// A new tab takes the owner's tiling default; an existing tab keeps its own mode.
     #[test]
     fn regroup_to_new_tab_preserves_owner_tiling_default_and_existing_tab_mode() {
         for enabled in [true, false] {
@@ -1234,7 +1233,7 @@ mod tests {
         assert!(after.layout.tabs[&2].window("t2").is_some());
     }
 
-    /// Mirrors `pane_to_tab_test.gd::test_connected_group_includes_incoming_muted_and_transitive_edges`
+    /// Connected group includes incoming muted and transitive edges
     /// (`_pane_group_drop_rectangles`): an anchor-only drop translates every pane in the
     /// moved group by one vector `(150, 310)` while preserving each pane's size and leaving
     /// unrelated panes in the source tab.
@@ -1286,7 +1285,7 @@ mod tests {
         }
     }
 
-    /// Mirrors the workspace-state authority contract behind `session_resume_focus_test.gd`:
+    /// Session resume focus:
     /// per-tab focused panes (including secondary tree order and Chromium `c1`)
     /// survive reconciliation, stale or closed active/focused targets fall back
     /// to live entries, empty sessions clear `active`, and `Snapshot::validate`

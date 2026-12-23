@@ -4,7 +4,7 @@
 
 - x64 Windows.
 - MSVC C++ build tools and a Windows SDK.
-- Rust 1.96.0 or later, Zig 0.17.1 on PATH, and the Godot release pinned in `mise.toml` (`4.8-stable`) with its export templates. `prepare_bundle.py` refuses another engine; pass `--godot` or set `GRAFFITTY_GODOT`.
+- Rust 1.96.0 or later and Zig 0.17.1 on PATH.
 - A normal, **non-elevated desktop terminal launched by Explorer** for GUI and live-agent tests.
 
 SSH service launches do not reproduce desktop input or GPU behavior. A working terminal or agent badge alone does not verify Ctrl+C or graph delivery.
@@ -15,10 +15,8 @@ From PowerShell in the repository root:
 
 ```powershell
 rustup toolchain install 1.96.0
-.\tools\build-windows.ps1
-.\tools\build-cli.ps1
-godot --editor --headless --path frontends/godot/project --import
-godot --path frontends/godot/project res://scenes/terminal.tscn
+mise run windows:build
+mise run dev
 ```
 
 For subsequent changes:
@@ -26,15 +24,14 @@ For subsequent changes:
 | Change | Command |
 | --- | --- |
 | CLI/server | `mise run core:build` |
-| Extension and native dependencies | `mise run dev:build` |
+| App, CLI and native dependencies | `mise run windows:build` |
 | Build and launch | `mise run dev` |
-| GDScript only | `mise run dev -- --reload` |
 
 See [development launches](development-launches.md) for restart choices and [Windows Chromium](../internals/windows-chromium.md) for browser builds.
 
 ## Release archive
 
-Requires matching Godot export templates and the Chromium runtime:
+Requires the Chromium runtime. This builds the app and the bundle first:
 
 ```powershell
 mise run windows:archive
@@ -55,12 +52,12 @@ uv run packaging/windows/build_archive.py --bundle dist/windows
 installer from the same bundle (requires Inno Setup 6). Releases do not publish
 it.
 
-### Validate the exported app
+### Validate the packaged app
 
-```powershell
-uv run tests/platform/windows/windows_packaged_startup.py --bundle dist/windows
-```
+1. Unpack `dist/installers/graffitty-windows-x64.zip` into an empty folder.
+2. On the logged-in desktop, open `Graffitty.exe` and type in a pane.
 
-Run on the logged-in desktop, or a scheduled task with **Interactive** logon. SSH service sessions are reported as blocked. Headless compilation does not verify the native window frame or Direct3D swap chain.
+SSH sessions and headless compilation do not verify the window frame or the
+Direct3D swap chain.
 
 See [test isolation, runtime limits, and recordings](windows-testing.md).

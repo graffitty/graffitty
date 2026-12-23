@@ -5,7 +5,7 @@ import { once } from "node:events";
 
 function rpc(method, params = {}) {
   return new Promise((resolve, reject) => {
-    const stream = connect(process.env.GRAFFITTY_SOCKET);
+    const stream = connect(process.env.GRAFFITTY_SOCKET.replace(/^ipc:\/\//, ""));
     let text = "";
     stream.setTimeout(5000, () => stream.destroy(new Error("RPC timeout")));
     stream.on("error", reject);

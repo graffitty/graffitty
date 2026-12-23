@@ -9,7 +9,6 @@
 //!   provider, so changing only its model needs no key.
 //! - Each provider remembers its own model.
 mod dropdown;
-pub(crate) mod replay;
 use super::*;
 use crate::client_dictation::{Choice, Preference};
 use graffitty_dictation_audio::client_provider::{self as provider, PROVIDERS};

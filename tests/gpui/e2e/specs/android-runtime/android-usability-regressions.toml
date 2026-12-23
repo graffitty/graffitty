@@ -1,0 +1,4 @@
+name = "android-usability-regressions"
+goal = "Rendered first-row and Korean glyphs, live resources, keyboard occlusion, and reconnect after last detach/cancel."
+instructions = "android-usability-regressions.md"
+runtime = "android"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Reroute topology of [`GraphVisual`]: visual-only waypoints on the server's
-//! wires. Godot (through its extension) and GPUI edit routes only here.
+//! wires. The app edits routes only here.
 //!
 //! Adapted from Blender node_add.cc and node_relationships.cc (see
 //! docs/developers/automation-and-extensions/blender-node-links.md).

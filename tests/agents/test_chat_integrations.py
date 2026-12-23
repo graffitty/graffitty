@@ -19,7 +19,7 @@ import unittest
 import pyte
 import sys
 sys.path[:0] = [str(Path(__file__).resolve().parents[2] / d) for d in ("tests/graph",)]
-from test_parallel_node import ROOT, rpc, wait, stop
+from test_parallel_node import GRAPH_HOST, ROOT, rpc, wait, stop
 
 BIN = Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "dist/bin/gft"))
 ENV_KEYS = ("GRAFFITTY_NODE_CONFIG", "GRAFFITTY_NODE_SETTINGS", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID", "DISCORD_BOT_TOKEN", "DISCORD_CHANNEL_ID")
@@ -80,8 +80,7 @@ class ChatIntegrations(unittest.TestCase):
             proxy.listen()
             address = "http://127.0.0.1:" + str(proxy.getsockname()[1])
             hostlog = (folder / "host.log").open('w+')
-            host = subprocess.Popen(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"), "--script", "tests/jev_node_host.gd"],
-                                    env={**clean_env(), "JEV_TEST_DIRECTORY": str(folder)}, stdout=hostlog, stderr=hostlog)
+            host = subprocess.Popen([*GRAPH_HOST, str(folder)], env=clean_env(), stdout=hostlog, stderr=hostlog)
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 130, 0, 0))
             before = termios.tcgetattr(slave)
@@ -139,7 +138,7 @@ class ChatIntegrations(unittest.TestCase):
                 config = folder / "config.json"
                 config.write_text('{}')
                 hostlog = (folder / "host.log").open('w+')
-                host = subprocess.Popen(["godot", "--headless", "--path", str(ROOT / "frontends/godot/project"), "--script", "tests/jev_node_host.gd"], env={**clean_env(), "JEV_TEST_DIRECTORY": str(folder)}, stdout=hostlog, stderr=hostlog)
+                host = subprocess.Popen([*GRAPH_HOST, str(folder)], env=clean_env(), stdout=hostlog, stderr=hostlog)
                 master, slave = pty.openpty()
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 42, 130, 0, 0))
                 before = termios.tcgetattr(slave)

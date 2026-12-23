@@ -23,15 +23,16 @@ This was a fixture correction, not grounds to erase the original failure.
 
 ## Running
 
-Build the current Android client, Linux server/host, and chromium_capture_test.
-Require Wayland and X11, hardware Vulkan/video, and delegated CPU/memory cgroup v2.
-Set GODOT_RESOURCE_CGROUP_PARENT if needed. SSH must provide desktop/GPU access.
-The runner uploads fixtures into a private cache; it does not build/replace production binaries.
+Build the Linux host and `chromium_capture_test`. Require Wayland and X11, hardware
+Vulkan/video, and delegated CPU/memory cgroup v2. Set
+`GRAFFITTY_RESOURCE_CGROUP_PARENT` if needed. SSH must provide desktop/GPU access.
+The runner uploads fixtures into a private cache; it does not build or replace
+production binaries.
 
-Default catalog size is 37 results after expansion; the dated baseline contained 33.
-Four native cases cover GPU pixels/tabs/presentation; Android scenarios run per
-backend/display, plus the resource invocation. Use repeatable platform/backend/case
-filters and fresh artifacts. --skip-native/--skip-resources select Android-only reruns.
+It runs four native cases covering GPU pixels, tabs and presentation, plus the
+resource tests. Narrow it with `--platform` and `--backend`, or add
+`--skip-resources`. The Android results below came from an earlier runner; use the
+[browser scenarios](desktop-chromium-e2e.md#commands) for Android now.
 
 ## Verify the server Vulkan receiver
 
@@ -106,11 +107,8 @@ Linux ARM64, or Windows. Logs/state/screenshots/cleanup are private evidence.
 uv run tests/platform/linux/test_linux_chromium.py \
   --ssh linux-test-host \
   --repo /path/to/checkout \
-  --server /path/to/gft \
   --host /path/to/graffitty_chromium \
   --capture-library /path/to/libchromium_capture_test.so \
-  --adb tablet-serial \
-  --url ws://linux-test-host:41817 \
   --artifacts .cache/linux-chromium-e2e/run-name
 ```
 

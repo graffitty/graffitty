@@ -74,7 +74,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import screen_checks as checks  # noqa: E402
+import quiet_server as checks  # noqa: E402
 
 # One pane, centred in AREA (layout pixels).
 PANE = [276, 163, 360, 220]

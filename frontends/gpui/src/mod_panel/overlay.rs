@@ -109,7 +109,7 @@ impl<W> Default for OverlayStore<W> {
 }
 
 impl<W> OverlayStore<W> {
-    #[cfg(any(test, debug_assertions, feature = "terminal-bench"))]
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -671,7 +671,10 @@ impl Desktop {
             let opened = cx.open_window(options, {
                 let owner = owner.clone();
                 let id = id.clone();
-                move |window, cx| cx.new(|cx| OverlayWindow::new(owner, id, copy, window, cx))
+                move |window, cx| {
+                    crate::dock::keep_dialog_size(window);
+                    cx.new(|cx| OverlayWindow::new(owner, id, copy, window, cx))
+                }
             });
             match opened {
                 Ok(handle) => {
@@ -1673,6 +1676,3 @@ mod tests {
         assert!(owner_held.contains("escape"));
     }
 }
-
-#[cfg(any(debug_assertions, feature = "terminal-bench"))]
-pub(crate) mod replay;

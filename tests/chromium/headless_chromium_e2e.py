@@ -8,7 +8,6 @@ import os
 import subprocess
 import tempfile
 import time
-import shutil
 from pathlib import Path
 
 import sys
@@ -106,26 +105,6 @@ def main():
                 )
                 == 42
             )
-            # A real Godot client sends letterboxed pointer coordinates, key events,
-            # drags and scrolling through RemoteChromiumSession, not DOM automation.
-            root = Path(__file__).resolve().parents[2]
-            try:
-                gd = subprocess.run([
-                    os.environ.get("GODOT") or shutil.which("godot"), "--headless", "--path", str(root / "frontends/godot/project"), "--script",
-                    "tests/remote_chromium_input_e2e.gd", "--", str(path), str(pane), str(chromium_id),
-                ], capture_output=True, text=True, timeout=45, env={**os.environ, **{
-                    "XDG_" + kind + "_HOME": str(Path(directory) / kind.lower())
-                    for kind in ["CONFIG", "STATE", "DATA", "CACHE"]
-                }})
-            except subprocess.TimeoutExpired as error:
-                print(error.stdout, error.stderr, flush=True)
-                raise
-            assert gd.returncode == 0 and "REMOTE_CHROMIUM_INPUT_PASS" in gd.stdout, gd.stdout + gd.stderr
-            assert "SCRIPT ERROR" not in gd.stderr, gd.stderr
-            print(gd.stdout, end="")
-            if gd.stderr:
-                print(gd.stderr, end="")
-
             # Pending automation must keep servicing input and video frames.
             ticket = rpc("chromium.command", chromium=chromium, action="cdp", args={
                 "method": "Runtime.evaluate", "params": {
@@ -143,7 +122,7 @@ def main():
                     break
                 assert time.monotonic() - started < 3, "Input blocked behind pending automation"
                 time.sleep(.01)
-            print("PASS Godot pointer/keyboard/scroll input and input during pending automation")
+            print("PASS keyboard input during pending automation")
             client.ws.close()
             client = Client(descriptor, chromium_video=["h264", "hevc", "av1"])
             assert evaluate("window.fixture") == 42

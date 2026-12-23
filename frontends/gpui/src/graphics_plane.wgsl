@@ -1,4 +1,4 @@
-// Floating Kitty graphics plane on wgpu (GraphicsPlane.gd).
+// Floating Kitty graphics plane on wgpu.
 struct Plane {
     viewport: vec4<f32>,
     // inverse homography columns 0..2 (x, y, z, 0)

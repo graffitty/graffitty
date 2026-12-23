@@ -11,7 +11,7 @@ second `RenderState::update`, which consumes dirty flags.
 
 ## Read the bounds
 
-`Terminal.get_visible_area()` returns:
+`VisibleArea` and its tracker hold:
 
 | Field | Meaning |
 | --- | --- |
@@ -95,7 +95,7 @@ against the accumulated frame. Main+Filetree measures the gap against Main.
 
 The final safety fit samples a 9×9 curved-sheet grid. Rust `contain_projected`
 tries authored tilt, then reduced tilt, then minimal frustum expansion/shift.
-Near-plane intersections move the eye back. Flat 2D uses an orthographic adapter.
+Near-plane intersections move the eye back.
 Already-fitting frames stay unchanged; the safety pass adds no padding.
 
 Actual geometry overflow may override the no-zoom-out floor: curvature, pane
@@ -118,22 +118,10 @@ sampled. Physical-device comfort and acceptance remain unverified.
 
 ## Verification
 
-Animated projection correction regression checks:
-- `cargo test -p graffitty-scene-core --lib`: 75 passed, including coupled dolly/lens scale monotonicity.
-- Godot unit filters `adaptive_zoom`, `camera_follow`, `routed_camera`, and
-  `navigation_tilt`: 35 passed, covering additive Main/Filetree grouping, stable
-  focus changes within Main, displayed-frame convergence, and existing flight behavior.
-- `tests/adaptive_projection_smoke.gd`: passed headless and graphically on macOS;
-  the actual Flat 2D adapter settles without pan/zoom reversals through focus,
-  filetree reveal and idle, with no first-frame cuts.
-- `tests/flat_2d_foreground_clip_smoke.gd`: passed graphically on macOS.
+```sh
+cargo test -p graffitty-terminal-core --lib visible_area
+cargo test -p graffitty-scene-core --lib
+```
 
-Earlier visible-area tracker checks:
-- `cargo test -p graffitty-terminal-core --lib`: 114 passed.
-- `cargo check --manifest-path frontends/godot/extension/Cargo.toml`: passed.
-- `godot --headless --path frontends/godot/project --script tests/visible_area_smoke.gd`:
-  12 checks passed through real libghostty and the production Rust paint pass,
-  covering sparse/wide text, blank/background/concealed/blinking cells, identical
-  redraws, alternate-screen return and erase/resize.
-
-Headless and rendered automated checks establish their assertions, not physical-device acceptance or a performance benchmark.
+These cover bounds, wide and concealed text, erase/resize and projected
+containment. They are not physical-device acceptance or a performance benchmark.

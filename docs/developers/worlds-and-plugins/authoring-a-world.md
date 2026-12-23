@@ -1,7 +1,7 @@
 # Author a world in Lua
 
 > [!NOTE]
-> **Breaking change in 0.0.16** — Worlds now use Lua. GDScript worlds are no longer supported.
+> **Breaking change in 0.0.16** — Worlds now use Lua. Worlds made for earlier releases no longer load.
 
 ## 1. Create a local world
 

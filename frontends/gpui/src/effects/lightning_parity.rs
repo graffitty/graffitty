@@ -1,30 +1,14 @@
-//! `lightning.wgsl` must render what Godot's `cursor_lightning.gdshaderinc`
-//! renders.
+//! `lightning.wgsl` (wgpu) must render what `cursor_lightning.metal` (native
+//! Metal) renders: fixed bolts through both shaders on one GPU, at most 2/255
+//! sRGB per channel apart.
 //!
-//! - Every platform pins the Godot source. A Godot edit fails the pin until
-//!   the WGSL port follows it and the GPU check passes on a Mac.
-//! - macos-wgpu renders fixed bolts through both shaders on one GPU and
-//!   allows at most 2/255 sRGB per channel.
-//!
-//! The Godot side compiles without fast math. `hash11` turns one float ulp of
-//! its input into a sub-pixel shift of the middle fork, so fast-math builds of
-//! the same Godot source (the native Metal `sheet_filter.rs`) move a few fork
-//! edge pixels by up to 72/255. That is compiler rounding, not port drift.
+//! The Metal side compiles without fast math here. `hash11` turns one float ulp
+//! of its input into a sub-pixel shift of the middle fork, so the fast-math
+//! build (`sheet_filter.rs`) moves a few fork edge pixels by up to 72/255. That
+//! is compiler rounding, not a difference between the shaders.
 
-const GODOT: &str = include_str!("../../../godot/project/scenes/cursor_lightning.gdshaderinc");
-const GODOT_SHA256: &str = "fca9f634cc49c41adf9a7499a46f20bdf63b4cab1b22b43882edc094a3102feb";
-
-#[test]
-fn godot_lightning_source_is_pinned() {
-    use sha2::{Digest, Sha256};
-    let source = GODOT.replace("\r\n", "\n");
-    let hash: String = Sha256::digest(source.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(
-        hash, GODOT_SHA256,
-        "cursor_lightning.gdshaderinc changed: port the edit to lightning.wgsl, run this module's \
-         GPU test with `--features macos-wgpu` on a Mac, then update GODOT_SHA256"
-    );
-}
+#[cfg(all(target_os = "macos", not(native_metal)))]
+const METAL: &str = include_str!("cursor_lightning.metal");
 
 #[cfg(all(target_os = "macos", not(native_metal)))]
 mod gpu {
@@ -57,7 +41,7 @@ mod gpu {
         (s * 255.).round() as i32
     }
 
-    /// Effects.gd defaults (core #ffb929, glow #bd0000, jaggedness .085, core
+    /// The effect defaults (core #ffb929, glow #bd0000, jaggedness .085, core
     /// 1.15, glow 5.5) plus edge cases. Centers are y-up terminal pixels.
     fn cases() -> Vec<(&'static str, Case)> {
         let hex = |h: u32| {
@@ -95,14 +79,14 @@ mod gpu {
         }
     }
 
-    /// Godot's shader as MSL with `sheet_filter.rs`'s defines, fast math off.
-    fn godot_render(cases: &[(&str, Case)]) -> Vec<Vec<f32>> {
+    /// The Metal shader with `sheet_filter.rs`'s defines, fast math off.
+    fn metal_render(cases: &[(&str, Case)]) -> Vec<Vec<f32>> {
         use metal::*;
         let device = Device::system_default().expect("Metal device");
         let source = format!(
             "#include <metal_stdlib>\nusing namespace metal;\n#define vec2 float2\n#define vec3 float3\n\
              #define vec4 float4\n#define atan(y,x) atan2(y,x)\n{}\n{}",
-            super::GODOT,
+            super::METAL,
             r#"
 struct Case { float4 centers, shape, extra, core, glow; };
 struct V { float4 position [[position]]; };
@@ -118,12 +102,12 @@ fragment float4 probe_fragment(V in [[stage_in]], constant Case& c [[buffer(0)]]
         );
         let options = CompileOptions::new();
         options.set_fast_math_enabled(false);
-        let lib = device.new_library_with_source(&source, &options).expect("Godot lightning as MSL");
+        let lib = device.new_library_with_source(&source, &options).expect("lightning.metal compiles");
         let desc = RenderPipelineDescriptor::new();
         desc.set_vertex_function(Some(&lib.get_function("probe_vertex", None).unwrap()));
         desc.set_fragment_function(Some(&lib.get_function("probe_fragment", None).unwrap()));
         desc.color_attachments().object_at(0).unwrap().set_pixel_format(MTLPixelFormat::RGBA32Float);
-        let pipeline = device.new_render_pipeline_state(&desc).expect("Godot pipeline");
+        let pipeline = device.new_render_pipeline_state(&desc).expect("Metal pipeline");
         let queue = device.new_command_queue();
         cases
             .iter()
@@ -286,44 +270,44 @@ fn probe_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     #[test]
-    fn wgsl_port_matches_godot_lightning() {
+    fn wgsl_matches_metal_lightning() {
         let cases = cases();
-        let (godot, port) = (godot_render(&cases), port_render(&cases));
-        for (((name, _), godot), port) in cases.iter().zip(&godot).zip(&port) {
-            let lit = godot.chunks_exact(4).filter(|p| p[3] > 0.01).count();
-            assert!(lit > 100, "{name}: Godot bolt drew only {lit} pixels");
-            let (worst, at) = (0..godot.len())
-                .map(|i| ((srgb8(godot[i]) - srgb8(port[i])).abs(), i / 4))
+        let (metal, port) = (metal_render(&cases), port_render(&cases));
+        for (((name, _), metal), port) in cases.iter().zip(&metal).zip(&port) {
+            let lit = metal.chunks_exact(4).filter(|p| p[3] > 0.01).count();
+            assert!(lit > 100, "{name}: Metal bolt drew only {lit} pixels");
+            let (worst, at) = (0..metal.len())
+                .map(|i| ((srgb8(metal[i]) - srgb8(port[i])).abs(), i / 4))
                 .max()
                 .unwrap();
             assert!(
                 worst <= 2,
-                "{name}: lightning.wgsl differs from Godot by {worst}/255 at ({}, {}): Godot {:?}, wgsl {:?}",
+                "{name}: lightning.wgsl differs from Metal by {worst}/255 at ({}, {}): Metal {:?}, wgsl {:?}",
                 at as u32 % W,
                 at as u32 / W,
-                &godot[at * 4..at * 4 + 4],
+                &metal[at * 4..at * 4 + 4],
                 &port[at * 4..at * 4 + 4],
             );
         }
     }
 
     /// Premultiplied linear RGBA at the bolt's start pixel, recorded from
-    /// Godot's shader. Catches a harness that renders nothing or the wrong
+    /// The Metal shader. Catches a harness that renders nothing or the wrong
     /// coordinates for both shaders at once.
     #[test]
-    fn godot_reference_pixels_hold() {
+    fn reference_pixels_hold() {
         let expected = [
             ("default-fresh", [0.886_353_9, 0.405_758_8, 0.018_545_3, 0.934_605_1]),
             ("default-late", [0.013_769_3, 0.004_906_1, 0.000_224_2, 0.017_298_4]),
             ("jagged-wide", [0.725_718_1, 0.311_353_9, 0.014_230_5, 0.806_737_5]),
         ];
         let cases: Vec<_> = cases().into_iter().filter(|(name, _)| expected.iter().any(|(e, _)| e == name)).collect();
-        for ((name, case), image) in cases.iter().zip(godot_render(&cases)) {
+        for ((name, case), image) in cases.iter().zip(metal_render(&cases)) {
             let [x, y] = [case.centers[0] as u32, (-case.centers[1]) as u32];
             let i = ((y * W + x) * 4) as usize;
             let want = expected.iter().find(|(e, _)| e == name).unwrap().1;
             for c in 0..4 {
-                assert!((image[i + c] - want[c]).abs() < 2e-3, "{name}: Godot start pixel {:?}, recorded {want:?}", &image[i..i + 4]);
+                assert!((image[i + c] - want[c]).abs() < 2e-3, "{name}: Metal start pixel {:?}, recorded {want:?}", &image[i..i + 4]);
             }
         }
     }

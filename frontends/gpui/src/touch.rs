@@ -40,7 +40,7 @@ pub struct Controls {
     canvas: Option<[f32; 2]>,
     /// The active profile's key ([`floating_profile::key`]); `None` until synced.
     profile: Option<String>,
-    /// Saved layouts by profile key (FloatingLayoutProfile.gd's files).
+    /// Saved layouts by profile key.
     pub(crate) profiles: BTreeMap<String, FloatProfile>,
     /// Profile keys already checked against the global config directory.
     loaded_profiles: std::collections::BTreeSet<String>,
@@ -52,9 +52,6 @@ pub struct Controls {
     menu_motion: Option<(Instant, f32)>,
     /// The app menus the bar shows an icon for.
     pub(crate) menu_groups: usize,
-    /// Floats the `⋯` menu where the platform has none (macOS). Only the
-    /// `--test-touch-menu-press` smoke sets it, to press the same menu.
-    pub(crate) smoke_menu: bool,
     press: Option<Press>,
     /// Numbers presses, so a hold timer acts only on its own press.
     serial: u64,
@@ -196,7 +193,7 @@ fn strip_key_wait(deadline: Duration, elapsed: Duration) -> Duration {
 
 /// Advance a repeat deadline from its scheduled time `due` rather than from
 /// when a delayed frame resumed. A stall longer than `interval` resets from
-/// `now` so a single slow frame never bursts catch-up repeats (TouchKeyBar.gd).
+/// `now` so a single slow frame never bursts catch-up repeats.
 fn next_repeat_deadline(due: Instant, now: Instant, interval: Duration) -> (Instant, Duration) {
     let next = due + interval;
     match next.checked_duration_since(now) {
@@ -324,7 +321,7 @@ const DEFAULT_ANCHORS: [[f32; 2]; 4] = [[1., 1.], [0.5, 1.], [0.8, 1.], [0., 0.]
 /// the strip shows.
 const COMPACT_HEIGHT: f32 = 220.;
 
-/// One screen's saved layout (FloatingLayoutProfile.gd).
+/// One screen's saved layout.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FloatProfile {
     /// The unobstructed canvas the anchors are fractions of.
@@ -537,9 +534,8 @@ enum Release {
 }
 
 /// A finger on the key strip (either a key or its blank lead/gaps). The strip
-/// owns its contact directly from touch-down, matching Godot's
-/// `TouchKeyBar._input`, so vertical thumb drift off the 36 pt bar never drops
-/// the drag or leaks into the workspace.
+/// owns its contact directly from touch-down, so vertical thumb drift off the
+/// 36 pt bar never drops the drag or leaks into the workspace.
 struct KeyTouch {
     sent: bool,
     began: Instant,
@@ -619,7 +615,6 @@ impl Default for Controls {
             menu_expanded: false,
             menu_motion: None,
             menu_groups: 0,
-            smoke_menu: false,
             press: None,
             serial: 0,
             last_tap: None,
@@ -678,9 +673,9 @@ impl Controls {
     }
 
     /// Whether the `⋯` button and its menu float: always on phones, Linux
-    /// and Windows; on macOS only for the touch menu press smoke.
+    /// and Windows, never on macOS.
     pub(crate) fn floats_menu(&self) -> bool {
-        MAIN_MENU || self.smoke_menu
+        MAIN_MENU
     }
 
     pub fn pointer_modifiers(&mut self, mut mods: Modifiers, release: bool) -> Modifiers {
@@ -1156,9 +1151,9 @@ impl Controls {
             input::KeyAction::Release => self.held.remove(&key.key)?,
             input::KeyAction::Repeat => *self.held.get(&key.key)?,
             input::KeyAction::Press => {
-                // Match Godot's TouchKeyBar.gd: a fresh press never inherits
-                // modifiers from an earlier key whose release was swallowed
-                // (for example, an IME-deferred non-ASCII key).
+                // Match TouchKeyBar: a fresh press never inherits modifiers
+                // from an earlier key whose release was swallowed (for
+                // example, an IME-deferred non-ASCII key).
                 self.held.remove(&key.key);
                 // A held strip arrow repeats the chord its first press took,
                 // so one-shot Shift+→ keeps extending a selection. Only the
@@ -1267,7 +1262,7 @@ impl Controls {
     }
 }
 
-/// The keyboard side of the strip (AndroidTerminalIme.gd).
+/// The keyboard side of the strip.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 impl Controls {
     /// TouchKeyBar.modifier_masks: (armed, locked); locked is part of armed.
@@ -1658,8 +1653,7 @@ impl Desktop {
 
     /// A raw contact landed on a floating button or the key strip; returns
     /// whether it is claimed from GPUI's recognizer. Both floating buttons and
-    /// the key strip own their contacts directly, as Godot's FloatingButtons
-    /// and TouchKeyBar do.
+    /// the key strip own their contacts directly.
     fn touch_began(&mut self, target: &RawTarget, e: &TouchEvent, bounds: Bounds<Pixels>, win: &mut Window, cx: &mut Context<Self>) -> bool {
         match target {
             RawTarget::SelectionHandle { .. } | RawTarget::SelectionPrompt { .. } | RawTarget::CopyPill => {
@@ -1685,7 +1679,7 @@ impl Desktop {
         win: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        // Only the strip's own glide brakes a landing finger (TouchKeyBar.gd:453).
+        // Only the strip's own glide brakes a landing finger.
         if self.touch.strip_gliding() {
             self.begin_slide(slide::STRIP, e.id.0, e.position, e.position, slide::touch_time(), win, cx);
             cx.notify();
@@ -2523,7 +2517,7 @@ impl Desktop {
             );
         }
         if recording && self.touch.cancel_hint_due(Instant::now()) {
-            // Dictation.gd's hint style: black at 30 %, 10 pt corners. It
+            // Dictation's hint style: black at 30 %, 10 pt corners. It
             // fades as the button slides either way (Dictation._drag).
             let reach = if press.slide[1] < 0. { track.travel } else { mic_gesture::SLIDE };
             let slid = (press.slide[0].abs() + press.slide[1].abs()) / reach;
@@ -3003,7 +2997,7 @@ mod arrow_tests {
             translate: Box::new(str::to_owned),
         })
         .unwrap();
-        let source = include_str!("../../godot/project/mods/touch-controls/main.js");
+        let source = include_str!("../mods/touch-controls/main.js");
         let copy = host.load_source("touch-controls", source, serde_json::json!({"part": "key"})).unwrap();
         let mut face = |key: Key, mode: &str| {
             host.set_props(copy, serde_json::json!({"part": "key", "key": key, "mode": mode, "locked": false,
@@ -3029,7 +3023,7 @@ mod arrow_tests {
     }
 
     #[test]
-    fn modifiers_reset_like_the_godot_key_bar() {
+    fn modifiers_reset_like_the_reference_key_bar() {
         let mut bar = Controls { modifiers: [1, 2, 0], ..Controls::default() };
         bar.sync_pane(Some(3));
         assert_eq!(bar.modifiers, [0, 2, 0]);
@@ -3041,7 +3035,7 @@ mod arrow_tests {
     }
 }
 
-/// shared_modifiers_test.gd: a keyboard sharing the bar's modifiers (IN-08).
+/// shared_modifiers_test: a keyboard sharing the bar's modifiers (IN-08).
 #[cfg(test)]
 mod shared_tests {
     use super::{
@@ -3511,8 +3505,8 @@ mod shared_tests {
         assert!(bar.stroke(&plain_q, input::KeyAction::Release).is_none());
 
         // Case 2: Even if a prior release was dropped without clear_held, a fresh plain
-        // Press clears any stale held entry (Godot TouchKeyBar.gd parity) so Repeat and
-        // Release never inject Shift or uppercase "Q".
+        // Press clears any stale held entry so Repeat and Release never inject Shift or
+        // uppercase "Q".
         let mut strip_bar = Controls { strip: true, ..Controls::default() };
         strip_bar.cycle(2);
         assert!(strip_bar.stroke(&hangul_q, input::KeyAction::Press).is_some());
@@ -3523,8 +3517,8 @@ mod shared_tests {
     }
 }
 
-/// FloatingButtons.gd, Dictation.gd and TouchKeyBar.gd timing: holds,
-/// slides and key lifts.
+/// FloatingButtons, Dictation and TouchKeyBar timing: holds, slides
+/// and key lifts.
 #[cfg(test)]
 mod hold_tests {
     use super::{Controls, HOLD, KeyEnd, Lift, MENU, MIC, MenuTap, Release, button_size, layout::Rect, menu_tap, mic_gesture::{self, SLIDE}, mobile_menu::COLLAPSED_WIDTH};
@@ -4072,7 +4066,7 @@ mod hold_tests {
         bar.arrow_held = true;
         assert_eq!(bar.key_contact(3, Phase::Moved, at(18., 37.)), KeyEnd::Claimed);
         assert_eq!(bar.pressed_key, None);
-        assert!(!bar.arrow_held, "Leaving the key stops it, as Godot's mouse_exited");
+        assert!(!bar.arrow_held, "Leaving the key stops it, as the reference mouse_exited");
         assert_eq!(bar.key_contact(3, Phase::Ended, at(18., 37.)), KeyEnd::Lifted, "An arrow released outside its key sends nothing");
     }
 
@@ -4157,10 +4151,9 @@ mod hold_tests {
         }
     }
 
-    /// Mirrors `dictation_smoke.gd::preview_scrolling` & French hint check:
-    /// while finger 0 holds the microphone past HOLD, a second finger (id 1)
-    /// scrolling elsewhere never drops or cancels finger 0's mic hold, and the
-    /// shared catalog's French cancel hint is concise.
+    /// & French hint check: while finger 0 holds the microphone past HOLD, a
+    /// second finger (id 1) scrolling elsewhere never drops or cancels finger
+    /// 0's mic hold, and the shared catalog's French cancel hint is concise.
     #[test]
     fn second_finger_leaves_held_mic_recording_and_fr_cancel_hint_is_concise() {
         assert_eq!(
@@ -4201,9 +4194,9 @@ mod hold_tests {
         );
     }
 
-    /// Mirrors `mobile_menu_smoke.gd` L175-179: reversing expansion at 50 ms
-    /// continues smoothly from the mid-flight progress without jumping and
-    /// settles at collapsed width with no stale animation.
+    /// L175-179: reversing expansion at 50 ms continues smoothly from the
+    /// mid-flight progress without jumping and settles at collapsed width
+    /// with no stale animation.
     #[test]
     fn reversing_menu_expansion_mid_flight_settles_at_collapsed_width() {
         let mut bar = Controls::default();
@@ -4229,10 +4222,10 @@ mod hold_tests {
         assert!(!bar.menu_moving(settled));
     }
 
-    /// Mirrors `mobile_menu_smoke.gd` L119-127, L181-189 & narrow horizontal scroll:
-    /// holding an icon or collapse handle on an expanded menu moves the bar without
-    /// toggling it or opening a popup, and sideways drags past 12 pt on overflowing
-    /// icons hand off to horizontal icon scrolling instead of activating a tap.
+    /// L119-127, L181-189 & narrow horizontal scroll: holding an icon or collapse
+    /// handle on an expanded menu moves the bar without toggling it or opening a
+    /// popup, and sideways drags past 12 pt on overflowing icons hand off to
+    /// horizontal icon scrolling instead of activating a tap.
     #[test]
     fn dragging_expanded_menu_keeps_it_expanded_and_opens_no_popup() {
         let mut bar = Controls::default();
@@ -4270,9 +4263,9 @@ mod hold_tests {
         assert!(!super::menu_icons_drag(5, wide, 40., [25., 0.]), "no overflow on wide screen");
     }
 
-    /// Mirrors `floating_buttons_smoke.gd` L187-190: when the first microphone tap
-    /// began while movement was disallowed (dictation busy), a double-tap + hold
-    /// within DOUBLE_TAP must not unlock repositioning.
+    /// L187-190: when the first microphone tap began while movement was disallowed
+    /// (dictation busy), a double-tap + hold within DOUBLE_TAP must not unlock
+    /// repositioning.
     #[test]
     fn busy_microphone_double_tap_hold_cannot_reposition() {
         let mut bar = Controls::default();
@@ -4301,9 +4294,9 @@ mod hold_tests {
         assert_eq!(bar.release(true, ms(t3, 600)), Release::Discard);
     }
 
-    /// Mirrors `floating_buttons_smoke.gd` L129-132: moving the microphone far past
-    /// tap slop without canceling left or arming Enter keeps it a microphone gesture
-    /// rather than dragging or dropping it.
+    /// L129-132: moving the microphone far past tap slop without canceling left or
+    /// arming Enter keeps it a microphone gesture rather than dragging or dropping
+    /// it.
     #[test]
     fn large_non_cancel_movement_keeps_microphone_gesture_without_moving_button() {
         let mut bar = Controls::default();
@@ -4325,8 +4318,8 @@ mod hold_tests {
         );
     }
 
-    /// Mirrors `floating_buttons_smoke.gd` L144-148: cancelling an active drag saves
-    /// nothing and settles the button smoothly back to its last saved position.
+    /// L144-148: cancelling an active drag saves nothing and settles the button
+    /// smoothly back to its last saved position.
     #[test]
     fn canceled_drag_saves_nothing_and_settles_back_to_saved_position() {
         let mut bar = Controls::default();
@@ -4363,9 +4356,9 @@ mod hold_tests {
         assert_eq!((settled_pos, still_moving), (saved_pos, false));
     }
 
-    /// Mirrors `floating_buttons_smoke.gd` L204-219: the real `touch-controls` mod
-    /// renders the 104x52 text-size pill cleanly at rest and adds one inset circular
-    /// highlight centered behind only the pressed half without errors.
+    /// L204-219: the real `touch-controls` mod renders the 104x52 text-size pill
+    /// cleanly at rest and adds one inset circular highlight centered behind only
+    /// the pressed half without errors.
     #[test]
     fn text_size_mod_renders_pressed_half_highlight_without_errors() {
         assert_eq!(button_size(TEXT_SIZE, COLLAPSED_WIDTH), [104., 52.]);
@@ -4375,7 +4368,7 @@ mod hold_tests {
             translate: Box::new(str::to_owned),
         })
         .unwrap();
-        let source = include_str!("../../godot/project/mods/touch-controls/main.js");
+        let source = include_str!("../mods/touch-controls/main.js");
         let copy = host
             .load_source("touch-controls", source, serde_json::json!({"part": "button", "button": "text_size"}))
             .unwrap();
@@ -4428,9 +4421,9 @@ mod hold_tests {
     }
 }
 
-/// Godot's floating_profiles cases and FloatingButtons' keyboard rules (UI-03,
-/// UI-04, UI-10): screen profiles, the unobstructed reference canvas, no
-/// drift across keyboard cycles, and overlap resolution.
+/// floating_profiles cases and FloatingButtons' keyboard rules (UI-03, UI-04,
+/// UI-10): screen profiles, the unobstructed reference canvas, no drift across
+/// keyboard cycles, and overlap resolution.
 #[cfg(test)]
 mod profile_tests {
     use super::{
@@ -4589,8 +4582,8 @@ mod profile_tests {
         assert_eq!(placed[&MENU], [MARGIN, MARGIN], "The menu stays at the upper left");
     }
 
-    /// Buttons on one edge form a group that keeps its own spacing, as in
-    /// Godot; groups on different edges never overlap.
+    /// Buttons on one edge form a group that keeps its own spacing;
+    /// groups on different edges never overlap.
     #[test]
     fn groups_dropped_onto_each_other_are_separated() {
         let key = "390x844";
@@ -4656,7 +4649,7 @@ mod profile_tests {
     }
 
     #[test]
-    fn the_strip_slides_like_godots_even_when_its_keys_fit() {
+    fn the_strip_slides_like_references_even_when_its_keys_fit() {
         // Keys wider than the bar rest with their left end on its left edge;
         // they slide left to their right end, right to mid-screen.
         assert_eq!(strip_range(400., 900.), (200., 200.));
@@ -4672,7 +4665,7 @@ mod profile_tests {
         assert!(compact(true, 200.));
         assert!(!compact(false, 200.), "Only while the strip shows");
         assert!(!compact(true, 300.));
-        // Godot's `< 220.0`: 220 points left is room enough.
+        // `< 220.0`: 220 points left is room enough.
         assert!(compact(true, 219.9));
         assert!(!compact(true, 220.));
     }
@@ -4800,10 +4793,10 @@ mod profile_tests {
         assert_eq!(controls.release(false, start + HOLD * 2), Release::Mic(Lift::Send { enter: false }));
     }
 
-    /// Mirrors `android_ui.gd` narrow portrait (`400x800`) and keyboard-open +
-    /// key-strip bounds: even with the floating `⋯` menu fully expanded, every
-    /// control stays inside `free_area` above the strip with zero overlap, and
-    /// closing the keyboard restores the exact unobstructed placement.
+    /// Narrow portrait (`400x800`) and keyboard-open + key-strip bounds: even
+    /// with the floating `⋯` menu fully expanded, every control stays inside
+    /// `free_area` above the strip with zero overlap, and closing the keyboard
+    /// restores the exact unobstructed placement.
     #[test]
     fn expanded_menu_and_floating_buttons_stay_inside_narrow_portrait_and_above_strip() {
         let key = "400x800";
@@ -4846,8 +4839,8 @@ mod profile_tests {
         assert_eq!(restored, rest, "closing keyboard restores expanded-menu and floating positions without drift");
     }
 
-    /// Mirrors `mobile_menu_smoke.gd` L190-199: expanding the ⋯ menu from all
-    /// four corners keeps the bar inside `free_area` on every intermediate frame.
+    /// L190-199: expanding the ⋯ menu from all four corners keeps the bar inside
+    /// `free_area` on every intermediate frame.
     #[test]
     fn menu_expansion_from_all_four_corners_stays_in_bounds_every_frame() {
         let seen = [280., 360.];
@@ -4874,10 +4867,10 @@ mod profile_tests {
         }
     }
 
-    /// Mirrors `floating_buttons_smoke.gd` L90-114: opening the keyboard lifts a
-    /// bottom-right corner button while leaving an unobstructed middle button at
-    /// its exact coordinates; folding preserves corner/middle anchors, and a
-    /// deliberate move after expansion saves the exact position.
+    /// L90-114: opening the keyboard lifts a bottom-right corner button while
+    /// leaving an unobstructed middle button at its exact coordinates; folding
+    /// preserves corner/middle anchors, and a deliberate move after expansion
+    /// saves the exact position.
     #[test]
     fn unobstructed_middle_button_stays_still_when_keyboard_opens_and_follows_fold() {
         let key = "fold-test";

@@ -1,4 +1,4 @@
-//! Replay Godot's session_interrupt_drag_smoke.gd against live terminal streams.
+//! Interrupt session switches by dragging, against live terminal streams.
 use super::{WorkspaceTrial, pin_resources};
 use crate::{Desktop, pane_drag::Handle, session_transition::Mode};
 use gpui::*;

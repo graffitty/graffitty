@@ -45,14 +45,10 @@ when comparing the two runs; callback time is not first visible movement.
 
 </details>
 
-## Rendering and lifecycle
+## Lifecycle
 
-Godot retains each complete page through the existing `RetainedPresentation`
-renderer. It renders those input-free views once on the GPU, then moves their
-textures using `ScenePageTransition`. There is no per-frame CPU screenshot.
-Real navigation state changes once; repeated connection updates do not restart
-motion. An overlay absorbs input until completion. Resize, focus loss, and a
-new destination dispose of the retained views. The live destination is already
-in place when the overlay disappears; no session or connection is closed.
+`frontends/gpui/src/remote_swipe.rs` slides the live workspace over the live
+server list with the shared `page_transition` spring. Navigation closes no
+session or connection. See [mobile clients](../build-and-run/gpui-mobile.md#run).
 
 Acceptance steps: [UI-09](https://github.com/graffitty/graffitty/blob/main/tests/e2e/controls.md#ui-09--workspace-manager-connections-and-mobile-start).

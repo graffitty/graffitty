@@ -63,6 +63,8 @@ default = [
     "x11",
     "windows-manifest",
 ]
+# Graffitty: offscreen window capture and element bounds for the test app.
+e2e = []
 font-kit = []
 hot-reload = [
     "dep:async-tungstenite",

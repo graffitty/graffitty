@@ -33,7 +33,10 @@ extern "C" unsigned char *graffitty_clipboard_get(const char *mime, size_t *size
         if (strcmp(mime, ".") == 0) {
             NSMutableArray *names = [NSMutableArray array];
             for (NSString *type in p.types) {
-                NSString *name = [UTType typeWithIdentifier:type].preferredMIMEType;
+                // AppKit adds a charset to the text type. List the name programs write and ask for.
+                NSString *name = [type isEqualToString:NSPasteboardTypeString]
+                    ? @"text/plain"
+                    : [UTType typeWithIdentifier:type].preferredMIMEType;
                 if (!name && [type containsString:@"/"])
                     name = type;
                 if (name && ![names containsObject:name])

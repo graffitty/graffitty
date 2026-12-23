@@ -1,7 +1,6 @@
 //! Presentation requests: the workspace API methods the server routes to the
 //! app that shows a session (tab lists, Main or Overview, pane focus, Chromium
-//! selection), as Godot's `AgentAPI.dispatch` answers them. The server
-//! answers the shared tiling layout commands itself.
+//! selection). The server answers the shared tiling layout commands itself.
 //!
 //! Every request gets a reply. Nothing here waits: a request that needs the
 //! server first keeps a ticket and finishes in a later poll, or answers
@@ -10,9 +9,10 @@ use super::*;
 use graffitty_workspace_core::tiling::{Rect, TabLayout};
 use std::time::{Duration, Instant};
 
-/// Godot's `frontend_inflight` limit.
+/// `frontend_inflight` limit.
 const MAX_INFLIGHT: usize = 32;
-/// Godot gives a workspace edit ten seconds to be acknowledged.
+/// Graffitty gives a workspace edit ten seconds to be
+/// acknowledged.
 const DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
@@ -23,12 +23,12 @@ pub(super) struct Frontend {
     acks: Vec<u64>,
     /// Chromium commands still waiting for the browser host.
     commands: usize,
-    /// When a pane.inspect camera move ends. Godot's inspect_pane leaves Main
-    /// View for its 0.3 s tween, so tiling replies report overview until then.
+    /// When a pane.inspect camera move ends. inspect_pane leaves Main View for
+    /// its 0.3 s tween, so tiling replies report overview until then.
     inspecting_until: Option<std::time::Instant>,
 }
 
-/// Godot WorkspaceView._animate_inspection's tween length.
+/// WorkspaceView._animate_inspection's tween length.
 const INSPECT_SECONDS: f32 = 0.3;
 
 struct Waiting {
@@ -41,7 +41,7 @@ struct Waiting {
 enum Finish {
     /// Pass the server's own answer through.
     Forward,
-    /// A new Chromium: select it like Godot's `create_chromium_remote`.
+    /// A new Chromium: select it.
     Chromium,
     /// A directional move: focus the pane the navigator chose.
     Navigate { tab: u64, origin: u64 },
@@ -71,8 +71,7 @@ fn passed_through(reply: &Value) -> Value {
     }
 }
 
-/// The tiled pane `direction` of `focused` in the tab's main area, as
-/// Godot's `TilingCommands` finds it for `tiling.focus`.
+/// The tiled pane `direction` of `focused` in the tab's main area.
 pub(super) fn focus_target(layout: &TabLayout, area: Rect, focused: &str, direction: &str) -> Result<String, Value> {
     if !["left", "right", "up", "down"].contains(&direction) {
         return Err(error("invalid_params", "Expected left, right, up or down"));
@@ -98,10 +97,9 @@ fn chromium_exited(meta: &Value) -> bool {
 /// Resolve `params["chromium"]` (an explicit `cN` or a positional `:T.P` / `@ID.P`
 /// address) to a Chromium pane ID owned by `session`.
 ///
-/// Matches Godot's `AgentAPI.gd:190-195, 383-392`: positional targets resolve
-/// through this window's tabs first, non-Chromium targets fail with
-/// `invalid_target`, missing panes fail with `not_found`, and panes owned by
-/// another workspace fail with `forbidden`.
+/// 383-392`: positional targets resolve through this window's tabs first,
+/// non-Chromium targets fail with `invalid_target`, missing panes fail with
+/// `not_found`, and panes owned by another workspace fail with `forbidden`.
 fn resolve_chromium_target(
     raw: Option<&str>,
     resolve_positional: impl FnOnce(&str) -> Option<String>,
@@ -164,8 +162,7 @@ fn resolve_tab_caption(
 }
 
 impl Desktop {
-    /// Offer to answer presentation requests for this session, as Godot's
-    /// local connection does after authenticating and after each switch.
+    /// Offer to answer presentation requests for this session.
     pub(super) fn register_frontend(&mut self) -> Result<()> {
         if self.connection.client.is_remote() || self.workspace.is_empty() { return Ok(()) }
         // The server cancels the old activation's requests itself.
@@ -262,8 +259,8 @@ impl Desktop {
         })
     }
 
-    /// Godot's `WorkspaceView.is_overview`: Overview, or zoomed out below
-    /// 95% of Main, as while a camera move passes through a wider view.
+    /// `WorkspaceView.is_overview`: Overview, or zoomed out below 95% of
+    /// Main, as while a camera move passes through a wider view.
     pub(super) fn overview_shown(&self) -> bool {
         !self.frames_main()
             || self.zoomed_out.get()
@@ -274,7 +271,7 @@ impl Desktop {
         self.state.layout.tabs.iter().find(|(_, l)| l.window(key).is_some()).map(|(id, _)| *id)
     }
 
-    /// Godot's `PaneTargets.resolve_tab`: `@ID` or `:N`, this window's Nth tab.
+    /// `PaneTargets.resolve_tab`: `@ID` or `:N`, this window's Nth tab.
     fn resolve_tab(&self, target: &str) -> Option<u64> {
         if let Some(id) = target.strip_prefix('@').and_then(number) {
             let id = id as u64;
@@ -284,9 +281,9 @@ impl Desktop {
         self.visible_tabs().get(index).copied()
     }
 
-    /// Godot's `PaneTargets.resolve` for this window: `tN`, `cN`, or
-    /// `:T.P` / `@ID.P`, the Pth numbered pane of a tab (from 1, as tmux
-    /// with pane-base-index 1).
+    /// `PaneTargets.resolve` for this window: `tN`, `cN`, or `:T.P` /
+    /// `@ID.P`, the Pth numbered pane of a tab (from 1, as tmux with
+    /// pane-base-index 1).
     fn resolve_target(&self, target: &str) -> Option<String> {
         if pane_id::parse(target).is_some() {
             return self.tab_of(target).map(|_| target.to_owned());
@@ -297,7 +294,7 @@ impl Desktop {
         self.state.layout.tabs[&tab].numbered_keys().get(index).cloned()
     }
 
-    /// Select the pane's tab and the pane, as Godot's `focus_pane` does.
+    /// Select the pane's tab and the pane.
     pub(super) fn reveal(&mut self, id: u64) -> Result<()> {
         let Some(tab) = self.tab_of(&pane_id::address(id)) else { return Ok(()) };
         self.select(Some(tab))?;
@@ -360,7 +357,7 @@ impl Desktop {
             }
             "tab.set_title" => {
                 let mut params = params.clone();
-                // Positions are this window's visible order, as in Godot.
+                // Positions are this window's visible order.
                 let target = if let Some(position) = params["position"].as_u64() {
                     let tabs = self.visible_tabs();
                     match position.checked_sub(1).and_then(|i| tabs.get(i as usize)) {
@@ -391,7 +388,7 @@ impl Desktop {
                 self.reveal(id)?;
                 if self.framing != framing::FrameMode::Pane(id) { self.fit_view(framing::FrameMode::Pane(id))?; }
                 self.frontend.inspecting_until = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(INSPECT_SECONDS));
-                // Godot raises its window to show the pane.
+                // Graffitty raises its window to show the pane.
                 let window = self.host_window;
                 cx.defer(move |cx| { let _ = window.update(cx, |_, w, _| w.activate_window()); });
                 result(json!({"pane":key,"fitted":true}))
@@ -470,8 +467,8 @@ impl Desktop {
         }))
     }
 
-    /// Godot's `RemoteChromiumSession.request`: start a browser command, then
-    /// ask for its result every 25 ms for up to 20 s.
+    /// `RemoteChromiumSession.request`: start a browser command, then ask for
+    /// its result every 25 ms for up to 20 s.
     fn chromium_request(&mut self, ticket: u64, owner: u64, id: u64, action: &str, cx: &mut Context<Self>) -> Result<Answer> {
         let target = pane_id::address(id);
         let mut request = self.rpc(owner, "chromium.command", json!({"chromium":target,"action":action,"args":{}}))?;
@@ -589,6 +586,20 @@ impl Desktop {
                 if self.framing != target { self.fit_view(target)?; }
                 target == framing::FrameMode::Overview
             }
+            // The pane `tiling.new-window` created from this window's terminal.
+            "focus" if params["pane"].is_string() => {
+                let Some(id) = params["pane"].as_str().and_then(pane_id::parse) else {
+                    return Ok(Answer::Now(error("invalid_params", "Expected a pane address")));
+                };
+                if self.state.layout.tabs[&tab].window(&pane_id::address(id)).is_some() {
+                    self.pane = Some(id);
+                    self.request_pane_focus(id)?;
+                } else {
+                    // Its topology is still on the way.
+                    self.regroup_focus = Some((u64::MAX, tab, id));
+                }
+                self.overview_shown()
+            }
             "focus" => {
                 let layout = &self.state.layout.tabs[&tab];
                 let focused = self.pane.map(pane_id::address).filter(|key| layout.window(key).is_some())
@@ -674,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn tiling_errors_use_godots_codes() {
+    fn tiling_errors_use_references_codes() {
         let mut layout = two_tiles();
         assert_eq!(focus(&layout, "t2", "left"), Err("no_neighbor".into()));
         assert_eq!(focus(&layout, "t2", "north"), Err("invalid_params".into()));

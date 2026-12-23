@@ -1,4 +1,4 @@
-Exact copies of the menu SVGs in frontends/godot/project/scenes/icons/.
+Exact copies of the menu SVGs in frontends/gpui/icons/.
 The mapping comes from MobileMenu.gd's GROUP_ICONS:
 Shell: square-terminal; Edit: square-pen; View: eye;
 Sessions: panels-top-left; Help: circle-help.

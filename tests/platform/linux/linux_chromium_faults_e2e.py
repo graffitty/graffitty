@@ -126,7 +126,7 @@ def run(args):
                 checks[kind + '_pause_resume'] = decode_color(existing, f.out, kind + '-resumed', 0)
             # Capture the explicit recovery URL, then kill only the owned server.
             old_server = f.server.pid
-            old_groups = list(Path(f.env['GODOT_RESOURCE_CGROUP_PARENT']).glob(f'godot-terminal-{old_server}-*'))
+            old_groups = list(Path(f.env['GRAFFITTY_RESOURCE_CGROUP_PARENT']).glob(f'graffitty-terminal-{old_server}-*'))
             saved = f.rpc('session.capture')
             f.save('before-crash.json', saved)
             f.server.kill()

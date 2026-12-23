@@ -176,7 +176,7 @@ class ProfileAndroidTerminalTest(unittest.TestCase):
             LAYER,
             f"{PACKAGE}/dev.gpui.mobile.Host#40",
             "SurfaceView[com.example.other/Main](BLAST)#7",
-            f"SurfaceView[{PACKAGE}.godot/Main](BLAST)#8",
+            f"SurfaceView[{PACKAGE}.e2e/Main](BLAST)#8",
             "StatusBar#3",
         ])
         self.assertEqual(profile.candidate_layers(listing, PACKAGE), [

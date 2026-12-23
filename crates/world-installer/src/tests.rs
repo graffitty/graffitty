@@ -918,6 +918,27 @@ fn scratch_from_an_interrupted_run_is_removed_at_startup() {
 }
 
 #[test]
+fn a_catalog_only_installer_leaves_personal_folders_alone() {
+    let root = temp();
+    let worlds = root.0.join("worlds");
+    let personal = worlds.join("custom/.git");
+    fs::create_dir_all(&personal).unwrap();
+    let archive = zip(&world(&[]));
+    let body = metadata(&archive, |_| {});
+    let fetch: Arc<Fetch> = Arc::new(move |url: &str| {
+        let data = if url == MANIFEST_URL { body.clone().into_bytes() } else { archive.clone() };
+        Ok(Box::new(io::Cursor::new(data)) as Box<dyn Read + Send>)
+    });
+    let installer = Installer::without_cleanup(worlds, DEMO, fetch.clone(), fetch);
+    assert_eq!(installer.latest(ID).unwrap().manifest.version, VERSION);
+    assert!(installer.latest("custom").is_err());
+    installer.install(ID);
+    assert!(settle(&installer, ID).installed);
+    assert_eq!(installer.installed_version(ID).as_deref(), Some(VERSION));
+    assert!(personal.is_dir());
+}
+
+#[test]
 fn status_polling_avoids_repeated_filesystem_probes_while_busy_and_idle() {
     let root = temp();
     let worlds = root.0.join("worlds");

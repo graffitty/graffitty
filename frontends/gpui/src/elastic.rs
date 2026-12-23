@@ -1,10 +1,10 @@
-//! Godot's `ElasticScrollContainer` for GPUI lists: trackpad pans scroll by
-//! the distance travelled and pull past either end with the terminal's rubber
-//! band, which springs back; wheels keep their steps and never stretch.
+//! Elastic scrolling for GPUI lists: trackpad pans scroll by the distance
+//! travelled and pull past either end with the terminal's rubber band, which
+//! springs back; wheels keep their steps and never stretch.
 //!
-//! The shared `scroll::ElasticGesture` owns the motion, as Godot's
-//! `ElasticScroller` does; this adapter feeds it a tracked element's scroll
-//! events and draws its offset and pull through the element's `ScrollHandle`.
+//! The shared `scroll::ElasticGesture` owns the motion; this adapter feeds it
+//! a tracked element's scroll events and draws its offset and pull through
+//! the element's `ScrollHandle`.
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -25,25 +25,23 @@ fn now() -> f64 {
 struct Motion {
     band: ElasticGesture,
     horizontal: bool,
-    /// Fold vertical wheel/trackpad deltas into horizontal scroll (Godot's
-    /// tab strip does; TouchKeyBar does not). Touch drags never fold axes.
+    /// Fold vertical wheel/trackpad deltas into horizontal scroll. Touch
+    /// drags never fold axes.
     fold_vertical: bool,
-    /// Allow rubber-band pulling when `max_offset == 0` (Godot's
-    /// ServerBrowserPage disables touch drag when all rows fit).
+    /// Allow rubber-band pulling when `max_offset == 0`.
     pull_unscrollable: bool,
     /// A frame is already scheduled to advance the release.
     pumping: bool,
     /// About advances its spring when the selectable text is rendered.
     dialog: bool,
     release: Option<(f64, Option<SlideClock>)>,
-    /// Points one wheel notch scrolls, when the list sets its own (Godot's
-    /// tab strip: 64); otherwise GPUI's line height.
+    /// Points one wheel notch scrolls, when the list sets its own (tab
+    /// strip: 64); otherwise GPUI's line height.
     wheel_step: Option<f32>,
 }
 
 /// One scrolling list's handle and rubber band, kept across renders by
-/// [`Lists`]. A horizontal strip also scrolls with vertical swipes, as Godot's
-/// tab strip folds both axes.
+/// [`Lists`]. A horizontal strip also scrolls with vertical swipes.
 #[derive(Clone)]
 pub struct ElasticList {
     handle: Rc<ScrollHandle>,
@@ -80,8 +78,8 @@ impl ElasticList {
         &self.handle
     }
 
-    /// A finger, fling or spring-back is moving the list (Godot's
-    /// `ElasticScroller.is_active`): content must not be scrolled under it.
+    /// A finger, fling or spring-back is moving the list: content must not
+    /// be scrolled under it.
     pub fn active(&self) -> bool {
         let motion = self.motion.borrow();
         motion.band.active() || motion.band.needs_tick()
@@ -142,11 +140,6 @@ impl ElasticList {
         self.handle.set_offset(Point::default());
     }
 
-    /// What the strip's wheel hook does with `event`, for smoke tests.
-    pub fn wheel_hook(&self, event: &ScrollEvent) -> bool {
-        self.wheel_steps(event)
-    }
-
     /// A finger the app follows itself, not GPUI's recognizer, moves the
     /// list: one phased pan, as the recognizer's touch scroll would be.
     /// Returns whether the list moved or pulled.
@@ -169,7 +162,7 @@ impl ElasticList {
     }
 
     /// A notched wheel over a list with its own step: either axis moves it
-    /// by whole steps, ending any pull, as Godot's TabStrip._gui_input.
+    /// by whole steps, ending any pull.
     fn wheel_steps(&self, event: &ScrollEvent) -> bool {
         let (step, horizontal) = {
             let motion = self.motion.borrow();
@@ -233,9 +226,9 @@ impl ElasticList {
                 delta.x = Pixels::ZERO;
             }
             if !pull_unscrollable && self.scroller(horizontal).max <= 0. {
-                // Consume touch scroll without pulling when all items fit
-                // (ServerBrowserPage.gd:49), so GPUI's native scroll does not
-                // take over or clip cards against a tight scroll box.
+                // Consume touch scroll without pulling when all items fit, so
+                // GPUI's native scroll does not take over or clip cards
+                // against a tight scroll box.
                 if matches!(event.touch_phase, TouchPhase::MomentumMoved) {
                     window.stop_touch_momentum();
                 }
@@ -264,9 +257,9 @@ impl ElasticList {
         taken
     }
 
-    /// Godot's `ElasticScrollContainer.elastic_pan` for one scroll event;
-    /// `delta` is GPUI's (positive moves the content down or right).
-    /// Returns whether the list took it; otherwise native scrolling does.
+    /// One scroll event; `delta` is GPUI's (positive moves the content
+    /// down or right). Returns whether the list took it; otherwise native
+    /// scrolling does.
     pub(crate) fn pan(&self, delta: Point<Pixels>, phase: TouchPhase, now: f64) -> bool {
         let Some(mut gesture) = crate::scroll_bar::scroll_gesture(phase, now) else {
             let mut motion = self.motion.borrow_mut();
@@ -354,7 +347,7 @@ impl ElasticList {
         }
     }
 
-    /// Settle each frame until the band rests, as Godot's `_advance` does.
+    /// Settle each frame until the band rests.
     fn pump(&self, window: &mut Window) {
         let dialog_needs_frame = {
             let mut motion = self.motion.borrow_mut();
@@ -436,8 +429,8 @@ fn thumb(page: f32, offset: f32, max: f32, stretch: f32) -> (f32, f32) {
     (start as f32, length as f32)
 }
 
-/// Godot ScrollBar's drag: the offset moves by the pointer's travel over the
-/// track left beside the thumb, in proportion to the range.
+/// ScrollBar's drag: the offset moves by the pointer's travel over the track
+/// left beside the thumb, in proportion to the range.
 fn dragged(at: f32, travel: f32, page: f32, thumb: f32, max: f32) -> f32 {
     let free = (page - thumb).max(1.);
     (at + travel * max / free).clamp(0., max)
@@ -517,9 +510,9 @@ pub fn bar(list: ElasticList) -> impl gpui::IntoElement {
     .size_0()
 }
 
-/// The same bar for a list that keeps its own pixel scroll (Godot's
-/// TabListRows): `offset` of `max`, `pull` past an end (positive at the
-/// bottom). Shown only; add it as the last child of the list's clipping box.
+/// The same bar for a list that keeps its own pixel scroll: `offset` of
+/// `max`, `pull` past an end (positive at the bottom). Shown only; add it as
+/// the last child of the list's clipping box.
 pub fn indicator(offset: f32, max: f32, pull: f32) -> impl gpui::IntoElement {
     use gpui::{canvas, fill, Bounds, Styled, rgba, size};
     canvas(
@@ -710,7 +703,7 @@ mod tests {
         assert_eq!(list.handle.overscroll(), Point::default());
     }
 
-    /// A mouse wheel never stretches and clears a pull, as in Godot.
+    /// A mouse wheel never stretches and clears a pull.
     #[test]
     fn a_wheel_step_clears_the_pull_and_scrolls_natively() {
         let list = ElasticList::new(false);
@@ -725,7 +718,8 @@ mod tests {
     /// track covers the whole range.
     #[test]
     fn the_bar_thumb_tracks_the_page_and_drags_over_the_range() {
-        // Godot: the shortest thumb plus the page's share of the rest.
+        // Graffitty: the shortest thumb plus the page's share of the
+        // rest.
         let (start, length) = thumb(100., 0., 300., 0.);
         assert_eq!((start, length), (0., 40.));
         assert_eq!(thumb(100., 300., 300., 0.).0, 60.);
@@ -763,10 +757,10 @@ mod tests {
         assert_eq!(list.handle.overscroll().y, px(0.));
     }
 
-    /// Mirrors `mobile_menu_smoke.gd::check_horizontal_scroll`: in the narrow
-    /// mobile menu's horizontal icon bar (`set_fold_vertical(false)`), both a
-    /// sideways trackpad pan and a 5-step finger drag pull past the left edge
-    /// (`overscroll().x < 0`) and spring back cleanly to zero on release.
+    /// In the narrow mobile menu's horizontal icon bar
+    /// (`set_fold_vertical(false)`), both a sideways trackpad pan and a
+    /// 5-step finger drag pull past the left edge (`overscroll().x < 0`) and
+    /// spring back cleanly to zero on release.
     #[test]
     fn menu_icons_horizontal_drag_pulls_past_left_edge_and_springs_back() {
         let list = ElasticList::new(true);

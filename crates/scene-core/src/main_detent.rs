@@ -1,5 +1,5 @@
 //! Main View detent ("magnet"), wheel-zoom accumulator, zoom-about-anchor math,
-//! and pan-only typing-return predicate shared by Godot and GPUI.
+//! and pan-only typing-return predicate.
 use glam::Vec2;
 
 /// Multiplicative step per mouse-wheel notch (`WorkspaceView.WHEEL_ZOOM_STEP`).
@@ -310,7 +310,7 @@ pub fn dock_transition_moves_workspace(frames_main: bool, drag_held: bool) -> bo
 
 /// Showing or hiding side panels changes the docks, not the camera or shared
 /// Main View layout while navigated (zoomed out or off centre). Mirrors
-/// Godot's `CameraDockHold.gd`:
+/// `CameraDockHold`:
 ///
 /// - The camera hold keeps pre-toggle dock insets until the next keystroke,
 ///   navigation change, tab change, or return to Main View.

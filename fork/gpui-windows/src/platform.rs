@@ -323,6 +323,9 @@ impl WindowsPlatform {
     }
 
     fn set_dock_menus(&self, menus: Vec<MenuItem>) {
+        if crate::e2e::skip(|| "jump list".into()) {
+            return;
+        }
         let mut actions = Vec::new();
         menus.into_iter().for_each(|menu| {
             if let Some(dock_menu) = DockMenuItem::new(menu).log_err() {
@@ -349,6 +352,9 @@ impl WindowsPlatform {
         menus: Vec<MenuItem>,
         entries: Vec<SmallVec<[PathBuf; 2]>>,
     ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
+        if crate::e2e::skip(|| "jump list".into()) {
+            return Task::ready(Vec::new());
+        }
         let mut actions = Vec::new();
         menus.into_iter().for_each(|menu| {
             if let Some(dock_menu) = DockMenuItem::new(menu).log_err() {
@@ -480,6 +486,9 @@ impl WindowsPlatform {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                 .ok()
                                 .log_err();
+                            // Windows never asks a window on a hidden desktop to paint.
+                            #[cfg(feature = "e2e")]
+                            SendMessageTimeoutW(hwnd.as_raw(), WM_PAINT, WPARAM(0), LPARAM(0), SMTO_NORMAL, 1000, None);
                         }
                     }
                 }
@@ -764,7 +773,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn open_url(&self, url: &str) {
-        if url.is_empty() {
+        if url.is_empty() || crate::e2e::skip(|| format!("open {url}")) {
             return;
         }
         let url_string = url.to_string();
@@ -785,6 +794,9 @@ impl Platform for WindowsPlatform {
         &self,
         options: PathPromptOptions,
     ) -> Receiver<Result<Option<Vec<PathBuf>>>> {
+        if crate::e2e::skip(|| "file panel".into()) {
+            return cancelled();
+        }
         let owner = self
             .find_current_active_window()
             .and_then(|hwnd| self.window_from_hwnd(hwnd))
@@ -799,6 +811,9 @@ impl Platform for WindowsPlatform {
         directory: &Path,
         suggested_name: Option<&str>,
     ) -> Receiver<Result<Option<PathBuf>>> {
+        if crate::e2e::skip(|| "file panel".into()) {
+            return cancelled();
+        }
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
         let owner = self
@@ -816,7 +831,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn reveal_path(&self, path: &Path) {
-        if path.as_os_str().is_empty() {
+        if path.as_os_str().is_empty() || crate::e2e::skip(|| format!("reveal {}", path.display())) {
             return;
         }
         let path = path.to_path_buf();
@@ -830,7 +845,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn open_with_system(&self, path: &Path) {
-        if path.as_os_str().is_empty() {
+        if path.as_os_str().is_empty() || crate::e2e::skip(|| format!("open {}", path.display())) {
             return;
         }
         let path = path.to_path_buf();
@@ -916,6 +931,9 @@ impl Platform for WindowsPlatform {
     }
 
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
+        if crate::e2e::skip(|| "notification".into()) {
+            return;
+        }
         let app_identity = self.app_identity.borrow().clone();
         self.system_notifications
             .borrow_mut()
@@ -1037,6 +1055,9 @@ impl Platform for WindowsPlatform {
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+        if crate::e2e::skip(|| "save a login".into()) {
+            return Task::ready(Ok(()));
+        }
         // CredWriteW rejects larger blobs with the opaque RPC error
         // 0x800706F7 "The stub received bad data", so fail with a clear
         // message instead.
@@ -1077,6 +1098,9 @@ impl Platform for WindowsPlatform {
     }
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+        if crate::e2e::skip(|| "read a login".into()) {
+            return Task::ready(Ok(None));
+        }
         let target_name = windows_credentials_target_name(url)
             .encode_utf16()
             .chain(Some(0))
@@ -1113,6 +1137,9 @@ impl Platform for WindowsPlatform {
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+        if crate::e2e::skip(|| "delete a login".into()) {
+            return Task::ready(Ok(()));
+        }
         let target_name = windows_credentials_target_name(url)
             .encode_utf16()
             .chain(Some(0))
@@ -1718,6 +1745,13 @@ fn check_device_lost(device: &ID3D11Device) -> bool {
     }
 }
 
+/// Graffitty: the answer of a file panel the test app skips.
+fn cancelled<T>() -> Receiver<Result<Option<T>>> {
+    let (answer, receiver) = futures::channel::oneshot::channel();
+    let _ = answer.send(Ok(None));
+    receiver
+}
+
 /// Checks that this process can show windows in the session `environment` names.
 fn check_can_show_windows(environment: &GraphicalEnvironment) -> Result<()> {
     let current = GraphicalEnvironment::detect().session_id;
@@ -1729,7 +1763,8 @@ fn check_can_show_windows(environment: &GraphicalEnvironment) -> Result<()> {
              {requested}"
         ));
     }
-    if !is_window_station_visible() {
+    // Graffitty: the test app's windows are never shown.
+    if !cfg!(feature = "e2e") && !is_window_station_visible() {
         return Err(anyhow!(
             "this process's window station is not interactive, so it can't show windows"
         ));
@@ -1739,7 +1774,7 @@ fn check_can_show_windows(environment: &GraphicalEnvironment) -> Result<()> {
 
 /// Whether this process's window station has a visible desktop. A service's, or an SSH login's,
 /// doesn't.
-fn is_window_station_visible() -> bool {
+pub(crate) fn is_window_station_visible() -> bool {
     use windows::Win32::System::StationsAndDesktops::{
         GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
     };

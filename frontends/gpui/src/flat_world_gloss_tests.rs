@@ -1,6 +1,6 @@
-//! Flat 3D content gloss must match Godot's `terminal_sheet_common.gdshaderinc`:
-//! `lit += content_gloss·lean³·0.12·ink.a`, then premultiplied by `ink.a`, in
-//! linear light. Gaps with no coverage stay untouched.
+//! Flat 3D content gloss must match `terminal_sheet_common`: `lit +=
+//! content_gloss·lean³·0.12·ink.a`, then premultiplied by `ink.a`, in linear
+//! light. Gaps with no coverage stay untouched.
 //!
 //! - Renders through `Wall::uniforms` and the real wall pass, then reads back.
 //! - A front camera (`flat_base_frame`) maps output pixels 1:1 onto the canvas,
@@ -201,8 +201,8 @@ fn linear_to_srgb(c: f64) -> f64 {
     }
 }
 
-/// Godot's result for one canvas pixel, re-encoded in the source's tag, 0..255.
-fn godot(case: &Case, content_gloss: f64, lean: f64) -> [f64; 4] {
+/// The result for one canvas pixel, re-encoded in the source's tag, 0..255.
+fn reference(case: &Case, content_gloss: f64, lean: f64) -> [f64; 4] {
     shaded(case, content_gloss, lean, 1.)
 }
 
@@ -242,7 +242,7 @@ fn assert_near(label: &str, got: [u8; 4], want: [f64; 4], tolerance: f64) {
         got.iter()
             .zip(want)
             .all(|(g, w)| (f64::from(*g) - w).abs() <= tolerance),
-        "{label}: got {got:?}, Godot {want:?}"
+        "{label}: got {got:?}, reference {want:?}"
     );
 }
 
@@ -313,7 +313,7 @@ fn gloss_tracks_content_after_camera_zoom_and_pan() {
                 assert_near(
                     &format!("{}, zoomed {tilt:?} at ({x}, {y})", case.label),
                     pixel(&out, x, y),
-                    godot(case, 1., content),
+                    reference(case, 1., content),
                     SHARP,
                 );
             }
@@ -322,7 +322,7 @@ fn gloss_tracks_content_after_camera_zoom_and_pan() {
 }
 
 #[test]
-fn gloss_follows_godot_lean_on_both_tilt_axes() {
+fn gloss_follows_reference_lean_on_both_tilt_axes() {
     let gpu = test_device();
     for content_gloss in [0.5, 1.] {
         for tilt in [ALONG_X, ALONG_Y] {
@@ -336,7 +336,7 @@ fn gloss_follows_godot_lean_on_both_tilt_axes() {
                             case.label
                         ),
                         pixel(&out, x, y),
-                        godot(case, f64::from(content_gloss), lean),
+                        reference(case, f64::from(content_gloss), lean),
                         SHARP,
                     );
                 }
@@ -369,7 +369,7 @@ fn gloss_applies_to_the_depth_of_field_blurred_ink() {
             assert_near(
                 &format!("blurred {}, ({x}, {y})", case.label),
                 pixel(&out, x, y),
-                godot(case, 1., lean),
+                reference(case, 1., lean),
                 BLURRED,
             );
         }

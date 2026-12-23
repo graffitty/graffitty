@@ -111,6 +111,7 @@ def main():
         assert previous['end_frame'] == scene['start_frame'], 'Scenes are recorded back to back'
     work = HERE / '.render'
     work.mkdir(exist_ok=True)
+    (HERE / 'assets').mkdir(exist_ok=True)  # shortcuts.py writes the keycaps here.
     traffic_at = plate(work)
     x, y, w, h = WINDOW
     inputs = ['-i', take / 'footage.mp4', '-loop', '1', '-framerate', str(FPS), '-i', work / 'plate.png',

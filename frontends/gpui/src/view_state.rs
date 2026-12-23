@@ -1,7 +1,7 @@
-//! This device's view of each remote server, kept in `remote-views.json`
-//! as Godot's RemoteViewState: the last session per server, and per
-//! server/session/epoch the active tab and each tab's focused pane and camera.
-//! Saves wait 0.4 s after the view settles (RemoteClient.view_save_timer).
+//! This device's view of each remote server, kept in `remote-views.json`: the
+//! last session per server, and per server/session/epoch the active tab and
+//! each tab's focused pane and camera. Saves wait 0.4 s after the view settles
+//! (RemoteClient.view_save_timer).
 use super::*;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
@@ -117,7 +117,7 @@ fn server_key(url: &str) -> String {
     hex(&Sha256::digest(url.trim().trim_end_matches('/').as_bytes()))
 }
 
-/// RemoteViewState._key: JSON [url, workspace], as Godot's JSON.stringify.
+/// RemoteViewState._key: JSON [url, workspace].
 fn connection_key(url: &str, workspace: &str) -> String {
     let text = serde_json::to_string(&json!([url.trim().trim_end_matches('/'), workspace])).unwrap_or_default();
     hex(&Sha256::digest(text.as_bytes()))
@@ -170,6 +170,14 @@ fn cause(error: &std::io::Error) -> &'static str {
         return "full";
     }
     "other"
+}
+
+/// The cameras and focused panes of a local session whose window shows
+/// another server, by tab.
+pub(super) struct HomeView {
+    descriptor: std::path::PathBuf,
+    tabs: Vec<(u64, Value)>,
+    panes: BTreeMap<u64, u64>,
 }
 
 impl Desktop {
@@ -252,7 +260,7 @@ impl Desktop {
         (f32::from(size.width), f32::from(size.height) - self.chrome_height())
     }
 
-    /// One tab's camera as Godot saves it.
+    /// One tab's camera.
     fn saved_view(&self, win: &Window, tab: u64, (mode, navigation): (framing::FrameMode, framing::Navigation)) -> Option<Saved> {
         let area = self.tab_area(tab)?;
         let (w, h) = self.view_size(win);
@@ -269,7 +277,7 @@ impl Desktop {
         })
     }
 
-    /// A tab's camera as Godot's checkpoint saves it (`navigation`), or
+    /// A tab's camera as the checkpoint saves it (`navigation`), or
     /// None before it was ever shown.
     pub(super) fn tab_navigation(&self, win: &Window, tab: u64) -> Option<Value> {
         self.view_state.capture(tab, || {
@@ -287,6 +295,36 @@ impl Desktop {
     pub(super) fn adopt_navigation(&mut self, tab: u64, navigation: &Value) {
         if let Some(view) = Saved::parse(navigation) {
             self.view_state.views.insert(tab, view);
+        }
+    }
+
+    /// This window is about to show another server: what its local session
+    /// looks like now, or the look a remote window already carries.
+    pub(super) fn leave_home(&mut self, win: &Window) -> Option<HomeView> {
+        if self.connection.client.is_remote() {
+            return self.home_view.take();
+        }
+        let mut panes = self.last_pane_by_tab.clone();
+        panes.extend(self.tab.zip(self.pane));
+        Some(HomeView {
+            descriptor: self.connection.descriptor.clone(),
+            tabs: self.state.layout.tabs.keys().filter_map(|&tab| Some((tab, self.tab_navigation(win, tab)?))).collect(),
+            panes,
+        })
+    }
+
+    /// The other half of [`Self::leave_home`], on the new desktop before its
+    /// first frame: back on the same local server, its tabs look as before.
+    pub(super) fn arrive(&mut self, view: Option<HomeView>) {
+        if self.connection.client.is_remote() {
+            self.home_view = view;
+        } else if self.background_server {
+            // It stayed connected behind the window and kept its own view.
+        } else if let Some(view) = view.filter(|view| view.descriptor == self.connection.descriptor) {
+            for (tab, navigation) in &view.tabs {
+                self.adopt_navigation(*tab, navigation);
+            }
+            self.last_pane_by_tab.extend(view.panes);
         }
     }
 
@@ -430,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_match_godots_remote_view_state() {
+    fn keys_match_references_remote_view_state() {
         // sha256 of `["ws://a:7183","main"]` and of `ws://a:7183`.
         assert_eq!(connection_key("ws://a:7183/ ", "main"), connection_key("ws://a:7183", "main"));
         assert_eq!(server_key("ws://a:7183/"), server_key("ws://a:7183"));

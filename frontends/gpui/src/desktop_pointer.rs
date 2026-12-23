@@ -1,7 +1,6 @@
 //! Windows and X11: the desktop pointer, and moving a window under it, so a
-//! floating panel's title drag previews and docks as on macOS (Godot's
-//! DockableWindow: Windows SC_MOVE, X11 manual move). Wayland exposes
-//! neither: the system moves the window.
+//! floating panel's title drag previews and docks as on macOS. Wayland
+//! exposes neither: the system moves the window.
 //!
 //! Desktop positions are device pixels, carried in [`Pixels`].
 #![cfg_attr(not(any(windows, target_os = "linux", target_os = "freebsd")), allow(dead_code))]

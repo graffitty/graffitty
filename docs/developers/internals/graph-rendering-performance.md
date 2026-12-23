@@ -1,60 +1,21 @@
-# Retained graph rendering
+# Graph routing
 
-Graph routing is independent of the camera. `AgentGraphOverlay` stores routes in sheet
-coordinates; `GraphWireLayer` paints them into the same retained canvas as the panes.
-Panning moves that canvas without rebuilding its wire commands.
+`crates/scene-core/src/graph_geometry.rs` computes routes in sheet coordinates.
+They do not depend on the camera, so panning and zooming reuse them.
 
-Zooming and perspective also move the canvas; below each wire's minimum screen width,
-they refresh its stroke and pattern spacing while retaining its route and unchanged
-color texture. Screen projections still update socket hit boxes, reroute handles, hit
-testing and message markers.
+## Rules
 
-Sampled paths are projected lazily for picking or active markers, not for every edge on
-every camera update.
+- **Pane movement:** moving a pane rebuilds its incident routes. Other automatic
+  wires sharing an input rebuild only when their assigned lane changes.
+- **Resting sockets** decide whether a wire returns underneath the panes.
+  Automatic feedback wires keep the return lane level below both panes.
+- **Socket motion** deforms a cached route by traveled distance, not by
+  sampled-point index. Adaptive sampling puts many points in a corner and few on a
+  straight run, so index-based deformation creates hooks.
+- **Ownership links** hide when an explicit graph connection joins the same panes
+  in either direction. The ownership data stays.
 
-## Invalidation rules
-
-### Markers
-
-- Queue blinks and delivery pulses have a separate marker layer. Their animation
-  must not invalidate static wire paint.
-
-### Pane movement
-
-- Moving a pane rebuilds its incident routes. Other automatic wires sharing
-  an input rebuild only when their assigned lane changes. Each cache entry
-  stores its lane number so a group of 30 wires needs 30 lane numbers.
-  Explicit reroute geometry also depends on neighboring shared stems. Each wire
-  has a retained canvas item; unchanged wires keep their paint commands too,
-  rather than merely caching CPU routing while repainting the entire graph.
-
-### Geometry
-
-- Curve sampling, endpoint deformation, return-lane ordering and dash generation
-  are portable Rust in `crates/scene-core/src/graph_geometry.rs`; Godot adapts the
-  results. Dashes submit a multiline batch, not a draw call per dash.
-  Resting sockets determine whether a wire returns underneath the panes.
-  Automatic feedback wires use displayed sockets and pane bounds to keep the
-  return lane level below both panes. On forward links, socket motion deforms
-  a cached route by traveled distance, not sampled-point
-  index. Adaptive sampling puts many points in a corner and few on a straight
-  run; index-based deformation creates hooks when zoom spreads the ports.
-  The distance blend preserves sockets and remains independent of sample density.
-
-### Ownership and transitions
-
-- Ownership links retain sheet geometry too. An explicit graph connection in
-  either direction suppresses the redundant ownership wire, not ownership data.
-- Transition captures include both retained wires and the current marker frame.
-
-## Verify retained work
-
-`tests/graph_retained_geometry_smoke.gd` uses 14 nodes and 42 edges to check camera
-invariance, marker-only repaint and partial route invalidation. Its timing output
-is diagnostic; tests assert work counts rather than hardware-dependent FPS.
-`tests/ownership_links_smoke.gd` checks suppression and restoration without
-mutating ownership. Existing graph editing and message-animation tests cover
-interaction and lifecycle behavior.
+Run `cargo test -p graffitty-scene-core --test graph_geometry` after a change.
 
 ## Process discovery is separate from graph rendering
 
@@ -80,8 +41,5 @@ Run `python3 tests/server/private_session_latency.py` for private-server key-to-
 and provider scan timings. Set `GRAFFITTY_TEST_SERVER` to compare binaries built with
 the same profile. The probe measures a complete scene update for each numbered echo.
 
-Test servers must be shut down after replay tests. Abandoned servers duplicate
-inventory work even when no frontend is attached. Profiling should isolate these
-from the live server, use separate log files, and distinguish sampled stacks from
-measured callback timings. A stripped stack sample cannot attribute engine work
-to a particular GDScript callback or prove GPU allocation frequency.
+Shut down test servers after replay tests. Abandoned servers repeat this inventory
+work even when no client is attached.

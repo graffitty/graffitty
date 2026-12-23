@@ -1,6 +1,5 @@
-//! Drag a saved-server card to reorder the Servers list, as Godot's
-//! `ServerReorder.gd` does: the card lifts and follows the pointer while its
-//! neighbours slide apart where it will land.
+//! Drag a saved-server card to reorder the Servers list: the card lifts and
+//! follows the pointer while its neighbours slide apart where it will land.
 //!
 //! This module holds the gesture's geometry; `servers.rs` draws it.
 use std::time::Instant;

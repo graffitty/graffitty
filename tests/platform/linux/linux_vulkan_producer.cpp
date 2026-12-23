@@ -1,4 +1,4 @@
-// Standalone GPU-only producer for the actual Godot import/compute/lifetime test.
+// Standalone GPU-only producer for the frame import and lifetime test.
 #include "../../../crates/transport/chromium-video/include/linux_vulkan.h"
 #include <cassert>
 using namespace chromium_linux;
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
             break;
         pending = frame.sequence;
         // Destroy the producer's allocation immediately. The transferred FD
-        // must keep the storage alive until Godot imports and finishes reading.
+        // must keep the storage alive until the app imports and finishes reading.
     }
     close(peer);
     vkDestroyDevice(device, nullptr);

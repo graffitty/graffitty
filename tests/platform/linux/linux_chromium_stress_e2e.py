@@ -202,7 +202,7 @@ def memory(server, host, *, proc_root=Path('/proc'), cgroup_root=Path('/sys/fs/c
     rss = int(next(line.split()[1] for line in status.splitlines() if line.startswith('VmRSS:'))) * 1024
     group = next(line[3:] for line in (proc_root / str(host) / 'cgroup').read_text().splitlines() if line.startswith('0::'))
     group = cgroup_root / group.lstrip('/')
-    assert group.name.startswith(f'godot-terminal-{server}-'), 'Browser must have a fixture-owned cgroup'
+    assert group.name.startswith(f'graffitty-terminal-{server}-'), 'Browser must have a fixture-owned cgroup'
     counters = lambda path: {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
     processes = []
     for membership in [group / 'cgroup.procs', *group.glob('**/*/cgroup.procs')]:
@@ -406,8 +406,8 @@ def run(args):
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(timeout=10)
-            parent_group = Path(env.get("GODOT_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
-            cleanup = {"exit": server.returncode, "leaked_cgroups": [p.name for p in parent_group.glob(f"godot-terminal-{server.pid}-*")]}
+            parent_group = Path(env.get("GRAFFITTY_RESOURCE_CGROUP_PARENT", "/sys/fs/cgroup"))
+            cleanup = {"exit": server.returncode, "leaked_cgroups": [p.name for p in parent_group.glob(f"graffitty-terminal-{server.pid}-*")]}
             (out / "cleanup.json").write_text(json.dumps(cleanup))
             if not failed:
                 assert cleanup == {"exit": 0, "leaked_cgroups": []}, cleanup

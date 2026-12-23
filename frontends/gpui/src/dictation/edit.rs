@@ -1,6 +1,5 @@
 //! DictationBar's TextEdit: once the microphone has drained, the transcript
-//! takes a caret, a selection and the keyboard (Dictation.gd:_preview_input,
-//! _input, _refresh; DictationBar.gd:build_preview).
+//! takes a caret, a selection and the keyboard.
 //!
 //! - A tap places the caret (two select a word, three everything), a drag
 //!   selects, and the soft keyboard opens.
@@ -13,8 +12,7 @@ use super::*;
 use crate::address_field::{KeyEdit, edit_key};
 use std::ops::Range;
 
-/// TextEdit's menu rows (Godot's default: Cut, Copy, Paste | Select All,
-/// Clear | Undo, Redo).
+/// TextEdit's menu rows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum MenuAction {
     Cut,
@@ -88,7 +86,6 @@ impl Dictation {
     /// into: the key dialog's key, else the transcript. The iOS editor and
     /// Android keyboards move the caret and select this way.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
-    ///
     /// Inside the composition the keyboard keeps composing; anywhere else the
     /// composition stays as typed text, so the next commit replaces the new
     /// selection rather than the old composition. A covered key (its model

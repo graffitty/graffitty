@@ -16,16 +16,16 @@ ICON_PATHS = [Path(f"icons/hicolor/{size}x{size}/apps/graffitty.png")
 
 
 def after_cutover(version: str) -> bool:
-    """install.sh `before_desktop_cutover` is false: the GPUI app from 0.0.16."""
+    """install.sh `before_desktop_cutover` is false: the com.graffitty.app layout from 0.0.16."""
     return tuple(map(int, version.removeprefix("v").split("."))) >= (0, 0, 16)
 
 
-def fake_app(machine: int = 62, app_id: bool = True, godot: bool = False) -> bytes:
+def fake_app(machine: int = 62, app_id: bool = True) -> bytes:
     """A gft-gui install.sh accepts as the app's identity, never run: a 64-bit
-    little-endian ELF header for `machine` (62 x86_64, 183 arm64), the
-    com.graffitty.app app ID, and with `godot` a trailing embedded Godot pack."""
+    little-endian ELF header for `machine` (62 x86_64, 183 arm64) and the
+    com.graffitty.app app ID."""
     header = b"\x7fELF" + bytes([2, 1, 1]) + bytes(11) + machine.to_bytes(2, "little") + bytes(44)
-    return header + (b"\0com.graffitty.app\0" if app_id else b"\0app\0") + (b"pck GDPC" if godot else b"")
+    return header + (b"\0com.graffitty.app\0" if app_id else b"\0app\0")
 
 
 def write_release(releases: Path, version: str, gft: Path | None = None, gui: Path | bytes | None = None) -> None:
@@ -243,7 +243,7 @@ esac
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory).resolve()
             releases = home / "releases"
-            # A stable pre-cutover release: its gft-gui (the Godot app) needs no
+            # A stable pre-cutover release: its gft-gui needs no
             # app identity, so a running host executable can stand in for it.
             version = "v0.0.15"
             # A native executable keeps its old mapping after the exchange.
@@ -341,10 +341,9 @@ esac
         for name, gui, options in (
             ("another machine", fake_app(183), {}),
             ("arm64 app on x86_64 listing", fake_app(62), {"arch": "arm64"}),
-            ("the Godot regression app", fake_app(godot=True), {}),
             ("no app ID", fake_app(app_id=False), {}),
             ("no build metadata", fake_app(), {"frontend": None}),
-            ("wrong frontend", fake_app(), {"frontend": "godot"}),
+            ("wrong frontend", fake_app(), {"frontend": "other"}),
             ("wrong build architecture", fake_app(), {"built": "arm64"}),
             ("a shell script", b"#!/bin/sh\n# com.graffitty.app\n", {}),
             ("a 32-bit ELF", b"\x7fELF\x01\x01" + fake_app()[6:], {}),
@@ -357,9 +356,9 @@ esac
             with self.subTest(name):
                 self.assertNotEqual(self.identity(gui, **options), 0, name)
 
-    def test_before_the_cutover_the_godot_app_needs_no_identity(self):
+    def test_before_the_cutover_the_app_needs_no_identity(self):
         for version in ("v0.0.15", "v0.0.9"):
-            for gui in (b"#!/bin/sh\n", fake_app(godot=True), fake_app(183)):
+            for gui in (b"#!/bin/sh\n", fake_app(app_id=False), fake_app(183)):
                 with self.subTest(version=version, gui=gui[:8]):
                     self.assertEqual(self.identity(gui, version=version), 0)
 
@@ -384,7 +383,7 @@ esac
             installed = (current / "gft-gui").read_bytes()
             self.assertIn("archive SHA-256 matches", install("v0.0.16", skip=True).stderr)
             # A newer listing (or a republished tag) that carries another app.
-            for version, gui in (("v0.0.17", fake_app(godot=True)), ("v0.0.18", fake_app(183)),
+            for version, gui in (("v0.0.17", fake_app(app_id=False)), ("v0.0.18", fake_app(183)),
                                  ("v0.0.16", b"#!/bin/sh\n")):
                 with self.subTest(version=version):
                     shutil.rmtree(releases / version, ignore_errors=True)
@@ -397,7 +396,7 @@ esac
                     self.assertEqual((current / "gft-gui").read_bytes(), installed)
                     self.assertEqual(list(installs.glob(".staging.*")), [])
                     self.assertFalse((installs / version[1:]).exists() and version != "v0.0.16")
-            # An explicit pin to the last stable Godot release still installs it.
+            # An explicit pin to a release before the cutover still installs it.
             write_release(releases, "v0.0.15")
             result = install("v0.0.15")
             self.assertEqual(result.returncode, 0, result.stderr)

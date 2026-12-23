@@ -1,22 +1,22 @@
 //! The inspection camera: Fit to Pane, Fit to Main View and the overview fit.
 //!
-//! Spec: Godot `WorkspaceView._animate_inspection` (WorkspaceView.gd). A fit
-//! runs [`SECONDS`]. Each sample eases the elapsed fraction with Godot's
-//! `Tween.TRANS_CUBIC` + `EASE_IN_OUT` ([`ease`]). The sheet point under the
-//! view centre then moves linearly while the zoom moves in log space
-//! ([`sample`]). The Main View outline and the graph ports fade linearly in
-//! time, not eased, from the opacity shown when the fit began ([`fade`]).
+//! Spec: `WorkspaceView._animate_inspection`. A fit runs [`SECONDS`]. Each
+//! sample eases the elapsed fraction with `Tween.TRANS_CUBIC` +
+//! `EASE_IN_OUT` ([`ease`]). The sheet point under the view centre then
+//! moves linearly while the zoom moves in log space ([`sample`]). The Main
+//! View outline and the reroute handles fade linearly in time, not eased, from
+//! the opacity shown when the fit began ([`fade`]).
 //!
-//! A [`View`] is Godot's `navigation_center` and `navigation_zoom`:
-//! screen = (sheet - center) * zoom + viewport centre. Frontends that keep a
-//! `(scale, x, y)` projection (screen = scale * sheet + (x, y)) convert with
+//! A [`View`] is `navigation_center` and `navigation_zoom`: screen = (sheet
+//! - center) * zoom + viewport centre. Frontends that keep a `(scale, x, y)`
+//! projection (screen = scale * sheet + (x, y)) convert with
 //! [`View::from_projection`] and [`View::projection`].
 
 /// `_animate_inspection`'s tween length in seconds.
 pub const SECONDS: f32 = 0.3;
 
-/// Godot's `Tween.interpolate_value(0, 1, t, 1, TRANS_CUBIC, EASE_IN_OUT)`.
-/// `t` is clamped to 0..=1.
+/// `Tween.interpolate_value(0, 1, t, 1, TRANS_CUBIC, EASE_IN_OUT)`. `t` is
+/// clamped to 0..=1.
 pub fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 {
@@ -31,7 +31,7 @@ pub fn progress(seconds: f32) -> f32 {
     (seconds / SECONDS).clamp(0.0, 1.0)
 }
 
-/// Godot's `navigation_center` (the sheet point at the viewport centre) and
+/// `navigation_center` (the sheet point at the viewport centre) and
 /// `navigation_zoom`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -82,8 +82,8 @@ pub fn sample(start: View, target: View, progress: f32) -> View {
     }
 }
 
-/// The Main View outline and port opacity `progress` through a fit, from the
-/// opacity shown when it began. This is linear in time, as Godot's
+/// The Main View outline and reroute handle opacity `progress` through a fit, from the
+/// opacity shown when it began. This is linear in time, as
 /// `lerpf(from_alpha, to_alpha, progress)`.
 pub fn fade(from: f32, to: f32, progress: f32) -> f32 {
     let progress = progress.clamp(0.0, 1.0);
@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ease_matches_godot_cubic_in_out() {
+    fn ease_matches_reference_cubic_in_out() {
         // Tween.interpolate_value(0, 1, t, 1, TRANS_CUBIC, EASE_IN_OUT).
         for (t, w) in [
             (0.0, 0.0),

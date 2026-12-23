@@ -1,13 +1,12 @@
-//! Fly Away's departure: Godot's flat-2d letters and dust, flying in 3D.
+//! Fly Away's departure: the flat-2d letters and dust, flying in 3D.
 //!
-//! Every formula mirrors one in the Godot app so both frontends move each
-//! piece the same way:
-//! - `scatter_motion.gdshaderinc`, `dust_motion.gdshaderinc` and
-//!   `cell_shatter.gdshader`: clocks, wind, spin, fade, dust and prisms.
-//! - `CellShatter.gd`: release ranks and letter runs.
-//! - `DustPieces.gd`: the letters/dust split and dust fragments.
-//! - `FlightOverlay3D.gd`: the camera (10 units away, 40° vertical FOV).
-//! - `TabTransition2D.gd`: pane backings fade and shrink 6% over 30%.
+//! What each part computes:
+//! - `scatter_motion`, `dust_motion` and `cell_shatter`: clocks, wind,
+//!   spin, fade, dust and prisms.
+//! - `CellShatter`: release ranks and letter runs.
+//! - `DustPieces`: the letters/dust split and dust fragments.
+//! - `FlightOverlay3D`: the camera (10 units away, 40° vertical FOV).
+//! - `TabTransition2D`: pane backings fade and shrink 6% over 30%.
 
 pub use graffitty_scene_core::scatter_motion::{
     ARRIVAL, DEPARTURE, arrival, clock, drift, opacity, retire_flight,
@@ -20,7 +19,7 @@ pub const FOV_DEGREES: f32 = 40.;
 pub const NEAR: f32 = 0.05;
 /// TerminalWorld.TAB_FX_THICKNESS, in cell heights.
 pub const THICKNESS: f32 = 0.16;
-/// Effects.gd scene.session_switch defaults.
+/// Effects scene.session_switch defaults.
 pub const DUST_PARTICLES: usize = 32768;
 pub const SPARSE_RATIO: f32 = 0.5;
 pub const DENSE_RATIO: f32 = 0.1;
@@ -64,8 +63,8 @@ pub fn chunk_random(value: f32) -> [f32; 4] {
     [fract((x + y) * z), fract((x + z) * y), fract((y + z) * w), fract((z + w) * x)]
 }
 
-/// Godot's RandomNumberGenerator: PCG32 (XSH RR) with Godot's default
-/// stream, `seed`, `randi` and `randi_range`.
+/// RandomNumberGenerator: PCG32 (XSH RR) with the default stream,
+/// `seed`, `randi` and `randi_range`.
 pub struct Random {
     state: u64,
     inc: u64,
@@ -129,9 +128,9 @@ fn fmix(mut h: u32) -> u32 {
     h ^ (h >> 16)
 }
 
-/// GDScript `hash()` of an Array of Vector4i(column, row, span, rows):
+/// script `hash()` of an Array of Vector4i(column, row, span, rows):
 /// Array::recursive_hash over each Vector4i's murmur3 hash.
-pub fn godot_hash(cells: &[Cell]) -> u32 {
+pub fn reference_hash(cells: &[Cell]) -> u32 {
     const ARRAY: u32 = 28; // Variant::ARRAY
     let mut h = murmur(ARRAY, MURMUR_SEED);
     for cell in cells {
@@ -180,10 +179,10 @@ pub fn flying_ratio(count: usize, sparse: f32, dense: f32, dense_count: usize) -
 }
 
 /// DustPieces.letters: exactly round(n · ratio) cells, seeded by the cells'
-/// own Godot hash so the same capture always splits the same way.
+/// own Graffitty hash so the same capture always splits the same way.
 pub fn letters(cells: &[Cell], ratio: f32) -> Vec<bool> {
     let count = cells.len();
-    let rng = &mut Random::new(godot_hash(cells) as u64);
+    let rng = &mut Random::new(reference_hash(cells) as u64);
     let mut remaining = (count as f32 * ratio.clamp(0., 1.)).round() as usize;
     (0..count)
         .map(|i| {
@@ -201,8 +200,8 @@ pub fn fragment_grid(budget: usize, occupied: usize, cell: [f32; 2]) -> (usize, 
     (columns, (per_letter / columns).max(2))
 }
 
-/// A flight cut, as Godot's Vector4i: column, row, column span, row span.
-/// Cuts joined through ink can start left of or above the grid.
+/// A flight cut: column, row, column span, row span. Cuts joined through
+/// ink can start left of or above the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Cell {
     pub column: i32,
@@ -510,9 +509,9 @@ pub fn letter_vertices(camera: &Camera, piece: &Piece, flight: f32, side: f32) -
     out
 }
 
-/// Godot's `flight_grid.rs`: fixed cuts in the foreground snapshot. A cut
-/// through ink joins the cells on both sides, before the whole-letter/dust
-/// split is chosen. Pieces then sample their cut of the snapshot as drawn.
+/// `flight_grid.rs`: fixed cuts in the foreground snapshot. A cut through
+/// ink joins the cells on both sides, before the whole-letter/dust split
+/// is chosen. Pieces then sample their cut of the snapshot as drawn.
 pub mod cuts {
     use super::Cell;
     use std::collections::{BTreeMap, HashMap};
@@ -819,9 +818,10 @@ mod tests {
         assert_eq!(fragment_grid(10, 100_000, [11., 24.]), (2, 2));
     }
 
-    // Expected values printed by Godot 4.7.2 (headless) from the same calls.
+    // Expected values printed by Graffitty 4.7.2 (headless) from the same
+    // calls.
     #[test]
-    fn random_matches_godot() {
+    fn random_matches_reference() {
         let mut rng = Random::new(7);
         assert_eq!([rng.randi(), rng.randi(), rng.randi(), rng.randi()], [1352667803, 3706616521, 2188350268, 3036842621]);
         let mut rng = Random::new(12345);
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(rng.randi(), 3706616521);
     }
 
-    fn godot_cells() -> Vec<Cell> {
+    fn reference_cells() -> Vec<Cell> {
         let mut cells = Vec::new();
         for row in 0..4 {
             for column in 0..9 {
@@ -849,21 +849,21 @@ mod tests {
     }
 
     #[test]
-    fn hash_and_partition_match_godot() {
-        assert_eq!(godot_hash(&[]), 4100093049);
+    fn hash_and_partition_match_reference() {
+        assert_eq!(reference_hash(&[]), 4100093049);
         // hash(Vector4i(1, 2, 3, 4)) and hash([Vector4i(1, 2, 3, 4)]).
         let item = fmix([1_u32, 2, 3, 4].iter().fold(MURMUR_SEED, |h, &v| murmur(v, h)));
         assert_eq!(item, 3206438488);
         assert_eq!(fmix(murmur(item, murmur(28, MURMUR_SEED))), 662626022);
-        let cells = godot_cells();
+        let cells = reference_cells();
         assert_eq!(cells.len(), 28);
-        assert_eq!(godot_hash(&cells), 12460847);
+        assert_eq!(reference_hash(&cells), 12460847);
         let picked: Vec<usize> = letters(&cells, 0.3).iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect();
         assert_eq!(picked, [11, 13, 15, 16, 20, 21, 23, 25]);
     }
 
     #[test]
-    fn release_ranks_match_godot() {
+    fn release_ranks_match_reference() {
         let positions: Vec<f32> = (0..13).map(|i| ((i * 5) % 11) as f32).collect();
         let expect = |got: Vec<f32>, want: [f32; 13]| {
             for (g, w) in got.iter().zip(want) {
@@ -883,8 +883,8 @@ mod tests {
 
     #[test]
     fn dust_fragments_stay_within_half_a_cell_and_reach_single_pixels() {
-        // The desktop default, Godot's mobile cap (TerminalWorld.MOBILE_DUST_PARTICLES)
-        // and a tiny setting, shared by two captures of one to four panes.
+        // The desktop default, the mobile cap (TerminalWorld.MOBILE_DUST_PARTICLES) and
+        // a tiny setting, shared by two captures of one to four panes.
         for total in [DUST_PARTICLES, 4096, 64] {
             for panes in 1..=4 {
                 let budget = (total / (2 * panes)).max(1);
@@ -1150,10 +1150,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `scatter_chunks_smoke.gd`: eight letters split into [3, 3, 2],
-    /// consecutive wide glyphs stay whole while same-row gaps and row changes
-    /// split runs, reversed input stays safe without sorting, and every budget
-    /// in [2, 3, 5, 8] preserves exact disjoint (x, y) glyph cell coverage.
+    /// Eight letters split into [3, 3, 2], consecutive wide glyphs stay whole
+    /// while same-row gaps and row changes split runs, reversed input stays
+    /// safe without sorting, and every budget in [2, 3, 5, 8] preserves exact
+    /// disjoint (x, y) glyph cell coverage.
     #[test]
     fn cell_runs_preserves_wide_glyphs_gaps_unsorted_order_and_exact_cells_across_budgets() {
         use std::collections::BTreeSet;
@@ -1206,10 +1206,10 @@ mod tests {
         }
     }
 
-    /// Mirrors `scatter_depth_smoke.gd` `release_ranks` checks: determinism &
-    /// seed sensitivity, sampling without replacement, right-half-first 20%,
-    /// mixed 2nd/3rd cohorts, offset/scale invariance, sparse right half,
-    /// empty/single inputs, and vertical row spread across a 10×10 grid.
+    /// `release_ranks` checks: determinism & seed sensitivity, sampling
+    /// without replacement, right-half-first 20%, mixed 2nd/3rd cohorts,
+    /// offset/scale invariance, sparse right half, empty/single inputs, and
+    /// vertical row spread across a 10×10 grid.
     #[test]
     fn release_ranks_invariants_match_scatter_depth_smoke() {
         let positions: Vec<f32> = (0..100).map(|i| (i % 10) as f32 / 9.).collect();

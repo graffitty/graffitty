@@ -25,16 +25,17 @@ Preserve real input delivery, queue acknowledgements and graph status; do not
 simulate wiring or terminal UI. Verify the three routing edges, the JEV pane title,
 and the delivered prompt in Claude's actual mock session transcript.
 
-Rebuild from the repository root (use a fresh take directory). The recorder reads
-the `systemone-intro` voice's duration and word timings from `demo-audio.json`, so
+No recorder exists yet for the current app. Record this scenario into `TAKE` first.
+Rebuild from the repository root with a fresh take. The scene reads the
+`systemone-intro` voice's duration and word timings from `demo-audio.json`, so
 regenerate that line first whenever its text changes:
 
 ```sh
 cargo build -p graffitty-cli --bin gft
 python3 videos/shared/typing/build.py
 python3 videos/main-demo/composition/generate_narration.py --line systemone-intro
-python3 videos/main-demo/recording/systemone/record.py --output videos/main-demo/assets/takes/systemone-demo/final
-python3 videos/main-demo/composition/append_systemone.py videos/main-demo/assets/takes/systemone-demo/final
+# Record TAKE here.
+python3 videos/main-demo/composition/append_systemone.py TAKE
 ```
 
 Then, in `videos/main-demo/composition`, run `python3 music.py --prepare`,

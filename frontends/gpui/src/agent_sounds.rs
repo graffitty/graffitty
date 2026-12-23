@@ -157,7 +157,8 @@ fn audio_unavailable(failure: &str) -> bool {
 
 impl Sounds {
     fn play(&self, kind: &str) {
-        if Arc::strong_count(&self.playing) > 4 {
+        // The windowless test app (`e2e`) stays silent.
+        if cfg!(all(feature = "e2e", not(target_os = "android"))) || Arc::strong_count(&self.playing) > 4 {
             return;
         }
         let slot = self.playing.clone();
@@ -184,7 +185,7 @@ impl Sounds {
             });
             let sound = custom.map(Ok).unwrap_or_else(|| {
                 let bundled =
-                    include_bytes!("../../godot/project/scenes/sounds/agent-attention.ogg");
+                    include_bytes!("../sounds/agent-attention.ogg");
                 Decoder::new(Cursor::new(bundled.as_slice())).map_err(anyhow::Error::from).and_then(decode)
             });
             match sound {
@@ -290,7 +291,7 @@ mod tests {
     fn custom_audio_decodes_a_regular_file_with_bounded_duration() {
         use std::io::Write;
         let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(include_bytes!("../../godot/project/scenes/sounds/agent-attention.ogg")).unwrap();
+        file.write_all(include_bytes!("../sounds/agent-attention.ogg")).unwrap();
         file.flush().unwrap();
         let (frames, rate) = custom_sound(file.path()).unwrap();
         assert!(!frames.is_empty() && frames.len() <= rate as usize * 10);

@@ -19,6 +19,13 @@ ROOT = Path(__file__).resolve().parents[2]
 BIN = Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "dist/bin/gft"))
 
 
+def make_checkout(root):
+    """The files that mark a source checkout, where `gft gui` runs `mise run dev`."""
+    (root / "frontends/gpui").mkdir(parents=True)
+    (root / "frontends/gpui/Cargo.toml").touch()
+    (root / "mise.toml").touch()
+
+
 def copy_shell(destination):
     """Copies a shell that keeps running as that copy, so the copy's name is the
     process's program. macOS's /bin/sh only re-executes /bin/bash, and the
@@ -267,8 +274,7 @@ class CliTests(unittest.TestCase):
             binary = root / "tools/gft-gui"
             binary.parent.mkdir()
             shutil.copy2(BIN, binary)
-            (root / "project.godot").touch()
-            (root / "mise.toml").touch()
+            make_checkout(root)
             launcher = root / "tools/mise"
             launcher.write_text('#!/bin/sh\nshift 5\nprintf "%s\\n" "$@"\n')
             launcher.chmod(0o755)
@@ -562,7 +568,7 @@ class CliTests(unittest.TestCase):
             [-32700, -32600],
         )
 
-    def test_dispatch_without_starting_godot(self):
+    def test_gui_launch_from_a_checkout(self):
         with tempfile.TemporaryDirectory(prefix="alm-dispatch-") as tmp:
             # The launcher follows the gft-gui link, so paths come back resolved.
             root = Path(tmp).resolve()
@@ -572,105 +578,43 @@ class CliTests(unittest.TestCase):
             # As installed: gft-gui is a link to gft, not a second copy.
             gui = root / "tools/gft-gui"
             gui.symlink_to("gft")
-            (root / "project.godot").touch()
-            (root / "mise.toml").touch()
+            make_checkout(root)
             launcher = root / "tools/mise"
             launcher.write_text('#!/bin/sh\nshift 5\nprintf "GUI:%s\\n" "$@"\n')
             launcher.chmod(0o755)
             self.assertIn("Usage: gft", run(binary=binary).stdout)
             self.assertEqual(run(binary=gui).stdout, "GUI:\n")
-            result = run("--", "--plugin=/tmp/custom world.pck", binary=gui)
-            self.assertEqual(result.stdout, "GUI:--plugin=/tmp/custom world.pck\n")
+            result = run("--", "--cwd=/tmp/two words", binary=gui)
+            self.assertEqual(result.stdout, "GUI:--cwd=/tmp/two words\n")
             # `gft gui` is the same launcher; Windows' gft-gui script runs it.
-            result = run("gui", "--", "--plugin=/tmp/custom world.pck", binary=binary)
-            self.assertEqual(result.stdout, "GUI:--plugin=/tmp/custom world.pck\n")
+            result = run("gui", "--", "--cwd=/tmp/two words", binary=binary)
+            self.assertEqual(result.stdout, "GUI:--cwd=/tmp/two words\n")
             result = run("identify", binary=binary)
             self.assertNotIn("GUI:", result.stdout)
             self.assertEqual(
                 json.loads(result.stdout)["error"]["code"], "missing_context"
             )
-            # The distribution layout delegates to Godot and the host PCK.
-            launcher.unlink()
-            (root / "project.godot").unlink()
-            (root / "mise.toml").unlink()
-            (root / "terminal.pck").touch()
-            fake = root / "fake-godot"
-            fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            fake.chmod(0o755)
-            result = run(
-                "--",
-                "--plugin=bistro.pck",
-                binary=gui,
-                env={
-                    "GRAFFITTY_GODOT": str(fake),
-                    "XDG_STATE_HOME": str(root / "state"),
-                    "XDG_CONFIG_HOME": str(root / "config"),
-                },
-            )
-            self.assertEqual(
-                result.stdout.splitlines(),
-                [
-                    "--path",
-                    str(root),
-                    "--main-pack",
-                    str(root / "terminal.pck"),
-                    "--",
-                    "--plugin=bistro.pck",
-                ],
-            )
-            settings = root / "config/graffitty/override.cfg"
-            settings.parent.mkdir(parents=True)
-            settings.write_text("[application]\nboot_splash/show_image=true\n")
-            env = {
-                "GRAFFITTY_GODOT": str(fake),
-                "XDG_STATE_HOME": str(root / "state"),
-                "XDG_CONFIG_HOME": str(root / "config"),
-                "XDG_CACHE_HOME": str(root / "cache"),
-            }
-            result = run(binary=gui, env=env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            argv = result.stdout.splitlines()
-            cached = Path(argv[argv.index("--main-pack") + 1])
-            self.assertTrue(cached.is_relative_to(root / "cache/graffitty/startup"))
-            self.assertEqual(cached.resolve(), (root / "terminal.pck").resolve())
-            self.assertEqual(
-                (cached.parent / "override.cfg").resolve(), settings.resolve()
-            )
-            self.assertFalse((root / "override.cfg").exists())
-            self.assertEqual(run(binary=gui, env=env).stdout, result.stdout)
-            settings.unlink()
-            argv = run(binary=gui, env=env).stdout.splitlines()
-            self.assertEqual(
-                argv[argv.index("--main-pack") + 1], str(root / "terminal.pck")
-            )
 
-    def test_bundled_runtime_needs_no_external_godot(self):
+    def test_gui_launch_from_an_installed_app(self):
         with tempfile.TemporaryDirectory(prefix="alm-bundle-") as tmp:
-            contents = Path(tmp) / "Graffitty.app/Contents"
-            macos = contents / "MacOS"
-            resources = contents / "Resources/graffitty"
-            macos.mkdir(parents=True)
-            (resources / "tools").mkdir(parents=True)
-            (resources / "terminal.pck").touch()
-            runtime = macos / "GraffittyRuntime"
-            runtime.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-            runtime.chmod(0o755)
-            for binary in [macos / "Graffitty", resources / "tools/gft-gui"]:
-                shutil.copy2(BIN, binary)
-                result = run(
-                    binary=binary,
-                    env={
-                        "XDG_STATE_HOME": str(Path(tmp) / "state"),
-                        "XDG_CONFIG_HOME": str(Path(tmp) / "config"),
-                    },
-                )
+            root = Path(tmp).resolve()
+            if sys.platform == "darwin":
+                contents = root / "Graffitty.app/Contents"
+                tools, app = contents / "Resources/graffitty/tools", contents / "MacOS/Graffitty"
+            else:
+                tools, app = root / "tools", root / "gft-gui"
+            tools.mkdir(parents=True)
+            app.parent.mkdir(parents=True, exist_ok=True)
+            app.write_text('#!/bin/sh\nprintf "APP:%s\\n" "$@"\n')
+            app.chmod(0o755)
+            binary, gui = tools / "gft", tools / "gft-gui"
+            shutil.copy2(BIN, binary)
+            gui.symlink_to("gft")
+            env = {"XDG_STATE_HOME": str(root / "state"), "XDG_CONFIG_HOME": str(root / "config")}
+            for launch in ((gui, ["--"]), (binary, ["gui", "--"])):
+                result = run(*launch[1], "--cwd=/tmp/two words", binary=launch[0], env=env)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(
-                    result.stdout.splitlines(),
-                    [
-                        "--",
-                    ],
-                )
+                self.assertEqual(result.stdout, "APP:--cwd=/tmp/two words\n")
 
 
 if __name__ == "__main__":

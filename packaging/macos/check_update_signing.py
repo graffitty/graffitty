@@ -7,10 +7,8 @@ import plistlib
 import subprocess
 
 # Each process can request its own Keychain access.
-CLIENTS = {
-    "com.graffitty.app.godot": (".", "Contents/MacOS/GraffittyRuntime", "Contents/Resources/graffitty/tools/gft"),
-    "com.graffitty.app": (".", "Contents/Resources/graffitty/tools/gft"),
-}
+IDENTIFIER = "com.graffitty.app"
+CLIENTS = (".", "Contents/Resources/graffitty/tools/gft")
 
 
 def codesign(path, *options):
@@ -44,22 +42,19 @@ def check_microphone(app):
 
 
 def check_update(installed, staged):
-    identifier = bundle_id(installed)
-    if identifier not in CLIENTS or bundle_id(staged) != identifier:
-        raise ValueError("Choose two builds of the same Graffitty app")
+    if any(bundle_id(app) != IDENTIFIER for app in (installed, staged)):
+        raise ValueError("Choose two builds of the Graffitty app")
     for app in (installed, staged):
         codesign(app, "--verify", "--deep", "--strict")
     check_microphone(staged)
-    if identifier == "com.graffitty.app.godot":
-        check_microphone(staged / "Contents/MacOS/GraffittyRuntime")
-    for relative in CLIENTS[identifier]:
+    for relative in CLIENTS:
         before, after = installed / relative, staged / relative
         # Check both directions so a grant made after updating will also
         # recognize the previous build if it is restored.
         for source, target in ((before, after), (after, before)):
             rule = requirement(source)
             codesign(target, "--verify", "--strict", "-R=" + rule)
-    return CLIENTS[identifier]
+    return CLIENTS
 
 
 def main():

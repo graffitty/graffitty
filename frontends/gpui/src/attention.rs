@@ -5,7 +5,7 @@ use graffitty_client_core::attention_view::{AttentionView, Observation, RETRY};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The tab marker's colours (Godot's `TabStrip.AttentionDot`).
+/// The tab marker's colours.
 const WAITING: u32 = 0xe3b341;
 const COMPLETED: u32 = 0x8ab4f8;
 
@@ -266,7 +266,7 @@ impl Desktop {
         self.ensure_attention_wake(win, now, cx);
     }
 
-    /// Godot's one-second repair tick: a missed change or early return cannot
+    /// The one-second repair tick: a missed change or early return cannot
     /// leave the retry loop stopped.
     fn ensure_attention_wake(&mut self, win: &Window, now: Instant, cx: &mut Context<Self>) {
         if self.attention.wake.is_none() {
@@ -329,8 +329,8 @@ impl Desktop {
     }
 }
 
-/// Godot's `TabStrip.AttentionDot`: a 4 pt dot in the tab's top-right
-/// corner, or a 12 pt pill with the count when several panes need attention.
+/// `TabStrip.AttentionDot`: a 4 pt dot in the tab's top-right corner, or a
+/// 12 pt pill with the count when several panes need attention.
 pub(super) fn attention_dot(marker: &Value) -> Option<Div> {
     let color = match marker["state"].as_str()? {
         "waiting" => WAITING,

@@ -16,9 +16,6 @@ impl Render for Hint {
 }
 
 impl Desktop {
-    pub fn zoom_enabled(&self) -> bool {
-        effects::allowed(&self.settings.settings, "camera.zoom")
-    }
     pub fn toggle_effect(&mut self, name: &str, cx: &mut Context<Self>) -> Result<()> {
         anyhow::ensure!(graffitty_protocol::osc::EFFECTS.contains(&name), "{}",
             self.label("Unknown effect: %s").replacen("%s", name, 1));

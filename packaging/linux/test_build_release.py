@@ -1,5 +1,4 @@
-"""A Linux build is the Graffitty (GPUI) release unless the Godot regression
-bundle is asked for, which then gets names of its own."""
+"""The Linux build names, compiles and checks the Graffitty release."""
 import importlib.util
 import os
 from pathlib import Path
@@ -21,16 +20,13 @@ build_container = load("build_container")
 
 
 class ReleaseTest(unittest.TestCase):
-    def test_the_release_is_the_app_and_godot_has_its_own_names(self):
+    def test_the_release_names_its_folder_and_archive(self):
         for arch in ("arm64", "x86_64"):
             self.assertEqual(build_native.release(arch), (f"linux-{arch}", f"graffitty-linux-{arch}.tar.gz"))
-            self.assertEqual(build_native.release(arch, godot_regression=True),
-                             (f"godot-linux-{arch}", f"graffitty-godot-linux-{arch}.tar.gz"))
 
     def test_the_container_collects_what_the_native_build_writes(self):
         for arch in ("arm64", "x86_64"):
-            for godot in (False, True):
-                self.assertEqual(build_container.outputs(arch, godot), build_native.release(arch, godot))
+            self.assertEqual(build_container.outputs(arch), build_native.release(arch))
 
     def test_the_app_is_a_locked_release_build(self):
         command = build_native.gpui_build()
@@ -40,13 +36,12 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(command[command.index("-p") + 1], "graffitty-gpui")
         self.assertEqual(command[command.index("--bin") + 1], "graffitty-gpui")
 
-    def test_only_godot_is_started_for_its_version(self):
+    def test_the_app_is_not_started_for_its_version(self):
         output = Path("/bundle")
         release = build_native.probed(output)
         self.assertNotIn(output / "gft-gui", release, "the app has no --version that keeps its window closed")
         self.assertIn(output / "tools/gft", release)
         self.assertIn(output / "filetree/nvim/bin/nvim", release)
-        self.assertIn(output / "gft-gui", build_native.probed(output, godot_regression=True))
 
     def test_the_app_executable_is_checked_without_running_it(self):
         with tempfile.TemporaryDirectory() as temporary:

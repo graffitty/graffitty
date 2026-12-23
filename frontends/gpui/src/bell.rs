@@ -51,14 +51,15 @@ impl Desktop {
             );
         }
         #[cfg(target_os = "macos")]
-        if _cx.active_window() != Some(self.host_window) {
+        if !self.looked_at(_cx) {
             use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
             if let Some(main) = objc2::MainThreadMarker::new() {
                 NSApplication::sharedApplication(main)
                     .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
             }
         }
-        if audible {
+        // The windowless test app (`e2e`) stays silent.
+        if audible && !cfg!(feature = "e2e") {
             #[cfg(target_os = "macos")]
             objc2_app_kit::NSBeep();
         }
@@ -67,7 +68,7 @@ impl Desktop {
         // rings may run inside this window's update.
         #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         {
-            let attention = _cx.active_window() != Some(self.host_window);
+            let attention = !self.looked_at(_cx);
             if attention || audible {
                 let window = self.host_window;
                 _cx.defer(move |cx| {
