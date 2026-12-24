@@ -107,15 +107,124 @@ fn error_text(header: &Value) -> String {
     header["error"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chromium video error").to_owned()
 }
 
+/// A page picture that is ready to paint.
 #[derive(Clone)]
-pub enum Picture {
-    Png(Arc<Image>),
-    Decoded {
-        image: Arc<RenderImage>,
-        source: [u32; 2],
-        bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
-        codec: Codec,
-    },
+pub struct Picture {
+    pub image: Arc<RenderImage>,
+    pub source: [u32; 2],
+    pub bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// `None` for a PNG.
+    pub codec: Option<Codec>,
+}
+
+impl Picture {
+    fn png(image: Arc<RenderImage>) -> Self {
+        let size = image.size(0);
+        Self {
+            source: [size.width.0.max(1) as u32, size.height.0.max(1) as u32],
+            image,
+            bounds: Default::default(),
+            codec: None,
+        }
+    }
+
+    /// The transport's name for the info line.
+    pub fn transport(&self) -> &'static str {
+        match self.codec {
+            None => "PNG",
+            Some(Codec::H264) => "H.264",
+            Some(Codec::Hevc) => "HEVC",
+            Some(Codec::Av1) => "AV1",
+        }
+    }
+
+    /// The whole page inside its area, for previews.
+    pub fn preview(&self) -> AnyElement {
+        let image = self.image.clone();
+        canvas(
+            |_, _, _| (),
+            move |rect, _, window, _| {
+                let page = ObjectFit::Contain.get_bounds(rect, image.size(0));
+                let _ = window.paint_image(page, page, Default::default(), image.clone(), 0, false);
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+}
+
+type DecodedPng = std::result::Result<Arc<RenderImage>, String>;
+
+/// Decodes a pane's PNGs off the UI thread. The pane keeps its last picture
+/// until the next one is ready: painting an undecoded image leaves it blank.
+struct PngDecode {
+    done: Arc<Mutex<Option<DecodedPng>>>,
+    /// The newest PNG received during this decode. Older ones are skipped.
+    next: Option<Vec<u8>>,
+    _task: Task<()>,
+}
+
+fn decode_png(bytes: Vec<u8>, renderer: SvgRenderer) -> DecodedPng {
+    Image::from_bytes(ImageFormat::Png, bytes).to_image_data(renderer).map_err(|error| error.to_string())
+}
+
+impl PngDecode {
+    fn start(bytes: Vec<u8>, wake: async_channel::Sender<()>, cx: &App) -> Self {
+        let done = Arc::new(Mutex::new(None));
+        let (result, renderer) = (done.clone(), cx.svg_renderer());
+        let task = cx.background_executor().spawn(async move {
+            *result.lock().unwrap() = Some(decode_png(bytes, renderer));
+            let _ = wake.try_send(());
+        });
+        Self { done, next: None, _task: task }
+    }
+}
+
+#[derive(Default)]
+pub struct PngDecodes(BTreeMap<u64, PngDecode>);
+
+impl PngDecodes {
+    pub fn push(&mut self, id: u64, bytes: Vec<u8>, wake: &async_channel::Sender<()>, cx: &App) {
+        self.push_with(id, bytes, |bytes| PngDecode::start(bytes, wake.clone(), cx));
+    }
+
+    fn push_with(&mut self, id: u64, bytes: Vec<u8>, start: impl FnOnce(Vec<u8>) -> PngDecode) {
+        match self.0.get_mut(&id) {
+            Some(decode) => decode.next = Some(bytes),
+            None => {
+                self.0.insert(id, start(bytes));
+            }
+        }
+    }
+
+    /// Forgets a pane's unfinished pictures, so none replaces a newer frame.
+    pub fn cancel(&mut self, id: u64) {
+        self.0.remove(&id);
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(u64) -> bool) {
+        self.0.retain(|&id, _| keep(id));
+    }
+
+    /// Takes the finished pictures and starts the PNGs that waited for them.
+    fn take_ready(&mut self, start: impl Fn(Vec<u8>) -> PngDecode) -> Vec<(u64, Arc<RenderImage>)> {
+        let mut ready = Vec::new();
+        self.0.retain(|&id, decode| {
+            let Some(result) = decode.done.lock().unwrap().take() else {
+                return true;
+            };
+            match result {
+                Ok(image) => ready.push((id, image)),
+                Err(error) => eprintln!("Chromium {id} PNG: {error}"),
+            }
+            let Some(bytes) = decode.next.take() else {
+                return false;
+            };
+            *decode = start(bytes);
+            true
+        });
+        ready
+    }
 }
 
 /// Flow acknowledgement flushed when a decoder consumes, drops, or releases frames.
@@ -711,6 +820,27 @@ impl Desktop {
         Ok(())
     }
 
+    /// Shows the PNG pictures that finished decoding.
+    pub fn poll_png(&mut self, cx: &App) -> bool {
+        let ready = {
+            let wake = &self.video_wake;
+            self.png_decodes.take_ready(|bytes| PngDecode::start(bytes, wake.clone(), cx))
+        };
+        let changed = !ready.is_empty();
+        for (id, image) in ready {
+            self.show_picture(id, Picture::png(image));
+        }
+        changed
+    }
+
+    fn show_picture(&mut self, id: u64, picture: Picture) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        self.gpu.release_held(id);
+        if let Some(old) = self.browsers.insert(id, picture) {
+            self.retired_previews.push(old);
+        }
+    }
+
     pub fn poll_video(&mut self) -> Result<bool> {
         let now = Instant::now();
         let mut changed = false;
@@ -765,17 +895,8 @@ impl Desktop {
         self.send_video_acks(acks)?;
 
         for (id, image, source, codec) in presented {
-            if let Some(old) = self.browsers.insert(
-                id,
-                Picture::Decoded {
-                    image,
-                    source,
-                    bounds: Default::default(),
-                    codec,
-                },
-            ) {
-                self.retired_previews.push(old);
-            }
+            self.png_decodes.cancel(id);
+            self.show_picture(id, Picture { image, source, bounds: Default::default(), codec: Some(codec) });
             changed = true;
         }
 
@@ -823,7 +944,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     // Explicit imports: `use super::*` would shadow `#[test]` with `gpui::test`.
-    use super::{Format, Stream, error_text, parse_android_decoder_probe, release, release_all};
+    use super::{Format, PngDecode, PngDecodes, Stream, decode_png, error_text, parse_android_decoder_probe, release, release_all};
     use graffitty_chromium_video::Codec;
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
@@ -975,5 +1096,58 @@ mod tests {
         assert!(flushed.held_ms >= 12);
         assert!(stream.arrivals.is_empty());
         assert_eq!(stream.drop_worker(42), None);
+    }
+
+    fn png(width: u32) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(width, 8, image::Rgba([20, 80, 160, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_png_replaces_the_picture_only_once_decoded() {
+        let start = |bytes: Vec<u8>| {
+            // Each test decode finishes when `finish` runs it.
+            PngDecode { done: Default::default(), next: Some(bytes), _task: gpui::Task::ready(()) }
+        };
+        let finish = |decodes: &mut PngDecodes, bytes: Vec<u8>| {
+            let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+            *decodes.0[&7].done.lock().unwrap() = Some(decode_png(bytes, renderer));
+        };
+        // `start` parks its bytes in `next`; move them out as a real decode does.
+        let started = |decodes: &mut PngDecodes| decodes.0.get_mut(&7).unwrap().next.take().unwrap();
+        let widths = |decodes: &mut PngDecodes| {
+            decodes.take_ready(start).iter().map(|(id, image)| (*id, image.size(0).width.0)).collect::<Vec<_>>()
+        };
+        let mut decodes = PngDecodes::default();
+
+        decodes.push_with(7, png(16), start);
+        let first = started(&mut decodes);
+        assert!(widths(&mut decodes).is_empty(), "the old picture stays while decoding");
+        // Only the newest PNG that arrived meanwhile is decoded next.
+        decodes.push_with(7, png(24), start);
+        decodes.push_with(7, png(32), start);
+        finish(&mut decodes, first);
+        assert_eq!(widths(&mut decodes), [(7, 16)]);
+        let second = started(&mut decodes);
+        finish(&mut decodes, second);
+        assert_eq!(widths(&mut decodes), [(7, 32)]);
+        assert!(decodes.0.is_empty());
+
+        // A damaged PNG shows nothing new and does not block the next one.
+        decodes.push_with(7, b"broken".to_vec(), start);
+        let broken = started(&mut decodes);
+        finish(&mut decodes, broken);
+        assert!(widths(&mut decodes).is_empty());
+        decodes.push_with(7, png(40), start);
+        let next = started(&mut decodes);
+        finish(&mut decodes, next);
+        assert_eq!(widths(&mut decodes), [(7, 40)]);
+
+        decodes.push_with(7, png(48), start);
+        decodes.cancel(7);
+        assert!(widths(&mut decodes).is_empty(), "a cancelled PNG never appears");
     }
 }

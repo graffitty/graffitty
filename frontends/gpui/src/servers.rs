@@ -34,7 +34,7 @@ fn workspace(handle: WindowHandle<Desktop>, cx: &App) -> Option<&Desktop> {
 
 // The phone and tablet home screen is this server list.
 #[cfg(any(target_os = "ios", target_os = "android"))]
-mod home;
+pub(super) mod home;
 #[path = "servers/home/worlds.rs"]
 mod worlds;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
@@ -67,7 +67,7 @@ const FIELDS: [(&str, &str); 4] = [
     ("Server name (optional)", "Use server hostname"),
     ("Server alias (CLI, optional)", "Automatic from hostname"),
     ("Server address", "your-server.local (default port 7183)"),
-    ("Password", "Password"),
+    ("Password", "Graffitty server's password (not SSH password)"),
 ];
 
 /// ServerEditor.ssh_enabled: only DesktopServers offers ssh:// servers.

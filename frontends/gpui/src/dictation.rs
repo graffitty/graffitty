@@ -57,9 +57,15 @@ const LIMIT: u8 = 3;
 const LIMIT_MESSAGE: &str = "Recording stopped at 10 minutes. Review the transcript.";
 const WAIT_MESSAGE: &str = "No new transcript for 15 seconds. Check the preview before sending.";
 
-/// Each request's reply deadline, and the longest `begin` may hold queued audio.
+const RECONNECTING: &str = "Connection lost. Still recording; the transcript resumes after reconnecting.";
+
+/// A delivery's or cancellation's reply deadline.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
-/// Five seconds of 100 ms batches plus the final codec flush.
+/// The longest a recording waits without any reply, across slow links and
+/// reconnects. The server keeps a silent job longer than this.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Uploads in flight at once: five seconds of 100 ms batches. Later audio
+/// waits on the device.
 const MAX_APPENDS: usize = 51;
 const POLL_EVERY: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(20);
@@ -124,6 +130,16 @@ struct Capture {
     interim: Option<String>,
 }
 
+/// The recording's connection to the server that owns its job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Up,
+    /// Lost or still restoring: the recording waits for it.
+    Down,
+    /// Another server, or the same one restarted: the job is gone.
+    Replaced,
+}
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.state.store(CANCEL, Ordering::Release);
@@ -132,15 +148,15 @@ impl Drop for Capture {
 
 impl Capture {
     /// The transcript once there is one.
-    fn tick(&mut self, wire: &mut impl Wire, now: Instant, same_server: bool) -> Result<Option<String>> {
-        if !same_server && self.live.take().is_some() {
+    fn tick(&mut self, wire: &mut impl Wire, now: Instant, link: Link) -> Result<Option<String>> {
+        if link == Link::Replaced && self.live.take().is_some() {
             anyhow::bail!(DISCONNECTED);
         }
         loop {
             match self.events.try_recv() {
-                Ok(Captured::Server) if !same_server => anyhow::bail!(DISCONNECTED),
-                Ok(Captured::Server) => self.live = Some(Live::begin(wire, self.owner, now)?),
-                Ok(Captured::Audio(data)) => self.live_mut()?.audio(wire, data, now)?,
+                Ok(Captured::Server) if link == Link::Replaced => anyhow::bail!(DISCONNECTED),
+                Ok(Captured::Server) => self.live = Some(Live::new(self.owner, now)),
+                Ok(Captured::Audio(data)) => self.live_mut()?.audio(data),
                 Ok(Captured::Drained) => {
                     self.drained = true;
                     if let Some(live) = self.live.as_mut() {
@@ -162,7 +178,7 @@ impl Capture {
             }
         }
         match &mut self.live {
-            Some(live) => live.step(wire, now),
+            Some(live) => live.step(wire, now, link == Link::Up),
             None => Ok(None),
         }
     }
@@ -322,11 +338,14 @@ impl Dictation {
         {
             return Some(TargetProblem::ServerChanged);
         }
-        if let Some((conn_epoch, ref srv_epoch)) = self.target_epoch
-            && (conn_epoch != self.connection_epoch
-                || self.server_epoch.as_deref() != srv_epoch.as_deref())
-        {
-            return Some(TargetProblem::Reconnected);
+        if let Some((conn_epoch, ref srv_epoch)) = self.target_epoch {
+            // The same server run still has the same panes, so a reconnect to it
+            // keeps the destination. Without an epoch only this connection counts.
+            let same_run = self.server_epoch == *srv_epoch
+                && (srv_epoch.is_some() || conn_epoch == self.connection_epoch);
+            if !same_run {
+                return Some(TargetProblem::Reconnected);
+            }
         }
         None
     }
@@ -599,11 +618,12 @@ impl Dictation {
         self.key_offer = None;
         self.preview.reset();
     }
-    /// The lost connection took its tickets along: forget its server jobs and
-    /// advance the connection epoch so pre-reconnect deliveries are rejected.
-    /// A device-provider recording does not use the server and keeps going.
-    /// Returns the raw status message key when an active delivery, server
-    /// capture, or unsent draft was interrupted.
+    /// The lost connection took its tickets along: forget its ended server jobs
+    /// and advance the connection epoch so pre-reconnect deliveries are rejected.
+    /// Recordings keep going: a device provider does not use the server, and a
+    /// server job resumes after the reconnect ([`Self::resume_target`]).
+    /// Returns the raw status message key when an active delivery or unsent
+    /// draft was interrupted.
     pub(crate) fn lose_connection(&mut self) -> Option<&'static str> {
         self.clear_keyboard_stop();
         self.connection_epoch = self.connection_epoch.wrapping_add(1);
@@ -614,17 +634,12 @@ impl Dictation {
         self.retarget_picker_open = false;
         self.pending_retarget = None;
         self.confirmed_target_label = None;
-        let was_server_capture = self.capture.as_ref().is_some_and(|c| c.live.is_some());
-        if was_server_capture {
-            self.capture = None;
-            self.submit = None;
-            self.mic_held = false;
+        if let Some(live) = self.capture.as_mut().and_then(|c| c.live.as_mut()) {
+            live.suspend();
         }
         let message = if was_delivering {
             Some(NOT_CONFIRMED)
-        } else if was_server_capture
-            || (!self.draft.text.is_empty() && self.target.is_some() && !self.recording())
-        {
+        } else if !self.draft.text.is_empty() && self.target.is_some() && !self.recording() {
             Some(DISCONNECTED)
         } else {
             None
@@ -634,6 +649,22 @@ impl Dictation {
             self.status = message.to_owned();
         }
         message
+    }
+
+    /// The link a server recording can use now. Its job survives a reconnect
+    /// to the same running server only.
+    fn resume_target(&self, unavailable: bool, descriptor: &std::path::Path, remote_url: Option<&str>) -> Link {
+        match self.connection_problem(descriptor, remote_url) {
+            Some(TargetProblem::ServerChanged) => Link::Replaced,
+            _ if unavailable => Link::Down,
+            None => Link::Up,
+            Some(_) => Link::Replaced,
+        }
+    }
+
+    /// Whether a server recording is waiting for its connection.
+    fn reconnecting(&self) -> bool {
+        self.capture.as_ref().and_then(|c| c.live.as_ref()).is_some_and(|live| live.suspended)
     }
 
     /// Invalidates dictation's connection state when `Desktop::connection_generation`
@@ -1001,8 +1032,19 @@ impl Desktop {
             cx.notify();
         }
         let same_tab = self.dictation_tab_unchanged();
-        let same_server = !self.messages.server_lost()
-            && self.dictation.epoch_matches(&self.connection.descriptor, self.remote_url.as_deref());
+        // After a reconnect the server accepts the job's requests only once the
+        // window is back in the recorded pane's workspace.
+        let restoring = self.dictation.reconnecting()
+            || !self.dictation.epoch_matches(&self.connection.descriptor, self.remote_url.as_deref());
+        let unavailable = self.messages.server_lost()
+            || (restoring && (self.dictation_link_unavailable()
+                || self.dictation.target.as_ref().is_some_and(|(workspace, ..)| *workspace != self.workspace)));
+        let was_reconnecting = self.dictation.reconnecting();
+        let link = if self.dictation.capture.is_some() {
+            self.dictation.resume_target(unavailable, &self.connection.descriptor, self.remote_url.as_deref())
+        } else {
+            Link::Down
+        };
         let mut wire = Outbox {
             client: &mut self.connection.client,
             sent: false,
@@ -1014,13 +1056,16 @@ impl Desktop {
             .dictation
             .capture
             .as_mut()
-            .and_then(|capture| capture.tick(&mut wire, now, same_server).transpose());
+            .and_then(|capture| capture.tick(&mut wire, now, link).transpose());
         let interim = self
             .dictation
             .capture
             .as_mut()
             .and_then(|capture| capture.interim.take().or_else(|| capture.live.as_mut().and_then(Live::take_text)));
         let delivered = self.dictation.advance(&mut wire, same_tab, now);
+        if self.dictation.reconnecting() != was_reconnecting {
+            cx.notify();
+        }
         // Desktop::poll flushes the socket and collects replies.
         if wire.sent {
             let _ = self.wake_sender.try_send(());
@@ -1382,11 +1427,6 @@ impl Desktop {
     }
 
     fn apply_dictation_connection_loss(&mut self, force: bool) {
-        let had_server_capture = self
-            .dictation
-            .capture
-            .as_ref()
-            .is_some_and(|c| c.live.is_some());
         let unconfirmed = self.label(NOT_CONFIRMED);
         let had_unconfirmed = self.dictation.status == unconfirmed;
         let message = if force {
@@ -1396,9 +1436,6 @@ impl Desktop {
             self.dictation.sync_connection_generation(self.connection_generation)
         };
         if let Some(message) = message {
-            if had_server_capture {
-                self.touch.end_mic_press();
-            }
             let status = if had_unconfirmed && message == DISCONNECTED {
                 unconfirmed
             } else {
@@ -1414,8 +1451,8 @@ impl Desktop {
         }
     }
 
-    /// Handles a lost server connection for dictation, releasing any active
-    /// server-capture hold and localizing the preserved failure notice.
+    /// Handles a lost server connection for dictation: a recording waits for
+    /// the reconnect, and an interrupted draft gets its localized notice.
     pub(crate) fn lose_dictation_connection(&mut self) {
         self.apply_dictation_connection_loss(true);
     }
@@ -1484,86 +1521,160 @@ impl Wire for Outbox<'_> {
     }
 }
 
+/// Encoded audio the server has not acknowledged, from byte `start`.
+struct Batch {
+    data: Vec<u8>,
+    start: usize,
+    /// The append in flight; `None` waits to be sent.
+    ticket: Option<u64>,
+}
+
 /// One server-owned live job (`dictation.live.*`), driven without blocking.
-/// Audio recorded before `begin` answers waits in `queued`.
+/// Audio stays here until acknowledged, so a slow link only delays it and a
+/// lost one resends it from the offset the server reports.
 struct Live {
     owner: u64,
     begin: Option<(u64, Instant)>,
     job: Option<String>,
-    queued: Vec<Vec<u8>>,
+    /// In order; the ones in flight come first.
+    batches: VecDeque<Batch>,
     offset: usize,
-    appends: VecDeque<(u64, Instant)>,
     drained: bool,
+    /// The connection went away with every ticket; set until it is back.
+    suspended: bool,
+    /// After a reconnect: the next poll says where the upload resumes.
+    resync: bool,
     /// The poll or finish request in flight.
-    status: Option<(u64, Instant)>,
+    status: Option<u64>,
     finish_sent: Option<Instant>,
     last_poll: Instant,
+    /// The last reply of any kind ([`STALL_TIMEOUT`]).
+    heard: Instant,
     /// The latest transcript, interim until `done`; `None` once taken.
     text: Option<String>,
 }
 
 impl Live {
-    fn begin(wire: &mut impl Wire, owner: u64, now: Instant) -> Result<Self> {
-        let ticket = rpc(
-            wire,
+    fn new(owner: u64, now: Instant) -> Self {
+        Self {
             owner,
-            "dictation.live.begin",
-            json!({"format":"opus","sample_rate":RATE}),
-        )?;
-        Ok(Self {
-            owner,
-            begin: Some((ticket, now)),
+            begin: None,
             job: None,
-            queued: Vec::new(),
+            batches: VecDeque::new(),
             offset: 0,
-            appends: VecDeque::new(),
             drained: false,
+            suspended: false,
+            resync: false,
             status: None,
             finish_sent: None,
             last_poll: now,
+            heard: now,
             text: None,
-        })
+        }
     }
 
-    fn audio(&mut self, wire: &mut impl Wire, data: Vec<u8>, now: Instant) -> Result<()> {
-        if self.job.is_none() {
-            anyhow::ensure!(self.queued.len() < MAX_APPENDS, "Live audio upload could not keep up.");
-            self.queued.push(data);
+    fn audio(&mut self, data: Vec<u8>) {
+        let start = self.offset;
+        self.offset += data.len();
+        self.batches.push_back(Batch { data, start, ticket: None });
+    }
+
+    /// The connection is gone. Its tickets mean nothing on the next one, so
+    /// they are dropped without being forgotten there. A `begin` without a
+    /// reply is sent again; the server drops the unused job by itself.
+    fn suspend(&mut self) {
+        self.suspended = true;
+        self.begin = None;
+        self.status = None;
+        self.finish_sent = None;
+        self.resync = self.job.is_some();
+        for batch in &mut self.batches {
+            batch.ticket = None;
+        }
+    }
+
+    /// The transcript once the server reports `done`.
+    fn step(&mut self, wire: &mut impl Wire, now: Instant, up: bool) -> Result<Option<String>> {
+        anyhow::ensure!(now - self.heard < STALL_TIMEOUT, "Live transcription disconnected.");
+        if !up {
+            if !self.suspended {
+                self.suspend();
+            }
+            return Ok(None);
+        }
+        self.suspended = false;
+        match self.exchange(wire, now) {
+            // The socket failed before the window noticed: wait for the redial.
+            Err(error) if crate::messages::is_disconnect(&error) => {
+                self.suspend();
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
+    fn exchange(&mut self, wire: &mut impl Wire, now: Instant) -> Result<Option<String>> {
+        self.settle_begin(wire, now)?;
+        let Some(job) = self.job.clone() else { return Ok(None) };
+        self.reap_appends(wire, now)?;
+        if let Some(ticket) = self.status
+            && let Some(reply) = wire.reply(ticket)
+        {
+            self.status = None;
+            self.heard = now;
+            let reply = reply?;
+            let status = &reply["result"];
+            // DictationTranscriber: every poll and finish shows its text.
+            if let Some(text) = status["text"].as_str() {
+                self.text = Some(text.to_owned());
+            }
+            if let Some(error) = status["error"].as_str() {
+                if status["needs_key"] == true {
+                    return Err(KeyNeeded(error.to_owned()).into());
+                }
+                anyhow::bail!("{error}");
+            }
+            if status["done"] == true {
+                return Ok(Some(status["text"].as_str().unwrap_or_default().to_owned()));
+            }
+            if self.resync {
+                self.resume_from(status["received"].as_u64())?;
+            }
+        }
+        if !self.resync {
+            self.upload(wire, &job)?;
+        }
+        if self.status.is_none() {
+            // Finish only after every append, the codec tail included, is acknowledged.
+            if !self.resync && self.drained && self.batches.is_empty() && self.finish_sent.is_none() {
+                let params = json!({"job":job,"offset":self.offset});
+                self.status = Some(rpc(wire, self.owner, "dictation.live.finish", params)?);
+                self.finish_sent = Some(now);
+            } else if self.resync || now - self.last_poll >= POLL_EVERY {
+                self.status = Some(rpc(wire, self.owner, "dictation.live.poll", json!({"job":job}))?);
+                self.last_poll = now;
+            }
+        }
+        anyhow::ensure!(
+            !self.finish_sent.is_some_and(|at| now - at > FINISH_TIMEOUT),
+            "Live transcription disconnected."
+        );
+        Ok(None)
+    }
+
+    /// Requests the job, then takes `begin`'s reply once it has arrived.
+    fn settle_begin(&mut self, wire: &mut impl Wire, now: Instant) -> Result<()> {
+        if self.job.is_some() {
             return Ok(());
         }
-        self.upload(wire, &data, now)
-    }
-
-    fn upload(&mut self, wire: &mut impl Wire, data: &[u8], now: Instant) -> Result<()> {
-        // At the limit, acknowledgements already waiting free their slots
-        // first; only appends the server has not answered hold the bound.
-        if self.appends.len() >= MAX_APPENDS {
-            self.reap_appends(wire, now)?;
-        }
-        let job = self.job.as_deref().unwrap_or_default();
-        anyhow::ensure!(
-            self.appends.len() < MAX_APPENDS,
-            "Live audio upload could not keep up."
-        );
-        let header = json!({"type":"rpc","session":self.owner,"method":"dictation.live.append","params":{"job":job,"offset":self.offset}});
-        let ticket = wire.request(header, Some(data))?;
-        self.offset += data.len();
-        self.appends.push_back((ticket, now));
-        Ok(())
-    }
-
-    /// Takes `begin`'s reply once it has arrived, then uploads, in order,
-    /// the audio that waited for it.
-    fn settle_begin(&mut self, wire: &mut impl Wire, now: Instant) -> Result<()> {
-        let Some((ticket, sent)) = self.begin else { return Ok(()) };
-        let Some(reply) = wire.reply(ticket) else {
-            anyhow::ensure!(
-                now - sent < REPLY_TIMEOUT,
-                "Live transcription connection took too long. Recording stopped."
-            );
+        let Some((ticket, _)) = self.begin else {
+            let params = json!({"format":"opus","sample_rate":RATE});
+            self.begin = Some((rpc(wire, self.owner, "dictation.live.begin", params)?, now));
             return Ok(());
         };
+        let Some(reply) = wire.reply(ticket) else { return Ok(()) };
         self.begin = None;
+        self.heard = now;
         let reply = reply.map_err(|error| match error.downcast_ref::<ServerError>() {
             // A server with dictation switched off has no key to offer either.
             Some(server) if server.code.as_deref() == Some("dictation_disabled") => {
@@ -1576,77 +1687,42 @@ impl Live {
             .filter(|job| !job.is_empty())
             .ok_or_else(|| anyhow::anyhow!("Could not start live transcription."))?;
         self.job = Some(job.to_owned());
-        for data in std::mem::take(&mut self.queued) {
-            self.upload(wire, &data, now)?;
-        }
         Ok(())
     }
 
     /// Takes the acknowledgements that have arrived. Appends are
     /// acknowledged in order.
     fn reap_appends(&mut self, wire: &mut impl Wire, now: Instant) -> Result<()> {
-        while let Some(&(ticket, sent)) = self.appends.front() {
-            let Some(reply) = wire.reply(ticket) else {
-                anyhow::ensure!(now - sent < REPLY_TIMEOUT, "Live audio upload timed out.");
-                break;
-            };
+        while let Some(ticket) = self.batches.front().and_then(|batch| batch.ticket) {
+            let Some(reply) = wire.reply(ticket) else { break };
+            self.heard = now;
             reply?;
-            self.appends.pop_front();
+            self.batches.pop_front();
         }
         Ok(())
     }
 
-    /// The transcript once the server reports `done`.
-    fn step(&mut self, wire: &mut impl Wire, now: Instant) -> Result<Option<String>> {
-        self.settle_begin(wire, now)?;
-        if self.begin.is_some() {
-            return Ok(None);
+    /// Drops what the server already has. It takes whole batches only.
+    fn resume_from(&mut self, received: Option<u64>) -> Result<()> {
+        let received = received.and_then(|at| usize::try_from(at).ok());
+        while let Some(batch) = self.batches.front()
+            && received.is_some_and(|at| batch.start + batch.data.len() <= at)
+        {
+            self.batches.pop_front();
         }
-        self.reap_appends(wire, now)?;
-        if let Some((ticket, sent)) = self.status {
-            match wire.reply(ticket) {
-                None => anyhow::ensure!(
-                    now - sent < REPLY_TIMEOUT,
-                    "Live transcription disconnected."
-                ),
-                Some(reply) => {
-                    self.status = None;
-                    let status = &reply?["result"];
-                    // DictationTranscriber: every poll and finish shows its text.
-                    if let Some(text) = status["text"].as_str() {
-                        self.text = Some(text.to_owned());
-                    }
-                    if let Some(error) = status["error"].as_str() {
-                        if status["needs_key"] == true {
-                            return Err(KeyNeeded(error.to_owned()).into());
-                        }
-                        anyhow::bail!("{error}");
-                    }
-                    if status["done"] == true {
-                        return Ok(Some(status["text"].as_str().unwrap_or_default().to_owned()));
-                    }
-                }
-            }
+        let next = self.batches.front().map_or(self.offset, |batch| batch.start);
+        anyhow::ensure!(received == Some(next), "Live transcription disconnected.");
+        self.resync = false;
+        Ok(())
+    }
+
+    /// Sends waiting audio in order, at most [`MAX_APPENDS`] at once.
+    fn upload(&mut self, wire: &mut impl Wire, job: &str) -> Result<()> {
+        for batch in self.batches.iter_mut().take(MAX_APPENDS).filter(|batch| batch.ticket.is_none()) {
+            let header = json!({"type":"rpc","session":self.owner,"method":"dictation.live.append","params":{"job":job,"offset":batch.start}});
+            batch.ticket = Some(wire.request(header, Some(&batch.data))?);
         }
-        let job = self.job.clone().unwrap_or_default();
-        if self.status.is_none() {
-            // Finish only after every append, the codec tail included, is acknowledged.
-            if self.drained && self.appends.is_empty() && self.finish_sent.is_none() {
-                let params = json!({"job":job,"offset":self.offset});
-                let ticket = rpc(wire, self.owner, "dictation.live.finish", params)?;
-                self.status = Some((ticket, now));
-                self.finish_sent = Some(now);
-            } else if now - self.last_poll >= POLL_EVERY {
-                let ticket = rpc(wire, self.owner, "dictation.live.poll", json!({"job":job}))?;
-                self.status = Some((ticket, now));
-                self.last_poll = now;
-            }
-        }
-        anyhow::ensure!(
-            !self.finish_sent.is_some_and(|at| now - at > FINISH_TIMEOUT),
-            "Live transcription disconnected."
-        );
-        Ok(None)
+        Ok(())
     }
 
     /// The transcript the server last reported, once.
@@ -1657,7 +1733,7 @@ impl Live {
     /// Cancels the job; true once nothing is owed. A pending `begin` gets its
     /// reply deadline, so a job it allocates late is still canceled.
     fn close(&mut self, wire: &mut impl Wire, now: Instant) -> bool {
-        for (ticket, _) in self.appends.drain(..).chain(self.status.take()) {
+        for ticket in self.batches.drain(..).filter_map(|batch| batch.ticket).chain(self.status.take()) {
             wire.forget(ticket);
         }
         if let Some((ticket, sent)) = self.begin {
@@ -1836,8 +1912,8 @@ fn capture(
 mod tests {
     // Named imports: the parent's glob would bring in `gpui::test`.
     use super::{
-        Capture, Captured, Dictation, KEY_OFFER_IDLE, KeyNeeded, Live, MAX_APPENDS, NOT_CONFIRMED, POLL_EVERY, RECORD,
-        REPLY_TIMEOUT, TAB_CHANGED, Wire, delivery_requests,
+        Capture, Captured, Dictation, KEY_OFFER_IDLE, KeyNeeded, Link, Live, MAX_APPENDS, NOT_CONFIRMED, POLL_EVERY, RECORD,
+        REPLY_TIMEOUT, STALL_TIMEOUT, TAB_CHANGED, Wire, delivery_requests,
     };
     use anyhow::Result;
     use graffitty_client_core::client::ServerError;
@@ -1907,22 +1983,29 @@ mod tests {
         }
     }
 
+    /// A job whose `begin` is on the wire.
+    fn begin(wire: &mut Fake, owner: u64, now: Instant) -> Live {
+        let mut live = Live::new(owner, now);
+        assert!(live.step(wire, now, true).unwrap().is_none());
+        live
+    }
+
     #[test]
     fn queued_audio_uploads_after_begin_then_finishes_and_cancels() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 7, start).unwrap();
+        let mut live = begin(&mut wire, 7, start);
         assert_eq!(wire.sent[0].1["session"], 7);
         assert_eq!(wire.method(1), "dictation.live.begin");
-        live.audio(&mut wire, vec![1, 2, 3], start).unwrap();
-        live.audio(&mut wire, vec![4, 5], start).unwrap();
+        live.audio(vec![1, 2, 3]);
+        live.audio(vec![4, 5]);
         live.drained = true;
         assert_eq!(wire.sent.len(), 1, "audio waits for the job");
-        assert!(live.step(&mut wire, start).unwrap().is_none());
+        assert!(live.step(&mut wire, start, true).unwrap().is_none());
 
         wire.answer(1, json!({"job":"j1"}));
         let now = start + Duration::from_millis(10);
-        assert!(live.step(&mut wire, now).unwrap().is_none());
+        assert!(live.step(&mut wire, now, true).unwrap().is_none());
         let appends: Vec<_> = wire.sent[1..3]
             .iter()
             .map(|(_, v, audio)| (v["params"]["offset"].as_u64().unwrap(), audio.clone().unwrap()))
@@ -1932,18 +2015,18 @@ mod tests {
 
         wire.answer(2, json!({}));
         wire.answer(3, json!({}));
-        assert!(live.step(&mut wire, now).unwrap().is_none());
+        assert!(live.step(&mut wire, now, true).unwrap().is_none());
         let (finish, request, _) = wire.last().clone();
         assert_eq!(wire.method(finish), "dictation.live.finish");
         assert_eq!(request["params"], json!({"job":"j1","offset":5}));
 
         wire.answer(finish, json!({"done":false}));
         let later = now + POLL_EVERY;
-        assert!(live.step(&mut wire, later).unwrap().is_none());
+        assert!(live.step(&mut wire, later, true).unwrap().is_none());
         let poll = wire.last().0;
         assert_eq!(wire.method(poll), "dictation.live.poll");
         wire.answer(poll, json!({"done":true,"text":"hello"}));
-        assert_eq!(live.step(&mut wire, later).unwrap().as_deref(), Some("hello"));
+        assert_eq!(live.step(&mut wire, later, true).unwrap().as_deref(), Some("hello"));
 
         assert!(live.close(&mut wire, later));
         let (cancel, request, _) = wire.last().clone();
@@ -1956,120 +2039,208 @@ mod tests {
     fn server_errors_and_silence_end_the_recording() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
-        let error = live.step(&mut wire, start + REPLY_TIMEOUT).unwrap_err();
-        assert!(error.to_string().contains("took too long"));
+        let mut live = begin(&mut wire, 1, start);
+        assert!(live.step(&mut wire, start + REPLY_TIMEOUT * 2, true).unwrap().is_none(), "a slow link only waits");
+        let error = live.step(&mut wire, start + STALL_TIMEOUT, true).unwrap_err();
+        assert!(error.to_string().contains("disconnected"));
 
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         wire.replies.insert(1, Err(anyhow::anyhow!("Dictation is disabled")));
-        let error = live.step(&mut wire, start).unwrap_err();
+        let error = live.step(&mut wire, start, true).unwrap_err();
         assert_eq!(error.to_string(), "Dictation is disabled");
         assert!(!Dictation::default().failed(&error, start), "plain text is not a credential error");
 
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         wire.answer(1, json!({"job":"j"}));
-        live.step(&mut wire, start + POLL_EVERY).unwrap();
+        live.step(&mut wire, start + POLL_EVERY, true).unwrap();
         let poll = wire.last().0;
         wire.answer(poll, json!({"error":"Provider failed"}));
-        let error = live.step(&mut wire, start + POLL_EVERY).unwrap_err();
+        let error = live.step(&mut wire, start + POLL_EVERY, true).unwrap_err();
         assert_eq!(error.to_string(), "Provider failed");
     }
 
-    #[test]
-    fn uploads_are_bounded() {
-        let start = Instant::now();
-        let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
-        wire.answer(1, json!({"job":"j"}));
-        live.step(&mut wire, start).unwrap();
-        for _ in 0..MAX_APPENDS {
-            live.audio(&mut wire, vec![0], start).unwrap();
-        }
-        let error = live.audio(&mut wire, vec![0], start).unwrap_err();
-        assert!(error.to_string().contains("could not keep up"));
-        let error = live.step(&mut wire, start + REPLY_TIMEOUT).unwrap_err();
-        assert!(error.to_string().contains("timed out"));
+    /// (append offset, audio) of every append sent from request `from` on.
+    fn appends(wire: &Fake, from: usize) -> Vec<(u64, Vec<u8>)> {
+        wire.sent[from..]
+            .iter()
+            .filter(|(_, v, _)| v["method"] == "dictation.live.append")
+            .map(|(_, v, audio)| (v["params"]["offset"].as_u64().unwrap(), audio.clone().unwrap()))
+            .collect()
     }
 
-    /// r74-80 #2: an acknowledgement that arrived on the tick the next batch
-    /// does frees its slot first. Only unanswered appends hold the bound,
-    /// and they are freed in order.
+    /// Past the in-flight limit, audio waits on the device and follows in
+    /// order as acknowledgements free their slots.
     #[test]
-    fn a_full_upload_takes_acknowledgements_already_waiting_in_order() {
+    fn a_slow_link_delays_audio_without_losing_it() {
         let start = Instant::now();
-        let full = || {
-            let mut wire = Fake::default();
-            let mut live = Live::begin(&mut wire, 1, start).unwrap();
-            wire.answer(1, json!({"job":"j"}));
-            live.step(&mut wire, start).unwrap();
-            for _ in 0..MAX_APPENDS {
-                live.audio(&mut wire, vec![0], start).unwrap();
-            }
-            (wire, live)
-        };
-        // Appends 2..=52 are in flight. A later one answered alone frees nothing.
-        let (mut wire, mut live) = full();
+        let mut wire = Fake::default();
+        let mut live = begin(&mut wire, 1, start);
+        wire.answer(1, json!({"job":"j"}));
+        for n in 0..MAX_APPENDS + 2 {
+            live.audio(vec![n as u8]);
+        }
+        live.drained = true;
+        live.step(&mut wire, start, true).unwrap();
+        assert_eq!(appends(&wire, 0).len(), MAX_APPENDS);
+        // A later one answered alone frees nothing.
         wire.answer(3, json!({}));
-        let error = live.audio(&mut wire, vec![1], start).unwrap_err();
-        assert!(error.to_string().contains("could not keep up"));
-        // The oldest answered: the batch goes out after the 51 before it.
-        let (mut wire, mut live) = full();
+        let later = start + REPLY_TIMEOUT * 3;
+        live.step(&mut wire, later, true).unwrap();
+        assert_eq!(appends(&wire, 0).len(), MAX_APPENDS);
         wire.answer(2, json!({}));
-        live.audio(&mut wire, vec![1], start).unwrap();
-        assert_eq!(live.appends.len(), MAX_APPENDS);
-        assert_eq!(live.appends.front().map(|a| a.0), Some(3));
-        let (ticket, request, audio) = wire.last();
-        assert_eq!((*ticket, request["method"].as_str()), (53, Some("dictation.live.append")));
-        assert_eq!(request["params"]["offset"], MAX_APPENDS);
-        assert_eq!(audio.as_deref(), Some(&[1][..]));
+        live.step(&mut wire, later, true).unwrap();
+        let sent = appends(&wire, 0);
+        assert_eq!(sent.len(), MAX_APPENDS + 2);
+        assert!(sent.iter().enumerate().all(|(n, (at, audio))| *at == n as u64 && audio[..] == [n as u8]));
+        let requests: Vec<_> = wire.sent.iter().map(|(ticket, v, _)| (*ticket, v["method"].clone())).collect();
+        for (ticket, method) in requests {
+            if method == "dictation.live.append" || method == "dictation.live.poll" {
+                wire.answer(ticket, json!({"done":false}));
+            }
+        }
+        live.step(&mut wire, later, true).unwrap();
+        assert_eq!(wire.method(wire.last().0), "dictation.live.finish");
+        assert_eq!(wire.last().1["params"]["offset"], MAX_APPENDS + 2);
+
         // An answered failure still ends the recording.
-        let (mut wire, mut live) = full();
+        let mut wire = Fake::default();
+        let mut live = begin(&mut wire, 1, start);
+        wire.answer(1, json!({"job":"j"}));
+        live.audio(vec![0]);
+        live.step(&mut wire, start, true).unwrap();
         wire.replies.insert(2, Err(anyhow::anyhow!("append refused")));
-        assert_eq!(live.audio(&mut wire, vec![1], start).unwrap_err().to_string(), "append refused");
+        assert_eq!(live.step(&mut wire, start, true).unwrap_err().to_string(), "append refused");
     }
 
-    /// The final drained batch at the boundary, through `Capture::tick`: the
-    /// waiting acknowledgement is taken before the batch, so the codec tail
-    /// is uploaded and the job finishes.
+    /// The link drops mid-sentence: recording continues, and the same job
+    /// resumes at the byte the server reports, on a connection with new tickets.
     #[test]
-    fn the_final_batch_at_the_queue_limit_is_uploaded_when_an_acknowledgement_waits() {
+    fn a_reconnect_resends_exactly_what_the_server_misses() {
         let start = Instant::now();
-        let (send, events) = async_channel::unbounded();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 9, start).unwrap();
+        let mut live = begin(&mut wire, 7, start);
         wire.answer(1, json!({"job":"j"}));
-        live.step(&mut wire, start).unwrap();
-        for _ in 0..MAX_APPENDS {
-            live.audio(&mut wire, vec![0], start).unwrap();
-        }
-        let mut capture = Capture {
-            state: Arc::new(AtomicU8::new(RECORD)),
-            events,
-            owner: 9,
-            live: Some(live),
-            drained: false,
-            interim: None,
-        };
+        live.audio(vec![1, 1]);
+        live.audio(vec![2, 2, 2]);
+        live.step(&mut wire, start, true).unwrap();
+        assert_eq!(appends(&wire, 0).len(), 2);
+
+        // Down for 20 seconds. The server got the first batch; its reply was lost.
+        live.suspend();
+        live.audio(vec![3]);
+        live.drained = true;
+        let back = start + Duration::from_secs(20);
+        assert!(live.step(&mut wire, back, false).unwrap().is_none());
+        assert!(wire.forgotten.is_empty(), "old tickets never reach the new connection");
+
+        let mut wire = Fake::default();
+        live.step(&mut wire, back, true).unwrap();
+        assert_eq!(wire.sent.len(), 1, "asks before sending audio");
+        assert_eq!(wire.method(1), "dictation.live.poll");
+        assert_eq!(wire.last().1["params"], json!({"job":"j"}));
+        wire.answer(1, json!({"done":false,"text":"hello","received":2}));
+        live.step(&mut wire, back, true).unwrap();
+        assert_eq!(live.take_text().as_deref(), Some("hello"));
+        assert_eq!(appends(&wire, 0), [(2, vec![2, 2, 2]), (5, vec![3])]);
         wire.answer(2, json!({}));
-        send.try_send(Captured::Audio(vec![7])).unwrap();
-        send.try_send(Captured::Drained).unwrap();
-        assert_eq!(capture.tick(&mut wire, start, true).unwrap(), None);
-        assert_eq!(wire.sent[52].2.as_deref(), Some(&[7][..]), "the codec tail went out");
-        for ticket in 3..=53 {
-            wire.answer(ticket, json!({}));
-        }
-        assert_eq!(capture.tick(&mut wire, start, true).unwrap(), None);
+        wire.answer(3, json!({}));
+        live.step(&mut wire, back, true).unwrap();
         assert_eq!(wire.method(wire.last().0), "dictation.live.finish");
-        assert_eq!(wire.last().1["params"]["offset"], MAX_APPENDS + 1);
+        assert_eq!(wire.last().1["params"]["offset"], 6);
+
+        // The finish reply is lost too: it is asked again.
+        live.suspend();
+        let mut wire = Fake::default();
+        live.step(&mut wire, back, true).unwrap();
+        wire.answer(1, json!({"done":false,"received":6}));
+        live.step(&mut wire, back, true).unwrap();
+        assert_eq!(wire.method(2), "dictation.live.finish");
+        wire.answer(2, json!({"done":true,"text":"hello world"}));
+        assert_eq!(live.step(&mut wire, back, true).unwrap().as_deref(), Some("hello world"));
+
+        // Audio the device no longer has cannot be resent.
+        let mut live = Live::new(7, start);
+        live.job = Some("j".into());
+        live.offset = 9;
+        live.suspend();
+        let mut wire = Fake::default();
+        live.step(&mut wire, start, true).unwrap();
+        wire.answer(1, json!({"done":false,"received":4}));
+        assert!(live.step(&mut wire, start, true).is_err());
+    }
+
+    #[test]
+    fn a_socket_error_waits_and_a_lost_begin_is_sent_again() {
+        struct Broken;
+        impl Wire for Broken {
+            fn request(&mut self, _: Value, _: Option<&[u8]>) -> Result<u64> {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+            }
+            fn reply(&mut self, _: u64) -> Option<Result<Value>> { None }
+            fn forget(&mut self, _: u64) {}
+        }
+        let start = Instant::now();
+        let mut live = Live::new(1, start);
+        live.audio(vec![1]);
+        assert!(live.step(&mut Broken, start, true).unwrap().is_none());
+        assert!(live.suspended);
+        let mut wire = Fake::default();
+        live.step(&mut wire, start, true).unwrap();
+        live.suspend();
+        let mut wire = Fake::default();
+        live.step(&mut wire, start, true).unwrap();
+        assert_eq!(wire.method(1), "dictation.live.begin");
+        wire.answer(1, json!({"job":"j"}));
+        live.step(&mut wire, start, true).unwrap();
+        assert_eq!(appends(&wire, 0), [(0, vec![1])]);
+        assert!(live.step(&mut wire, start + STALL_TIMEOUT, false).is_err(), "an outage has an end");
+    }
+
+    /// The same server run takes the recording and its destination back;
+    /// a restarted or different one does not.
+    #[test]
+    fn only_the_same_server_run_resumes_a_recording() {
+        let desc = std::path::PathBuf::from("/tmp/server-a.json");
+        let other = std::path::PathBuf::from("/tmp/server-b.json");
+        let recording = || {
+            let (send, events) = async_channel::unbounded();
+            std::mem::forget(send);
+            let mut wire = Fake::default();
+            let mut d = Dictation::default();
+            d.set_server_epoch("epoch-1");
+            d.set_target("main", 1, None);
+            d.target_server = Some((desc.clone(), None));
+            d.capture = Some(Capture {
+                state: Arc::new(AtomicU8::new(RECORD)), events, owner: 1,
+                live: Some(begin(&mut wire, 1, Instant::now())), drained: false, interim: None,
+            });
+            d.mic_held = true;
+            d.submit = Some(true);
+            assert_eq!(d.lose_connection(), None, "a recording is not interrupted");
+            assert!(d.recording() && d.reconnecting() && d.mic_held);
+            assert_eq!(d.submit, Some(true), "a release during the outage still sends");
+            assert_eq!(d.resume_target(true, &desc, None), Link::Down);
+            d
+        };
+        let mut d = recording();
+        d.set_server_epoch("epoch-1");
+        assert_eq!(d.resume_target(false, &desc, None), Link::Up);
+        assert_eq!(d.check_target(false, &desc, None, "main", true, None), Ok(()));
+        let mut d = recording();
+        d.set_server_epoch("epoch-2");
+        assert_eq!(d.check_target(false, &desc, None, "main", true, None), Err(super::TargetProblem::Reconnected));
+        assert_eq!(d.resume_target(false, &desc, None), Link::Replaced);
+        assert_eq!(recording().resume_target(false, &desc, None), Link::Replaced, "an unnamed run");
+        assert_eq!(recording().resume_target(false, &other, None), Link::Replaced);
     }
 
     #[test]
     fn closing_waits_for_begin_and_cancels_the_late_job() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         assert!(!live.close(&mut wire, start));
         wire.answer(1, json!({"job":"late"}));
         assert!(live.close(&mut wire, start));
@@ -2078,7 +2249,7 @@ mod tests {
 
         // A begin that never answers is forgotten, with nothing to cancel.
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         assert!(live.close(&mut wire, start + REPLY_TIMEOUT));
         assert_eq!(wire.forgotten, [1]);
         assert_eq!(wire.sent.len(), 1);
@@ -2097,15 +2268,15 @@ mod tests {
         };
         let mut wire = Fake::default();
         send.try_send(Captured::Interim("part 1".into())).unwrap();
-        assert_eq!(capture.tick(&mut wire, Instant::now(), false).unwrap(), None);
+        assert_eq!(capture.tick(&mut wire, Instant::now(), Link::Down).unwrap(), None);
         assert_eq!(capture.interim.take().as_deref(), Some("part 1"));
         assert!(!capture.drained(), "partial text must arrive before Stop");
         assert!(wire.sent.is_empty());
         send.try_send(Captured::Drained).unwrap();
-        assert_eq!(capture.tick(&mut wire, Instant::now(), false).unwrap(), None);
+        assert_eq!(capture.tick(&mut wire, Instant::now(), Link::Down).unwrap(), None);
         assert!(capture.drained(), "device-provider capture becomes editable on drain");
         send.try_send(Captured::Transcript("part 1 part 2".into())).unwrap();
-        assert_eq!(capture.tick(&mut wire, Instant::now(), false).unwrap().as_deref(), Some("part 1 part 2"));
+        assert_eq!(capture.tick(&mut wire, Instant::now(), Link::Down).unwrap().as_deref(), Some("part 1 part 2"));
     }
 
     #[test]
@@ -2119,9 +2290,9 @@ mod tests {
         });
         dictation.lose_connection();
         send.try_send(Captured::Server).unwrap();
-        let same_server = dictation.epoch_matches(std::path::Path::new("server"), None);
+        let link = dictation.resume_target(false, std::path::Path::new("server"), None);
         let mut wire = Fake::default();
-        let error = dictation.capture.as_mut().unwrap().tick(&mut wire, Instant::now(), same_server).unwrap_err();
+        let error = dictation.capture.as_mut().unwrap().tick(&mut wire, Instant::now(), link).unwrap_err();
         assert_eq!(error.to_string(), super::DISCONNECTED);
         assert!(wire.sent.is_empty());
     }
@@ -2161,7 +2332,7 @@ mod tests {
         send.try_send(Captured::Audio(vec![1])).unwrap();
         send.try_send(Captured::Drained).unwrap();
         drop(send);
-        assert!(capture.tick(&mut wire, start, true).unwrap().is_none());
+        assert!(capture.tick(&mut wire, start, Link::Up).unwrap().is_none());
         assert_eq!(wire.method(1), "dictation.live.begin");
         assert!(capture.live.as_ref().unwrap().drained);
         drop(capture);
@@ -2177,27 +2348,27 @@ mod tests {
             drained: false,
             interim: None,
         };
-        assert!(capture.tick(&mut Fake::default(), start, true).is_err());
+        assert!(capture.tick(&mut Fake::default(), start, Link::Up).is_err());
     }
 
     #[test]
     fn polls_show_the_interim_transcript_once_each() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         wire.answer(1, json!({"job":"j"}));
-        live.step(&mut wire, start + POLL_EVERY).unwrap();
+        live.step(&mut wire, start + POLL_EVERY, true).unwrap();
         wire.answer(wire.last().0, json!({"done":false,"text":"hel"}));
         let later = start + POLL_EVERY * 2;
-        assert!(live.step(&mut wire, later).unwrap().is_none());
+        assert!(live.step(&mut wire, later, true).unwrap().is_none());
         assert_eq!(live.take_text().as_deref(), Some("hel"));
         assert_eq!(live.take_text(), None, "taken once");
         wire.answer(wire.last().0, json!({"done":false,"text":"hello wor"}));
-        live.step(&mut wire, later + POLL_EVERY).unwrap();
+        live.step(&mut wire, later + POLL_EVERY, true).unwrap();
         assert_eq!(live.take_text().as_deref(), Some("hello wor"));
         // A failing poll still shows what was heard (DictationTranscriber.changed).
         wire.answer(wire.last().0, json!({"done":false,"text":"hello world","error":"Provider failed"}));
-        assert!(live.step(&mut wire, later + POLL_EVERY * 2).is_err());
+        assert!(live.step(&mut wire, later + POLL_EVERY * 2, true).is_err());
         assert_eq!(live.take_text().as_deref(), Some("hello world"));
     }
 
@@ -2206,10 +2377,10 @@ mod tests {
         let start = Instant::now();
         // Server dictation switched off: begin is refused.
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         let disabled = ServerError { code: Some("dictation_disabled".into()), message: "Dictation is disabled".into() };
         wire.replies.insert(1, Err(disabled.into()));
-        let error = live.step(&mut wire, start).unwrap_err();
+        let error = live.step(&mut wire, start, true).unwrap_err();
         assert!(error.downcast_ref::<KeyNeeded>().is_some());
         assert_eq!(error.to_string(), "Dictation is disabled");
         let mut dictation = Dictation::default();
@@ -2219,11 +2390,11 @@ mod tests {
 
         // Enabled without a key: the first poll says so.
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         wire.answer(1, json!({"job":"j"}));
-        live.step(&mut wire, start + POLL_EVERY).unwrap();
+        live.step(&mut wire, start + POLL_EVERY, true).unwrap();
         wire.answer(wire.last().0, json!({"error":"No server API key","needs_key":true}));
-        let error = live.step(&mut wire, start + POLL_EVERY).unwrap_err();
+        let error = live.step(&mut wire, start + POLL_EVERY, true).unwrap_err();
         assert!(error.downcast_ref::<KeyNeeded>().is_some());
 
         let mut dictation = Dictation::default();
@@ -2233,10 +2404,10 @@ mod tests {
 
         // Other refusals stay plain errors.
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         let busy = ServerError { code: Some("busy".into()), message: "Dictation is busy".into() };
         wire.replies.insert(1, Err(busy.into()));
-        assert!(live.step(&mut wire, start).unwrap_err().downcast_ref::<KeyNeeded>().is_none());
+        assert!(live.step(&mut wire, start, true).unwrap_err().downcast_ref::<KeyNeeded>().is_none());
     }
 
     #[test]
@@ -2627,7 +2798,7 @@ mod tests {
     }
 
     #[test]
-    fn lose_connection_reports_interrupted_delivery_and_server_capture_and_promotes_on_reconnect() {
+    fn lose_connection_reports_interrupted_delivery_and_draft_and_promotes_on_reconnect() {
         use super::{CLOSED, DISCONNECTED, RECONNECTED, RetargetChoice, TargetProblem};
         let desc = std::path::PathBuf::from("/tmp/server-a.json");
 
@@ -2656,31 +2827,13 @@ mod tests {
         assert_eq!(d.status, NOT_CONFIRMED);
         assert_eq!(d.draft.text, "in flight");
 
-        // 2) Active server capture interrupted by disconnect sets DISCONNECTED, clears mic_held,
-        //    keeps bar visible even with empty draft, and promotes to Reconnected when draft exists.
-        let (_send, events) = async_channel::unbounded();
-        let mut wire = Fake::default();
-        let live = Live::begin(&mut wire, 1, Instant::now()).unwrap();
-        let mut d = Dictation {
-            capture: Some(Capture {
-                state: Arc::new(AtomicU8::new(RECORD)),
-                events,
-                owner: 1,
-                live: Some(live),
-                drained: false,
-                interim: None,
-            }),
-            mic_held: true,
-            ..Default::default()
-        };
+        // 2) An unsent draft reports the disconnect.
+        let mut d = Dictation::default();
         d.set_target("main", 1, None);
         d.target_server = Some((desc.clone(), None));
+        d.draft = super::Field::new("spoken words".into());
         assert_eq!(d.lose_connection(), Some(DISCONNECTED));
-        assert!(!d.recording());
-        assert!(!d.mic_held);
-        assert_eq!(d.status, DISCONNECTED);
         assert_eq!(d.target_problem, Some(TargetProblem::Disconnected));
-        assert!(d.shown(), "disconnect notice keeps bar visible even when draft is empty");
 
         // With a preserved draft, reconnect promotes Disconnected -> Reconnected and updates status.
         d.draft = super::Field::new("spoken words".into());
@@ -2708,6 +2861,55 @@ mod tests {
         assert_eq!(d.confirmed_target_label, None);
         assert_eq!(d.target_problem, Some(TargetProblem::PaneClosed));
         assert_eq!(d.status, CLOSED);
+    }
+
+    /// A phone call stops the recording and drops the connection. Back in the
+    /// app, the draft sends to its pane without a new confirmation.
+    #[test]
+    fn a_draft_keeps_its_destination_after_reconnecting_to_the_same_server_run() {
+        use super::{CLOSED, DISCONNECTED, RECONNECTED, TargetProblem};
+        let desc = std::path::PathBuf::from("/tmp/server-a.json");
+        let interrupted = |epoch: &str| {
+            let mut d = Dictation::default();
+            d.set_server_epoch("epoch-1");
+            d.set_target("main", 1, None);
+            d.target_server = Some((desc.clone(), None));
+            d.draft = super::Field::new("spoken before the call".into());
+            assert_eq!(d.lose_connection(), Some(DISCONNECTED));
+            assert_eq!(
+                d.check_target(true, &desc, None, "main", true, None),
+                Err(TargetProblem::Disconnected)
+            );
+            d.set_server_epoch(epoch);
+            d
+        };
+        let mut d = interrupted("epoch-1");
+        assert_eq!(d.reconcile_target(false, &desc, None, "main", true, None, false), None);
+        assert_eq!(d.target_problem, None);
+        assert!(d.status.is_empty() && !d.recovery_shown());
+        assert_eq!(d.check_target(false, &desc, None, "main", true, None), Ok(()));
+        assert_eq!(d.draft.text, "spoken before the call");
+        assert!(!d.delivering(), "reconnecting must not send");
+
+        // The pane closed during the call, or the server restarted: ask again.
+        let mut d = interrupted("epoch-1");
+        assert_eq!(d.reconcile_target(false, &desc, None, "main", false, None, false), Some(CLOSED));
+        let mut d = interrupted("epoch-2");
+        assert_eq!(d.reconcile_target(false, &desc, None, "main", true, None, false), Some(RECONNECTED));
+
+        // Text that may already have arrived keeps its warning.
+        let mut wire = Fake::default();
+        let mut d = Dictation::default();
+        d.set_server_epoch("epoch-1");
+        d.set_target("main", 1, None);
+        d.target_server = Some((desc.clone(), None));
+        d.draft = super::Field::new("in flight".into());
+        d.dispatch(&mut wire, delivery_requests(1, None, "in flight", false)).unwrap();
+        assert_eq!(d.lose_connection(), Some(NOT_CONFIRMED));
+        d.set_server_epoch("epoch-1");
+        assert_eq!(d.reconcile_target(false, &desc, None, "main", true, None, true), None);
+        assert_eq!(d.status, NOT_CONFIRMED);
+        assert!(d.recovery_shown() && !d.delivering());
     }
 
     #[test]
@@ -2830,14 +3032,14 @@ mod tests {
     fn provider_failure_after_interim_preserves_draft_keeps_bar_visible_and_discards_cleanly() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 1, start).unwrap();
+        let mut live = begin(&mut wire, 1, start);
         wire.answer(1, json!({"job": "j"}));
-        live.step(&mut wire, start + POLL_EVERY).unwrap();
+        live.step(&mut wire, start + POLL_EVERY, true).unwrap();
 
         // Interim transcript arrives while finger is down.
         wire.answer(wire.last().0, json!({"done": false, "text": "안녕 draft"}));
         let t1 = start + POLL_EVERY * 2;
-        assert!(live.step(&mut wire, t1).unwrap().is_none());
+        assert!(live.step(&mut wire, t1, true).unwrap().is_none());
         let mut dictation = Dictation {
             mic_held: true,
             submit: Some(false),
@@ -2853,7 +3055,7 @@ mod tests {
         // keeps the error bar visible, and does not open the missing-key settings offer.
         let err_msg = "Live transcription failed. Check the server's provider model and quota in server.toml, then retry. The preview is preserved.";
         wire.answer(wire.last().0, json!({"done": false, "text": "안녕 draft", "error": err_msg}));
-        let err = live.step(&mut wire, t1 + POLL_EVERY).unwrap_err();
+        let err = live.step(&mut wire, t1 + POLL_EVERY, true).unwrap_err();
         if let Some(text) = live.take_text() {
             dictation.draft = super::Field::new(text);
         }
@@ -2872,14 +3074,14 @@ mod tests {
 
         // Setup failure before any interim text leaves draft empty while keeping status visible.
         let mut setup_wire = Fake::default();
-        let mut setup_live = Live::begin(&mut setup_wire, 1, start).unwrap();
+        let mut setup_live = begin(&mut setup_wire, 1, start);
         setup_wire.answer(1, json!({"job": "j2"}));
-        setup_live.step(&mut setup_wire, start + POLL_EVERY).unwrap();
+        setup_live.step(&mut setup_wire, start + POLL_EVERY, true).unwrap();
         setup_wire.answer(
             setup_wire.last().0,
             json!({"error": "The transcription model is unavailable. Check the server's live model in server.toml and that its API key can use it, then retry."}),
         );
-        let setup_err = setup_live.step(&mut setup_wire, t1).unwrap_err();
+        let setup_err = setup_live.step(&mut setup_wire, t1, true).unwrap_err();
         assert_eq!(setup_live.take_text(), None);
         let mut setup_d = Dictation { submit: Some(false), ..Default::default() };
         setup_d.status = setup_err.to_string();
@@ -2899,27 +3101,27 @@ mod tests {
     fn discard_during_inflight_poll_ignores_late_response_and_opus_stays_compact() {
         let start = Instant::now();
         let mut wire = Fake::default();
-        let mut live = Live::begin(&mut wire, 9, start).unwrap();
+        let mut live = begin(&mut wire, 9, start);
         wire.answer(1, json!({"job": "j"}));
-        live.step(&mut wire, start).unwrap();
+        live.step(&mut wire, start, true).unwrap();
 
         let mut encoder = super::LiveEncoder::new().unwrap();
         let pcm = vec![0.001_f32; super::MAX_INPUT_SAMPLES];
         let opus = encoder.encode(&pcm, false).unwrap();
         assert!(!opus.is_empty() && opus.len() < 960, "expected compressed Opus < 960 B, got {}", opus.len());
-        live.audio(&mut wire, opus, start).unwrap();
+        live.audio(opus);
         assert!(live.offset > 0 && live.offset < 960, "live upload offset={}", live.offset);
         let append_ticket = wire.last().0;
         wire.answer(append_ticket, json!({}));
 
         // First poll returns interim words and a second poll is sent in flight.
         let t1 = start + POLL_EVERY;
-        assert!(live.step(&mut wire, t1).unwrap().is_none());
+        assert!(live.step(&mut wire, t1, true).unwrap().is_none());
         let first_poll = wire.last().0;
         assert_eq!(wire.method(first_poll), "dictation.live.poll");
         wire.answer(first_poll, json!({"done": false, "text": "Interim words"}));
         let t2 = t1 + POLL_EVERY;
-        assert!(live.step(&mut wire, t2).unwrap().is_none());
+        assert!(live.step(&mut wire, t2, true).unwrap().is_none());
         let inflight_poll = wire.last().0;
         assert_eq!(wire.method(inflight_poll), "dictation.live.poll");
 

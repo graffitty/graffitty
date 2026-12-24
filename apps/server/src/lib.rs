@@ -87,7 +87,6 @@ mod close_policy;
 pub mod holder;
 pub mod holder_proto;
 mod holder_link;
-mod holder_upgrade;
 pub use holder_link::build_id;
 mod owner_state;
 mod clipboard;
@@ -1496,10 +1495,9 @@ impl Server {
             if value["method"] == "terminal.put" && value["token"].as_str() == Some(self.local_token.as_str()) {
                 return controller::dispatch(self, &json!({"version":value["version"],"method":value["method"],"params":value["params"]}));
             }
-            let (id, method, mut params) = api::request(&value, |token| {
+            let (id, method, params) = api::request(&value, |token| {
                 self.sessions.values().find(|s| s.token == token).map(|s| s.id)
             })?;
-            holder_upgrade::inherited_target(&self.sessions[&id], &mut params);
             self.request(id, method, &params)
         })();
         let result = result.and_then(|reply| self.commit_api_reply(value["method"].as_str(), reply));
@@ -2558,6 +2556,9 @@ impl Server {
                 continue;
             }
             let number = c.chromium_flow.entry(id).or_default().send(bytes.len());
+            if *TRACE_VIDEO {
+                eprintln!("chromium {id} sends PNG revision {revision}, {} bytes", bytes.len());
+            }
             queue(
                 c,
                 Message::Binary(
@@ -2897,8 +2898,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
     ctrlc::set_handler(move || stop.store(false, Ordering::Relaxed))?;
     let authentication = auth::Server::new(auth_config.clone(), &token)?;
     let epoch = previous.as_ref().map(|state| state.epoch.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let adopting_003 = previous.as_ref().is_some_and(|owner| owner.sessions.iter().any(|s| s.inherited_percent_id));
-    let workspace_state = workspace::Store::new(&descriptor, &epoch, adopting_003)?;
+    let workspace_state = workspace::Store::new(&descriptor, &epoch)?;
     let resources = terminal_resource_monitor::Service::new()?;
     resources.set_cpu_scale(match settings.resource_monitor.cpu_percent_scale {
         settings::CpuPercentScale::OneCore => terminal_resource_monitor::CpuScale::OneCore,
@@ -3149,7 +3149,6 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
                     let mut id = session.id;
                     let preferred = server.preferred_windows(session);
                     let mut value = request.value.clone();
-                    holder_upgrade::inherited_target(session, &mut value["params"]);
                     if value["method"] == "navigator.focus" {
                         if let Some(tty) = value["params"]["client_tty"].as_str() {
                             id = server.sessions.values()
@@ -3977,7 +3976,7 @@ mod browser_handover_tests {
         settings.chromium.sessions_directory = String::new();
         let auth_config = auth::Config::default();
         let auth = auth::Server::new(auth_config.clone(), "test-token").unwrap();
-        let workspace_state = workspace::Store::new(descriptor, epoch, false).unwrap();
+        let workspace_state = workspace::Store::new(descriptor, epoch).unwrap();
         let resources = Arc::new(terminal_resource_monitor::Service::new().unwrap());
         let owner_writer = owner_state::Writer::new(descriptor.to_path_buf()).unwrap();
         let workers = workers::Workers::new(dir, settings.workers.clone(), |_| Value::Null).unwrap();
@@ -4080,7 +4079,7 @@ mod browser_handover_tests {
             chromium::Handover::test_handover(CHROMIUM_BASE + 3, 1, "main", 7, chromium::Profile::Temporary),
         ];
 
-        let mut store = workspace::Store::new(&descriptor, epoch, false).unwrap();
+        let mut store = workspace::Store::new(&descriptor, epoch).unwrap();
         let window = |key: &str| (7, Window::new(key, [0., 0., 500., 400.]));
         store.sync("main", &[window("t1"), window("c1"), window("c2")]).unwrap();
         let current = store.snapshot("main");
@@ -4137,7 +4136,7 @@ mod browser_handover_tests {
             ),
         ];
 
-        let mut store = workspace::Store::new(&descriptor, epoch, false).unwrap();
+        let mut store = workspace::Store::new(&descriptor, epoch).unwrap();
         let window = |key: &str| (7, Window::new(key, [0., 0., 500., 400.]));
         store.sync("main", &[window("c1"), window("c2")]).unwrap();
         let current = store.snapshot("main");
@@ -4526,7 +4525,7 @@ mod browser_handover_tests {
             chromium::Profile::Temporary,
         )];
 
-        let mut store = workspace::Store::new(&descriptor, epoch, false).unwrap();
+        let mut store = workspace::Store::new(&descriptor, epoch).unwrap();
         store.sync("orphan", &[(5, Window::new("c9", [0., 0., 500., 400.]))]).unwrap();
         store.sync("live", &[(7, Window::new("c1", [0., 0., 500., 400.]))]).unwrap();
         owner_state::save(&descriptor, &state).unwrap();
@@ -4544,7 +4543,7 @@ mod browser_handover_tests {
         assert_eq!(server.last_viewed, None);
         assert!(server.workspace_state.snapshot("orphan").layout.tabs.is_empty());
         assert!(!server.workspace_state.snapshot("live").layout.tabs.is_empty());
-        let reloaded = workspace::Store::new(&descriptor, epoch, false).unwrap();
+        let reloaded = workspace::Store::new(&descriptor, epoch).unwrap();
         assert!(reloaded.snapshot("orphan").layout.tabs.is_empty());
         assert!(!reloaded.snapshot("live").layout.tabs.is_empty());
     }

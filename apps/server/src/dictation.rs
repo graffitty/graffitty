@@ -158,7 +158,7 @@ impl Service {
     pub fn poll(&mut self) {
         self.live.retain(|_, session| !session.expired());
         for session in self.live.values_mut() {
-            session.deliver_finish();
+            session.deliver();
         }
         self.workers
             .retain(|_, work| !work.done.load(Ordering::Acquire));

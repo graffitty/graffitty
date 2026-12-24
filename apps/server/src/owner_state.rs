@@ -15,9 +15,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-fn old_pane_environment() -> bool { true }
-fn first_chromium() -> u64 { graffitty_protocol::pane_id::CHROMIUM_BASE + 1 }
-
 #[cfg(unix)]
 use crate::session_jobs::process_start;
 #[cfg(windows)]
@@ -87,7 +84,6 @@ pub struct OwnerState {
     /// The private runtime directory holding the IPC endpoint.
     pub runtime: PathBuf,
     pub next: u64,
-    #[serde(default = "first_chromium")] // 0.0.3 owner handover
     pub next_chromium: u64,
     pub tab_titles: HashMap<u64, String>,
     pub sessions: Vec<SavedSession>,
@@ -148,9 +144,6 @@ pub struct SavedSession {
     /// The pane that ran `gft pane run` to create this one, as herdr's parent.
     #[serde(default)]
     pub spawned_by: Option<u64>,
-    /// Existing 0.0.3 processes still have %N in their environment.
-    #[serde(default = "old_pane_environment")]
-    pub inherited_percent_id: bool,
     #[serde(default)]
     pub dies_with_parent: bool,
     /// Windows: the title the console starts with. A program did not set it.
@@ -283,7 +276,7 @@ mod tests {
         let submitted = original.queues["t2"][2]["event_id"].clone();
         original.dispatch(2, "graph.ack", &json!({"event_id":taken})).unwrap();
         original.dispatch(2, "graph.ack", &json!({"event_id":submitted,"status":"submitted"})).unwrap();
-        let mut saved = OwnerState::new("owner", Path::new("."), 3, first_chromium(), &HashMap::new());
+        let mut saved = OwnerState::new("owner", Path::new("."), 3, graffitty_protocol::pane_id::CHROMIUM_BASE + 1, &HashMap::new());
         saved.wiring.insert("main".into(), original.owner_wiring().unwrap());
         saved.pending_graph.insert("main".into(), original.queues.clone());
         let mut cancelled = original.queues["t2"][0].clone();

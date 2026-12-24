@@ -1,0 +1,4 @@
+name = "android-offline-server"
+goal = "Open a connected server on Android while another saved server never answers, and reopen the server viewed last."
+instructions = "android-offline-server.md"
+runtime = "android"

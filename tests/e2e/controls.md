@@ -11,6 +11,11 @@ Return from Home twice. The launch artwork must stay gone while the process
 lives, including after Activity recreation. Check the system bar insets for
 the dark home color.
 
+On a Samsung phone with One UI 7 or later, reopen a running app from its home
+screen icon ten times, folded and unfolded on a foldable. Only the dark home
+color may grow with the window: no wall and no enlarged logo. The icon itself
+must still show the wall with the logo.
+
 Repeat with Home pressed before the first app frame and during the fade.
 Resume and open a workspace. Neither path should replay the artwork.
 On Android 15 or later, check that the logo stays centered in the same
@@ -387,6 +392,12 @@ On Android and iOS, hold and release an HTTPS terminal link. Copy Link Address
 must copy the full URL without navigating. Open in Browser hands it to the device.
 Show in Graffitty Chromium opens one browser pane in the source workspace.
 Repeat with a remote file link and verify only copying is enabled.
+
+**PNG pages must not blink.** Connect to a server without a hardware video
+encoder and open a page that keeps changing. Open Session information and check
+that it ends in **PNG**. Record the screen at 60 fps for 10 seconds: every frame
+shows the page, never the empty pane.
+
 The mobile browser toolbar still omits Open all tabs in Chrome. Open Session information through More
 options. Verify navigation errors appear even with information switched off.
 With two tabs open, tap the inactive tab, then switch back the same way.
@@ -1298,7 +1309,18 @@ Recording must continue until the original finger lifts. Repeat with two
 one-second focus losses starting 1.5 seconds apart. The first timeout
 must not stop the recording halfway through the second loss. Repeat with a
 focus loss longer than 2 seconds and verify recording stops. Press Home
-during a recording and verify it stops immediately and keeps the draft.
+during a recording and verify it stops within 2 seconds and keeps the draft.
+Let another app's activity open and close over Graffitty within a second.
+Recording must continue.
+
+With server-side dictation, turn on airplane mode mid-sentence, keep talking
+for 20 seconds, then turn it off. Recording must continue, the preview must
+say it is still recording, and the final text must include the words spoken
+offline, once each. Repeat and release the microphone while offline. The text
+must reach the recorded pane after the reconnect. Repeat on a slow link that
+delays replies by 10 seconds. Stay offline for over a minute and verify the
+recording ends and keeps the words already shown. Restart the server during
+an outage and verify the recording ends without sending anything.
 
 On desktop, latch recording and switch to another application. Repeat while
 holding the dictation shortcut and release the key in the other application.
@@ -1404,6 +1426,11 @@ Settings permission). Stop/cancel/start must release and reacquire the microphon
 without capturing samples from an earlier recording. Interrupt recording with
 an incoming call/audio interruption and background/foreground the app: the active
 capture must fail/cancel rather than silently submit partial audio. Confirm the
+draft sends to its original pane after the app reconnects to the same server,
+without asking for a destination again: on Android, answer a call mid-sentence,
+stay in it for over a minute, return and press Send. Nothing may be sent before
+that press. Close the pane during a second call and verify the app asks for a
+destination instead. Confirm the
 previous playback audio-session category/mode/options are restored on normal stop,
 cancel and device-open failure; check speaker and Bluetooth microphone routes.
 The prompt must use the selected device language. These checks require a physical
@@ -1534,7 +1561,9 @@ https://graffitty.com/privacy without requiring a server connection.
 On mobile startup, attempt every saved server and restore the last workspace
 when it is ready. With the last-watched server offline or slower than 3 s,
 verify the next recently watched server that is connected opens instead, and
-that no offline server holds startup. A server needing a corrected password leaves the other
+that no offline server holds startup. Switch servers from the Sessions panel and
+by swiping, stay at least a second, then relaunch: the last one viewed opens
+first, without waiting for the others. A server needing a corrected password leaves the other
 attempts running. With two saved servers and the manager open, connect the first
 and verify the list stays open. Connect the second and verify automatic entry.
 Android Back or the iOS **‹** immediately left of the tab-strip **⌄** menu returns to Servers. Further status
@@ -1620,9 +1649,11 @@ reply arrives. In each run, check that only one retry was sent and release
 a refusal. The dialog
 must stay closed. Selecting that empty server again should try once.
 
-On mobile, the Graffitty logo stays horizontally centered in the header. The visible **Touch to start** text fades from full to 20% opacity and back over 2.8 seconds. Show it once a connected workspace can open, or once
-session discovery confirms that the user can create the first session. Hide the
-prompt during connection and automatic restore. Disconnect and reconnect, then
+On mobile, the Graffitty logo stays horizontally centered in the header. The visible **Touch to start** text fades from full to 20% opacity and back over 2.8 seconds. Show it once any connected workspace can open, or once
+session discovery confirms that the user can create the first session. Servers
+that are offline or still signing in must not hide it, and neither must the
+launch's “Connecting…” cover. With one server connected and another unreachable,
+check that the prompt appears at once and opens the connected server. Disconnect and reconnect, then
 verify that the restored workspace accepts terminal input. The logo and bubble are one start action; both must respond to a tap.
 The bubble sits entirely beside the logo on its right, vertically centered with
 a left-pointing tail, a minimum 48-logical-pixel height and expanded touch bounds.

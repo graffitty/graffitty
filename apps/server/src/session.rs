@@ -71,7 +71,6 @@ pub struct Session {
     /// started this one. Children close with their parent unless they
     /// asked to outlive it.
     pub spawned_by: Option<u64>,
-    pub inherited_percent_id: bool,
     pub dies_with_parent: bool,
     _shell_hooks: Option<crate::shell_hooks::Hooks>,
     #[cfg(windows)]
@@ -904,7 +903,6 @@ impl Session {
             checkpoint: None,
             limits,
             spawned_by: None,
-            inherited_percent_id: false,
             dies_with_parent: false,
             _shell_hooks: shell_hooks,
             #[cfg(windows)]
@@ -1007,7 +1005,6 @@ impl Session {
         session.logical_extent = saved.logical_extent;
         session.layout_extent = saved.layout_extent;
         session.spawned_by = saved.spawned_by;
-        session.inherited_percent_id = saved.inherited_percent_id;
         session.dies_with_parent = saved.dies_with_parent;
         // A saved screen is synthetic: nothing it asks may reach the program.
         //
@@ -1051,7 +1048,6 @@ impl Session {
             home_directory: self.home_directory.clone(),
             program_status: self.program_status.clone(),
             spawned_by: self.spawned_by,
-            inherited_percent_id: self.inherited_percent_id,
             dies_with_parent: self.dies_with_parent,
             #[cfg(windows)]
             console_title: self.initial_console_title.clone(),

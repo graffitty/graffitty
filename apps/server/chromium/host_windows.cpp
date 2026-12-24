@@ -104,8 +104,13 @@ static int width = 1280, height = 720;
 constexpr int REPAINT_LIMIT = 10, REPAINT_DELAY_MS = 100;
 static bool wrongSize = false, repaintPending = false;
 static int repaintsLeft = REPAINT_LIMIT;
+// A wrong-size picture stays unpublished this long after a resize, so the last
+// good one remains visible until its replacement arrives.
+constexpr ULONGLONG RESIZE_HOLD_MS = 500;
+static ULONGLONG resizedAt = 0;
 static void resizeAlloy(CefRefPtr<CefBrowser> page) {
     repaintsLeft = REPAINT_LIMIT;
+    resizedAt = GetTickCount64();
     page->GetHost()->WasResized();
 }
 static void repaintWrongSize() {
@@ -125,6 +130,7 @@ static bool chromeStateDirty = true;
 static void chromeStateChanged() { chromeStateDirty = true; }
 static void publishCapture() {
     if (!capture || visible || !active || active->GetIdentifier() != queuedCapture) gpu.discard();
+    else if (alloy() && wrongSize && GetTickCount64() - resizedAt < RESIZE_HOLD_MS) return;
     else if (gpu.publish()) {
         if (captured != queuedCapture) chromeStateChanged();
         captured = queuedCapture;

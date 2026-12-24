@@ -535,6 +535,17 @@ drains a queued reply before evaluating the deadline. Both use loopback
 WebSockets with forced deadlines. The Android offline badge, elapsed timeout
 and Tailscale recovery still need a device run.
 
+## Touch to start beside an offline server (UI-09, UI-12)
+
+**Passed on a physical SM-G780F (Android 13), 2026-12-24:**
+`android-runtime/android-offline-server`, with the Android test app.
+
+- With one saved server connected and another accepting connections without
+  answering, Touch to start showed and opened the connected one.
+- After a three-finger switch and a new start, the server viewed last opened.
+- Not run: iPhone and iPad (the Simulator app was only built), and switching
+  from the Sessions panel.
+
 ## Pressed menu rows (UI-05)
 
 **Replay passed (macOS, state only), 2026-12-19.** A macOS release build

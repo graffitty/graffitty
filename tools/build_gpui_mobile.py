@@ -393,17 +393,18 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 # The launcher icon and launch screen: the wall with the logo in the middle until the app draws, which then fades
 # the same artwork out (servers/home.rs, launch_cover).
 BRANDING = ROOT / "assets/branding/exports"
-# A launcher can animate the adaptive background independently on resume.
-# Keep the mark on the wall, at the same scale as the original icon layers.
+# Samsung's launcher stretches the adaptive background alone to the window on
+# resume. Keep it the home color: a wall there shows without the logo, and a
+# logo there shows huge. The foreground holds the whole picture.
 ICON = """<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-  <background>
+  <background><color android:color="#101720" /></background>
+  <foreground>
     <layer-list>
       <item><bitmap android:src="@mipmap/icon_background" android:gravity="fill" /></item>
       <item><bitmap android:src="@mipmap/icon_foreground" android:gravity="fill" /></item>
     </layer-list>
-  </background>
-  <foreground android:drawable="@android:color/transparent" />
+  </foreground>
   <monochrome android:drawable="@mipmap/icon_monochrome" />
 </adaptive-icon>
 """

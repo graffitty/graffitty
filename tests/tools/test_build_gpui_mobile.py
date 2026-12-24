@@ -502,13 +502,15 @@ class MobileLaunchScreenTests(unittest.TestCase):
         self.assertEqual(res["mipmap/icon_background.png"], wall.read_bytes())
         self.assertEqual(res["mipmap/icon_foreground.png"], logo.read_bytes())
 
-    def test_launcher_background_alone_includes_the_logo(self):
+    def test_launcher_background_is_the_home_color_and_the_foreground_the_picture(self):
         icon = ET.fromstring(android_launch_resources()["mipmap-anydpi-v26/icon.xml"])
-        layers = icon.findall("background/layer-list/item/bitmap")
+        layers = icon.findall("foreground/layer-list/item/bitmap")
         self.assertEqual([layer.get(f"{ANDROID}src") for layer in layers],
                          ["@mipmap/icon_background", "@mipmap/icon_foreground"])
         self.assertTrue(all(layer.get(f"{ANDROID}gravity") == "fill" for layer in layers))
-        self.assertEqual(icon.find("foreground").get(f"{ANDROID}drawable"), "@android:color/transparent")
+        # Samsung's launcher stretches the background alone to the window on resume.
+        self.assertEqual([child.tag for child in icon.find("background")], ["color"])
+        self.assertEqual(icon.find("background/color").get(f"{ANDROID}color"), "#101720")
         self.assertEqual(icon.find("monochrome").get(f"{ANDROID}drawable"), "@mipmap/icon_monochrome")
 
     def test_native_launch_geometry_matches_on_both_platforms(self):

@@ -33,35 +33,15 @@ pub struct Store {
     workspaces: BTreeMap<String, Authority>,
 }
 impl Store {
-    pub fn new(descriptor: &Path, epoch: &str, adopting_003: bool) -> Result<Self, Error> {
+    pub fn new(descriptor: &Path, epoch: &str) -> Result<Self, Error> {
         let path = descriptor.with_extension("workspace.json");
         let mut workspaces = BTreeMap::new();
-        let mut upgraded = false;
         if path.is_file() {
             // Session IDs belong to one owner epoch. A new daemon must not give
             // freshly allocated PTYs a previous daemon's identity/layout.
             let metadata = fs::metadata(&path)?;
             if metadata.len() <= 16 * 1024 * 1024 {
-                let document = serde_json::from_slice::<Value>(&fs::read(&path)?).and_then(|mut value| {
-                    if adopting_003 && value["version"] == 1 && value["epoch"] == epoch {
-                        // Only terminals survive the 0.0.3 holder handover.
-                        // Reconciliation drops old browser windows once the server adopts its PTYs.
-                        if let Some(spaces) = value["workspaces"].as_object_mut() {
-                            for space in spaces.values_mut() {
-                                if let Some(tabs) = space["layout"]["tabs"].as_object_mut() {
-                                    for tab in tabs.values_mut() {
-                                        if tab["windows"].as_array().is_some_and(|windows| windows.iter().any(|w| w["key"].as_str().is_some_and(|s| s.starts_with('%')))) {
-                                            crate::holder_upgrade::layout(tab);
-                                            upgraded = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    serde_json::from_value::<Document>(value)
-                });
-                if let Ok(document) = document {
+                if let Ok(document) = serde_json::from_slice::<Document>(&fs::read(&path)?) {
                     if document.version == 1 && document.epoch == epoch {
                         for (name, state) in document.workspaces {
                             workspaces.insert(
@@ -73,9 +53,7 @@ impl Store {
                 }
             }
         }
-        let mut store = Self { fault: None, path, epoch: epoch.into(), workspaces };
-        if upgraded { store.persist_all(None)?; }
-        Ok(store)
+        Ok(Self { fault: None, path, epoch: epoch.into(), workspaces })
     }
     pub fn snapshot(&self, workspace: &str) -> Snapshot {
         self.workspaces
@@ -411,7 +389,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("graffitty-wire-prune-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let descriptor = dir.join("server.json");
-        let mut store = Store::new(&descriptor, "epoch", false).unwrap();
+        let mut store = Store::new(&descriptor, "epoch").unwrap();
         let rect = [0., 0., 100., 80.];
         store.sync("one", &[(1, Window::new("t1", rect))]).unwrap();
         store.sync("two", &[(2, Window::new("t2", rect))]).unwrap();
@@ -436,7 +414,7 @@ mod tests {
         let mut moved = seen.layout.tabs[&1].clone();
         moved.windows[0].rect[0] = 40.;
         store.edit_live("one", seen.revision, Edit::Tab { tab: 1, layout: moved, settings: None }, |_| false).unwrap();
-        let reopened = Store::new(&descriptor, "epoch", false).unwrap();
+        let reopened = Store::new(&descriptor, "epoch").unwrap();
         let tab = &reopened.snapshot("one").layout.tabs[&1];
         assert_eq!(tab.windows[0].rect[0], 40.);
         assert_eq!(tab.graph_visual, pruned);
@@ -448,7 +426,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("graffitty-transfer-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let descriptor = dir.join("server.json");
-        let mut store = Store::new(&descriptor, "epoch", false).unwrap();
+        let mut store = Store::new(&descriptor, "epoch").unwrap();
         store.sync("0", &[(1, Window::new("t1", [0., 0., 100., 80.])),
                           (2, Window::new("t2", [20., 10., 100., 80.]))]).unwrap();
         store.sync("1", &[(3, Window::new("t3", [0., 0., 100., 80.]))]).unwrap();
@@ -466,7 +444,7 @@ mod tests {
         assert_eq!(store.snapshot("0").order, vec![1]);
         assert_eq!(store.snapshot("1").layout.tabs[&2], before_source.layout.tabs[&2]);
         assert_eq!(store.snapshot("1").order, vec![3, 2]);
-        let reopened = Store::new(&descriptor, "epoch", false).unwrap();
+        let reopened = Store::new(&descriptor, "epoch").unwrap();
         assert_eq!(reopened.snapshot("0"), store.snapshot("0"));
         assert_eq!(reopened.snapshot("1"), store.snapshot("1"));
         fs::remove_dir_all(dir).unwrap();
@@ -476,7 +454,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("graffitty-pane-transfer-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let descriptor = dir.join("server.json");
-        let mut store = Store::new(&descriptor, "epoch", false).unwrap();
+        let mut store = Store::new(&descriptor, "epoch").unwrap();
         let rect = [100., 100., 300., 200.];
         store.sync("A", &[(1, Window::new("t1", rect)), (1, Window::new("t2", rect))]).unwrap();
         store.sync("B", &[(3, Window::new("t3", rect))]).unwrap();
@@ -493,7 +471,7 @@ mod tests {
         assert_eq!((store.snapshot("A"), store.snapshot("B")), before);
         drop.placement.rectangles.insert("t2".into(), rect);
         store.transfer_tab("A", "B", 1, Some(&drop)).unwrap();
-        let reopened = Store::new(&descriptor, "epoch", false).unwrap();
+        let reopened = Store::new(&descriptor, "epoch").unwrap();
         let (a, b) = (reopened.snapshot("A"), reopened.snapshot("B"));
         assert_eq!(a.order, [1]);
         assert_eq!(a.layout.tabs[&1].windows.len(), 1);
@@ -508,7 +486,7 @@ mod tests {
     fn undo_in_receiver_preserves_transferred_group_routes() {
         let dir = std::env::temp_dir().join(format!("graffitty-workspace-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut store = Store::new(&dir.join("server.json"), "epoch", false).unwrap();
+        let mut store = Store::new(&dir.join("server.json"), "epoch").unwrap();
         let rect = [100., 100., 300., 200.];
         store.sync("A", &[(1, Window::new("t1", rect)), (1, Window::new("t2", rect))]).unwrap();
         store.sync("B", &[(3, Window::new("t3", rect))]).unwrap();
@@ -545,7 +523,7 @@ mod tests {
             std::env::temp_dir().join(format!("graffitty-workspace-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&dir).unwrap();
         let descriptor = dir.join("server.json");
-        let mut store = Store::new(&descriptor, "one", false).unwrap();
+        let mut store = Store::new(&descriptor, "one").unwrap();
         store
             .sync(
                 "main",
@@ -566,10 +544,10 @@ mod tests {
                 },
             )
             .unwrap();
-        let reopened = Store::new(&descriptor, "one", false).unwrap();
+        let reopened = Store::new(&descriptor, "one").unwrap();
         assert_eq!(reopened.snapshot("main"), store.snapshot("main"));
         assert!(
-            Store::new(&descriptor, "two", false)
+            Store::new(&descriptor, "two")
                 .unwrap()
                 .snapshot("main")
                 .layout

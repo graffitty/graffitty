@@ -247,32 +247,8 @@ impl Desktop {
             if stale {
                 return None;
             }
-            image.map(|image| match image {
-                video::Picture::Png(image) => {
-                    let dimension = |at| {
-                        image
-                            .bytes
-                            .get(at..at + 4)
-                            .and_then(|v| v.try_into().ok())
-                            .map(u32::from_be_bytes)
-                            .unwrap_or(1) as f32
-                    };
-                    (
-                        dimension(16).max(1.),
-                        dimension(20).max(1.),
-                        img(image.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .rounded_b(pane.1)
-                            .into_any_element(),
-                    )
-                }
-                video::Picture::Decoded {
-                    image,
-                    source,
-                    bounds,
-                    ..
-                } => (
+            image.map(|video::Picture { image, source, bounds, .. }| {
+                (
                     source[0].max(1) as f32,
                     source[1].max(1) as f32,
                     canvas(
@@ -289,7 +265,7 @@ impl Desktop {
                     )
                     .size_full()
                     .into_any_element(),
-                ),
+                )
             })
         }) else {
             // A stopped browser (or a tab switch awaiting a frame for the newly
@@ -2450,7 +2426,16 @@ impl Desktop {
         self.browser_info_summary(id)
     }
 
-    /// The info line: presentation, session and agent tab, sandbox state.
+    /// How the page's current picture reached this window, or None before one arrives.
+    fn browser_transport(&self, id: u64) -> Option<&'static str> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.gpu.has_frame(id) {
+            return Some("GPU");
+        }
+        self.browsers.get(&id).map(video::Picture::transport)
+    }
+
+    /// The info line: presentation, session and agent tab, sandbox state, transport.
     fn browser_info_summary(&self, id: u64) -> String {
         let state = &self.pane_meta(id)["state"];
         let mode = self.label(if state["nativeVisible"] == true { "Native window open" } else { "Embedded" });
@@ -2460,6 +2445,9 @@ impl Desktop {
             .replacen("%d", &self.browser_primary(id).to_string(), 1);
         if state["chromiumId"].as_i64().is_some_and(|p| p >= 0) && state["sandboxEnabled"] != true {
             text = format!("{text} · {}", self.label("sandbox disabled"));
+        }
+        if let Some(transport) = self.browser_transport(id) {
+            text = format!("{text} · {transport}");
         }
         text
     }
