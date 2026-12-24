@@ -635,23 +635,7 @@ impl Render for TabPreview {
                             );
                     }
                     if let Some(picture) = picture {
-                        let picture_el = match picture {
-                            video::Picture::Png(image) => img(image.clone())
-                                .size_full()
-                                .object_fit(ObjectFit::Contain)
-                                .into_any_element(),
-                            video::Picture::Decoded { image, .. } => {
-                                let image = image.clone();
-                                canvas(
-                                    |_, _, _| (),
-                                    move |rect, _, win, _| {
-                                        let _ = win.paint_image(rect, rect, Default::default(), image.clone(), 0, false);
-                                    },
-                                )
-                                .size_full()
-                                .into_any_element()
-                            }
-                        };
+                        let picture_el = picture.preview();
                         pane = pane.child(
                             div()
                                 .flex_1()

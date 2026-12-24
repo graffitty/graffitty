@@ -509,6 +509,7 @@ struct Desktop {
     graphics: graphics::Graphics,
     pending_terminal_assets: BTreeMap<u64, std::collections::BTreeSet<graffitty_protocol::terminal_scene::AssetKey>>,
     retired_previews: Vec<video::Picture>,
+    png_decodes: video::PngDecodes,
     video: BTreeMap<u64, video::Stream>,
     video_wake: async_channel::Sender<()>,
     browser_streams: std::cell::RefCell<BTreeMap<u64, browser::Stream>>,
@@ -1193,13 +1194,7 @@ impl Desktop {
                         }
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         self.gpu.offer(session.0, &mut self.connection.client)?;
-                        if let Some(previous) = self.browsers.insert(
-                            session.0,
-                            video::Picture::Png(Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
-                        ) {
-                            self.retired_previews.push(previous);
-                        }
-                        chromium_changed = true;
+                        self.png_decodes.push(session.0, bytes, &self.video_wake, cx);
                     } else if format == video::Format::Error {
                         let _ = self.video_error_frame(session.0, &header, datagram_held_ms);
                         chromium_changed = true;
@@ -1681,27 +1676,20 @@ impl Desktop {
         self.publish_pane_focus()?;
         self.flush_deferred_expansion()?;
         self.flush_pending_physics()?;
+        chromium_changed |= self.poll_png(cx);
         chromium_changed |= self.poll_video()?;
         // Prevent unbounded RSS buildup while backgrounded (render() is paused
         // while poll() keeps receiving Chromium PNG/video frames).
         if self.retired_previews.len() > 2 {
-            let mut decoded = Vec::new();
-            for image in self.retired_previews.drain(..) {
-                match image {
-                    video::Picture::Png(image) => ImageSource::Image(image).remove_asset(cx),
-                    video::Picture::Decoded { image, .. } => decoded.push(image),
-                }
-            }
-            if !decoded.is_empty() {
-                let host = self.host_window;
-                cx.defer(move |cx| {
-                    let _ = host.update(cx, |_, win, _| {
-                        for image in decoded {
-                            let _ = win.drop_image(image);
-                        }
-                    });
+            let retired = std::mem::take(&mut self.retired_previews);
+            let host = self.host_window;
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, win, _| {
+                    for picture in retired {
+                        let _ = win.drop_image(picture.image);
+                    }
                 });
-            }
+            });
         }
         changed |= chromium_changed;
         changed |= self.poll_filetree()?;
@@ -1907,6 +1895,7 @@ impl Desktop {
                         if browser::should_reset_chromium_media(&before, &item["state"]) {
                             #[cfg(any(target_os = "macos", target_os = "windows"))]
                             self.gpu.reset(id);
+                            self.png_decodes.cancel(id);
                             if let Some(prev) = self.browsers.remove(&id) {
                                 self.retired_previews.push(prev);
                             }
@@ -2582,6 +2571,7 @@ impl Desktop {
             .retain(|id, _| stream.contains(&SessionId(*id)));
         self.video
             .retain(|id, _| stream.contains(&SessionId(*id)));
+        self.png_decodes.retain(|id| stream.contains(&SessionId(id)));
         self.browsers.retain(|id, image| {
             if stream.contains(&SessionId(*id)) {
                 true
@@ -3954,13 +3944,8 @@ impl Render for Desktop {
         if carrying || typing_animation || self.fit_motion.is_some() || pushing || wheeling || shared_move || gliding {
             window.request_animation_frame();
         }
-        for image in self.retired_previews.drain(..) {
-            match image {
-                video::Picture::Png(image) => ImageSource::Image(image).remove_asset(cx),
-                video::Picture::Decoded { image, .. } => {
-                    let _ = window.drop_image(image);
-                }
-            }
+        for picture in self.retired_previews.drain(..) {
+            let _ = window.drop_image(picture.image);
         }
         #[cfg(target_os = "windows")]
         self.gpu.release_retired(cx);
@@ -6596,14 +6581,15 @@ mod blur_dictation_tests {
         assert!(super::blur_expired(Some(second), second, false));
     }
 
-    /// Only a bare focus loss during a recording keeps it, and only briefly;
-    /// a real pause, or nothing recording, stops as before.
+    /// A focus loss or an activity pause keeps a recording, and only briefly.
     #[test]
-    fn only_a_bare_focus_loss_keeps_a_recording_briefly() {
-        assert!(blur_keeps_dictation(false, true));
-        assert!(!blur_keeps_dictation(true, true), "a real pause always stops");
-        assert!(!blur_keeps_dictation(false, false));
-        assert!(!blur_keeps_dictation(true, false));
+    fn leaving_the_screen_keeps_a_recording_briefly() {
+        assert!(blur_keeps_dictation(false, true, false));
+        assert!(blur_keeps_dictation(true, true, false), "another app may flash over the window");
+        assert!(blur_keeps_dictation(false, true, true));
+        assert!(!blur_keeps_dictation(true, true, true), "a real pause drops the send");
+        assert!(!blur_keeps_dictation(false, false, false));
+        assert!(!blur_keeps_dictation(true, false, false));
         assert!(BRIEF_BLUR <= std::time::Duration::from_secs(2), "a lost lift stops the microphone soon");
     }
 }
@@ -6951,7 +6937,10 @@ enum PreviewActivity {
 
 #[cfg(any(test, all(target_os = "android", feature = "world-preview", wgpu_renderer)))]
 impl PreviewActivity {
-    const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+    /// Long enough to answer a message in another app and come back. Android
+    /// was seen freezing the background app after about twelve seconds; the
+    /// release has to run before that, or the frozen app keeps the memory.
+    const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
     /// The grace of focus loss `episode` ran out. Only a real activity pause
     /// releases: Android reports a notification shade, system dialog or IME
@@ -6994,11 +6983,12 @@ impl PreviewActivity {
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const BRIEF_BLUR: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// A window blur keeps dictation only while it records and the activity has
-/// not really paused (Android's bare `LostFocus`).
+/// A window blur keeps a recording for [`BRIEF_BLUR`]. Another app can take the
+/// screen for a tenth of a second, which pauses the activity as Home does. A
+/// send already asked for is dropped by a real pause.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn blur_keeps_dictation(paused: bool, recording: bool) -> bool {
-    !paused && recording
+fn blur_keeps_dictation(paused: bool, recording: bool, sending: bool) -> bool {
+    recording && !(paused && sending)
 }
 
 #[cfg(any(test, target_os = "android"))]
@@ -7349,6 +7339,8 @@ fn desktop_window(
                         .detach();
                     }
                     if win.is_window_active() {
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
+                        servers::home::note_viewed(win, cx);
                         #[cfg(target_os = "android")]
                         { ui.dictation_blur = None; }
                         if ui.reconnecting {
@@ -7372,11 +7364,11 @@ fn desktop_window(
                     } else {
                         // Android reports a notification shade, system dialog or IME
                         // picker over the still-visible activity as a bare focus loss.
+                        // Another app flashing over it is a real, equally short pause.
                         // A recording continues, at most BRIEF_BLUR; the microphone
-                        // finger's own lift or cancel still ends it. A real pause
-                        // (`on_activity_pause`) stops it as before.
+                        // finger's own lift or cancel still ends it.
                         #[cfg(target_os = "android")]
-                        let keep_dictation = blur_keeps_dictation(gpui_mobile::android::jni::activity_paused(), ui.dictation.recording());
+                        let keep_dictation = blur_keeps_dictation(gpui_mobile::android::jni::activity_paused(), ui.dictation.recording(), ui.dictation.closing_async());
                         #[cfg(not(target_os = "android"))]
                         let keep_dictation = false;
                         // A suspended phone may never draw the debounced save frame.
@@ -7459,13 +7451,8 @@ fn desktop_window(
                         // Release retired frames and retained transition textures when
                         // leaving the foreground so background RSS stays small and
                         // cross-device textures are never reused after GPU recovery.
-                        for image in ui.retired_previews.drain(..) {
-                            match image {
-                                video::Picture::Png(image) => ImageSource::Image(image).remove_asset(cx),
-                                video::Picture::Decoded { image, .. } => {
-                                    let _ = win.drop_image(image);
-                                }
-                            }
+                        for picture in ui.retired_previews.drain(..) {
+                            let _ = win.drop_image(picture.image);
                         }
                         ui.frame_views.prune();
                         ui.graphics.release_unused(win);
@@ -7503,7 +7490,12 @@ fn desktop_window(
                                 let _ = handle.update(cx, |root, win, cx| {
                                     if let Ok(desktop) = root.downcast::<Desktop>() {
                                         desktop.update(cx, |ui, cx| {
-                                            leave_dictation(ui, win, cx);
+                                            // The blur's timer ends a recording that stays away.
+                                            let paused = gpui_mobile::android::jni::activity_paused();
+                                            let waiting = ui.dictation_blur.is_some() || !paused;
+                                            if !(waiting && blur_keeps_dictation(paused, ui.dictation.recording(), ui.dictation.closing_async())) {
+                                                leave_dictation(ui, win, cx);
+                                            }
                                             // A pause after a bare focus loss that outlived its grace.
                                             #[cfg(all(feature = "world-preview", wgpu_renderer))]
                                             if ui.preview_activity.pause(std::time::Instant::now())
@@ -7813,6 +7805,7 @@ fn desktop_window(
                     graphics: Default::default(),
                     pending_terminal_assets: Default::default(),
                     retired_previews: vec![],
+                    png_decodes: Default::default(),
                     browsers: Default::default(),
                     video: Default::default(),
                     video_wake,

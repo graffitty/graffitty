@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.18] - 2026-12-25
+### :boom: BREAKING CHANGES
+- **server**: stop keeping terminals from 0.0.3 through an upgrade. Update to 0.0.17 first, or close them before you update.
+
+### :sparkles: New Features
+- **chromium**: show how a page reaches the window (GPU, AV1, HEVC, H.264 or PNG) in a Chromium pane's session information.
+
+### :bug: Bug Fixes
+- keep dictation through calls and lost connections, stop Chromium blinking, and open mobile past an offline server ([#21](https://github.com/graffitty/graffitty/pull/21)).
+- **chromium**: stop pages from blinking on every change when the server has no hardware video encoder.
+- **chromium**: keep the last page picture on screen when local GPU sharing stops, until video takes over.
+- **chromium**: hold back wrong-size pictures for a moment after a page changes size on macOS, and with the Alloy backend on Windows.
+- **dictation**: keep recording through a slow or lost connection with server-side dictation, and catch up after reconnecting. An outage can last up to a minute.
+- **dictation**: send a draft to its pane after a phone call or lost connection, without choosing the pane again.
+- **android**: keep recording when another app covers the screen for a moment.
+- **android**: keep the world loaded when you return from another app within 10 seconds.
+- **android**: stop a huge logo, or a wall without one, from flashing when you reopen the app from a Samsung home screen.
+- **mobile**: show **Touch to start** as soon as one server is connected, even while another is offline or still connecting.
+- **mobile**: reopen the server you viewed last, also when you switched to it from the Sessions panel or by swiping.
+
 ## [v0.0.17] - 2026-12-23
 ### :sparkles: New Features
 - show system usage and graph ports at every zoom; fix server disconnects and the 256-terminal limit ([#20](https://github.com/graffitty/graffitty/pull/20)).

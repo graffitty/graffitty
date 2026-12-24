@@ -179,6 +179,9 @@ fn cancel_pending_tickets<T>(
     }
 }
 
+/// How long a pane waits after its stream stopped before offering GPU sharing again.
+const OFFER_RETRY: Duration = Duration::from_secs(5);
+
 struct Stream {
     mail: Arc<Mutex<Mail>>,
     stop: Arc<AtomicBool>,
@@ -209,6 +212,10 @@ pub struct Gpu {
     pending: Vec<(u64, u64, PendingKind, std::sync::Weak<AtomicBool>)>,
     unavailable: std::collections::HashSet<u64>,
     activated: Vec<u64>,
+    /// The last frame of a stream the server stopped, shown until another picture arrives.
+    held: BTreeMap<u64, FrameData>,
+    /// When a pane whose stream stopped may offer GPU sharing again.
+    offer_after: BTreeMap<u64, Instant>,
 }
 
 /// How many pictures were imported, for test scripts.
@@ -223,7 +230,29 @@ impl Gpu {
     }
 
     pub fn has_frame(&self, id: u64) -> bool {
-        self.streams.get(&id).is_some_and(|stream| stream.frame.is_some())
+        self.frame(id).is_some()
+    }
+
+    /// The frame to show: the stream's, or the last one of a stream that stopped.
+    fn frame(&self, id: u64) -> Option<&FrameData> {
+        self.streams
+            .get(&id)
+            .and_then(|stream| stream.frame.as_ref().map(|(_, frame)| frame))
+            .or_else(|| self.held.get(&id))
+    }
+
+    /// Drops a stopped stream's last frame once another picture replaces it.
+    pub fn release_held(&mut self, id: u64) {
+        if let Some(_frame) = self.held.remove(&id) {
+            #[cfg(target_os = "windows")]
+            self.retired.push(_frame.image);
+        }
+    }
+
+    fn release_all_held(&mut self) {
+        for id in self.held.keys().copied().collect::<Vec<_>>() {
+            self.release_held(id);
+        }
     }
 
     pub fn is_active(&self, id: u64) -> bool {
@@ -278,6 +307,8 @@ impl Gpu {
             pending: vec![],
             unavailable: Default::default(),
             activated: Vec::new(),
+            held: Default::default(),
+            offer_after: Default::default(),
         }
     }
 
@@ -286,7 +317,10 @@ impl Gpu {
         id: u64,
         client: &mut graffitty_client_core::client::Client,
     ) -> Result<()> {
-        if self.streams.contains_key(&id) || self.unavailable.contains(&id) {
+        if self.streams.contains_key(&id)
+            || self.unavailable.contains(&id)
+            || self.offer_after.get(&id).is_some_and(|&at| Instant::now() < at)
+        {
             return Ok(());
         }
         #[cfg(target_os = "macos")]
@@ -462,6 +496,8 @@ impl Gpu {
     }
 
     fn clear_streams(&mut self) {
+        self.release_all_held();
+        self.offer_after.clear();
         #[cfg(target_os = "windows")]
         for (_, s) in std::mem::take(&mut self.streams) {
             if let Some((_, frame)) = &s.frame {
@@ -495,6 +531,8 @@ impl Gpu {
     /// `offer` can re-negotiate GPU sharing (e.g. after `chromium.restart` or
     /// crash recovery).
     pub fn reset(&mut self, id: u64) {
+        self.release_held(id);
+        self.offer_after.remove(&id);
         self.unavailable.remove(&id);
         self.activated.retain(|&pane| pane != id);
         if let Some(s) = self.streams.remove(&id) {
@@ -509,8 +547,21 @@ impl Gpu {
     /// Called when the server reports `chromium_gpu_state { active: false }`.
     /// Resets the stream instead of leaving `rejected = true` so a restarted
     /// or recovered Chromium can re-negotiate GPU sharing.
+    ///
+    /// The last frame stays on screen until the encoded stream shows its first
+    /// one, and a repeatedly failing stream waits between offers.
     pub fn inactive(&mut self, id: u64) {
+        let last = self
+            .streams
+            .get_mut(&id)
+            .and_then(|stream| stream.frame.take())
+            .map(|(_, frame)| frame)
+            .or_else(|| self.held.remove(&id));
         self.reset(id);
+        if let Some(frame) = last {
+            self.held.insert(id, frame);
+        }
+        self.offer_after.insert(id, Instant::now() + OFFER_RETRY);
     }
 
     /// Marks an offer/confirm failure as rejected so `offer` does not spam the
@@ -539,6 +590,10 @@ impl Gpu {
     #[allow(dead_code)]
     pub fn retain_existing(&mut self, mut exists: impl FnMut(u64) -> bool) {
         self.unavailable.retain(|&id| exists(id));
+        self.offer_after.retain(|&id, _| exists(id));
+        for id in self.held.keys().copied().filter(|&id| !exists(id)).collect::<Vec<_>>() {
+            self.release_held(id);
+        }
         self.activated.retain(|&id| exists(id));
         self.streams.retain(|&id, s| {
             if exists(id) {
@@ -647,6 +702,7 @@ impl Gpu {
         }
         // Keep active GPU streams alive across tab switches (unsubscribe);
         // never send `chromium_gpu_reject` merely because a tab is backgrounded.
+        let mut replaced = Vec::new();
         for (&id, s) in &mut self.streams {
             if s.rejected {
                 continue;
@@ -685,6 +741,7 @@ impl Gpu {
                 self.pending.push((r, id, PendingKind::Confirm, Arc::downgrade(&s.stop)));
             }
             if m.frame.is_some() {
+                replaced.push(id);
                 #[cfg(target_os = "windows")]
                 if let Some((_, old)) = s.frame.replace(m.frame.unwrap()) {
                     self.retired.push(old.image);
@@ -700,12 +757,17 @@ impl Gpu {
                 changed |= is_subscribed;
             }
         }
+        for id in replaced {
+            self.release_held(id);
+        }
         Ok(changed)
     }
 
     /// The page, cut to `clip`'s rounded rectangle (its pane).
     pub fn picture(&self, id: u64, clip: (Bounds<Pixels>, Pixels)) -> Option<(f32, f32, AnyElement)> {
-        let s = self.streams.get(&id)?;
+        let Some(s) = self.streams.get(&id).filter(|s| s.frame.is_some()) else {
+            return self.preview_picture(id, clip);
+        };
         #[cfg(target_os = "macos")]
         {
             let (n, frame) = s.frame.clone()?;
@@ -758,41 +820,7 @@ impl Gpu {
     /// Read-only live preview of `id` for cross-window pane drag (does not
     /// overwrite the source window's `painted` hit-test bounds).
     pub fn preview_picture(&self, id: u64, clip: (Bounds<Pixels>, Pixels)) -> Option<(f32, f32, AnyElement)> {
-        let s = self.streams.get(&id)?;
-        #[cfg(target_os = "macos")]
-        {
-            let (_, frame) = s.frame.clone()?;
-            Some((
-                frame.get_width() as f32,
-                frame.get_height() as f32,
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, win, _| {
-                        paint_frame(&frame, bounds, clip, win);
-                    },
-                )
-                .size_full()
-                .into_any_element(),
-            ))
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let (_, frame) = s.frame.clone()?;
-            let image = frame.image;
-            Some((
-                frame.width.max(1.),
-                frame.height.max(1.),
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, win, _| {
-                        let (visible, corners) = clip_to_pane(bounds, clip);
-                        let _ = win.paint_image(visible, bounds, corners, image.clone(), 0, false);
-                    },
-                )
-                .size_full()
-                .into_any_element(),
-            ))
-        }
+        Some(SurfaceSnapshot { frame: self.frame(id)?.clone() }.element(clip))
     }
 }
 
@@ -883,6 +911,8 @@ mod tests {
             pending: Vec::new(),
             unavailable: Default::default(),
             activated: Vec::new(),
+            held: Default::default(),
+            offer_after: Default::default(),
         };
         gpu.offer(1001, &mut client).unwrap();
         assert!(gpu.streams.is_empty() && gpu.pending.is_empty());
@@ -930,6 +960,8 @@ mod tests {
             pending: Vec::new(),
             unavailable: HashSet::from([1001, 1002]),
             activated: vec![1001, 1002],
+            held: Default::default(),
+            offer_after: Default::default(),
         };
 
         assert!(gpu.is_active(1001) && gpu.is_active(1002));
@@ -953,6 +985,9 @@ mod tests {
         gpu.inactive(1001);
         assert!(!gpu.streams.contains_key(&1001));
         assert!(!gpu.unavailable.contains(&1001));
+        assert!(gpu.offer_after.contains_key(&1001), "a stopped stream waits before its next offer");
+        gpu.reset(1001);
+        assert!(!gpu.offer_after.contains_key(&1001), "a restarted browser offers at once");
 
         // A reconnect can reuse the pane ID, but must negotiate a new stream.
         let reconnected = Arc::new(AtomicBool::new(false));

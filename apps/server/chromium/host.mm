@@ -45,6 +45,7 @@ struct WindowView {
     NSSize fittedPreview = NSZeroSize, fittedContent = NSZeroSize; // Last automatic re-fit.
     uint32_t frameWidth = 0, frameHeight = 0; // Last captured frame.
     double settledAt = 0; int nudges = 0;      // Forcing a frame at a new size.
+    double resizedAt = 0;                      // Last change of the preview size.
     double recaptureUntil = 0;                 // Rebinding capture to a new renderer.
     std::string endpoint;
     mach_port_t destination = MACH_PORT_NULL, pendingSurface = MACH_PORT_NULL;
@@ -463,8 +464,38 @@ static void installPresentationAudit() {
                                                 }];
 }
 
+// A resize scales the page before its view changes size, so a frame of the old
+// size can hold the page at the new scale. Keep such a frame back briefly: a
+// frame of the new size replaces it, or it is sent after the limit.
+constexpr double kResizeHold = 0.5;
+static bool pendingIsMidResize() {
+    if (NSProcessInfo.processInfo.systemUptime - view().resizedAt >= kResizeHold || !view().active) return false;
+    NSSize expected = NSMakeSize(view().previewWidth, view().previewHeight);
+    if (!alloy()) {
+        NSWindow *window = windowFor(view().active);
+        if (!window) return false;
+        expected = [window.contentView convertSizeToBacking:expected];
+    }
+    return view().pendingWidth != std::ceil(expected.width) || view().pendingHeight != std::ceil(expected.height);
+}
+static void sendPendingSurface();
+static void retryPendingSurface(int64_t delay) {
+    if (view().surfaceRetryScheduled) return;
+    view().surfaceRetryScheduled = true;
+    auto retryView = currentView;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+        ViewScope scope(retryView);
+        view().surfaceRetryScheduled = false;
+        sendPendingSurface();
+    });
+}
+
 static void sendPendingSurface() {
     if (view().pendingSurface == MACH_PORT_NULL) return;
+    if (!ending && pendingIsMidResize()) {
+        retryPendingSurface(20 * NSEC_PER_MSEC);
+        return;
+    }
     ChromiumFrameMessage message = {};
     message.header.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
     message.header.msgh_size = sizeof(message);
@@ -493,13 +524,7 @@ static void sendPendingSurface() {
         if (view().capturedPageId != view().pendingPage) chromeStateChanged();
         view().capturedPageId = view().pendingPage;
     } else if (result == MACH_SEND_TIMED_OUT && !view().surfaceRetryScheduled && !ending) {
-        view().surfaceRetryScheduled = true;
-        auto retryView = currentView;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            ViewScope scope(retryView);
-            view().surfaceRetryScheduled = false;
-            sendPendingSurface();
-        });
+        retryPendingSurface(2 * NSEC_PER_MSEC);
     } else if (result != MACH_SEND_TIMED_OUT || ending) {
         mach_port_deallocate(mach_task_self(), view().pendingSurface);
         view().pendingSurface = MACH_PORT_NULL;

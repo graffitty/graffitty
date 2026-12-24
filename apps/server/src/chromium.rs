@@ -532,7 +532,7 @@ mod handover_tests {
         let mut state = owner_state::OwnerState::new("epoch", dir.path(), 8, CHROMIUM_BASE + 3, &HashMap::new());
         state.workspaces.insert("main".into());
         state.chromiums = vec![browser(1, 1), browser(2, CHROMIUM_BASE + 2)];
-        let mut store = workspace::Store::new(&descriptor, &state.epoch, false).unwrap();
+        let mut store = workspace::Store::new(&descriptor, &state.epoch).unwrap();
         let window = |key: &str| (7, Window::new(key, [0., 0., 500., 400.]));
         store.sync("main", &[window("t1"), window("c1"), window("c2")]).unwrap();
         let current = store.snapshot("main");
@@ -546,7 +546,7 @@ mod handover_tests {
         owner_state::save(&descriptor, &state).unwrap();
 
         let loaded = owner_state::load(&descriptor).unwrap();
-        let mut reopened = workspace::Store::new(&descriptor, &loaded.epoch, false).unwrap();
+        let mut reopened = workspace::Store::new(&descriptor, &loaded.epoch).unwrap();
         let mut live = vec![window("t1")];
         for (saved, pane) in state.chromiums.iter().zip(loaded.chromiums) {
             let pane = pane.stopped("host unavailable".into());

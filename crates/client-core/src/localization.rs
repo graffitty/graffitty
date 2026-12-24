@@ -217,6 +217,7 @@ mod tests {
         assert_eq!(catalog.locales.len(), 11);
         for source in [
             "Add server", "Edit server", "Save and connect", "Back", endpoint,
+            "Graffitty server's password (not SSH password)",
             "Connection", "Return to This Computer", "Open in this window",
             "Open in new window", "Saved servers", "Opening SSH tunnel…",
         ] {

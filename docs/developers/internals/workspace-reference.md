@@ -203,11 +203,6 @@ Chromium panes use an independent sequence starting at `c1`.
 receive the next terminal address and record their creator in `spawned_by`.
 Letter suffixes such as `t1a` are reserved.
 
-During the first month after 0.0.4 ships, the server adopts live terminals
-from 0.0.3 holders. A running process keeps its PID, pane capability, and
-inherited environment. Its old self-address works for pane-scoped calls.
-New terminals receive typed addresses immediately.
-
 ## CLI
 
 ```sh

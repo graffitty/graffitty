@@ -124,8 +124,9 @@ impl Desktop {
         if !d.status.is_empty() {
             column = column.child(div().text_size(px(14.)).text_color(rgb(0xff8b98)).whitespace_normal().child(d.status.clone()));
         }
-        if d.preview_waiting && d.status.is_empty() {
-            column = column.child(div().text_size(px(14.)).text_color(rgb(0xffd184)).whitespace_normal().child(self.label(WAIT_MESSAGE)));
+        let notice = if d.reconnecting() { Some(RECONNECTING) } else { d.preview_waiting.then_some(WAIT_MESSAGE) };
+        if let Some(notice) = notice.filter(|_| d.status.is_empty()) {
+            column = column.child(div().text_size(px(14.)).text_color(rgb(0xffd184)).whitespace_normal().child(self.label(notice)));
         }
         if let Some(confirmed) = &d.confirmed_target_label
             && d.status.is_empty()

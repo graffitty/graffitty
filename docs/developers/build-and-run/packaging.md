@@ -11,7 +11,7 @@
 ## Prepare
 
 - Build Graffitty in release mode for the target platform.
-- Restore the required DVC assets.
+- Restore the required DVC assets, or unpack the release's [build assets](build-assets.md).
 - On macOS and Windows, run `python3 tools/build_filetree_runtime.py` to stage Neovim and plugins. The Linux container does this itself.
 - The build exports the pinned filetree plugins and generates Neovim's package lockfile. The bundled filetree loads those packages offline with `vim.pack`.
 - Include licenses and source notices for bundled dependencies.

@@ -36,3 +36,6 @@ __pycache__/
 # Cloudflare Wrangler local cache from manual docs deploys
 .wrangler/
 /fonts
+
+# Unpacked with graffitty-build-assets.zip.
+/build-assets-manifest.json

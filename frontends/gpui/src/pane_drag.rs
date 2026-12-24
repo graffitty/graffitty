@@ -2868,23 +2868,7 @@ impl Desktop {
                 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 let gpu: Option<(f32, f32, AnyElement)> = None;
                 let picture = gpu.map(|(_, _, el)| el).or_else(|| {
-                    src.browsers.get(&id).map(|image| match image {
-                        video::Picture::Png(image) => img(image.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
-                        video::Picture::Decoded { image, .. } => {
-                            let image = image.clone();
-                            canvas(
-                                |_, _, _| (),
-                                move |rect, _, win, _| {
-                                    let _ = win.paint_image(rect, rect, Default::default(), image.clone(), 0, false);
-                                },
-                            )
-                            .size_full()
-                            .into_any_element()
-                        }
-                    })
+                    src.browsers.get(&id).map(video::Picture::preview)
                 });
                 if let Some(picture) = picture {
                     pane = pane.child(

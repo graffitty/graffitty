@@ -20,6 +20,9 @@ const READY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// RemoteManager.RESTORE_GRACE: how long the newest recent server has
 /// before the next recent one that connected opens instead.
 const RESTORE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a workspace stays in front before it counts as the last one
+/// viewed. A window opened behind the list is in front only for a moment.
+const VIEWED_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// ServerStart's bubble tail: its fill, and the outline of its two outer edges.
 const TAIL: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='15' height='18' viewBox='0 0 15 18'><polygon points='1,9 13.5,0 15,0 15,18 13.5,18' fill='white'/></svg>";
@@ -90,7 +93,7 @@ fn drop_launch_server(start: &mut Option<Start>, restore: &mut Vec<String>, url:
 struct Start {
     url: String,
     /// The launch's restore (RemoteManager._restoring): "Connecting…" covers
-    /// the list and Touch to start waits.
+    /// the list. Touch to start opens another connected server meanwhile.
     restoring: bool,
     /// Touch to start or Connect all (`_start_empty_when_ready`): an empty
     /// server gets its first session. A sign-in or restore never creates one.
@@ -276,6 +279,24 @@ fn track_workspaces(cx: &mut App) {
         let known = &mut cx.default_global::<Workspaces>().0;
         known.retain(|_, desktop| desktop.upgrade().is_some());
         known.insert(id, entity);
+    })
+    .detach();
+}
+
+/// The workspace in `window` came to the front, from the list, the Sessions
+/// panel or a swipe between servers. If it stays there, its saved server is
+/// the one the next launch opens first.
+pub(crate) fn note_viewed(window: &Window, cx: &mut Context<Desktop>) {
+    let window = window.window_handle();
+    cx.spawn(async move |desktop, cx| {
+        cx.background_executor().timer(VIEWED_AFTER).await;
+        let _ = desktop.update(cx, |desktop, cx| {
+            let front = cx.window_stack().and_then(|stack| stack.first().copied()) == Some(window);
+            let Some(url) = desktop.remote_url.as_deref().filter(|_| front) else { return };
+            if crate::sessions_panel::saved_servers().iter().any(|saved| saved.url == url) {
+                update_recent_servers(url, true);
+            }
+        });
     })
     .detach();
 }
@@ -875,14 +896,10 @@ impl Chooser {
         self.watch_start(window, cx);
     }
 
-    /// ServerStart (`_update_start_action`): what Touch to start opens,
-    /// while nothing is connecting and the launch is not restoring.
+    /// ServerStart (`_update_start_action`): what Touch to start opens. One
+    /// connected server is enough: servers still signing in or offline, and
+    /// the launch's restore, never hold it back.
     fn start_target(&self, home: &Home, cx: &App) -> Option<(String, WindowHandle<Desktop>, StartCandidate)> {
-        let busy = self.attempts.values().any(|(a, _)| matches!(a, Attempt::Connecting | Attempt::Authenticating));
-        let restoring = home.start.as_ref().is_some_and(|s| s.restoring);
-        if busy || restoring {
-            return None;
-        }
         self.start_candidate(home.start.as_ref().map(|s| s.url.as_str()), cx)
     }
 

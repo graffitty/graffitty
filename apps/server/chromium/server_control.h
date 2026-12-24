@@ -202,8 +202,11 @@ static void pollServerControl() {
                 scale = std::min({scale, 4096.0 / view().cssWidth, 4096.0 / view().cssHeight});
                 scale = std::max({scale, 64.0 / view().cssWidth, 64.0 / view().cssHeight});
                 view().renderScale = scale;
+                const int oldWidth = view().previewWidth, oldHeight = view().previewHeight;
                 view().previewWidth = std::clamp((int)std::lround(view().cssWidth * scale), 64, 4096);
                 view().previewHeight = std::clamp((int)std::lround(view().cssHeight * scale), 64, 4096);
+                if (view().previewWidth != oldWidth || view().previewHeight != oldHeight)
+                    view().resizedAt = NSProcessInfo.processInfo.systemUptime;
                 if (view().active) settleView(currentView);
             } else if ([method isEqual:@"Graffitty.select"]) {
                 CefRefPtr<CefBrowser> target;

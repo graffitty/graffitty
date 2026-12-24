@@ -79,6 +79,10 @@ in `servers.rs`, `restore_last` in `servers/home.rs`):
   list until its workspace is laid out, then it slides in.
 - Slow for 3 s, or failed: the next recent server that is, or first becomes,
   connected opens instead.
+- **Touch to start** appears as soon as any server can open, even while others
+  sign in, are offline, or "Connecting…" shows. Tapping it ends the wait.
+- The most recently opened server is the last workspace that stayed in front for
+  a second, whether opened from the list, the Sessions panel or a swipe.
 - The others stay behind the list (or the workspace in front).
 - A Telegram code: the usual code dialog.
 - Disconnect or Remove: the server is no longer reopened.

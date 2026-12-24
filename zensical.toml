@@ -75,6 +75,7 @@ nav = [
       { "CEF on macOS" = "developers/build-and-run/cef-build.md" },
       { "CEF on Linux" = "developers/build-and-run/cef-linux.md" },
       { "CEF on Windows" = "developers/build-and-run/cef-windows.md" },
+      { "Build assets" = "developers/build-and-run/build-assets.md" },
       { "CEF artifacts" = "developers/build-and-run/cef-artifacts.md" },
     ] },
     { "Automation and extensions" = [

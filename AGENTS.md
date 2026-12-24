@@ -63,15 +63,6 @@ On or after 2027-01-17, remove `frontends/gpui/src/mobile_import.rs`, its
 module declaration, startup call, import tests and this exception. Keep the
 native platform directories and their tests.
 
-**Remove the 0.0.3 live-holder exception on 2026-12-24.** During the 0.0.4
-upgrade, the server may convert a running holder's workspace layout and resolve
-an authenticated process's own inherited `%N` address. Public pane addresses
-use `tN` and `cN`. Saved checkpoints are outside this exception.
-
-On or after that date, delete `apps/server/src/holder_upgrade.rs`, its call
-sites, the `inherited_percent_id` flag, tests specific to this exception, and
-this note. Preserve normal live-holder reattachment and its tests.
-
 **Checkpoint shell exception expires 2027-01-13.** From 2026-12-13, write each
 pane’s interactive shell into every new v1 checkpoint. Restore trusted local
 history with the saved shell. For one month, accept a v1 checkpoint missing

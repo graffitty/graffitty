@@ -18,6 +18,7 @@ and using the app, start with the [user guide](../index.md).
 - [CEF on macOS](build-and-run/cef-build.md)
 - [CEF on Linux](build-and-run/cef-linux.md)
 - [CEF on Windows](build-and-run/cef-windows.md)
+- [Build assets](build-and-run/build-assets.md)
 - [CEF artifacts](build-and-run/cef-artifacts.md)
 
 ## Automation and extensions

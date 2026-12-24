@@ -97,11 +97,18 @@ static INIT_WINDOW_PENDING: AtomicBool = AtomicBool::new(false);
 static WINDOW_RESIZED_PENDING: AtomicBool = AtomicBool::new(false);
 static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 static LOW_MEMORY_PENDING: AtomicBool = AtomicBool::new(false);
+static UI_HIDDEN_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// `TRIM_MEMORY_UI_HIDDEN`: the app left the screen. Android sends it on every
+/// app switch, however much memory is free.
+const TRIM_UI_HIDDEN: i32 = 20;
 
 /// Android calls from its UI thread. Release caches only on the GPUI thread.
+/// Leaving the screen clears caches; only real pressure warns the app.
 pub(super) fn request_memory_trim(level: i32) {
     log::info!("Android memory trim requested (level {level})");
-    LOW_MEMORY_PENDING.store(true, Ordering::Release);
+    let pending = if level == TRIM_UI_HIDDEN { &UI_HIDDEN_PENDING } else { &LOW_MEMORY_PENDING };
+    pending.store(true, Ordering::Release);
     super::frame_source::wake();
 }
 
@@ -661,6 +668,7 @@ fn lifecycle_pending() -> bool {
         || WINDOW_RESIZED_PENDING.load(Ordering::Relaxed)
         || CONFIG_CHANGED_PENDING.load(Ordering::Relaxed)
         || LOW_MEMORY_PENDING.load(Ordering::Relaxed)
+        || UI_HIDDEN_PENDING.load(Ordering::Relaxed)
         || ACTIVITY_PENDING.load(Ordering::Relaxed) != 0
 }
 
@@ -789,14 +797,18 @@ fn apply_deferred_lifecycle(app: &AndroidApp) {
 
     // 5. LowMemory — release intermediate GPU textures / backdrop copies,
     // then GPUI's memory-warning observers, as on iOS.
-    if LOW_MEMORY_PENDING.swap(false, Ordering::Acquire) {
+    let hidden = UI_HIDDEN_PENDING.swap(false, Ordering::Acquire);
+    let pressure = LOW_MEMORY_PENDING.swap(false, Ordering::Acquire);
+    if hidden || pressure {
         log::info!("Android memory trim dispatched");
         if let Some(platform) = PLATFORM.get() {
             if let Some(win) = platform.primary_window() {
                 win.clear_caches();
             }
         }
-        super::platform::notify_memory_warning();
+        if pressure {
+            super::platform::notify_memory_warning();
+        }
     }
 
     // 6. Pause / Resume (last transition in the batch wins).

@@ -15067,6 +15067,19 @@
       "sv": "Inspelningen stoppades efter 10 minuter. Granska transkriptionen.",
       "da": "Optagelsen stoppede efter 10 minutter. Gennemgå transskriptionen."
     },
+    "Connection lost. Still recording; the transcript resumes after reconnecting.": {
+      "en-US": "Connection lost. Still recording; the transcript resumes after reconnecting.",
+      "fr": "Connexion perdue. L’enregistrement continue ; la transcription reprendra après la reconnexion.",
+      "pt-BR": "Conexão perdida. A gravação continua; a transcrição volta após reconectar.",
+      "es": "Conexión perdida. La grabación continúa; la transcripción seguirá al reconectar.",
+      "it": "Connessione persa. La registrazione continua; la trascrizione riprenderà dopo la riconnessione.",
+      "ko": "연결이 끊겼습니다. 녹음은 계속되며, 다시 연결되면 받아쓰기를 이어갑니다.",
+      "ja": "接続が切れました。録音は継続中です。再接続すると文字起こしを再開します。",
+      "de": "Verbindung verloren. Die Aufnahme läuft weiter; das Transkript folgt nach dem erneuten Verbinden.",
+      "nb": "Tilkoblingen ble brutt. Opptaket fortsetter; transkripsjonen fortsetter etter ny tilkobling.",
+      "sv": "Anslutningen bröts. Inspelningen fortsätter; transkriptionen återupptas efter återanslutning.",
+      "da": "Forbindelsen blev afbrudt. Optagelsen fortsætter; transskriptionen genoptages efter genforbindelse."
+    },
     "No new transcript for 15 seconds. Check the preview before sending.": {
       "en-US": "No new transcript for 15 seconds. Check the preview before sending.",
       "fr": "Aucun nouveau texte depuis 15 secondes. Vérifiez l’aperçu avant l’envoi.",
@@ -17120,6 +17133,19 @@
       "nb": "Terminalgrensen er nådd (%s). Lukk terminaler eller økter du ikke trenger. Flest i bruk: %s",
       "sv": "Terminalgränsen är nådd (%s). Stäng terminaler eller sessioner du inte behöver. Flest används av: %s",
       "da": "Terminalgrænsen er nået (%s). Luk terminaler eller sessioner, du ikke har brug for. Flest i brug: %s"
+    },
+    "Graffitty server's password (not SSH password)": {
+      "en-US": "Graffitty server's password (not SSH password)",
+      "fr": "Mot de passe du serveur Graffitty (pas le mot de passe SSH)",
+      "pt-BR": "Senha do servidor Graffitty (não a senha SSH)",
+      "es": "Contraseña del servidor Graffitty (no la contraseña SSH)",
+      "it": "Password del server Graffitty (non la password SSH)",
+      "ko": "Graffitty 서버 비밀번호 (SSH 비밀번호 아님)",
+      "ja": "Graffitty サーバーのパスワード（SSH パスワードではありません）",
+      "de": "Passwort des Graffitty-Servers (nicht das SSH-Passwort)",
+      "nb": "Passord for Graffitty-serveren (ikke SSH-passord)",
+      "sv": "Lösenord för Graffitty-servern (inte SSH-lösenord)",
+      "da": "Adgangskode til Graffitty-serveren (ikke SSH-adgangskode)"
     }
   }
 }

@@ -95,8 +95,8 @@ def assemble(output: pathlib.Path) -> None:
         "CFBundleDisplayName": "Graffitty",
         "CFBundleIconFile": "Graffitty.icns",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.0.17",
-        "CFBundleVersion": "17",
+        "CFBundleShortVersionString": "0.0.18",
+        "CFBundleVersion": "18",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSServices": [{
