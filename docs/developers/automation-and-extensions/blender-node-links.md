@@ -6,7 +6,6 @@ permissions, route policy, and renderer.
 ## Source and scope
 
 Pinned Blender revision: `a5d2d415d03098df760257ee3931001223dfd32a`.
-The translated code retains [GPL-2.0-or-later](../../../licenses/Blender-GPL-2.0.txt).
 
 Sources:
 

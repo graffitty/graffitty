@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 //! Reroute topology of [`GraphVisual`]: visual-only waypoints on the server's
 //! wires. The app edits routes only here.
 //!

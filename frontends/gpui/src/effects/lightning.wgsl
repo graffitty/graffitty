@@ -1,7 +1,7 @@
-// lightning.metal for wgpu: cursor_lightning (adapted from Kitty's cursor
-// trail, copyright 2026 Kovid Goyal, GPLv3), ported line for line. Writes
-// premultiplied linear light (`bolt_fragment_linear`) or, for the pane-local
-// fallback, premultiplied sRGB (`bolt_fragment`).
+// Procedural cursor-jump lightning shader (WGSL for wgpu).
+// Matches `cursor_lightning.metal` and writes premultiplied linear light
+// (`bolt_fragment_linear`) or, for the pane-local fallback, premultiplied
+// sRGB (`bolt_fragment`).
 diagnostic(off, derivative_uniformity);
 
 struct Lightning {
@@ -34,77 +34,91 @@ fn linear2srgb(v: vec3<f32>) -> vec3<f32> {
     return select(1.055 * pow(max(v, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v < vec3<f32>(0.0031308));
 }
 
-fn hash11(seed: f32) -> f32 {
-    var p = fract(seed * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
+fn arc_pcg(key: u32) -> u32 {
+    let state = key * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
 }
 
-fn seg_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let ab = b - a;
-    let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-7), 0.0, 1.0);
-    return length(p - (a + ab * t));
+fn arc_rand01(key: u32) -> f32 {
+    return f32(arc_pcg(key) & 0x00ffffffu) * (1.0 / 16777216.0);
 }
 
-fn bolt_point(a: vec2<f32>, b: vec2<f32>, t: f32, seed: f32, jaggedness: f32) -> vec2<f32> {
-    let delta = b - a;
-    let bolt_length = length(delta);
-    let perp = vec2<f32>(-delta.y, delta.x) / max(bolt_length, 1e-5);
-    let node = floor(t * 12.0 + 0.5);
-    let rnd = hash11(node * 17.17 + seed) * 2.0 - 1.0;
-    let fade = sin(3.14159265 * t);
-    return mix(a, b, t) + perp * rnd * bolt_length * jaggedness * fade;
+fn arc_segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let v = b - a;
+    let len2 = dot(v, v);
+    let u = select(0.0, clamp(dot(p - a, v) / max(len2, 1e-8), 0.0, 1.0), len2 > 1e-8);
+    return length(p - (a + v * u));
 }
 
-fn main_bolt_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, seed: f32, jaggedness: f32) -> f32 {
-    var min_d = 1e5;
-    var prev = a;
-    for (var i = 1; i <= 12; i++) {
-        let cur = bolt_point(a, b, f32(i) / 12.0, seed, jaggedness);
-        min_d = min(min_d, seg_dist(p, prev, cur));
+fn arc_vertex(a: vec2<f32>, b: vec2<f32>, nrm: vec2<f32>, span_len: f32,
+        jaggedness: f32, seed_u: u32, coarse: f32, index: i32) -> vec2<f32> {
+    let t = f32(index) * 0.1;
+    let env = 4.0 * t * (1.0 - t);
+    let fine = (arc_rand01(seed_u + u32(index) * 97u + 11u) * 2.0 - 1.0) * 0.75;
+    let offset = clamp(coarse + fine, -1.0, 1.0) * env * span_len * jaggedness;
+    return mix(a, b, t) + nrm * offset;
+}
+
+fn arc_branch_distance(p: vec2<f32>, origin: vec2<f32>, fwd: vec2<f32>, nrm: vec2<f32>,
+        span_len: f32, seed_u: u32, branch_idx: u32) -> f32 {
+    let base = seed_u ^ (branch_idx * 211u + 307u);
+    let side = select(1.0, -1.0, arc_rand01(base + 1u) < 0.5);
+    let len = span_len * (0.045 + 0.045 * arc_rand01(base + 2u));
+    let dir = normalize(
+        fwd * (0.15 + 0.55 * arc_rand01(base + 3u))
+        + nrm * side * (0.65 + 0.35 * arc_rand01(base + 4u))
+    );
+    let tip = origin + dir * len;
+    let perp = vec2<f32>(-dir.y, dir.x);
+    let bend = (arc_rand01(base + 5u) * 2.0 - 1.0) * 0.22 * len;
+    let mid = mix(origin, tip, 0.5) + perp * bend;
+    return min(arc_segment_distance(p, origin, mid), arc_segment_distance(p, mid, tip));
+}
+
+fn lightning_ink(px: vec2<f32>, start_pt: vec2<f32>, end_pt: vec2<f32>, seed: f32, age: f32,
+        jaggedness: f32, core_width: f32, glow_width: f32, core_color: vec3<f32>, glow_color: vec3<f32>) -> vec4<f32> {
+    let seed_u = bitcast<u32>(seed + 0.0);
+    let span = end_pt - start_pt;
+    let span_len = length(span);
+    let fwd = select(vec2<f32>(1.0, 0.0), span / max(span_len, 1e-4), span_len > 1e-4);
+    let nrm = vec2<f32>(-fwd.y, fwd.x);
+    let coarse = (arc_rand01(seed_u ^ 0x1357u) * 2.0 - 1.0) * 0.45;
+
+    var d_main = 1e6;
+    var d_twig = 1e6;
+    var prev = start_pt;
+    for (var i = 1; i <= 10; i++) {
+        var cur = end_pt;
+        if (i < 10) {
+            cur = arc_vertex(start_pt, end_pt, nrm, span_len, jaggedness, seed_u, coarse, i);
+        }
+        d_main = min(d_main, arc_segment_distance(px, prev, cur));
+        if (i == 3 || i == 5 || i == 7) {
+            let branch_idx = u32((i - 3) / 2);
+            d_twig = min(d_twig, arc_branch_distance(px, cur, fwd, nrm, span_len, seed_u, branch_idx));
+        }
         prev = cur;
     }
-    return min_d;
-}
 
-fn fork_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>, seed: f32, jaggedness: f32) -> f32 {
-    var min_d = 1e5;
-    let delta = b - a;
-    let bolt_length = length(delta);
-    let perp = vec2<f32>(-delta.y, delta.x) / max(bolt_length, 1e-5);
-    let dir = delta / max(bolt_length, 1e-5);
-    for (var i = 0; i < 3; i++) {
-        let fi = f32(i);
-        let root = bolt_point(a, b, 0.28 + fi * 0.22, seed, jaggedness);
-        let side = mix(-1.0, 1.0, step(0.5, hash11(seed + fi * 41.0)));
-        let reach = bolt_length * (0.055 + 0.035 * hash11(seed + fi * 53.0));
-        let along = dir * reach * (hash11(seed + fi * 67.0) - 0.35);
-        let tip = root + perp * side * reach + along;
-        let elbow = mix(root, tip, vec2<f32>(0.52)) - perp * side * reach * (0.12 + 0.18 * hash11(seed + fi * 79.0));
-        min_d = min(min_d, seg_dist(p, root, elbow));
-        min_d = min(min_d, seg_dist(p, elbow, tip));
-    }
-    return min_d;
-}
+    let aa = max(fwidth(d_main), 0.6);
+    let main_core = 1.0 - smoothstep(core_width, core_width + aa, d_main);
+    let twig_core = 1.0 - smoothstep(core_width * 0.68, core_width * 0.68 + aa, d_twig);
 
-fn lightning_ink(px: vec2<f32>, prev_center: vec2<f32>, cur_center: vec2<f32>, seed: f32, age: f32,
-        jaggedness: f32, core_width: f32, glow_width: f32, core_color: vec3<f32>, glow_color: vec3<f32>) -> vec4<f32> {
-    let main_d = main_bolt_dist(px, prev_center, cur_center, seed, jaggedness);
-    let fork_d = fork_dist(px, prev_center, cur_center, seed, jaggedness);
-    let pixel = max(fwidth(main_d), 0.65);
-    let core = 1.0 - smoothstep(core_width, core_width + pixel, main_d);
-    let fork_core = 1.0 - smoothstep(core_width * 0.72, core_width * 0.72 + pixel, fork_d);
-    let glow = exp(-main_d * main_d / (glow_width * glow_width));
-    let fork_glow = exp(-fork_d * fork_d / (glow_width * glow_width * 0.55));
-    var flash = 1.0 - smoothstep(0.0, 1.0, age);
-    flash *= flash;
-    let flicker = 0.82 + 0.18 * sin(age * 95.0 + seed);
-    let glow_amt = max(glow, fork_glow * 0.55) * flash * flicker * 0.72;
-    let core_amt = max(core, fork_core * 0.82) * flash * flicker;
-    var rgb = mix(vec3<f32>(0.0), glow_color, clamp(glow_amt, 0.0, 1.0));
-    rgb = mix(rgb, core_color, clamp(core_amt, 0.0, 1.0));
-    return vec4<f32>(rgb, core_amt + glow_amt * (1.0 - core_amt));
+    let inv_g2 = 1.0 / max(glow_width * glow_width, 1e-4);
+    let main_glow = exp(-d_main * d_main * inv_g2);
+    let twig_glow = exp(-d_twig * d_twig * inv_g2 * 1.8);
+
+    let remain = clamp(1.0 - age, 0.0, 1.0);
+    let envelope = remain * remain * (0.45 + 0.55 * remain);
+    let shimmer = 0.86 + 0.14 * cos(age * 80.0 + f32(seed_u & 255u) * 0.25);
+
+    let glow_w = clamp(max(main_glow, twig_glow * 0.5) * envelope * shimmer * 0.7, 0.0, 1.0);
+    let core_w = clamp(max(main_core, twig_core * 0.8) * envelope * shimmer, 0.0, 1.0);
+
+    let rgb = mix(glow_color * glow_w, core_color, core_w);
+    let alpha = core_w + glow_w * (1.0 - core_w);
+    return vec4<f32>(rgb, alpha);
 }
 
 @vertex

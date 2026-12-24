@@ -1,11 +1,6 @@
 //! `lightning.wgsl` (wgpu) must render what `cursor_lightning.metal` (native
 //! Metal) renders: fixed bolts through both shaders on one GPU, at most 2/255
 //! sRGB per channel apart.
-//!
-//! The Metal side compiles without fast math here. `hash11` turns one float ulp
-//! of its input into a sub-pixel shift of the middle fork, so the fast-math
-//! build (`sheet_filter.rs`) moves a few fork edge pixels by up to 72/255. That
-//! is compiler rounding, not a difference between the shaders.
 
 #[cfg(all(target_os = "macos", not(native_metal)))]
 const METAL: &str = include_str!("cursor_lightning.metal");
@@ -297,9 +292,9 @@ fn probe_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     #[test]
     fn reference_pixels_hold() {
         let expected = [
-            ("default-fresh", [0.886_353_9, 0.405_758_8, 0.018_545_3, 0.934_605_1]),
-            ("default-late", [0.013_769_3, 0.004_906_1, 0.000_224_2, 0.017_298_4]),
-            ("jagged-wide", [0.725_718_1, 0.311_353_9, 0.014_230_5, 0.806_737_5]),
+            ("default-fresh", [0.962_259_6, 0.457_636_6, 0.020_916_4, 0.980_568_1]),
+            ("default-late", [0.024_826_3, 0.008_924_0, 0.000_407_9, 0.031_033_6]),
+            ("jagged-wide", [0.716_154_3, 0.307_314_9, 0.014_045_9, 0.795_978_2]),
         ];
         let cases: Vec<_> = cases().into_iter().filter(|(name, _)| expected.iter().any(|(e, _)| e == name)).collect();
         for ((name, case), image) in cases.iter().zip(metal_render(&cases)) {
