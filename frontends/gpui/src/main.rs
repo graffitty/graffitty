@@ -36,6 +36,7 @@ mod effects;
 mod expansion;
 mod filetree;
 mod flat_world;
+mod focus_report;
 mod frame_limit;
 mod frame_view;
 mod framing;
@@ -416,6 +417,8 @@ struct Desktop {
     checkpoints: checkpoints::State,
     close_request: Option<(u64, WorkspaceTarget)>,
     pending_close: Option<close::Target>,
+    /// The terminal last told that it has the keyboard.
+    reported_focus: Option<u64>,
     close_state: close::State,
     confirm_selected: bool,
     cancel_close_focus: FocusHandle,
@@ -767,6 +770,8 @@ impl Desktop {
                     self.server_platform = v["platform"].as_str().unwrap_or_default().trim().into();
                     self.system_usage_offered = v["system_usage_subscription"] == true;
                     self.learn_server_identity(&v);
+                    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                    self.publish_alias();
                     self.remember_ssh_session();
                     self.sync_resource_subscription(cx);
                     if self.messages.server_lost() {
@@ -3912,6 +3917,7 @@ impl Render for Desktop {
         self.restore_saved_view(window);
         self.sync_saved_views(window, cx, false);
         if owner_window {
+            self.report_terminal_focus(window.is_window_active());
             self.refresh_attention(window, cx);
         }
         if self.fit_motion.as_ref().is_some_and(|m| m.finished()) {
@@ -7309,6 +7315,7 @@ fn desktop_window(
                 .detach();
                 cx.observe_window_activation(window, |ui: &mut Desktop, win, cx| {
                     if ui.background_server { return; }
+                    ui.report_terminal_focus(win.is_window_active());
                     // A scene back from the background redraws its released scenery.
                     #[cfg(all(target_os = "ios", feature = "world-preview", wgpu_renderer))]
                     if win.is_window_active() && ui.preview.is_some() {
@@ -7728,6 +7735,7 @@ fn desktop_window(
                     checkpoints: Default::default(),
                     close_request: None,
                     pending_close: None,
+                    reported_focus: None,
                     close_state: Default::default(),
                     confirm_selected: false,
                     cancel_close_focus: cx.focus_handle(),

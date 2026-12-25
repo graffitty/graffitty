@@ -1,4 +1,8 @@
-"""Quit Graffitty with Cmd+Q: it asks once, over every window, and keeps every session."""
+"""Quit Graffitty with Cmd+Q: it asks once, over every window, and keeps every session.
+The Dock's Quit, a logout and a restart ask the same way, and macOS waits for the answer.
+
+Not covered: a real logout. The case sends the same quit request."""
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,6 +16,13 @@ PORT = free_port()
 REMOTE = f'[remote]\nenabled = true\nbind_address = "127.0.0.1"\nport = {PORT}\n'
 SETUP = {"server_config": REMOTE}
 BUTTONS = "cancel-close", "kill-server", "confirm-close"
+
+
+def system_quits(t):
+    """Ask as the Dock and a logout do."""
+    script = f"ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({t.process.pid}).terminate"
+    done = subprocess.run(["osascript", "-l", "JavaScript", "-e", script], capture_output=True, text=True, timeout=20)
+    t.need(done.stdout.strip() == "true", f"macOS asks the app to quit {done.stdout.strip()} {done.stderr.strip()}")
 
 
 def play(t):
@@ -67,6 +78,13 @@ def play(t):
     t.wait(lambda: asking() == [second], "Cmd+Q asks again")
     t.keys("escape")
     t.wait(lambda: not asking(), "Escape cancels as well")
+
+    t.say("macOS asks it to quit")
+    system_quits(t)
+    t.wait(lambda: asking() == [second], "The same question opens")
+    t.shot("system-quit")
+    t.click("cancel-close")
+    t.wait(lambda: not asking(), "Cancel closes it")
     t.keys("ctrl+c")
     t.run("echo STILL-$((40+2))", expect="STILL-42")
 
@@ -92,10 +110,10 @@ def play(t):
     link.close()
     t.check(all(map(alive, shells)), "The shells run on")
 
-    t.say("Detach and Quit")
+    t.say("Detach and Quit, when macOS asks a second time")
     kept = {row["id"] for row in sessions(t).values()}
-    t.keys("cmd+q")
-    t.wait(lambda: asking() == [second], "Cmd+Q asks")
+    system_quits(t)
+    t.wait(lambda: asking() == [second], "It asks again after the earlier Cancel")
     end_video(t)
     t.click("confirm-close")
     quits(t, "The app quits with both its windows")

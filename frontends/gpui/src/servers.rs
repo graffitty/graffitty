@@ -736,6 +736,24 @@ pub(crate) fn sign_in_streaming(url: &str, password: &str, stream: StreamQuality
     result
 }
 
+/// The server an alias stands for. `gft remote connect` names an SSH server
+/// `ssh:host`, so both routes to it count as the same one.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn alias_identity(url: &str) -> String {
+    url.strip_prefix("ssh://").map_or_else(|| url.to_owned(), |host| format!("ssh:{host}"))
+}
+
+/// Publishes an edited alias on every connection to `url`.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn publish_edited_alias(url: &str, cx: &mut App) {
+    let shown = cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).filter_map(|w| w.entity(cx).ok()).collect::<Vec<_>>();
+    for desktop in shown.into_iter().chain(crate::background_servers::entities(cx)) {
+        if desktop.read(cx).remote_url.as_deref() == Some(url) {
+            desktop.update(cx, |ui, _| ui.publish_alias());
+        }
+    }
+}
+
 pub(super) fn connections_path() -> Result<PathBuf> {
     Ok(crate::commands::state_directory()
         .ok_or_else(|| anyhow::anyhow!("Missing user state directory"))?
@@ -1489,6 +1507,22 @@ impl Desktop {
             .map(|key| ready[key].as_str().unwrap_or_default().trim());
         if let Err(error) = transport::update_server_identity(&path, url, hostname, platform, username) {
             eprintln!("Could not save server details: {error}");
+        }
+    }
+
+    /// Lets `gft -t <alias>/…` reach this server through the app while it is
+    /// connected. Every new connection publishes again.
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub(super) fn publish_alias(&mut self) {
+        let Some(url) = self.remote_url.clone().filter(|_| self.connection.client.is_remote()) else { return };
+        let published = connections_path()
+            .and_then(|path| transport::load_connections(&path))
+            .and_then(|saved| {
+                let alias = saved.into_iter().find(|entry| entry.url == url).map(|entry| entry.alias).unwrap_or_default();
+                self.connection.client.publish_controller(&alias, &alias_identity(&url))
+            });
+        if let Err(error) = published {
+            eprintln!("Could not publish the server alias: {error:#}");
         }
     }
 
@@ -2971,6 +3005,11 @@ impl Chooser {
                 return;
             }
         };
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let url = url.clone();
+            cx.defer(move |cx| publish_edited_alias(&url, cx));
+        }
         let address_moved = original.as_deref().is_some_and(|old| old != url);
         if let Some(old) = original.as_deref().filter(|old| *old != url) {
             self.passwords.remove(old);
@@ -5088,6 +5127,13 @@ mod tests {
             hostname: String::new(), platform: String::new(), username: String::new(),
             remember, chromium_stream: StreamQuality::default(),
         }
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn an_ssh_alias_means_the_server_that_gft_remote_connect_publishes() {
+        assert_eq!(super::alias_identity("ssh://build"), "ssh:build");
+        assert_eq!(super::alias_identity("wss://build.example"), "wss://build.example");
     }
 
     #[test]

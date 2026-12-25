@@ -1,0 +1,6 @@
+name = "focus-events"
+instructions = "focus-events.md"
+goal = "A program that asks for focus events hears each change of keyboard focus once."
+verify = "raw_pty_bytes_and_frontend_events"
+tool_budget = 60
+turn_timeout_seconds = 300

@@ -182,9 +182,9 @@ fn attention_graph<'a>(topology_ready: bool, graph: &'a Value, empty: &'a Value)
 
 impl Desktop {
     /// Panes of the active tab the user can see now: none while the window
-    /// is inactive (`AgentAttention.host_in_view`).
+    /// is inactive (`AgentAttention.host_in_view`) or shows another server.
     fn attention_visible(&self, win: &Window) -> Vec<u64> {
-        let in_view = win.is_window_active();
+        let in_view = win.is_window_active() && !self.background_server;
         let (Some(tab), true) = (self.tab, in_view) else { return Vec::new() };
         let (Some(layout), Some(area)) = (self.state.layout.tabs.get(&tab), self.tab_area(tab)) else {
             return Vec::new();
@@ -313,7 +313,7 @@ impl Desktop {
     /// The panes on screen in a focused window at the last refresh
     /// (AgentAttention._visible_panes).
     pub(super) fn panes_in_view(&self) -> &[u64] {
-        self.attention.inputs.as_ref().map_or(&[], |inputs| inputs.4.as_slice())
+        self.attention.inputs.as_ref().filter(|_| !self.background_server).map_or(&[], |inputs| inputs.4.as_slice())
     }
 
     /// A catalog agent's attention with this window's sent reads applied

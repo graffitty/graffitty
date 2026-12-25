@@ -85,6 +85,15 @@ impl Machine {
             .map(|handle| (handle.window_id().as_u64(), self.generation))
     }
 
+    /// The desktop on this server: the one its window shows, or one kept
+    /// behind another server.
+    pub(super) fn desktop(&self, cx: &App) -> Option<Entity<Desktop>> {
+        self.handle
+            .filter(|handle| handle.try_read(cx).is_some_and(|ui| ui.connection.descriptor == self.descriptor))
+            .and_then(|handle| handle.entity(cx).ok())
+            .or_else(|| background_servers::at(&self.descriptor, cx))
+    }
+
     /// Servers of open windows temporarily retrying a lost connection. Their
     /// cached history stays preserved in memory until reconnect succeeds,
     /// recovery stops, or the window closes, while hidden from menus.
@@ -92,6 +101,7 @@ impl Machine {
         cx.windows()
             .into_iter()
             .filter_map(|w| w.downcast::<Desktop>()?.try_read(cx))
+            .chain(background_servers::all(cx))
             .filter(|ui| {
                 retain_cache(
                     ui.messages.server_lost(),
@@ -109,7 +119,8 @@ impl Machine {
             .into_iter()
             .filter_map(|w| w.downcast::<Desktop>())
             .filter(|w| current.is_none_or(|ui| w.window_id() != ui.host_window.window_id()))
-            .filter_map(|w| Self::connected(w.try_read(cx)?));
+            .filter_map(|w| Self::connected(w.try_read(cx)?))
+            .chain(background_servers::all(cx).filter_map(Self::connected));
         let mut machines = Vec::new();
         for machine in current.and_then(Self::connected).into_iter().chain(others) {
             if !machines
@@ -149,11 +160,8 @@ impl Machine {
         let timeout = request_timeout(&value);
         let route = cx.update(|cx| {
             let cached_usable = self
-                .handle
-                .and_then(|handle| handle.try_read(cx))
-                .is_some_and(|ui| {
-                    ui.connection.descriptor == self.descriptor && !ui.messages.server_lost()
-                });
+                .desktop(cx)
+                .is_some_and(|desktop| desktop.try_read(cx).is_some_and(|ui| !ui.messages.server_lost()));
             let live = if self.handle.is_some() && !cached_usable {
                 Self::all(None, cx)
             } else {
@@ -179,8 +187,9 @@ impl Machine {
             }
             None => anyhow::bail!("Session connection closed"),
         };
-        let entity = handle
-            .entity(cx)
+        let routed = Self { handle: Some(handle), ..self.clone() };
+        let entity = cx
+            .update(|cx| routed.desktop(cx))
             .context("Session connection closed")?
             .downgrade();
         let (generation, ticket) = entity.update(cx, |ui, _| {

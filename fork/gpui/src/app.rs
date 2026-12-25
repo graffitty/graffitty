@@ -1352,6 +1352,13 @@ impl App {
         }));
     }
 
+    /// Keep running after a macOS termination request. Does nothing when none
+    /// is waiting, or after `quit`.
+    #[cfg(target_os = "macos")]
+    pub fn cancel_quit(&self) {
+        self.platform.cancel_quit();
+    }
+
     /// Gracefully quit the application via the platform's standard routine.
     pub fn quit(&self) {
         self.platform.quit();

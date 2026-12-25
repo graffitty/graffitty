@@ -470,6 +470,10 @@ pub trait Platform: 'static {
     /// calls `quit` when ready.
     #[cfg(target_os = "macos")]
     fn on_request_quit(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// Graffitty: answers a pending termination request with no.
+    #[cfg(target_os = "macos")]
+    fn cancel_quit(&self) {}
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.

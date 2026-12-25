@@ -40,7 +40,7 @@ pub(super) fn observe(ui: &Desktop, cx: &mut Context<Desktop>) {
     let mut views = vec![(
         ui.workspace.clone(),
         ui.panes_in_view().to_vec(),
-        (active == Some(ui.host_window.window_id())).then_some(ui.pane).flatten(),
+        (!ui.background_server && active == Some(ui.host_window.window_id())).then_some(ui.pane).flatten(),
     )];
     let mut sibling_handles = Vec::new();
     // Every window gets the same catalog. Let one connection observe it in wire order.
@@ -59,7 +59,8 @@ pub(super) fn observe(ui: &Desktop, cx: &mut Context<Desktop>) {
                 other.messages.server_lost(),
             )
         {
-            if handle.window_id().as_u64() < ui.host_window.window_id().as_u64() {
+            // A window that shows the server hears it for the hidden ones.
+            if ui.background_server || handle.window_id().as_u64() < ui.host_window.window_id().as_u64() {
                 return;
             }
             views.push((

@@ -6,12 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.0.19] - 2026-12-25
 ### :bug: Bug Fixes
-- slide tabs as they open, close and move, and show Windows update progress in the terminal ([#22](https://github.com/graffitty/graffitty/pull/22)).
+- slide tabs, keep hidden servers in use, let macOS log out, and show Windows update progress in the terminal ([#22](https://github.com/graffitty/graffitty/pull/22)).
 - **tabs**: slide the other tabs apart when you drag a tab or pane onto the tab bar, and back when you leave.
 - **tabs**: close the gap when you drag a tab off the tab bar, and don't show the tab there again after you drop it elsewhere.
 - **tabs**: keep a closing tab's number, title and text size while it shrinks.
 - **tabs**: move the following tabs smoothly when a tab opens between others.
 - **windows**: show the progress of `gft self update` in the terminal where you typed it, also over SSH or from another device, instead of in a new window. Closing the terminal doesn't stop the update.
+- **terminal**: tell programs that ask for it, such as Vim, when their pane gains or loses focus.
+- **servers**: reach a server connected in the app by its alias, such as `gft pane list -t build/`.
+- **checkpoints**: list and save servers that stay connected behind another one in the same window.
+- **agents**: keep a finished agent unread, and play its sound, while its server is behind another one.
+- **macos**: continue logging out, restarting or shutting down after you confirm quitting, instead of cancelling it.
 
 ## [v0.0.18] - 2026-12-25
 ### :boom: BREAKING CHANGES
