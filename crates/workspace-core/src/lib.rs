@@ -8,6 +8,8 @@ pub mod motion;
 pub mod navigation;
 pub mod pane_id;
 pub mod checkpoint;
+pub mod checkpoint_choice;
+pub mod checkpoint_preview;
 pub mod state;
 pub mod session;
 pub mod slide_content;

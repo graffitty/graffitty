@@ -48,6 +48,8 @@ pub(super) struct Graph {
     id: String,
     pid: u32,
     transcript: PathBuf,
+    /// How a checkpoint relaunches this conversation.
+    restore: Option<Value>,
     registered: bool,
     /// A later registration must restore the status and run it resets.
     registered_before: bool,
@@ -69,11 +71,14 @@ pub(super) struct Graph {
 impl Graph {
     /// `pid` is the long-lived AGY client in this pane, not a hook or server.
     /// `transcript` must be absolute: the server opens it for `graph.read`.
-    pub(super) fn new(id: &str, pid: u32, transcript: &Path) -> Self {
+    pub(super) fn new(id: &str, pid: u32, transcript: &Path, restore: Option<Value>) -> Self {
         let rpc = Client::from_env()
             .ok()
             .map(|client| Box::new(client.with_timeout(RPC_TIMEOUT)) as Box<dyn Rpc + Send>);
-        Self::with_rpc(id, pid, transcript, rpc)
+        Self {
+            restore,
+            ..Self::with_rpc(id, pid, transcript, rpc)
+        }
     }
 
     fn with_rpc(id: &str, pid: u32, transcript: &Path, rpc: Option<Box<dyn Rpc + Send>>) -> Self {
@@ -82,6 +87,7 @@ impl Graph {
             id: id.into(),
             pid,
             transcript: transcript.into(),
+            restore: None,
             registered: false,
             registered_before: false,
             ended: false,
@@ -395,13 +401,14 @@ impl Graph {
     }
 
     fn register(&mut self, now: Instant) -> bool {
-        let start = self.event(
-            "SessionStart",
-            json!({
-                "pid":self.pid, "transport":"inbox", "integrated":true,
-                "transcript_path":self.transcript.to_str(),
-            }),
-        );
+        let mut start = json!({
+            "pid":self.pid, "transport":"inbox", "integrated":true,
+            "transcript_path":self.transcript.to_str(),
+        });
+        if let Some(restore) = &self.restore {
+            start["restore"] = restore.clone();
+        }
+        let start = self.event("SessionStart", start);
         match self.call("agent.event", start, now) {
             Ok(reply) if reply["transport"] == "inbox" => {}
             Err(Failure::Unreachable) => return false,

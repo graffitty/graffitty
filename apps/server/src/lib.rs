@@ -69,6 +69,7 @@ mod resources;
 mod wake;
 mod host_auth;
 mod regroup;
+mod recent;
 mod titles;
 pub mod api;
 mod agent_watch;
@@ -789,6 +790,7 @@ impl Server {
                         self.foreground_apps.insert(id, app.clone());
                         if session.reset_program_status_at_shell(app) {
                             program_status_reset = true;
+                            self.checkpoint_lifecycle.reported(id, &session.program_status);
                             if let Some(graph) = self.graphs.get_mut(&session.workspace) {
                                 graph.observe_program_status(id, None);
                             }
@@ -961,6 +963,13 @@ impl Server {
         program_status_reset
             || self.graphs.iter().any(|(key, graph)| before.get(key) != Some(&graph.notification_revision()))
     }
+    fn remember_font_size(&mut self, size: Option<u16>) {
+        if self.recent_font_size != size {
+            self.recent_font_size = size;
+            recent::save(&self.descriptor, size, self.settings.terminal.font.size);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn sync_chromium_windows(&mut self) {
         let roots: Vec<_> = self.chromiums.values().filter(|b|b.main_window)
@@ -2032,7 +2041,7 @@ impl Server {
                 }
                 self.fonts = fonts;
                 self.settings.terminal.font = config;
-                self.recent_font_size = None;
+                self.remember_font_size(None);
                 return Ok(json!({"config":self.settings.terminal.font}));
             }
             if kind == "session_checkpoint" {
@@ -2279,7 +2288,7 @@ impl Server {
                         .filter(|size| (1..=72).contains(size))
                         .ok_or("Font size must be between 1 and 72")? as u16;
                     session.configure_font(size, self.fonts.metrics(size))?;
-                    if value["remember"].as_bool() != Some(false) { self.recent_font_size = Some(size); }
+                    if value["remember"].as_bool() != Some(false) { self.remember_font_size(Some(size)); }
                 }
                 "history" => {
                     let text = session.history()?;
@@ -2977,7 +2986,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         next: 1,
         next_chromium: graffitty_protocol::pane_id::CHROMIUM_BASE + 1,
         shell: default_shell,
-        recent_font_size: None,
+        recent_font_size: recent::load(&descriptor, settings.terminal.font.size),
         fonts: fonts::Fonts::load(&settings.terminal.font, config_path.parent().unwrap_or(std::path::Path::new(".")))?,
         settings,
         epoch,
@@ -3203,6 +3212,7 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             s.poll();
             if std::mem::take(&mut s.program_status_changed) {
                 owner_changed = true;
+                server.checkpoint_lifecycle.reported(s.id, &s.program_status);
                 let status = s.program_status.status.as_ref().map(|status| json!(status));
                 if let Some(graph) = server.graphs.get_mut(&s.workspace) {
                     graph.observe_program_status(s.id, status.as_ref());

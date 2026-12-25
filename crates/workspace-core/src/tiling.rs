@@ -705,6 +705,13 @@ impl TabLayout {
         let y = gap.min(area[3] * 0.25).min((area[3] - 100.).max(0.) * 0.5);
         [area[0] + x, area[1] + y, area[2] - 2. * x, area[3] - 2. * y]
     }
+    /// The sides on which a pane at `rect` draws a border: left, top, right,
+    /// bottom. A tile has none on Main View's edge.
+    pub fn borders(&self, tiled: bool, [x, y, w, h]: Rect, area: Rect) -> [bool; 4] {
+        let free = !tiled;
+        let [left, top, width, height] = self.inner_area(area);
+        [free || x > left + 0.01, free || y > top + 0.01, free || x + w < left + width - 0.01, free || y + h < top + height - 0.01]
+    }
     pub fn normalized_tiles(&self) -> Option<Node> {
         let eligible: BTreeSet<_> = self
             .windows

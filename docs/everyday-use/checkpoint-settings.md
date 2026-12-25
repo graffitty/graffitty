@@ -62,11 +62,11 @@ gft checkpoint restore --checkpoint /absolute/path/checkpoint.json
 Only checkpoints in local history may relaunch saved commands.
 Imported checkpoints restore those panes as shells and report the skipped commands, so opening someone else's layout does not execute their programs.
 
-## Add a save shortcut
+## Add a shortcut
 
 In `client.toml`:
 
 ```toml
 [bindings]
-SaveCheckpoint = "CmdOrCtrlShift+S"
+Checkpoints = "CmdOrCtrlShift+S"
 ```

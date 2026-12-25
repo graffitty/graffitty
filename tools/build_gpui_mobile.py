@@ -148,6 +148,7 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>MinimumOSVersion</key><string>16.0</string>
   <key>CADisableMinimumFrameDurationOnPhone</key><true/>
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
   <key>UILaunchStoryboardName</key><string>Launch Screen</string>
   <key>UIApplicationSceneManifest</key><dict>
     <key>UIApplicationSupportsMultipleScenes</key><false/>

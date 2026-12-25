@@ -4,6 +4,7 @@
 //! confirmation; and the Telegram 2FA code dialog.
 use super::*;
 use crate::address_field::Field;
+use crate::text_box::{self, Hit, Limits, TextBox, TextHost};
 use graffitty_client_config::bindings::{Action, Shortcut};
 use graffitty_client_core::server_directory;
 use graffitty_client_core::sessions_list;
@@ -85,6 +86,11 @@ enum Attempt {
     /// The phone home screen's explicit Disconnect.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
     Disconnected,
+}
+
+/// The card states the phone's Disconnect ends: all but a server at rest.
+fn ends_on_phone(state: &str) -> bool {
+    !matches!(state, "disconnected" | "error")
 }
 
 /// ServerCard.update_state: the action's text and the status colour.
@@ -492,20 +498,29 @@ pub(super) fn open_verified_server(
         }
     };
     handle.update(cx, |desktop, _, cx| -> Result<()> {
-        desktop.remote_url = Some(profile.url.clone());
         desktop.local_return = local_return;
-        if let Some(tunnel) = tunnel {
-            desktop.ssh_sign_in = tunnel.endpoint().map(|endpoint| SshSignIn {
-                endpoint: endpoint.to_owned(),
-                token: password,
-            });
-            desktop.keep_ssh_tunnel(tunnel, cx);
-        } else {
-            desktop.remote_password = Some(password);
-        }
+        desktop.signed_in(profile, password, tunnel, cx);
         crate::sessions_panel::apply_pending_action(desktop, profile, pending, cx)
     })??;
     Ok(handle)
+}
+
+/// [`open_verified_server`] behind `window`, which keeps showing its server.
+fn connect_behind(
+    window: WindowHandle<Desktop>,
+    settings: graffitty_client_config::config::Resolved,
+    profile: &SavedConnection,
+    password: String,
+    transport: transport::ClientTransport,
+    tunnel: Option<SshTunnel>,
+    cx: &mut App,
+) -> Result<()> {
+    crate::background_servers::forget(&profile.url, cx);
+    let connection = crate::commands::remote_connection(transport, &profile.url)?;
+    let desktop = crate::background_desktop(window, connection, settings, cx)?;
+    desktop.update(cx, |desktop, cx| desktop.signed_in(profile, password, tunnel, cx));
+    cx.refresh_windows();
+    Ok(())
 }
 
 /// Appends a line to the global SSH log for `url` and mirrors it into every
@@ -1001,7 +1016,7 @@ struct Editor {
     editing: Option<SavedConnection>,
     session_action: Option<crate::sessions_panel::PendingAction>,
     /// Name, alias, address and password.
-    fields: [Field; 4],
+    fields: [TextBox; 4],
     /// The password's eye is open.
     revealed: bool,
     focus: Option<usize>,
@@ -1012,9 +1027,9 @@ struct Editor {
     status: String,
     scroll: [Rc<Cell<f32>>; 4],
     bounds: [Rc<Cell<Bounds<Pixels>>>; 4],
-    /// Only valid for the original address in `editing`.
+    /// The password as the vault has it for the address in `editing`.
     prefilled: Option<ServerPassword>,
-    /// Drop a pending vault read when this editor closes or its target changes.
+    /// Drop a pending vault read when this editor closes.
     prefill_request: Rc<()>,
     /// Each field's box, for [`follow_focus`].
     boxes: [Rc<Cell<Bounds<Pixels>>>; 4],
@@ -1026,11 +1041,20 @@ struct Editor {
 }
 
 impl Editor {
-    fn address_changed(&mut self, before: &str) {
-        if self.fields[2].text.trim() != before.trim() {
-            self.prefill_request = Rc::default();
+    /// The password stays in the form when the address changes: the same
+    /// computer often gets a new one. The vault holds it only for the old
+    /// address, so it counts as unsaved for `url`.
+    fn moved_to(&mut self, url: &str) {
+        if self.editing.as_ref().is_none_or(|e| e.url != url) {
             self.prefilled = None;
-            self.fields[3] = Field::default();
+        }
+    }
+
+    /// The remembered password arrives, unless one was typed meanwhile.
+    fn prefill(&mut self, password: String) {
+        if self.fields[3].text.is_empty() {
+            self.fields[3] = TextBox::new(password.clone());
+            self.prefilled = Some(ServerPassword::new(password, true));
         }
     }
 }
@@ -1041,7 +1065,7 @@ struct Code {
     in_new_window: bool,
     password: String,
     pending: PendingCode,
-    field: Field,
+    field: TextBox,
     scroll: Rc<Cell<f32>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     tunnel: Option<SshTunnel>,
@@ -1079,9 +1103,12 @@ impl Chooser {
     }
 }
 
+/// ClientAuthentication: at most six characters.
+const CODE: Limits = Limits { characters: Some(6), digits: false, lines: false };
+
 /// A field in the Servers window / phone home screen that takes IME input.
 #[derive(Clone, Debug, PartialEq)]
-enum Typing {
+pub(crate) enum Typing {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     DictationKey,
     /// Install Worlds' Import URL form: its one link field.
@@ -1103,7 +1130,8 @@ impl Typing {
             Typing::WorldPassword => gpui::TextInputKind::Password,
             Typing::Server(3) | Typing::SshAnswer(_) => gpui::TextInputKind::Password,
             Typing::Server(2) => gpui::TextInputKind::Address,
-            Typing::Code(_) | Typing::Server(_) => gpui::TextInputKind::Text,
+            Typing::Code(_) => gpui::TextInputKind::Number,
+            Typing::Server(_) => gpui::TextInputKind::Text,
         }
     }
 
@@ -1294,7 +1322,7 @@ struct Ssh {
     in_new_window: bool,
     /// OpenSSH's open prompt, verbatim; empty when none.
     prompt: String,
-    answer: Field,
+    answer: TextBox,
     /// The answer's eye is open.
     revealed: bool,
     scroll: Rc<Cell<f32>>,
@@ -1323,6 +1351,11 @@ pub(super) struct Chooser {
     error: Option<String>,
     attempts: BTreeMap<String, (Attempt, Status)>,
     sign_ins: BTreeMap<String, std::rc::Rc<()>>,
+    /// Connect all's servers still signing in.
+    batch: std::collections::BTreeSet<String>,
+    /// The window already shows one of them, or did when it started: the
+    /// others connect behind it.
+    batch_shown: bool,
     session_actions: BTreeMap<String, crate::sessions_panel::PendingAction>,
     /// DesktopServers._attempted_passwords.
     passwords: BTreeMap<String, ServerPassword>,
@@ -1369,7 +1402,7 @@ pub(super) fn swap_for_connection(
 ) -> Result<WindowHandle<Desktop>> {
     let chooser = window.update(cx, |ui, _, cx| {
         ui.servers.take_if(|handle| handle.try_read(cx).is_none_or(|list|
-            !list.codes.is_empty() || !list.sign_ins.is_empty() || !list.ssh.is_empty()))
+            list.editor.is_some() || !list.codes.is_empty() || !list.sign_ins.is_empty() || !list.ssh.is_empty()))
     })?;
     let result = swap_desktop(window, connection, settings, cx);
     if let Some(chooser) = chooser {
@@ -1385,6 +1418,20 @@ pub(super) fn swap_for_connection(
 }
 
 impl Desktop {
+    /// Which saved server this new desktop shows, and how to sign in again.
+    fn signed_in(&mut self, profile: &SavedConnection, password: String, tunnel: Option<SshTunnel>, cx: &mut Context<Self>) {
+        self.remote_url = Some(profile.url.clone());
+        if let Some(tunnel) = tunnel {
+            self.ssh_sign_in = tunnel.endpoint().map(|endpoint| SshSignIn {
+                endpoint: endpoint.to_owned(),
+                token: password,
+            });
+            self.keep_ssh_tunnel(tunnel, cx);
+        } else {
+            self.remote_password = Some(password);
+        }
+    }
+
     #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(super) fn install_worlds(&mut self, cx: &mut Context<Self>) {
         if let Some(window) = home::home_window(cx)
@@ -1452,6 +1499,8 @@ impl Desktop {
                         error: None,
                         attempts: BTreeMap::new(),
                         sign_ins: BTreeMap::new(),
+                        batch: Default::default(),
+                        batch_shown: false,
                         session_actions: BTreeMap::new(),
                         passwords: BTreeMap::new(),
                         menu: None,
@@ -2058,7 +2107,7 @@ impl Chooser {
             in_new_window: false,
             password,
             pending,
-            field: Field::default(),
+            field: TextBox::limited(CODE),
             scroll: Default::default(),
             bounds: Default::default(),
             tunnel: None,
@@ -2195,7 +2244,7 @@ impl Chooser {
     }
 
     fn can_close_after_connect(&self) -> bool {
-        !self.is_home() && self.codes.is_empty() && self.sign_ins.is_empty() && self.ssh.is_empty()
+        !self.is_home() && self.editor.is_none() && self.codes.is_empty() && self.sign_ins.is_empty() && self.ssh.is_empty()
     }
 
     /// DesktopServers._open: raise a connected server's window, else connect
@@ -2206,6 +2255,8 @@ impl Chooser {
             && !matches!(self.attempts.get(&url), Some((Attempt::Connecting | Attempt::Authenticating | Attempt::Verification, _)))
         {
             cx.default_global::<SignInRetries>().0.remove(&url);
+            // Chosen by itself, it takes the window.
+            self.batch.remove(&url);
         }
         self.dial(index, in_new_window, window, cx);
     }
@@ -2293,7 +2344,7 @@ impl Chooser {
             tunnel,
             in_new_window,
             prompt: String::new(),
-            answer: Field::default(),
+            answer: TextBox::default(),
             revealed: false,
             scroll: Rc::default(),
             bounds: Rc::default(),
@@ -2346,7 +2397,7 @@ impl Chooser {
             tunnel,
             in_new_window: cfg!(any(target_os = "ios", target_os = "android")),
             prompt: String::new(),
-            answer: Field::default(),
+            answer: TextBox::default(),
             revealed: false,
             scroll: Rc::default(),
             bounds: Rc::default(),
@@ -2380,7 +2431,7 @@ impl Chooser {
             in_new_window: cfg!(any(target_os = "ios", target_os = "android")),
             password,
             pending: pending_code,
-            field: Field::default(),
+            field: TextBox::limited(CODE),
             scroll: Default::default(),
             bounds: Default::default(),
             tunnel: Some(tunnel),
@@ -2423,7 +2474,7 @@ impl Chooser {
     /// over the form if it was open.
     fn ssh_prompt(&mut self, url: &str, prompt: String, cx: &mut Context<Self>) {
         let Some(ssh) = self.ssh.get_mut(url) else { return };
-        ssh.answer = Field::default();
+        ssh.answer = TextBox::default();
         ssh.revealed = false;
         let asking = !prompt.is_empty();
         ssh.prompt = prompt;
@@ -2446,7 +2497,7 @@ impl Chooser {
 
     fn ssh_answer(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ssh) = self.ssh.get_mut(url) else { return };
-        let value = std::mem::take(&mut ssh.answer).text;
+        let value = ssh.answer.swap(String::new());
         let events = ssh.tunnel.answer(&value);
         self.ssh_events(url, events, window, cx);
     }
@@ -2647,7 +2698,7 @@ impl Chooser {
                     in_new_window,
                     password,
                     pending,
-                    field: Field::default(),
+                    field: TextBox::limited(CODE),
                     scroll: Default::default(),
                     bounds: Default::default(),
                     tunnel,
@@ -2720,10 +2771,17 @@ impl Chooser {
         let pending = self.session_actions.remove(&profile.url);
         let target = self.parent.downcast::<Desktop>().filter(|_| !opens_in_new_window(in_new_window, pending.as_ref()));
         let ssh = tunnel.is_some();
-        let _handle = open_verified_server(target, settings, profile, password.text.clone(), transport, tunnel, pending, cx)?;
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        if self.is_home() {
-            Self::close_home_workspaces(&profile.url, Some(_handle), cx);
+        let batch = self.batch.remove(&profile.url);
+        match target.filter(|_| batch && self.batch_shown && pending.is_none()) {
+            Some(window) => connect_behind(window, settings, profile, password.text.clone(), transport, tunnel, cx)?,
+            None => {
+                let _handle = open_verified_server(target, settings, profile, password.text.clone(), transport, tunnel, pending, cx)?;
+                self.batch_shown |= batch;
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                if self.is_home() {
+                    Self::close_home_workspaces(&profile.url, Some(_handle), cx);
+                }
+            }
         }
         // ClientAuthentication.remember: keep the password for next time (under
         // `"ssh:<dest>"` for SSH profiles); with Remember unchecked, a password
@@ -2773,7 +2831,8 @@ impl Chooser {
         let url = profile.url.clone();
         let sign_in = self.begin_sign_in(&url);
         self.attempts.insert(url, (Attempt::Authenticating, "Signing in…".into()));
-        let task = cx.background_spawn(async move { pending.submit(&field.text).map(|t| (password, Some(Authentication::Connected(t)))) });
+        let text = field.text.clone();
+        let task = cx.background_spawn(async move { pending.submit(&text).map(|t| (password, Some(Authentication::Connected(t)))) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |ui, window, cx| {
@@ -2903,7 +2962,7 @@ impl Chooser {
         };
         let text = |f: fn(&SavedConnection) -> &String| entry.as_ref().map(|e| f(e).clone()).unwrap_or_default();
         self.editor = Some(Editor {
-            fields: [Field::new(text(|e| &e.name)), Field::new(text(|e| &e.alias)), Field::new(text(|e| &e.url)), Field::new(password)],
+            fields: [text(|e| &e.name), text(|e| &e.alias), text(|e| &e.url), password].map(TextBox::new),
             // The form opens on the address (DesktopServers._edit).
             focus: Some(2),
             remember: entry.as_ref().is_none_or(|e| e.remember),
@@ -2937,11 +2996,8 @@ impl Chooser {
                     return;
                 }
                 match result {
-                    Ok(password) if editor.fields[3].text.is_empty() && editor.fields[2].text.trim() == url => {
-                        editor.fields[3] = Field::new(password.clone());
-                        editor.prefilled = Some(ServerPassword::new(password, true));
-                    }
-                    Ok(_) | Err(crate::vault::Error::NoEntry) => {}
+                    Ok(password) => editor.prefill(password),
+                    Err(crate::vault::Error::NoEntry) => {}
                     Err(error) => editor.status = error.to_string(),
                 }
                 cx.notify();
@@ -2969,11 +3025,7 @@ impl Chooser {
                 return;
             }
         };
-        // ServerEditor: a password typed for another address is not sent.
-        if editor.prefilled.is_some() && editor.editing.as_ref().is_none_or(|e| e.url != url) {
-            editor.fields[3] = Field::default();
-            editor.prefilled = None;
-        }
+        editor.moved_to(&url);
         let password = editor.fields[3].text.clone();
         if password.is_empty() && !ssh {
             editor.status = "Enter the current password shown on the computer.".into();
@@ -3025,12 +3077,19 @@ impl Chooser {
                 editor.was_saved = true;
                 editor.session_action = None;
             }
-            if let Err(error) = cleanup_moved_credentials(
+            // Keep the password at the new address before the old one forgets
+            // it: the first sign-in there may fail.
+            let kept = if entry.remember && !ssh && !password.is_empty() {
+                crate::vault::entry(&url).and_then(|credential| credential.set_password(&password))
+            } else {
+                Ok(())
+            };
+            if let Err(error) = kept.and_then(|()| cleanup_moved_credentials(
                 &mut editor.orphaned_credentials,
                 &url,
                 crate::vault::entry,
                 |credential| credential.delete_credential(),
-            ) {
+            )) {
                 editor.status = error.to_string();
                 let current = self.parent.downcast::<Desktop>().and_then(|h| h.read(cx).ok()).and_then(|d| d.remote_url.clone());
                 self.reload(current);
@@ -3044,6 +3103,8 @@ impl Chooser {
         if let Some(action) = action {
             self.session_actions.insert(url.clone(), action);
         }
+        // Connected from its form, it takes the window.
+        self.batch.remove(&url);
         self.editor = None;
         let current = self.parent.downcast::<Desktop>().and_then(|h| h.read(cx).ok()).and_then(|d| d.remote_url.clone());
         self.reload(current);
@@ -3090,6 +3151,8 @@ impl Chooser {
             if let Some(home) = self.home.as_mut() {
                 home.cancel_start(Some(&entry.url));
                 update_recent_servers(&entry.url, false);
+                // RemoteManager._remove_server: its workspaces close too.
+                Self::close_home_workspaces(&entry.url, None, cx);
             }
             let current = self.parent.downcast::<Desktop>().and_then(|h| h.read(cx).ok()).and_then(|d| d.remote_url.clone());
             self.reload(current);
@@ -3124,14 +3187,15 @@ impl Chooser {
         match back {
             Some((handle, home, settings)) => return_home(handle, home, settings, cx),
             None => cx.defer(move |cx| {
+                crate::view_state::flush(parent, cx);
                 let _ = parent.update(cx, |_, window, _| window.remove_window());
             }),
         }
         Self::close(window);
     }
 
-    /// Keep the batch on the chooser. Replacing the first Desktop would
-    /// otherwise drop the source of the remaining sign-in callbacks.
+    /// Every server in this one window: the first to sign in takes it, unless
+    /// it already shows a server, and the others connect behind it.
     fn connect_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         if self.home.is_some() {
@@ -3140,7 +3204,7 @@ impl Chooser {
         }
         let Some(owner) = self.owner.upgrade() else { return };
         let current = owner.read(cx);
-        let occupied = current.connection.client.is_remote() && !current.messages.server_lost();
+        self.batch_shown = current.connection.client.is_remote() && !current.messages.server_lost();
         let ordered: Vec<String> = self.entries.iter().map(|e| e.url.clone()).collect();
         let connected: Vec<String> = self
             .entries
@@ -3153,10 +3217,15 @@ impl Chooser {
             Self::close(window);
             return;
         }
-        for (position, url) in urls.iter().enumerate() {
-            if let Some(index) = self.entries.iter().position(|entry| entry.url == *url) {
-                // Each simultaneous remote needs a view. Reuse a local view once.
-                self.open(index, occupied || position > 0, window, cx);
+        for url in urls {
+            // A lost server behind a window dials again there.
+            if let Some(desktop) = crate::background_servers::find(&url, cx) {
+                desktop.read(cx).resume_reconnect.set(true);
+            } else if let Some(index) = self.entries.iter().position(|entry| entry.url == url) {
+                self.open(index, false, window, cx);
+                if self.sign_ins.contains_key(&url) || self.ssh.contains_key(&url) || self.codes.iter().any(|code| code.profile.url == url) {
+                    self.batch.insert(url);
+                }
             }
         }
     }
@@ -3197,6 +3266,11 @@ impl Chooser {
                 cx.stop_propagation();
                 cx.notify();
             }
+            return;
+        }
+        if self.typing_target().and_then(|target| self.field(&target)).is_some_and(TextBox::close_menu) {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let command = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
@@ -3244,11 +3318,7 @@ impl Chooser {
                     self.submit_code(window, cx);
                 }
             } else {
-                edit_field(&mut code.field, k, command, cx);
-                // ClientAuthentication: at most six characters.
-                if code.field.text.chars().count() > 6 {
-                    code.field = Field::new(code.field.text.chars().take(6).collect());
-                }
+                code.field.key(k, false, cx);
             }
             cx.notify();
             return;
@@ -3276,7 +3346,7 @@ impl Chooser {
                     self.ssh_answer(&url, window, cx);
                 }
             } else {
-                edit_field(&mut ssh.answer, k, command, cx);
+                ssh.answer.key(k, !ssh.revealed, cx);
             }
             cx.notify();
             return;
@@ -3299,11 +3369,7 @@ impl Chooser {
                 }
                 _ => {
                     if let Some(index) = editor.focus {
-                        let address = (index == 2).then(|| editor.fields[2].text.clone());
-                        edit_field(&mut editor.fields[index], k, command, cx);
-                        if let Some(before) = address {
-                            editor.address_changed(&before);
-                        }
+                        editor.fields[index].key(k, index == 3 && !editor.revealed, cx);
                     }
                 }
             }
@@ -3346,34 +3412,6 @@ impl Chooser {
                     ui.result(result, cx);
                 })
             });
-        }
-    }
-}
-
-/// LineEdit editing: typing, Backspace/Delete, caret keys, select all,
-/// cut, copy and paste.
-pub(crate) fn edit_field(field: &mut Field, k: &Keystroke, command: bool, cx: &mut App) {
-    match k.key.as_str() {
-        "a" if command => field.select_all(),
-        "c" | "x" if command => {
-            if !field.selection().is_empty() {
-                cx.write_to_clipboard(ClipboardItem::new_string(field.selected_text().to_owned()));
-                if k.key == "x" {
-                    field.insert("");
-                }
-            }
-        }
-        "v" if command => {
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                field.insert(&text.replace(['\n', '\r'], ""));
-            }
-        }
-        "left" | "right" | "home" | "end" => field.move_caret(&k.key, command, k.modifiers.shift),
-        "backspace" | "delete" => field.delete(k.key == "delete"),
-        _ => {
-            if !command && !k.modifiers.control && let Some(text) = &k.key_char {
-                field.insert(text);
-            }
         }
     }
 }
@@ -3534,6 +3572,17 @@ const FIELD_LINE_HEIGHT: f32 = 26.;
 const FIELD_HEIGHT: f32 = 48.;
 const FIELD_BORDER: f32 = 2.;
 
+/// The byte of `text` under a point in a [`line_edit`].
+pub(crate) fn line_hit(text: &str, secret: bool, scroll: &Rc<Cell<f32>>, bounds: &Rc<Cell<Bounds<Pixels>>>) -> Hit {
+    let (text, scroll, bounds) = (text.to_owned(), scroll.clone(), bounds.clone());
+    Rc::new(move |at, window| {
+        let x = at.x - bounds.get().left() + px(scroll.get());
+        let shown = if secret { "•".repeat(text.chars().count()) } else { text.clone() };
+        let byte = browser::field_line(&shown, Default::default(), px(FIELD_TEXT_SIZE), true, window).closest_index_for_x(x);
+        if secret { text.char_indices().nth(byte / '•'.len_utf8()).map_or(text.len(), |(i, _)| i) } else { byte }
+    })
+}
+
 pub(crate) fn line_edit(
     id: impl Into<ElementId>,
     field: &Field,
@@ -3558,8 +3607,11 @@ pub(crate) fn line_edit(
         // Keep the caret and IME bounds even when the placeholder is visible.
         browser::field_text(&shown, scroll, bounds, size, true, window)
     } else {
+        // The next click needs to know where this text is.
+        let (bounds, scroll) = (bounds.clone(), scroll.clone());
         div().relative().flex_1().min_w_0().overflow_hidden()
             .child(div().absolute().top_0().left_0().whitespace_nowrap().child(shown.text))
+            .child(canvas(move |b, _, _| { bounds.set(b); scroll.set(0.); }, |_, _, _, _| {}).absolute().inset_0())
     }
     .h(line_height)
     .line_height(line_height)
@@ -3778,7 +3830,14 @@ impl Chooser {
                         .flex()
                         .gap(px(8.))
                         .child(
-                            line_edit(("server-ssh-answer", index), &ssh.answer, String::new(), !ssh.revealed, focused, &ssh.scroll, &ssh.bounds, window)
+                            text_box::mouse(
+                                line_edit(("server-ssh-answer", index), &ssh.answer, String::new(), !ssh.revealed, focused, &ssh.scroll, &ssh.bounds, window),
+                                Typing::SshAnswer(url.to_owned()),
+                                Some(&ssh.answer),
+                                !ssh.revealed,
+                                line_hit(&ssh.answer.text, !ssh.revealed, &ssh.scroll, &ssh.bounds),
+                                cx,
+                            )
                                 .h(px(42.))
                                 .flex_1()
                                 // SshPromptLabel: the field is named by its question.
@@ -4097,6 +4156,12 @@ impl Chooser {
         )
     }
 
+    /// Whether Disconnect has something to end. The phone's list can also give
+    /// up on a server that is offline, still connecting or asking to sign in.
+    fn can_disconnect(&self, url: &str, state: &str, cx: &App) -> bool {
+        self.current(url, cx) || crate::background_servers::find(url, cx).is_some() || self.is_home() && ends_on_phone(state)
+    }
+
     /// ServerCard.show_actions: a popup under ⋯, right-aligned to it, at most
     /// 300 wide: the state's action, Open in new window, Edit, Disconnect and
     /// Remove (danger).
@@ -4108,7 +4173,7 @@ impl Chooser {
         let width = (f32::from(window.viewport_size().width) - 24.).min(300.);
         let anchor = self.more[index].get();
         let at = point(anchor.right() - px(width), anchor.bottom());
-        let current = self.current(&entry.url, cx) || crate::background_servers::find(&entry.url, cx).is_some();
+        let current = self.can_disconnect(&entry.url, state, cx);
         let removable = self.saved.contains(&entry.url);
         let row = |id: &'static str, label: String, disabled: bool| {
             card_action(id, disabled)
@@ -4560,17 +4625,19 @@ impl Chooser {
         }
         for (index, (caption, placeholder)) in FIELDS.into_iter().enumerate() {
             let placeholder = if index == 2 && SSH_ENABLED { "ws://host:7183 or ssh://user@host" } else { placeholder };
+            let secret = index == 3 && !editor.revealed;
+            let hit = line_hit(&editor.fields[index].text, secret, &editor.scroll[index], &editor.bounds[index]);
             body = body.child(self.label(caption, cx)).child(
-                line_edit(
+                text_box::mouse(line_edit(
                     ("server-field", index),
                     &editor.fields[index],
                     self.label(placeholder, cx),
-                    index == 3 && !editor.revealed,
+                    secret,
                     editor.focus == Some(index),
                     &editor.scroll[index],
                     &editor.bounds[index],
                     window,
-                )
+                ), Typing::Server(index), Some(&editor.fields[index]), secret, hit, cx)
                 .when(index == 3, |field| {
                     field.child(eye("server-password-eye", editor.revealed, self.label(eye_tip(editor.revealed), cx)).on_mouse_down(
                         MouseButton::Left,
@@ -4588,11 +4655,8 @@ impl Chooser {
                     let field = editor.boxes[index].clone();
                     canvas(move |b, _, _| field.set(b), |_, _, _, _| {}).absolute().inset_0()
                 })
-                .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, _, cx| {
-                    if let Some(editor) = ui.editor.as_mut() {
-                        editor.focus = Some(index);
-                        editor.choosing = None;
-                    }
+                .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, window, cx| {
+                    ui.focus_text(&Typing::Server(index), window, cx);
                     cx.notify();
                 })),
             );
@@ -4841,7 +4905,9 @@ impl Render for Chooser {
         });
         let code = self.codes.front().map(|code| {
             let scale = crate::rename::chrome::fit_scale(window.viewport_size(), [460., 240.]);
-            let field = line_edit("server-code", &code.field, self.label("6-digit code from Telegram", cx), false, true, &code.scroll, &code.bounds, window)
+            let field = line_edit("server-code", &code.field, self.label("6-digit code from Telegram", cx), false, true, &code.scroll, &code.bounds, window);
+            let hit = line_hit(&code.field.text, false, &code.scroll, &code.bounds);
+            let field = text_box::mouse(field, Typing::Code(code.profile.url.clone()), Some(&code.field), false, hit, cx)
                 .w(px(300. * scale))
                 .max_w_full();
             self.dialog(
@@ -4907,7 +4973,7 @@ impl Chooser {
             .map(|_| Typing::SshAnswer(url))
     }
 
-    fn field(&mut self, target: &Typing) -> Option<&mut Field> {
+    fn field(&mut self, target: &Typing) -> Option<&mut TextBox> {
         match target {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Typing::DictationKey => self.home.as_mut()?.dictation.as_mut().map(|form| &mut form.key),
@@ -4918,7 +4984,7 @@ impl Chooser {
         }
     }
 
-    fn typed_field(&self, target: &Typing) -> Option<&Field> {
+    fn typed_field(&self, target: &Typing) -> Option<&TextBox> {
         match target {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             Typing::DictationKey => self.home.as_ref()?.dictation.as_ref().map(|form| &form.key),
@@ -4962,6 +5028,27 @@ impl Chooser {
             .size_full()
             .into_any_element(),
         )
+    }
+}
+
+impl TextHost for Chooser {
+    type Text = Typing;
+
+    fn text_box(&mut self, text: &Typing) -> Option<&mut TextBox> {
+        self.field(text)
+    }
+
+    fn focus_text(&mut self, text: &Typing, _: &mut Window, _: &mut Context<Self>) -> bool {
+        match text {
+            Typing::Server(index) => {
+                let Some(editor) = self.editor.as_mut() else { return false };
+                editor.focus = Some(*index);
+                editor.choosing = None;
+            }
+            Typing::SshAnswer(url) => self.ssh_focus = Some(url.clone()),
+            _ => {}
+        }
+        true
     }
 }
 
@@ -5038,23 +5125,10 @@ impl EntityInputHandler for Chooser {
         let Some(target) = self.typing_target() else {
             return;
         };
-        let is_code = matches!(target, Typing::Code(_));
         let Some(field) = self.field(&target) else {
             return;
         };
-        let address = matches!(target, Typing::Server(2)).then(|| field.text.clone());
         field.commit(range, text);
-        if is_code {
-            let trimmed: String = field.text.chars().take(6).collect();
-            if trimmed.len() != field.text.len() {
-                field.text = trimmed;
-                field.caret = field.caret.min(field.text.len());
-                field.anchor = field.anchor.min(field.text.len());
-            }
-        }
-        if let (Some(before), Some(editor)) = (address, &mut self.editor) {
-            editor.address_changed(&before);
-        }
         cx.notify();
     }
 
@@ -5072,11 +5146,7 @@ impl EntityInputHandler for Chooser {
         let Some(field) = self.field(&target) else {
             return;
         };
-        let address = matches!(target, Typing::Server(2)).then(|| field.text.clone());
         field.mark(range, text, selected);
-        if let (Some(before), Some(editor)) = (address, &mut self.editor) {
-            editor.address_changed(&before);
-        }
         cx.notify();
     }
 
@@ -5173,7 +5243,8 @@ mod tests {
     #[test]
     fn server_fields_request_the_keyboard_for_their_contents() {
         use super::Typing;
-        use gpui::TextInputKind::{Address, Password, Text};
+        use gpui::TextInputKind::{Address, Number, Password, Text};
+        assert_eq!(Typing::Code(String::new()).kind(), Number);
         assert_eq!(Typing::Server(0).kind(), Text);
         assert_eq!(Typing::Server(1).kind(), Text);
         assert_eq!(Typing::Server(2).kind(), Address);
@@ -5244,24 +5315,23 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_server_drops_the_password_and_invalidates_late_prefill() {
-        use super::{Editor, Field, Rc, ServerPassword};
+    fn changing_the_address_keeps_the_password_and_saves_it_again() {
+        use super::{Editor, ServerPassword, TextBox};
         let mut editor = Editor::default();
-        let pending = Rc::downgrade(&editor.prefill_request);
-        editor.fields[2] = Field::new("wss://one.example".into());
-        editor.fields[3] = Field::new("first".into());
-        editor.prefilled = Some(ServerPassword::new("first".into(), true));
-        editor.address_changed("wss://one.example");
-        assert!(pending.upgrade().is_some());
+        editor.editing = Some(serde_json::from_value(serde_json::json!({"name":"","url":"wss://one.example","remember":true})).unwrap());
+        // The remembered password may arrive after the address was edited.
+        editor.fields[2] = TextBox::new("wss://two.example".into());
+        editor.prefill("first".into());
         assert_eq!(editor.fields[3].text, "first");
-        editor.fields[2] = Field::new("wss://two.example".into());
-        editor.address_changed("wss://one.example");
-        assert!(pending.upgrade().is_none());
-        assert!(editor.prefilled.is_none());
-        assert!(editor.fields[3].text.is_empty());
-        editor.fields[3] = Field::new("replacement".into());
-        editor.address_changed("wss://two.example");
-        assert_eq!(editor.fields[3].text, "replacement");
+        editor.moved_to("wss://one.example");
+        assert!(ServerPassword::submitted(editor.prefilled.as_ref(), "first".into(), true).stored.get());
+        editor.moved_to("wss://two.example");
+        assert_eq!(editor.fields[3].text, "first");
+        assert!(!ServerPassword::submitted(editor.prefilled.as_ref(), "first".into(), true).stored.get());
+        // A late one never replaces what was typed.
+        editor.fields[3] = TextBox::new("typed".into());
+        editor.prefill("first".into());
+        assert_eq!(editor.fields[3].text, "typed");
     }
 
     #[test]
@@ -5451,6 +5521,16 @@ mod tests {
         assert_eq!(card_state("disconnected"), ("Connect", 0xa7a9b5));
         assert_eq!(stream_title("max_height", 0), "Auto");
         assert_eq!(stream_title("bitrate_kbps", 20000), "20 Mbps");
+    }
+
+    #[test]
+    fn the_phone_can_disconnect_every_server_that_is_not_at_rest() {
+        for state in ["connected", "offline", "connecting", "authenticating", "verification", "password"] {
+            assert!(super::ends_on_phone(state), "{state}");
+        }
+        for state in ["disconnected", "error"] {
+            assert!(!super::ends_on_phone(state), "{state}");
+        }
     }
 
     #[test]

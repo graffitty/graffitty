@@ -25,9 +25,13 @@ title and a combined zoom and pan. By hand on macOS, wait until the new tab has 
 and the camera and docks have settled. A combined 1.25× zoom and 28-point
 right, 16-point upward pan must keep the same canvas point under the moving
 midpoint. Click the painted
-split button. Double-click the new pane title twice. The first double-click
+split button. The view must stay where it was. Double-click the new pane title twice. The first double-click
 fits the pane or shows its 30% overview if the pane already fits. Check for
 an intermediate camera position and a return to Main on the second click.
+
+Run `uv run tests/gpui/e2e/run.py tabs-and-panes/split-keeps-view`. Zoom out, zoom
+in, pan, fit a pane and open the overview, then split by button and by shortcut.
+Scale and position must be the same before and after each split.
 
 On a Windows Precision Touchpad, put the cursor over an off-center workspace
 point. A stationary pinch should keep that point under the cursor. During the
@@ -372,6 +376,16 @@ notification history) selects like a terminal, and has no Copy button.
   extends the selection instead.
 - Selecting never scrolls the dialog away under the finger; dragging a desktop
   selection past an edge scrolls toward the pointer.
+
+### GE-13E — Text you can edit
+
+Boxes of several lines and the dictation draft, on a phone or tablet:
+
+- A hold selects the word, with a handle at each end. The pill offers Cut,
+  Copy, Paste and Select All; an empty box offers only Paste.
+- Dragging a handle moves that end, across lines too.
+- A tap places the caret and opens the keyboard. Typing closes the pill.
+- A handle that scrolls out of the box hides.
 
 ## GE-11 — Graffitty slow tap on a terminal
 

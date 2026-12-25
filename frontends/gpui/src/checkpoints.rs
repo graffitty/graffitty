@@ -1,9 +1,11 @@
-//! Sessions checkpoint commands use the CLI's history and restore through
-//! the session server (importer.rs).
-pub(super) mod native;
+//! Saving and restoring checkpoints: the menus, the dialog's requests, and a
+//! restore through the session server (importer.rs).
 mod machine;
+mod form;
 mod dialog;
-use machine::{Machine,SaveForm};
+mod preview;
+use form::Form;
+use machine::Machine;
 pub(super) mod configured;
 use graffitty_client_core::checkpoint as importer;
 #[cfg(test)]
@@ -35,19 +37,16 @@ pub(crate) fn finish() {
     BUSY.store(false, Ordering::SeqCst);
 }
 
-gpui::actions!(sessions, [Save, ManualHistory, AutoHistory]);
 
-#[derive(Clone, Debug, PartialEq, gpui::Action)]
-#[action(namespace = sessions, no_json)]
-pub(super) struct RestoreRecord {
-    pub tag: &'static str,
-    pub path: String,
-    pub descriptor: PathBuf,
+/// What a restore takes from the history.
+struct Record {
+    tag: &'static str,
+    path: String,
+    /// The chosen sessions' places in the checkpoint.
+    windows: Vec<u64>,
+    /// Their IDs, or none for every session.
+    sessions: Option<Vec<String>>,
 }
-
-const SAVE: &str = "Save checkpoint";
-const MANUAL: &str = "Resume manual checkpoint";
-const AUTO: &str = "Resume auto checkpoint";
 
 fn view_menu_availability(view_state: Option<&commands::ViewMenuState>) -> (bool, bool) {
     (
@@ -278,9 +277,7 @@ pub(super) fn install(choice: &str, cx: &App) {
                 MenuItem::separator(),
                 sessions_panel_item(),
                 MenuItem::separator(),
-                MenuItem::action(label(SAVE), Save),
-                native::submenu("manual", MANUAL, &label, cx),
-                native::submenu("auto", AUTO, &label, cx),
+                MenuItem::action(label("Checkpoints…"), commands::ShellCommand(Action::Checkpoints)),
             ],
         },
         // Phones, Linux and Windows draw it in the `⋯` main menu (`main_menu`).
@@ -357,7 +354,7 @@ fn native_menu_hints(menus: &[Menu], bindings: &commands::ShellBindings) -> serd
         for item in &menu.items {
             if let MenuItem::Action { name, action, .. } = item
                 && let Some(command) = main_menu::bindable_menu_action(action.as_ref())
-                && let Some(hint) = bindings.prefix_hint(command)
+                && let Some(hint) = bindings.menu_hint(command)
             {
                 hints[menu.name.as_ref()][name.as_ref()] = hint.into();
             }
@@ -366,103 +363,40 @@ fn native_menu_hints(menus: &[Menu], bindings: &commands::ShellBindings) -> serd
     hints
 }
 
-#[derive(Clone, PartialEq)]
-enum Choice {
-    Save,
-    History(&'static str),
-    /// One connected machine's history for this tag.
-    Machine(&'static str, PathBuf),
-    /// Restore this tag's checkpoint path on the machine with this descriptor.
-    Restore(&'static str, String, PathBuf),
-    /// Restore it although its sessions are still open.
-    RestoreAgain(&'static str, String, PathBuf),
-    /// Show this session of this server (`sessions_list` group).
-    Open(String, String),
-    Dismiss,
-    /// A disabled row.
-    Inert,
-}
-
-#[derive(Clone, PartialEq)]
-enum RowLabel {
-    Text(&'static str),
-    /// A name that is already localized, like a machine.
-    Name(String),
-    Record { age: String, counts: [u64; 4] },
-}
-
-impl RowLabel {
-    fn translated(&self, ui: &Desktop) -> String {
-        self.localized(|source| ui.label(source))
-    }
-
-    fn localized(&self, translate: impl Fn(&str) -> String) -> String {
-        match self {
-            Self::Text(source) => translate(source),
-            Self::Name(name) => name.clone(),
-            Self::Record { age, counts } => {
-                let mut label = translate("%s ago, %d sessions, %d tabs, %d panes, %d agents").replace("%s", age);
-                for count in counts { label = label.replacen("%d", &count.to_string(), 1); }
-                label
-            }
-        }
-    }
-}
-
-/// One row per connected machine, like the menu bar's machine submenu.
-/// A single machine opens its history directly.
-fn machine_rows(tag: &'static str, machines: Vec<(String, PathBuf)>) -> Option<Vec<(RowLabel, Choice)>> {
-    (machines.len() > 1).then(|| {
-        machines
-            .into_iter()
-            .map(|(name, descriptor)| (RowLabel::Name(name), Choice::Machine(tag, descriptor)))
-            .collect()
-    })
-}
-
-/// Each saved checkpoint's label, path and save time, newest first.
-fn history_rows(list: &Value) -> Vec<(RowLabel, String, i64)> {
-    let now = chrono::Utc::now().timestamp();
-    list.as_array().into_iter().flatten().filter_map(|e| {
-        let path = e["path"].as_str()?;
-        let seconds = (now - e["saved_at"].as_i64().unwrap_or(now)).max(0);
-        let minutes = seconds / 60;
-        let days = minutes / 1440;
-        let age = match minutes {
-            0 => "<1m".to_owned(),
-            1..60 => format!("{minutes}m"),
-            60..1440 => format!("{}h", minutes / 60),
-            _ if days < 14 => format!("{days}d"),
-            _ if days < 61 => format!("{}w", days / 7),
-            _ if days < 365 => format!("{}mo", days / 30),
-            _ => format!("{}y", days / 365),
-        };
-        let counts = ["windows", "tabs", "panes", "agents"].map(|key| e[key].as_u64().unwrap_or_default());
-        let label = RowLabel::Record { age, counts };
-        Some((label, path.to_owned(), now - seconds))
-    }).collect()
-}
-
-pub(super) struct List {
-    title: String,
-    /// Checkpoints.show_result's message, under the "Checkpoints" title.
-    body: Option<String>,
-    rows: Vec<(RowLabel, Choice)>,
-    selected: usize,
-}
-
 #[derive(Default)]
 pub(super) struct State {
-    pub menu: Option<List>,
-    save: Option<SaveForm>,
+    form: Option<Form>,
+    /// The checkpoint drawn beside the list: its session, tab and camera.
+    preview: preview::PreviewView,
     drag: dialog::Drag,
-    window: Option<WindowHandle<dialog::CheckpointWindow>>,
+    window: Option<WindowHandle<dialog::CheckpointDialog>>,
+    /// The dialog inside this window, on phones and when no window opens.
+    inline: Option<Entity<dialog::CheckpointDialog>>,
     opening: bool,
     embedded: bool,
-    pub(super) busy: bool,
+    /// Opened again while it may be behind the main window.
+    raise: bool,
+    busy: bool,
     generation: u64,
-    /// Last measured window viewport for responsive modal scaling.
-    viewport: Rc<std::cell::Cell<Option<Size<Pixels>>>>,
+}
+
+impl State {
+    pub(super) fn is_open(&self) -> bool {
+        self.form.is_some()
+    }
+
+    /// The name being typed.
+    pub(super) fn name_box(&mut self) -> Option<&mut crate::text_box::TextBox> {
+        self.form.as_mut().map(|form| &mut form.name)
+    }
+
+    /// A press on the name gives it the keyboard.
+    pub(super) fn focus_name(&mut self) -> bool {
+        let Some(form) = self.form.as_mut().filter(|_| !self.busy) else { return false };
+        form.expanded = false;
+        form.focus = form::Focus::Name;
+        true
+    }
 }
 
 /// Checkpoints._complete: a failed CLI reports stderr, or stdout when
@@ -619,17 +553,6 @@ fn verified_link<T>(verified: &async_channel::Receiver<T>, cancelled: &async_cha
     }
 }
 
-/// A palette row restores on the server of the window it was typed in,
-/// and only while that window is connected to the server that listed it.
-/// Otherwise a stale row would reach This Computer (always listed on
-/// desktop) or another window of the same server.
-fn palette_record(tag: &'static str, path: String, listed_on: Option<&Path>, window_server: &Path, lost: bool) -> Option<RestoreRecord> {
-    if lost || listed_on.is_some_and(|listed| listed != window_server) {
-        return None;
-    }
-    Some(RestoreRecord { tag, path, descriptor: window_server.to_path_buf() })
-}
-
 /// After a failed restore: whether its server still counts as connected.
 /// The window that ran it lost that server: not connected, even though
 /// desktop always lists This Computer.
@@ -659,11 +582,13 @@ fn outdated_server(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.to_string() == "Session is not in this workspace")
 }
 
-/// The first open session that a restore of the checkpoint at `path` made.
-fn restored_from(sessions: &Value, path: &str) -> Option<String> {
+/// The first open session that an earlier restore made from one of the
+/// checkpoint's `windows`.
+fn restored_from(sessions: &Value, path: &str, windows: &[u64]) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
     sessions.as_array()?.iter()
         .filter(|session| session["origin"]["checkpoint"] == name)
+        .filter(|session| session["origin"]["window"].as_u64().is_some_and(|window| windows.contains(&window)))
         .min_by_key(|session| session["origin"]["window"].as_u64())
         .and_then(|session| session["id"].as_str().map(str::to_owned))
 }
@@ -1031,160 +956,6 @@ impl Desktop {
         }
     }
 
-    fn checkpoint_list(
-        &mut self,
-        title: &str,
-        rows: Vec<(RowLabel, Choice)>,
-        cx: &mut Context<Self>,
-    ) {
-        self.checkpoints.save = None;
-        self.checkpoints.drag = Default::default();
-        self.checkpoints.generation += 1;
-        self.checkpoints.menu = Some(List {
-            title: title.to_owned(),
-            body: None,
-            rows,
-            selected: 0,
-        });
-        cx.notify();
-    }
-
-    pub(super) fn checkpoint_menu(&mut self, cx: &mut Context<Self>) {
-        let rows = [
-            (SAVE, Choice::Save),
-            (MANUAL, Choice::History("manual")),
-            (AUTO, Choice::History("auto")),
-        ]
-        .into_iter()
-        .map(|(label, c)| (RowLabel::Text(label), c))
-        .collect();
-        self.checkpoint_list("Sessions", rows, cx);
-    }
-
-    /// Checkpoints.show_result: an AcceptDialog titled "Checkpoints".
-    fn checkpoint_message(&mut self, message: &str, cx: &mut Context<Self>) {
-        self.checkpoint_list("Checkpoints", vec![(RowLabel::Text("OK"), Choice::Dismiss)], cx);
-        if let Some(menu) = &mut self.checkpoints.menu {
-            menu.body = Some(message.to_owned());
-        }
-    }
-
-    /// Connected machines first (no This Computer on phones), then the chosen one's history.
-    pub(super) fn checkpoint_history(&mut self, tag: &'static str, cx: &mut Context<Self>) {
-        let title = if tag == "manual" { MANUAL } else { AUTO };
-        let machines: Vec<_> = Machine::all(Some(self), cx)
-            .into_iter()
-            .map(|m| {
-                let name = if m.local { self.label("This Computer") } else { m.label };
-                (name, m.descriptor)
-            })
-            .collect();
-        let descriptor = machines
-            .first()
-            .map(|(_, descriptor)| descriptor.clone())
-            .unwrap_or_else(|| self.connection.descriptor.clone());
-        match machine_rows(tag, machines) {
-            Some(rows) => self.checkpoint_list(title, rows, cx),
-            None => self.checkpoint_machine_history(tag, descriptor, cx),
-        }
-    }
-
-    fn checkpoint_machine_history(&mut self, tag: &'static str, descriptor: PathBuf, cx: &mut Context<Self>) {
-        let title = if tag == "manual" { MANUAL } else { AUTO };
-        self.checkpoint_list(title, Vec::new(), cx);
-        let generation = self.checkpoints.generation;
-        let machine = Machine::all(Some(self), cx)
-            .into_iter()
-            .find(|m| m.descriptor == descriptor);
-        cx.spawn(async move |ui, cx| {
-            let result = match machine {
-                Some(m) if m.local => {
-                    let descriptor = descriptor.clone();
-                    cx.background_spawn(async move {
-                        cli(&descriptor, &["checkpoint", "list", "--tag", tag])
-                    })
-                    .await
-                }
-                Some(m) => m
-                    .request(json!({"type":"checkpoint_info","history_only":true}), cx)
-                    .await
-                    .map(|info| info[tag].clone()),
-                None => Err(anyhow::anyhow!("Session connection closed")),
-            };
-            let _ = ui.update(cx, |ui, cx| {
-                if ui.checkpoints.generation != generation || ui.checkpoints.menu.is_none() {
-                    return;
-                }
-                match result {
-                    Ok(list) => {
-                        let rows = history_rows(&list)
-                            .into_iter()
-                            .map(|(label, path, _)| (label, Choice::Restore(tag, path, descriptor.clone())))
-                            .collect::<Vec<_>>();
-                        if rows.is_empty() {
-                            ui.checkpoint_list(
-                                title,
-                                vec![(RowLabel::Text("No checkpoints"), Choice::Inert)],
-                                cx,
-                            )
-                        } else {
-                            ui.checkpoint_list(title, rows, cx)
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("Checkpoint history: {error:#}");
-                        ui.checkpoint_message(if outdated_server(&error) { OUTDATED_SERVER } else { "History unavailable" }, cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn checkpoint_choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(choice) = self
-            .checkpoints
-            .menu
-            .as_ref()
-            .and_then(|m| m.rows.get(index))
-            .map(|(_, choice)| choice.clone())
-        else {
-            return;
-        };
-        // Save and History replace the contents of the existing window.
-        if matches!(choice, Choice::Dismiss | Choice::Restore(..) | Choice::RestoreAgain(..) | Choice::Open(..)) {
-            self.close_checkpoints(cx);
-        }
-        match choice {
-            Choice::Save => self.checkpoint_save(cx),
-            Choice::Inert => {}
-            Choice::History(tag) => self.checkpoint_history(tag, cx),
-            Choice::Machine(tag, descriptor) => self.checkpoint_machine_history(tag, descriptor, cx),
-            Choice::Dismiss => {}
-            Choice::Restore(tag, path, descriptor) => self.restore_record(&RestoreRecord { tag, path, descriptor }, cx),
-            Choice::RestoreAgain(tag, path, descriptor) => self.restore_unless_open(&RestoreRecord { tag, path, descriptor }, false, cx),
-            Choice::Open(server, session) => self.open_session_here(server, session, cx),
-        }
-        cx.notify();
-    }
-
-    /// The palette's restore, on this window's own server as the command
-    /// line (`Checkpoints.history_connection`): the one its rows came
-    /// from (`native::saved_on`, `listed_on`). A lost or changed server
-    /// reports the disconnection, never restoring elsewhere.
-    pub(super) fn restore_checkpoint(
-        &mut self,
-        tag: &'static str,
-        path: String,
-        listed_on: Option<&Path>,
-        cx: &mut Context<Self>,
-    ) {
-        match palette_record(tag, path, listed_on, &self.connection.descriptor, self.messages.server_lost()) {
-            Some(record) => self.restore_record(&record, cx),
-            None => self.checkpoint_message("Session connection closed", cx),
-        }
-    }
-
     /// Shows a session in this window, as its Sessions panel row does.
     pub(super) fn open_session_here(&mut self, server: String, session: String, cx: &mut Context<Self>) {
         let Some(window) = self.host_window.downcast::<Desktop>() else { return };
@@ -1197,137 +968,15 @@ impl Desktop {
         });
     }
 
-    /// Restores in the background and keeps what this window shows. Asks
-    /// first when sessions of the same checkpoint are still open.
-    pub(super) fn restore_record(&mut self, record: &RestoreRecord, cx: &mut Context<Self>) {
-        self.restore_unless_open(record, true, cx);
-    }
-
-    fn restore_unless_open(&mut self, record: &RestoreRecord, ask: bool, cx: &mut Context<Self>) {
-        let Some(machine) = Machine::all(Some(self), cx)
-            .into_iter()
-            .find(|m| m.descriptor == record.descriptor)
-        else {
-            return self.checkpoint_message("Session connection closed", cx);
-        };
-        if !try_begin() {
-            return;
+    /// The Sessions panel's group for `machine`.
+    fn checkpoint_group(&self, machine: &Machine, cx: &App) -> Option<String> {
+        if machine.local {
+            return Some(graffitty_client_core::sessions_list::LOCAL.to_owned());
         }
-        self.checkpoints.busy = true;
-        let RestoreRecord {
-            tag,
-            path,
-            descriptor,
-        } = record.clone();
-        let server = descriptor.clone();
-        let group = if machine.local { Some(graffitty_client_core::sessions_list::LOCAL.to_owned()) } else {
-            let owner = machine.desktop(cx);
-            owner.as_ref().and_then(|owner| owner.try_read(cx)).or(Some(&*self))
-                .filter(|owner| owner.connection.descriptor == descriptor)
-                .map(|owner| owner.session_group().to_owned())
-        };
-        cx.spawn(async move |ui, cx| {
-            if ask {
-                let sessions = if machine.local {
-                    let descriptor = descriptor.clone();
-                    cx.background_spawn(async move { cli(&descriptor, &["session", "list", "--json"]).unwrap_or_default() }).await
-                } else {
-                    let own = ui.read_with(cx, |ui, _| (ui.connection.descriptor == descriptor).then(|| ui.sessions.clone())).ok().flatten();
-                    own.or_else(|| cx.update(|cx| Some(machine.desktop(cx)?.read(cx).sessions.clone()))).unwrap_or_default()
-                };
-                if let (Some(group), Some(session)) = (&group, restored_from(&sessions, &path)) {
-                    finish();
-                    let _ = ui.update(cx, |ui, cx| {
-                        ui.checkpoints.busy = false;
-                        ui.checkpoint_list("Checkpoints", vec![
-                            (RowLabel::Text("Open the existing session"), Choice::Open(group.clone(), session)),
-                            (RowLabel::Text("Restore another copy"), Choice::RestoreAgain(tag, path, descriptor)),
-                        ], cx);
-                        if let Some(menu) = &mut ui.checkpoints.menu {
-                            menu.body = Some("Sessions from this checkpoint are already open.".into());
-                        }
-                    });
-                    return;
-                }
-            }
-            let result: Result<Value> = async {
-                if machine.local {
-                    return cx
-                        .background_spawn(async move {
-                            cli(
-                                &descriptor,
-                                &["checkpoint", "restore", "--tag", tag, "--checkpoint", &path],
-                            )
-                        })
-                        .await;
-                }
-                let handle = machine.handle.context("Session connection closed")?;
-                // A closed host window is the server going away.
-                let target = cx.update(|cx| {
-                    let owner = machine.desktop(cx)?;
-                    let owner = owner.read(cx);
-                    Some(servers::restore_target(
-                        owner.remote_url.as_deref(),
-                        owner.remote_password.as_deref(),
-                        owner.ssh_sign_in.as_ref(),
-                    ))
-                }).context("Session connection closed")??;
-                let url = target.profile.clone();
-                let mut reply = machine
-                    .request(
-                        json!({"type":"checkpoint_restore","tag":tag,"path":path}),
-                        cx,
-                    )
-                    .await?;
-                let document = reply["document"].take();
-                ensure!(
-                    document["windows"].is_array(),
-                    "Missing prepared checkpoint"
-                );
-                let (send, challenges) = async_channel::bounded::<RestoreChallenge>(1);
-                let task = cx.background_spawn(async move {
-                    restore_remote(target, send, document)
-                });
-                // A window that closed takes the dropped reply with it: the
-                // worker fails that code, and the restore stays busy until
-                // the worker has finished.
-                let mut closed = None;
-                while let Ok(RestoreChallenge { pending, reply, cancel }) = challenges.recv().await {
-                    let shown = handle.update(cx, |owner, _, cx| {
-                        owner.verify_restore_link(url.clone(), pending, reply, cancel, cx)
-                    });
-                    match shown {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => { closed = Some(error); break; }
-                        Err(error) => { closed = Some(error.context("Session connection closed")); break; }
-                    }
-                }
-                drop(challenges);
-                let outcome = task.await;
-                closed.map_or(outcome, Err)
-            }
-            .await;
-            finish();
-            let _ = ui.update(cx, |ui, cx| {
-                ui.checkpoints.busy = false;
-                if let (Ok(receipt), Some(group)) = (&result, &group) {
-                    ui.restored_notice(group, &receipt["sessions"], cx);
-                }
-                // The user's Cancel before anything was imported closes quietly.
-                if let Err(error) = result
-                    && !is_cancelled(&error)
-                {
-                    eprintln!("Checkpoint restore: {error:#}");
-                    native::invalidate(cx);
-                    let listed = Machine::all(Some(ui), cx).iter().any(|m| m.descriptor == server);
-                    let connected = still_connected(ui.messages.server_lost(), &ui.connection.descriptor, &server, listed);
-                    ui.checkpoint_message(restore_failure(&error, connected), cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        let owner = machine.desktop(cx);
+        owner.as_ref().and_then(|owner| owner.try_read(cx)).or(Some(self))
+            .filter(|owner| owner.connection.descriptor == machine.descriptor)
+            .map(|owner| owner.session_group().to_owned())
     }
 
     /// This window's part of Checkpoints._capture_windows: its tabs, active
@@ -1356,48 +1005,70 @@ impl Desktop {
             "navigation": navigation,
         }), &self.world.selection_path()), self.tab))
     }
+}
 
-    pub(super) fn checkpoint_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
-        if let Some(form)=self.checkpoints.save.as_ref(){
-            match k.key.as_str(){
-                "escape" | "enter" if form.expanded => {
-                    if let Some(form) = self.checkpoints.save.as_mut() {
-                        form.expanded = false;
-                    }
-                    cx.notify();
+/// An open session that an earlier restore made from the chosen ones.
+async fn open_copy(ui: &WeakEntity<Desktop>, machine: &Machine, record: &Record, cx: &mut gpui::AsyncApp) -> Option<String> {
+    let sessions = if machine.local {
+        let descriptor = machine.descriptor.clone();
+        cx.background_spawn(async move { cli(&descriptor, &["session", "list", "--json"]).unwrap_or_default() }).await
+    } else {
+        let own = ui.read_with(cx, |ui, _| (ui.connection.descriptor == machine.descriptor).then(|| ui.sessions.clone())).ok().flatten();
+        own.or_else(|| cx.update(|cx| Some(machine.desktop(cx)?.read(cx).sessions.clone()))).unwrap_or_default()
+    };
+    restored_from(&sessions, &record.path, &record.windows)
+}
+
+/// Restores `record` on `machine`: this computer through the CLI, another
+/// with new sign-ins to its server.
+async fn run_restore(machine: Machine, record: Record, cx: &mut gpui::AsyncApp) -> Result<Value> {
+    let Record { tag, path, sessions, .. } = record;
+    if machine.local {
+        return cx
+            .background_spawn(async move {
+                let mut args = vec!["checkpoint", "restore", "--tag", tag, "--checkpoint", &path];
+                for session in sessions.iter().flatten() {
+                    args.extend(["--session", session]);
                 }
-                "escape"=>self.close_checkpoints(cx),
-                "enter"=>self.submit_checkpoint(cx),
-                "up"|"down" if !self.checkpoints.busy=>{
-                    let len=form.machines.len();
-                    let next=(form.selected+if k.key=="up"{len-1}else{1})%len;
-                    if next!=form.selected{self.select_checkpoint_machine(next,cx);}
-                }
-                _=>{}
-            }
-            return;
-        }
-        let Some(menu) = &mut self.checkpoints.menu else {
-            return;
-        };
-        match k.key.as_str() {
-            "escape" => self.close_checkpoints(cx),
-            "down" | "tab" if !menu.rows.is_empty() => {
-                menu.selected = (menu.selected + 1) % menu.rows.len()
-            }
-            "up" if !menu.rows.is_empty() => {
-                menu.selected = (menu.selected + menu.rows.len() - 1) % menu.rows.len()
-            }
-            "enter" | "space" => {
-                let i = menu.selected;
-                self.checkpoint_choose(i, cx);
-            }
-            _ => {}
-        }
-        cx.notify();
+                cli(&machine.descriptor, &args)
+            })
+            .await;
     }
-
-
+    let handle = machine.handle.context("Session connection closed")?;
+    // A closed host window is the server going away.
+    let target = cx.update(|cx| {
+        let owner = machine.desktop(cx)?;
+        let owner = owner.read(cx);
+        Some(servers::restore_target(
+            owner.remote_url.as_deref(),
+            owner.remote_password.as_deref(),
+            owner.ssh_sign_in.as_ref(),
+        ))
+    }).context("Session connection closed")??;
+    let url = target.profile.clone();
+    let mut request = json!({"type": "checkpoint_restore", "tag": tag, "path": path});
+    if let Some(sessions) = sessions {
+        request["sessions"] = json!(sessions);
+    }
+    let mut reply = machine.request(request, cx).await?;
+    let document = reply["document"].take();
+    ensure!(document["windows"].is_array(), "Missing prepared checkpoint");
+    let (send, challenges) = async_channel::bounded::<RestoreChallenge>(1);
+    let task = cx.background_spawn(async move { restore_remote(target, send, document) });
+    // A window that closed takes the dropped reply with it: the worker fails
+    // that code, and the restore stays busy until the worker has finished.
+    let mut closed = None;
+    while let Ok(RestoreChallenge { pending, reply, cancel }) = challenges.recv().await {
+        let shown = handle.update(cx, |owner, _, cx| owner.verify_restore_link(url.clone(), pending, reply, cancel, cx));
+        match shown {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => { closed = Some(error); break; }
+            Err(error) => { closed = Some(error.context("Session connection closed")); break; }
+        }
+    }
+    drop(challenges);
+    let outcome = task.await;
+    closed.map_or(outcome, Err)
 }
 
 #[cfg(test)]
@@ -1417,9 +1088,12 @@ mod tests {
             {"id": "$5", "origin": {"checkpoint": "checkpoint-2.json", "window": 1}},
             {"id": "$4", "origin": {"checkpoint": "checkpoint-2.json", "window": 0}},
         ]);
-        assert_eq!(super::restored_from(&sessions, "/a/checkpoint-2.json").as_deref(), Some("$4"));
-        assert_eq!(super::restored_from(&sessions, "/a/checkpoint-1.json"), None);
-        assert_eq!(super::restored_from(&Value::Null, "/a/checkpoint-2.json"), None);
+        let from = |path, windows: &[u64]| super::restored_from(&sessions, path, windows);
+        assert_eq!(from("/a/checkpoint-2.json", &[0, 1]).as_deref(), Some("$4"));
+        assert_eq!(from("/a/checkpoint-2.json", &[1]).as_deref(), Some("$5"));
+        assert_eq!(from("/a/checkpoint-2.json", &[2]), None, "that session is not open");
+        assert_eq!(from("/a/checkpoint-1.json", &[0, 1]), None);
+        assert_eq!(super::restored_from(&Value::Null, "/a/checkpoint-2.json", &[0]), None);
     }
 
     #[test]
@@ -1515,7 +1189,6 @@ mod tests {
         assert_eq!(error.to_string(), "Wrong password");
         assert!(restore_outcome(json!({"ok": true, "sessions": ["1"]}), false).is_ok());
     }
-    use std::path::PathBuf;
 
     /// t72 A1: the first saved window's per-tab camera reaches the restored
     /// tabs through the receipt; other windows, tabs without navigation and
@@ -1540,25 +1213,6 @@ mod tests {
         );
         assert_eq!(saved_navigation(&Value::Null, &receipt), SavedNavigation::default(), "no document");
         assert_eq!(saved_navigation(&document, &json!({"ok": true})), SavedNavigation::default(), "no tab map");
-    }
-
-    /// UI-21 step 5: the remote machine disconnects while its restore runs
-    /// (or between the pick and the request). The dialog names the
-    /// disconnection; a server that refused while connected stays a failure.
-    /// UI-21: a remote window's palette restore runs on that server, never
-    /// This Computer.
-    #[test]
-    fn a_palette_restore_targets_the_windows_own_server() {
-        use super::palette_record;
-        use std::path::Path;
-        let remote = Path::new("/remote");
-        let record = palette_record("auto", "/remote/a1.json".into(), Some(remote), remote, false).unwrap();
-        assert_eq!((record.tag, record.path.as_str()), ("auto", "/remote/a1.json"));
-        assert_eq!(record.descriptor, PathBuf::from("/remote"));
-        assert!(palette_record("auto", "a".into(), None, remote, false).is_some(), "the newest-checkpoint row");
-        // t72 r54 #1/#3: a lost window, or a row another server listed, restores nowhere.
-        assert!(palette_record("auto", "a".into(), Some(remote), remote, true).is_none(), "the window lost its server");
-        assert!(palette_record("auto", "a".into(), Some(Path::new("/local")), remote, false).is_none(), "listed elsewhere");
     }
 
     /// t72 r54 #2: a desktop window that lost This Computer still finds it
@@ -1591,21 +1245,6 @@ mod tests {
         let mention = anyhow::anyhow!("Session connection closed early by peer");
         assert_eq!(restore_failure(&mention, true), "Checkpoint restore failed");
         assert_ne!(graffitty_client_core::localization::text("ko", CLOSED), CLOSED, "translated");
-    }
-
-    #[test]
-    fn restore_lists_each_connected_machine_and_opens_a_lone_one_directly() {
-        use super::{Choice, RowLabel, machine_rows};
-        let lone = vec![("Studio".to_owned(), PathBuf::from("/a"))];
-        assert!(machine_rows("manual", lone).is_none());
-        let rows = machine_rows("auto", vec![
-            ("This Computer".to_owned(), PathBuf::from("/a")),
-            ("Studio".to_owned(), PathBuf::from("/b")),
-        ]).unwrap();
-        let labels: Vec<_> = rows.iter().map(|(label, _)| label.localized(|s| s.to_owned())).collect();
-        assert_eq!(labels, ["This Computer", "Studio"]);
-        assert!(rows[1].1 == Choice::Machine("auto", PathBuf::from("/b")));
-        assert!(matches!(rows[0].0, RowLabel::Name(_)));
     }
 
     /// The server refuses a whole `checkpoint_save` over one bad shown
@@ -1911,100 +1550,6 @@ mod tests {
             world_table: None,
         };
         assert_eq!(view_menu_availability(Some(&state)), (false, false));
-    }
-
-    #[test]
-    fn history_rows_preserve_multi_window_counts_and_menu_labels() {
-        use super::{AUTO, MANUAL, RowLabel, SAVE, SavedNavigation, history_rows, saved_navigation};
-        assert_eq!(
-            [SAVE, MANUAL, AUTO],
-            [
-                "Save checkpoint",
-                "Resume manual checkpoint",
-                "Resume auto checkpoint",
-            ]
-        );
-        for source in [SAVE, MANUAL, AUTO] {
-            let ko = graffitty_client_core::localization::text("ko", source);
-            assert!(!ko.is_empty() && ko != source, "untranslated {source}");
-        }
-
-        let now = chrono::Utc::now().timestamp();
-        let rows = history_rows(&json!([
-            {"path": "/history/three.json", "saved_at": now, "windows": 3, "tabs": 4, "panes": 6, "agents": 2},
-            {"saved_at": now},
-            {"path": "/history/older.json", "saved_at": now - 7200, "windows": 1, "tabs": 1, "panes": 1, "agents": 0},
-        ]));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].1, "/history/three.json");
-        assert_eq!(rows[1].1, "/history/older.json");
-        assert!(matches!(
-            &rows[0].0,
-            RowLabel::Record { age, counts } if age == "<1m" && *counts == [3, 4, 6, 2]
-        ));
-        assert_eq!(
-            rows[0].0.localized(|s| s.to_owned()),
-            "<1m ago, 3 sessions, 4 tabs, 6 panes, 2 agents"
-        );
-        assert_eq!(
-            rows[1].0.localized(|s| s.to_owned()),
-            "2h ago, 1 sessions, 1 tabs, 1 panes, 0 agents"
-        );
-
-        let camera = json!({
-            "overview": true,
-            "pan_only": false,
-            "center": [460.0, 340.0],
-            "zoom": 0.8,
-        });
-        let document = json!({
-            "windows": [
-                {"tabs": [{"id": 1, "navigation": camera.clone()}]},
-                {"tabs": [{"id": 2, "navigation": {"overview": true, "pan_only": false, "center": [10.0, 20.0], "zoom": 1.2}}]},
-            ]
-        });
-        let receipt = json!({"ok": true, "sessions": ["$1", "$2"], "tabs": {"1": 41, "2": 42}});
-        assert_eq!(
-            saved_navigation(&document, &receipt),
-            SavedNavigation(vec![(41, camera)])
-        );
-    }
-
-    #[test]
-    fn history_rows_formats_all_age_buckets_and_drops_pathless_entries() {
-        use super::{RowLabel, history_rows};
-        let now = chrono::Utc::now().timestamp();
-        let rows = history_rows(&json!([
-            {"path": "/h/future.json", "saved_at": now + 60, "windows": 1, "tabs": 1, "panes": 1},
-            {"path": "/h/minute.json", "saved_at": now - 90, "windows": 1, "tabs": 2, "panes": 3},
-            {"saved_at": now - 90, "windows": 1, "tabs": 1, "panes": 1},
-            {"path": "/h/days.json", "saved_at": now - 3 * 86400 - 300, "windows": 1, "tabs": 1, "panes": 2, "agents": 1},
-            {"path": "/h/weeks.json", "saved_at": now - 52 * 86400 - 300, "windows": 4, "tabs": 20, "panes": 20, "agents": 7},
-            {"path": "/h/months.json", "saved_at": now - 90 * 86400 - 300, "windows": 2, "tabs": 5, "panes": 8, "agents": 2},
-            {"path": "/h/years.json", "saved_at": now - 400 * 86400 - 300, "windows": 2, "tabs": 9, "panes": 9},
-        ]));
-        assert_eq!(rows.len(), 6);
-        let ages: Vec<&str> = rows
-            .iter()
-            .map(|(label, _, _)| match label {
-                RowLabel::Record { age, .. } => age.as_str(),
-                _ => panic!("expected record row"),
-            })
-            .collect();
-        assert_eq!(ages, ["<1m", "1m", "3d", "7w", "3mo", "1y"]);
-        assert_eq!(
-            rows[1].0.localized(|s| s.to_owned()),
-            "1m ago, 1 sessions, 2 tabs, 3 panes, 0 agents"
-        );
-        assert_eq!(
-            rows[3].0.localized(|s| s.to_owned()),
-            "7w ago, 4 sessions, 20 tabs, 20 panes, 7 agents"
-        );
-        assert_eq!(
-            rows[5].0.localized(|s| s.to_owned()),
-            "1y ago, 2 sessions, 9 tabs, 9 panes, 0 agents"
-        );
-        assert!(history_rows(&Value::Null).is_empty());
     }
 
     #[test]

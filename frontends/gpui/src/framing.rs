@@ -1722,8 +1722,10 @@ use graffitty_workspace_core::motion::SlideClock;
 enum Reflow {
     /// The view on screen stays until the claim's reflow is in.
     Held(super::fit_reflow::Hold),
-    /// The reflowed workspace, stretched per axis by this factor at the start.
-    Stretch([f32; 2]),
+    /// The held image fades out over the reflowed workspace.
+    Fading(super::fit_reflow::Fading),
+    /// The reflow left the main area as it was: nothing to fade.
+    Unchanged,
 }
 
 /// Start every fit from the opacity actually displayed, including a reversed fit.
@@ -1750,11 +1752,19 @@ impl IndicatorFade {
     }
 }
 
+/// The fit's clock: the wall clock, which the E2E build can slow down.
+pub(super) fn fit_instant() -> std::time::Instant {
+    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    return crate::e2e::animation_now();
+    #[cfg(not(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e")))]
+    std::time::Instant::now()
+}
+
 impl FitMotion {
     pub(super) fn new(start: (f32, f32, f32)) -> Self {
         Self {
             start,
-            began: std::time::Instant::now(),
+            began: fit_instant(),
             reflow: None,
             clock: SlideClock::new(0.),
             #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
@@ -1786,21 +1796,27 @@ impl FitMotion {
     }
 
     /// Ends the hold: the camera animates from now over the reflowed `area`.
-    pub(super) fn release(&mut self, area: [f32; 4]) {
+    /// `rect`: where a pane now is.
+    pub(super) fn release(&mut self, area: [f32; 4], rect: impl Fn(&str) -> Option<[f32; 4]>) {
         let Some(Reflow::Held(hold)) = &self.reflow else { return };
-        let (start, factor) = super::fit_reflow::reflowed_start(self.start, hold.area, area);
-        self.start = start;
-        self.began = std::time::Instant::now();
+        let reflow = if hold.area == area {
+            Reflow::Unchanged
+        } else {
+            let (start, fading) = super::fit_reflow::Fading::new(hold, self.start, area, rect);
+            self.start = start;
+            Reflow::Fading(fading)
+        };
+        self.began = fit_instant();
         self.clock = SlideClock::new(0.);
         #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
         self.ticks.clear();
-        self.reflow = Some(Reflow::Stretch(factor));
+        self.reflow = Some(reflow);
     }
 
-    /// The stretch at the animation's start, once released.
-    pub(super) fn stretch(&self) -> Option<[f32; 2]> {
-        match self.reflow {
-            Some(Reflow::Stretch(factor)) if factor != [1., 1.] => Some(factor),
+    /// The held image to fade out, once released.
+    pub(super) fn fading(&self) -> Option<&super::fit_reflow::Fading> {
+        match &self.reflow {
+            Some(Reflow::Fading(fading)) => Some(fading),
             _ => None,
         }
     }
@@ -2306,7 +2322,7 @@ impl Desktop {
         }
         // Landing on Main View with a new area for this window holds first.
         let reflows = self.host_window == win.window_handle() && self.main_area_claim(win, cx).is_some();
-        self.fit_motion = Some(if reflows { FitMotion::held(start, area) } else { FitMotion::new(start) });
+        self.fit_motion = Some(if reflows { self.held_fit(tab, start, area) } else { FitMotion::new(start) });
         Ok(())
     }
 
@@ -3721,6 +3737,33 @@ impl Desktop {
         }
     }
 
+    /// A new tile shrinks the others, but the view stays where the user left
+    /// it. Only a view fitted to a pane would follow that pane's new size, so
+    /// it becomes a plain view of the same place. Call it before the new
+    /// layout is adopted; [`Self::apply_split_view`] finishes next frame.
+    pub(super) fn keep_view_through_split(&mut self, tab: u64) {
+        if self.frames_main() {
+            // Typing just before the split would zoom out to its narrower pane.
+            self.adaptive = Default::default();
+        }
+        if !matches!(self.framing, FrameMode::Pane(_) | FrameMode::PaneOverview(_)) {
+            return;
+        }
+        if self.frames_main() {
+            self.framing = FrameMode::Main;
+            return;
+        }
+        self.split_view = self.resize_anchor.filter(|anchor| anchor.2 == tab).map(|anchor| (tab, anchor.4));
+    }
+
+    pub(super) fn apply_split_view(&mut self, win: &Window) {
+        if win.window_handle() != self.host_window { return; }
+        let Some((tab, view)) = self.split_view.take().filter(|(tab, _)| self.tab == Some(*tab)) else { return };
+        if let Some(area) = self.tab_area(tab) {
+            self.keep_view(win, area, view);
+        }
+    }
+
     /// Main framing navigated to show `view` exactly.
     pub(super) fn keep_view(&mut self, win: &Window, area: [f32; 4], view: (f32, f32, f32)) {
         self.take_over_dock_slide(win);
@@ -4040,6 +4083,11 @@ impl Desktop {
         win: &Window,
         cx: &mut Context<Self>,
     ) {
+        // The workspace stays still behind the checkpoint dialog.
+        if self.checkpoint_embedded() {
+            self.pinch_checkpoint_preview(factor, at, delta, began, cx);
+            return;
+        }
         if self.switching_camera()
             || !factor.is_finite()
             || factor <= 0.
@@ -4863,7 +4911,7 @@ mod wheel_tests {
             assert_eq!(motion.progress(), 0., "held at {ms} ms");
             assert!(!motion.finished());
         }
-        motion.release(area);
+        motion.release(area, |_| None);
         assert_eq!(motion.progress(), 0., "released: the animation starts here");
         motion.tick(motion.began() + Duration::from_millis(30));
         assert!((motion.progress() - 0.030 / super::inspection::SECONDS).abs() < 1e-4, "from the release: {}", motion.progress());
@@ -8685,12 +8733,10 @@ mod animate_pane_fit_keyboard_tests {
         assert_eq!(held, wide);
         let mut motion = FitMotion::held(start, held);
         assert_eq!(motion.held_area(), Some(wide));
-        motion.release(square);
+        motion.release(square, |_| None);
         assert_eq!(motion.held_area(), None);
-        let (scale, _, _) = motion.start();
-        let [sx, sy] = motion.stretch().unwrap();
-        assert!((scale * square[2] * sx - start.0 * wide[2]).abs() < 0.001);
-        assert!((scale * square[3] * sy - start.0 * wide[3]).abs() < 0.001);
+        assert_eq!(motion.start().0, start.0);
+        assert!(motion.fading().is_some());
 
         // Falls back to the live tab area when no matching paint exists yet.
         assert_eq!(fit_hold_area(1, square, None, wide), square);

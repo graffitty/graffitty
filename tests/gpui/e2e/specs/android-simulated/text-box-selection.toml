@@ -1,0 +1,4 @@
+name = "text-box-selection"
+goal = "Select, copy, cut and replace text in a box of several lines with a hold, handles and the pill."
+instructions = "text-box-selection.md"
+record_client = true

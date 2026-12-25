@@ -1,0 +1,4 @@
+name = "android-usb-mouse"
+goal = "Hover, click, drag and scroll with a mouse that Android itself reports."
+instructions = "android-usb-mouse.md"
+runtime = "android"

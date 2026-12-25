@@ -7,6 +7,7 @@ pub mod adaptive_projection;
 #[cfg(test)]
 mod flat_camera_parity_tests;
 pub mod camera_motion;
+pub mod checkpoint_camera;
 pub mod color;
 pub mod depth_blur;
 pub mod dock_layout;
@@ -30,6 +31,7 @@ pub mod world_follow;
 pub use pose::Pose;
 
 pub mod edge_pan;
+pub mod fit_reflow;
 pub mod inspection;
 pub mod navigation;
 pub mod main_detent;

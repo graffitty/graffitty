@@ -55,7 +55,7 @@ actions! {
     ToggleTiling, ToggleDictation, ToggleSidePanels, ToggleFiletree, ToggleFiletreeFocus,
     SendPrefix, TogglePrefix, SendLiteral, SettleEffects, ReleaseEffectHolds, SetEffectsProfile, ToggleEffect,
     PaneStatus, ResourceMonitor, StatusLine, OpenPanel, Messages, Notifications, Info, Agents, AllSessions, Servers, RemoteAccessSettings, TabTransitionNone, TabTransitionPushPull, SessionTransitionNone, SessionTransitionFlyAwayAndIn, SessionTransitionFlyAway,
-    SaveCheckpoint,
+    Checkpoints,
     // Terminal pane actions.
     Copy, Paste, Find, QuickSelect, CopyMode, CopyLastOutput,
     PreviousPrompt, NextPrompt, ScrollPageUp, ScrollPageDown, ScrollTop, ScrollBottom,

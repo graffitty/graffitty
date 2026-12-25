@@ -244,13 +244,11 @@ impl ShellBindings {
         }
     }
 
-    pub(super) fn prefix_hint(&self, action: Action) -> Option<String> {
-        let shortcuts = self.0.actions.get(&action)?;
-        if shortcuts.iter().any(|s| !s.prefix) {
-            return None;
-        }
-        let shortcut = shortcuts.first()?;
-        Some(format!("{}, {}", key_label(&self.0.prefix), key_label(&shortcut.chord)))
+    /// The keys shown beside a menu item: the direct shortcut, else the
+    /// prefix sequence. Only text: the workspace itself handles the keys, so
+    /// a browser page still gets those that belong to it.
+    pub(super) fn menu_hint(&self, action: Action) -> Option<String> {
+        Some(shortcut_text(&self.0, action)).filter(|hint| !hint.is_empty())
     }
 }
 
@@ -935,6 +933,27 @@ fn action_applicable_for_pane(action: Action, focused_terminal: bool) -> bool {
     true
 }
 
+/// Keys with Cmd (Ctrl elsewhere) that a browser pane has a use for.
+fn browser_shares(chord: &Chord) -> bool {
+    let m = chord.modifiers;
+    let primary = if cfg!(target_os = "macos") { m.meta } else { m.ctrl };
+    !primary || m.alt || if m.shift {
+        matches!(chord.key.as_str(), "Z" | "G" | "R" | "Equal" | "Plus")
+    } else {
+        matches!(chord.key.as_str(), "T" | "W" | "R" | "L" | "F" | "G" | "A" | "C" | "X" | "V" | "Z"
+            | "BracketLeft" | "BracketRight" | "Equal" | "Plus" | "Minus" | "0"
+            | "Left" | "Right" | "Up" | "Down" | "Backspace" | "Delete" | "Home" | "End")
+    }
+}
+
+/// Whether `shortcut` runs `action` because the configuration says so.
+fn is_configured(shortcut: &Shortcut, action: Action) -> bool {
+    static BUILT_IN: std::sync::OnceLock<std::collections::BTreeMap<Action, Vec<Shortcut>>> = std::sync::OnceLock::new();
+    let built_in = BUILT_IN.get_or_init(|| bindings::Platform::from_name(std::env::consts::OS)
+        .map(bindings::default_bindings).unwrap_or_default());
+    !built_in.get(&action).is_some_and(|keys| keys.contains(shortcut))
+}
+
 /// Direct terminal shortcuts yield while a terminal modal tool (`copy_mode`,
 /// `search`, or `quick_select`) owns keyboard input.
 fn modal_tool_yields_shortcut(prefix: bool, modal_tool_active: bool, action: Action) -> bool {
@@ -950,6 +969,25 @@ impl Desktop {
             .pane
             .is_some_and(|id| id < pane_id::CHROMIUM_BASE && self.mirrors.contains_key(&id));
         action_applicable_for_pane(*action, focused_terminal)
+    }
+
+    /// Whether a workspace shortcut wins over the focused browser's own keys:
+    /// one set in the configuration, or a text size key over a side panel.
+    /// The built-in keys that both have, such as Cmd+T, act on the browser.
+    fn workspace_takes_key(&self, browser: u64, chord: &Chord) -> bool {
+        let shortcut = Shortcut { prefix: false, chord: chord.clone() };
+        let Some(action) = self.settings.bindings.action_for(&shortcut).filter(|action| self.action_applicable(action)) else {
+            return false;
+        };
+        // One whose condition fails here does nothing: the page gets the key.
+        if !self.shortcut_condition_holds(&shortcut, action).unwrap_or(false) {
+            return false;
+        }
+        is_configured(&shortcut, action)
+            // The address field has no use for the others, such as Cmd+B.
+            || self.address_editing(browser) && !browser_shares(chord)
+            || matches!(action, Action::IncreaseFontSize | Action::DecreaseFontSize | Action::ResetFontSize)
+                && self.panel_under_key_pointer().is_some()
     }
 
     fn shortcut_condition_holds(&self, shortcut: &Shortcut, action: Action) -> Result<bool> {
@@ -1047,6 +1085,7 @@ impl Desktop {
             .filter(|id| *id >= pane_id::CHROMIUM_BASE && self.metadata.contains_key(id))
             && !self.prefix
             && (!trigger || self.browser_editing_chrome(id))
+            && !self.workspace_takes_key(id, &chord)
             && self.chrome_key(id, k, event, cx)?
         {
             cx.notify();
@@ -1452,7 +1491,7 @@ impl Desktop {
             }
             NewPaneLeft|NewPaneRight|NewPaneAbove|NewPaneBelow=>self.request(json!({"type":"create","kind":"pane","session":id,
                 "before":matches!(action,NewPaneLeft|NewPaneAbove),"axis":if matches!(action,NewPaneAbove|NewPaneBelow){"v"}else{"h"}}))?,
-            NextTab|PreviousTab=>{let tabs=self.visible_tabs(); if let Some(i)=tabs.iter().position(|t|Some(*t)==self.tab){let n=tabs.len();let t=tabs[(i+if action==NextTab{1}else{n-1})%n];self.select(Some(t))?;if let Some(member)=self.monitor.clone(){member.sync_family_for_tab(t,self.state.subtabs.as_ref(),cx);}}},
+            NextTab|PreviousTab=>if let Some(slot)=tab_families::step(&self.numbered_slots(),self.shown_slot(),action==NextTab){self.show_slot(slot,cx)?;},
             FocusLeft|FocusRight|FocusUp|FocusDown=>self.focus_direction(action.name().trim_start_matches("Focus").to_ascii_lowercase())?,
             CloseTab=>if let Some(tab)=self.tab {self.request_conditional_close(WorkspaceTarget::Tab(tab))?;cx.notify();},
             RenamePane=>if let Some(id)=self.pane{self.start_rename(WorkspaceTarget::Pane(id));},
@@ -1684,7 +1723,7 @@ impl Desktop {
             ResourceMonitor=>self.toggle_panel(3,cx),
             Agents=>self.toggle_panel(0,cx),
             ToggleSidePanels=>self.toggle_docks(cx),
-            SaveCheckpoint=>self.checkpoint_save(cx),
+            Checkpoints=>self.open_checkpoints(cx),
             AllSessions=>self.toggle_panel(dock::SESSIONS, cx),
             IncreaseFontSize|DecreaseFontSize|ResetFontSize=>if let Some(panel)=self.panel_under_key_pointer() {
                 // TerminalHost._zoom_hovered_panel.
@@ -1752,7 +1791,7 @@ impl Desktop {
             }
             a if a.name().starts_with("SelectTab")=>{
                 let n=a.name().as_bytes().last().unwrap()-b'0';
-                if let Some(t)=numbered_tab(&self.visible_tabs(),n){self.select(Some(t))?;if let Some(member)=self.monitor.clone(){member.sync_family_for_tab(t,self.state.subtabs.as_ref(),cx);}}
+                if let Some(slot)=numbered_tab(&self.numbered_slots(),n){self.show_slot(slot,cx)?;}
             }
             a if a.name().starts_with("SelectSession")=>{
                 let n=a.name().as_bytes().last().unwrap()-b'0';
@@ -1782,7 +1821,7 @@ impl Desktop {
 }
 
 /// Tab shortcuts count from one in the strip's order. Nine selects the last tab.
-fn numbered_tab(tabs: &[u64], number: u8) -> Option<u64> {
+fn numbered_tab<T: Copy>(tabs: &[T], number: u8) -> Option<T> {
     match number {
         1..=8 => tabs.get(usize::from(number - 1)),
         9 => tabs.last(),
@@ -1803,8 +1842,8 @@ mod numbered_tab_tests {
         let twelve: Vec<u64> = (20..32).collect();
         assert_eq!(numbered_tab(&twelve, 8), Some(27));
         assert_eq!(numbered_tab(&twelve, 9), Some(31), "nine is the last tab, not the ninth");
-        assert_eq!(numbered_tab(&[], 1), None);
-        assert_eq!(numbered_tab(&[], 9), None);
+        assert_eq!(numbered_tab::<u64>(&[], 1), None);
+        assert_eq!(numbered_tab::<u64>(&[], 9), None);
     }
 }
 
@@ -2260,6 +2299,20 @@ mod shortcut_tests {
             Action::NextTab,
         ] {
             assert!(!modal_tool_yields_shortcut(false, true, action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn only_shortcuts_from_the_configuration_beat_the_browsers_own() {
+        use super::{Shortcut, bindings::Action, is_configured};
+        let platform = graffitty_client_config::bindings::Platform::from_name(std::env::consts::OS).unwrap();
+        let key = |text: &str| Shortcut::parse(text, platform).unwrap();
+        assert!(!is_configured(&key("CmdOrCtrlShift+T"), Action::NewTab));
+        assert!(is_configured(&key("CmdOrCtrl+R"), Action::NewTab));
+        assert!(is_configured(&key("CmdOrCtrlShift+T"), Action::NewWindow));
+        for (text, shared) in [("CmdOrCtrl+T", true), ("CmdOrCtrl+Shift+T", false), ("CmdOrCtrl+Shift+W", false),
+            ("CmdOrCtrl+B", false), ("CmdOrCtrl+A", true), ("CmdOrCtrl+Shift+Z", true), ("Tab", true)] {
+            assert_eq!(super::browser_shares(&key(text).chord), shared, "{text}");
         }
     }
 

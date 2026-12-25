@@ -228,13 +228,13 @@ impl AttentionView {
     }
 }
 
-/// `AgentAttention.describe`: the tab tooltip's attention line.
+/// The tab tooltip's line for agents that wait for the user. A finished one
+/// has only its mark on the tab.
 pub fn describe(marker: &Value) -> String {
     let count = marker["count"].as_u64().unwrap_or(0);
     let plural = if count == 1 { "" } else { "s" };
     match marker["state"].as_str() {
         Some("waiting") => format!("{count} agent{plural} awaiting input"),
-        Some("completed") => format!("{count} unseen agent completion{plural}"),
         _ => String::new(),
     }
 }
@@ -282,11 +282,11 @@ mod tests {
         let completed = json!({"state":"completed", "count":1});
         let next = "00000000-0000-4000-8000-000000000003";
         for (event, kind, revision, visible, expected) in [
-            (FIRST, "completed", 2, 2, "1 unseen agent completion"),
+            (FIRST, "completed", 2, 2, ""),
             (SECOND, "waiting", 3, 2, "1 agent awaiting input"),
             (SECOND, "waiting", 3, 1, ""),
             (SECOND, "waiting", 3, 2, ""),
-            (next, "completed", 4, 2, "1 unseen agent completion"),
+            (next, "completed", 4, 2, ""),
         ] {
             let row = attention(event, kind, false, revision);
             let g = graph(&[(1, row.clone())]);
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(view.marker("main", [1, 2]), json!({"state": "waiting", "count": 1}));
         assert_eq!(view.marker("away", [7]), json!({"state": "completed", "count": 1}));
         assert_eq!(describe(&view.marker("main", [1, 2])), "1 agent awaiting input");
-        assert_eq!(describe(&json!({"state": "completed", "count": 2})), "2 unseen agent completions");
+        assert_eq!(describe(&json!({"state": "completed", "count": 2})), "");
         assert_eq!(describe(&json!({"state": "", "count": 0})), "");
     }
 

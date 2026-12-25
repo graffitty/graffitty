@@ -24,7 +24,14 @@ def play(t):
     t.gft("checkpoint", "save", "--tag", "manual")
 
     t.say("Restore it and open the restored session")
-    t.menu("Restore checkpoint")
+    t.menu("Checkpoints…")
+    t.window = t.wait(lambda: next((w["id"] for w in t.windows() if not w["desktop"]), None), "The dialog opens", 20)
+    t.wait(lambda: t.has("checkpoint-mode-restore"), "It has Save and Restore", quiet=True)
+    t.click("checkpoint-mode-restore")
+    t.wait(lambda: t.has("restore-checkpoint") and t.has("checkpoint-pane-0"), "It shows the checkpoint", 20)
+    t.click("restore-checkpoint")
+    t.wait(lambda: all(w["desktop"] for w in t.windows()), "The dialog closes", 30)
+    t.window = None
     opened = lambda: next((e for e in t.elements() if e.path[-1].startswith("open-restored-")), None)
     t.click(t.wait(opened, "A notification says that it is restored", 30))
     t.wait(lambda: t.state()["workspace"] != first and t.state()["ready"], "The restored session opens here", 20)

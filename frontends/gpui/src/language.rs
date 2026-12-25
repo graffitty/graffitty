@@ -106,8 +106,8 @@ mod tests {
     }
 
     /// Calls whose text arguments are translated before they are shown.
-    const TRANSLATED: [&str; 9] =
-        ["label", "tr", "translate", "text", "error_notice", "form_label", "hinted", "checkpoint_message", "localized"];
+    const TRANSLATED: [&str; 8] =
+        ["label", "tr", "translate", "text", "error_notice", "form_label", "hinted", "localized"];
 
     /// The app's source without its unit tests.
     fn sources() -> Vec<(String, String)> {

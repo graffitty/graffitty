@@ -1,0 +1,6 @@
+name = "paste-shows-prompt"
+instructions = "paste-shows-prompt.md"
+goal = "Pasting clears the selection and scrolls back to the prompt, as typing does."
+verify = "state"
+tool_budget = 30
+turn_timeout_seconds = 180

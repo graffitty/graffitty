@@ -180,6 +180,14 @@ pub(super) struct HomeView {
     panes: BTreeMap<u64, u64>,
 }
 
+/// Saves a remote window's view now: it is about to close, and a save still
+/// waiting for the view to settle would be lost.
+pub(super) fn flush(window: AnyWindowHandle, cx: &mut App) {
+    if let Some(desktop) = window.downcast::<Desktop>() {
+        let _ = desktop.update(cx, |ui, window, cx| ui.sync_saved_views(window, cx, true));
+    }
+}
+
 impl Desktop {
     /// The remote server this window's views belong to; a local window keeps
     /// none (RemoteClient._save_view skips `shared_local`).

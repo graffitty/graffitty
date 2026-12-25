@@ -1,4 +1,5 @@
 //! Search workspace tab and pane titles while keeping matching panes under their tab.
+use crate::tab_families::StripSlot;
 use super::*;
 mod ime;
 use graffitty_fuzzy_rank::rank;
@@ -9,6 +10,8 @@ use mod_panel::STRIP_FONT;
 struct Target {
     tab: u64,
     pane: Option<u64>,
+    /// An empty subtab of `tab`'s family: its slot.
+    empty: Option<usize>,
 }
 
 struct Row {
@@ -239,13 +242,27 @@ impl Desktop {
                 entries.push(row);
             }
         }
-        let tabs = if self.tab_menu.pages.is_some() { Default::default() } else { self.visible_tabs() };
-        for (ordinal, &tab) in tabs.iter().enumerate() {
+        let slots = if self.tab_menu.pages.is_some() { Vec::new() } else { self.numbered_slots() };
+        for (ordinal, &slot) in slots.iter().enumerate() {
+            let tab = match slot {
+                StripSlot::Tab(tab) => tab,
+                StripSlot::Empty(tab, slot) => {
+                    // An untitled row for the family's empty Main View.
+                    if query.is_empty() {
+                        entries.push(Row {
+                            target: Target { tab, pane: None, empty: Some(slot) },
+                            item: json!({"kind": "tab", "id": tab, "ordinal": ordinal + 1, "title": "-", "show_details": false}),
+                            title: "-".to_owned(),
+                        });
+                    }
+                    continue;
+                }
+            };
             headers.insert(tab, entries.len());
             let title = self.tab_caption(tab);
             let keys = self.state.layout.tabs[&tab].numbered_keys();
             entries.push(Row {
-                target: Target { tab, pane: None },
+                target: Target { tab, pane: None, empty: None },
                 item: self.tab_item(tab, ordinal + 1, &title, &keys),
                 title,
             });
@@ -256,7 +273,7 @@ impl Desktop {
                 let Some(pane) = pane_id::parse(key) else { continue };
                 let title = self.pane_title(pane, key, pane_ordinal + 1);
                 entries.push(Row {
-                    target: Target { tab, pane: Some(pane) },
+                    target: Target { tab, pane: Some(pane), empty: None },
                     item: json!({"kind": "pane", "id": tab, "ordinal": ordinal + 1,
                         "pane_key": key, "pane_ordinal": pane_ordinal + 1, "title": title}),
                     title,
@@ -265,7 +282,10 @@ impl Desktop {
         }
         let preferred = if query.is_empty() {
             self.tab_menu.rows = entries;
-            active.map(|tab| Target { tab, pane: None })
+            match self.shown_slot() {
+                Some(StripSlot::Empty(tab, slot)) if active.is_none() => Some(Target { tab, pane: None, empty: Some(slot) }),
+                _ => active.map(|tab| Target { tab, pane: None, empty: None }),
+            }
         } else {
             let titles: Vec<_> = entries.iter().map(|r| r.title.as_str()).collect();
             let matches = rank(query, &titles, true);
@@ -312,6 +332,10 @@ impl Desktop {
         }
         if self.tab_menu.activation.is_some() {
             return Ok(());
+        }
+        if let Some(slot) = target.empty {
+            self.tab_menu.open = false;
+            return self.show_slot(StripSlot::Empty(target.tab, slot), cx);
         }
         if self.state.active == Some(target.tab) {
             return self.finish_tab_choice(target);
@@ -564,7 +588,7 @@ impl Desktop {
                 // Resources and agents change while the menu is open; titles and
                 // matches stay as the search left them.
                 let mut item = row.item.clone();
-                if menu.pages.is_none() && row.target.pane.is_none() && let Some(tab) = self.state.layout.tabs.get(&row.target.tab) {
+                if menu.pages.is_none() && row.target.pane.is_none() && row.target.empty.is_none() && let Some(tab) = self.state.layout.tabs.get(&row.target.tab) {
                     let live = self.tab_item(row.target.tab, 0, "", &tab.numbered_keys());
                     for key in ["pane_count", "pane_tooltip", "resources", "agents"] {
                         item[key] = live[key].clone();
@@ -817,7 +841,7 @@ fn page_rows(pages: &[Value]) -> (Vec<Row>, Option<u64>) {
                 ("show_details", json!(false)), ("title", json!(title))] {
                 item[key] = value;
             }
-            Row { target: Target { tab: id, pane: None }, title, item }
+            Row { target: Target { tab: id, pane: None, empty: None }, title, item }
         })
         .collect();
     (rows, selected)

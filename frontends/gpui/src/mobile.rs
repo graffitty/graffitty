@@ -131,7 +131,6 @@ pub(crate) fn run() -> Result<()> {
         agent_sounds::install(settings.settings.sounds.clone().unwrap_or_default(), &config_file, cx);
         framing::install_main_view_size(cx);
         language::register(choice.clone(), cx);
-        checkpoints::native::watch(cx);
         checkpoints::install(&choice, cx);
         #[cfg(target_os = "android")]
         keyboard_editor::install(cx);

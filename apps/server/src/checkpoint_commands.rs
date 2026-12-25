@@ -1,5 +1,6 @@
 //! Checkpoint history for authenticated clients, local or remote:
-//! `checkpoint_info`, `checkpoint_save` and `checkpoint_restore`.
+//! `checkpoint_info`, `checkpoint_preview`, `checkpoint_save` and
+//! `checkpoint_restore`.
 //!
 //! - The server captures its own sessions; a client only adds how its
 //!   windows were shown.
@@ -7,7 +8,10 @@
 //! - History work runs `gft checkpoint` on a worker thread; the reply
 //!   arrives through the client's pending replies.
 use crate::{Error, Server, api, session_checkpoints};
-use graffitty_workspace_core::checkpoint::{MAX_SHOWN_WINDOWS, apply_presentations as present, shown_plugin, validate};
+use graffitty_workspace_core::{
+    checkpoint::{MAX_SHOWN_WINDOWS, apply_presentations as present, checkpoint_name, shown_plugin, validate},
+    checkpoint_preview::{Preview, select_sessions, selected},
+};
 use serde_json::{Map, Value, json};
 use std::{
     ffi::OsStr,
@@ -23,7 +27,7 @@ use std::{
 };
 
 /// The request types this module answers.
-pub const KINDS: [&str; 3] = ["checkpoint_info", "checkpoint_save", "checkpoint_restore"];
+pub const KINDS: [&str; 4] = ["checkpoint_info", "checkpoint_preview", "checkpoint_save", "checkpoint_restore"];
 
 /// Histories a client may list and restore.
 const TAGS: [&str; 2] = ["manual", "auto"];
@@ -35,6 +39,8 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_OUTPUT: u64 = 8 << 20;
 const MAX_SHOWN_BYTES: usize = 256 << 10;
 const MAX_PATH: usize = 4096;
+/// The most sessions one checkpoint holds.
+const MAX_SESSIONS: usize = 100;
 
 static JOBS: AtomicUsize = AtomicUsize::new(0);
 
@@ -94,9 +100,9 @@ pub fn start(server: &mut Server, kind: &str, value: &Value, local: bool) -> Res
                 _ => return Err(invalid("history_only must be a boolean")),
             };
             let preview = if history_only {
-                Preview::Omitted
+                Current::Omitted
             } else {
-                Preview::Capture(capture(server).unwrap_or_else(|error| {
+                Current::Capture(capture(server).unwrap_or_else(|error| {
                     // The histories stay listable when nothing can be captured.
                     eprintln!("[checkpoints] Preview capture failed: {error}");
                     None
@@ -104,16 +110,28 @@ pub fn start(server: &mut Server, kind: &str, value: &Value, local: bool) -> Res
             };
             Job::Info { preview }
         }
+        "checkpoint_preview" => {
+            let (tag, path) = entry_params(value)?;
+            Job::Preview { tag, path }
+        }
         "checkpoint_save" => {
             let shown = shown(value.get("shown"))?;
+            let name = name(value.get("name"))?;
+            let sessions = sessions(value.get("sessions"))?;
             let mut document = capture(server)?.ok_or_else(|| api::error("no_sessions", "No terminal layout to save"))?;
+            if let Some(sessions) = sessions {
+                select_sessions(&mut document, &sessions).map_err(|error| invalid(&error.to_string()))?;
+            }
+            if let Some(name) = name {
+                document["name"] = json!(name);
+            }
             present(&mut document, &shown);
             validate(&document).map_err(|error| invalid(&format!("Invalid window presentation: {error}")))?;
             Job::Save { document }
         }
         "checkpoint_restore" => {
-            let (tag, path) = restore_params(value)?;
-            Job::Restore { tag, path, local }
+            let (tag, path) = entry_params(value)?;
+            Job::Restore { tag, path, sessions: sessions(value.get("sessions"))?, local }
         }
         _ => return Err(api::error("invalid_request", "Unknown checkpoint request")),
     };
@@ -149,44 +167,46 @@ fn capture(server: &mut Server) -> Result<Option<Value>, Error> {
     if server.sessions.is_empty() {
         return Ok(None);
     }
-    let mut names: Vec<_> = server.workspaces.iter().cloned().collect();
-    names.sort();
+    let names = session_checkpoints::session_keys(server);
     let document = session_checkpoints::capture(server, &names)?;
     // Sessions whose panes are all chromiums are not saved.
     Ok(document["windows"].as_array().is_some_and(|w| !w.is_empty()).then_some(document))
 }
 
 /// What `checkpoint_info` previews.
-enum Preview {
+enum Current {
     /// `history_only`: no preview and no process discovery.
     Omitted,
     /// The server's capture, or `None` without sessions.
     Capture(Option<Value>),
 }
 
-/// `{windows,tabs,panes,agents}` a save would list now: the capture matched
-/// to this computer's processes by the CLI, as `checkpoint_save` does, so
-/// agent conversations are counted. `null` when that fails.
+/// The [`Preview`] a save would hold now: the capture matched to this
+/// computer's processes by the CLI, as `checkpoint_save` does, so agents are
+/// marked. `null` when that fails.
 fn preview(run: Run, scratch: &Path, captured: Option<&Value>) -> Value {
-    let Some(document) = captured else {
-        return json!({"windows":0,"tabs":0,"panes":0,"agents":0});
-    };
-    let counted = with_input(scratch, document, |input| {
+    let Some(document) = captured else { return json!(Preview::default()) };
+    let read = with_input(scratch, document, |input| {
         run(&[OsStr::new("checkpoint"), OsStr::new("save"), OsStr::new("--tag"), OsStr::new("manual"), OsStr::new("--input"), input, OsStr::new("--preview")])
     });
-    match counted {
-        Ok(counts) if ["windows", "tabs", "panes", "agents"].iter().all(|field| counts[field].is_u64()) => {
-            json!({"windows":counts["windows"],"tabs":counts["tabs"],"panes":counts["panes"],"agents":counts["agents"]})
-        }
-        Ok(_) => {
-            eprintln!("[checkpoints] Preview printed invalid counts");
-            Value::Null
-        }
+    match read.and_then(printed_preview) {
+        Ok(preview) => json!(preview),
         Err(error) => {
             eprintln!("[checkpoints] Preview failed: {error}");
             Value::Null
         }
     }
+}
+
+fn printed_preview(printed: Value) -> Result<Preview, Error> {
+    serde_json::from_value(printed).map_err(|_| failed("gft checkpoint printed an invalid preview"))
+}
+
+/// What the history entry `path` of `tag` holds. Nothing is written.
+fn saved_preview(run: Run, tag: &str, path: &str) -> Result<Preview, Error> {
+    listed(run, tag, path)?;
+    printed_preview(run(&[OsStr::new("checkpoint"), OsStr::new("restore"), OsStr::new("--preview"),
+        OsStr::new("--tag"), OsStr::new(tag), OsStr::new("--checkpoint"), OsStr::new(path)])?)
 }
 
 /// Runs `work` with `document` in a private request file, removed after.
@@ -211,9 +231,10 @@ fn with_input(scratch: &Path, document: &Value, work: impl FnOnce(&OsStr) -> Res
 }
 
 enum Job {
-    Info { preview: Preview },
+    Info { preview: Current },
+    Preview { tag: &'static str, path: String },
     Save { document: Value },
-    Restore { tag: &'static str, path: String, local: bool },
+    Restore { tag: &'static str, path: String, sessions: Option<Vec<String>>, local: bool },
 }
 
 impl Job {
@@ -221,7 +242,7 @@ impl Job {
         match self {
             Job::Info { preview } => {
                 let mut reply = json!({});
-                if let Preview::Capture(captured) = &preview {
+                if let Current::Capture(captured) = &preview {
                     reply["preview"] = self::preview(run, scratch, captured.as_ref());
                 }
                 for tag in TAGS {
@@ -229,8 +250,9 @@ impl Job {
                 }
                 Ok(reply)
             }
+            Job::Preview { tag, path } => Ok(json!({"preview": saved_preview(run, tag, &path)?})),
             Job::Save { document } => save(run, scratch, &document),
-            Job::Restore { tag, path, local } => prepare(run, tag, &path, local),
+            Job::Restore { tag, path, sessions, local } => prepare(run, tag, &path, sessions.as_deref(), local),
         }
     }
 }
@@ -246,7 +268,7 @@ fn list(run: Run, tag: &str) -> Result<Vec<Value>, Error> {
                 return Err(failed("Invalid checkpoint list"));
             }
             let mut kept = Map::new();
-            for field in ["path", "saved_at", "windows", "tabs", "panes", "agents"] {
+            for field in ["path", "saved_at", "name", "windows", "tabs", "panes", "agents"] {
                 kept.insert(field.into(), entry[field].clone());
             }
             Ok(Value::Object(kept))
@@ -273,7 +295,7 @@ fn save(run: Run, scratch: &Path, document: &Value) -> Result<Value, Error> {
     Ok(json!({"receipt": receipt}))
 }
 
-fn restore_params(value: &Value) -> Result<(&'static str, String), Error> {
+fn entry_params(value: &Value) -> Result<(&'static str, String), Error> {
     let tag = value["tag"].as_str().and_then(|tag| TAGS.into_iter().find(|known| *known == tag));
     let tag = tag.ok_or_else(|| invalid("tag must be manual or auto"))?;
     let path = value["path"]
@@ -283,19 +305,52 @@ fn restore_params(value: &Value) -> Result<(&'static str, String), Error> {
     Ok((tag, path.to_owned()))
 }
 
-/// Prepares the history entry `path` of `tag`: `{document}`, without the
-/// server's receipt path. A `local` restore keeps the prepared folder: its
-/// panes run the launchers the CLI wrote there.
-fn prepare(run: Run, tag: &str, path: &str, local: bool) -> Result<Value, Error> {
-    // Only a path this history lists; the CLI then locks and reads it.
-    if !list(run, tag)?.iter().any(|entry| entry["path"].as_str() == Some(path)) {
-        return Err(api::error("not_found", "Checkpoint is not in this history"));
+/// The optional `sessions` array: IDs from a [`Preview`]; `None` for all.
+fn sessions(value: Option<&Value>) -> Result<Option<Vec<String>>, Error> {
+    let Some(value) = value.filter(|value| !value.is_null()) else { return Ok(None) };
+    let ids: Vec<String> = value.as_array().filter(|ids| ids.len() <= MAX_SESSIONS)
+        .and_then(|ids| ids.iter().map(|id| id.as_str().map(str::to_owned)).collect())
+        .ok_or_else(|| invalid("sessions must be an array of session IDs"))?;
+    selected(&ids, &ids).map_err(|error| invalid(&error.to_string()))?;
+    Ok(Some(ids))
+}
+
+/// The optional `name`; `None` when blank.
+fn name(value: Option<&Value>) -> Result<Option<String>, Error> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(typed)) => checkpoint_name(typed).map_err(|error| invalid(&error)),
+        Some(_) => Err(invalid("name must be a string")),
+    }
+}
+
+/// Only a path this history lists; the CLI then locks and reads it.
+fn listed(run: Run, tag: &str, path: &str) -> Result<(), Error> {
+    if list(run, tag)?.iter().any(|entry| entry["path"].as_str() == Some(path)) {
+        return Ok(());
+    }
+    Err(api::error("not_found", "Checkpoint is not in this history"))
+}
+
+/// Prepares the history entry `path` of `tag`, or only its `sessions`:
+/// `{document}`, without the server's receipt path. A `local` restore keeps
+/// the prepared folder: its panes run the launchers the CLI wrote there.
+fn prepare(run: Run, tag: &str, path: &str, sessions: Option<&[String]>, local: bool) -> Result<Value, Error> {
+    match sessions {
+        Some(chosen) => {
+            let saved: Vec<String> = saved_preview(run, tag, path)?.sessions.into_iter().map(|session| session.id).collect();
+            selected(&saved, chosen).map_err(|error| invalid(&error.to_string()))?;
+        }
+        None => listed(run, tag, path)?,
     }
     let mut args: Vec<&OsStr> = vec![OsStr::new("checkpoint"), OsStr::new("restore")];
     if !local {
         args.push(OsStr::new("--remote"));
     }
     args.extend([OsStr::new("--prepare-only"), OsStr::new("--tag"), OsStr::new(tag), OsStr::new("--checkpoint"), OsStr::new(path)]);
+    for id in sessions.unwrap_or_default() {
+        args.extend([OsStr::new("--session"), OsStr::new(id)]);
+    }
     let prepared = run(&args)?;
     let prepared = Path::new(prepared["prepared"].as_str().ok_or_else(|| failed("Missing prepared checkpoint"))?);
     // `<history>/restore-<uuid>/layout.json`, beside the checkpoint itself.
@@ -441,7 +496,7 @@ mod tests {
     }
 
     fn entry(path: &str) -> Value {
-        json!({"path":path,"saved_at":100,"windows":1,"tabs":2,"panes":3,"agents":1,"extra":"dropped"})
+        json!({"path":path,"saved_at":100,"name":"Release","windows":1,"tabs":2,"panes":3,"agents":1,"extra":"dropped"})
     }
 
     fn temp() -> PathBuf {
@@ -464,9 +519,9 @@ mod tests {
     fn info_lists_both_histories_even_without_sessions() {
         let fake = Fake::new(histories);
         let run = |args: &[&OsStr]| fake.call(args);
-        let reply = Job::Info { preview: Preview::Capture(None) }.run(&run, Path::new("/nowhere")).unwrap();
-        assert_eq!(reply["preview"], json!({"windows":0,"tabs":0,"panes":0,"agents":0}));
-        assert_eq!(reply["manual"][0], json!({"path":"/h/m/checkpoint-2.json","saved_at":100,"windows":1,"tabs":2,"panes":3,"agents":1}));
+        let reply = Job::Info { preview: Current::Capture(None) }.run(&run, Path::new("/nowhere")).unwrap();
+        assert_eq!(reply["preview"], json!({"name":null,"sessions":[]}));
+        assert_eq!(reply["manual"][0], json!({"path":"/h/m/checkpoint-2.json","saved_at":100,"name":"Release","windows":1,"tabs":2,"panes":3,"agents":1}));
         assert_eq!(reply["manual"].as_array().unwrap().len(), 2);
         assert_eq!(reply["auto"], json!([]));
         assert_eq!(*fake.calls.borrow(), LISTS, "no sessions: no process discovery");
@@ -476,18 +531,18 @@ mod tests {
     fn history_only_info_omits_the_preview_and_never_discovers_processes() {
         let fake = Fake::new(histories);
         let run = |args: &[&OsStr]| fake.call(args);
-        let reply = Job::Info { preview: Preview::Omitted }.run(&run, Path::new("/nowhere")).unwrap();
+        let reply = Job::Info { preview: Current::Omitted }.run(&run, Path::new("/nowhere")).unwrap();
         assert!(reply.get("preview").is_none());
         assert_eq!(reply["manual"].as_array().unwrap().len(), 2);
         assert_eq!(*fake.calls.borrow(), LISTS);
     }
 
     #[test]
-    fn the_preview_counts_agents_through_the_save_pipeline() {
+    fn the_preview_reads_agents_through_the_save_pipeline() {
         let scratch = temp();
         let seen = RefCell::new(Value::Null);
         let fake = Fake::new(|args| match args[1].as_str() {
-            "save" => Ok(json!({"windows":2,"tabs":3,"panes":4,"agents":1})),
+            "save" => Ok(json!(Preview::from_document(&captured()))),
             _ => histories(args),
         });
         let run = |args: &[&OsStr]| {
@@ -496,8 +551,8 @@ mod tests {
             }
             fake.call(args)
         };
-        let reply = Job::Info { preview: Preview::Capture(Some(captured())) }.run(&run, &scratch).unwrap();
-        assert_eq!(reply["preview"], json!({"windows":2,"tabs":3,"panes":4,"agents":1}));
+        let reply = Job::Info { preview: Current::Capture(Some(captured())) }.run(&run, &scratch).unwrap();
+        assert_eq!(reply["preview"], json!(Preview::from_document(&captured())));
         assert_eq!(*seen.borrow(), captured(), "the CLI previews the server's own capture");
         let calls = fake.calls.borrow();
         assert_eq!(calls[0][..5], ["checkpoint", "save", "--tag", "manual", "--input"]);
@@ -517,7 +572,7 @@ mod tests {
                 _ => histories(args),
             });
             let run = |args: &[&OsStr]| fake.call(args);
-            let reply = Job::Info { preview: Preview::Capture(Some(captured())) }.run(&run, &scratch).unwrap();
+            let reply = Job::Info { preview: Current::Capture(Some(captured())) }.run(&run, &scratch).unwrap();
             assert_eq!(reply["preview"], Value::Null);
             assert_eq!(reply["manual"].as_array().unwrap().len(), 2);
         }
@@ -583,8 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn restore_params_accept_only_known_histories_and_plain_paths() {
-        assert_eq!(restore_params(&json!({"tag":"auto","path":"/h/a/checkpoint-1.json"})).unwrap(), ("auto", "/h/a/checkpoint-1.json".into()));
+    fn entry_params_accept_only_known_histories_and_plain_paths() {
+        assert_eq!(entry_params(&json!({"tag":"auto","path":"/h/a/checkpoint-1.json"})).unwrap(), ("auto", "/h/a/checkpoint-1.json".into()));
         for bad in [
             json!({"tag":"other","path":"/x"}),
             json!({"path":"/x"}),
@@ -593,7 +648,7 @@ mod tests {
             json!({"tag":"manual","path":"a\0b"}),
             json!({"tag":"manual","path":"x".repeat(MAX_PATH + 1)}),
         ] {
-            assert_eq!(api::error_details(&restore_params(&bad).unwrap_err())["code"], "invalid_params", "{bad}");
+            assert_eq!(api::error_details(&entry_params(&bad).unwrap_err())["code"], "invalid_params", "{bad}");
         }
     }
 
@@ -614,11 +669,11 @@ mod tests {
         let run = |args: &[&OsStr]| fake.call(args);
         let path = checkpoint.to_string_lossy().into_owned();
 
-        let error = Job::Restore { tag: "manual", path: "/etc/passwd".into(), local: false }.run(&run, &history).unwrap_err();
+        let error = Job::Restore { tag: "manual", path: "/etc/passwd".into(), sessions: None, local: false }.run(&run, &history).unwrap_err();
         assert_eq!(api::error_details(&error)["code"], "not_found");
         assert_eq!(fake.calls.borrow().len(), 1, "an unlisted path is never prepared");
 
-        let reply = Job::Restore { tag: "manual", path: path.clone(), local: false }.run(&run, &history).unwrap();
+        let reply = Job::Restore { tag: "manual", path: path.clone(), sessions: None, local: false }.run(&run, &history).unwrap();
         assert_eq!(reply, json!({"document":{"version":1,"windows":[],"keep_ids":true}}));
         assert_eq!(fake.calls.borrow()[2], ["checkpoint", "restore", "--remote", "--prepare-only", "--tag", "manual", "--checkpoint", path.as_str()]);
         assert!(!run_dir.exists(), "the prepared folder is removed");
@@ -647,7 +702,7 @@ mod tests {
                 _ => Ok(json!({"prepared": prepared})),
             });
             let run = |args: &[&OsStr]| fake.call(args);
-            let reply = Job::Restore { tag: "manual", path: checkpoint.clone(), local }.run(&run, &history).unwrap();
+            let reply = Job::Restore { tag: "manual", path: checkpoint.clone(), sessions: None, local }.run(&run, &history).unwrap();
             assert_eq!(reply, json!({"document": document}), "the prepared document is returned as the CLI wrote it (local {local})");
             let mut expected = vec!["checkpoint", "restore"];
             if !local {
@@ -661,6 +716,62 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_checkpoint_previews_only_from_its_history() {
+        let fake = Fake::new(|args| match args[1].as_str() {
+            "restore" => Ok(json!(Preview::from_document(&captured()))),
+            _ => histories(args),
+        });
+        let run = |args: &[&OsStr]| fake.call(args);
+        let preview = |path: &str| Job::Preview { tag: "manual", path: path.into() }.run(&run, Path::new("/nowhere"));
+        assert_eq!(api::error_details(&preview("/etc/passwd").unwrap_err())["code"], "not_found");
+        assert_eq!(fake.calls.borrow().len(), 1, "an unlisted path is never read");
+        let reply = preview("/h/m/checkpoint-1.json").unwrap();
+        assert_eq!(reply, json!({"preview": Preview::from_document(&captured())}));
+        assert_eq!(fake.calls.borrow()[2], ["checkpoint", "restore", "--preview", "--tag", "manual", "--checkpoint", "/h/m/checkpoint-1.json"]);
+    }
+
+    #[test]
+    fn a_restore_prepares_only_the_chosen_sessions() {
+        let history = temp();
+        let checkpoint = history.join("checkpoint-1.json").to_string_lossy().into_owned();
+        let run_dir = history.join("restore-some");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(run_dir.join("layout.json"), "{}").unwrap();
+        let (path, prepared) = (checkpoint.clone(), run_dir.join("layout.json"));
+        let fake = Fake::new(move |args| match (args[1].as_str(), args[2].as_str()) {
+            ("list", _) => Ok(json!([entry(&path)])),
+            (_, "--preview") => Ok(json!(Preview::from_document(&captured()))),
+            _ => Ok(json!({"prepared": prepared})),
+        });
+        let run = |args: &[&OsStr]| fake.call(args);
+        let restore = |ids: &[&str]| {
+            let sessions = Some(ids.iter().map(|id| id.to_string()).collect());
+            Job::Restore { tag: "manual", path: checkpoint.clone(), sessions, local: false }.run(&run, &history)
+        };
+        let error = restore(&["$2", "$7"]).unwrap_err();
+        assert_eq!(api::error_details(&error), json!({"code":"invalid_params","message":"Unknown session: $7"}));
+        assert!(!fake.calls.borrow().iter().any(|call| call.contains(&"--prepare-only".to_owned())), "nothing was prepared");
+        restore(&["$2"]).unwrap();
+        assert_eq!(fake.calls.borrow().last().unwrap()[7..], [checkpoint.as_str(), "--session", "$2"]);
+        let _ = fs::remove_dir_all(history);
+    }
+
+    #[test]
+    fn names_and_session_lists_are_checked_before_any_work() {
+        assert_eq!(name(None).unwrap(), None);
+        assert_eq!(name(Some(&json!("  "))).unwrap(), None);
+        assert_eq!(name(Some(&json!(" Release "))).unwrap().as_deref(), Some("Release"));
+        assert_eq!(sessions(None).unwrap(), None);
+        assert_eq!(sessions(Some(&json!(["$2", "#0"]))).unwrap().unwrap(), ["$2", "#0"]);
+        for bad in [json!(3), json!("a\nb"), json!("x".repeat(81))] {
+            assert_eq!(api::error_details(&name(Some(&bad)).unwrap_err())["code"], "invalid_params", "{bad}");
+        }
+        for bad in [json!([]), json!("$1"), json!([1]), json!(["$1", "$1"]), json!(vec!["$1"; 101])] {
+            assert_eq!(api::error_details(&sessions(Some(&bad)).unwrap_err())["code"], "invalid_params", "{bad}");
+        }
+    }
+
+    #[test]
     fn a_prepared_file_outside_the_history_is_refused() {
         let history = temp();
         let checkpoint = history.join("checkpoint-1.json").to_string_lossy().into_owned();
@@ -670,7 +781,7 @@ mod tests {
             _ => Ok(json!({"prepared":"/tmp/restore-x/layout.json"})),
         });
         let run = |args: &[&OsStr]| fake.call(args);
-        let error = Job::Restore { tag: "manual", path: checkpoint, local: false }.run(&run, &history).unwrap_err();
+        let error = Job::Restore { tag: "manual", path: checkpoint, sessions: None, local: false }.run(&run, &history).unwrap_err();
         assert_eq!(api::error_details(&error)["code"], "checkpoint_failed");
         let _ = fs::remove_dir_all(history);
     }
@@ -679,7 +790,7 @@ mod tests {
     fn cli_failures_report_the_cli_message() {
         let fake = Fake::new(|_| Err(failed("tag must contain 1–100 printable bytes")));
         let run = |args: &[&OsStr]| fake.call(args);
-        let error = Job::Info { preview: Preview::Omitted }.run(&run, Path::new("/nowhere")).unwrap_err();
+        let error = Job::Info { preview: Current::Omitted }.run(&run, Path::new("/nowhere")).unwrap_err();
         assert_eq!(api::error_details(&error), json!({"code":"checkpoint_failed","message":"tag must contain 1–100 printable bytes"}));
     }
 
@@ -723,7 +834,7 @@ mod tests {
             _ => Ok(json!({"prepared": prepared})),
         });
         let run = |args: &[&OsStr]| fake.call(args);
-        Job::Restore { tag: "manual", path, local: false }.run(&run, history)
+        Job::Restore { tag: "manual", path, sessions: None, local: false }.run(&run, history)
     }
 
     #[test]
@@ -782,7 +893,7 @@ mod tests {
                 _ => unreachable!("an invalid list never prepares"),
             });
             let run = |args: &[&OsStr]| fake.call(args);
-            let error = Job::Restore { tag: "auto", path: "/h/m/checkpoint-1.json".into(), local: false }.run(&run, Path::new("/nowhere")).unwrap_err();
+            let error = Job::Restore { tag: "auto", path: "/h/m/checkpoint-1.json".into(), sessions: None, local: false }.run(&run, Path::new("/nowhere")).unwrap_err();
             assert_eq!(api::error_details(&error), json!({"code":"checkpoint_failed","message":"Invalid checkpoint list"}));
             assert_eq!(*fake.calls.borrow(), [["checkpoint", "list", "--tag", "auto"]]);
         }

@@ -13,6 +13,7 @@ import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.drawable.Drawable;
 import android.widget.ImageView;
+import android.view.accessibility.AccessibilityManager;
 import android.view.WindowManager;
 import android.view.Gravity;
 import android.graphics.PixelFormat;
@@ -65,7 +66,7 @@ public final class GraffittyActivity extends NativeActivity {
     /** Counts requests to show or hide the keyboard; a new input target keeps the count. */
     private int openings;
     /** {@link #gpuiKeyboard} kinds. */
-    private static final int TEXT = 0, PASSWORD = 1, TERMINAL = 2, ADDRESS = 3;
+    private static final int TEXT = 0, PASSWORD = 1, TERMINAL = 2, ADDRESS = 3, NUMBER = 4;
     private static final int CLIPBOARD_LIMIT = 64 * 1024 * 1024;
     /** In-process rich MIME snapshot for OSC 5522 writes, cleared on external clipboard change. */
     private final Object richLock = new Object();
@@ -91,6 +92,8 @@ public final class GraffittyActivity extends NativeActivity {
         // Only a cold launch shows the wall: a recreated activity starts on the home color.
         if (launched) showHome();
         else showLaunchArtwork();
+        AccessibilityManager accessibilityManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (accessibilityManager != null) accessibilityManager.addAccessibilityStateChangeListener(accessibility);
         if (Build.VERSION.SDK_INT >= 35) fitNativeContent();
         rest = new android.view.View(this);
         rest.setFocusable(true);
@@ -144,6 +147,30 @@ public final class GraffittyActivity extends NativeActivity {
                 if (from == generation) nativeSharedKey(session, sequence, code, meta, unicode, edge);
             }
         });
+    }
+
+    /** Whether TalkBack or another accessibility client is connected: the app builds its tree only then. */
+    private final AccessibilityManager.AccessibilityStateChangeListener accessibility = connected -> {
+        // Before GPUI starts there is no native method and no tree.
+        try { nativeAccessibility(connected); } catch (UnsatisfiedLinkError early) { }
+    };
+
+    /** The view NativeActivity draws into: Rust attaches the accessibility tree to it. */
+    public android.view.View gpuiA11yHost() {
+        android.view.View view = findViewById(android.R.id.content);
+        while (view instanceof ViewGroup && ((ViewGroup) view).getChildCount() > 0) view = ((ViewGroup) view).getChildAt(0);
+        // An event queued just before the last screen reader left would throw in
+        // Android and close the app, so the parent drops it.
+        AccessibilityManager manager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (view.getParent() instanceof ViewGroup) {
+            ((ViewGroup) view.getParent()).setAccessibilityDelegate(new android.view.View.AccessibilityDelegate() {
+                @Override public boolean onRequestSendAccessibilityEvent(ViewGroup parent, android.view.View child,
+                        android.view.accessibility.AccessibilityEvent event) {
+                    return manager != null && manager.isEnabled() && super.onRequestSendAccessibilityEvent(parent, child, event);
+                }
+            });
+        }
+        return view;
     }
 
     // Edge-to-edge leaves the native surface full screen. NativeActivity reports
@@ -202,6 +229,8 @@ public final class GraffittyActivity extends NativeActivity {
     }
 
     @Override protected void onDestroy() {
+        AccessibilityManager accessibilityManager = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if (accessibilityManager != null) accessibilityManager.removeAccessibilityStateChangeListener(accessibility);
         if (launchOverlay != null) {
             if (!launched) {
                 launched = true;
@@ -292,7 +321,7 @@ public final class GraffittyActivity extends NativeActivity {
         if (form == null && !(getCurrentFocus() instanceof EditText)) rest.requestFocus();
     }
 
-    /** Called by GPUI on its own thread: `kind` is TEXT, PASSWORD, TERMINAL or ADDRESS. */
+    /** Called by GPUI on its own thread: `kind` is TEXT, PASSWORD, TERMINAL, ADDRESS or NUMBER. */
     public void gpuiKeyboard(boolean visible, int kind, int epoch) {
         runOnUiThread(() -> {
             generation = epoch;
@@ -331,7 +360,8 @@ public final class GraffittyActivity extends NativeActivity {
                 }, 3000);
             }
             else ime.openField(generation, kind == PASSWORD ? InputType.TYPE_TEXT_VARIATION_PASSWORD
-                : kind == ADDRESS ? InputType.TYPE_TEXT_VARIATION_URI : InputType.TYPE_TEXT_VARIATION_NORMAL);
+                : kind == ADDRESS ? InputType.TYPE_TEXT_VARIATION_URI
+                : kind == NUMBER ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_TEXT_VARIATION_NORMAL);
         });
     }
 
@@ -734,6 +764,7 @@ public final class GraffittyActivity extends NativeActivity {
     private static native void nativeImeHidden();
     /** Back on API 33+: GPUI's thread runs it as KEYCODE_BACK (screen::back). */
     private static native void nativeBack();
+    private static native void nativeAccessibility(boolean connected);
     private static native void nativeModifierCommand(String session, int sequence, String operation, int bit);
     private static native void nativeSharedKey(String session, int sequence, int code, int meta, int unicode,
         int edge);

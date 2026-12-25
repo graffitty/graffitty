@@ -10,6 +10,7 @@ use objc2::{msg_send, sel};
 // UITextInputTraits enum values (UIKit/UITextInputTraits.h).
 const UI_KEYBOARD_TYPE_DEFAULT: isize = 0;
 const UI_KEYBOARD_TYPE_URL: isize = 3;
+const UI_KEYBOARD_TYPE_NUMBER_PAD: isize = 4;
 
 const UI_AUTOCAPITALIZATION_NONE: isize = 0;
 const UI_AUTOCAPITALIZATION_SENTENCES: isize = 2;
@@ -57,6 +58,7 @@ impl KeyboardTraits {
     /// - `Terminal`: disables autocorrect, autocap, spell check, smart quotes/dashes/insert-delete,
     ///   iOS 17 inline predictions, and iOS 18 Writing Tools (matching `ios_terminal_ime.m`).
     /// - `Password`: enables `secureTextEntry` and disables all smart/prediction traits.
+    /// - `Number`: selects `UIKeyboardTypeNumberPad` and disables smart/prediction traits.
     /// - `Address`: selects `UIKeyboardTypeURL` and disables smart/prediction traits.
     /// - `Text`: restores normal UIKit autocorrect, sentence autocapitalization, and smart traits.
     pub(super) fn for_kind(kind: gpui::TextInputKind) -> Self {
@@ -87,6 +89,18 @@ impl KeyboardTraits {
             },
             gpui::TextInputKind::Address => Self {
                 keyboard_type: UI_KEYBOARD_TYPE_URL,
+                secure: false,
+                autocapitalization: UI_AUTOCAPITALIZATION_NONE,
+                autocorrection: UI_AUTOCORRECTION_NO,
+                spell_checking: UI_SPELL_CHECKING_NO,
+                smart_quotes: UI_SMART_QUOTES_NO,
+                smart_dashes: UI_SMART_DASHES_NO,
+                smart_insert_delete: UI_SMART_INSERT_DELETE_NO,
+                inline_prediction: UI_INLINE_PREDICTION_NO,
+                writing_tools: UI_WRITING_TOOLS_NONE,
+            },
+            gpui::TextInputKind::Number => Self {
+                keyboard_type: UI_KEYBOARD_TYPE_NUMBER_PAD,
                 secure: false,
                 autocapitalization: UI_AUTOCAPITALIZATION_NONE,
                 autocorrection: UI_AUTOCORRECTION_NO,

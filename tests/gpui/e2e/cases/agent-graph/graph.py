@@ -41,7 +41,8 @@ def amber(c):
 
 
 def red(c):
-    return c[0] - c[1] > 60 and c[0] - c[2] > 60
+    # A bright amber mark has more green than blue; the red one has as much.
+    return c[0] - c[1] > 60 and c[0] - c[2] > 60 and abs(c[1] - c[2]) < 40
 
 
 def spots(t, box, color, picture=None):

@@ -15,6 +15,52 @@ pub(crate) struct StripTab {
     pub(crate) family: bool,
 }
 
+/// One slot of the strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StripSlot {
+    Tab(u64),
+    /// A family's empty Main View: the family's first tab and the slot.
+    Empty(u64, usize),
+}
+
+impl StripSlot {
+    /// The tab that stands for it: itself, or its family's first tab.
+    pub(crate) fn anchor(self) -> u64 {
+        match self {
+            Self::Tab(id) | Self::Empty(id, _) => id,
+        }
+    }
+}
+
+/// `tabs` with each empty slot in its family's place, after the family's own
+/// tabs. Outside families there is no place for them, so they come last.
+pub(crate) fn place_empty(tabs: &[u64], empty: &[(u64, usize)], subtabs: Option<&Subtabs>) -> Vec<StripSlot> {
+    let family = |id| subtabs.and_then(|layout| layout.address(id)).map(|(family, _)| family);
+    let mut slots: Vec<_> = tabs.iter().map(|&id| StripSlot::Tab(id)).collect();
+    for &(anchor, slot) in empty {
+        let own = family(anchor);
+        let at = own.and_then(|own| slots.iter().rposition(|slot| family(slot.anchor()).is_some_and(|other| other <= own)).map(|i| i + 1)
+            .or_else(|| slots.iter().all(|slot| family(slot.anchor()).is_some()).then_some(0)));
+        slots.insert(at.unwrap_or(slots.len()), StripSlot::Empty(anchor, slot));
+    }
+    slots
+}
+
+/// The first tab at or after strip `index` (None: at the end).
+pub(crate) fn tab_from(slots: &[StripSlot], index: usize) -> Option<u64> {
+    slots.iter().skip(index).find_map(|slot| match slot {
+        StripSlot::Tab(id) => Some(*id),
+        StripSlot::Empty(..) => None,
+    })
+}
+
+/// The slot `step` away from `shown`, around the ends.
+pub(crate) fn step(slots: &[StripSlot], shown: Option<StripSlot>, forward: bool) -> Option<StripSlot> {
+    let count = slots.len();
+    let at = slots.iter().position(|slot| Some(*slot) == shown)?;
+    Some(slots[(at + if forward { 1 } else { count - 1 }) % count])
+}
+
 /// SubtabView.label: the family number and the slot number in subscript.
 pub(crate) fn label(family: usize, slot: usize) -> String {
     let mut label = (family + 1).to_string();
@@ -102,12 +148,31 @@ pub(crate) fn retries(error: &str, attempt: u8, families_unchanged: bool) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::{label, present, reorder_families, retries};
+    use super::{label, present, reorder_families, retries, StripSlot, place_empty, step, tab_from};
     use graffitty_workspace_core::state::Subtabs;
     use std::collections::BTreeMap;
 
     fn subtabs(families: Vec<Vec<Option<u64>>>) -> Subtabs {
         Subtabs { positions: vec![[0, 0, 10, 10], [10, 0, 10, 10]], families }
+    }
+
+    #[test]
+    fn empty_subtabs_keep_their_familys_place() {
+        use StripSlot::{Empty, Tab};
+        let layout = Subtabs { positions: vec![[0, 0, 1, 1], [1, 0, 1, 1]], families: vec![vec![Some(1), None], vec![Some(2), Some(3)], vec![Some(4), None]] };
+        // The second monitor's window: only the middle family has a tab there.
+        let slots = place_empty(&[3], &[(1, 1), (4, 1)], Some(&layout));
+        assert_eq!(slots, [Empty(1, 1), Tab(3), Empty(4, 1)]);
+        assert_eq!(tab_from(&slots, 0), Some(3));
+        assert_eq!(tab_from(&slots, 2), None);
+        // The keyboard goes through the empty ones, and leaves them again.
+        assert_eq!(step(&slots, Some(Tab(3)), true), Some(Empty(4, 1)));
+        assert_eq!(step(&slots, Some(Empty(4, 1)), true), Some(Empty(1, 1)));
+        assert_eq!(step(&slots, Some(Empty(1, 1)), false), Some(Empty(4, 1)));
+        assert_eq!(step(&slots, None, true), None);
+        // An ordinary window lists every tab, then its chosen empty subtab.
+        assert_eq!(place_empty(&[1, 2, 3, 4], &[(1, 1)], Some(&layout)), [Tab(1), Empty(1, 1), Tab(2), Tab(3), Tab(4)]);
+        assert_eq!(place_empty(&[7, 8], &[], None), [Tab(7), Tab(8)]);
     }
 
     #[test]

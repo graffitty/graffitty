@@ -33,7 +33,7 @@ use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
 };
 
-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
+use super::{X11Displays, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
 
 x11rb::atom_manager! {
     pub XcbAtoms: AtomsCookie {
@@ -60,6 +60,8 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
         _NET_WM_PID,
+        _NET_WM_USER_TIME,
+        _KDE_NET_WM_BLUR_BEHIND_REGION,
         _NET_WM_NAME,
         _NET_WM_ICON,
         _NET_WM_STATE,
@@ -250,6 +252,7 @@ pub struct Callbacks {
     hovered_status_change: Option<Box<dyn FnMut(bool)>>,
     resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     moved: Option<Box<dyn FnMut()>>,
+    display_changed: Option<Box<dyn FnMut()>>,
     should_close: Option<Box<dyn FnMut() -> bool>>,
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
@@ -272,7 +275,9 @@ pub struct X11WindowState {
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
     renderer: Option<WgpuRenderer>,
-    display: Rc<dyn PlatformDisplay>,
+    displays: X11Displays,
+    /// The monitor [`X11WindowStatePtr::report_display`] last told about.
+    shown_on: Option<gpui::DisplayId>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
     background_appearance: WindowBackgroundAppearance,
@@ -292,11 +297,36 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    /// Graffitty: our own frame's corners, in points.
+    corner_radius: Pixels,
+    /// The blurred region as last sent: its size and radius.
+    blurred: Option<(Size<i32>, i32)>,
 }
 
 impl X11WindowState {
     fn is_transparent(&self) -> bool {
-        self.background_appearance != WindowBackgroundAppearance::Opaque
+        self.background_appearance != WindowBackgroundAppearance::Opaque || self.corner_radius > px(0.)
+    }
+
+    /// Graffitty: asks KWin and compatible compositors to blur what is behind the
+    /// window, inside its rounded corners. Others ignore the property.
+    fn update_blur(&mut self, xcb: &Rc<XCBConnection>, window: xproto::Window) {
+        let area = self.bounds.size.map(|side| (f32::from(side) * self.scale_factor).round() as i32);
+        let radius = (f32::from(self.corner_radius) * self.scale_factor).round() as i32;
+        let wanted = (self.background_appearance == WindowBackgroundAppearance::Blurred).then_some((area, radius));
+        if self.blurred == wanted {
+            return;
+        }
+        self.blurred = wanted;
+        let atom = self.atoms._KDE_NET_WM_BLUR_BEHIND_REGION;
+        match wanted {
+            Some((area, radius)) => check_reply(
+                || "X11 ChangeProperty32 on the blur region failed.",
+                xcb.change_property32(xproto::PropMode::REPLACE, window, atom, xproto::AtomEnum::CARDINAL, &blur_region(area, radius)),
+            ),
+            None => check_reply(|| "X11 DeleteProperty on the blur region failed.", xcb.delete_property(window, atom)),
+        }
+        .log_err();
     }
 
     fn update_transparency(&mut self) {
@@ -317,6 +347,41 @@ impl X11WindowState {
             .as_mut()
             .is_some_and(WgpuRenderer::take_redraw_due);
         repaint | redraw_due
+    }
+}
+
+/// The blurred rectangles `x, y, width, height` of a rounded window, in device
+/// pixels. KWin blurs them even where the window is fully clear. None at
+/// all means the whole window.
+fn blur_region(area: Size<i32>, radius: i32) -> Vec<u32> {
+    let (w, h) = (area.width.max(0), area.height.max(0));
+    let r = radius.min(w.min(h) / 2);
+    let mut region = Vec::new();
+    if r <= 0 {
+        return region;
+    }
+    for row in 0..r {
+        let dy = f64::from(r - row) - 0.5;
+        let inset = (f64::from(r) - (f64::from(r * r) - dy * dy).sqrt()).round() as i32;
+        let width = w - 2 * inset;
+        region.extend([inset, row, width, 1, inset, h - 1 - row, width, 1].map(|v| v as u32));
+    }
+    if h > 2 * r {
+        region.extend([0, r, w, h - 2 * r].map(|v| v as u32));
+    }
+    region
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::blur_region;
+    use gpui::size;
+
+    #[test]
+    fn the_blur_follows_the_rounded_corners() {
+        assert!(blur_region(size(100, 60), 0).is_empty());
+        let region = blur_region(size(100, 60), 2);
+        assert_eq!(region, [1, 0, 98, 1, 1, 59, 98, 1, 0, 1, 100, 1, 0, 58, 100, 1, 0, 2, 100, 56]);
     }
 }
 
@@ -370,7 +435,7 @@ impl rwh::HasDisplayHandle for X11Window {
         };
         let screen_id = {
             let state = self.0.state.borrow();
-            u64::from(state.display.id()) as i32
+            state.x_screen_index as i32
         };
         let handle = rwh::XcbDisplayHandle::new(Some(non_zero), screen_id);
         Ok(unsafe { rwh::DisplayHandle::borrow_raw(handle.into()) })
@@ -482,6 +547,7 @@ impl X11WindowState {
         x_window: xproto::Window,
         atoms: &XcbAtoms,
         scale_factor: f32,
+        displays: X11Displays,
         appearance: WindowAppearance,
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
@@ -493,9 +559,8 @@ impl X11WindowState {
             return Err(PopupNotSupportedError.into());
         }
 
-        let x_screen_index = params
-            .display_id
-            .map_or(x_main_screen_index, |did| u64::from(did) as usize);
+        // A display is one monitor of this X screen.
+        let x_screen_index = x_main_screen_index;
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
@@ -622,6 +687,20 @@ impl X11WindowState {
                         atoms._NET_WM_NAME,
                         atoms.UTF8_STRING,
                         title.as_bytes(),
+                    ),
+                )?;
+            }
+
+            if !params.focus {
+                // Graffitty: a window following a drag must not take the keyboard.
+                check_reply(
+                    || "X11 ChangeProperty32 on _NET_WM_USER_TIME failed.",
+                    xcb.change_property32(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        atoms._NET_WM_USER_TIME,
+                        xproto::AtomEnum::CARDINAL,
+                        &[0],
                     ),
                 )?;
             }
@@ -836,14 +915,13 @@ impl X11WindowState {
                 )?;
             }
 
-            let display = Rc::new(X11Display::new(xcb, scale_factor, x_screen_index)?);
-
             Ok(Self {
                 parent,
                 children: FxHashSet::default(),
                 client,
                 executor,
-                display,
+                shown_on: None,
+                displays,
                 x_root_window: visual_set.root,
                 x_screen_index,
                 visual_id: visual.id,
@@ -869,6 +947,8 @@ impl X11WindowState {
                 last_insets: [0, 0, 0, 0],
                 edge_constraints: None,
                 accesskit_adapter: None,
+                corner_radius: px(0.),
+                blurred: None,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
             })
@@ -944,11 +1024,14 @@ impl X11Window {
         x_window: xproto::Window,
         atoms: &XcbAtoms,
         scale_factor: f32,
+        displays: X11Displays,
         appearance: WindowAppearance,
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
     ) -> anyhow::Result<Self> {
+        // Graffitty: a floating panel has its own title, also without a compositor.
+        let client_side_decorations_supported = client_side_decorations_supported || params.kind == WindowKind::Floating;
         let ptr = X11WindowStatePtr {
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
@@ -963,6 +1046,7 @@ impl X11Window {
                 x_window,
                 atoms,
                 scale_factor,
+                displays,
                 appearance,
                 parent_window,
                 supports_xinput_gestures,
@@ -1306,7 +1390,7 @@ impl X11WindowStatePtr {
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
-        let (is_resize, content_size, scale_factor) = {
+        let (moved, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();
             let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
 
@@ -1315,17 +1399,28 @@ impl X11WindowStatePtr {
 
             // If it's a resize event (only width/height changed), we ignore `bounds.origin`
             // because it contains wrong values.
-            if is_resize {
-                state.bounds.size = bounds.size;
+            // Graffitty: a tiling window manager moves and resizes at once, so ask.
+            let origin = if is_resize {
+                get_reply(
+                    || "X11 TranslateCoordinates failed.",
+                    self.xcb.translate_coordinates(self.x_window, state.x_root_window, 0, 0),
+                )
+                .log_err()
+                .map_or(state.bounds.origin, |at| {
+                    Point::new(at.dst_x, at.dst_y).map(|f| px(f32::from(f) / state.scale_factor))
+                })
             } else {
-                state.bounds = bounds;
-            }
+                bounds.origin
+            };
+            let moved = !is_resize || origin != state.bounds.origin;
+            state.bounds = Bounds { origin, size: bounds.size };
+            state.update_blur(&self.xcb, self.x_window);
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(gpu_size);
             }
-            let result = (is_resize, state.content_size(), state.scale_factor);
+            let result = (moved, state.content_size(), state.scale_factor);
             if let Some(value) = state.last_sync_counter.take() {
                 check_reply(
                     || "X11 sync SetCounter failed.",
@@ -1335,16 +1430,59 @@ impl X11WindowStatePtr {
             result
         };
 
+        // Before the callbacks: the app asks for the monitor in them.
+        self.report_display();
+
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut fun) = callbacks.resize {
             fun(content_size, scale_factor)
         }
 
-        if !is_resize && let Some(ref mut fun) = callbacks.moved {
+        if moved && let Some(ref mut fun) = callbacks.moved {
             fun();
         }
 
         Ok(())
+    }
+
+    /// Graffitty: tells GPUI when another monitor shows the window.
+    pub(crate) fn report_display(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            let shown_on = state.displays.of(state.bounds).map(|display| display.id());
+            if shown_on == state.shown_on {
+                return;
+            }
+            state.shown_on = shown_on;
+        }
+        let callback = self.callbacks.borrow_mut().display_changed.take();
+        if let Some(mut callback) = callback {
+            callback();
+            self.callbacks.borrow_mut().display_changed.get_or_insert(callback);
+        }
+    }
+
+    /// The window manager's frame around the window sticks out this far
+    /// beyond its left and top, in device pixels.
+    fn frame_inset(&self) -> anyhow::Result<Point<i32>> {
+        let root = self.state.borrow().x_root_window;
+        let origin = |window| -> anyhow::Result<Point<i32>> {
+            let at = get_reply(
+                || "X11 TranslateCoordinates failed.",
+                self.xcb.translate_coordinates(window, root, 0, 0),
+            )?;
+            Ok(Point::new(at.dst_x.into(), at.dst_y.into()))
+        };
+        let mut frame = self.x_window;
+        loop {
+            let tree = get_reply(|| "X11 QueryTree failed.", self.xcb.query_tree(frame))?;
+            if tree.parent == root || tree.parent == x11rb::NONE {
+                break;
+            }
+            frame = tree.parent;
+        }
+        let (content, frame) = (origin(self.x_window)?, origin(frame)?);
+        Ok(Point::new(content.x - frame.x, content.y - frame.y))
     }
 
     pub fn set_active(&self, focus: bool) {
@@ -1484,7 +1622,8 @@ impl PlatformWindow for X11Window {
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        Some(self.0.state.borrow().display.clone())
+        let state = self.0.state.borrow();
+        state.displays.of(state.bounds).map(|display| display as Rc<dyn PlatformDisplay>)
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
@@ -1641,6 +1780,30 @@ impl PlatformWindow for X11Window {
         let mut state = self.0.state.borrow_mut();
         state.background_appearance = background_appearance;
         state.update_transparency();
+        state.update_blur(&self.0.xcb, self.0.x_window);
+    }
+
+    fn set_client_corner_radii(&self, radii: gpui::Corners<Pixels>) {
+        let mut state = self.0.state.borrow_mut();
+        if state.corner_radius == radii.top_left {
+            return;
+        }
+        state.corner_radius = radii.top_left;
+        let radius = f32::from(radii.top_left) * state.scale_factor;
+        if let Some(renderer) = &mut state.renderer {
+            renderer.set_corner_radius(radius);
+        }
+        state.update_transparency();
+        state.update_blur(&self.0.xcb, self.0.x_window);
+    }
+
+    fn move_to(&mut self, origin: Point<Pixels>) {
+        let origin = origin.scale(self.0.state.borrow().scale_factor);
+        // The request places the window manager's frame (NorthWest gravity).
+        let inset = self.0.frame_inset().log_err().unwrap_or_default();
+        let aux = xproto::ConfigureWindowAux::new().x(origin.x.0.round() as i32 - inset.x).y(origin.y.0.round() as i32 - inset.y);
+        check_reply(|| "X11 ConfigureWindow failed.", self.0.xcb.configure_window(self.0.x_window, &aux)).log_err();
+        xcb_flush(&self.0.xcb);
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
@@ -1740,9 +1903,9 @@ impl PlatformWindow for X11Window {
         self.0.callbacks.borrow_mut().moved = Some(callback);
     }
 
-    // A GPUI display on X11 is an X screen, which spans every monitor, and a
-    // window never changes screen.
-    fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_display_changed(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().display_changed = Some(callback);
+    }
 
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
         self.0.callbacks.borrow_mut().should_close = Some(callback);

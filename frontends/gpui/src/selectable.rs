@@ -160,6 +160,21 @@ impl Selectable {
         self.selection = Some(TextSelection { unit, anchor, span: anchor, dragging: true });
     }
 
+    /// Shows `range` of a text whose selection lives elsewhere. A hold or a
+    /// handle that made this same selection keeps going.
+    pub(crate) fn show(&mut self, text: &str, range: std::ops::Range<usize>) {
+        if self.selected(text) == (!range.is_empty()).then(|| range.clone()) {
+            return;
+        }
+        let span = (position(text, range.start), position(text, range.end));
+        self.selection = (!range.is_empty()).then_some(TextSelection { unit: Unit::Character, anchor: span, span, dragging: false });
+    }
+
+    /// The end that stays while a handle moves the other.
+    pub(crate) fn fixed_end(&self, text: &str) -> Option<usize> {
+        self.handle.map(|(_, fixed, _)| byte(text, fixed))
+    }
+
     fn move_handle(&mut self, fixed: Position, at: Position) {
         if at != fixed && let Some(selection) = &mut self.selection {
             selection.span = (fixed.min(at), fixed.max(at));
@@ -385,6 +400,8 @@ pub(super) fn selection_handles<T: 'static>(
             if let Some(first) = first.filter(|_| !end) {
                 tip = start_tip(tip, layout.position_for_index(range.start + first.len_utf8()), layout.bounds().left());
             }
+            // Scrolled out of a box.
+            if tip.y + layout.line_height() < bounds.top() || tip.y > bounds.bottom() { return None; }
             let x = if end { tip.x + radius } else { tip.x - radius };
             let center = point(x.clamp(bounds.left() + radius, bounds.right().max(bounds.left() + radius * 2.) - radius),
                                tip.y + layout.line_height() + radius);
@@ -423,8 +440,9 @@ pub(super) fn selection_handles<T: 'static>(
                     let index = hit_layout.index_for_position(e.position + offset).unwrap_or_else(|i| i);
                     s.move_handle(fixed, position(&text, index));
                 }
-                if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) { s.handle = None; }
+                // It asks which end moved.
                 show_menu(ui, (e.phase == TouchPhase::Ended).then_some(e.position));
+                if matches!(e.phase, TouchPhase::Ended | TouchPhase::Cancelled) && let Some(s) = selectable(ui) { s.handle = None; }
                 cx.notify();
                 true
             }).unwrap_or(false);

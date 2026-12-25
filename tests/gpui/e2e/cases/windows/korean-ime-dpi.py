@@ -219,11 +219,10 @@ def tear(t, pane, pid):
     t.move(t.find(f"tab-{tab}").at(.3))
     t.press()
     t.move((x + w * .5, y + h * .5), seconds=1)
-    # Only the Mac carries a live window; here a preview stands in until the drop.
-    t.check(not others(), "No window opens before the drop")
+    t.wait(others, "A real window follows the pointer", 15)
     t.shot("carried")
     t.release()
-    t.wait(others, "The drop opens a window", 15)
+    t.wait(others, "The drop leaves it open", 15)
     t.wait(lambda: len(t.order()) == 1, "The tab leaves the first window", 15)
     new = others()[0]["id"]
     t.wait(lambda: state(new)["ready"] and moved in pids(new), "The new window has its same shell", 15)

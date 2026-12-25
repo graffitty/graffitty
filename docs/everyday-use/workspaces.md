@@ -12,7 +12,8 @@ A tab groups related terminal, browser, and filetree panes.
 | Resize tiles | Drag a shared border; a shared corner changes both directions |
 | Resize floating panes | Drag an edge or corner. On the focused pane, you can grab the blue outline itself. |
 
-New panes tile inside Main View and inherit the source directory.
+New panes tile inside Main View and inherit the source directory. The camera
+stays where it is, also when you have zoomed or panned.
 Each tab keeps its own tiling and [spacing](../customize/configuration-workspace.md#adjust-pane-spacing).
 
 ## Expand a tile

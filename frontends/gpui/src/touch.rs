@@ -2315,7 +2315,7 @@ impl Desktop {
             && self.osc_clipboard.consent.is_none()
             && self.close_state.failure.is_none()
             && !self.empty_session.is_failed()
-            && self.checkpoints.menu.is_none()
+            && !self.checkpoints.is_open()
             && self.editor.is_none()
             && !self.has_modal_mod_overlay()
             && !self.dictation.owns_keyboard()
@@ -2428,7 +2428,7 @@ impl Desktop {
             Some(ModalDialog::Failure)
         } else if self.empty_session.is_failed() {
             Some(ModalDialog::EmptySession)
-        } else if self.checkpoints.menu.is_some() {
+        } else if self.checkpoints.is_open() {
             Some(ModalDialog::Checkpoint)
         } else if self.has_modal_mod_overlay() {
             Some(ModalDialog::ModOverlay)

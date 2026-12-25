@@ -4,11 +4,13 @@
 //! The Cmd+B model (`dock_slide`): the fit's first frame still shows the
 //! view on screen and keeps an image of it. The claim goes out that frame;
 //! the image stays until the server's `layout_applied` for that edit (or
-//! `HOLD_LIMIT`). Then the camera animates, reflowed workspace, which is
-//! stretched per axis so the new main area starts exactly where the old one
-//! was on screen and grows or shrinks into its fitted rectangle.
-use super::dock_slide::{Freeze, HOLD_LIMIT, Scaling, Shown, Step};
+//! `HOLD_LIMIT`). Then the camera animates over the live, reflowed workspace.
+//! It starts with the focused pane's top-left where the image shows it. The
+//! image follows the pane at one scale and fades out (`scene-core`'s
+//! `fit_reflow`), so text never stretches.
+use super::dock_slide::{Freeze, HOLD_LIMIT, Image, Scaling, Shown, Step};
 use super::*;
+use graffitty_scene_core::fit_reflow as motion;
 use std::time::Instant;
 
 /// Holds that ended on `HOLD_LIMIT` rather than on `layout_applied`.
@@ -18,6 +20,8 @@ static HOLD_TIMEOUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 pub(super) struct Hold {
     /// The tab's main area the screen shows.
     pub area: [f32; 4],
+    /// The focused pane and its top-left on screen's layout, from that area's.
+    pane: Option<(String, [f32; 2])>,
     freeze: Freeze,
     /// The next frame is the capture frame.
     capture: bool,
@@ -33,7 +37,23 @@ pub(super) struct Hold {
 
 impl Hold {
     pub fn new(area: [f32; 4]) -> Self {
-        Self { area, freeze: Freeze::default(), capture: true, edit: None, target: None, acknowledged: false, waiting: true }
+        Self { area, pane: None, freeze: Freeze::default(), capture: true, edit: None, target: None, acknowledged: false, waiting: true }
+    }
+
+    /// Keeps the pane at `rect` in place through the reflow.
+    pub fn follow(&mut self, key: String, rect: [f32; 4]) {
+        self.pane = Some((key, [rect[0] - self.area[0], rect[1] - self.area[1]]));
+    }
+
+    /// The same point of the layout before and after the reflow, each from
+    /// its main area's top-left: the followed pane's corner, or Main View's
+    /// centre when that pane is gone.
+    fn points(&self, area: [f32; 4], rect: impl Fn(&str) -> Option<[f32; 4]>) -> [[f32; 2]; 2] {
+        let centre = |area: [f32; 4]| [area[2] * 0.5, area[3] * 0.5];
+        self.pane
+            .as_ref()
+            .and_then(|(key, old)| rect(key).map(|new| [*old, [new[0] - area[0], new[1] - area[1]]]))
+            .unwrap_or([centre(self.area), centre(area)])
     }
 
     /// Keep the original capture and timeout while the keyboard changes height.
@@ -88,35 +108,36 @@ impl Hold {
     }
 }
 
-/// The uniform projection that starts the camera over the reflowed area
-/// `new`, and the per-axis stretch that puts it exactly where `old` was on
-/// screen under `start`. The two areas share their on-screen centre and mean
-/// scale, so the stretch only corrects the aspect.
-pub fn reflowed_start(start: (f32, f32, f32), old: [f32; 4], new: [f32; 4]) -> ((f32, f32, f32), [f32; 2]) {
-    let (scale, x, y) = start;
-    let (ow, oh, nw, nh) = (old[2].max(1.), old[3].max(1.), new[2].max(1.), new[3].max(1.));
-    let mean = scale * ((ow * oh) / (nw * nh)).sqrt();
-    let center = [x + ow * scale * 0.5, y + oh * scale * 0.5];
-    let projection = (mean, center[0] - nw * mean * 0.5, center[1] - nh * mean * 0.5);
-    (projection, [ow * scale / (nw * mean), oh * scale / (nh * mean)])
+/// The held image over the reflowed workspace, fading out.
+pub(super) struct Fading {
+    image: Image,
+    frame: Option<[f32; 4]>,
+    /// The projection the image shows.
+    held: (f32, f32, f32),
+    /// The followed point in the image's layout and in the live one.
+    points: [[f32; 2]; 2],
 }
 
-/// The stretch at eased `weight`: `factor` at 0, none at 1.
-pub fn factor_at(factor: [f32; 2], weight: f32) -> [f32; 2] {
-    factor.map(|f| f.powf(1. - weight.clamp(0., 1.)))
-}
+impl Fading {
+    /// Ends `hold`, whose image shows `held`, over the reflowed `area`.
+    /// Returns the projection the camera starts from.
+    pub fn new(hold: &Hold, held: (f32, f32, f32), area: [f32; 4], rect: impl Fn(&str) -> Option<[f32; 4]>) -> ((f32, f32, f32), Self) {
+        let points = hold.points(area, rect);
+        (motion::registered(held, points[0], points[1]), Self { image: hold.freeze.image(), frame: hold.freeze.frame(), held, points })
+    }
 
-/// The whole workspace `frame` scaled per axis by `factor` about the centre
-/// of `area`, the main area on screen: what each window point shows.
-pub fn stretch(frame: [f32; 4], area: [f32; 4], factor: [f32; 2]) -> Scaling {
-    let center = [area[0] + area[2] * 0.5, area[1] + area[3] * 0.5];
-    let source = [
-        center[0] + (frame[0] - center[0]) / factor[0],
-        center[1] + (frame[1] - center[1]) / factor[1],
-        frame[2] / factor[0],
-        frame[3] / factor[1],
-    ];
-    Scaling { frame, source, dest: frame }
+    /// How the image covers `frame` while the camera shows `live`. `top`: the
+    /// tab bar above both projections.
+    fn scaling(&self, frame: [f32; 4], live: (f32, f32, f32), top: f32) -> Scaling {
+        let window = |[x, y]: [f32; 2]| [x, y + top];
+        let source = motion::image_source(
+            frame,
+            window(motion::place(self.held, self.points[0])),
+            window(motion::place(live, self.points[1])),
+            live.0 / self.held.0,
+        );
+        Scaling { frame, source, dest: frame }
+    }
 }
 
 /// Whether a Main View fit should defer to an active workspace-owning dock
@@ -164,7 +185,7 @@ impl Desktop {
         if !reflows && (start.0 - end.0).abs() < 1e-4 && (start.1 - end.1).abs() < 0.5 && (start.2 - end.2).abs() < 0.5 {
             return;
         }
-        self.fit_motion = Some(if reflows { framing::FitMotion::held(start, self.painted_area) } else { framing::FitMotion::new(start) });
+        self.fit_motion = Some(if reflows { self.held_fit(tab, start, self.painted_area) } else { framing::FitMotion::new(start) });
     }
 
     /// How the workspace layer shows this frame while a reflowing fit holds
@@ -197,22 +218,46 @@ impl Desktop {
                 // Applied, or the capture failed: animate now.
                 Step::Held(_) | Step::Applied => {}
             }
-            motion.release(area);
-            self.sync_driven_layout();
+            // The panes take the new area before the camera is placed on one.
+            self.release_fit(tab, area);
         }
         let motion = self.fit_motion.as_ref()?;
-        let factor = motion.stretch()?;
-        let weight = motion.weight();
+        let opacity = motion::image_opacity(motion.weight());
+        let fading = motion.fading().filter(|_| opacity > 0.)?;
+        // A resized window outgrew the image.
+        if fading.image.borrow().is_none() || fading.frame != Some(frame) {
+            return None;
+        }
         window.request_animation_frame();
-        let (scale, x, y) = self.sheet_projection(window, area);
-        let shown = [x, y + self.tab_bar_height(), area[2] * scale, area[3] * scale];
-        Some(Shown::Live(stretch(frame, shown, factor_at(factor, weight))))
+        let live = self.sheet_projection(window, area);
+        Some(Shown::Fading(fading.scaling(frame, live, self.tab_bar_height()), fading.image.clone(), opacity))
+    }
+
+    /// Starts the held fit's animation over the reflowed `area`.
+    fn release_fit(&mut self, tab: u64, area: [f32; 4]) {
+        let rects = self.state.layout.tabs.get(&tab).map(|layout| layout.clone().arrange(area)).unwrap_or_default();
+        if let Some(motion) = &mut self.fit_motion {
+            motion.release(area, |key| rects.get(key).copied());
+        }
+        self.sync_driven_layout();
+    }
+
+    /// A fit that first waits for this window's main-area claim, from
+    /// `start`, which shows `area`. The focused pane stays in place.
+    pub(super) fn held_fit(&self, tab: u64, start: (f32, f32, f32), area: [f32; 4]) -> framing::FitMotion {
+        let mut motion = framing::FitMotion::held(start, area);
+        let key = self.pane.map(pane_id::address);
+        let rect = key.as_ref().and_then(|key| self.state.layout.tabs.get(&tab)?.clone().arrange(area).get(key).copied());
+        if let (Some(hold), Some(key), Some(rect)) = (motion.hold_mut(), key, rect) {
+            hold.follow(key, rect);
+        }
+        motion
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Hold, factor_at, reflowed_start, stretch};
+    use super::{Hold, motion as scene};
     use crate::dock_slide::{HOLD_LIMIT, Scaling, Step};
     use crate::framing::FitMotion;
     use std::time::{Duration, Instant};
@@ -224,8 +269,18 @@ mod tests {
         [x, y, area[2] * scale, area[3] * scale]
     }
 
-    fn close(a: [f32; 4], b: [f32; 4]) -> bool {
-        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+    fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
+    }
+
+    /// Where the image pixel at `p` is drawn.
+    fn drawn(scaling: Scaling, p: [f32; 2]) -> [f32; 2] {
+        let (s, d) = (scaling.source, scaling.dest);
+        [d[0] + (p[0] - s[0]) / s[2] * d[2], d[1] + (p[1] - s[1]) / s[3] * d[3]]
+    }
+
+    fn middle_of([x, y, w, h]: [f32; 4]) -> [f32; 2] {
+        [x + w * 0.5, y + h * 0.5]
     }
 
     /// The fit's first frame keeps the view on screen; that image stays until
@@ -323,18 +378,44 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_fit_keeps_the_painted_aspect_until_release() {
+    fn keyboard_fit_keeps_the_painted_area_until_release() {
         let wide = [0., 0., 800., 360.];
         let square = [0., 0., 800., 800.];
         let start = (0.45, 10., 20.);
         let mut motion = FitMotion::held(start, wide);
         assert_eq!(motion.held_area().unwrap_or(square), wide);
-        motion.release(square);
+        motion.release(square, |_| None);
         assert_eq!(motion.held_area(), None);
-        let (scale, _, _) = motion.start();
-        let [x, y] = motion.stretch().unwrap();
-        assert!((scale * square[2] * x - start.0 * wide[2]).abs() < 0.001);
-        assert!((scale * square[3] * y - start.0 * wide[3]).abs() < 0.001);
+        assert_eq!(motion.start().0, start.0, "the scale on screen, on both axes");
+        assert!(near(middle_of(rect(motion.start(), square)), middle_of(rect(start, wide))), "without a pane Main View's centre stays");
+    }
+
+    /// The focused pane's corner stays where the held frame showed it, and
+    /// the image follows it through the whole fit at one scale.
+    #[test]
+    fn the_focused_pane_and_its_image_stay_together() {
+        const TOP: f32 = 32.;
+        let (old, new) = ([0., TOP, 800., 600.], [228., TOP, 772., 600.]);
+        let (was, now) = ([400., TOP, 400., 600.], [614., TOP, 386., 600.]);
+        let start = (0.5, 100., 80.);
+        let mut motion = FitMotion::held(start, old);
+        motion.hold_mut().unwrap().follow("t2".into(), was);
+        motion.release(new, |key| (key == "t2").then_some(now));
+        let corner = |(scale, x, y): (f32, f32, f32), area: [f32; 4], pane: [f32; 4]| [x + (pane[0] - area[0]) * scale, y + (pane[1] - area[1]) * scale + TOP];
+        assert_eq!(motion.start().0, start.0);
+        assert!(near(corner(motion.start(), new, now), corner(start, old, was)));
+
+        let target = (1., 228., 0.);
+        let began = motion.began();
+        for ms in [0, 40, 90, 150, 220, 300] {
+            motion.tick(began + Duration::from_millis(ms));
+            let live = motion.project(target, [614., 300.]);
+            let scaling = motion.fading().unwrap().scaling(FRAME, live, TOP);
+            assert!(near(drawn(scaling, corner(start, old, was)), corner(live, new, now)), "at {ms} ms");
+            let [across, down] = [2, 3].map(|i| scaling.dest[i] / scaling.source[i]);
+            assert!((across - down).abs() < 1e-4 && (across - live.0 / start.0).abs() < 1e-3, "one scale at {ms} ms: {across} {down}");
+        }
+        assert_eq!(scene::image_opacity(motion.weight()), 0.);
     }
 
     /// One swap: a held motion projects its start, then animates from the
@@ -347,12 +428,12 @@ mod tests {
         let target = (1., 0., 0.);
         assert!(motion.reflows() && !motion.finished());
         assert_eq!(motion.project(target, [500., 300.]), start, "the view on screen while held");
-        motion.release(new);
-        assert!(motion.hold_mut().is_none() && motion.stretch().is_some());
-        let (reflowed, _) = reflowed_start(start, old, new);
+        motion.release(new, |_| None);
+        assert!(motion.hold_mut().is_none() && motion.fading().is_some());
+        let reflowed = scene::registered(start, [400., 300.], [500., 300.]);
         let near = |(a, b, c): (f32, f32, f32), (x, y, z): (f32, f32, f32)| (a - x).abs() < 1e-4 && (b - y).abs() < 0.01 && (c - z).abs() < 0.01;
         assert!(near(motion.project(target, [500., 300.]), reflowed), "the animation starts from the reflowed start");
-        motion.release(new);
+        motion.release(new, |_| None);
         assert!(near(motion.project(target, [500., 300.]), reflowed), "releasing twice changes nothing");
         assert!(motion.weight() < 0.01 && !motion.finished());
     }
@@ -374,7 +455,7 @@ mod tests {
         source.replace_region(metal::MTLRegion::new_2d(0, 0, 8, 2), 0, pixels.as_ptr().cast(), 8 * 4);
         let frame = [0., 0., 8., 2.];
         // Half width about the centre: columns 2..6 show the whole workspace.
-        let scaling = stretch(frame, frame, [0.5, 1.]);
+        let scaling = Scaling { frame, source: [-4., 0., 16., 2.], dest: frame };
         let queue = device.new_command_queue();
         let commands = queue.new_command_buffer();
         let output = crate::dock_slide::render_stretch_for_tests(&source, commands, scaling, [0., 0., 0.5, 0.5]);
@@ -400,61 +481,24 @@ mod tests {
         assert!(scaling.sample_point([0.5, 0.5]).is_none() && scaling.sample_point([7.5, 0.5]).is_none());
     }
 
-    /// At the first animated frame the reflowed area, stretched, covers
-    /// exactly the old area's rectangle on screen; at the end nothing is
-    /// stretched.
+    /// Beyond the held frame the live workspace shows.
     #[test]
-    fn the_stretch_starts_on_the_old_rect_and_ends_at_the_fit() {
-        let start = (0.4, 120., 60.);
-        let (old, new) = ([0., 32., 800., 600.], [228., 32., 1052., 652.]);
-        let (projection, factor) = reflowed_start(start, old, new);
-        let shown = rect(projection, new);
-        let scaling = stretch(FRAME, shown, factor_at(factor, 0.));
-        // Where the reflowed area's corners land after the stretch.
-        let to_screen = |p: [f32; 2]| {
-            let [sx, sy, sw, sh] = scaling.source;
-            [scaling.dest[0] + (p[0] - sx) / sw * scaling.dest[2], scaling.dest[1] + (p[1] - sy) / sh * scaling.dest[3]]
-        };
-        let a = to_screen([shown[0], shown[1]]);
-        let b = to_screen([shown[0] + shown[2], shown[1] + shown[3]]);
-        assert!(close([a[0], a[1], b[0] - a[0], b[1] - a[1]], rect(start, old)), "{a:?} {b:?} vs {:?}", rect(start, old));
-        assert_eq!(factor_at(factor, 1.), [1., 1.]);
-        let end = stretch(FRAME, shown, [1., 1.]);
-        assert_eq!(end.source, end.dest);
-        // Midway the stretch is between the two.
-        let middle = factor_at(factor, 0.5);
-        for axis in 0..2 {
-            let (lo, hi) = (factor[axis].min(1.), factor[axis].max(1.));
-            assert!(middle[axis] >= lo && middle[axis] <= hi);
-        }
-    }
-
-    /// The area grows wider than it was: at the start the reflowed panes are
-    /// squeezed horizontally, never vertically beyond the mean.
-    #[test]
-    fn growing_wider_squeezes_then_relaxes() {
-        let (_, factor) = reflowed_start((1., 0., 0.), [0., 0., 800., 600.], [0., 0., 1000., 600.]);
-        assert!(factor[0] < 1. && factor[1] > 1.);
-        assert!((factor[0] * factor[1] - 1.).abs() < 1e-5, "mean scale preserved");
-        let same = reflowed_start((0.7, 5., 9.), [0., 0., 800., 600.], [0., 0., 800., 600.]);
-        assert_eq!(same, ((0.7, 5., 9.), [1., 1.]));
-    }
-
-    /// Outside the window's workspace the stretch shows the backdrop.
-    #[test]
-    fn content_beyond_the_workspace_is_backdrop() {
-        let scaling = stretch(FRAME, [400., 232., 200., 200.], [0.5, 0.5]);
-        assert_eq!(scaling.sample_point([500., 332.]), Some([500., 332.]));
+    fn a_smaller_image_leaves_the_rest_to_the_live_workspace() {
+        let mut motion = FitMotion::held((1., 0., 0.), [0., 32., 1000., 600.]);
+        motion.release([0., 32., 800., 600.], |_| None);
+        let scaling = motion.fading().unwrap().scaling(FRAME, (0.5, 300., 150.), 32.);
+        assert!(scaling.sample_point([500., 332.]).is_some());
         assert_eq!(scaling.sample_point([1., 33.]), None);
+        assert_eq!(scaling.sample_point([500., 20.]), None, "never the tab bar");
     }
 
     /// (`DOCK_SLIDE_HANDOFF=1`): with a remote client owning an opposite-aspect
     /// Main area (`REMOTE_AREA`), zoomed-out Cmd+B keeps the camera pinned and
     /// holds layout; `FitToMainView` while the owner is active has its claim
-    /// refused and returns to the exact starting letterboxed Main View with unit
-    /// stretch; once the owner goes quiet, `FitToMainView` holds the captured frame
+    /// refused and returns to the exact starting letterboxed Main View with nothing
+    /// to fade; once the owner goes quiet, `FitToMainView` holds the captured frame
     /// (`identity` scaling) until `layout_applied` arrives and then releases with
-    /// zero corner jump onto the local Main area.
+    /// no jump onto the local Main area.
     #[test]
     fn remote_owner_handoff_refused_then_accepted_keeps_corners_continuous_and_holds_frame() {
         use crate::framing::{FrameMode, MainSize, Navigation, SizeOwner, rebase_navigation_for_frame};
@@ -507,7 +551,7 @@ mod tests {
         assert_eq!(main_size.peek_layout_insets(shown, true, Some(TAB)), hidden);
 
         // 2. handoff-main (owner still active): claim refused -> remote area kept,
-        //    fit returns to the exact starting letterboxed Main View with no stretch.
+        //    fit returns to the exact starting letterboxed Main View.
         main_size.release_layout();
         main_size.request_claim(Some(TAB));
         main_size.record_offer(TAB, local_area, 41);
@@ -523,8 +567,8 @@ mod tests {
         assert_eq!(main_size.tab_area(TAB, Some(remote_area)), Some(remote_area));
 
         let mut refused_motion = FitMotion::held(after_toggle, remote_area);
-        refused_motion.release(remote_area);
-        assert_eq!(refused_motion.stretch(), None, "unchanged area needs no stretch");
+        refused_motion.release(remote_area, |_| None);
+        assert!(refused_motion.fading().is_none(), "an unchanged area has nothing to fade");
         assert_eq!(refused_motion.start(), after_toggle);
         let centre = [shown[0] + (body[0] - shown[0]) * 0.5, body[1] * 0.5];
         let refused_start = refused_motion.project(fit_shown, centre);
@@ -541,7 +585,7 @@ mod tests {
         );
 
         // 3. handoff-main-claim (owner quiet): Hold keeps identical capture scaling
-        //    until layout_applied(42) arrives, then releases with zero corner jump.
+        //    until layout_applied(42) arrives, then releases without a jump.
         let t = Instant::now();
         let mut hold = Hold::new(remote_area);
         assert_eq!(hold.step(FRAME, Some(42), true, t), Step::Capture(identity));
@@ -556,31 +600,18 @@ mod tests {
         let mut accepted_motion = FitMotion::held(after_toggle, remote_area);
         assert!(accepted_motion.is_held());
         assert_eq!(accepted_motion.project(fit_in_insets(body, shown, local_area, local_area, 1.), centre), after_toggle);
-        accepted_motion.release(local_area);
-        assert!(!accepted_motion.is_held());
-        let factor = accepted_motion.stretch().expect("aspect change produces stretch");
-        let shown_rect = rect(accepted_motion.start(), local_area);
-        let scaling = stretch(FRAME, shown_rect, factor_at(factor, 0.));
-        let to_screen = |p: [f32; 2]| {
-            let [sx, sy, sw, sh] = scaling.source;
-            [
-                scaling.dest[0] + (p[0] - sx) / sw * scaling.dest[2],
-                scaling.dest[1] + (p[1] - sy) / sh * scaling.dest[3],
-            ]
-        };
-        let tl = to_screen([shown_rect[0], shown_rect[1]]);
-        let br = to_screen([shown_rect[0] + shown_rect[2], shown_rect[1] + shown_rect[3]]);
+        accepted_motion.release(local_area, |_| None);
+        assert!(!accepted_motion.is_held() && accepted_motion.fading().is_some());
+        let released = accepted_motion.start();
+        assert_eq!(released.0, after_toggle.0);
         assert!(
-            close([tl[0], tl[1], br[0] - tl[0], br[1] - tl[1]], rect(after_toggle, remote_area)),
-            "released reflowed corners must match held remote rect: {tl:?}..{br:?} vs {:?}",
-            rect(after_toggle, remote_area)
+            near(middle_of(rect(released, local_area)), middle_of(rect(after_toggle, remote_area))),
+            "the released Main View must stay centred on the held one: {released:?} vs {after_toggle:?}"
         );
-        assert_eq!(factor_at(factor, 1.), [1., 1.], "stretch relaxes completely at landing");
     }
 
-    /// Workspace bounds below the tab bar: hold capture and stretch stay
-    /// within `[0, 40, 800, 460]`, never sample tab-bar chrome (`y < 40`),
-    /// and register `NEW` corners onto `OLD`.
+    /// Workspace bounds below the tab bar: the held image and its fade stay
+    /// within `[0, 40, 800, 460]` and never sample tab-bar chrome (`y < 40`).
     #[test]
     fn fit_reflow_frame_stays_below_tab_bar_and_never_samples_chrome() {
         const BOUNDS: [f32; 4] = [0., 40., 800., 460.];
@@ -595,19 +626,11 @@ mod tests {
         assert_eq!(identity.sample_point([400., 20.]), None, "tab bar is outside the hold overlay");
         assert_eq!(identity.sample_point([400., 290.]), Some([400., 290.]));
 
-        let (projection, factor) = reflowed_start((1., OLD[0], OLD[1]), OLD, NEW);
-        let shown = rect(projection, NEW);
-        let scaling = stretch(BOUNDS, shown, factor_at(factor, 0.));
-        assert_eq!(scaling.frame, BOUNDS);
-        assert_eq!(scaling.dest, BOUNDS);
-        assert_eq!(scaling.sample_point([400., 20.]), None, "tab bar is outside the stretched overlay");
-        let to_screen = |p: [f32; 2]| {
-            let [sx, sy, sw, sh] = scaling.source;
-            [scaling.dest[0] + (p[0] - sx) / sw * scaling.dest[2], scaling.dest[1] + (p[1] - sy) / sh * scaling.dest[3]]
-        };
-        let tl = to_screen([shown[0], shown[1]]);
-        let br = to_screen([shown[0] + shown[2], shown[1] + shown[3]]);
-        assert!(close([tl[0], tl[1], br[0] - tl[0], br[1] - tl[1]], OLD), "{tl:?}..{br:?} vs {OLD:?}");
+        let mut motion = FitMotion::held((1., 200., 100.), OLD);
+        motion.release(NEW, |_| None);
+        let scaling = motion.fading().unwrap().scaling(BOUNDS, motion.start(), 40.);
+        assert_eq!(scaling, identity, "the first faded frame shows the held one unmoved");
+        assert_eq!(scaling.sample_point([400., 20.]), None, "tab bar is outside the fading overlay");
     }
 
     /// `FitToMainView` during `SlideHold::Wait`/`Capture` defers to the active
@@ -739,8 +762,7 @@ mod tests {
     /// While a reflowing fit is held, the graph projection stays pinned to the
     /// held `old_area` and `start` view; on the exact frame `layout_applied`
     /// releases the hold, `held_area()` clears to `None` and the reflowed
-    /// projection + initial stretch place sockets of `new_area` onto the held
-    /// frame's screen coordinates with zero 1-frame lag.
+    /// projection keeps Main View's centre in place with zero 1-frame lag.
     #[test]
     fn held_fit_release_updates_graph_projection_on_the_same_frame() {
         let old_area = [0., 32., 800., 600.];
@@ -772,55 +794,25 @@ mod tests {
         };
 
         // Once layout_applied acknowledges edit 7, releasing on the same frame
-        // switches immediately to new_area and its reflowed projection + stretch.
+        // switches immediately to new_area and its reflowed projection.
         {
             let hold = motion.hold_mut().expect("held fit owns hold");
             hold.applied(7);
             assert_eq!(hold.step(FRAME, None, false, t + 2 * STEP), Step::Applied);
         }
-        motion.release(new_area);
+        motion.release(new_area, |_| None);
         assert_eq!(motion.held_area(), None);
         assert!(motion.hold_mut().is_none());
 
         let live_area = motion.held_area().unwrap_or(new_area);
         assert_eq!(live_area, new_area);
-        let (expected_start, expected_factor) = reflowed_start(start, old_area, new_area);
         let released = motion.project(target, centre);
         assert_eq!(released, motion.start());
         assert_eq!(motion.weight(), 0.);
-        assert!(
-            (released.0 - expected_start.0).abs() < 1e-4
-                && (released.1 - expected_start.1).abs() < 1e-3
-                && (released.2 - expected_start.2).abs() < 1e-3,
-            "released projection {released:?} != expected {expected_start:?}"
-        );
-        let factor = motion.stretch().expect("aspect change produces stretch");
-        assert!(
-            (factor[0] - expected_factor[0]).abs() < 1e-4 && (factor[1] - expected_factor[1]).abs() < 1e-4,
-            "stretch {factor:?} != expected {expected_factor:?}"
-        );
-
-        let shown = rect(released, live_area);
-        let scaling = stretch(FRAME, shown, factor_at(factor, motion.weight()));
-        let to_screen = |p: [f32; 2]| {
-            let [sx, sy, sw, sh] = scaling.source;
-            [
-                scaling.dest[0] + (p[0] - sx) / sw * scaling.dest[2],
-                scaling.dest[1] + (p[1] - sy) / sh * scaling.dest[3],
-            ]
-        };
-        for (u, v) in [(0.0_f32, 0.5_f32), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0)] {
-            let before = held_socket(u, v);
-            let after_raw = diagram_project(live_area, released, [new_area[0] + u * new_area[2], new_area[1] + v * new_area[3]]);
-            let after = to_screen(after_raw);
-            assert!(
-                (after[0] - before[0]).abs() < 0.01 && (after[1] - before[1]).abs() < 0.01,
-                "socket ({u}, {v}) jumped on release frame: {before:?} -> {after:?}"
-            );
-        }
-
-        // Control: keeping stale old_area on the release frame would misplace the new_area socket.
-        let stale_raw = diagram_project(old_area, released, [new_area[0] + new_area[2], new_area[1] + new_area[3] * 0.5]);
-        assert!((to_screen(stale_raw)[0] - held_socket(1.0, 0.5)[0]).abs() > 10.0);
+        let middle = |area: [f32; 4], view| diagram_project(area, view, [area[0] + area[2] * 0.5, area[1] + area[3] * 0.5]);
+        let (before, after) = (held_socket(0.5, 0.5), middle(live_area, released));
+        assert!(near(after, before), "the centre jumped on the release frame: {before:?} -> {after:?}");
+        // Control: keeping stale old_area on the release frame would misplace it.
+        assert!(!near(diagram_project(old_area, released, [new_area[0] + new_area[2] * 0.5, new_area[1] + new_area[3] * 0.5]), before));
     }
 }

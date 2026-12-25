@@ -4,12 +4,15 @@ mod acp;
 mod files;
 mod graph;
 pub(crate) mod hook;
+pub(crate) mod locate;
 mod sender;
 mod watch;
 
 use graph::Graph;
 use sender::Sender;
-use serde_json::Value;
+pub(crate) use crate::integration_setup::agy_hooks::installed;
+use graffitty_workspace_core::checkpoint::agent_locations;
+use serde_json::{Value, json};
 use std::{
     env,
     ffi::OsString,
@@ -61,7 +64,15 @@ impl Binding {
         marker.write_all(nonce.as_bytes())?;
         marker.persist(dir.join(".graffitty-active"))?;
         Ok(Self {
-            graph: Graph::new(id, pid, &dir.join("transcript.jsonl")),
+            graph: Graph::new(
+                id,
+                pid,
+                &dir.join("transcript.jsonl"),
+                root.to_str().map(|root| {
+                    let cwd = env::current_dir().ok();
+                    restore(root, id, cwd.as_deref(), |name| env::var(name).ok())
+                }),
+            ),
             dir,
             id: id.into(),
             nonce,
@@ -168,6 +179,25 @@ fn observe(line: &str, current: &mut Option<String>) -> bool {
         .is_some_and(|id| Some(id.trim()) == current.as_deref())
 }
 
+/// How a checkpoint relaunches this launcher on the same conversation. `env`
+/// gives the client's variables; the ones it lacks are removed.
+pub(crate) fn restore(
+    profile: &str,
+    id: &str,
+    cwd: Option<&Path>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Value {
+    let env: serde_json::Map<_, _> = agent_locations("antigravity")
+        .iter()
+        .map(|name| (name.to_string(), json!(env(name))))
+        .collect();
+    json!({
+        "command":["gft", "agent", "run", "agy", "--home", profile, "--", "--conversation", id],
+        "env":env,
+        "cwd":cwd.and_then(Path::to_str),
+    })
+}
+
 pub(crate) fn profile_home(home: Option<&str>) -> io::Result<PathBuf> {
     home.map(PathBuf::from)
         .or_else(|| env::home_dir().map(|p| p.join(".gemini")))
@@ -233,7 +263,7 @@ fn launch(argv: &[OsString]) -> io::Result<u8> {
     }
     let options = if interactive { &options[1..] } else { options };
     let root = root.as_path();
-    if !crate::integration_setup::agy_hooks::installed(root) {
+    if !installed(root) {
         return Err(io::Error::other(format!(
             "Install the hooks first with gft integrate agent agy --home {:?} --apply",
             root

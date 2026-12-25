@@ -4,7 +4,7 @@ use crate::platform::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use crate::options::CheckpointCommand;
-use graffitty_workspace_core::checkpoint::summary_counts;
+use graffitty_workspace_core::{checkpoint::{checkpoint_name, summary_counts}, checkpoint_preview::{Preview, select_sessions}};
 use graffitty_protocol::spawn::CheckpointShell;
 use serde_json::{Value, json};
 use std::{
@@ -445,12 +445,16 @@ pub(crate) fn process_list(text: &str) -> HashMap<i64, Process> {
         .collect()
 }
 /// The agent CLI an executable runs as. Claude's native installer runs
-/// `…/claude/versions/<version>`, a file named after its version.
+/// `…/claude/versions/<version>`, a file named after its version. The `agy`
+/// command can be a wrapper around a program named `antigravity`.
 pub(crate) fn agent_name(executable: &str) -> Option<&'static str> {
     let path = Path::new(executable);
     let stem = path.file_stem()?.to_str()?;
     if let Some(name) = ["claude", "codex", "opencode", "pi"].into_iter().find(|name| *name == stem) {
         return Some(name);
+    }
+    if ["agy", "antigravity"].contains(&stem) {
+        return Some("antigravity");
     }
     let mut parents = path.ancestors().skip(1);
     (parents.next()?.file_name()? == "versions" && parents.next()?.file_name()? == "claude").then_some("claude")
@@ -535,9 +539,29 @@ pub(crate) fn hook_owner<'a>(
     None
 }
 
+/// The agent whose conversation a checkpoint saves for a pane. Live discovery
+/// leaves Antigravity to its launcher, so only this looks for an `agy` client:
+/// it owns the pane when every other agent there runs below it.
+fn saved_agent(pid: i64, table: &HashMap<i64, Process>) -> Option<&Process> {
+    let candidates = foreground_agents(pid, table);
+    let below = |process: &Process, owner: i64| {
+        let mut seen = HashSet::new();
+        let mut cursor = process.pid;
+        while cursor != owner {
+            if !seen.insert(cursor) { return false; }
+            let Some(process) = table.get(&cursor) else { return false };
+            cursor = process.parent;
+        }
+        true
+    };
+    candidates.iter().copied()
+        .find(|p| agent_name(&p.executable) == Some("antigravity") && candidates.iter().all(|other| below(other, p.pid)))
+        .or_else(|| foreground(pid, table))
+        .filter(|p| matches!(agent_name(&p.executable), Some("claude" | "codex" | "antigravity")))
+}
 #[cfg(windows)]
-pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Process> {
-    let root = table.get(&pid)?;
+fn foreground_agents(pid: i64, table: &HashMap<i64, Process>) -> Vec<&Process> {
+    if !table.contains_key(&pid) { return vec![]; }
     let mut descendants = HashSet::from([pid]);
     loop {
         let before = descendants.len();
@@ -548,8 +572,13 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
         }
         if descendants.len() == before { break; }
     }
-    let candidates: Vec<_> = table.values().filter(|p| descendants.contains(&p.pid) &&
-        Path::new(&p.executable).file_stem().and_then(|s| s.to_str()).is_some_and(|s| ["claude", "codex", "opencode", "pi"].contains(&s))).collect();
+    table.values().filter(|p| descendants.contains(&p.pid) &&
+        Path::new(&p.executable).file_stem().and_then(|s| s.to_str()).is_some_and(|s| ["claude", "codex", "opencode", "pi", "agy", "antigravity"].contains(&s))).collect()
+}
+#[cfg(windows)]
+pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Process> {
+    let mut candidates = foreground_agents(pid, table);
+    candidates.retain(|p| agent_name(&p.executable) != Some("antigravity"));
     // A Codex TUI can own a same-named daemon child. Its listener is the
     // process-bound identity used by daemon inventory verification, so resolve
     // that identity before treating a same-named descendant as a package shim.
@@ -577,7 +606,6 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
             false
         })
     }).collect();
-    let _ = root;
     if candidates.len() == 1 { return Some(candidates[0]); }
     // Windows package-manager launchers and detached daemon children can also
     // be named codex.exe. The frontend's TCP listener identifies the process
@@ -587,10 +615,10 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
     if listeners.len() == 1 { Some(listeners[0]) } else { None }
 }
 #[cfg(unix)]
-pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Process> {
-    let shell = table.get(&pid)?;
+fn foreground_agents(pid: i64, table: &HashMap<i64, Process>) -> Vec<&Process> {
+    let Some(shell) = table.get(&pid) else { return vec![] };
     if shell.foreground <= 0 || ["?", "??", "-"].contains(&shell.tty.as_str()) {
-        return None;
+        return vec![];
     }
     let mut descendants = HashSet::from([pid]);
     loop {
@@ -604,7 +632,7 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
             break;
         }
     }
-    let candidates: Vec<_> = table
+    table
         .values()
         .filter(|p| {
             descendants.contains(&p.pid)
@@ -613,7 +641,12 @@ pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Pro
                 && !p.state.contains('Z')
                 && agent_name(&p.executable).is_some()
         })
-        .collect();
+        .collect()
+}
+#[cfg(unix)]
+pub(crate) fn foreground(pid: i64, table: &HashMap<i64, Process>) -> Option<&Process> {
+    let mut candidates = foreground_agents(pid, table);
+    candidates.retain(|p| agent_name(&p.executable) != Some("antigravity"));
     if candidates.len() == 1 {
         Some(candidates[0])
     } else {
@@ -690,6 +723,16 @@ fn agent_image(pid: i64, kind: &str) -> Option<String> {
 fn agent(p: &Process, claude: &mut HashMap<BTreeMap<String, String>, Option<Value>>) -> Value {
     let kind = agent_name(&p.executable).unwrap_or_default();
     let mut env = locations(p, kind);
+    if kind == "antigravity" {
+        let client = crate::agy::locate::client(p.pid);
+        // The process can be a versioned program that `agy` starts and the
+        // next update removes, so only a program named `agy` is kept.
+        let executable = agent_image(p.pid, kind)
+            .filter(|path| Path::new(path).file_stem().is_some_and(|stem| stem == "agy"))
+            .unwrap_or_else(|| "agy".into());
+        return json!({"kind":kind,"session_id":client.conversation,"executable":executable,"env":env,
+            "profile":client.profile,"shared":client.shared,"pid":p.pid,"started":p.started});
+    }
     let mut id = None;
     if kind == "claude" {
         // `claude agents` lists only the sessions of its own configuration.
@@ -818,12 +861,10 @@ fn enrich(v: &mut Value, table: HashMap<i64, Process>) -> Result<()> {
                 pane.as_object_mut().unwrap().remove("node");
             }
             if pane.get("filetree").is_some() { continue; }
-            // Opted-in nodes, including Pi and OpenCode, declare their own
-            // relaunch. Claude and Codex cannot, so discovery finds them.
+            // Opted-in nodes, including Pi, OpenCode and `gft agent run agy`,
+            // declare their own relaunch. Discovery finds the other agents.
             if pane.get("node").is_none() {
-                if let Some(p) = foreground(pid, &table).filter(|p| {
-                    matches!(agent_name(&p.executable), Some("claude" | "codex"))
-                }) {
+                if let Some(p) = saved_agent(pid, &table) {
                     pane["agent"] = agent(p, &mut claude);
                 }
             }
@@ -870,6 +911,8 @@ impl Relaunch {
     fn node(node: &Value, state_path: &Path) -> Result<Self> {
         let mut command: Vec<String> = node["command"].as_array().unwrap().iter()
             .map(|arg| arg.as_str().unwrap().to_owned()).collect();
+        // `gft agent run agy` finds `agy` on PATH.
+        let needs_shell_path = command.get(1..4).is_some_and(|args| args == ["agent", "run", "agy"]);
         // A bare `gft` is this CLI, as built-in nodes declare themselves.
         if command[0] == "gft" {
             command[0] = std::env::current_exe()?.to_string_lossy().into_owned();
@@ -880,15 +923,26 @@ impl Relaunch {
             atomic(state_path, &serde_json::to_vec(state)?, 0o600)?;
             env.push(("GRAFFITTY_NODE_STATE".into(), Some(state_path.to_string_lossy().into_owned())));
         }
-        Ok(Self { needs_shell_path: false, command, cwd: node["cwd"].as_str().map(str::to_owned), env })
+        Ok(Self { needs_shell_path, command, cwd: node["cwd"].as_str().map(str::to_owned), env })
     }
     /// Resumes a discovered conversation in the provider locations its agent
     /// had, removing any the restoring environment adds.
-    fn agent(kind: &str, executable: &str, id: String, agent: &Value) -> Self {
+    fn agent(kind: &str, executable: &str, id: String, agent: &Value) -> Result<Self> {
+        let variable = |name: &str| agent["env"][name].as_str().map(str::to_owned);
         let env = graffitty_workspace_core::checkpoint::agent_locations(kind).iter()
-            .map(|name| (name.to_string(), agent["env"][name].as_str().map(str::to_owned))).collect();
+            .map(|name| (name.to_string(), variable(name))).collect();
+        if kind == "antigravity" {
+            let profile = agent["profile"].as_str().unwrap();
+            // The launcher starts the shared server that this client needs. It
+            // refuses a profile without its hooks; there `agy` runs alone.
+            if agent["shared"] == true && crate::agy::installed(Path::new(profile)) {
+                return Self::node(&crate::agy::restore(profile, &id, None, variable), Path::new(""));
+            }
+            return Ok(Self { needs_shell_path: !Path::new(executable).is_absolute(), cwd: None, env,
+                command: vec![executable.into(), format!("--gemini_dir={profile}"), "--conversation".into(), id] });
+        }
         let resume = if kind == "codex" { "resume" } else { "--resume" };
-        Self { needs_shell_path: !Path::new(executable).is_absolute(), command: vec![executable.into(), resume.into(), id], cwd: None, env }
+        Ok(Self { needs_shell_path: !Path::new(executable).is_absolute(), command: vec![executable.into(), resume.into(), id], cwd: None, env })
     }
     /// The variables and directory belong to the relaunched program only;
     /// the shell that follows keeps the pane's own.
@@ -1085,8 +1139,8 @@ fn prepare(mut v: Value, dir: &Path, trusted: bool, remote: bool) -> Result<Path
                             && agent_name(s) == Some(kind)
                             && Path::new(s).is_file()
                     })
-                    .unwrap_or(kind);
-                let relaunch = Relaunch::agent(kind, executable, id, a);
+                    .unwrap_or(if kind == "antigravity" { "agy" } else { kind });
+                let relaunch = Relaunch::agent(kind, executable, id, a)?;
                 write_launcher(relaunch, p)?;
             } else if !a.is_null() {
                 eprintln!(
@@ -1116,7 +1170,8 @@ enum Rolling {
 fn rolling(new: &Value, newest: Option<&Value>, previous: Option<&Value>, spacing: u64) -> Rolling {
     let state = |v: &Value| {
         let mut v = v.clone();
-        for field in ["saved_at", "tag", "rolling"] {
+        // A named save of the same state already covers a rolling one.
+        for field in ["saved_at", "tag", "rolling", "name"] {
             v.as_object_mut().unwrap().remove(field);
         }
         v
@@ -1156,14 +1211,24 @@ fn overlay_presentations(v: &mut Value, presentations: &Value) {
     }
 }
 
-/// What a save of `v`, already checked and matched to its processes, would
-/// list. Nothing is written.
-fn preview(v: &Value, args: &crate::options::CheckpointSave) -> Result<Value> {
-    if args.input.is_none() || args.rolling.is_some() {
-        return Err("--preview requires --input and cannot use --rolling".into());
-    }
-    let (windows, tabs, panes, agents) = summary_counts(v);
-    Ok(json!({"windows":windows,"tabs":tabs,"panes":panes,"agents":agents}))
+/// The IDs of the sessions that `chosen` names, each a saved ID or a name
+/// that only one session has.
+fn chosen_sessions(v: &Value, chosen: &[String]) -> Result<Vec<String>> {
+    let sessions = Preview::from_document(v).sessions;
+    chosen.iter().map(|chosen| {
+        if sessions.iter().any(|session| session.id == *chosen) {
+            return Ok(chosen.clone());
+        }
+        let named: Vec<_> = sessions.iter().filter(|session| session.name == *chosen).map(|session| session.id.as_str()).collect();
+        match named[..] {
+            [id] => Ok(id.to_owned()),
+            [] => {
+                let saved: Vec<_> = sessions.iter().map(|session| format!("{} ({})", session.id, session.name)).collect();
+                Err(format!("Unknown session: {chosen}. Sessions: {}", saved.join(", ")).into())
+            }
+            _ => Err(format!("{} sessions are named {chosen}; use an ID: {}", named.len(), named.join(", ")).into()),
+        }
+    }).collect()
 }
 
 pub fn run(command: CheckpointCommand) -> Result<Value> {
@@ -1180,6 +1245,22 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             if let Some(path) = &args.presentations {
                 let presentations: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
                 overlay_presentations(&mut v, &presentations);
+            }
+            if !args.session.is_empty() {
+                let chosen = chosen_sessions(&v, &args.session)?;
+                select_sessions(&mut v, &chosen)?;
+            }
+            if let Some(name) = &args.name {
+                if args.rolling.is_some() {
+                    return Err("--name cannot be used with --rolling".into());
+                }
+                match checkpoint_name(name)? {
+                    Some(name) => v["name"] = json!(name),
+                    None => { v.as_object_mut().unwrap().remove("name"); }
+                }
+            }
+            if args.preview && (args.input.is_none() || args.rolling.is_some()) {
+                return Err("--preview requires --input and cannot use --rolling".into());
             }
             validate(&v)?;
             if args.remote {
@@ -1218,7 +1299,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 for w in v["windows"].as_array_mut().unwrap() {
                     for p in w["panes"].as_array_mut().unwrap() {
                         if let Some(pid) = p["agent"]["pid"].as_i64() {
-                            if foreground(p["pid"].as_i64().unwrap_or(-1), &after).is_none_or(|a| {
+                            if saved_agent(p["pid"].as_i64().unwrap_or(-1), &after).is_none_or(|a| {
                                 a.pid != pid
                                     || p["agent"]["started"].as_str() != Some(a.started.as_str())
                             }) {
@@ -1232,7 +1313,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 }
             }
             if args.preview {
-                return preview(&v, &args);
+                return Ok(json!(Preview::from_document(&v)));
             }
             v["saved_at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
             v["tag"] = json!(args.selection.tag);
@@ -1290,7 +1371,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 // One Graffitty window is one session; tabs and panes (terminals
                 // and chromiums) are summed across them, as tmux-restore-agents lists.
                 let (windows_count, tabs_count, panes_count, agents_count) = summary_counts(&v);
-                entries.push(json!({"path":path,"saved_at":v["saved_at"],"windows":windows_count,
+                entries.push(json!({"path":path,"saved_at":v["saved_at"],"name":v["name"],"windows":windows_count,
                     "tabs":tabs_count,"panes":panes_count,"agents":agents_count}));
             }
             Ok(json!(entries))
@@ -1314,7 +1395,15 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             if args.remote && !args.prepare_only {
                 return Err("--remote requires --prepare-only".into());
             }
+            if args.preview {
+                return Ok(json!(Preview::from_document(&v)));
+            }
             let mut v = v;
+            if !args.session.is_empty() {
+                let chosen = chosen_sessions(&v, &args.session)?;
+                // Where each session was in the file; its origin records it.
+                v["source_windows"] = json!(select_sessions(&mut v, &chosen)?);
+            }
             v["source"] = json!(path.file_name().map(|name| name.to_string_lossy()));
             let prepared = prepare(v, &dir, trusted, args.remote)?;
             if args.prepare_only {
@@ -1343,6 +1432,8 @@ mod tests {
             ("/opt/claude/versions/2", Some("claude")),
             ("/opt/homebrew/bin/codex", Some("codex")),
             ("pi", Some("pi")),
+            ("/home/u/.local/bin/agy", Some("antigravity")),
+            ("/opt/homebrew/Caskroom/antigravity-cli/1.5.27/antigravity", Some("antigravity")),
             ("/Users/u/.local/share/other/versions/2.1.326", None),
             ("/usr/bin/versions", None),
             ("/bin/zsh", None),
@@ -1439,7 +1530,7 @@ mod tests {
         json!({"version":1,"windows":[{"active":3,"position":[10,20],"size":[900,700],"tabs":[{"id":3,"focused":"t3","tree":{"pane":"t3"}}],"panes":[{"id":3,"pid":-1,"cwd":"/tmp"}],"chromiums":[]}]})
     }
     #[test]
-    fn a_preview_counts_through_the_save_pipeline_and_writes_nothing() {
+    fn a_preview_reads_through_the_save_pipeline_and_writes_nothing() {
         use crate::options::{CheckpointSave, CheckpointTag};
         let dir = std::env::temp_dir().join(format!("gft-preview-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
@@ -1459,9 +1550,13 @@ mod tests {
             presentations: None,
             processes: Some(processes.to_string_lossy().into_owned()),
             rolling,
+            name: Some(" Before the upgrade ".into()),
+            session: vec![],
             preview: true,
         };
-        assert_eq!(run(CheckpointCommand::Save(save(None))).unwrap(), json!({"windows":1,"tabs":1,"panes":1,"agents":0}));
+        let preview = run(CheckpointCommand::Save(save(None))).unwrap();
+        assert_eq!(preview["name"], "Before the upgrade");
+        assert_eq!((preview["sessions"][0]["id"].clone(), preview["sessions"][0]["tabs"][0]["panes"][0]["key"].clone()), (json!("#0"), json!("t3")));
         assert!(!directory(&tag).unwrap().exists(), "a preview writes no history");
         assert!(run(CheckpointCommand::Save(save(Some(60)))).is_err(), "a preview is never a rolling save");
         let _ = fs::remove_dir_all(dir);
@@ -1504,10 +1599,23 @@ mod tests {
         assert_eq!(rolling(&new, Some(&explicit), Some(&at(10, "/a")), 1800), Rolling::Append);
         assert_eq!(rolling(&new, None, None, 1800), Rolling::Append);
         assert_eq!(rolling(&new, Some(&at(10, "/new")), None, 1800), Rolling::Unchanged);
+        let mut named = at(10, "/new");
+        named["name"] = json!("Release");
+        assert_eq!(rolling(&new, Some(&named), None, 1800), Rolling::Unchanged);
         // The only entry anchors the history; the next save starts the rolling head.
         assert_eq!(rolling(&new, Some(&at(10, "/a")), None, 1800), Rolling::Append);
         assert_eq!(rolling(&new, Some(&at(70, "/b")), Some(&at(10, "/a")), 1800), Rolling::Replace);
         assert_eq!(rolling(&new, Some(&at(1810, "/b")), Some(&at(10, "/a")), 1800), Rolling::Append);
+    }
+    #[test]
+    fn sessions_are_chosen_by_id_or_a_name_only_one_has() {
+        let session = |id: &str, name: &str| json!({"workspace":id,"session_name":name,"tabs":[],"panes":[]});
+        let v = json!({"windows":[session("$1", "work"), session("$2", "$1"), session("$3", "notes"), session("$4", "notes")]});
+        let chosen = |names: &[&str]| chosen_sessions(&v, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        assert_eq!(chosen(&["work", "$3"]).unwrap(), ["$1", "$3"]);
+        assert_eq!(chosen(&["$1"]).unwrap(), ["$1"], "an ID wins over a name");
+        assert!(chosen(&["notes"]).unwrap_err().to_string().contains("$3, $4"));
+        assert!(chosen(&["gone"]).unwrap_err().to_string().starts_with("Unknown session: gone"));
     }
     #[test]
     fn rejects_incomplete_or_ambiguous_layouts() {
@@ -1592,6 +1700,22 @@ mod tests {
         assert!(hook_owner(13, "codex", &table).is_none());
         table.get_mut(&12).unwrap().parent = 13;
         assert!(hook_owner(13, "codex", &table).is_none());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_saves_the_agent_that_started_the_others() {
+        let row = |pid, parent, executable: &str| (pid, Process { pid, parent, group: 2, foreground: 2, tty: "ttys001".into(),
+            state: "S".into(), started: "now".into(), start_ticks: None, executable: executable.into() });
+        let saved = |rows: &[(i64, i64, &str)]| {
+            let table: HashMap<_, _> = [(1, 0, "/bin/zsh")].iter().chain(rows).map(|(pid, parent, name)| row(*pid, *parent, name)).collect();
+            (saved_agent(1, &table).map(|p| p.pid), foreground(1, &table).map(|p| p.pid))
+        };
+        // Live discovery never reports Antigravity; its launcher does.
+        assert_eq!(saved(&[(2, 1, "/opt/antigravity")]), (Some(2), None));
+        assert_eq!(saved(&[(2, 1, "agy"), (3, 2, "sh"), (4, 3, "codex"), (5, 3, "claude")]), (Some(2), None));
+        assert_eq!(saved(&[(2, 1, "codex"), (3, 2, "agy")]), (Some(2), Some(2)));
+        assert_eq!(saved(&[(2, 1, "agy"), (3, 1, "agy")]), (None, None));
+        assert_eq!(saved(&[(2, 1, "pi")]), (None, Some(2)));
     }
     #[cfg(unix)]
     #[test]
@@ -1695,13 +1819,60 @@ mod tests {
     #[test]
     fn agents_resume_in_exactly_their_own_provider_locations() {
         let agent = json!({"kind":"codex","env":{"CODEX_HOME":"/accounts/work"}});
-        let relaunch = Relaunch::agent("codex", "/bin/codex", "id".into(), &agent);
+        let relaunch = Relaunch::agent("codex", "/bin/codex", "id".into(), &agent).unwrap();
         assert_eq!(relaunch.command, ["/bin/codex", "resume", "id"]);
         // A location the agent did not have is removed, not inherited from the restoring shell.
         assert_eq!(relaunch.env, [("CODEX_HOME".into(), Some("/accounts/work".into())), ("CODEX_SQLITE_HOME".into(), None)]);
-        let relaunch = Relaunch::agent("claude", "claude", "id".into(), &json!({"kind":"claude","env":{}}));
+        let relaunch = Relaunch::agent("claude", "claude", "id".into(), &json!({"kind":"claude","env":{}})).unwrap();
         assert_eq!((relaunch.command, relaunch.env), (vec!["claude".into(), "--resume".into(), "id".into()],
             vec![("CLAUDE_CONFIG_DIR".into(), None)]));
+    }
+    #[test]
+    fn antigravity_resumes_on_its_own_profile_and_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().to_str().unwrap();
+        let resume = |shared: bool, executable: &str| Relaunch::agent("antigravity", executable, "id".into(),
+            &json!({"kind":"antigravity","env":{"AGY_CLI_FORCE_FILE_TOKEN_STORAGE":"true"},"profile":profile,"shared":shared})).unwrap();
+        // Without it, a profile that keeps its sign-in in a file looks signed out.
+        let env = [("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(), Some("true".to_owned()))];
+        let alone = |program: &str| vec![program.to_owned(), format!("--gemini_dir={profile}"), "--conversation".into(), "id".into()];
+        let absolute = dir.path().join("agy").to_string_lossy().into_owned();
+        let relaunch = resume(false, &absolute);
+        assert_eq!((relaunch.command, relaunch.needs_shell_path), (alone(&absolute), false));
+        // Without its hooks the launcher would refuse, so the client runs alone.
+        let relaunch = resume(true, "agy");
+        assert_eq!((relaunch.command, relaunch.needs_shell_path), (alone("agy"), true));
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::write(dir.path().join("config/hooks.json"),
+            r#"{"graffitty":{"PreInvocation":[{"type":"command","command":"gft internal agy-hook"}],"Stop":[{"type":"command","command":"gft internal agy-hook"}]}}"#).unwrap();
+        let relaunch = resume(true, "agy");
+        assert_eq!(relaunch.command[0], std::env::current_exe().unwrap().to_string_lossy());
+        assert_eq!(relaunch.command[1..], ["agent", "run", "agy", "--home", profile, "--", "--conversation", "id"]);
+        assert!(relaunch.needs_shell_path, "the launcher finds agy on PATH");
+        assert_eq!(relaunch.env, env);
+        let relaunch = resume(false, "agy");
+        assert_eq!((relaunch.command, &relaunch.env[..]), (alone("agy"), &env[..]));
+    }
+    #[test]
+    fn antigravity_resumes_only_from_local_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "22222222-2222-4222-8222-222222222222";
+        let profile = dir.path().to_str().unwrap();
+        let agent = json!({"kind":"antigravity","session_id":id,"executable":"/missing/agy","env":{},"profile":profile,"shared":false});
+        for (field, value) in [("agent", agent), ("node", crate::agy::restore(profile, id, None, |_| None))] {
+            for (trusted, remote_capture, remote) in [(true, false, false), (false, false, false), (true, true, false), (true, true, true)] {
+                let mut document = fixture();
+                document["windows"][0]["panes"][0][field] = value.clone();
+                document["windows"][0]["panes"][0]["shell"] = json!({"program":"/bin/sh","args":[],"login":false});
+                if remote_capture { document["remote_capture"] = json!(true); }
+                validate(&document).unwrap();
+                let saved = read(&prepare(document, dir.path(), trusted, remote).unwrap()).unwrap();
+                let pane = &saved["windows"][0]["panes"][0];
+                let launches = trusted && !remote_capture;
+                assert_eq!(pane.get("restore_shell").is_some(), launches, "{field} {trusted} {remote_capture} {remote}");
+                assert_eq!(pane.get(field).is_some(), launches, "{field} {trusted} {remote_capture} {remote}");
+            }
+        }
     }
     #[test]
     fn only_local_history_preserves_the_checkpoint_shell() {
@@ -1817,7 +1988,7 @@ mod tests {
         assert_eq!(v["windows"][1]["workspace"], json!("$2"));
         assert_eq!(v["windows"][1]["plugin"], json!(""));
         assert_eq!(summary_counts(&v), (2, 3, 4, 0));
-        v["windows"][0]["panes"][0]["agent"] = json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][0]["panes"][0]["agent"] = json!({"kind":"claude","session_id":"22222222-2222-4222-8222-222222222222"});
         v["windows"][1]["panes"][0]["agent"] = json!({"session_id":null});
         assert_eq!(summary_counts(&v), (2, 3, 4, 1));
     }

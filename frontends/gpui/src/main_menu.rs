@@ -31,8 +31,7 @@ pub(crate) enum Row {
 
 /// Maps any menu row's GPUI action (not only `ShellCommand`) to its bindable
 /// `client_config::bindings::Action`, so `⋯` menu rows show shortcut hints and
-/// trigger on keypress for all bound commands (RenamePane, sessions, servers,
-/// checkpoints).
+/// trigger on keypress for all bound commands (RenamePane, sessions, servers).
 pub(super) fn bindable_menu_action(action: &dyn gpui::Action) -> Option<graffitty_client_config::bindings::Action> {
     use graffitty_client_config::bindings::Action;
     if let Some(shell) = action.as_any().downcast_ref::<commands::ShellCommand>() {
@@ -49,9 +48,6 @@ pub(super) fn bindable_menu_action(action: &dyn gpui::Action) -> Option<graffitt
     }
     if action.partial_eq(&servers::ShowServers) {
         return Some(Action::Servers);
-    }
-    if action.partial_eq(&checkpoints::Save) {
-        return Some(Action::SaveCheckpoint);
     }
     None
 }
@@ -740,7 +736,6 @@ impl Desktop {
         let now = Some(std::time::Instant::now());
         match touch::menu_tap(self.touch.menu_expanded, groups.len(), full, x, self.menu_icons_scrolled()) {
             touch::MenuTap::Expand => {
-                checkpoints::native::invalidate(cx);
                 self.touch.set_menu_expanded(true, now);
             }
             touch::MenuTap::Collapse => {

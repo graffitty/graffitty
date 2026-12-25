@@ -12,7 +12,7 @@ or duplicate cases.
 
 | Map | Shared cases |
 | --- | ---: |
-| [Desktop](../gpui/parity-desktop.md) | 59 |
+| [Desktop](../gpui/parity-desktop.md) | 60 |
 | [Mobile](../gpui/parity-mobile.md) | 102 |
 | [Services](../gpui/parity-services.md) | 37 |
 | [Rendering](../gpui/parity-rendering.md) | 25 |
@@ -23,21 +23,22 @@ The old macOS tests that opened real windows are deleted. Their results below st
 history: they were true for the build named beside them, and you cannot rerun them.
 Run a replacement with `uv run tests/gpui/e2e/run.py SUITE/NAME`.
 
-Every case linked in this table passed on macOS on 2026-12-23. The app draws into memory
+Every case linked in this table passed on macOS on 2026-12-23, or on the date in its row. The app draws into memory
 there, and input is simulated. Real focus, physical touch and a real Korean
 input method are not covered.
 
 | Old window test | Case now | No test now |
 | --- | --- | --- |
-| Split, fit and title double-click | [tabs-and-panes/pane-add-controls](../gpui/e2e/cases/tabs-and-panes/pane-add-controls.py), [tabs-and-panes/title-double-click](../gpui/e2e/cases/tabs-and-panes/title-double-click.py), [tabs-and-panes/fit-to-pane](../gpui/e2e/cases/tabs-and-panes/fit-to-pane.py), [mac-trackpad/zoom-and-pan](../gpui/e2e/cases/mac-trackpad/zoom-and-pan.py) | |
+| Split, fit and title double-click | [tabs-and-panes/split-keeps-view](../gpui/e2e/cases/tabs-and-panes/split-keeps-view.py), [tabs-and-panes/pane-add-controls](../gpui/e2e/cases/tabs-and-panes/pane-add-controls.py), [tabs-and-panes/title-double-click](../gpui/e2e/cases/tabs-and-panes/title-double-click.py), [tabs-and-panes/fit-to-pane](../gpui/e2e/cases/tabs-and-panes/fit-to-pane.py), [mac-trackpad/zoom-and-pan](../gpui/e2e/cases/mac-trackpad/zoom-and-pan.py) | |
 | Pane drop, stash drop, physics | [tabs-and-panes/stash-navigation](../gpui/e2e/cases/tabs-and-panes/stash-navigation.py), [tabs-and-panes/stash-outside-main-area](../gpui/e2e/cases/tabs-and-panes/stash-outside-main-area.py), [tabs-and-panes/pane-repulsion](../gpui/e2e/cases/tabs-and-panes/pane-repulsion.py), [tabs-and-panes/tiles-push-floating](../gpui/e2e/cases/tabs-and-panes/tiles-push-floating.py) | A drop that conflicts with a server move is a Rust test only. |
 | Drop on a Sessions row | [sessions/drop-on-sessions-panel](../gpui/e2e/cases/sessions/drop-on-sessions-panel.py) | |
+| Checkpoint save and restore dialog (added 2026-12-26) | [sessions/checkpoint-viewer](../gpui/e2e/cases/sessions/checkpoint-viewer.py), [android-runtime/android-checkpoint-dialog](../gpui/e2e/cases/android-runtime/android-checkpoint-dialog.py), [sessions/checkpoint-restore-notice](../gpui/e2e/cases/sessions/checkpoint-restore-notice.py), [remote-control/hidden-server](../gpui/e2e/cases/remote-control/hidden-server.py) | Choosing sessions on a second server; a server that disconnects while the dialog is open. |
 | Expand and Restore | [tabs-and-panes/expand-pane](../gpui/e2e/cases/tabs-and-panes/expand-pane.py), [android-simulated/expand-pane](../gpui/e2e/cases/android-simulated/expand-pane.py) | |
 | Browser pages, tabs and close | [tabs-and-panes/chromium-tab-layout](../gpui/e2e/cases/tabs-and-panes/chromium-tab-layout.py), [chromium/embedded-input](../gpui/e2e/cases/chromium/embedded-input.py), [chromium/page-controls](../gpui/e2e/cases/chromium/page-controls.py) | Dragging a page tab by touch. |
 | Shared browser pictures | [media-transport/local-chromium-shared-gpu](../gpui/e2e/cases/media-transport/local-chromium-shared-gpu.py) | The painted PNG fallback after a refused hardware codec. |
-| Graph wires and Queue Inspector | [agent-graph/graph](../gpui/e2e/cases/agent-graph/graph.py), [agent-graph/wire-menu](../gpui/e2e/cases/agent-graph/wire-menu.py) | Reconnecting a wire with a waypoint; removing a waypoint from its menu. Limits and deadlines are Rust tests only. |
+| Graph wires and Queue Inspector | [agent-graph/graph](../gpui/e2e/cases/agent-graph/graph.py), [agent-graph/wire-menu](../gpui/e2e/cases/agent-graph/wire-menu.py), [agent-graph/returns-fan-in](../gpui/e2e/cases/agent-graph/returns-fan-in.py) | Reconnecting a wire with a waypoint; removing a waypoint from its menu. Limits and deadlines are Rust tests only. |
 | Agent shortcuts | [agent-graph/agent-shortcuts](../gpui/e2e/cases/agent-graph/agent-shortcuts.py) | |
-| Remote sign-in, empty server, Retry and Cancel | [remote-control/empty-server](../gpui/e2e/cases/remote-control/empty-server.py), [remote-control/servers-stay-connected](../gpui/e2e/cases/remote-control/servers-stay-connected.py) | Windows on a second display. |
+| Remote sign-in, empty server, Retry and Cancel | [remote-control/empty-server](../gpui/e2e/cases/remote-control/empty-server.py), [remote-control/servers-stay-connected](../gpui/e2e/cases/remote-control/servers-stay-connected.py), [remote-control/connect-all](../gpui/e2e/cases/remote-control/connect-all.py) | Windows on a second display. |
 | Upload with one missing file | [integration/workspace-controls](../gpui/e2e/cases/integration/workspace-controls.py) (file drop) | The missing file is a Rust test only. |
 | Korean composition | [integration/text-composition](../gpui/e2e/cases/integration/text-composition.py) | A physical input method. |
 | About, settings drafts, Multi-Monitor | [integration/dialog-focus](../gpui/e2e/cases/integration/dialog-focus.py), [integration/settings-fields](../gpui/e2e/cases/integration/settings-fields.py) | |
@@ -221,7 +222,8 @@ The following macOS replays used an isolated server.
 - The removed sign-in reuse test used a fixture password in
   place of a Keychain read. Sessions signed in, received a shell echo and
   returned to the original local session in the same desktop window.
-  Connect all reached two live shells in two windows including the original.
+  That run also covered an earlier Connect all, which opened a window per
+  server. See remote-control/connect-all for the current one.
   Both cases passed three consecutive runs on macOS. SSH and verification
   codes were outside this replay.
 - The removed empty-server test (now [remote-control/empty-server](../gpui/e2e/cases/remote-control/empty-server.py)) started with zero sessions.
@@ -621,6 +623,31 @@ Cmd+C/Cmd+W routing, real IME behavior or lag.
 Keep failed-run evidence when investigating flakiness. A later passing run does
 not hide it.
 
+## Mouse, screen reader and text boxes on mobile
+
+2026-12-25 · nothing here ran on a physical phone or tablet.
+
+| Scenario | Evidence |
+| --- | --- |
+| IN-12 on Android | `android-runtime/android-usb-mouse` passed on the emulator with a `uinput` USB mouse |
+| IN-12 on iPad | Not run; the code only compiles |
+| IN-13 | `android-runtime/android-screen-reader` passed on the emulator through UI Automator; TalkBack's speech and gestures are not covered |
+| Native keyboard connection | `tests/android/test_android_ime.py` passed on the API 36 emulator. Its batch delete step now finishes the composition first, because Android never deletes text that is still composing |
+| GE-13E, text boxes | `android-simulated/text-box-selection` passed on macOS with simulated touches |
+| GE-13E, dictation draft | Unit tests only |
+
+## Windows and Linux windows, panels and graphics startup
+
+2026-12-25 · nothing here ran with a real mouse on a visible desktop.
+
+| Scenario | Evidence |
+| --- | --- |
+| Panel windows and dragged tabs on Windows | `windows/windows-that-follow` passed on a Windows PC, on a hidden desktop with a stand-in pointer |
+| Next graphics driver on Windows | `windows/graphics-fallback` passed: Direct3D crashed on purpose, then that PC's own Vulkan driver crashed, and the CPU drew |
+| The same on Linux | Driven with xdotool on a private X server: openbox and mutter, 1x and 2x, monitors added and removed, Retry after every driver failed |
+| Wayland | mutter nested in that X server: start, float a panel, hide it and show it |
+| KDE blur | The window property is set; KDE itself was not run |
+
 ## Live sidebar resize after server restart
 
 2026-12-21 · Android release client 46 on a physical Galaxy S20 FE,
@@ -717,6 +744,16 @@ are pending.
 
 ## Checkpoints on the selected machine (UI-21)
 
+2026-12-26, macOS, uncommitted build. Five cases passed with private servers and simulated
+input: `sessions/checkpoint-viewer`, `sessions/checkpoint-restore-notice`,
+`sessions/stopped-owner-restore`, `remote-control/hidden-server` and
+`tabs-and-panes/pane-font-size`. They cover the new dialog: a name, chosen sessions,
+the map, the keyboard, touch controls and a 420 px wide window.
+`windows/restore-npm-agent` passed on a Windows PC, and
+`android-runtime/android-checkpoint-dialog` on an emulator in both orientations.
+Not run: a physical phone, tablet or trackpad, an SSH profile, and the numbered
+UI-21 steps by hand.
+
 2026-12-22, macOS. Two GPUI tests passed against isolated servers.
 `this_computer_without_a_window_previews_and_saves_on_a_real_server`
 checked that an empty preview and a refused save created no sessions.
@@ -724,6 +761,14 @@ checked that an empty preview and a refused save created no sessions.
 loopback connection while the originals stayed open. The restored pane
 kept its shell and working directory with a new ID. A request without
 the local capability returned `forbidden`. These tests used no device UI.
+
+2026-12-26, macOS. `tests/server/test_agent_checkpoint_restore.py` restored
+two Antigravity stand-ins, one plain and one through `gft agent run agy` on its
+shared server, and the next save kept both conversations and profiles. By hand
+with `agy` 1.5.27, signed in: new conversations in `agy`, `agy --server` and
+`gft agent run agy` were saved, the private server stopped, and a second one
+restored them with their earlier reply on screen. A save also found 20 of 20
+running clients that an older launcher had started.
 
 2026-12-20, macOS release. With a minimal PATH lacking `/usr/sbin`, the
 synthetic Codex pane in `tests/server/test_agent_checkpoint_restore.py`

@@ -82,8 +82,8 @@ fn row(ui: &mut crate::Desktop, win: &Window, epoch: Instant) -> Value {
             "weight": fit.weight(),
             "seconds": fit.sampled_seconds(),
             "held": fit.is_held(),
-            // A reflowing fit shows the workspace stretched by this at its start.
-            "stretch": fit.stretch(),
+            // A reflowing fit fades the held frame out over the live workspace.
+            "fading": fit.fading().is_some() && graffitty_scene_core::fit_reflow::image_opacity(fit.weight()) > 0.,
             "began_ms": ms(fit.began()),
             "ticks_ms": ticks,
         })
