@@ -28,12 +28,7 @@ pub fn self_update(version: Option<&str>, handoff: bool) -> Result<()> {
     let env = self_update_env(&exe, version, handoff)?;
     let script = fetch(script_url(cfg!(windows)))?;
     if cfg!(windows) {
-        // Windows locks a running gft.exe. The install script runs in its own
-        // window and this process exits now, so nothing here holds the files
-        // the script replaces.
-        run_detached(&script, &env)?;
-        println!("The installer continues in a new window");
-        return Ok(());
+        return run_apart(&script, &env, in_versioned_release(&exe));
     }
     run(&script, &[], &env)
 }
@@ -341,43 +336,108 @@ fn run(script: &[u8], args: &[String], env: &[(&str, OsString)]) -> Result<()> {
     Ok(())
 }
 
-/// Starts the script in a console window of its own and returns at once. The
-/// window deletes the script and waits for Enter, so its output stays readable.
+/// Whether this gft runs from its own release folder
+/// (`releases\<release>\tools\gft.exe`). An update adds another folder, so
+/// this gft may keep running. The older fixed folder is moved instead, which
+/// Windows refuses while a program in it runs.
+fn in_versioned_release(exe: &Path) -> bool {
+    exe.ancestors().nth(3).and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("releases"))
+}
+
+/// Runs the script in a process of its own, without a window, and shows its
+/// output here until it ends.
 ///
-/// The window leaves this command's job object when the job allows it, so
-/// ending an SSH session or a scheduled task does not stop an upgrade halfway.
+/// The update must outlive this terminal: it may restart the server, and
+/// closing the terminal, Ctrl-C or the end of an SSH session must not stop it
+/// halfway. It therefore writes to a file, which this process only reads.
+/// With `follow` false this process ends at once and names that file.
 #[cfg(windows)]
-fn run_detached(script: &[u8], env: &[(&str, OsString)]) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    const ACCESS_DENIED: i32 = 5;
+fn run_apart(script: &[u8], env: &[(&str, OsString)], follow: bool) -> Result<()> {
     let path = script_file(script)?.into_temp_path().keep()?;
-    let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "''"));
-    let wrapper = format!(
-        "try {{ & {quoted} }} catch {{ Write-Host ('Update failed: ' + $_) -ForegroundColor Red }} \
-         finally {{ Remove-Item -LiteralPath {quoted} -ErrorAction SilentlyContinue }}; \
-         Read-Host 'Press Enter to close'"
-    );
+    let (file, log) = tempfile::Builder::new().prefix("graffitty-update-").suffix(".log").append(true).tempfile()?.keep()?;
     let mut command = windows_powershell();
     command
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wrapper])
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wrapper(&path)])
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .creation_flags(CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB);
-    match command.spawn() {
-        Err(error) if error.raw_os_error() == Some(ACCESS_DENIED) => {
-            command.creation_flags(CREATE_NEW_CONSOLE).spawn()?;
-        }
-        started => {
-            started?;
-        }
+        .stdin(std::process::Stdio::null())
+        .stdout(file.try_clone()?)
+        .stderr(file);
+    if let Ok((columns, _)) = crossterm::terminal::size() {
+        // The width of curl's progress bar.
+        command.env("COLUMNS", columns.to_string());
     }
+    let mut child = crate::live_sessions::spawn_independent(&mut command)?;
+    if !follow {
+        println!("The update continues in the background, because it replaces this gft. Its progress is in {}", log.display());
+        return Ok(());
+    }
+    println!("Updating. You can close this terminal: the update continues in the background.");
+    let status = show_until_exit(&mut child, &log, &mut std::io::stdout())?;
+    if !status.success() {
+        return Err(format!("the installer failed ({status}). Its output is in {}", log.display()).into());
+    }
+    let _ = std::fs::remove_file(&log);
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn run_detached(_script: &[u8], _env: &[(&str, OsString)]) -> Result<()> {
-    unreachable!("only Windows runs the installer detached")
+fn run_apart(_script: &[u8], _env: &[(&str, OsString)], _follow: bool) -> Result<()> {
+    unreachable!("only Windows runs the installer apart")
+}
+
+/// Runs and deletes the script at `path`. Its output is UTF-8 in any language
+/// of Windows, and a failure ends with exit code 1.
+#[cfg(windows)]
+fn wrapper(path: &Path) -> String {
+    let quoted = format!("'{}'", path.to_string_lossy().replace('\'', "''"));
+    format!(
+        "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $ProgressPreference = 'SilentlyContinue'; $code = 1; \
+         try {{ & {quoted}; $code = 0 }} catch {{ Write-Host ('Update failed: ' + $_) }} \
+         finally {{ Remove-Item -LiteralPath {quoted} -ErrorAction SilentlyContinue }}; exit $code"
+    )
+}
+
+/// Copies what `child` writes to `log` into `out` until the child ends. The
+/// file, unlike a pipe, never blocks the child or ends with this process.
+#[cfg(any(windows, test))]
+fn show_until_exit(
+    child: &mut std::process::Child,
+    log: &Path,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<std::process::ExitStatus> {
+    use std::io::Read;
+    let mut log = std::fs::File::open(log)?;
+    let mut bytes = Vec::new();
+    loop {
+        // Asked before reading, so the last read has everything.
+        let ended = child.try_wait()?;
+        log.read_to_end(&mut bytes)?;
+        let text = take_text(&mut bytes, ended.is_some());
+        if !text.is_empty() {
+            // A closed terminal does not change how the update ends.
+            let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+        }
+        if let Some(status) = ended {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Takes the text in `bytes`, leaving a character whose end is not written
+/// yet unless this is the `last` read.
+#[cfg(any(windows, test))]
+fn take_text(bytes: &mut Vec<u8>, last: bool) -> String {
+    let mut whole = bytes.len();
+    if !last {
+        let cut = bytes.utf8_chunks().last().map_or(0, |chunk| chunk.invalid().len());
+        let tail = &bytes[whole - cut..];
+        if std::str::from_utf8(tail).is_err_and(|error| error.error_len().is_none()) {
+            whole -= cut;
+        }
+    }
+    let rest = bytes.split_off(whole);
+    String::from_utf8_lossy(&std::mem::replace(bytes, rest)).into_owned()
 }
 
 /// `v` followed by `major.minor.patch` and an optional `-`, `.` or `+` suffix.
@@ -427,6 +487,80 @@ mod tests {
     fn foreground_installer_can_reopen_its_script() {
         run(b"exit 0", &[], &[]).unwrap();
         assert!(run(b"exit 3", &[], &[]).is_err());
+    }
+
+    #[test]
+    fn progress_waits_for_whole_characters() {
+        let mut bytes = "50% \u{c124}".as_bytes().to_vec();
+        let end = bytes.pop().unwrap();
+        assert_eq!(take_text(&mut bytes, false), "50% ");
+        bytes.push(end);
+        assert_eq!(take_text(&mut bytes, false), "\u{c124}");
+        // Bytes that can never become text do not hold up the rest.
+        bytes.extend(b"a\xff");
+        assert_eq!(take_text(&mut bytes, false), "a\u{fffd}");
+        bytes.push(0xec);
+        assert_eq!(take_text(&mut bytes, true), "\u{fffd}");
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn output_shows_while_the_installer_runs() {
+        /// Notes when each piece of output arrived.
+        struct Seen(Vec<(std::time::Instant, String)>);
+        impl std::io::Write for Seen {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push((std::time::Instant::now(), String::from_utf8(bytes.to_vec()).unwrap()));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let (file, log) = tempfile::Builder::new().append(true).tempfile().unwrap().into_parts();
+        let mut child = Command::new("sh")
+            .args(["-c", "echo one; sleep 1; echo two >&2; exit 3"])
+            .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
+        let mut seen = Seen(Vec::new());
+        let status = show_until_exit(&mut child, &log, &mut seen).unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(seen.0.iter().map(|(_, text)| text.as_str()).collect::<String>(), "one\ntwo\n");
+        assert!(seen.0.last().unwrap().0 - seen.0[0].0 > Duration::from_millis(500), "Both arrived only at the end");
+    }
+
+    /// The real process: hidden, in UTF-8 on any Windows, with its exit code.
+    #[test]
+    #[cfg(windows)]
+    fn a_hidden_installer_reports_text_errors_and_failure() {
+        let run = |script: &str| {
+            let path = script_file(script.as_bytes()).unwrap().into_temp_path().keep().unwrap();
+            let (file, log) = tempfile::Builder::new().append(true).tempfile().unwrap().into_parts();
+            let mut command = windows_powershell();
+            command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &wrapper(&path)])
+                .stdin(std::process::Stdio::null()).stdout(file.try_clone().unwrap()).stderr(file);
+            let mut child = crate::live_sessions::spawn_independent(&mut command).unwrap();
+            let mut out = Vec::new();
+            let status = show_until_exit(&mut child, &log, &mut out).unwrap();
+            assert!(!path.exists(), "The script is deleted");
+            (status.code(), String::from_utf8(out).unwrap())
+        };
+        let (code, out) = run("$ErrorActionPreference = 'Stop'\nWrite-Host ([char]0xC124 + 'one')\n& cmd /c 'echo two 1>&2'\nWrite-Host three");
+        assert_eq!(code, Some(0), "{out}");
+        let lines: Vec<_> = out.lines().map(str::trim).collect();
+        assert_eq!(lines, ["\u{c124}one", "two", "three"]);
+        let (code, out) = run("throw ([char]0xC124 + ' broke')");
+        assert_eq!(code, Some(1));
+        assert_eq!(out.trim(), "Update failed: \u{c124} broke");
+        // Another program's error text, in the language of this Windows.
+        let (code, out) = run("[IO.File]::OpenRead('C:\\no such file')");
+        assert_eq!(code, Some(1));
+        assert!(out.contains("no such file") && !out.contains('\u{fffd}'), "{out}");
+    }
+
+    #[test]
+    fn only_a_versioned_release_may_run_through_its_update() {
+        let gft = |folder: &str| Path::new(folder).join("tools").join("gft.exe");
+        assert!(in_versioned_release(&gft("packages/standalone/releases/v0.0.18-aaa")));
+        assert!(!in_versioned_release(&gft("AppData/Local/Programs/Graffitty")));
     }
 
     #[test]

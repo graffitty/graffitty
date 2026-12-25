@@ -1,0 +1,6 @@
+name = "tab-strip-slides"
+instructions = "tab-strip-slides.md"
+goal = "Neighbouring tabs slide as slots open and close, and a closing tab keeps its label."
+verify = "visual_continuity"
+tool_budget = 60
+turn_timeout_seconds = 300

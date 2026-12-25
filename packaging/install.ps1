@@ -413,6 +413,7 @@
                 Write-Host "Downloading Graffitty $tag..."
                 Save-GraffittyFile $entry.Address $archive -Progress
                 Assert-GraffittyChecksum $entry.Hash $asset $archive
+                Write-Host 'Unpacking...'
                 New-Item -ItemType Directory -Path $staging | Out-Null
                 $payload = Expand-GraffittyArchive $archive $staging
                 $chromium = Join-Path $payload 'chromium-windows'
@@ -434,6 +435,7 @@
             }
             Update-GraffittyWorlds $gft $tag
             if ($handoff -or [IO.File]::Exists((Get-GraffittyParkedRecord))) {
+                if (Test-GraffittyServerRunning) { Write-Host 'Switching the running server to this version...' }
                 if ((Invoke-GraffittyTool $gft @('internal', 'update', 'finish')) -ne 0) {
                     throw 'Graffitty is installed, but server handoff failed. Retry with gft internal update finish.'
                 }

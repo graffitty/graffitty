@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.19] - 2026-12-25
+### :bug: Bug Fixes
+- slide tabs as they open, close and move, and show Windows update progress in the terminal ([#22](https://github.com/graffitty/graffitty/pull/22)).
+- **tabs**: slide the other tabs apart when you drag a tab or pane onto the tab bar, and back when you leave.
+- **tabs**: close the gap when you drag a tab off the tab bar, and don't show the tab there again after you drop it elsewhere.
+- **tabs**: keep a closing tab's number, title and text size while it shrinks.
+- **tabs**: move the following tabs smoothly when a tab opens between others.
+- **windows**: show the progress of `gft self update` in the terminal where you typed it, also over SSH or from another device, instead of in a new window. Closing the terminal doesn't stop the update.
+
 ## [v0.0.18] - 2026-12-25
 ### :boom: BREAKING CHANGES
 - **server**: stop keeping terminals from 0.0.3 through an upgrade. Update to 0.0.17 first, or close them before you update.

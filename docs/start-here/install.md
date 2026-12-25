@@ -87,6 +87,9 @@ If the server needs an update, Graffitty saves a [checkpoint](../everyday-use/ch
 and reopens your windows on the same sessions. Programs in terminals keep running.
 If the server is stopped, it stays stopped.
 
+On Windows the update runs in the background and shows its progress in the
+terminal where you typed the command. Closing that terminal does not stop it.
+
 To install now and switch later, run `gft self update --install-only`.
 The standalone install scripts also leave running sessions alone by default.
 Run `gft server restart --relaunch` when ready.

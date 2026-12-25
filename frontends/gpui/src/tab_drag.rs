@@ -6,6 +6,8 @@ pub(crate) struct TabDrag {
     pub(crate) target: Option<u64>,
     /// Where the strip tab was grabbed, from its top-left.
     pub(crate) grab: [f32; 2],
+    /// Dragged off the strip: its slot closes and no neighbour makes room.
+    pub(crate) away: bool,
     slides: HashMap<u64, Slide>,
     /// The slot stride (tab width plus gap) of the last update.
     stride: f32,
@@ -30,6 +32,7 @@ impl TabDrag {
         let Some(source) = order.iter().position(|&id| id == dragged) else {
             return;
         };
+        self.away = false;
         let gap = self
             .target
             .and_then(|id| order.iter().position(|t| *t == id))
@@ -64,6 +67,20 @@ impl TabDrag {
                     },
                 );
             }
+        }
+    }
+
+    /// The dragged tab left the strip: the others return to their own slots
+    /// while its slot closes.
+    pub(crate) fn leave(&mut self, now: Instant) {
+        if std::mem::replace(&mut self.away, true) {
+            return;
+        }
+        self.target = None;
+        let ids: Vec<u64> = self.slides.keys().copied().collect();
+        for id in ids {
+            let from = self.offset(id, now);
+            self.slides.insert(id, Slide { from, to: 0., start: now });
         }
     }
 
@@ -128,5 +145,21 @@ mod tests {
         assert_eq!(drag.offset(1, later), 206.);
         assert_eq!(drag.offset(2, later), -103.);
         assert_eq!(drag.offset(3, later), -103.);
+    }
+
+    #[test]
+    fn leaving_the_strip_gives_the_neighbours_their_slots_back() {
+        let now = Instant::now();
+        let mut drag = TabDrag::default();
+        drag.update(&[1, 2, 3], 1, 290., 100., now);
+        let left = now + Duration::from_secs(1);
+        assert_eq!(drag.offset(2, left), -103.);
+        drag.leave(left);
+        assert!(drag.away && drag.target.is_none());
+        assert_eq!(drag.offset(2, left), -103.);
+        assert_eq!(drag.offset(2, left + Duration::from_millis(200)), 0.);
+        // Back over the strip, they make room again.
+        drag.update(&[1, 2, 3], 1, 290., 100., left + Duration::from_secs(1));
+        assert!(!drag.away && drag.target.is_some());
     }
 }
