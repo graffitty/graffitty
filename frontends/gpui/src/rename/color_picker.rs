@@ -132,14 +132,14 @@ impl Desktop {
     fn set_color_text(&mut self, target: Target, text: String) {
         let Some(field) = self.editor.as_mut() else { return };
         let slot = match (&mut field.target, target) {
-            (EditTarget::Form(form), Target::Form(index)) if form.active == index => &mut field.text,
+            (EditTarget::Form(form), Target::Form(index)) if form.active == index => &mut field.input.text,
             (EditTarget::Form(form), Target::Form(index)) => match form.rows.get_mut(index) {
                 Some(row) => &mut row.value,
                 None => return,
             },
-            (EditTarget::Effects { active, .. }, Target::Effect(key)) if *active == key => &mut field.text,
+            (EditTarget::Effects { active, .. }, Target::Effect(key)) if *active == key => &mut field.input.text,
             (EditTarget::Effects { inactive, .. }, Target::Effect(key)) => &mut inactive[key as usize],
-            (EditTarget::Bell { editing_color: true, .. }, Target::Bell) => &mut field.text,
+            (EditTarget::Bell { editing_color: true, .. }, Target::Bell) => &mut field.input.text,
             (EditTarget::Bell { other, .. }, Target::Bell) => other,
             _ => return,
         };

@@ -58,13 +58,34 @@ fn canonical_id(v: &Value) -> Option<String> {
 pub fn agent_id(value: &Value) -> Option<String> {
     canonical_id(value)
 }
+/// The agent whose saved conversation a restore resumes in this pane. Claude
+/// and Codex are found by discovery; Pi and OpenCode declare their relaunch.
+pub fn pane_agent(pane: &Value) -> Option<&str> {
+    if agent_id(&pane["agent"]["session_id"]).is_some() {
+        return pane["agent"]["kind"].as_str();
+    }
+    let command = &pane["node"]["command"];
+    let program = command[0].as_str()?.rsplit(['/', '\\']).next()?;
+    let name = program.split_once('.').map_or(program, |(name, _)| name);
+    (["pi", "opencode"].contains(&name) && command[1] == "--session").then_some(name)
+}
+/// The most characters in a checkpoint's name.
+pub const MAX_NAME: usize = 80;
+/// The name a user typed, trimmed; `None` when blank.
+pub fn checkpoint_name(typed: &str) -> std::result::Result<Option<String>, String> {
+    let name = typed.trim();
+    if name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(format!("A checkpoint name has at most {MAX_NAME} characters and no control characters"));
+    }
+    Ok((!name.is_empty()).then(|| name.to_owned()))
+}
 /// A checkpoint's size as listed to users: windows (one per session), tabs,
 /// panes (terminals and chromiums) and resumable agent conversations.
 pub fn summary_counts(v: &Value) -> (usize, usize, usize, usize) {
     let windows = v["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let count = |key: &str| windows.iter().map(|w| w[key].as_array().map_or(0, Vec::len)).sum::<usize>();
     let agents = windows.iter().flat_map(|w| w["panes"].as_array().into_iter().flatten())
-        .filter(|p| agent_id(&p["agent"]["session_id"]).is_some())
+        .filter(|p| pane_agent(p).is_some())
         .count();
     (windows.len(), count("tabs"), count("panes") + count("chromiums"), agents)
 }
@@ -169,6 +190,12 @@ fn layout_types(value: &Value, depth: usize) -> bool {
 pub fn validate(v: &Value) -> Result<()> {
     if v["version"] != 1 {
         return Err("unsupported checkpoint version".into());
+    }
+    if let Some(name) = v.get("name") {
+        let name = name.as_str().ok_or("invalid checkpoint name")?;
+        if checkpoint_name(name)?.as_deref() != Some(name) {
+            return Err("invalid checkpoint name".into());
+        }
     }
     let windows = v["windows"]
         .as_array()
@@ -403,10 +430,42 @@ mod tests {
             {"tabs":[{"id":1},{"id":2}],"panes":[{"id":1},{"id":2}],"chromiums":[{"id":9}]},
             {"tabs":[{"id":3}],"panes":[{"id":3}]}]});
         assert_eq!(summary_counts(&v), (2, 3, 4, 0));
-        v["windows"][0]["panes"][0]["agent"] = serde_json::json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][0]["panes"][0]["agent"] = serde_json::json!({"kind":"claude","session_id":"22222222-2222-4222-8222-222222222222"});
         v["windows"][1]["panes"][0]["agent"] = serde_json::json!({"session_id":"not-a-uuid"});
         assert_eq!(summary_counts(&v), (2, 3, 4, 1));
         assert_eq!(summary_counts(&serde_json::json!({})), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn an_agent_is_a_pane_with_a_conversation_to_resume() {
+        use super::pane_agent;
+        let id = "22222222-2222-4222-8222-222222222222";
+        for (pane, agent) in [
+            (json!({"agent":{"kind":"claude","session_id":id}}), Some("claude")),
+            (json!({"agent":{"kind":"codex","session_id":null}}), None),
+            (json!({"node":{"command":["/opt/bin/pi","--session","/tmp/s.jsonl"]}}), Some("pi")),
+            (json!({"node":{"command":[r"C:\npm\opencode.cmd","--session","ses_1"]}}), Some("opencode")),
+            (json!({"node":{"command":["pi"]}}), None),
+            (json!({"node":{"command":["judge","--session","x"]}}), None),
+            (json!({"id":1}), None),
+        ] {
+            assert_eq!(pane_agent(&pane), agent, "{pane}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_optional_trimmed_and_short() {
+        use super::checkpoint_name;
+        assert_eq!(checkpoint_name("  Before the upgrade "), Ok(Some("Before the upgrade".into())));
+        assert_eq!(checkpoint_name(" \n "), Ok(None));
+        assert_eq!(checkpoint_name(&"한".repeat(80)), Ok(Some("한".repeat(80))), "characters, not bytes");
+        assert!(checkpoint_name(&"x".repeat(81)).is_err() && checkpoint_name("a\tb").is_err());
+        let mut v = fixture();
+        v["name"] = json!("Release");
+        validate(&v).unwrap();
+        for bad in [json!(null), json!(""), json!(" a"), json!(3), json!("a\nb"), json!("x".repeat(81))] {
+            rejected(|v| v["name"] = bad);
+        }
     }
     use serde_json::{Value, json};
 

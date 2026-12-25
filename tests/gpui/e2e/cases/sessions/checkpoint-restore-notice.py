@@ -15,29 +15,26 @@ def live(t):
     return {s["id"]: s for s in json.loads(t.gft("session", "list", "--json"))}
 
 
-def choices(t):
-    """The dialog's rows."""
-    return [e for e in t.elements() if e.path[-1].startswith("checkpoint-choice-")]
-
-
 def restore(t):
-    """The command line's row, which takes the newest checkpoint."""
-    t.menu("Restore checkpoint")
+    """The dialog opens on the newest checkpoint, all of it checked."""
+    t.menu("Restore checkpoint…")
+    t.window = t.wait(lambda: next((w["id"] for w in t.windows() if not w["desktop"]), None), "The dialog opens", quiet=True)
+    t.wait(lambda: t.has("checkpoint-pane-0"), "It shows the checkpoint", quiet=True)
+    t.click("restore-checkpoint")
 
 
-def answer(t, index):
-    """Choose a row of the checkpoint dialog, in this window or its own."""
-    t.window = next((w["id"] for w in t.windows() if not w["desktop"]), None)
-    t.click(f"checkpoint-choice-{index}")
+def closed(t):
+    t.wait(lambda: all(w["desktop"] for w in t.windows()), "The dialog closes", 20, quiet=True)
     t.window = None
 
 
+def answer(t, button):
+    t.click(button)
+    closed(t)
+
+
 def asks(t):
-    t.window = next((w["id"] for w in t.windows() if not w["desktop"]), None)
-    try:
-        return len(choices(t)) == 2
-    finally:
-        t.window = None
+    return t.has("open-checkpoint-session") and t.has("copy-checkpoint")
 
 
 def play(t):
@@ -50,6 +47,7 @@ def play(t):
 
     t.say("Restore it")
     restore(t)
+    closed(t)
     t.wait(lambda: len(live(t)) == 2, "A second session exists", 20)
     copy = next(id for id in live(t) if id != first)
     t.wait(lambda: any(e.path[-1].startswith("open-restored-") for e in t.elements()), "A notification says so", 10)
@@ -68,12 +66,12 @@ def play(t):
     t.wait(lambda: asks(t), "It asks whether to open the existing session", 10)
     t.shot("already-open")
     t.check(len(live(t)) == 2, "Nothing is restored yet")
-    answer(t, 0)
+    answer(t, "open-checkpoint-session")
     t.soon(lambda: t.state()["workspace"] == copy, "It shows the existing one")
     t.check(len(live(t)) == 2, "Still nothing is restored")
     restore(t)
     t.wait(lambda: asks(t), "It asks again", 10, quiet=True)
-    answer(t, 1)
+    answer(t, "copy-checkpoint")
     t.wait(lambda: len(live(t)) == 3, "Restore another copy makes a third", 20)
 
     t.say("Start with the hooks of an older Graffitty")

@@ -101,6 +101,9 @@ class Spot:
         if not self.box:
             return
         self.bright = glow.getextrema()[1]
+        # The steepest step between neighbours, of its light: 1 at a hard edge, less when blurred.
+        step = ImageChops.difference(glow.crop((0, 0, glow.width - 1, glow.height)), glow.crop((1, 0, glow.width, glow.height)))
+        self.sharp = step.getextrema()[1] / max(1, self.bright)
         rows = glow.convert("F").resize((1, glow.height), Image.BOX).get_flattened_data()
         columns = glow.convert("F").resize((glow.width, 1), Image.BOX).get_flattened_data()
         (self.x, self.width), (self.y, self.height) = (self._spread(line, scale) for line in (columns, rows))

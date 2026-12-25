@@ -1787,13 +1787,11 @@ impl Render for FloatingPanel {
             .on_key_down(keys)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |p, e: &MouseDownEvent, window, cx| {
-                    match chrome_hit(width, height, folded, false, [e.position.x.into(), e.position.y.into()]) {
-                        Some(ChromeHit::Resize(edge)) => start_resize(edge, window, cx),
-                        Some(ChromeHit::Title) => p.press = Some(e.position),
-                        _ => return,
+                cx.listener(move |p, e: &MouseDownEvent, _, cx| {
+                    if chrome_hit(width, height, folded, false, [e.position.x.into(), e.position.y.into()]) == Some(ChromeHit::Title) {
+                        p.press = Some(e.position);
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, window, cx| p.title_motion(e, window, cx)))
@@ -1831,7 +1829,12 @@ impl Render for FloatingPanel {
                         .top(px(y))
                         .w(px(w))
                         .h(px(h))
-                        .cursor(RESIZE_CURSORS[edge]),
+                        .cursor(RESIZE_CURSORS[edge])
+                        // Before the panel's content, which reaches the edges.
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                            start_resize(edge, window, cx);
+                            cx.stop_propagation();
+                        })),
                 );
             }
         }
@@ -2203,7 +2206,7 @@ impl Desktop {
         let mut content = panel(name).when(index == SESSIONS, |panel| panel.on_mouse_down(MouseButton::Right,
             cx.listener(move |ui, _, win, cx| {
                 focus_owner(&ui.focus, parent, win, cx);
-                ui.checkpoint_menu(cx);
+                ui.open_checkpoints(checkpoints::Mode::Save, cx);
                 cx.stop_propagation();
             })
         ));
@@ -2823,7 +2826,33 @@ impl Desktop {
         }
     }
 
+    /// Wayland: opens the floating panels again that `show_floating` closed.
+    fn reopen_floating(&mut self, focused: Option<usize>, cx: &mut Context<Self>) {
+        let owner = cx.entity();
+        let host = self.host_window;
+        for panel in 0..self.docks.panel_count() {
+            let Some(detached) = self.docks.floating[panel].take_if(|d| d.window.is_some()) else { continue };
+            let [x, y, w, h] = detached.bounds.get();
+            self.docks.columns[detached.home].push(panel);
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, win, cx| {
+                    owner.update(cx, |ui, cx| {
+                        let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+                        let result = ui.float_panel(panel, bounds, focused == Some(panel), win, cx);
+                        ui.result(result, cx);
+                    });
+                });
+            });
+        }
+    }
+
     pub fn toggle_docks(&mut self, cx: &mut Context<Self>) {
+        self.toggle_docks_for(None, cx);
+    }
+
+    /// [`Self::toggle_docks`], giving the keyboard to a floating panel it opens again.
+    fn toggle_docks_for(&mut self, focused: Option<usize>, cx: &mut Context<Self>) {
         self.docks.hidden = !self.docks.hidden;
         let hidden = self.docks.hidden;
         if hidden {
@@ -2859,9 +2888,13 @@ impl Desktop {
         // DockableWindow.set_workspace_active: floating panels hide with the
         // docks and come back with them; they never go to the Dock.
         let parent = self.host_window;
-        for window in self.docks.floating.iter().flatten().filter_map(|panel| panel.window) {
-            let handle = window.into();
-            cx.defer(move |cx| show_floating(cx, parent, handle, !hidden));
+        if !hidden && !cfg!(target_os = "macos") && !crate::desktop_pointer::can_follow() {
+            self.reopen_floating(focused, cx);
+        } else {
+            for window in self.docks.floating.iter().flatten().filter_map(|panel| panel.window) {
+                let handle = window.into();
+                cx.defer(move |cx| show_floating(cx, parent, handle, !hidden));
+            }
         }
         self.sync_resource_subscription(cx);
         cx.notify();
@@ -2869,7 +2902,11 @@ impl Desktop {
 
     pub(super) fn show_sessions(&mut self, cx: &mut Context<Self>) {
         if self.docks.floating[SESSIONS].is_some() && self.docks.hidden {
-            self.toggle_docks(cx);
+            self.toggle_docks_for(Some(SESSIONS), cx);
+            // On its way back as a new window.
+            if self.docks.floating[SESSIONS].is_none() {
+                return;
+            }
         }
         if let Some(panel) = &self.docks.floating[SESSIONS] {
             match panel.window {
@@ -3075,6 +3112,12 @@ impl Desktop {
         let scale = win.logical_units_per_point();
         self.docks.begin_opening(panel, side, rectangle(bounds));
         win.defer(cx, move |_, cx| {
+            // A server behind the window shows no panels. It restores the saved
+            // docks when it is shown, so it neither opens nor saves this one.
+            if owner.read(cx).background_server {
+                owner.update(cx, |ui, _| { ui.docks.settle_opening(panel, false); });
+                return;
+            }
             // Already floating (raise it), or moved or closed meanwhile.
             let wanted = {
                 let desktop = owner.read(cx);
@@ -3118,6 +3161,13 @@ impl Desktop {
                         traffic_light_position: None,
                     }),
                     is_minimizable: false,
+                    // DockableWindow `transient`: above the workspace window,
+                    // without a taskbar button. macOS attaches it (`set_child`).
+                    #[cfg(not(target_os = "macos"))]
+                    kind: WindowKind::Floating,
+                    // Its title is ours; the system adds no second one.
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    window_decorations: Some(WindowDecorations::Client),
                     // The frame paints the rounded, translucent surface.
                     window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
@@ -3843,7 +3893,7 @@ impl Desktop {
                     }
                     let frame = window
                         .update(cx, |_, w, _| {
-                            let frame = native_frame(w);
+                            let frame = drag_origin(w);
                             place_title_at(w, cursor, grab);
                             frame
                         })
@@ -4101,7 +4151,7 @@ impl Desktop {
             let parent = self.host_window;
             cx.defer(move |cx| {
                 if let Some(frame) = moving.origin {
-                    let _ = child.update(cx, |_, w, _| set_native_frame(w, frame));
+                    let _ = child.update(cx, |_, w, _| restore_origin(w, frame));
                 }
                 set_child(cx, parent, child.into(), true);
             });
@@ -4687,6 +4737,23 @@ fn set_native_frame(win: &Window, [x, y, w, h]: [f64; 4]) {
 #[cfg(not(target_os = "macos"))]
 fn set_native_frame(_: &Window, _: [f64; 4]) {}
 
+/// Where a floating panel's drag began, for `restore_origin`: its frame on
+/// macOS, else its content's desktop pixel.
+fn drag_origin(win: &Window) -> Option<[f64; 4]> {
+    if cfg!(target_os = "macos") {
+        return native_frame(win);
+    }
+    crate::desktop_pointer::origin(win).map(|[x, y]| [x.into(), y.into(), 0., 0.])
+}
+
+fn restore_origin(win: &Window, frame: [f64; 4]) {
+    if cfg!(target_os = "macos") {
+        set_native_frame(win, frame);
+    } else {
+        crate::desktop_pointer::move_to(win, [frame[0] as i32, frame[1] as i32]);
+    }
+}
+
 /// Recomputes the window shadow from the transparent surface's current shape.
 #[cfg(target_os = "macos")]
 fn refresh_shadow(win: &Window) {
@@ -4782,7 +4849,14 @@ fn set_child(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, atta
 }
 
 #[cfg(not(target_os = "macos"))]
-fn set_child(_: &mut App, _: AnyWindowHandle, _: AnyWindowHandle, _: bool) {}
+fn set_child(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, attached: bool) {
+    // An owned window moves on its own: a drag need not detach it.
+    if attached {
+        let _ = parent.update(cx, |_, parent, cx| {
+            child.update(cx, |_, child, _| crate::desktop_pointer::set_owner(child, parent))
+        });
+    }
+}
 
 /// Hides a floating panel window with the docks, or shows it again above
 /// the workspace window.
@@ -4807,11 +4881,16 @@ fn show_floating(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, 
         let was_active = child
             .update(cx, |_, w, _| {
                 let active = w.is_window_active();
-                if shown { w.activate_window() } else { w.minimize_window() }
+                if crate::desktop_pointer::can_follow() {
+                    crate::desktop_pointer::set_shown(w, shown);
+                } else if !shown {
+                    // Wayland cannot hide a window: `reopen_floating` brings it back.
+                    w.remove_window();
+                }
                 active
             })
             .unwrap_or(false);
-        if shown || was_active {
+        if !shown && was_active {
             let _ = parent.update(cx, |_, w, _| w.activate_window());
         }
     }

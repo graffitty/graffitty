@@ -100,8 +100,9 @@ public final class TerminalImeTest extends Instrumentation {
         Capture.events.clear();
         input.setComposingText("abc", 1);
         input.beginBatchEdit();
-        input.deleteSurroundingText(1, 0);
+        // Android's deleteSurroundingText leaves text that is still composing alone.
         input.finishComposingText();
+        input.deleteSurroundingText(1, 0);
         input.commitText("d", 1);
         input.endBatchEdit();
         if (!remote().equals("abd") || delCount() != 1)

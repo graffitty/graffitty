@@ -162,6 +162,7 @@ impl Desktop {
         }
         let handle = self.host_window;
         cx.defer(move |cx| {
+            view_state::flush(handle, cx);
             let _ = handle.update(cx, |_, win, _| win.remove_window());
         });
     }

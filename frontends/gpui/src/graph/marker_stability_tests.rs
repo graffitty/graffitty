@@ -884,7 +884,7 @@ fn a_compact_node_holds_through_zoom_jitter_and_expands_with_margin() {
 fn dense_fan_keeps_crossings_outside_the_base_marker_region() {
     let routes: Vec<_> = (0..17).map(|i| {
         let up = 40. + 18. * i as f32;
-        let path = geo::return_route(Vec2::new(600. + up, 0.), Vec2::ZERO, 700. + up, 40., up);
+        let path = geo::return_route(Vec2::new(600. + up, 0.), Vec2::ZERO, 700. + up, 40., up, 0.);
         (format!("f{i:02}"), path.points)
     }).chain(std::iter::once(("cross".into(), vec![Vec2::new(-380., 340.), Vec2::new(-322., 340.)]))).collect();
     let wires: Vec<_> = routes.iter().map(|(k, r)| make_wire(k, r, [0., 0.], 1.)).collect();

@@ -121,7 +121,7 @@ BOOL gpui_form_update(UIView *host, UIView *scratch, void *window, NSString *ide
     field.frame = frame;
     field.placeholder = hint;
     if (fresh) {
-        field.keyboardType = kind == 2 ? UIKeyboardTypeURL : UIKeyboardTypeDefault;
+        field.keyboardType = kind == 2 ? UIKeyboardTypeURL : kind == 3 ? UIKeyboardTypeNumberPad : UIKeyboardTypeDefault;
         if (kind != 0) {
             field.autocapitalizationType = UITextAutocapitalizationTypeNone;
             field.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -131,6 +131,7 @@ BOOL gpui_form_update(UIView *host, UIView *scratch, void *window, NSString *ide
             if (@available(iOS 17.0, *)) field.inlinePredictionType = UITextInlinePredictionTypeNo;
         }
         if (kind == 1) field.textContentType = UITextContentTypePassword;
+        if (kind == 3) field.textContentType = UITextContentTypeOneTimeCode;
     }
     BOOL secureChanged = field.secureTextEntry != masked;
     if (secureChanged) field.secureTextEntry = masked;

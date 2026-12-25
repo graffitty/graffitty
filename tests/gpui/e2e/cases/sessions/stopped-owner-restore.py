@@ -94,6 +94,7 @@ def play(t):
     t.check(len(made["sessions"]) == 2 and set(sessions(t)) == {"main", "shown", "detached"}, "Both are there")
     t.check(t.state()["workspace"] == sessions(t)["main"]["id"] and len(t.windows()) == 1, "The window stays where it was")
     t.ask("resize", width=1180, height=760)
+    t.settle()  # The panel's rows move with the window.
     show(t, "shown")
     os.kill(first, signal.SIGHUP)  # Only the six shells of the file are left.
     t.wait(lambda: set(sessions(t)) == {"shown", "detached"}, "The first shell's session ends with it")
@@ -116,16 +117,16 @@ def play(t):
     t.say("Save, by the command line and by the menu")
     t.gft("checkpoint", "save", "--tag", "runtime")
     t.check(len(saved(t, "runtime")) == 1, "The command line writes one file")
-    t.menu("Save checkpoint")
-    t.wait(lambda: t.has("checkpoint-save-details"), "It asks first, and shows what it will save")
+    t.menu("Save checkpoint…")
+    t.window = t.wait(lambda: next((w["id"] for w in t.windows() if not w["desktop"]), None), "The dialog opens", quiet=True)
+    t.wait(lambda: t.has("checkpoint-pane-0"), "It asks first, and shows what it will save")
     t.shot("save-dialog")
     t.keys("enter")
     t.wait(lambda: saved(t, "manual"), "The menu writes another")
     t.wait(lambda: len(saved(t, "manual")) == 1, "Only one", quiet=True)
+    t.wait(lambda: all(w["desktop"] for w in t.windows()), "The dialog closes", quiet=True)
+    t.window = None
     t.shot("saved")
-    t.overlay.key("⎋")
-    t.keys("escape")
-    t.wait(lambda: not t.has("checkpoint-save-details"), "The dialog closes", quiet=True)
     runtime, desktop = (json.loads(saved(t, tag)[0].read_text()) for tag in ("runtime", "manual"))
     for name, data in (("command line", runtime), ("menu", desktop)):
         by_name = {w["session_name"]: w for w in data["windows"]}
@@ -145,8 +146,9 @@ def play(t):
     show(t, "detached")
     old.update(shells(t, cwd))
     before.update(layout(t))
-    t.recorder.stop()
-    t.recorder = None
+    if t.recorder:  # None with --no-video.
+        t.recorder.stop()
+        t.recorder = None
     t.process.terminate()
     t.process.wait(10)
     t.log.close()

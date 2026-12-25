@@ -46,7 +46,7 @@ or passthrough.
 
 ```toml
 [[menu.items]]
-label = "View::Save checkpoint"
+label = "View::Save checkpoint…"
 action = "SaveCheckpoint"
 ```
 

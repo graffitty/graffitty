@@ -51,7 +51,8 @@ for capture behavior and remote targets.
 
 | Task | Command or guide |
 | --- | --- |
-| Save the workspace | `gft checkpoint save` |
+| Save the workspace | `gft checkpoint save`; add `--name "Before the upgrade"` to name it |
+| Save or restore some sessions | Add `--session NAME` once for each session |
 | Restore the latest manual save | `gft checkpoint restore`; see [Checkpoints](checkpoints.md) |
 | Toggle the filetree | `gft filetree` |
 | Open and focus the filetree | `gft filetree --focus` |

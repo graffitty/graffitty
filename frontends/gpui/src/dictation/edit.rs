@@ -10,31 +10,8 @@
 //!   every key: nothing reaches the terminal or the menu shortcuts.
 use super::*;
 use crate::address_field::{KeyEdit, edit_key};
+use crate::text_box::{MENU, MenuAction};
 use std::ops::Range;
-
-/// TextEdit's menu rows.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum MenuAction {
-    Cut,
-    Copy,
-    Paste,
-    SelectAll,
-    Clear,
-    Undo,
-    Redo,
-}
-
-const MENU: [Option<(MenuAction, &str)>; 9] = [
-    Some((MenuAction::Cut, "Cut")),
-    Some((MenuAction::Copy, "Copy")),
-    Some((MenuAction::Paste, "Paste")),
-    None,
-    Some((MenuAction::SelectAll, "Select All")),
-    Some((MenuAction::Clear, "Clear")),
-    None,
-    Some((MenuAction::Undo, "Undo")),
-    Some((MenuAction::Redo, "Redo")),
-];
 
 impl Dictation {
     /// DictationBar's `preview.editable`: not while the microphone records or
@@ -188,6 +165,7 @@ impl Desktop {
             return;
         }
         self.dictation.focused = true;
+        self.close_draft_menu();
         self.dictation.draft.press(index, clicks, extend);
         if cfg!(any(target_os = "ios", target_os = "android")) && !window.is_soft_keyboard_visible() {
             window.set_soft_keyboard_visible(true);
@@ -197,7 +175,7 @@ impl Desktop {
 
     /// Dictation._input: a press outside the bar releases its focus.
     pub(super) fn blur_dictation(&mut self, cx: &mut Context<Self>) {
-        if self.dictation.focused && self.dictation.menu.is_none() {
+        if self.dictation.focused && self.dictation.menu.is_none() && !self.draft_touch.open() {
             self.dictation.focused = false;
             self.dictation.draft.marked = None;
             cx.notify();
@@ -215,7 +193,6 @@ impl Desktop {
             return Ok(());
         }
         if self.dictation.key_form.is_some() {
-            let command = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
             let was_open_models = self
                 .dictation
                 .key_form
@@ -226,7 +203,7 @@ impl Desktop {
                 .key_form
                 .as_ref()
                 .is_some_and(crate::servers::key_form::KeyForm::saving);
-            crate::servers::key_form::key(self, k, action, command, cx);
+            crate::servers::key_form::key(self, k, action, cx);
             let now_open_models = self
                 .dictation
                 .key_form
@@ -309,7 +286,7 @@ impl Desktop {
         }
     }
 
-    fn dictation_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
+    pub(crate) fn dictation_menu_action(&mut self, action: MenuAction, cx: &mut Context<Self>) {
         match action {
             MenuAction::Cut | MenuAction::Copy => {
                 let cut = action == MenuAction::Cut;
@@ -429,6 +406,8 @@ impl Desktop {
         if self.key_form_commit(range.clone(), text, cx) {
             return;
         }
+        // An open pill keeps the keyboard here; typing ends it.
+        self.close_draft_menu();
         if !self.dictation.commit_typed(range, text) {
             let result = self.finish_dictation(false, cx);
             self.result(result, cx);
@@ -440,7 +419,10 @@ impl Desktop {
     pub(crate) fn dictation_ime_mark(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, cx: &mut Context<Self>) {
         match self.dictation.key_form.as_mut() {
             Some(form) => form.key.mark(range, text, selected),
-            None => self.dictation.edit(|field, _| field.mark(range, text, selected)),
+            None => {
+                self.close_draft_menu();
+                self.dictation.edit(|field, _| field.mark(range, text, selected));
+            }
         }
         cx.notify();
     }

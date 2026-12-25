@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 
-// AppKit only accepts a single key equivalent. Give multi-key sequences a
-// trailing column without registering them as keyboard shortcuts.
+// Show shortcuts in a trailing column without registering them as key
+// equivalents, which AppKit would run before the workspace sees the keys.
 extern "C" void graffitty_menu_hints(const char *json) {
     NSData *data = [[NSString stringWithUTF8String:json] dataUsingEncoding:NSUTF8StringEncoding];
     NSDictionary *menus = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];

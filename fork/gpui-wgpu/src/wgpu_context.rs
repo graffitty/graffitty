@@ -135,6 +135,44 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+/// Graffitty: which drivers to draw with, chosen before the first window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RendererChoice {
+    /// The best one.
+    #[default]
+    Default,
+    Vulkan,
+    Gl,
+    /// The CPU.
+    Software,
+}
+
+static RENDERER: Mutex<RendererChoice> = Mutex::new(RendererChoice::Default);
+static RENDERER_FAILED: AtomicBool = AtomicBool::new(false);
+
+pub fn choose_renderer(choice: RendererChoice) {
+    *RENDERER.lock() = choice;
+}
+
+/// No driver opened a window, as opposed to any other startup error.
+pub fn renderer_failed() -> bool {
+    RENDERER_FAILED.load(Ordering::Relaxed)
+}
+
+/// Graffitty: a system without the chosen backend fails before any adapter is asked.
+pub(crate) fn mark_renderer_failed() {
+    RENDERER_FAILED.store(true, Ordering::Relaxed);
+}
+
+/// Windows present through a DirectComposition visual, which only DX12 can
+/// draw on. `GPUI_DISABLE_DIRECT_COMPOSITION` keeps the opaque HWND swapchain.
+pub fn direct_composition() -> bool {
+    cfg!(target_os = "windows")
+        && !matches!(*RENDERER.lock(), RendererChoice::Vulkan | RendererChoice::Gl)
+        && !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+            .is_ok_and(|value| value == "true" || value == "1")
+}
+
 impl WgpuContext {
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
@@ -176,7 +214,8 @@ impl WgpuContext {
                 config,
                 compositor_gpu.as_ref(),
                 reject_software,
-            ))?;
+            ))
+            .inspect_err(|_| mark_renderer_failed())?;
 
         Ok(Self::from_native_adapter_and_device(
             instance,
@@ -205,7 +244,7 @@ impl WgpuContext {
         {
             return Ok((context.clone(), *format));
         }
-        let created = Self::create_headless()?;
+        let created = Self::create_headless().inspect_err(|_| mark_renderer_failed())?;
         *headless = Some(created.clone());
         Ok(created)
     }
@@ -220,6 +259,9 @@ impl WgpuContext {
         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
             gpui::block_on(async {
                 let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+                if cfg!(target_os = "windows") && *RENDERER.lock() == RendererChoice::Software {
+                    adapters.retain(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+                }
                 Self::sort_adapters(&mut adapters, device_id_filter, None);
 
                 for adapter in adapters {
@@ -511,10 +553,8 @@ impl WgpuContext {
         // visual, like gpui-windows' DirectX renderer: premultiplied alpha for
         // transparent, Mica and Acrylic backgrounds. Only DX12 can, and the
         // window's WS_EX_NOREDIRECTIONBITMAP leaves Vulkan and GL unseen.
-        // GPUI_DISABLE_DIRECT_COMPOSITION keeps the opaque HWND swapchain.
-        let direct_composition = cfg!(target_os = "windows")
-            && !std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
-                .is_ok_and(|value| value == "true" || value == "1");
+        let direct_composition = direct_composition();
+        let choice = *RENDERER.lock();
         let mut backend_options = wgpu::BackendOptions::default();
         if direct_composition {
             backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
@@ -535,6 +575,13 @@ impl WgpuContext {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: if cfg!(target_vendor = "apple") {
                 wgpu::Backends::METAL
+            } else if choice == RendererChoice::Vulkan {
+                wgpu::Backends::VULKAN
+            } else if choice == RendererChoice::Gl
+                || choice == RendererChoice::Software && cfg!(target_os = "linux")
+            {
+                // Looking for a CPU driver in Vulkan loads the broken one too.
+                wgpu::Backends::GL
             } else if direct_composition {
                 wgpu::Backends::DX12
             } else if cfg!(target_os = "windows") {
@@ -589,6 +636,15 @@ impl WgpuContext {
         TextureFormat,
     )> {
         let mut adapters: Vec<_> = instance.enumerate_adapters(wgpu::Backends::all()).await;
+        let choice = *RENDERER.lock();
+        if cfg!(target_os = "windows") && choice == RendererChoice::Software {
+            adapters.retain(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu);
+        }
+        // Mesa's Vulkan CPU driver can leave X11 windows black. Without a GPU
+        // Vulkan counts as failed, and OpenGL is next.
+        if cfg!(target_os = "linux") && choice == RendererChoice::Vulkan {
+            adapters.retain(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu);
+        }
 
         if adapters.is_empty() {
             anyhow::bail!("No GPU adapters found");

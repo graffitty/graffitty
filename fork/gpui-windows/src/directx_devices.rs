@@ -21,6 +21,25 @@ use windows::Win32::{
 };
 use windows::core::Interface;
 
+/// Graffitty: a line per graphics card with its driver's version, sorted.
+pub fn graphics_drivers() -> Vec<String> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
+    // SAFETY: plain COM calls; the interfaces own their references.
+    let mut lines: Vec<_> = unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return vec![] };
+        (0..)
+            .map_while(|index| factory.EnumAdapters1(index).ok())
+            .filter_map(|adapter| {
+                let desc = adapter.GetDesc1().ok()?;
+                let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or_default();
+                Some(format!("{:04x}:{:04x} {driver:x}", desc.VendorId, desc.DeviceId))
+            })
+            .collect()
+    };
+    lines.sort();
+    lines
+}
+
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)
         .map(|i| {

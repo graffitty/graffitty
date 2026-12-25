@@ -64,7 +64,7 @@ def send(host, folder):
             for file in changed:
                 tar.add(ROOT / file, file)
         # Until everything is unpacked, no list says what the PC has.
-        remote(host, f"New-Item -ItemType Directory -Force '{folder}/src' | Out-Null; Remove-Item '{folder}/sent.json' -ErrorAction SilentlyContinue")
+        remote(host, f"New-Item -ItemType Directory -Force '{folder}/src' | Out-Null; Remove-Item '{folder}/sent.json' -ErrorAction SilentlyContinue; exit 0")  # There is none the first time.
         sent.write_text(json.dumps(stamps))
         gone_list = Path(temporary) / "gone.txt"
         gone_list.write_text("\n".join(gone), encoding="utf-8")

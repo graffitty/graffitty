@@ -1,0 +1,4 @@
+name = "android-screen-reader"
+goal = "Give Android's screen readers the names and places of the app's controls, and survive them leaving."
+instructions = "android-screen-reader.md"
+runtime = "android"

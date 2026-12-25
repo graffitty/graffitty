@@ -1,6 +1,7 @@
 """Font files for styles, variable weights, features, symbol maps, fallback
 order and exact cell sizes, set as JSON in the Fonts dialog. Ported from
 Windows replays with macOS fonts: Windows itself is not covered."""
+from itertools import groupby
 import json
 import sys
 from pathlib import Path
@@ -121,14 +122,15 @@ def play(t):
         t.shot("advanced")
 
         def letters():
-            """How tall the first selected line of the editor shows, in pixels."""
+            """How tall a selected line of the editor shows, in pixels. The first may be
+            partly scrolled away: the editor follows its caret."""
             t.keys("cmd+a")
             t.settle()
             x, y, w, h = t.find("environment-lines").bounds
             crop = t.pixels(t.capture(), (x, y, 40, h))
             rows = [any(min(crop.getpixel((i, j))) > 200 for i in range(crop.width)) for j in range(crop.height)]
-            top = rows.index(True)
-            return rows.index(False, top) - top
+            tall = [len(list(run)) for drawn, run in groupby(rows) if drawn]
+            return tall[len(tall) // 2]
         form.write("MMM")
         alone = letters()
         form.write("\n".join(["MMM"] * 24))

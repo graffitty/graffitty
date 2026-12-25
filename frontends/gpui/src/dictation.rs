@@ -254,7 +254,7 @@ pub struct Dictation {
     /// TextEdit, [`edit`]).
     pub draft: Field,
     /// The transcript has focus and takes the keyboard (Dictation.owns_keyboard).
-    focused: bool,
+    pub(crate) focused: bool,
     history: History,
     /// The transcript's in-app editing menu, at this window point.
     menu: Option<Point<Pixels>>,

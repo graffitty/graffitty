@@ -1,4 +1,10 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).parents[1] / "sessions"))
+from _apps import end_video, outside
 
 SETUP = {"client": '[effects]\nprofile = "off"\n'}
 
@@ -94,6 +100,38 @@ def play(t):
     t.check(font(fresh) == expected[b], f"Its pane has the last size ({font(fresh)}, expected {expected[b]})")
     t.window = main
     verify("With a second window")
+
+    t.say("The server restarts, and still knows the size chosen last")
+    running = lambda: json.loads(t.server.descriptor.read_text())["pid"]
+    server = running()
+    t.gft("server", "restart")
+    t.wait(lambda: t.server.descriptor.exists() and running() != server and t.state()["ready"], "A new server takes over", 40)
+    t.settle()
+    verify("After the restart")
+    t.open_tabs(3)
+    after = t.state()["pane"]
+    t.check(font(after) == expected[b], f"A new tab has the last size ({font(after)}, expected {expected[b]})")
+
+    t.say("The server stops with every terminal, and a new one still knows that size")
+    last = expected[b]
+    end_video(t)
+    t.process.terminate()
+    t.process.wait(10)
+    t.log.close()
+    outside(t, "server", "stop", "--kill-sessions")
+    t.wait(lambda: not t.server.descriptor.exists(), "The server ends", 20)
+    start_server(t.server)
+    t.pane_env = None
+    (t.home / "pane-env").unlink(missing_ok=True)
+    t.launch()
+    first = t.state()["pane"]
+    t.check(font(first) == last, f"Its first terminal has the last size ({font(first)}, expected {last})")
+
+
+def start_server(server):
+    """The same command again, for the same state folder."""
+    server.process.wait(10)
+    server.process = subprocess.Popen(server.process.args, env=server.env, stdin=subprocess.DEVNULL, stdout=server.log, stderr=subprocess.STDOUT)
 
 
 def checkpoint_sizes(t):

@@ -6,6 +6,10 @@
 //! target. [`plan`] gives each run its own lane offset in steps of
 //! [`LANE_STEP`]. Wires sharing one output socket keep one identical trunk.
 //!
+//! Wires into one input also **arrive** at their own heights: one level with
+//! the socket, half of the others above it and half below. The wire that rises
+//! farthest out arrives highest, so they never cross on the way in.
+//!
 //! - Bounded: at most [`LANE_TRIES`] offsets per run, each reading at most
 //!   [`PROBE_BUDGET`] bucket entries. A lane that hits the budget counts as
 //!   full. When every offset is taken, the least-overlapping one wins
@@ -24,6 +28,13 @@ use crate::graph_geometry::is_return;
 pub const LANE_STEP: f32 = 18.;
 /// Lane 0's distance from the sockets and the lower pane edge.
 pub const CLEARANCE: f32 = 40.;
+/// Gap between wires arriving at one input, in sheet units.
+pub const ARRIVAL_STEP: f32 = 12.;
+/// The farthest a wire arrives above or below its input. More wires share it.
+pub const ARRIVAL_SPREAD: f32 = 48.;
+/// Outputs this near an input's height face it. Zoomed out, a pane draws all
+/// its outputs at one point, often level with the next pane's input.
+const FACING: f32 = 60.;
 /// Offsets tried per run before falling back to the least-overlapping one.
 pub const LANE_TRIES: u8 = 16;
 /// Input movement a cached plan absorbs, in sheet units.
@@ -47,6 +58,8 @@ pub struct Lanes {
     pub down: u8,
     pub across: u8,
     pub up: u8,
+    /// How far below its input the wire arrives, in sheet units. Negative: above.
+    pub arrival: i8,
 }
 
 impl Lanes {
@@ -148,19 +161,122 @@ pub fn plan(wires: &[Wire]) -> (Vec<Option<Lanes>>, PlanStats) {
             lanes[i].as_mut().unwrap().down = lane;
         }
     }
+    let arrivals = Arrivals::new(wires, &returns);
     // Inner returns rise inside, so outer returns pass beneath their up runs.
     let mut up = returns.clone();
     up.sort_by(|&a, &b| return_y(a, &lanes).total_cmp(&return_y(b, &lanes)).then_with(|| wires[a].key.cmp(&wires[b].key)));
     for i in up {
         let (target, hi) = (wires[i].target, return_y(i, &lanes));
-        let run = |lane: u8| {
-            let up = Lanes { up: lane, ..Lanes::default() }.up_clearance();
-            (target.x - up, (target.y + 56_f32.max(up)).min(hi), hi)
-        };
+        // Any wire into this input may turn out to be the highest.
+        let top = target.y + arrivals.highest(i);
+        let run = |lane: u8| (target.x - Lanes { up: lane, ..Lanes::default() }.up_clearance(), top.min(hi), hi);
         let lane = vertical.claim(solo(i), run, &mut stats);
         lanes[i].as_mut().unwrap().up = lane;
     }
+    arrivals.assign(wires, &mut lanes);
     (lanes, stats)
+}
+
+fn socket_key(at: Vec2) -> (u32, u32) {
+    // `+ 0.` folds -0 into 0.
+    ((at.x + 0.).to_bits(), (at.y + 0.).to_bits())
+}
+
+/// The return wires into one input.
+struct Fan {
+    members: Vec<usize>,
+    step: f32,
+    /// Another wire already runs level with the socket: a forward wire into
+    /// it, or one leaving a neighbour's output right in front of it.
+    taken: bool,
+}
+
+impl Fan {
+    /// Offset of the wire at `rank`, counted from the one that rises closest
+    /// to the pane and so arrives lowest.
+    fn offset(&self, rank: usize) -> f32 {
+        let below = (self.members.len() + usize::from(self.taken)) / 2;
+        let slot = below as f32 - rank as f32;
+        // Without the level slot, those above move up one.
+        self.step * if self.taken && slot <= 0. { slot - 1. } else { slot }
+    }
+}
+
+struct Arrivals {
+    fans: Vec<Fan>,
+    of: HashMap<usize, usize>,
+}
+
+impl Arrivals {
+    fn new(wires: &[Wire], returns: &[usize]) -> Self {
+        let mut inputs: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for &i in returns {
+            inputs.entry(socket_key(wires[i].target)).or_default().push(i);
+        }
+        let forward: std::collections::HashSet<_> = wires.iter()
+            .filter(|w| !is_return(w.source, w.target))
+            .map(|w| socket_key(w.target))
+            .collect();
+        // Where return wires leave their outputs, by height, sorted across.
+        let mut stubs: HashMap<i32, Vec<Vec2>> = HashMap::new();
+        for &i in returns {
+            stubs.entry(line(wires[i].source.y)).or_default().push(wires[i].source);
+        }
+        for stubs in stubs.values_mut() {
+            stubs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        }
+        let faced = |target: Vec2| {
+            (line(target.y - FACING)..=line(target.y + FACING)).filter_map(|key| stubs.get(&key)).any(|stubs| {
+                stubs[stubs.partition_point(|s| s.x < target.x - 2. * CLEARANCE)..].iter()
+                    .take_while(|s| s.x < target.x)
+                    .any(|s| (s.y - target.y).abs() <= FACING)
+            })
+        };
+        // Inputs of one pane share an x: each fan keeps to its half of the gap.
+        let mut columns: HashMap<u32, Vec<f32>> = HashMap::new();
+        for members in inputs.values() {
+            let target = wires[members[0]].target;
+            columns.entry(socket_key(target).0).or_default().push(target.y);
+        }
+        for column in columns.values_mut() {
+            column.sort_by(f32::total_cmp);
+        }
+        let mut of = HashMap::new();
+        let fans = inputs.into_iter().enumerate().map(|(index, (key, members))| {
+            let target = wires[members[0]].target;
+            let y = target.y;
+            let column = &columns[&key.0];
+            let at = column.partition_point(|&other| other < y);
+            let gap = [at.checked_sub(1).map(|i| y - column[i]), column.get(at + 1).map(|next| next - y)]
+                .into_iter().flatten().fold(f32::INFINITY, f32::min);
+            of.extend(members.iter().map(|&i| (i, index)));
+            let mut fan = Fan { members, step: 1., taken: forward.contains(&key) || faced(target) };
+            let slots = fan.offset(0).abs().max(fan.offset(fan.members.len() - 1).abs());
+            fan.step = ARRIVAL_STEP.min(ARRIVAL_SPREAD / slots.max(1.)).min(gap / (2. * slots + 1.));
+            fan
+        }).collect();
+        Self { fans, of }
+    }
+
+    /// The highest offset any wire into this wire's input can get.
+    fn highest(&self, wire: usize) -> f32 {
+        let fan = &self.fans[self.of[&wire]];
+        fan.offset(fan.members.len() - 1)
+    }
+
+    fn assign(mut self, wires: &[Wire], lanes: &mut [Option<Lanes>]) {
+        for fan in &mut self.fans {
+            fan.members.sort_by(|&a, &b| {
+                let lane = |i: usize| lanes[i].unwrap();
+                lane(a).up.cmp(&lane(b).up)
+                    .then(lane(a).across.cmp(&lane(b).across))
+                    .then_with(|| wires[a].key.cmp(&wires[b].key))
+            });
+            for (rank, &i) in fan.members.iter().enumerate() {
+                lanes[i].as_mut().unwrap().arrival = fan.offset(rank).round() as i8;
+            }
+        }
+    }
 }
 
 fn first_key<'a>(wires: &'a [Wire], members: &[usize]) -> &'a str {
@@ -554,5 +670,52 @@ mod tests {
         for pair in routes.windows(2) {
             assert!(shared(&pair[0], &pair[1]) < MIN_OVERLAP);
         }
+    }
+
+    /// Drawn wires into one input neither share a line nor cross near it.
+    #[test]
+    fn wires_into_one_input_arrive_at_their_own_heights_without_crossing() {
+        for n in 1..=9 {
+            let wires: Vec<_> = (0..n).map(|i| {
+                wire(&format!("w{i}"), [1200. + i as f32 * 240., 150.], [200., 20.], 680.)
+            }).collect();
+            let (lanes, stats) = plan(&wires);
+            assert_eq!(stats.cramped, 0);
+            let mut arrivals: Vec<i8> = lanes.iter().map(|l| l.unwrap().arrival).collect();
+            arrivals.sort();
+            arrivals.dedup();
+            assert_eq!(arrivals.len(), n, "{n} wires share a height");
+            assert!(arrivals.contains(&0), "one is level with the input: {arrivals:?}");
+            let (above, below) = (arrivals.iter().filter(|a| **a < 0).count(), arrivals.iter().filter(|a| **a > 0).count());
+            assert!(above.abs_diff(below) <= 1, "{arrivals:?}");
+            assert!(arrivals.iter().all(|a| f32::from(a.abs()) <= ARRIVAL_SPREAD));
+            // From the across runs to the input, only the socket is shared.
+            let ends: Vec<Vec<Vec2>> = draw(&wires).into_iter()
+                .map(|r| r.points.into_iter().filter(|p| p.x < 199.).collect()).collect();
+            for i in 0..n {
+                for j in i + 1..n {
+                    let crossed = ends[i].windows(2).any(|a| ends[j].windows(2)
+                        .any(|b| crate::graph_geometry::intersection(a[0], a[1], b[0], b[1]).is_some()));
+                    assert!(!crossed, "{n} wires: {i} crosses {j}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_forward_wire_keeps_the_level_arrival_and_near_ports_share_the_room() {
+        let input = [200., 20.];
+        let returning = |i: usize, to: [f32; 2]| wire(&format!("w{i}{}", to[1]), [1200. + i as f32 * 240., 150.], to, 680.);
+        let mut wires: Vec<_> = (0..3).map(|i| returning(i, input)).collect();
+        wires.push(wire("forward", [0., 20.], input, 680.));
+        let (lanes, _) = plan(&wires);
+        let mut arrivals: Vec<i8> = lanes.iter().flatten().map(|l| l.arrival).collect();
+        arrivals.sort();
+        assert_eq!(arrivals, [-12, 12, 24]);
+        // Two inputs 28 units apart: neither fan reaches into the other's half.
+        let below = [200., 48.];
+        let wires: Vec<_> = (0..3).map(|i| returning(i, input)).chain((3..6).map(|i| returning(i, below))).collect();
+        let (lanes, _) = plan(&wires);
+        assert!(lanes.iter().flatten().all(|l| l.arrival.abs() < 14), "{lanes:?}");
     }
 }

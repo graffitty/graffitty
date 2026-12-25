@@ -1,7 +1,12 @@
 //! Desktop text dialogs. Offsets always fall on UTF-8 boundaries.
 use crate::elastic::Elastic;
 use super::*;
+use crate::address_field::Field;
+use crate::text_box::{self, Hit, Limits, TextBox};
+use crate::touch_field::Draft;
+mod boxes;
 mod inline;
+pub(crate) use boxes::DeskText;
 pub(crate) mod chrome;
 use graffitty_client_config::config::{BlazeTrail, CursorTrailSection, EffectGroupLimit, EffectZoomMode, LightningTrail, ParticlePreset, SmearTrail};
 use graffitty_protocol::limits::{MAX_KITTY_IMAGE_STORAGE_MB, MAX_KITTY_IMAGE_TRANSMISSION_MIB, MAX_SCROLLBACK_BYTES};
@@ -100,7 +105,7 @@ pub(crate) fn apply_local_spawn_defaults(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionField { Shell, Arguments, Directory, Scrollback, KittyStorage, KittyUpload, Environment }
+pub(crate) enum SessionField { Shell, Arguments, Directory, Scrollback, KittyStorage, KittyUpload, Environment }
 
 impl SessionField {
     /// TerminalSessionDefaults' order: launch fields, then the limits.
@@ -134,7 +139,7 @@ impl SessionDraft {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectField { Count, Scale, Delay, FastDecay, SlowDecay, HorizontalThreshold, VerticalThreshold, SmearColor, BlazeDuration, BlazeColor, BlazeAccentColor, Duration, CoreColor, GlowColor, Jaggedness, CoreWidth, GlowWidth, TypingIntensity, MaximumZoom, AdaptiveIn, AdaptiveOut, CameraRise, CameraHold, CameraDecay, PaneZoom, BlurColor }
+pub(crate) enum EffectField { Count, Scale, Delay, FastDecay, SlowDecay, HorizontalThreshold, VerticalThreshold, SmearColor, BlazeDuration, BlazeColor, BlazeAccentColor, Duration, CoreColor, GlowColor, Jaggedness, CoreWidth, GlowWidth, TypingIntensity, MaximumZoom, AdaptiveIn, AdaptiveOut, CameraRise, CameraHold, CameraDecay, PaneZoom, BlurColor }
 
 impl EffectField {
     /// TerminalEffectsSettings' row order (Tab follows it too).
@@ -289,23 +294,35 @@ enum EditTarget {
     SessionDefaults(SessionDraft),
 }
 
-pub struct Editor {
+pub(crate) struct Editor {
     target: EditTarget,
     /// The world active when this dialog opened, so world-scoped settings
     /// dialogs reject stale edits after a world switch.
     pub(super) world: framing::World,
     pub(super) bindings: Option<mouse_bindings::Draft>,
     pub(super) message: Option<&'static str>,
-    pub(super) text: String,
+    /// The box being edited.
+    pub(super) input: TextBox,
     /// A sent session rename:, it stays open until the server accepts the
     /// name.
     renaming: Option<u64>,
     /// SessionNameEdit: the Sessions panel row it edits in place.
     row: Option<String>,
-    pub(super) anchor: usize,
-    pub(super) caret: usize,
     /// The open colour picker (ColorPickerButton's popup).
     color: Option<color_picker::Picker>,
+}
+
+impl std::ops::Deref for Editor {
+    type Target = TextBox;
+    fn deref(&self) -> &TextBox {
+        &self.input
+    }
+}
+
+impl std::ops::DerefMut for Editor {
+    fn deref_mut(&mut self) -> &mut TextBox {
+        &mut self.input
+    }
 }
 
 impl Editor {
@@ -319,7 +336,7 @@ impl Editor {
     }
 
     pub(super) fn input_field(&self) -> crate::address_field::Field {
-        crate::address_field::Field { text: self.text.clone(), anchor: self.anchor, caret: self.caret, marked: None }
+        self.input.field().clone()
     }
 
     fn multiline_active(&self) -> bool {
@@ -365,10 +382,6 @@ impl Editor {
         matches!(self.target, EditTarget::Selection { default_boundaries: true, editing_bypass: false, .. })
     }
 
-    fn selection(&self) -> std::ops::Range<usize> {
-        self.anchor.min(self.caret)..self.anchor.max(self.caret)
-    }
-
     pub fn insert(&mut self, text: &str) {
         // TerminalSelectionSettings: the boundaries field is read-only while
         // the default boundaries are in use.
@@ -376,23 +389,14 @@ impl Editor {
             return;
         }
         self.message = None;
-        let range = self.selection();
-        let limit = if matches!(self.target, EditTarget::ScrollSpeed | EditTarget::SessionDefaults(_) | EditTarget::Selection { .. } | EditTarget::Form(_)) { usize::MAX } else { 200 };
-        let available = limit.saturating_sub(
-            self.text[..range.start].chars().count() + self.text[range.end..].chars().count(),
-        );
-        let multiline = matches!(&self.target, EditTarget::Form(form) if form.multiline());
-        let value: String = if multiline || matches!(self.target, EditTarget::SessionDefaults(SessionDraft { active: SessionField::Environment | SessionField::Arguments, .. })) {
-            text.replace("\r\n", "\n")
-        } else { text
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(available)
-            .collect()
-        };
-        self.caret = range.start + value.len();
-        self.anchor = self.caret;
-        self.text.replace_range(range, &value);
+        self.set_limits();
+        self.input.insert(text);
+    }
+
+    /// Names are short; Settings take any length.
+    fn set_limits(&mut self) {
+        let any = matches!(self.target, EditTarget::ScrollSpeed | EditTarget::SessionDefaults(_) | EditTarget::Selection { .. } | EditTarget::Form(_));
+        self.input.limits = Limits { characters: (!any).then_some(200), digits: false, lines: self.multiline_active() };
     }
 }
 
@@ -465,29 +469,22 @@ fn parse_environment(text: &str) -> std::result::Result<BTreeMap<String, String>
     Ok(options.env)
 }
 
-fn multiline_field(field: &Editor, composition: &str) -> Div {
-    let range = field.selection();
-    let block = div().relative().h(px(85.)).p(px(5.)).bg(rgb(0x20242c));
-    let mut rows = div().id("environment-lines").size_full().overflow_y_scroll().flex().flex_col();
-    let mut offset = 0;
-    for line in field.text.split('\n') {
-        let start = range.start.saturating_sub(offset).min(line.len());
-        let end = range.end.saturating_sub(offset).min(line.len());
-        let mut row = div().flex().flex_none().min_h(px(18.)).child(line[..start].to_owned());
-        if (offset..=offset + line.len()).contains(&range.start) && !composition.is_empty() {
-            row = row.child(composition.to_owned());
-        } else if start != end {
-            row = row.child(div().bg(rgb(chrome::SELECTION)).text_color(rgb(chrome::SELECTED_TEXT)).child(line[start..end].to_owned()));
-        } else if range.is_empty() && offset + start == field.caret {
-            row = row.child(div().w(px(1.)).bg(rgb(chrome::CARET)));
-        }
-        rows = rows.child(row.child(line[end..].to_owned()));
-        offset += line.len() + 1;
-    }
-    block.child(rows)
+/// A box of several lines and its text.
+fn multiline_box(text: &str, height: f32, edited: Option<(&TextBox, &Field)>) -> (Stateful<Div>, Hit) {
+    let (text, hit) = text_box::lines("environment-lines", text, edited);
+    (div().id("multiline-box").relative().cursor_text().h(px(height)).p(px(5.)).bg(rgb(0x20242c)).child(text), hit)
 }
 
 impl Desktop {
+    /// The dialog's open box of several lines, for touch selection.
+    pub(crate) fn editor_field(&self) -> Option<&Field> {
+        self.editor.as_ref().filter(|editor| !editor.read_only() && editor.multiline_active()).map(|editor| editor.input.field())
+    }
+
+    pub(crate) fn editor_field_mut(&mut self) -> Option<&mut Field> {
+        self.editor.as_mut().filter(|editor| !editor.read_only() && editor.multiline_active()).map(|editor| &mut *editor.input)
+    }
+
     pub fn start_rename(&mut self, target: WorkspaceTarget) {
         let text = match target {
             WorkspaceTarget::Session(id) => self
@@ -533,11 +530,9 @@ impl Desktop {
         if let Some(field) = &mut self.editor
             && let EditTarget::SessionDefaults(draft) = &mut field.target
         {
-            draft.inactive[draft.active as usize] = std::mem::take(&mut field.text);
-            field.text = std::mem::take(&mut draft.inactive[next as usize]);
+            let text = std::mem::take(&mut draft.inactive[next as usize]);
+            draft.inactive[draft.active as usize] = field.input.swap(text);
             draft.active = next;
-            field.anchor = 0;
-            field.caret = field.text.len();
             self.composition = Default::default();
         }
     }
@@ -618,11 +613,9 @@ impl Desktop {
         self.commit_active_preedit(win, cx);
         if let Some(field) = &mut self.editor
             && let EditTarget::Effects { active, inactive, .. } = &mut field.target {
-            inactive[*active as usize] = std::mem::take(&mut field.text);
-            field.text = std::mem::take(&mut inactive[next as usize]);
+            let text = std::mem::take(&mut inactive[next as usize]);
+            inactive[*active as usize] = field.input.swap(text);
             *active = next;
-            field.anchor = 0;
-            field.caret = field.text.len();
             self.composition = Default::default();
         }
     }
@@ -632,10 +625,8 @@ impl Desktop {
         if let Some(field) = &mut self.editor
             && let EditTarget::Bell { editing_color: second, other, .. }
                 | EditTarget::Selection { editing_bypass: second, other, .. } = &mut field.target {
-            std::mem::swap(other, &mut field.text);
+            *other = field.input.swap(std::mem::take(other));
             *second = !*second;
-            field.anchor = 0;
-            field.caret = field.text.len();
             self.composition = Default::default();
         }
     }
@@ -656,6 +647,8 @@ impl Desktop {
     }
 
     fn open_editor(&mut self, target: EditTarget, text: String) {
+        let mut input = TextBox::default();
+        input.swap(text);
         self.lists.get("editor-panel", false).rest_at_start();
         self.editor = Some(Editor {
             world: self.world,
@@ -664,9 +657,7 @@ impl Desktop {
             message: None,
             renaming: None,
             row: None,
-            anchor: 0,
-            caret: text.len(),
-            text,
+            input,
             color: None,
         });
         self.composition = Default::default();
@@ -1056,6 +1047,10 @@ impl Desktop {
         } else {
             k.modifiers.control
         };
+        if self.editor.as_mut().is_some_and(|editor| editor.input.close_menu()) {
+            self.held.insert(k.key.clone());
+            return Ok(());
+        }
         let color_picker_open = self.editor.as_ref().is_some_and(Editor::color_picker_open);
         let multiline = self.editor.as_ref().is_some_and(Editor::multiline_active);
         match editor_control_key(
@@ -1111,16 +1106,6 @@ impl Desktop {
             field.message = None;
             return Ok(());
         }
-        let range = field.selection();
-        let left = field.text[..field.caret]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i);
-        let right = field.caret
-            + field.text[field.caret..]
-                .chars()
-                .next()
-                .map_or(0, char::len_utf8);
         match k.key.as_str() {
             "tab" if let EditTarget::Effects { active, zoom_mode, depth_blur, .. } = field.target => {
                 let order = EffectField::ORDER;
@@ -1149,50 +1134,13 @@ impl Desktop {
                 }
             }
             "escape" | "enter" => {}
-            "a" if primary => {
-                field.anchor = 0;
-                field.caret = field.text.len();
-            }
-            "c" | "x" if primary => {
-                if !range.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(field.text[range].to_owned()));
-                    if k.key == "x" {
-                        field.insert("");
-                    }
-                }
-            }
-            "v" if primary => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    field.insert(&text);
-                }
-            }
-            "left" | "right" | "home" | "end" => {
-                field.caret = match k.key.as_str() {
-                    "home" => 0,
-                    "end" => field.text.len(),
-                    "left" if primary => 0,
-                    "right" if primary => field.text.len(),
-                    "left" if !range.is_empty() && !k.modifiers.shift => range.start,
-                    "right" if !range.is_empty() && !k.modifiers.shift => range.end,
-                    "left" => left,
-                    _ => right,
-                };
-                if !k.modifiers.shift {
-                    field.anchor = field.caret;
-                }
-            }
-            "backspace" | "delete" => {
-                if range.is_empty() {
-                    field.anchor = if k.key == "backspace" { left } else { right };
-                }
-                field.insert("");
-            }
+            _ if field.read_only() => {}
             _ => {
-                if !primary
-                    && !k.modifiers.control
-                    && let Some(text) = &k.key_char
-                {
-                    field.insert(text);
+                field.set_limits();
+                let before = field.input.text.clone();
+                field.input.key(k, false, cx);
+                if field.input.text != before {
+                    field.message = None;
                 }
             }
         }
@@ -1381,56 +1329,53 @@ impl Desktop {
             }
             label
         });
-        let range = field.selection();
         let focus = self.focus.clone();
         let entity = cx.entity();
-        let mut text = div()
-            .relative()
-            .flex()
-            .overflow_hidden()
-            .p(px(5.))
-            .min_h(px(28.))
-            .bg(rgb(0x20242c))
-            .when(field.read_only(), |d| d.opacity(0.5))
-            // UIAccent: the edited field has the 2 pt accent focus ring.
-            .when(!titled, |d| d.rounded(px(6.)).border_2().border_color(rgb(0xc6a0f6)))
-            .when(titled, |d| d.items_center().min_h(px(34.)).px(px(4.)).rounded(px(4.)).bg(rgb(0x1e1f22))
-                .border(px(2.)).border_color(rgb(0xc6a0f6)).text_size(px(20.)))
-            .child(field.text[..range.start].to_owned());
-        if !self.composition.text.is_empty() {
-            text = text.child(self.composition.text.clone());
-        } else if range.is_empty() {
-            text = text.child(div().w(px(1.)).bg(rgb(chrome::CARET)));
+        let shown = self.composition.over_field(field.input_field());
+        let edited = Some((&field.input, &shown));
+        // TerminalInputSettings.text_field placeholders, SessionNameEdit's.
+        let hint = match field.bindings.as_ref().map(|draft| draft.active) {
+            Some(mouse_bindings::Slot::Modifiers(_)) => Some("Modifiers"),
+            Some(mouse_bindings::Slot::Action(_)) => Some("Action"),
+            _ if matches!(field.target, EditTarget::Title(WorkspaceTarget::Session(_))) => Some("Automatic name"),
+            _ => None,
+        };
+        let (text, hit) = if field.multiline_active() {
+            multiline_box("", if matches!(field.target, EditTarget::Form(_)) { 380. } else { 85. }, edited)
         } else {
-            text = text.child(
-                div()
-                    .bg(rgb(chrome::SELECTION))
-                    .text_color(rgb(chrome::SELECTED_TEXT))
-                    .child(field.text[range.clone()].to_owned()),
-            );
-        }
-        text = text.child(field.text[range.end..].to_owned());
-        if field.text.is_empty() && self.composition.text.is_empty()
-            && matches!(field.target, EditTarget::Title(WorkspaceTarget::Session(_))) {
-            text = text.child(div().text_color(rgb(0x7f8794)).child(self.label("Automatic name")));
-        }
-        if matches!(field.target, EditTarget::SessionDefaults(SessionDraft { active: SessionField::Environment | SessionField::Arguments, .. })) {
-            text = multiline_field(field, &self.composition.text);
-        }
-        if matches!(&field.target, EditTarget::Form(form) if form.multiline()) {
-            text = multiline_field(field, &self.composition.text).h(px(380.));
-        }
-        if field.text.is_empty() && self.composition.text.is_empty()
-            && let Some(draft) = &field.bindings
-        {
-            // TerminalInputSettings.text_field placeholders.
-            let hint = match draft.active {
-                mouse_bindings::Slot::Modifiers(_) => Some("Modifiers"),
-                mouse_bindings::Slot::Action(_) => Some("Action"),
-                mouse_bindings::Slot::Speed => None,
-            };
-            text = text.children(hint.map(|hint| div().text_color(rgb(0x7f8794)).child(self.label(hint))));
-        }
+            let (line, hit) = text_box::line("", hint.map(|hint| self.label(hint)), edited);
+            let text = div()
+                .id("editor-text")
+                .relative()
+                .flex()
+                .overflow_hidden()
+                .p(px(5.))
+                .min_h(px(28.))
+                .bg(rgb(0x20242c))
+                .cursor_text()
+                .when(field.read_only(), |d| d.opacity(0.5))
+                // UIAccent: the edited field has the 2 pt accent focus ring.
+                .when(!titled, |d| d.rounded(px(6.)).border_2().border_color(rgb(0xc6a0f6)))
+                .when(titled, |d| d.items_center().min_h(px(34.)).px(px(4.)).rounded(px(4.)).bg(rgb(0x1e1f22))
+                    .border(px(2.)).border_color(rgb(0xc6a0f6)).text_size(px(20.)))
+                .child(line);
+            (text, hit)
+        };
+        let mut text = if field.multiline_active() {
+            let layout = field.input.layout();
+            text_box::pointer(text, DeskText::Editor, Some(&field.input), false, hit, cx)
+                // A tap on a phone brings the keyboard back.
+                .when(cfg!(any(target_os = "ios", target_os = "android")), |text| {
+                    text.on_click(cx.listener(|_, _, win, _| {
+                        if !win.is_soft_keyboard_visible() {
+                            win.set_soft_keyboard_visible(true);
+                        }
+                    }))
+                })
+                .children(layout.and_then(|layout| self.draft_touch_layer(Draft::Editor, layout, cx)))
+        } else {
+            text_box::mouse(text, DeskText::Editor, Some(&field.input), false, hit, cx)
+        };
         text = text.when(!field.color_picker_open(), |text| text.child(
             canvas(
                 |_, _, _| (),
@@ -1441,12 +1386,11 @@ impl Desktop {
             .absolute()
             .size_full(),
         ));
+        let text = div().child(text);
         // Fields that are not being edited show as clickable boxes; the
         // edited one takes their place.
         let inactive_box = |id: &'static str, value: String, cx: &mut Context<Self>| {
-            div().id(id).cursor_text().overflow_hidden().p(px(5.)).min_h(px(28.)).bg(rgb(0x20242c))
-                .child(value)
-                .on_click(cx.listener(|ui, _, win, cx| { ui.switch_pair_field(win, cx); cx.notify(); }))
+            self.resting_box(div().id(id).relative().overflow_hidden().p(px(5.)).min_h(px(28.)).bg(rgb(0x20242c)), &value, None, DeskText::Pair, cx)
         };
         let (text, mut selection_bypass) = match &field.target {
             EditTarget::Selection { editing_bypass: true, other, .. } => (div().child(inactive_box("selection-boundaries", other.clone(), cx)), Some(text.into_any_element())),
@@ -1571,13 +1515,14 @@ impl Desktop {
                                 fields = fields.child(active.take().unwrap());
                             } else {
                                 let lines = matches!(key, SessionField::Arguments | SessionField::Environment);
-                                fields = fields.child(div().id(("session-field", key as usize)).cursor_text()
-                                    .when_else(lines, |d| d.h(px(85.)), |d| d.min_h(px(28.)).whitespace_nowrap()).p(px(5.))
-                                    .bg(rgb(0x20242c)).overflow_hidden().child(draft.inactive[key as usize].clone())
-                                    .on_click(cx.listener(move |ui, _, win, cx| {
-                                        ui.switch_session_field(key, win, cx);
-                                        cx.notify();
-                                    })));
+                                let value = &draft.inactive[key as usize];
+                                let field = div().id(("session-field", key as usize)).relative().p(px(5.)).bg(rgb(0x20242c)).overflow_hidden();
+                                fields = fields.child(if lines {
+                                    let (text, hit) = text_box::lines("resting-lines", value, None);
+                                    self.resting(field.h(px(85.)).child(text), hit, DeskText::Session(key), cx)
+                                } else {
+                                    self.resting_box(field.min_h(px(28.)), value, None, DeskText::Session(key), cx)
+                                });
                             }
                         }
                         fields.child(self.label("Blank uses server defaults. Scrollback bytes are rounded to engine pages; 0 keeps no scrollback. Zero image storage rejects images. Existing panes keep their resolved limits."))
@@ -1677,12 +1622,9 @@ impl Desktop {
                             } else if key == *active {
                                 input.take().unwrap().into_any_element()
                             } else {
-                                div().id(("effect-field", key as usize)).bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.)).cursor_text()
-                                    .when(is_failed, |d| d.rounded(px(6.)).border_1().border_color(rgb(0xed8796)))
-                                    .child(inactive[key as usize].clone()).on_click(cx.listener(move |ui, _, win, cx| {
-                                        ui.switch_effect_field(key, win, cx);
-                                        cx.notify();
-                                    })).into_any_element()
+                                let field = div().id(("effect-field", key as usize)).relative().bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.))
+                                    .when(is_failed, |d| d.rounded(px(6.)).border_1().border_color(rgb(0xed8796)));
+                                self.resting_box(field, &inactive[key as usize], None, DeskText::Effect(key), cx).into_any_element()
                             };
                             // TerminalEffectsSettings: colours are ColorPickerButtons; blur has no alpha.
                             let picker = key.is_color().then(|| {
@@ -1705,8 +1647,9 @@ impl Desktop {
                     } else if let EditTarget::Form(form) = &field.target {
                         self.form_panel(form, text, cx)
                     } else if let EditTarget::Bell { editing_color, audible, other } = &field.target {
-                        let inactive = div().id("bell-inactive-field").bg(rgb(0x20242c)).p(px(5.)).cursor_text()
-                            .child(other.clone()).on_click(cx.listener(|ui, _, win, cx| { ui.switch_pair_field(win, cx); cx.notify(); })).into_any_element();
+                        let inactive = self.resting_box(
+                            div().id("bell-inactive-field").relative().bg(rgb(0x20242c)).p(px(5.)), other, None, DeskText::Pair, cx,
+                        ).into_any_element();
                         let (duration, color) = if *editing_color { (inactive, text.into_any_element()) } else { (text.into_any_element(), inactive) };
                         // TerminalBellSettings: the colour is a ColorPickerButton.
                         let shown = if *editing_color { field.text.as_str() } else { other.as_str() };
@@ -1786,11 +1729,9 @@ mod selection_preferences_tests {
             target: EditTarget::Selection { policy: crate::selection::POLICIES[0].0, default_boundaries: true, editing_bypass: false, other: String::new() },
             bindings: None,
             message: None,
-            text: String::new(),
+            input: Default::default(),
             renaming: None,
             row: None,
-            anchor: 0,
-            caret: 0,
             color: None,
         };
         editor.insert("x");
@@ -2071,11 +2012,9 @@ mod editor_key_guard_tests {
             world: crate::framing::World::default(),
             bindings: None,
             message: None,
-            text: String::new(),
+            input: Default::default(),
             renaming,
             row: None,
-            anchor: 0,
-            caret: 0,
             color: None,
         }
     }

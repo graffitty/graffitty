@@ -123,6 +123,13 @@ fn tab_tree(layout: &graffitty_workspace_core::tiling::TabLayout) -> Value {
         "tiles":layout.tiles.as_ref().map(|v|serde_json::to_value(v).unwrap()).unwrap_or(json!({}))})
 }
 
+/// Every session, oldest first, as the session list shows them.
+pub fn session_keys(server: &Server) -> Vec<String> {
+    let mut keys: Vec<_> = server.workspaces.iter().cloned().collect();
+    keys.sort_by_key(|key| server.workspaces.info(key).id);
+    keys
+}
+
 pub fn capture(server: &mut Server, names: &[String]) -> Result<Value, Error> {
     let mut windows = vec![];
     for name in names {
@@ -327,8 +334,7 @@ impl Changes {
 
 /// Every session's state as the helper receives it.
 fn document(server: &mut Server) -> Result<Vec<u8>, Error> {
-    let mut names: Vec<_> = server.workspaces.iter().cloned().collect();
-    names.sort();
+    let names = session_keys(server);
     let bytes = serde_json::to_vec(&capture(server, &names)?)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("checkpoint exceeds 4 MiB".into());

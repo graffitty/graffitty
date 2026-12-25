@@ -4,8 +4,11 @@
 //! in-window chip stays there.
 use super::*;
 
-/// Whether a native window replaces the in-window chip.
-pub(crate) const NATIVE: bool = cfg!(target_os = "macos");
+/// Whether a native window replaces the in-window chip: not on mobile, nor
+/// on Wayland, where an app cannot place its windows.
+pub(crate) fn native() -> bool {
+    cfg!(target_os = "macos") || crate::desktop_pointer::can_follow()
+}
 
 /// TabDragPreview.configure: the preview is the source window's size, at
 /// least this large, in points.
@@ -298,7 +301,7 @@ pub(crate) fn thumbnail(area: [f32; 4], room: [f32; 2], rects: &[[f32; 4]]) -> (
 /// chip, opening it the first time. `units` converts to points. Like
 /// TabDragPreview's live texture, each move redraws the tab's current frames.
 pub(crate) fn follow(grab: Point<Pixels>, units: f32, make: impl FnOnce() -> TabPreview, cx: &mut App) {
-    if !NATIVE {
+    if !native() {
         return;
     }
     let native = cx.default_global::<Native>();
@@ -441,7 +444,9 @@ fn open(preview: TabPreview, units: f32, generation: u64, cx: &mut App) {
         titlebar: None,
         focus: false,
         // Shown once under the pointer, never first at the screen origin.
-        show: false,
+        // Elsewhere it has no picture before `place`, and Windows sizes
+        // only a shown window.
+        show: !cfg!(target_os = "macos"),
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -766,7 +771,11 @@ pub(crate) fn place(win: &Window, grab: [f64; 2]) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn place(_: &Window, _: [f64; 2]) {}
+pub(crate) fn place(win: &Window, grab: [f64; 2]) {
+    if let Some((cursor, _)) = crate::desktop_pointer::global_cursor() {
+        crate::desktop_pointer::place_at(win, cursor, point(px(grab[0] as f32), px(grab[1] as f32)));
+    }
+}
 
 /// Order a window in or out without closing it or changing the key window.
 #[cfg(target_os = "macos")]
@@ -777,7 +786,9 @@ pub(crate) fn set_shown(win: &Window, shown: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn set_shown(_: &Window, _: bool) {}
+pub(crate) fn set_shown(win: &Window, shown: bool) {
+    crate::desktop_pointer::set_shown(win, shown);
+}
 
 /// While it follows a drag, a window lets the pointer through to the
 /// window it covers and stays out of the Window menu.
@@ -789,6 +800,7 @@ pub(crate) fn pass_pointer(win: &Window, through: bool) {
     }
 }
 
+/// The pressed button keeps the pointer with the source window there.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn pass_pointer(_: &Window, _: bool) {}
 

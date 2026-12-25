@@ -403,6 +403,7 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
         "workspace": ui.workspace,
         "world": ui.world.path(),
         "tab": ui.tab,
+        "empty_slot": ui.empty_slot,
         "pane": ui.pane,
         "titles": ui.state.order.iter().map(|&id| (id.to_string(), json!(ui.tab_caption(id)))).collect::<serde_json::Map<_, _>>(),
         "headings": ui.metadata.iter().map(|(id, value)| (id.to_string(), json!(ui.pane_caption(value, &crate::pane_id::address(*id))))).collect::<serde_json::Map<_, _>>(),
@@ -490,6 +491,12 @@ fn input(event: &Value, win: &mut Window, cx: &mut App) -> Result<()> {
             // SAFETY: the handle's view is alive for this call, on the main thread.
             unsafe { graffitty_e2e_pointer(handle.ns_view.as_ptr().cast(), f64::from(at.x.as_f32() * points), f64::from(at.y.as_f32() * points), held, down) };
         }
+    }
+    #[cfg(windows)]
+    if let Some(down) = match event["type"].as_str() { Some("move") => Some(None), Some("down") => Some(Some(true)), Some("up") => Some(Some(false)), _ => None }
+        && matches!(button(event)?, None | Some(MouseButton::Left))
+    {
+        crate::desktop_pointer::pretend(win, at()?, down);
     }
     // macOS delivers a pinch to the workspace through its own event monitor
     // (`framing::listen_for_pinch`), not GPUI. A zoom goes through that monitor.

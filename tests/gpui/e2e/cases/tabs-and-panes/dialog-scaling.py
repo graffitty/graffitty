@@ -48,7 +48,7 @@ def measure(t):
     bx, by, bw, bh = t.find("submit-editor").bounds
     field = 42  # The field with its focus ring; the hint is below it.
     return {"title": ink(t, [x + w * .3, y - 36, w * .4, 32]),
-            "field": ink(t, [x + 5, y + 5, 60, field - 10]),
+            "field": ink(t, [x + 5, y + 5, 30, field - 10]),  # Its first letters, not the caret.
             "hint": ink(t, [x, y + field + 6, 12, 32]),  # Its first letter, L.
             "button": ink(t, [bx + 14, by + 5, 16, bh - 10])}  # Its first letter, R.
 

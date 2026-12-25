@@ -4,7 +4,7 @@ use crate::platform::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use crate::options::CheckpointCommand;
-use graffitty_workspace_core::checkpoint::summary_counts;
+use graffitty_workspace_core::{checkpoint::{checkpoint_name, summary_counts}, checkpoint_preview::{Preview, select_sessions}};
 use graffitty_protocol::spawn::CheckpointShell;
 use serde_json::{Value, json};
 use std::{
@@ -1116,7 +1116,8 @@ enum Rolling {
 fn rolling(new: &Value, newest: Option<&Value>, previous: Option<&Value>, spacing: u64) -> Rolling {
     let state = |v: &Value| {
         let mut v = v.clone();
-        for field in ["saved_at", "tag", "rolling"] {
+        // A named save of the same state already covers a rolling one.
+        for field in ["saved_at", "tag", "rolling", "name"] {
             v.as_object_mut().unwrap().remove(field);
         }
         v
@@ -1156,14 +1157,24 @@ fn overlay_presentations(v: &mut Value, presentations: &Value) {
     }
 }
 
-/// What a save of `v`, already checked and matched to its processes, would
-/// list. Nothing is written.
-fn preview(v: &Value, args: &crate::options::CheckpointSave) -> Result<Value> {
-    if args.input.is_none() || args.rolling.is_some() {
-        return Err("--preview requires --input and cannot use --rolling".into());
-    }
-    let (windows, tabs, panes, agents) = summary_counts(v);
-    Ok(json!({"windows":windows,"tabs":tabs,"panes":panes,"agents":agents}))
+/// The IDs of the sessions that `chosen` names, each a saved ID or a name
+/// that only one session has.
+fn chosen_sessions(v: &Value, chosen: &[String]) -> Result<Vec<String>> {
+    let sessions = Preview::from_document(v).sessions;
+    chosen.iter().map(|chosen| {
+        if sessions.iter().any(|session| session.id == *chosen) {
+            return Ok(chosen.clone());
+        }
+        let named: Vec<_> = sessions.iter().filter(|session| session.name == *chosen).map(|session| session.id.as_str()).collect();
+        match named[..] {
+            [id] => Ok(id.to_owned()),
+            [] => {
+                let saved: Vec<_> = sessions.iter().map(|session| format!("{} ({})", session.id, session.name)).collect();
+                Err(format!("Unknown session: {chosen}. Sessions: {}", saved.join(", ")).into())
+            }
+            _ => Err(format!("{} sessions are named {chosen}; use an ID: {}", named.len(), named.join(", ")).into()),
+        }
+    }).collect()
 }
 
 pub fn run(command: CheckpointCommand) -> Result<Value> {
@@ -1180,6 +1191,22 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             if let Some(path) = &args.presentations {
                 let presentations: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
                 overlay_presentations(&mut v, &presentations);
+            }
+            if !args.session.is_empty() {
+                let chosen = chosen_sessions(&v, &args.session)?;
+                select_sessions(&mut v, &chosen)?;
+            }
+            if let Some(name) = &args.name {
+                if args.rolling.is_some() {
+                    return Err("--name cannot be used with --rolling".into());
+                }
+                match checkpoint_name(name)? {
+                    Some(name) => v["name"] = json!(name),
+                    None => { v.as_object_mut().unwrap().remove("name"); }
+                }
+            }
+            if args.preview && (args.input.is_none() || args.rolling.is_some()) {
+                return Err("--preview requires --input and cannot use --rolling".into());
             }
             validate(&v)?;
             if args.remote {
@@ -1232,7 +1259,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 }
             }
             if args.preview {
-                return preview(&v, &args);
+                return Ok(json!(Preview::from_document(&v)));
             }
             v["saved_at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs());
             v["tag"] = json!(args.selection.tag);
@@ -1290,7 +1317,7 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
                 // One Graffitty window is one session; tabs and panes (terminals
                 // and chromiums) are summed across them, as tmux-restore-agents lists.
                 let (windows_count, tabs_count, panes_count, agents_count) = summary_counts(&v);
-                entries.push(json!({"path":path,"saved_at":v["saved_at"],"windows":windows_count,
+                entries.push(json!({"path":path,"saved_at":v["saved_at"],"name":v["name"],"windows":windows_count,
                     "tabs":tabs_count,"panes":panes_count,"agents":agents_count}));
             }
             Ok(json!(entries))
@@ -1314,7 +1341,15 @@ pub fn run(command: CheckpointCommand) -> Result<Value> {
             if args.remote && !args.prepare_only {
                 return Err("--remote requires --prepare-only".into());
             }
+            if args.preview {
+                return Ok(json!(Preview::from_document(&v)));
+            }
             let mut v = v;
+            if !args.session.is_empty() {
+                let chosen = chosen_sessions(&v, &args.session)?;
+                // Where each session was in the file; its origin records it.
+                v["source_windows"] = json!(select_sessions(&mut v, &chosen)?);
+            }
             v["source"] = json!(path.file_name().map(|name| name.to_string_lossy()));
             let prepared = prepare(v, &dir, trusted, args.remote)?;
             if args.prepare_only {
@@ -1439,7 +1474,7 @@ mod tests {
         json!({"version":1,"windows":[{"active":3,"position":[10,20],"size":[900,700],"tabs":[{"id":3,"focused":"t3","tree":{"pane":"t3"}}],"panes":[{"id":3,"pid":-1,"cwd":"/tmp"}],"chromiums":[]}]})
     }
     #[test]
-    fn a_preview_counts_through_the_save_pipeline_and_writes_nothing() {
+    fn a_preview_reads_through_the_save_pipeline_and_writes_nothing() {
         use crate::options::{CheckpointSave, CheckpointTag};
         let dir = std::env::temp_dir().join(format!("gft-preview-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
@@ -1459,9 +1494,13 @@ mod tests {
             presentations: None,
             processes: Some(processes.to_string_lossy().into_owned()),
             rolling,
+            name: Some(" Before the upgrade ".into()),
+            session: vec![],
             preview: true,
         };
-        assert_eq!(run(CheckpointCommand::Save(save(None))).unwrap(), json!({"windows":1,"tabs":1,"panes":1,"agents":0}));
+        let preview = run(CheckpointCommand::Save(save(None))).unwrap();
+        assert_eq!(preview["name"], "Before the upgrade");
+        assert_eq!((preview["sessions"][0]["id"].clone(), preview["sessions"][0]["tabs"][0]["panes"][0]["key"].clone()), (json!("#0"), json!("t3")));
         assert!(!directory(&tag).unwrap().exists(), "a preview writes no history");
         assert!(run(CheckpointCommand::Save(save(Some(60)))).is_err(), "a preview is never a rolling save");
         let _ = fs::remove_dir_all(dir);
@@ -1504,10 +1543,23 @@ mod tests {
         assert_eq!(rolling(&new, Some(&explicit), Some(&at(10, "/a")), 1800), Rolling::Append);
         assert_eq!(rolling(&new, None, None, 1800), Rolling::Append);
         assert_eq!(rolling(&new, Some(&at(10, "/new")), None, 1800), Rolling::Unchanged);
+        let mut named = at(10, "/new");
+        named["name"] = json!("Release");
+        assert_eq!(rolling(&new, Some(&named), None, 1800), Rolling::Unchanged);
         // The only entry anchors the history; the next save starts the rolling head.
         assert_eq!(rolling(&new, Some(&at(10, "/a")), None, 1800), Rolling::Append);
         assert_eq!(rolling(&new, Some(&at(70, "/b")), Some(&at(10, "/a")), 1800), Rolling::Replace);
         assert_eq!(rolling(&new, Some(&at(1810, "/b")), Some(&at(10, "/a")), 1800), Rolling::Append);
+    }
+    #[test]
+    fn sessions_are_chosen_by_id_or_a_name_only_one_has() {
+        let session = |id: &str, name: &str| json!({"workspace":id,"session_name":name,"tabs":[],"panes":[]});
+        let v = json!({"windows":[session("$1", "work"), session("$2", "$1"), session("$3", "notes"), session("$4", "notes")]});
+        let chosen = |names: &[&str]| chosen_sessions(&v, &names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+        assert_eq!(chosen(&["work", "$3"]).unwrap(), ["$1", "$3"]);
+        assert_eq!(chosen(&["$1"]).unwrap(), ["$1"], "an ID wins over a name");
+        assert!(chosen(&["notes"]).unwrap_err().to_string().contains("$3, $4"));
+        assert!(chosen(&["gone"]).unwrap_err().to_string().starts_with("Unknown session: gone"));
     }
     #[test]
     fn rejects_incomplete_or_ambiguous_layouts() {
@@ -1817,7 +1869,7 @@ mod tests {
         assert_eq!(v["windows"][1]["workspace"], json!("$2"));
         assert_eq!(v["windows"][1]["plugin"], json!(""));
         assert_eq!(summary_counts(&v), (2, 3, 4, 0));
-        v["windows"][0]["panes"][0]["agent"] = json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][0]["panes"][0]["agent"] = json!({"kind":"claude","session_id":"22222222-2222-4222-8222-222222222222"});
         v["windows"][1]["panes"][0]["agent"] = json!({"session_id":null});
         assert_eq!(summary_counts(&v), (2, 3, 4, 1));
     }

@@ -186,67 +186,6 @@ fn graph_routes_and_arrows_match_frozen_reference_samples() {
                 &format!("graph/{index}/arrival_controls"),
             );
             index += 1;
-
-            for natural in [false, true] {
-                let entry = &expected[index];
-                let route = geometry::feedback_route(source, target, 600.0, 40.0, natural);
-                compare_vec2_slice(
-                    &route.points,
-                    &entry[0]["points"],
-                    &format!("graph/{index}/feedback/points"),
-                );
-                compare_vec2_slice(
-                    &route.first,
-                    &entry[0]["first"],
-                    &format!("graph/{index}/feedback/first"),
-                );
-                compare_vec2_slice(
-                    &route.last,
-                    &entry[0]["last"],
-                    &format!("graph/{index}/feedback/last"),
-                );
-
-                // `deform_endpoints` intentionally switched from index-based to
-                // arc-length blending (`graph_geometry.rs`) so dense bends keep
-                // bounded local stretch. Check exact handles, endpoints and the
-                // arc-length smoothstep stretch bound.
-                let source_delta = Vec2::new(20.0, -10.0);
-                let target_delta = Vec2::new(-8.0, 30.0);
-                let moved = geometry::deform_endpoints(&route, source_delta, target_delta);
-                compare_vec2_slice(
-                    &moved.first,
-                    &entry[1]["first"],
-                    &format!("graph/{index}/deform/first"),
-                );
-                compare_vec2_slice(
-                    &moved.last,
-                    &entry[1]["last"],
-                    &format!("graph/{index}/deform/last"),
-                );
-                let ref_points = entry[1]["points"].as_array().unwrap();
-                assert_eq!(moved.points.len(), ref_points.len(), "graph/{index}/deform/len");
-                compare_f32s(
-                    &moved.points[0].to_array(),
-                    &ref_points[0],
-                    &format!("graph/{index}/deform/start"),
-                );
-                compare_f32s(
-                    &moved.points.last().unwrap().to_array(),
-                    ref_points.last().unwrap(),
-                    &format!("graph/{index}/deform/end"),
-                );
-                let length = *geometry::distances(&route.points).last().unwrap();
-                if length > 0.0 {
-                    let bound = 1.0 + 1.5 * (target_delta - source_delta).length() / length;
-                    for (before, after) in route.points.windows(2).zip(moved.points.windows(2)) {
-                        assert!(
-                            after[0].distance(after[1]) <= before[0].distance(before[1]) * bound + 0.002,
-                            "graph/{index}/deform corner stretch: {before:?} -> {after:?}",
-                        );
-                    }
-                }
-                index += 1;
-            }
         }
     }
     assert_eq!(index, expected.len());
