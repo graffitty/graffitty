@@ -31,6 +31,16 @@ pub(crate) fn find_behind(window: AnyWindowHandle, group: &str, cx: &App) -> Opt
         .cloned()
 }
 
+/// The kept desktops themselves, oldest first.
+pub(crate) fn entities(cx: &App) -> Vec<Entity<Desktop>> {
+    cx.try_global::<Servers>().map(|servers| servers.0.clone()).unwrap_or_default()
+}
+
+/// The kept desktop of the server at `descriptor`.
+pub(crate) fn at(descriptor: &std::path::Path, cx: &App) -> Option<Entity<Desktop>> {
+    entities(cx).into_iter().find(|desktop| desktop.try_read(cx).is_some_and(|ui| ui.connection.descriptor == descriptor))
+}
+
 /// The kept desktop with this entity ID, which its palette rows carry.
 pub(crate) fn by_entity(entity: u64, cx: &App) -> Option<Entity<Desktop>> {
     cx.try_global::<Servers>()?.0.iter().find(|desktop| desktop.entity_id().as_u64() == entity).cloned()
@@ -152,6 +162,7 @@ impl Desktop {
         self.sync_saved_views(window, cx, true);
         self.save_docks(cx);
         self.background_server = true;
+        self.report_terminal_focus(false);
         #[cfg(target_os = "macos")]
         { self.pinch_monitor = None; }
         self.cancel_direct_touch(window, cx);

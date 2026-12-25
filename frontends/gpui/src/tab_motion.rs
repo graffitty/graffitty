@@ -6,7 +6,7 @@
 //! enters closing mode, which keeps the remaining tabs' widths until the
 //! pointer leaves the strip, so the next × lands under the pointer.
 use graffitty_scene_core::tab_strip::{
-    BOUNDS_DURATION as DURATION, CLOSE_EXIT_DURATION, TOUCH_CLOSE_EXIT_DURATION, bounds_weight,
+    BOUNDS_DURATION as DURATION, CLOSE_EXIT_DURATION, TAB_GAP, TOUCH_CLOSE_EXIT_DURATION, bounds_weight,
 };
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -19,6 +19,9 @@ const MAXIMUM_SLOT: f32 = 243.;
 pub const CLOSE_EXIT: Duration = CLOSE_EXIT_DURATION;
 /// A touch close keeps the widths this long (no pointer to watch).
 pub const TOUCH_CLOSE_EXIT: Duration = TOUCH_CLOSE_EXIT_DURATION;
+
+/// How long a tab dropped elsewhere may take to leave before its slot reopens.
+pub const LEAVE_HOLD: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 struct Tween {
@@ -43,13 +46,43 @@ pub struct Closing {
     pub after: Option<u64>,
     pub caption: String,
     tween: Tween,
+    /// How far its gap had already closed: a tab dragged away left early.
+    closed: f32,
+}
+
+/// The slot a tab or pane from elsewhere would take. It opens where the drag
+/// arrives and closes behind it, so the neighbours slide both ways.
+struct Gap {
+    /// The tab it precedes (None: at the end).
+    before: Option<u64>,
+    /// 0 closed, 1 open.
+    open: Tween,
+}
+
+/// The gap a drag points at, with its placeholder tab.
+struct Incoming {
+    before: Option<u64>,
+    /// The placeholder's width, 0 to 1. It stays whole while it changes slots.
+    grown: Tween,
+    /// The placeholder's distance from its slot, in slots.
+    slide: Tween,
+}
+
+/// One gap as drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GapSlot {
+    /// 0 closed, 1 open.
+    pub open: f32,
+    /// The placeholder's width (0 to 1) and offset in slots; None behind the drag.
+    pub placeholder: Option<(f32, f32)>,
 }
 
 impl Closing {
     /// How far the collapse has run, 0 to 1.
     pub fn collapsed(&self, now: Instant) -> f32 {
         let span = self.tween.from - self.tween.to;
-        if span <= 0. { 1. } else { ((self.tween.from - self.tween.value(now)) / span).clamp(0., 1.) }
+        let run = if span <= 0. { 1. } else { ((self.tween.from - self.tween.value(now)) / span).clamp(0., 1.) };
+        self.closed + (1. - self.closed) * run
     }
 
     pub fn width(&self, now: Instant) -> f32 {
@@ -68,6 +101,19 @@ pub struct TabMotion {
     widths: BTreeMap<u64, Tween>,
     /// Per-tab horizontal slide offset on same-count reorders (200 ms ease-out quad).
     offsets: BTreeMap<u64, Tween>,
+    /// How far a tab opened between others still lies under its successor:
+    /// the successor starts from where it was instead of jumping aside.
+    overlaps: BTreeMap<u64, Tween>,
+    /// A tab dragged off the strip: its slot closes until it returns.
+    away: Option<u64>,
+    /// The tab whose closed slot opens again.
+    reopening: Option<u64>,
+    /// The target tab width last observed.
+    slot_width: f32,
+    /// The dropped tab whose slot stays closed until it leaves, and until when.
+    leaving: Option<(u64, Instant)>,
+    gaps: Vec<Gap>,
+    incoming: Option<Incoming>,
     pub closing: Vec<Closing>,
     /// TabStrip._closing_available: the strip width closing mode keeps.
     closing_available: Option<f32>,
@@ -176,9 +222,107 @@ impl TabMotion {
         }
     }
 
+    /// The tab dragged off the strip, or dropped elsewhere and about to leave.
+    pub fn away(&self) -> Option<u64> {
+        self.away
+    }
+
+    /// `tab` was dropped elsewhere: its slot stays closed until the tab
+    /// leaves the strip, at most [`LEAVE_HOLD`].
+    pub fn hold_away(&mut self, tab: u64, now: Instant) {
+        self.leaving = Some((tab, now + LEAVE_HOLD));
+    }
+
+    /// Before [`Self::observe`]: closes the slot of `dragged`, a tab dragged
+    /// off the strip, and reopens the slot of one that came back.
+    pub fn set_away(&mut self, dragged: Option<u64>, now: Instant) {
+        if self.leaving.is_some_and(|(tab, until)| now >= until || (!self.known.is_empty() && !self.known.contains(&tab))) {
+            self.leaving = None;
+        }
+        let away = dragged.or(self.leaving.map(|(tab, _)| tab));
+        if away == self.away {
+            return;
+        }
+        for id in [self.away, away].into_iter().flatten() {
+            // `observe` turns this toward the slot's new width.
+            if let Some(tween) = self.widths.get_mut(&id) {
+                *tween = Tween { from: tween.value(now), to: tween.to, start: now };
+            }
+        }
+        self.reopening = self.away;
+        self.away = away;
+    }
+
+    /// After [`Self::observe`]: a drag from elsewhere points at the slot
+    /// before `at` (Some(None): at the end; None: no drag).
+    pub fn set_incoming(&mut self, at: Option<Option<u64>>, tab_width: f32, now: Instant) {
+        self.gaps.retain(|gap| gap.before.is_none_or(|id| self.known.contains(&id)));
+        if at != self.incoming.as_ref().map(|i| i.before) {
+            let stride = tab_width + TAB_GAP;
+            let from = self.incoming.take().map(|old| {
+                (self.gap_left(old.before, tab_width, now) + old.slide.value(now) * stride, old.grown)
+            });
+            for gap in &mut self.gaps {
+                gap.open = Tween { from: gap.open.value(now), to: 0., start: now };
+            }
+            if let Some(before) = at {
+                match self.gaps.iter_mut().find(|gap| gap.before == before) {
+                    Some(gap) => gap.open.to = 1.,
+                    None => self.gaps.push(Gap { before, open: Tween { from: 0., to: 1., start: now } }),
+                }
+                let left = self.gap_left(before, tab_width, now);
+                self.incoming = Some(match from {
+                    Some((drawn, grown)) => {
+                        Incoming { before, grown, slide: Tween { from: (drawn - left) / stride, to: 0., start: now } }
+                    }
+                    None => Incoming { before, grown: Tween { from: 0., to: 1., start: now }, slide: Tween { from: 0., to: 0., start: now } },
+                });
+            }
+        }
+        self.gaps.retain(|gap| gap.open.to > 0. || !gap.open.done(now));
+    }
+
+    /// Where the gap before `before` starts, from the tabs and gaps ahead of it.
+    fn gap_left(&self, before: Option<u64>, tab_width: f32, now: Instant) -> f32 {
+        let gap = |at: Option<u64>| {
+            self.gaps.iter().filter(|gap| gap.before == at).map(|gap| gap.open.value(now)).sum::<f32>() * (tab_width + TAB_GAP)
+        };
+        self.known.iter().take_while(|id| Some(**id) != before)
+            .map(|&id| gap(Some(id)) + self.widths.get(&id).map_or(tab_width, |t| t.value(now)) + self.trailing(id, now))
+            .sum()
+    }
+
+    /// The gap before `before` (None: at the end), if any is open.
+    pub fn gap(&self, before: Option<u64>, now: Instant) -> Option<GapSlot> {
+        let gap = self.gaps.iter().find(|gap| gap.before == before)?;
+        Some(GapSlot {
+            open: gap.open.value(now),
+            placeholder: self.incoming.as_ref().filter(|i| i.before == before).map(|i| (i.grown.value(now), i.slide.value(now))),
+        })
+    }
+
+    /// The space from `id`'s slot to the next one: the tab gap, less while a
+    /// slot opens between others or closes behind a tab dragged away.
+    pub fn trailing(&self, id: u64, now: Instant) -> f32 {
+        TAB_GAP * (1. - self.closed(id, now)) - self.overlaps.get(&id).map_or(0., |t| t.value(now))
+    }
+
+    /// How far the slot of a tab dragged away has closed (0 for any other).
+    fn closed(&self, id: u64, now: Instant) -> f32 {
+        match self.widths.get(&id) {
+            // Returning, its slot's gap reopens with it.
+            Some(slot) if self.reopening == Some(id) || self.away == Some(id) => {
+                (1. - slot.value(now) / self.slot_width.max(1.)).clamp(0., 1.)
+            }
+            _ => 0.,
+        }
+    }
+
     /// Observes this frame's tabs at their target width; returns each tab's
     /// displayed width in `order`.
     pub fn observe(&mut self, order: &[u64], tab_width: f32, caption: impl Fn(u64) -> String, now: Instant) -> Vec<f32> {
+        let away = self.away;
+        let target = |id| if away == Some(id) { 0. } else { tab_width };
         let changed = !self.known.is_empty() && order != self.known.as_slice()
             && (order.len() != self.known.len() || order.iter().any(|id| !self.known.contains(id)));
         if changed {
@@ -187,12 +331,14 @@ impl TabMotion {
                     continue;
                 }
                 let width = self.widths.get(&id).map_or(tab_width, |t| t.value(now));
+                let closed = self.closed(id, now);
                 let after = self.known[..position].iter().rev().find(|id| order.contains(id)).copied();
                 self.closing.push(Closing {
                     id,
                     after,
                     caption: self.captions.get(&id).cloned().unwrap_or_default(),
                     tween: Tween { from: width, to: 0., start: now },
+                    closed,
                 });
                 self.widths.remove(&id);
             }
@@ -208,12 +354,27 @@ impl TabMotion {
                     }
                 });
             }
+            // New tabs next to each other open side by side; the last one
+            // covers the start of the tab after them.
+            let mut opened = 0.;
+            let mut last = None;
             for &id in order {
                 let from = match self.widths.get(&id) {
-                    Some(tween) => tween.value(now),
-                    None => INSERTION.min(tab_width),
+                    Some(tween) => {
+                        if let Some(new) = last.take() {
+                            self.overlaps.insert(new, Tween { from: opened, to: 0., start: now });
+                        }
+                        opened = 0.;
+                        tween.value(now)
+                    }
+                    None => {
+                        let width = INSERTION.min(tab_width);
+                        opened += width + TAB_GAP;
+                        last = Some(id);
+                        width
+                    }
                 };
-                self.widths.insert(id, Tween { from, to: tab_width, start: now });
+                self.widths.insert(id, Tween { from, to: target(id), start: now });
             }
         } else {
             // Same-count reorder (e.g. server/family reorder or keyboard move):
@@ -231,12 +392,13 @@ impl TabMotion {
                 }
             }
             for &id in order {
-                let tween = self.widths.entry(id).or_insert(Tween { from: tab_width, to: tab_width, start: now });
+                let to = target(id);
+                let tween = self.widths.entry(id).or_insert(Tween { from: to, to, start: now });
                 if tween.done(now) {
-                    *tween = Tween { from: tab_width, to: tab_width, start: tween.start };
-                } else if (tween.to - tab_width).abs() > 1e-3 {
+                    *tween = Tween { from: to, to, start: tween.start };
+                } else if (tween.to - to).abs() > 1e-3 {
                     // Retarget from current sampled width so mid-flight resize never snaps.
-                    *tween = Tween { from: tween.value(now), to: tab_width, start: now };
+                    *tween = Tween { from: tween.value(now), to, start: now };
                 }
             }
         }
@@ -252,6 +414,11 @@ impl TabMotion {
         self.closing.retain(|c| !c.tween.done(now));
         self.widths.retain(|id, _| order.contains(id));
         self.offsets.retain(|id, t| order.contains(id) && !t.done(now));
+        self.overlaps.retain(|id, t| order.contains(id) && !t.done(now));
+        self.slot_width = tab_width;
+        if self.reopening.is_some_and(|id| self.widths.get(&id).is_none_or(|t| t.done(now))) {
+            self.reopening = None;
+        }
         self.known = order.to_vec();
         self.captions = order.iter().map(|&id| (id, caption(id))).collect();
         order.iter().map(|id| self.widths[id].value(now)).collect()
@@ -284,6 +451,8 @@ impl TabMotion {
         !self.closing.is_empty()
             || self.widths.values().any(|t| !t.done(now))
             || self.offsets.values().any(|t| !t.done(now))
+            || self.gaps.iter().any(|gap| !gap.open.done(now))
+            || self.incoming.as_ref().is_some_and(|i| !i.slide.done(now) || !i.grown.done(now))
             || self.left_area.is_some()
     }
 }
@@ -317,7 +486,7 @@ mod tests {
     #[test]
     fn collapse_runs_from_zero_to_one() {
         let start = Instant::now();
-        let closing = Closing { id: 1, after: None, caption: String::new(), tween: Tween { from: 120., to: 0., start } };
+        let closing = Closing { id: 1, after: None, caption: String::new(), tween: Tween { from: 120., to: 0., start }, closed: 0. };
         assert_eq!(closing.collapsed(start), 0.);
         assert!((closing.collapsed(start + DURATION / 2) - 0.75).abs() < 1e-4);
         assert_eq!(closing.collapsed(start + DURATION), 1.);
@@ -583,5 +752,133 @@ mod tests {
         assert_eq!(motion.closing[0].id, 1);
         assert_eq!(motion.closing[0].after, None);
         assert_eq!(motion.closing[0].caption, "Alpha");
+    }
+
+    /// Each tab's left edge, laid out as the strip does: gap, tab, spacing.
+    fn lefts(motion: &TabMotion, widths: &[f32], now: Instant) -> Vec<f32> {
+        let stride = widths.iter().copied().fold(0., f32::max) + 3.;
+        let mut x = 0.;
+        motion.known.iter().zip(widths).map(|(&id, width)| {
+            x += motion.gap(Some(id), now).map_or(0., |gap| gap.open * stride);
+            let left = x;
+            x += width + motion.trailing(id, now);
+            left
+        }).collect()
+    }
+
+    #[test]
+    fn a_tab_opened_between_others_pushes_them_from_where_they_were() {
+        for new in [vec![9], vec![8, 9]] {
+            let mut motion = TabMotion::default();
+            let now = Instant::now();
+            motion.observe(&[1, 2, 3], 100., |_| String::new(), now);
+            let order: Vec<u64> = [1].into_iter().chain(new.iter().copied()).chain([2, 3]).collect();
+            let widths = motion.observe(&order, 100., |_| String::new(), now);
+            let first = lefts(&motion, &widths, now);
+            assert_eq!(&first[order.len() - 2..], [103., 206.], "The first frame moves nothing");
+            let half = now + DURATION / 2;
+            let widths = motion.observe(&order, 100., |_| String::new(), half);
+            let moved = lefts(&motion, &widths, half)[order.len() - 2] - 103.;
+            assert!((moved - 0.75 * 103. * new.len() as f32).abs() < 0.01);
+            let end = now + DURATION;
+            let widths = motion.observe(&order, 100., |_| String::new(), end);
+            assert_eq!(lefts(&motion, &widths, end), (0..order.len()).map(|i| i as f32 * 103.).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_new_last_tab_stays_beside_the_previous_one() {
+        let mut motion = TabMotion::default();
+        let now = Instant::now();
+        motion.observe(&[1], 100., |_| String::new(), now);
+        motion.observe(&[1, 2], 100., |_| String::new(), now);
+        assert_eq!(motion.trailing(2, now), 3., "Plus stays outside the growing tab");
+    }
+
+    #[test]
+    fn a_tab_dragged_away_closes_its_slot_and_reopens_it() {
+        let mut motion = TabMotion::default();
+        let now = Instant::now();
+        let order = [1, 2, 3];
+        motion.observe(&order, 100., |_| String::new(), now);
+        motion.set_away(Some(2), now);
+        let widths = motion.observe(&order, 100., |_| String::new(), now);
+        assert_eq!(lefts(&motion, &widths, now), [0., 103., 206.]);
+        let half = now + DURATION / 2;
+        let widths = motion.observe(&order, 100., |_| String::new(), half);
+        assert!((lefts(&motion, &widths, half)[2] - (206. - 0.75 * 103.)).abs() < 0.01);
+        let gone = now + DURATION;
+        let widths = motion.observe(&order, 100., |_| String::new(), gone);
+        assert_eq!(lefts(&motion, &widths, gone)[2], 103.);
+        // Back over the strip.
+        motion.set_away(None, gone);
+        let widths = motion.observe(&order, 100., |_| String::new(), gone);
+        assert_eq!(lefts(&motion, &widths, gone)[2], 103.);
+        let back = gone + DURATION;
+        let widths = motion.observe(&order, 100., |_| String::new(), back);
+        assert_eq!(lefts(&motion, &widths, back)[2], 206.);
+        assert!(!motion.active(back));
+    }
+
+    #[test]
+    fn a_tab_dropped_elsewhere_leaves_without_reopening_its_slot() {
+        let mut motion = TabMotion::default();
+        let now = Instant::now();
+        motion.observe(&[1, 2, 3], 100., |_| String::new(), now);
+        motion.set_away(Some(2), now);
+        motion.observe(&[1, 2, 3], 100., |_| String::new(), now);
+        let released = now + DURATION;
+        motion.hold_away(2, released);
+        motion.set_away(None, released);
+        let waiting = released + Duration::from_millis(300);
+        motion.set_away(None, waiting);
+        assert_eq!(motion.observe(&[1, 2, 3], 100., |_| String::new(), waiting)[1], 0.);
+        motion.observe(&[1, 3], 100., |_| String::new(), waiting);
+        assert_eq!((motion.closing[0].width(waiting), motion.closing[0].collapsed(waiting)), (0., 1.));
+        motion.set_away(None, waiting);
+        assert_eq!(motion.away(), None);
+
+        // A move that never happens gives the tab back.
+        motion.hold_away(3, waiting);
+        motion.set_away(None, waiting);
+        assert_eq!(motion.away(), Some(3));
+        motion.set_away(None, waiting + super::LEAVE_HOLD);
+        assert_eq!(motion.away(), None);
+    }
+
+    #[test]
+    fn an_incoming_tab_slides_its_neighbours_apart_and_back() {
+        let mut motion = TabMotion::default();
+        let start = Instant::now();
+        let order = [1, 2, 3];
+        let widths = motion.observe(&order, 100., |_| String::new(), start);
+        let at = |motion: &TabMotion, now| lefts(motion, &widths, now);
+        let shown = |motion: &TabMotion, before, now| {
+            let (_, slide) = motion.gap(before, now).unwrap().placeholder.unwrap();
+            motion.gap_left(before, 100., now) + slide * 103.
+        };
+        motion.set_incoming(Some(Some(2)), 100., start);
+        assert_eq!(at(&motion, start), [0., 103., 206.], "The first frame moves nothing");
+        assert!((at(&motion, start + DURATION / 2)[1] - (103. + 0.75 * 103.)).abs() < 0.01);
+        let open = start + DURATION;
+        assert_eq!(at(&motion, open), [0., 206., 309.]);
+        assert_eq!(shown(&motion, Some(2), open), 103.);
+        // Past tab 2: that tab and the placeholder trade places.
+        motion.set_incoming(Some(Some(3)), 100., open);
+        assert_eq!(at(&motion, open), [0., 206., 309.]);
+        assert!((shown(&motion, Some(3), open) - 103.).abs() < 0.01);
+        let moved = open + DURATION;
+        motion.set_incoming(Some(Some(3)), 100., moved);
+        assert_eq!(at(&motion, moved), [0., 103., 309.]);
+        assert!((shown(&motion, Some(3), moved) - 206.).abs() < 0.01);
+        assert!(!motion.active(moved));
+        // The drag leaves.
+        motion.set_incoming(None, 100., moved);
+        assert_eq!(at(&motion, moved), [0., 103., 309.]);
+        assert!(motion.gap(Some(3), moved).unwrap().placeholder.is_none());
+        let closed = moved + DURATION;
+        motion.set_incoming(None, 100., closed);
+        assert_eq!(at(&motion, closed), [0., 103., 206.]);
+        assert!(motion.gap(Some(3), closed).is_none());
     }
 }

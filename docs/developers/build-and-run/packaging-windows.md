@@ -63,6 +63,11 @@ and never reboots.
    When `GRAFFITTY_HANDOFF=1` (set by `gft self update`), runs
    `gft internal update finish` after installing, even on checksum match.
 
+`gft self update` runs the script in a hidden process that outlives the terminal.
+The script writes to `%TEMP%\graffitty-update-*.log`, and `gft` copies that into
+the terminal. The log stays only when the update fails or nobody watched it end.
+A gft in the older fixed folder names the log and exits, so the folder can move.
+
 Keep `packaging/install.ps1` ASCII only. Windows PowerShell 5.1 reads a script
 file without a byte order mark in the system code page, and a byte order mark
 breaks the piped download command. The shortcut's localized description is

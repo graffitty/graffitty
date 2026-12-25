@@ -121,7 +121,7 @@ pub(crate) fn keep_output_private() {
 /// installer, an SSH session or a scheduled task runs in a job, and ending that
 /// job ends every process in it: the server and, through the holders it starts,
 /// every terminal. A job that forbids leaving keeps the server inside.
-fn spawn_independent(command: &mut Command) -> std::io::Result<std::process::Child> {
+pub(crate) fn spawn_independent(command: &mut Command) -> std::io::Result<std::process::Child> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

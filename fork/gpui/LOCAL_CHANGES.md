@@ -58,7 +58,7 @@ The other GPUI crates are vendored next to it and patched in the root
 - **Sleeping displays:** `fork/gpui-macos` lists the connected displays while
   all of them sleep.
 - **Desktop:** popup native menus, `move_window_to`, checkable menu items,
-  extra `OsAction`s, `on_request_quit`, `ScrollHandle` overscroll and wheel hook.
+  extra `OsAction`s, `on_request_quit`, `cancel_quit`, `ScrollHandle` overscroll and wheel hook.
 - **Text scale:** the `UiTextScale` global multiplies every text element's
   font size (Linux desktop text scaling); explicit `shape_line` calls,
   such as terminal cells, keep their size.

@@ -166,6 +166,12 @@ impl Desktop {
         });
     }
 
+    /// Whether the quit question is open, or its Kill Server is running.
+    #[cfg(target_os = "macos")]
+    pub(super) fn asks_to_quit(&self) -> bool {
+        self.pending_close == Some(Target::Application) || self.close_state.closing_server
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn prompt_application_quit(&mut self, owns_server: bool, cx: &mut Context<Self>) {
         self.close_state.quit_owns_server = owns_server;

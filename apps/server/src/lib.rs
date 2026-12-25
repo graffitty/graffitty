@@ -2217,7 +2217,9 @@ impl Server {
                 }
                 return Err(self.workspace_target_error(id));
             };
-            if matches!(kind, "input" | "text" | "paste" | "clipboard_reply") {
+            // A focus report is the window's, not the user typing.
+            let focus = kind == "input" && binary.is_some_and(|bytes| matches!(bytes, b"\x1b[I" | b"\x1b[O"));
+            if !focus && matches!(kind, "input" | "text" | "paste" | "clipboard_reply") {
                 session.typed_by = Some(c.frontend_client);
                 self.frontend.note_input(&c.workspace, c.frontend_client);
             }

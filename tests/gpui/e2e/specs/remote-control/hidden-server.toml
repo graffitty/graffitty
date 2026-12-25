@@ -1,0 +1,6 @@
+name = "hidden-server"
+instructions = "hidden-server.md"
+goal = "A server hidden behind another stays reachable, is saved in checkpoints and keeps its finished agents unread."
+verify = "state"
+tool_budget = 60
+turn_timeout_seconds = 300

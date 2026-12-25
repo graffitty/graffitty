@@ -173,6 +173,16 @@ unsafe fn build_classes() {
 
 pub struct MacPlatform(Mutex<MacPlatformState>, MainThreadMarker);
 
+/// Graffitty: AppKit holds a logout or restart until the app replies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Termination {
+    None,
+    /// The user has not decided yet.
+    Asked,
+    /// `App::quit` decided; its reply is on the way.
+    Accepted,
+}
+
 pub(crate) struct MacPlatformState {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
@@ -185,6 +195,8 @@ pub(crate) struct MacPlatformState {
     find_pasteboard: Pasteboard,
     /// Graffitty: asked instead of terminating on Cmd-Q or logout.
     request_quit: Option<Box<dyn FnMut()>>,
+    /// Graffitty: a termination request that AppKit waits on.
+    termination: Termination,
     reopen: Option<Box<dyn FnMut()>>,
     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
     thermal_observer: Option<ProcessInfoObserver>,
@@ -256,6 +268,7 @@ impl MacPlatform {
             general_pasteboard: Pasteboard::general(),
             find_pasteboard: Pasteboard::find(),
             request_quit: None,
+            termination: Termination::None,
             reopen: None,
             quit: None,
             menu_command: None,
@@ -613,6 +626,12 @@ impl Platform for MacPlatform {
         // this, we make quitting the application asynchronous so that we aren't holding borrows to
         // the app state on the stack when we actually terminate the app.
 
+        {
+            let mut lock = self.0.lock();
+            if lock.termination == Termination::Asked {
+                lock.termination = Termination::Accepted;
+            }
+        }
         unsafe {
             DispatchQueue::main().exec_async_f(ptr::null_mut(), quit);
         }
@@ -623,6 +642,10 @@ impl Platform for MacPlatform {
                 // Graffitty: App::quit is an explicit decision, including after
                 // user confirmation, so it skips the termination request.
                 let platform = get_mac_platform(&*app);
+                if platform.0.lock().termination == Termination::Accepted {
+                    let _: () = msg_send![app, replyToApplicationShouldTerminate: Bool::YES];
+                    return;
+                }
                 let callback = platform.0.lock().request_quit.take();
                 let _: () = msg_send![app, terminate: ptr::null_mut::<AnyObject>()];
                 platform.0.lock().request_quit = callback;
@@ -1080,6 +1103,25 @@ impl Platform for MacPlatform {
         self.0.lock().request_quit = Some(callback);
     }
 
+    fn cancel_quit(&self) {
+        let mut lock = self.0.lock();
+        if lock.termination != Termination::Asked {
+            return;
+        }
+        lock.termination = Termination::None;
+        drop(lock);
+        unsafe {
+            DispatchQueue::main().exec_async_f(ptr::null_mut(), stay);
+        }
+
+        extern "C" fn stay(_: *mut c_void) {
+            unsafe {
+                let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let _: () = msg_send![app, replyToApplicationShouldTerminate: Bool::NO];
+            }
+        }
+    }
+
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().reopen = Some(callback);
     }
@@ -1427,15 +1469,23 @@ extern "C-unwind" fn should_handle_reopen(
     Bool::YES
 }
 
-/// Graffitty: with a termination request handler, Cmd-Q and logout ask the
-/// app, which may confirm later through `App::quit`.
+/// Graffitty: with a termination request handler, the Dock's Quit and logout
+/// ask the app. AppKit waits, so a logout goes on after `App::quit` and stops
+/// only at `App::cancel_quit`.
 extern "C-unwind" fn should_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) -> NSUInteger {
     let platform = unsafe { get_mac_platform(this) };
-    let callback = platform.0.lock().request_quit.take();
+    let callback = {
+        let mut lock = platform.0.lock();
+        let callback = lock.request_quit.take();
+        if callback.is_some() && lock.termination == Termination::None {
+            lock.termination = Termination::Asked;
+        }
+        callback
+    };
     if let Some(mut callback) = callback {
         callback();
         platform.0.lock().request_quit.get_or_insert(callback);
-        0 // NSTerminateCancel
+        2 // NSTerminateLater
     } else {
         1 // NSTerminateNow
     }

@@ -15,7 +15,10 @@ pub(super) fn application_name() -> String {
 
 #[cfg(target_os = "macos")]
 pub(super) fn register(cx: &mut App) {
-    cx.on_request_quit(request_quit);
+    cx.on_request_quit(|cx| {
+        request_quit(cx);
+        answer_when_cancelled(cx);
+    });
     cx.on_action(|_: &Quit, cx| cx.defer(request_quit));
     cx.on_action(|_: &About, cx| cx.defer(|cx| {
         let stack = cx.window_stack().unwrap_or_default();
@@ -28,6 +31,26 @@ pub(super) fn register(cx: &mut App) {
             });
         }
     }));
+}
+
+/// macOS waits for an answer: say no once the question is gone. Quitting
+/// answers yes by itself.
+#[cfg(target_os = "macos")]
+fn answer_when_cancelled(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let asking = cx.update(|cx| {
+                cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>())
+                    .any(|w| w.read(cx).is_ok_and(Desktop::asks_to_quit))
+            });
+            if !asking {
+                break;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+        }
+        cx.update(|cx| cx.cancel_quit());
+    })
+    .detach();
 }
 
 #[cfg(target_os = "macos")]

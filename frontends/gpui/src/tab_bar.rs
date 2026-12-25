@@ -28,6 +28,13 @@ pub(crate) struct TabPress {
     pub(crate) scroll: Pixels,
 }
 
+/// A tab's fitted caption, its font size and its left margin.
+struct TabLabel {
+    caption: SharedString,
+    size: u8,
+    margin: f32,
+}
+
 /// The strip's own motion state.
 #[derive(Default)]
 pub(crate) struct TabStrip {
@@ -38,6 +45,8 @@ pub(crate) struct TabStrip {
     /// The strip's order when a dragged tab was dropped: the dropped order
     /// shows until the strip's order changes, at most [`COMMIT_HOLD`].
     pub(crate) dropped: Option<(Vec<u64>, std::time::Instant)>,
+    /// Each tab's label as last shown, which it keeps while it closes.
+    labels: BTreeMap<u64, TabLabel>,
     /// The family reorder awaiting the server.
     pub(super) family_reorder: Option<tab_families::FamilyReorder>,
     /// TerminalTabBar.remembered: each subtab family's last shown member.
@@ -293,6 +302,8 @@ impl Desktop {
         let available = (f32::from(window.viewport_size().width) - left_padding - 8. - 72. - frame[1]).max(0.);
         // TabStrip._fit & TabStripNavigation.layout: shared width and overflow geometry.
         let ordinal = caption_width(&count.max(1).to_string(), 14, window);
+        self.tab_motion.set_away(self.dragging_tab.filter(|_| self.tab_drag.away), now);
+        let away = self.tab_motion.away();
         self.tab_motion.prepare_close(visible_tabs, placeholders.len(), now);
         let strip_layout = tab_strip::layout(LayoutInput {
             available_width: available,
@@ -312,14 +323,9 @@ impl Desktop {
         // strip scrolls by pixels, with the rubber band at either end.
         let strip_scroll = self.lists.get("tab-strip", true);
         strip_scroll.set_wheel_step(Some(64.));
-        let captions: BTreeMap<u64, String> = visible_tabs.iter().map(|&tab| (tab, self.tab_caption(tab))).collect();
-        let widths = self.tab_motion.observe(visible_tabs, tab_width, |tab| captions.get(&tab).cloned().unwrap_or_default(), now);
-        if self.tab_motion.active(now) {
-            window.request_animation_frame();
-        }
+        // Closing tabs keep their fitted label (`TabStrip::labels`), not this caption.
+        let widths = self.tab_motion.observe(visible_tabs, tab_width, |_| String::new(), now);
         let target_width = tab_width;
-        // Strip children: each tab, then the closing slots after it.
-        let closing_after = |after: Option<u64>| self.tab_motion.closing.iter().filter(move |c| c.after == after);
         self.tab_strip.layout.set((self.tab_strip.layout.get().0, tab_width, visible_tabs.len()));
         let incoming = self.incoming_pane(tab_width, visible_tabs.len(), window);
         self.tab_strip.incoming = incoming.as_ref().map(|(index, _)| *index);
@@ -329,11 +335,17 @@ impl Desktop {
             // A tab carried in from the session this preview hides.
             .or_else(|| self.tab_strip.previewed_slot.clone().filter(|_| self.dragging_tab.is_some())
                 .map(|(index, title)| (index.min(visible_tabs.len()), title)));
-        let incoming_at = incoming.as_ref().map(|(index, _)| *index);
+        self.tab_motion.set_incoming(incoming.as_ref().map(|(index, _)| visible_tabs.get(*index).copied()), tab_width, now);
+        if self.tab_motion.active(now) {
+            window.request_animation_frame();
+        }
+        // Strip children: each tab after its gap, then the closing slots after it.
+        let closing_after = |after: Option<u64>| self.tab_motion.closing.iter().filter(move |c| c.after == after);
+        let gap_before = |before: Option<u64>| self.tab_motion.gap(before, now).map(|_| None);
         let mut child_ids: Vec<Option<u64>> = closing_after(None).map(|_| None)
-            .chain(visible_tabs.iter().enumerate().flat_map(|(i, &tab)| (incoming_at == Some(i)).then_some(None).into_iter()
+            .chain(visible_tabs.iter().flat_map(|&tab| gap_before(Some(tab)).into_iter()
                 .chain(std::iter::once(Some(tab))).chain(closing_after(Some(tab)).map(|_| None))))
-            .chain((incoming_at == Some(visible_tabs.len())).then_some(None))
+            .chain(gap_before(None))
             .collect();
         let selected_empty = self.tab.is_none().then_some(self.empty_slot).flatten()
             .and_then(|chosen| placeholders.iter().position(|p| *p == chosen))
@@ -351,8 +363,10 @@ impl Desktop {
         let selected_tab = selected.map(|i| visible_tabs[i]);
         let hit_bounds = self.tab_hit_bounds.clone();
         let dragged = self.dragging_tab;
-        let lift = self.tab_lift(window).map(px);
-        let selected_offset = if dragged.is_some() && dragged == self.tab {
+        let lift = self.tab_lift(window).filter(|_| away.is_none()).map(px);
+        let selected_offset = if away.is_some() && away == self.tab {
+            None
+        } else if dragged.is_some() && dragged == self.tab {
             lift
         } else {
             Some(px(self.tab.map_or(0., |id| {
@@ -392,6 +406,7 @@ impl Desktop {
                 let id = drag.id;
                 if ui.dragging_tab != Some(id) { return; }
                 if ui.update_tab_sessions_drop(id, e.event.position, win, cx) {
+                    if drag.empty_slot.is_none() { ui.tab_drag.leave(std::time::Instant::now()); }
                     cx.notify();
                     return;
                 }
@@ -436,7 +451,8 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
-                ui.update_tab_drag_target(id, e.event.position.x, std::time::Instant::now());
+                let now = std::time::Instant::now();
+                if band { ui.update_tab_drag_target(id, e.event.position.x, now); } else { ui.tab_drag.leave(now); }
                 cx.notify();
             }))
             .on_children_prepainted(move |children, _win, _| {
@@ -578,49 +594,51 @@ impl Desktop {
             .max_w(px(available))
             .overflow_x_scroll()
             .track_scroll(strip_scroll.handle());
+        let mut last_labels = std::mem::take(&mut self.tab_strip.labels);
+        let mut labels = BTreeMap::new();
         let closing_slot = |closing: &tab_motion::Closing| {
             // TabStrip: a closed tab's slot collapses, clipping its full shell.
-            // The 3 pt strip gap before it closes with the slot, so removing
-            // the finished slot does not jump.
-            // A leading slot takes the gap after it instead.
+            // The 3 pt strip gap after it closes with the slot, so removing
+            // the finished slot does not jump and its label stays in place.
             let gap = px(-3. * closing.collapsed(now));
-            div().flex_none().mt(px(TAB_TOP)).map(|d| if closing.after.is_some() { d.ml(gap) } else { d.mr(gap) }).h(px(34.)).w(px(closing.width(now))).overflow_hidden()
-                .child(
+            div().flex_none().mt(px(TAB_TOP)).mr(gap).h(px(34.)).w(px(closing.width(now))).overflow_hidden()
+                // The label stays as the tab last showed it. A tab dragged away has none.
+                .children(last_labels.get(&closing.id).map(|label| {
                     div()
                         .w(px(closing.from_width()))
                         .h(px(34.))
-                        .rounded_t_md()
-                        .pl(px(10.))
-                        .pr(px(10.))
+                        .pl(px(label.margin))
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .whitespace_nowrap()
-                        .font_family(pane_header::TITLE_FONT)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(16.))
-                        .text_color(rgb(0xdfdfdf))
-                        .child(closing.caption.clone()),
-                )
+                        .child(title::tab_caption(label.caption.clone(), label.size, rgb(0xdfdfdf).into(), window))
+                }))
         };
         for closing in self.tab_motion.closing.iter().filter(|c| c.after.is_none()) {
             strip = strip.child(closing_slot(closing));
         }
-        let incoming_slot = |title: &str| {
+        let gap_slot = |before: Option<u64>| {
             // TabStrip.set_external_drop_hint: a placeholder tab, with the
-            // 3 pt insertion line at its leading edge (_draw_body).
+            // 3 pt insertion line at its leading edge (_draw_body). Its gap
+            // opens and closes, so the neighbours slide.
+            let gap = self.tab_motion.gap(before, now)?;
             let accent = rgb(0x8caee8);
-            div().flex_none().relative().mt(px(TAB_TOP)).h(px(34.)).w(px(target_width))
-                .child(div().size_full().rounded(px(7.)).bg(rgb(0x3b4350)).border_1().border_color(accent).overflow_hidden()
-                    .pl(px(10.)).flex().items_center().whitespace_nowrap().font_family(pane_header::TITLE_FONT)
-                    .font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).text_color(rgb(0xdfdfdf)).child(title.to_owned()))
-                .child(div().absolute().left(px(-3.)).top(px(2.)).h(px(30.)).w(px(3.)).bg(accent))
+            let title = incoming.as_ref().map(|(_, title)| title.clone()).unwrap_or_default();
+            Some(div().flex_none().relative().mt(px(TAB_TOP)).h(px(34.)).w(px(target_width * gap.open))
+                .mr(px(-tab_strip::TAB_GAP * (1. - gap.open)))
+                .children(gap.placeholder.map(|(grown, slide)| {
+                    div().absolute().top_0().left(px(slide * (target_width + tab_strip::TAB_GAP))).h(px(34.)).w(px(target_width * grown))
+                        .child(div().size_full().rounded(px(7.)).bg(rgb(0x3b4350)).border_1().border_color(accent).overflow_hidden()
+                            .pl(px(10.)).flex().items_center().whitespace_nowrap().font_family(pane_header::TITLE_FONT)
+                            .font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).text_color(rgb(0xdfdfdf)).child(title))
+                        .child(div().absolute().left(px(-3.)).top(px(2.)).h(px(30.)).w(px(3.)).bg(accent))
+                })))
         };
         for (index, &tab) in visible_tabs.iter().enumerate() {
-            if let Some((at, title)) = &incoming && *at == index {
-                strip = strip.child(incoming_slot(title));
-            }
-            let tab_width = widths[index];
+            strip = strip.children(gap_slot(Some(tab)));
+            // The tab under the pointer keeps its size while its slot reopens.
+            let slot_width = widths[index];
+            let tab_width = if dragged == Some(tab) { target_width } else { slot_width };
             // TabStrip.reconcile: an untitled tab reads "New tab".
             let title = match self.tab_caption(tab) {
                 title if title.is_empty() => self.label("New tab"),
@@ -659,9 +677,13 @@ impl Desktop {
                 (10., if reserved { 30. } else { 10. })
             };
             let touch_target = self.touch.enabled.then(|| self.tab_touch_target(tab, shows_close, cx));
+            if away != Some(tab) {
+                labels.insert(tab, TabLabel { caption: caption.clone(), size: caption_size, margin: margin_left });
+            }
             let marker = self.tab_attention(tab);
-            let dot = attention::attention_dot(&marker);
-            let slot = div().id(("tab-slot", tab)).relative().mt(px(TAB_TOP)).h(px(34.)).w(px(tab_width))
+            let dot = attention::attention_dot(&marker).filter(|_| away != Some(tab));
+            let slot = div().id(("tab-slot", tab)).relative().mt(px(TAB_TOP)).h(px(34.)).w(px(slot_width))
+                .mr(px(self.tab_motion.trailing(tab, now) - tab_strip::TAB_GAP))
                 // The capture-phase release normally ends the drag first; this
                 // covers a platform delivering the drop without it.
                 .on_drop(cx.listener(move |ui, drag: &DraggedTab, window, cx| {
@@ -738,7 +760,7 @@ impl Desktop {
                         let drag = self.tab_drag.offset(tab, now);
                         px(if drag != 0. { drag } else { self.tab_motion.offset(tab, now) })
                     })
-                    .when(dragged == Some(tab) && lift.is_none(), |d| d.opacity(0.))
+                    .when(away == Some(tab) || (dragged == Some(tab) && lift.is_none()), |d| d.opacity(0.))
                     .h(px(34.))
                     .pl(px(margin_left))
                     .pr(px(margin_right))
@@ -885,9 +907,10 @@ impl Desktop {
                 strip = strip.child(closing_slot(closing));
             }
         }
-        if let Some((at, title)) = &incoming && *at == visible_tabs.len() {
-            strip = strip.child(incoming_slot(title));
-        }
+        strip = strip.children(gap_slot(None));
+        last_labels.retain(|id, _| self.tab_motion.closing.iter().any(|closing| closing.id == *id));
+        labels.append(&mut last_labels);
+        self.tab_strip.labels = labels;
         for (anchor, slot) in placeholders {
             // SubtabView.empty_tab: an untitled tab for this slot's empty Main View.
             let chosen = self.tab.is_none() && self.empty_slot == Some((anchor, slot));
@@ -1177,7 +1200,8 @@ impl Desktop {
         let bounds = self.tab_hit_bounds.borrow();
         let Some((_, first)) = bounds.first() else { return };
         let order: Vec<_> = bounds.iter().map(|(id, _)| *id).collect();
-        self.tab_drag.update(&order, id, f32::from(x - first.left()), f32::from(first.size.width), now);
+        // The settled width: the first tab may still grow, or be dragged away.
+        self.tab_drag.update(&order, id, f32::from(x - first.left()), self.tab_strip.layout.get().1, now);
     }
 
     /// Where the drag's pointer is: the strip's finger, else the mouse.
@@ -1204,6 +1228,15 @@ impl Desktop {
     /// The tab ids in strip order, as the next render shows them.
     pub(crate) fn strip_order(&self) -> Vec<u64> {
         self.present_tabs(&mut self.tab_strip.remembered.clone()).into_iter().map(|t| t.id).collect()
+    }
+
+    /// A tab was dropped elsewhere: its slot stays closed until it leaves.
+    fn hold_dropped_away(&mut self, tab: u64, cx: &mut Context<Self>) {
+        self.tab_motion.hold_away(tab, std::time::Instant::now());
+        cx.spawn(async move |ui, cx| {
+            cx.background_executor().timer(tab_motion::LEAVE_HOLD).await;
+            let _ = ui.update(cx, |_, cx| cx.notify());
+        }).detach();
     }
 
     /// TabStrip.commit_drag: the dropped tab settles into its slot, and the
@@ -1361,6 +1394,9 @@ impl Desktop {
         let origin = self.tab_strip.session_origin.take().unwrap_or_else(|| self.workspace.clone());
         self.tab_strip.spring_origin = None;
         let destination = (!target.session.is_empty()).then_some(target.session);
+        if self.tab_drag.away && destination.as_ref() != Some(&self.workspace) {
+            self.hold_dropped_away(tab, cx);
+        }
         if self.drag_switches.is_empty() {
             self.drop_tab_on_session(tab, origin, destination, win, cx);
         } else {
@@ -1629,6 +1665,10 @@ impl Desktop {
             self.drop_tab_on_session(tab, origin, Some(destination), win, cx);
             return;
         }
+        if self.tab_drag.away {
+            // Released on its way back, before another move.
+            self.update_tab_drag_target(tab, at.x, std::time::Instant::now());
+        }
         let target = self.tab_drag.target.filter(|target| own && *target != tab);
         self.restore_tab_drag_previews(cx);
         match (target, lifted) {
@@ -1677,6 +1717,7 @@ impl Desktop {
                     let joined = ui.cross_window_tab_drop(tab, empty, at, win, cx);
                     ui.tab_strip.carried = later;
                     ui.end_far_tab(far, joined, cx);
+                    if empty.is_none() { ui.hold_dropped_away(tab, cx); }
                     if !joined && empty.is_none() {
                         ui.detach_released_tab(tab, Some(at), preview, press, win, cx);
                     }
@@ -1697,6 +1738,9 @@ impl Desktop {
                 hidden = self.origin_hidden_by_preview();
                 self.restore_tab_drag_previews(cx);
             }
+            if self.tab_drag.away && (joined || detach) {
+                self.hold_dropped_away(tab, cx);
+            }
         }
         // Before the normal detach, so a still deferred live open never
         // becomes a second window.
@@ -1709,6 +1753,7 @@ impl Desktop {
                     let press = self.tab_press.take().map(|press| press.detached_grab);
                     let preview = tab_preview::take(cx);
                     self.after_drag_switches(Some(origin), win, move |ui, win, cx| {
+                        ui.hold_dropped_away(tab, cx);
                         ui.detach_released_tab(tab, Some(at), preview, press, win, cx);
                         cx.notify();
                     }, cx);
@@ -1762,7 +1807,7 @@ impl Desktop {
     /// the strip scrolls it that way at 500 pt/s, and keeps choosing its slot.
     fn autoscroll_drag(&mut self, strip: &elastic::ElasticList, window: &mut Window, now: std::time::Instant) {
         let last = self.tab_strip.autoscroll.take();
-        if self.tab_strip.window_drag {
+        if self.tab_strip.window_drag || self.tab_drag.away {
             return;
         }
         let pointer = self.tab_pointer(window);

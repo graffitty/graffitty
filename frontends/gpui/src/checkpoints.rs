@@ -569,13 +569,20 @@ fn first_shown(windows: impl IntoIterator<Item = Value>) -> Vec<Value> {
     windows.into_iter().take(graffitty_workspace_core::checkpoint::MAX_SHOWN_WINDOWS).collect()
 }
 
-/// Every open window of the server at `descriptor`, oldest first, for
+/// Every open window of the server at `descriptor`, oldest first, then the
+/// desktops kept behind another server, for
 /// [`windowed_checkpoint`] and the server's `checkpoint_save`.
 pub(super) fn shown_windows(descriptor: &Path, cx: &mut App) -> Vec<Value> {
     let mut handles: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>()).collect();
     handles.sort_by_key(|h| h.window_id().as_u64());
-    first_shown(handles.into_iter()
-        .filter_map(|h| h.update(cx, |ui, win, cx| (ui.connection.descriptor == descriptor).then(|| ui.checkpoint_window(win, cx)).flatten()).ok().flatten()))
+    let mut shown: Vec<_> = handles.into_iter()
+        .filter_map(|h| h.update(cx, |ui, win, cx| (ui.connection.descriptor == descriptor).then(|| ui.checkpoint_window(win, cx)).flatten()).ok().flatten())
+        .collect();
+    for desktop in crate::background_servers::entities(cx) {
+        let Some(window) = desktop.try_read(cx).filter(|ui| ui.connection.descriptor == descriptor).map(|ui| ui.host_window) else { continue };
+        shown.extend(window.update(cx, |_, win, cx| desktop.read(cx).checkpoint_window(win, cx)).ok().flatten());
+    }
+    first_shown(shown)
 }
 
 struct RestoreChallenge {
@@ -1214,7 +1221,8 @@ impl Desktop {
         } = record.clone();
         let server = descriptor.clone();
         let group = if machine.local { Some(graffitty_client_core::sessions_list::LOCAL.to_owned()) } else {
-            machine.handle.and_then(|handle| handle.try_read(cx)).or(Some(&*self))
+            let owner = machine.desktop(cx);
+            owner.as_ref().and_then(|owner| owner.try_read(cx)).or(Some(&*self))
                 .filter(|owner| owner.connection.descriptor == descriptor)
                 .map(|owner| owner.session_group().to_owned())
         };
@@ -1225,7 +1233,7 @@ impl Desktop {
                     cx.background_spawn(async move { cli(&descriptor, &["session", "list", "--json"]).unwrap_or_default() }).await
                 } else {
                     let own = ui.read_with(cx, |ui, _| (ui.connection.descriptor == descriptor).then(|| ui.sessions.clone())).ok().flatten();
-                    own.or_else(|| machine.handle?.read_with(cx, |owner, _| owner.sessions.clone()).ok()).unwrap_or_default()
+                    own.or_else(|| cx.update(|cx| Some(machine.desktop(cx)?.read(cx).sessions.clone()))).unwrap_or_default()
                 };
                 if let (Some(group), Some(session)) = (&group, restored_from(&sessions, &path)) {
                     finish();
@@ -1255,12 +1263,14 @@ impl Desktop {
                 }
                 let handle = machine.handle.context("Session connection closed")?;
                 // A closed host window is the server going away.
-                let target = handle.read_with(cx, |owner, _| {
-                    servers::restore_target(
+                let target = cx.update(|cx| {
+                    let owner = machine.desktop(cx)?;
+                    let owner = owner.read(cx);
+                    Some(servers::restore_target(
                         owner.remote_url.as_deref(),
                         owner.remote_password.as_deref(),
                         owner.ssh_sign_in.as_ref(),
-                    )
+                    ))
                 }).context("Session connection closed")??;
                 let url = target.profile.clone();
                 let mut reply = machine
