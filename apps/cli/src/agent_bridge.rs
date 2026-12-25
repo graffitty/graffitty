@@ -293,6 +293,40 @@ fn codex_files(paths: &[PathBuf], root: &Value) -> Value {
     result
 }
 
+/// The account folder a Codex process uses, from the environment it started
+/// with. `None` when the system does not show that environment.
+fn codex_process_home(pid: i64) -> Option<PathBuf> {
+    let set = graffitty_platform::process_env::variables(u32::try_from(pid).ok()?, &["CODEX_HOME", "HOME"])?;
+    codex_configured_home(&set)
+}
+
+/// Codex's own rule: `CODEX_HOME`, else `~/.codex`, with links resolved.
+fn codex_configured_home(set: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    let path = |name: &str| set.get(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = path("CODEX_HOME").or_else(|| Some(path("HOME")?.join(".codex"))).filter(|home| home.is_absolute())?;
+    Some(fs::canonicalize(&home).unwrap_or(home))
+}
+
+// Where the environment is hidden, use the files the process holds open. A
+// daemon-backed TUI may hold only its log. The path only locates the daemon:
+// the listener match alone can identify the conversation.
+fn codex_daemon_home(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut homes = paths.iter().filter_map(|path| {
+        let name = path.file_name()?.to_str()?;
+        let dir = path.parent()?;
+        let home = if name.ends_with(".log") && dir.ends_with("log/tui") {
+            dir.parent()?.parent()?
+        } else if (name.starts_with("logs_") || name.starts_with("state_")) && name.contains(".sqlite") {
+            dir
+        } else {
+            return None;
+        };
+        home.join("app-server-control/app-server-control.sock").exists().then_some(home)
+    });
+    let first = homes.next()?;
+    homes.all(|home| home == first).then(|| first.to_path_buf())
+}
+
 pub fn scan(roots: &Value) -> Value {
     let pids: Vec<_> = roots.as_array().into_iter().flatten().filter_map(|r| integer(&r["pid"])).collect();
     let table = crate::sessions::pane_processes(&pids);
@@ -364,15 +398,7 @@ pub fn scan(roots: &Value) -> Value {
                     let home = if integer(&root["agent_pid"]) == Some(p.pid) && root["started"].as_str() == Some(&p.started) {
                         root["provider_home"].as_str().map(PathBuf::from).unwrap_or_else(|| provider_home("codex"))
                     } else { provider_home("codex") };
-                    // SQLite handles also reveal custom CODEX_HOME locations without
-                    // reading process environments or assuming the GUI's home.
-                    let homes: std::collections::HashSet<_> = open_paths.iter().filter_map(|path| {
-                        let name = path.file_name()?.to_str()?;
-                        if !(name.starts_with("logs_") || name.starts_with("state_")) || !name.contains(".sqlite") { return None; }
-                        let dir = path.parent()?;
-                        dir.join("app-server-control/app-server-control.sock").exists().then(|| dir.to_path_buf())
-                    }).collect();
-                    let home = if homes.len() == 1 { homes.into_iter().next().unwrap() } else { home };
+                    let home = codex_process_home(p.pid).or_else(|| codex_daemon_home(&open_paths)).unwrap_or(home);
                     let inventory = daemon_inventories.entry(home.clone()).or_insert_with(|| {
                         crate::codex_discovery::Rpc::connect(&home).and_then(|mut rpc| crate::codex_discovery::inventory(&mut rpc, &baselines)).map_err(|e| e.to_string())
                     });
@@ -1301,6 +1327,48 @@ mod codex_discovery_tests {
         let complete = scan_rollout(&path, partial.get("rollout_scan"), || false).unwrap();
         assert_eq!(complete["received_event_ids"], json!([]));
         assert_eq!(complete["turn_outcomes"], json!([]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_folder_is_the_one_codex_itself_would_use() {
+        let home = |set: &[(&str, &str)]| codex_configured_home(&set.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert_eq!(home(&[("CODEX_HOME", "/accounts/work"), ("HOME", "/me")]), Some("/accounts/work".into()));
+        assert_eq!(home(&[("HOME", "/me")]), Some("/me/.codex".into()));
+        assert_eq!(home(&[("CODEX_HOME", ""), ("HOME", "/me")]), Some("/me/.codex".into()));
+        // A relative folder depends on where Codex started, which is not known here.
+        assert_eq!(home(&[("CODEX_HOME", "work"), ("HOME", "/me")]), None);
+        assert_eq!(home(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_account_folder_is_its_real_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let set = [("CODEX_HOME".to_owned(), link.to_str().unwrap().to_owned())].into();
+        assert_eq!(codex_configured_home(&set), Some(real));
+    }
+
+    #[test]
+    fn daemon_home_from_tui_log_without_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let log = home.join("log/tui/session.1.log");
+        let other = home.join("other");
+        assert_eq!(codex_daemon_home(std::slice::from_ref(&log)), None);
+        for root in [home, other.as_path()] {
+            fs::create_dir_all(root.join("app-server-control")).unwrap();
+            fs::File::create(root.join("app-server-control/app-server-control.sock")).unwrap();
+        }
+        assert_eq!(codex_daemon_home(std::slice::from_ref(&log)).as_deref(), Some(home));
+        assert_eq!(codex_daemon_home(&[home.join("log/other.log")]), None);
+        let db = home.join("state_5.sqlite-wal");
+        assert_eq!(codex_daemon_home(&[db.clone(), log]).as_deref(), Some(home));
+        assert_eq!(codex_daemon_home(&[db, other.join("log/tui/session.log")]), None);
     }
 
     #[test]

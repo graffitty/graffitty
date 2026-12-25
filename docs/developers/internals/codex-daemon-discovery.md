@@ -6,7 +6,10 @@ It starts a turn on an idle daemon thread or steers its active turn. Embedded se
 ## How the match works
 
 1. Find the foreground Codex process and its owned task-tool listener.
-2. Read metadata for loaded main threads.
+2. Locate the daemon from the `CODEX_HOME` that process started with, or `~/.codex`
+   when it is not set. Where the system hides the environment, as on Windows, use
+   the paths of its open SQLite or `log/tui/*.log` files. Log contents stay private.
+   Read loaded main thread metadata from the daemon.
 3. Require one thread whose task-server origin matches that listener.
 4. Recheck the binding and process identity immediately before delivery.
 

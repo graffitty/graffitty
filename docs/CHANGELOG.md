@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **servers**: reach a server connected in the app by its alias, such as `gft pane list -t build/`.
 - **checkpoints**: list and save servers that stay connected behind another one in the same window.
 - **agents**: keep a finished agent unread, and play its sound, while its server is behind another one.
+- **codex**: find Codex 0.180.0 sessions again when Codex uses an account folder other than `~/.codex`.
 - **macos**: continue logging out, restarting or shutting down after you confirm quitting, instead of cancelling it.
 
 ## [v0.0.18] - 2026-12-25
