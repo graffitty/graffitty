@@ -21,7 +21,7 @@ operations do not imply full compatibility with another emulator.
 | --- | --- |
 | OSC 9 / 777 / 99 | [Desktop notifications](../../agents/system-notification.md), with OSC 99 icons, buttons, updates, and lifecycle reporting. |
 | OSC 4723 | [Pane claims](pane-claim.md) and [effect holds](effect-holds.md). |
-| OSC 22 | Set, reset, push, pop and support/current/default queries. Independent primary/alternate stacks; RIS clears them. Supported shapes are reported explicitly; unsupported platform shapes return 0. |
+| OSC 22 | Set, reset, push, pop and support/current/default queries. Independent primary/alternate stacks; RIS clears them. Supported shapes are reported explicitly; unsupported platform shapes return 0. macOS has no public `wait`, `progress`, `help` or `move` cursor, so Graffitty draws those. |
 | DCS XTGETTCAP | Hex-encoded capability requests and positive/negative replies for implemented color, cursor, selection, screen and input capabilities. Unknown capabilities return failure. |
 
 ### Display and images

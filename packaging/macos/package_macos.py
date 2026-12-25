@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,19 @@ def verify_mach_objects(output: pathlib.Path) -> None:
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode]
     if broken:
         raise SystemExit("Invalid code signatures:\n" + "\n".join(str(path) for path in broken))
+
+
+def bundle_version(reported: str) -> dict[str, str]:
+    """The Info.plist versions for what `gft --version` reports, such as
+    `gft 0.0.20`. The bundle number grows with every release."""
+    found = re.search(r"\bv?(\d+)\.(\d+)\.(\d+)", reported)
+    if not found:
+        raise SystemExit(f"gft reports no version: {reported!r}")
+    major, minor, patch = map(int, found.groups())
+    return {
+        "CFBundleShortVersionString": f"{major}.{minor}.{patch}",
+        "CFBundleVersion": str(major * 1_000_000 + minor * 1_000 + patch),
+    }
 
 
 def ensure_chromium_executables(staged_host: pathlib.Path) -> None:
@@ -95,8 +109,7 @@ def assemble(output: pathlib.Path) -> None:
         "CFBundleDisplayName": "Graffitty",
         "CFBundleIconFile": "Graffitty.icns",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.0.18",
-        "CFBundleVersion": "18",
+        **bundle_version(subprocess.check_output([tools / "gft", "--version"], text=True)),
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "NSServices": [{

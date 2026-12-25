@@ -252,6 +252,12 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
             cx.update_window(window, |_, win, _| win.activate_window())?;
             plain(json!({}))
         }
+        // What the eyedropper picks next; without a color it is cancelled.
+        "screen-color" => {
+            let color = body["color"].as_str().map(Rgba::try_from).transpose()?;
+            *gpui::TEST_SCREEN_COLOR.lock() = color;
+            plain(json!({}))
+        }
         "clipboard" => {
             if let Some(text) = body["text"].as_str() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
@@ -344,6 +350,7 @@ fn windows(cx: &mut App) -> Value {
             "active": Some(window) == active,
             "shown": order.as_ref().is_none_or(|order| order.contains(&window)),
             "desktop": window.downcast::<Desktop>().is_some(),
+            "frames": win.frames_drawn(),
             "title_buttons": title_buttons(win),
         })).ok()
     }).collect();
@@ -403,6 +410,7 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
         "workspace": ui.workspace,
         "world": ui.world.path(),
         "tab": ui.tab,
+        "empty_slot": ui.empty_slot,
         "pane": ui.pane,
         "titles": ui.state.order.iter().map(|&id| (id.to_string(), json!(ui.tab_caption(id)))).collect::<serde_json::Map<_, _>>(),
         "headings": ui.metadata.iter().map(|(id, value)| (id.to_string(), json!(ui.pane_caption(value, &crate::pane_id::address(*id))))).collect::<serde_json::Map<_, _>>(),
@@ -421,6 +429,7 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
             .map(|(eye, forward, fov_y)| json!({ "eye": eye, "forward": forward, "lens": fov_y })),
         "prefix": ui.prefix,
         "frames": win.frames_drawn(),
+        "pointer": format!("{:?}", win.pointer_style()),
         "hits": ui.test_hits(),
         "servers": servers,
         "command": { "open": ui.palette.open, "text": ui.palette.text, "status": ui.palette.status, "selected": ui.palette.selected,
@@ -490,6 +499,12 @@ fn input(event: &Value, win: &mut Window, cx: &mut App) -> Result<()> {
             // SAFETY: the handle's view is alive for this call, on the main thread.
             unsafe { graffitty_e2e_pointer(handle.ns_view.as_ptr().cast(), f64::from(at.x.as_f32() * points), f64::from(at.y.as_f32() * points), held, down) };
         }
+    }
+    #[cfg(windows)]
+    if let Some(down) = match event["type"].as_str() { Some("move") => Some(None), Some("down") => Some(Some(true)), Some("up") => Some(Some(false)), _ => None }
+        && matches!(button(event)?, None | Some(MouseButton::Left))
+    {
+        crate::desktop_pointer::pretend(win, at()?, down);
     }
     // macOS delivers a pinch to the workspace through its own event monitor
     // (`framing::listen_for_pinch`), not GPUI. A zoom goes through that monitor.

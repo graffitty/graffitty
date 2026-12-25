@@ -53,10 +53,35 @@ fn canonical_id(v: &Value) -> Option<String> {
     let id = uuid::Uuid::parse_str(s).ok()?.hyphenated().to_string();
     (id == s).then_some(id)
 }
-/// Claude and Codex conversations, found by process discovery, have UUIDs.
+/// Discovered agent conversations (Claude, Codex, Antigravity) have UUIDs.
 /// Integrations that speak the graph protocol declare their own relaunch.
 pub fn agent_id(value: &Value) -> Option<String> {
     canonical_id(value)
+}
+/// The agent whose saved conversation a restore resumes in this pane. Claude,
+/// Codex and plain Antigravity are found by discovery. Pi, OpenCode and
+/// `gft agent run agy` declare their relaunch.
+pub fn pane_agent(pane: &Value) -> Option<&str> {
+    if agent_id(&pane["agent"]["session_id"]).is_some() {
+        return pane["agent"]["kind"].as_str();
+    }
+    let command = pane["node"]["command"].as_array()?;
+    if command.get(1..4).is_some_and(|args| args == ["agent", "run", "agy"]) {
+        return command.iter().any(|arg| arg == "--conversation").then_some("antigravity");
+    }
+    let program = command.first()?.as_str()?.rsplit(['/', '\\']).next()?;
+    let name = program.split_once('.').map_or(program, |(name, _)| name);
+    (["pi", "opencode"].contains(&name) && command.get(1).is_some_and(|arg| arg == "--session")).then_some(name)
+}
+/// The most characters in a checkpoint's name.
+pub const MAX_NAME: usize = 80;
+/// The name a user typed, trimmed; `None` when blank.
+pub fn checkpoint_name(typed: &str) -> std::result::Result<Option<String>, String> {
+    let name = typed.trim();
+    if name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(format!("A checkpoint name has at most {MAX_NAME} characters and no control characters"));
+    }
+    Ok((!name.is_empty()).then(|| name.to_owned()))
 }
 /// A checkpoint's size as listed to users: windows (one per session), tabs,
 /// panes (terminals and chromiums) and resumable agent conversations.
@@ -64,7 +89,7 @@ pub fn summary_counts(v: &Value) -> (usize, usize, usize, usize) {
     let windows = v["windows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let count = |key: &str| windows.iter().map(|w| w[key].as_array().map_or(0, Vec::len)).sum::<usize>();
     let agents = windows.iter().flat_map(|w| w["panes"].as_array().into_iter().flatten())
-        .filter(|p| agent_id(&p["agent"]["session_id"]).is_some())
+        .filter(|p| pane_agent(p).is_some())
         .count();
     (windows.len(), count("tabs"), count("panes") + count("chromiums"), agents)
 }
@@ -75,6 +100,8 @@ pub fn agent_locations(kind: &str) -> &'static [&'static str] {
     match kind {
         "claude" => &["CLAUDE_CONFIG_DIR"],
         "codex" => &["CODEX_HOME", "CODEX_SQLITE_HOME"],
+        // Whether its sign-in is a file in the profile or in the OS keychain.
+        "antigravity" => &["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"],
         _ => &[],
     }
 }
@@ -170,6 +197,12 @@ pub fn validate(v: &Value) -> Result<()> {
     if v["version"] != 1 {
         return Err("unsupported checkpoint version".into());
     }
+    if let Some(name) = v.get("name") {
+        let name = name.as_str().ok_or("invalid checkpoint name")?;
+        if checkpoint_name(name)?.as_deref() != Some(name) {
+            return Err("invalid checkpoint name".into());
+        }
+    }
     let windows = v["windows"]
         .as_array()
         .filter(|a| !a.is_empty() && a.len() <= 100)
@@ -240,16 +273,23 @@ pub fn validate(v: &Value) -> Result<()> {
             }
             if let Some(agent) = p.get("agent").filter(|a| !a.is_null()) {
                 let kind = agent["kind"].as_str().unwrap_or("");
-                if !["codex", "claude"].contains(&kind) {
+                if !["codex", "claude", "antigravity"].contains(&kind) {
                     return Err("unsupported agent".into());
                 }
+                let antigravity = kind == "antigravity";
                 let fields = agent.as_object().ok_or("invalid agent")?;
                 if let Some(field) = fields.keys()
-                    .find(|key| !["kind", "session_id", "executable", "env", "pid", "started"].contains(&key.as_str())) {
+                    .find(|key| !["kind", "session_id", "executable", "env", "pid", "started"].contains(&key.as_str())
+                        && !(antigravity && ["profile", "shared"].contains(&key.as_str()))) {
                     return Err(format!("Unknown agent field: {field}").into());
                 }
                 if !agent["session_id"].is_null() && agent_id(&agent["session_id"]).is_none() {
                     return Err("invalid conversation ID".into());
+                }
+                // Antigravity chooses its account with an argument.
+                if antigravity && (!agent["shared"].is_boolean() || agent["profile"].as_str()
+                    .is_none_or(|s| s.len() > 4096 || s.contains('\0') || !std::path::Path::new(s).is_absolute())) {
+                    return Err("an antigravity agent needs an absolute profile and a shared flag".into());
                 }
                 let env = agent["env"].as_object().ok_or("agent.env must be an object")?;
                 for (name, value) in env {
@@ -403,10 +443,45 @@ mod tests {
             {"tabs":[{"id":1},{"id":2}],"panes":[{"id":1},{"id":2}],"chromiums":[{"id":9}]},
             {"tabs":[{"id":3}],"panes":[{"id":3}]}]});
         assert_eq!(summary_counts(&v), (2, 3, 4, 0));
-        v["windows"][0]["panes"][0]["agent"] = serde_json::json!({"session_id":"22222222-2222-4222-8222-222222222222"});
+        v["windows"][0]["panes"][0]["agent"] = serde_json::json!({"kind":"claude","session_id":"22222222-2222-4222-8222-222222222222"});
         v["windows"][1]["panes"][0]["agent"] = serde_json::json!({"session_id":"not-a-uuid"});
         assert_eq!(summary_counts(&v), (2, 3, 4, 1));
         assert_eq!(summary_counts(&serde_json::json!({})), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn an_agent_is_a_pane_with_a_conversation_to_resume() {
+        use super::pane_agent;
+        let id = "22222222-2222-4222-8222-222222222222";
+        for (pane, agent) in [
+            (json!({"agent":{"kind":"claude","session_id":id}}), Some("claude")),
+            (json!({"agent":{"kind":"codex","session_id":null}}), None),
+            (json!({"node":{"command":["/opt/bin/pi","--session","/tmp/s.jsonl"]}}), Some("pi")),
+            (json!({"node":{"command":[r"C:\npm\opencode.cmd","--session","ses_1"]}}), Some("opencode")),
+            (json!({"node":{"command":["pi"]}}), None),
+            (json!({"agent":{"kind":"antigravity","session_id":id}}), Some("antigravity")),
+            (json!({"node":{"command":["gft","agent","run","agy","--home","/p","--","--conversation",id]}}), Some("antigravity")),
+            (json!({"node":{"command":["gft","agent","run","agy"]}}), None),
+            (json!({"node":{"command":["judge","--session","x"]}}), None),
+            (json!({"id":1}), None),
+        ] {
+            assert_eq!(pane_agent(&pane), agent, "{pane}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_optional_trimmed_and_short() {
+        use super::checkpoint_name;
+        assert_eq!(checkpoint_name("  Before the upgrade "), Ok(Some("Before the upgrade".into())));
+        assert_eq!(checkpoint_name(" \n "), Ok(None));
+        assert_eq!(checkpoint_name(&"한".repeat(80)), Ok(Some("한".repeat(80))), "characters, not bytes");
+        assert!(checkpoint_name(&"x".repeat(81)).is_err() && checkpoint_name("a\tb").is_err());
+        let mut v = fixture();
+        v["name"] = json!("Release");
+        validate(&v).unwrap();
+        for bad in [json!(null), json!(""), json!(" a"), json!(3), json!("a\nb"), json!("x".repeat(81))] {
+            rejected(|v| v["name"] = bad);
+        }
     }
     use serde_json::{Value, json};
 
@@ -532,6 +607,15 @@ mod tests {
         // Discovery always records the environment, so a resume knows what to remove.
         assert_eq!(agent(json!({"kind":"codex","session_id":null})), "agent.env must be an object");
         assert_eq!(agent(json!({"kind":"codex","env":{},"home":"/c"})), "Unknown agent field: home");
+        // Antigravity's account is the profile it was started with.
+        let profile = if cfg!(windows) { r"C:\gemini" } else { "/gemini" };
+        v["windows"][0]["panes"][0]["agent"] = json!({"kind":"antigravity","session_id":null,"env":{"AGY_CLI_FORCE_FILE_TOKEN_STORAGE":"true"},"profile":profile,"shared":true});
+        validate(&v).unwrap();
+        for (profile, shared) in [(json!("gemini"), json!(true)), (Value::Null, json!(true)), (json!(profile), Value::Null)] {
+            agent(json!({"kind":"antigravity","env":{},"profile":profile,"shared":shared}));
+        }
+        agent(json!({"kind":"antigravity","env":{"GEMINI_API_KEY":"secret"},"profile":profile,"shared":true}));
+        assert_eq!(agent(json!({"kind":"codex","env":{},"profile":profile})), "Unknown agent field: profile");
     }
 
     #[test]

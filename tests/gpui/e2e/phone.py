@@ -35,8 +35,8 @@ ADB = [str(SDK / "platform-tools/adb"), "-s", SERIAL or f"emulator-{PORT}"]
 SLOWER = 3 if SERIAL else 1  # A phone may answer over a slow wireless link: wait longer.
 VIEW = 1000  # The phone's height in a recording.
 # Linux input codes, for the touch screen and the USB keyboard.
-SYN, KEY, ABS = 0, 1, 3
-SET_EVENTS, SET_KEYS, SET_AXES, SET_PROPERTIES = 100, 101, 103, 110
+SYN, KEY, REL, ABS = 0, 1, 2, 3
+SET_EVENTS, SET_KEYS, SET_RELATIVE, SET_AXES, SET_PROPERTIES = 100, 101, 102, 103, 110
 KEYS = {name: first + i for first, row in (
     (1, "ESC 1 2 3 4 5 6 7 8 9 0 MINUS EQUAL BACKSPACE TAB Q W E R T Y U I O P LEFTBRACE RIGHTBRACE ENTER LEFTCTRL"),
     (30, "A S D F G H J K L SEMICOLON APOSTROPHE GRAVE LEFTSHIFT BACKSLASH Z X C V B N M COMMA DOT SLASH RIGHTSHIFT"),
@@ -44,6 +44,7 @@ KEYS = {name: first + i for first, row in (
     (102, "HOME UP PAGEUP LEFT RIGHT END DOWN PAGEDOWN INSERT DELETE"), (125, "LEFTMETA")) for i, name in enumerate(row.split())}
 SLOT, X, Y, TOOL, TRACKING, PRESSURE = 0x2F, 0x35, 0x36, 0x37, 0x39, 0x3A
 BTN_TOUCH = 0x14A
+BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 
 
 def adb(*args, timeout=60, check=True, **kwargs):
@@ -239,6 +240,53 @@ class Keyboard(Added):
         """Linux key names held together, such as `LEFTCTRL`, `C`."""
         self.inject(*(event for down, names in ((1, keys), (0, reversed(keys))) for name in names
                       for event in ((KEY, KEYS[name], down), (SYN, 0, 0))))
+
+
+class Mouse(Added):
+    """A USB mouse plugged into the phone. Android draws its own pointer."""
+    def __init__(self, phone):
+        super().__init__("Test Mouse", [(SET_EVENTS, [KEY, REL]), (SET_KEYS, list(BUTTONS.values())), (SET_RELATIVE, [0, 1, 8])])
+        self.phone = phone
+
+    def move(self, target, y=None):
+        """Point at a target. Android speeds a mouse up, so look where the pointer is and correct."""
+        want = self.phone.on_display(*self.phone._point(target, y))
+        for _ in range(40):
+            at = self.where()
+            if at is None:
+                self.inject((REL, 0, 1), (SYN, 0, 0))  # The pointer appears with its first movement.
+                time.sleep(.1)
+                continue
+            off = [goal - now for goal, now in zip(want, at)]
+            if max(map(abs, off)) < 4:
+                return
+            step = [round(max(-60, min(60, part / 3))) or (part > 0) - (part < 0) for part in off]
+            self.inject((REL, 0, step[0]), (REL, 1, step[1]), (SYN, 0, 0))
+            time.sleep(.05)
+        raise Failed(f"The mouse pointer did not reach {want} (it is at {self.where()})")
+
+    @staticmethod
+    def where():
+        """Where Android's newest mouse event says the pointer is, in display pixels."""
+        found = re.findall(r"source=MOUSE,.*?xCursorPosition=(-?[\d.]+), yCursorPosition=(-?[\d.]+)", shell("dumpsys", "input"))
+        return found and tuple(map(float, found[-1])) or None
+
+    def press(self, button="left"):
+        self.inject((KEY, BUTTONS[button], 1), (SYN, 0, 0))
+
+    def release(self, button="left"):
+        self.inject((KEY, BUTTONS[button], 0), (SYN, 0, 0))
+
+    def click(self, button="left"):
+        self.press(button)
+        time.sleep(.05)
+        self.release(button)
+
+    def wheel(self, notches):
+        """Positive turns the wheel away from the hand, which shows what is above."""
+        for _ in range(abs(notches)):
+            self.inject((REL, 8, 1 if notches > 0 else -1), (SYN, 0, 0))
+            time.sleep(.05)
 
 
 class Screen(threading.Thread):
@@ -667,6 +715,15 @@ class Phone(Test):
             yield keys
         finally:
             keys.close()
+
+    @contextmanager
+    def usb_mouse(self):
+        """Plug in a real mouse: `with t.usb_mouse() as mouse: mouse.move("add-server"); mouse.click()`."""
+        mouse = Mouse(self)
+        try:
+            yield mouse
+        finally:
+            mouse.close()
 
     def key(self, *codes):
         """Android key codes, such as `BACK`; several are held together."""

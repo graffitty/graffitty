@@ -63,6 +63,23 @@ def scrollbar(t):
     t.check(t.ask("clipboard")["text"] == "NOTHING", "No press reaches the terminal: nothing is selected")
 
 
+def wheel(t):
+    """The wheel and the trackpad over the bar scroll the terminal, as beside it."""
+    look = lambda: t.state()["panes"][str(t.state()["pane"])]
+    t.say("Scroll with the pointer on the scroll bar")
+    t.action("ScrollBottom")
+    t.settle()
+    for name, lines in (("The trackpad", False), ("The wheel", True)):
+        for direction, sign in (("older", 1), ("newer", -1)):
+            before = look()["scroll"]
+            t.move(t.find("terminal-scroll-bar").at())
+            for _ in range(3):
+                t.scroll(sign * (3 if lines else 120), lines=lines)
+            t.soon(lambda: (look()["scroll"] - before) * sign > 2, f"{name} shows {direction} rows ({before:.0f} rows up before)")
+            t.settle()
+
+
 def play(t):
     t.set_world("flat-2d")
     scrollbar(t)
+    wheel(t)

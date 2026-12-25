@@ -6,9 +6,12 @@
 //! lighting and surface_order, checked by graffitty_world_core's landscape
 //! settings. The scenery worlds (`bistro` and every personal landscape) take
 //! WorldSettings' render_scale, motion_render_scale, [sheet] and [window] as well.
+//! A world can declare more settings of its own in `world.json`.
 use super::*;
+use std::borrow::Cow;
 use graffitty_client_config::config::{self as client_config, Settings, TerminalSection, WindowSection};
 use graffitty_world_core::scenery::LandscapeSettings;
+use graffitty_world_core::settings::{Settings as Declared, Value as Setting, Values};
 use serde::Deserialize as _;
 
 /// Scene backdrop settings (`[worlds.<id>.backdrop]`), mirroring
@@ -52,6 +55,8 @@ pub(super) struct FlatWorld {
     pub landscape: LandscapeSettings,
     /// WorldSettings' scenery keys; their defaults outside scenery worlds.
     pub scenery: Scenery,
+    /// The settings `world.json` declares, each with its value.
+    pub declared: Values,
 }
 
 /// WorldSettings.Sheet: the terminal sheet in a scenery world.
@@ -139,9 +144,13 @@ const GROUPS: [&str; 5] = ["terminal", "terminal_window", "tab_switch", "session
 const LANDSCAPE_GROUPS: [&str; 2] = ["weather", "lighting"];
 
 impl FlatWorld {
-    fn applied_table<'a>(&self, settings: &'a Settings, id: &str) -> Option<&'a toml::Value> {
-        if self.ignored_table { return None; }
-        settings.worlds.as_ref()?.get(id)
+    fn applied_table<'a>(&self, settings: &'a Settings, id: &str) -> Option<Cow<'a, toml::Value>> {
+        let table = settings.worlds.as_ref().and_then(|worlds| worlds.get(id)).filter(|_| !self.ignored_table);
+        if self.declared.is_empty() {
+            return table.map(Cow::Borrowed);
+        }
+        let table = table.cloned().unwrap_or_else(|| toml::Value::Table(Default::default()));
+        Some(Cow::Owned(with_declared(table, &self.declared)))
     }
 
     /// The user's un-overridden `[window]` table, before any active world overlay.
@@ -195,8 +204,62 @@ impl Default for FlatWorld {
             has_user_window: false,
             landscape: LandscapeSettings::default(),
             scenery: Scenery::default(),
+            declared: Values::new(),
         }
     }
+}
+
+fn declared_value(value: &toml::Value) -> Option<Setting> {
+    Some(match value {
+        toml::Value::Boolean(value) => Setting::Boolean(*value),
+        toml::Value::Integer(value) => Setting::Integer(*value),
+        toml::Value::Float(value) => Setting::Number(*value),
+        toml::Value::String(value) => Setting::String(value.clone()),
+        _ => return None,
+    })
+}
+
+/// Reads `key`, a declared setting or a table of them, into `values`.
+fn read_declared(declared: &Declared, id: &str, key: &str, value: &toml::Value, values: &mut Values, errors: &mut Vec<String>) {
+    if let Some(setting) = declared.get(key) {
+        let checked = declared_value(value).map_or_else(|| Err("must be a single value".to_owned()), |value| setting.accept(&value));
+        match checked {
+            Ok(value) => {
+                values.insert(key.to_owned(), value);
+            }
+            Err(error) => errors.push(format!("worlds.{id}.{key} {error}")),
+        }
+    } else if !declared.has_table(key) {
+        errors.push(format!("Unknown setting worlds.{id}.{key}"));
+    } else if let Some(table) = value.as_table() {
+        for (inner, value) in table {
+            read_declared(declared, id, &format!("{key}.{inner}"), value, values, errors);
+        }
+    } else {
+        errors.push(format!("worlds.{id}.{key} must be a table"));
+    }
+}
+
+/// `table` with every declared setting's value written in, defaults included.
+fn with_declared(mut table: toml::Value, declared: &Values) -> toml::Value {
+    for (key, value) in declared {
+        let (groups, name) = key.rsplit_once('.').unwrap_or(("", key));
+        let mut target = table.as_table_mut();
+        for group in groups.split('.').filter(|group| !group.is_empty()) {
+            target = target.and_then(|table| {
+                table.entry(group.to_owned()).or_insert_with(|| toml::Value::Table(Default::default())).as_table_mut()
+            });
+        }
+        if let Some(target) = target {
+            target.insert(name.to_owned(), match value {
+                Setting::Boolean(value) => (*value).into(),
+                Setting::Integer(value) => (*value).into(),
+                Setting::Number(value) => (*value).into(),
+                Setting::String(value) => value.as_str().into(),
+            });
+        }
+    }
+    table
 }
 
 fn number(value: &toml::Value) -> Option<f64> {
@@ -251,10 +314,12 @@ fn restore_terminal(current: Option<TerminalSection>, previous: &FlatWorld) -> O
 }
 
 /// world_config `apply` + FlatWorldSettings.validate over one table,
-/// its `terminal` override over the user's [terminal].
-fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Result<FlatWorld, Vec<String>> {
+/// its `terminal` override over the user's [terminal]. `declared`: what the
+/// world's `world.json` adds.
+fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>, declared: &Declared) -> Result<FlatWorld, Vec<String>> {
     let mut world = FlatWorld { user_terminal: user.cloned(), ..FlatWorld::default() };
     let mut errors = Vec::new();
+    let mut chosen = Values::new();
     let Some(table) = table.as_table() else {
         return Err(vec![format!("worlds.{id} must be a table")]);
     };
@@ -303,7 +368,7 @@ fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Resul
             && !(landscape && LANDSCAPE_GROUPS.contains(&key.as_str()))
             && !(scenery && key == "sheet")
         {
-            errors.push(format!("Unknown setting {name}"));
+            read_declared(declared, id, key, value, &mut chosen, &mut errors);
             continue;
         }
         let Some(group) = value.as_table() else {
@@ -438,19 +503,20 @@ fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Resul
     if !errors.is_empty() {
         return Err(errors);
     }
+    world.declared = declared.resolve(&chosen);
     world.session_table = table.get("session_switch").and_then(|t| serde_json::to_value(t).ok()).unwrap_or(Value::Null);
     Ok(world)
 }
 
 /// `[worlds.<id>]` for `world` over the user's [terminal] `user`, and the
 /// warning when it was skipped.
-fn load(settings: &Settings, world: framing::World, user: Option<&TerminalSection>) -> (FlatWorld, Option<String>) {
+fn load(settings: &Settings, world: framing::World, user: Option<&TerminalSection>, declared: &Declared) -> (FlatWorld, Option<String>) {
     let id = world.path();
-    let unset = || FlatWorld { user_terminal: user.cloned(), ..FlatWorld::default() };
+    let unset = || FlatWorld { user_terminal: user.cloned(), declared: declared.resolve(&Values::new()), ..FlatWorld::default() };
     let Some(table) = settings.worlds.as_ref().and_then(|worlds| worlds.get(id)) else {
         return (unset(), None);
     };
-    match check(table, id, user) {
+    match check(table, id, user, declared) {
         Ok(world) => (world, None),
         Err(errors) => (FlatWorld { ignored_table: true, ..unset() }, Some(format!("Invalid [worlds.{id}] settings; keeping earlier settings: {}", errors.join("; ")))),
     }
@@ -498,7 +564,7 @@ pub(super) fn configure(settings: &mut Settings, previous: &FlatWorld, world: fr
     let user = restore_terminal(settings.terminal.take(), previous);
     let user_window = restore_window(settings.window.take(), previous);
     let id = world.path();
-    let (mut world, warning) = load(settings, world, user.as_ref());
+    let (mut world, warning) = load(settings, world, user.as_ref(), &world.declared_settings());
     world.user_window = user_window.clone();
     world.has_user_window = true;
     // The 3D worlds fly away and in unless their table says otherwise.
@@ -601,7 +667,9 @@ pub(super) fn setting_is(table: Option<&toml::Value>, world: &str, setting: &str
 
 /// world_config set_setting over `[worlds.<id>]`: the table with the
 /// setting changed, or why it was refused (the table is then unchanged).
-fn set_setting(table: Option<&toml::Value>, id: &str, setting: &str, value: &toml::Value, user: Option<&TerminalSection>) -> Result<toml::Value, String> {
+fn set_setting(
+    table: Option<&toml::Value>, id: &str, setting: &str, value: &toml::Value, user: Option<&TerminalSection>, declared: &Declared,
+) -> Result<toml::Value, String> {
     let parts: Vec<&str> = setting.split('.').collect();
     let unknown = || format!("Unknown setting {setting}");
     // FlatWorldSettings' own fields are groups; a value lives inside one.
@@ -618,7 +686,7 @@ fn set_setting(table: Option<&toml::Value>, id: &str, setting: &str, value: &tom
         }
         _ => false,
     };
-    if !known {
+    if !known && declared.get(setting).is_none() {
         return Err(unknown());
     }
     let mut changed = table.cloned().unwrap_or_else(|| toml::Value::Table(Default::default()));
@@ -629,7 +697,7 @@ fn set_setting(table: Option<&toml::Value>, id: &str, setting: &str, value: &tom
     }
     let toml::Value::Table(group) = target else { return Err(unknown()) };
     group.insert(parts[parts.len() - 1].to_owned(), value.clone());
-    check(&changed, id, user).map_err(|errors| errors.join("; "))?;
+    check(&changed, id, user, declared).map_err(|errors| errors.join("; "))?;
     Ok(changed)
 }
 
@@ -662,7 +730,7 @@ pub(super) fn menu_table(
 
 impl Desktop {
     /// The active world's own `[worlds.<id>]` table.
-    pub(super) fn world_table(&self) -> Option<&toml::Value> {
+    pub(super) fn world_table(&self) -> Option<Cow<'_, toml::Value>> {
         self.world_settings.applied_table(&self.settings.settings, self.world.path())
     }
 
@@ -670,7 +738,7 @@ impl Desktop {
     /// inherited beneath explicit `[worlds.<id>.window]` keys for scenery worlds.
     pub(super) fn menu_world_table(&self) -> Option<toml::Value> {
         menu_table(
-            self.world_table(),
+            self.world_table().as_deref(),
             self.world_settings.user_window(&self.settings.settings),
             self.world.path(),
         )
@@ -690,7 +758,10 @@ impl Desktop {
         if entry.world != id {
             return;
         }
-        let changed = match set_setting(self.world_table(), id, &entry.setting, &entry.value, self.world_settings.user_terminal.as_ref()) {
+        let changed = match set_setting(
+            self.world_table().as_deref(), id, &entry.setting, &entry.value,
+            self.world_settings.user_terminal.as_ref(), &self.world.declared_settings(),
+        ) {
             Ok(changed) => changed,
             Err(error) => {
                 self.messages.warn(format!("[worlds.{id}] {} = {} was not applied: {error}", entry.setting, entry.value));
@@ -849,12 +920,60 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{FlatWorld, Scenery, Sheet, check, configure, effective_window, menu_table, set_setting, setting_is};
+    use super::{Declared, FlatWorld, Scenery, Setting, Sheet, configure, effective_window, menu_table, setting_is};
     use graffitty_client_config::config::{
         BlurMaterial, MacosWindow, Settings, TerminalSection, UiScale, WindowDecorations,
         WindowSection, WindowsWindow,
     };
     use graffitty_world_core::scenery::{Lighting, Weather};
+
+    /// A world that declares no settings of its own.
+    fn check(table: &toml::Value, id: &str, user: Option<&TerminalSection>) -> Result<FlatWorld, Vec<String>> {
+        super::check(table, id, user, &Declared::default())
+    }
+
+    fn set_setting(table: Option<&toml::Value>, id: &str, setting: &str, value: &toml::Value, user: Option<&TerminalSection>) -> Result<toml::Value, String> {
+        super::set_setting(table, id, setting, value, user, &Declared::default())
+    }
+
+    #[test]
+    fn a_world_checks_the_settings_it_declares() {
+        let declared: Declared = serde_json::from_value(serde_json::json!({
+            "fog.density": {"type": "number", "default": 0.3, "min": 0, "max": 1},
+            "time": {"type": "string", "default": "day", "choices": ["day", "night"]},
+        })).unwrap();
+        let read = |source: &str| super::check(&table(source), HILL, None, &declared);
+        let world = read("[fog]\ndensity = 1").unwrap();
+        assert_eq!(world.declared["fog.density"], Setting::Number(1.));
+        assert_eq!(world.declared["time"], Setting::String("day".into()));
+        for (source, error) in [
+            ("[fog]\ndensity = 2", "worlds.snowy-hill.fog.density must be between 0 and 1"),
+            ("[fog]\ncolor = 'red'", "Unknown setting worlds.snowy-hill.fog.color"),
+            ("fog = 1", "worlds.snowy-hill.fog must be a table"),
+            ("time = 'dusk'", "worlds.snowy-hill.time must be one of \"day\", \"night\""),
+            ("time = ['day']", "worlds.snowy-hill.time must be a single value"),
+            ("clouds = true", "Unknown setting worlds.snowy-hill.clouds"),
+        ] {
+            assert_eq!(read(source).err().unwrap(), [error], "{source}");
+        }
+
+        // A menu entry is ticked at the default, changes the value, and is refused as the file is.
+        let applied = |table: Option<&toml::Value>| {
+            let mut settings = Settings::default();
+            settings.worlds.get_or_insert_default().extend(table.map(|table| (HILL.to_owned(), table.clone())));
+            let world = super::check(table.unwrap_or(&toml::Value::Table(Default::default())), HILL, None, &declared).unwrap();
+            world.applied_table(&settings, HILL).unwrap().into_owned()
+        };
+        let set = |table: &toml::Value, setting: &str, value: toml::Value| super::set_setting(Some(table), HILL, setting, &value, None, &declared);
+        let start = applied(None);
+        assert!(setting_is(Some(&start), HILL, "time", &"day".into()));
+        let night = applied(Some(&set(&start, "time", "night".into()).unwrap()));
+        assert!(setting_is(Some(&night), HILL, "time", &"night".into()));
+        assert!(setting_is(Some(&night), HILL, "fog.density", &0.3.into()));
+        assert_eq!(set(&night, "time", 3.into()).unwrap_err(), "worlds.snowy-hill.time must be a string");
+        assert_eq!(set(&night, "fog.color", "red".into()).unwrap_err(), "Unknown setting fog.color");
+        assert_eq!(set(&night, "fog", 1.into()).unwrap_err(), "Unknown setting fog");
+    }
 
     /// A fictional personal landscape.
     const HILL: &str = "snowy-hill";
@@ -958,6 +1077,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
         let (world, warning) = configure(&mut settings, &FlatWorld::default(), super::framing::World::Flat2D);
         assert!(warning.is_some());
         let active = world.applied_table(&settings, id);
+        let active = active.as_deref();
         assert!(setting_is(active, id, "terminal_window.corner_radius", &12.into()));
         let changed = set_setting(active, id, "tab_switch.effect", &"none".into(), None).unwrap();
         settings.worlds.as_mut().unwrap().insert(id.into(), changed);
@@ -1397,7 +1517,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
         assert_eq!(hill.user_window(&settings), Some(&user_window));
 
         // Menu table still inherits the true user baseline, not the landscape's active overlay.
-        let hill_menu = menu_table(hill.applied_table(&settings, HILL), hill.user_window(&settings), HILL);
+        let hill_menu = menu_table(hill.applied_table(&settings, HILL).as_deref(), hill.user_window(&settings), HILL);
         assert!(setting_is(hill_menu.as_ref(), HILL, "window.max_fps", &toml::Value::Integer(90)));
         assert!(setting_is(hill_menu.as_ref(), HILL, "window.inactive_max_fps", &toml::Value::Integer(25)));
 
@@ -1421,7 +1541,7 @@ padding = [1, 2, 3, 4]"), "flat-3d", None).unwrap();
         assert_eq!(active.windows, Some(WindowsWindow { blur_material: Some(BlurMaterial::Tabbed) }));
 
         // Live edit in Bistro updates effective window while preserving user baseline.
-        let edited = set_setting(bistro.applied_table(&settings, "bistro"), "bistro", "window.max_fps", &toml::Value::Integer(45), bistro.user_terminal.as_ref()).unwrap();
+        let edited = set_setting(bistro.applied_table(&settings, "bistro").as_deref(), "bistro", "window.max_fps", &toml::Value::Integer(45), bistro.user_terminal.as_ref()).unwrap();
         settings.worlds.as_mut().unwrap().insert("bistro".into(), edited);
         let (bistro_edited, warning) = configure(&mut settings, &bistro, World::Bistro);
         assert!(warning.is_none());

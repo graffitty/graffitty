@@ -92,8 +92,8 @@ fn record_presentation() {
 
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod a11y_elements;
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
-pub(crate) mod fling_guard;
+#[cfg(test)]
+mod fling_tests;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod frame_demand;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
@@ -104,6 +104,8 @@ pub(crate) mod ios_surface_lifecycle;
 pub(crate) mod ios_window_swap;
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) mod hardware_keys;
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+pub(crate) mod mouse;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) mod keyboard_recovery;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]

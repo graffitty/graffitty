@@ -29,6 +29,7 @@ use graffitty_scene_core::{
 };
 use graffitty_world_core::{
     scenery::{LandscapeSettings, vertical_fov},
+    settings::{Settings, Values},
     slots::TabViewSlots,
     weather::SnowAtlas,
 };
@@ -892,6 +893,8 @@ struct FolderAssets {
     view: View,
     authored: Option<AuthoredScene>,
     world: Runtime,
+    /// What `world.json` declares.
+    settings: Settings,
     landscape: bool,
     baked_lighting: bool,
     post: PostSetting,
@@ -1098,6 +1101,8 @@ fn folder_on_device(
         _ => folder_manifest(id.path(), root)?,
     };
     let script = entry_script(id, root, &files.script, manifest.as_ref())?;
+    let settings = manifest.map(|manifest| manifest.settings).unwrap_or_default();
+    let device = &Device { settings: settings.resolve(&device.settings), ..device.clone() };
     let world = if imported || device.mobile {
         Runtime::from_imported_source(&read_imported_script(&script)?, device, root)?
     } else {
@@ -1114,6 +1119,7 @@ fn folder_on_device(
         view,
         authored,
         world,
+        settings,
         landscape: files.landscape,
         baked_lighting: baked,
         post,
@@ -1165,7 +1171,8 @@ fn validate_import_with(id: &str, folder: &std::path::Path, custom: fn(&str) -> 
     if folder.join("snow-sprites.bin").try_exists()? {
         snow_atlas(folder).map_err(invalid)?;
     }
-    validate_entry(&source, folder, id).map_err(invalid)?;
+    let settings = manifest.as_ref().map(|manifest| manifest.settings.resolve(&Values::new())).unwrap_or_default();
+    validate_entry(&source, folder, id, &settings).map_err(invalid)?;
     // Every preset's entry, as a later load would run it.
     for preset in manifest.iter().flat_map(|manifest| &manifest.presets) {
         if preset.entry == "init.lua" {
@@ -1174,7 +1181,7 @@ fn validate_import_with(id: &str, folder: &std::path::Path, custom: fn(&str) -> 
         let check = || -> anyhow::Result<()> {
             anyhow::ensure!(safe_entry(&preset.entry), "unsafe preset entry {:?}", preset.entry);
             let source = read_imported_script(&require_world_file(folder, &preset.entry)?)?;
-            validate_entry(&source, folder, id)
+            validate_entry(&source, folder, id, &settings)
         };
         check().map_err(|error| invalid(error.context(format!("preset {:?}", preset.id))))?;
     }
@@ -1183,8 +1190,9 @@ fn validate_import_with(id: &str, folder: &std::path::Path, custom: fn(&str) -> 
 
 /// One entry script, initialized in the import sandbox: its camera,
 /// lighting and terrain must be valid.
-fn validate_entry(source: &str, folder: &std::path::Path, id: &str) -> anyhow::Result<()> {
-    let runtime = Runtime::from_imported_source(source, &device_profile(), folder)?;
+fn validate_entry(source: &str, folder: &std::path::Path, id: &str, settings: &Values) -> anyhow::Result<()> {
+    let device = Device { settings: settings.clone(), ..device_profile() };
+    let runtime = Runtime::from_imported_source(source, &device, folder)?;
     folder_config(&runtime)?;
     terrain_config(&runtime, folder, id)?;
     Ok(())
@@ -2537,6 +2545,8 @@ pub(super) struct Preview {
     session_anchored: bool,
     travel: Option<Travel>,
     world: Runtime,
+    /// What `world.json` declares.
+    settings: Settings,
     props: Option<Props>,
     gpu: Option<Gpu>,
     pending_mobile_blend: Option<usize>,
@@ -2593,6 +2603,7 @@ impl Preview {
             props,
             slots,
             world,
+            settings: assets.settings,
             gpu: None,
             pending_mobile_blend: None,
             mobile_transition: None,
@@ -2624,7 +2635,8 @@ impl Preview {
         Self::on_device(id, &device_profile())
     }
 
-    pub(super) fn for_window(id: World, window: &gpui::Window, cx: &gpui::App) -> anyhow::Result<Option<Rc<RefCell<Self>>>> {
+    /// `settings`: the values chosen for what the world declares.
+    pub(super) fn for_window(id: World, settings: &Values, window: &gpui::Window, cx: &gpui::App) -> anyhow::Result<Option<Rc<RefCell<Self>>>> {
         let scale = window.scale_factor();
         let physical = |size: gpui::Size<gpui::Pixels>| {
             let w = (f32::from(size.width) * scale).round() as u32;
@@ -2633,6 +2645,7 @@ impl Preview {
         };
         let mut device = device_profile();
         device.scale = Some(scale);
+        device.settings = settings.clone();
         device.viewport = physical(window.viewport_size());
         device.display = window.display(cx).and_then(|display| physical(display.bounds().size));
         Self::on_device(id, &device)
@@ -2681,6 +2694,7 @@ impl Preview {
             props: None,
             slots,
             world,
+            settings: Settings::default(),
             gpu: None,
             pending_mobile_blend: None,
             mobile_transition: None,
@@ -2849,7 +2863,8 @@ impl Preview {
     /// its vertical field of view in radians.
     #[cfg(feature = "e2e")]
     pub(super) fn test_camera(&self) -> Option<([f32; 3], [f32; 3], f32)> {
-        let pose = self.display_camera?;
+        // A world of props alone draws through its own renderer.
+        let pose = self.display_camera.or_else(|| self.props.as_ref()?.gpu.as_ref()?.renderer.pose)?;
         let forward = (Vec3::from_array(pose.target) - Vec3::from_array(pose.eye)).normalize_or_zero();
         Some((pose.eye, forward.to_array(), pose.fov_y.unwrap_or(self.view.fov_y)))
     }
@@ -3272,6 +3287,7 @@ impl Preview {
         lens: super::flat_world::ResolvedLens,
         render_scale: f32,
         backdrop_dof: bool,
+        declared: &Values,
         cx: &App,
     ) -> anyhow::Result<Option<gpui::LayerTexture>> {
         let device = commands.device();
@@ -3301,13 +3317,19 @@ impl Preview {
                 self.release_gpu();
             }
         }
-        let changed = self.props.is_some() || self.last.is_none_or(|(_, f)| f != flight);
+        let set = self.world.set_settings(&self.settings.resolve(declared));
+        let changed = self.props.is_some() || set || self.last.is_none_or(|(_, f)| f != flight);
         if changed {
             let dt = self.last.map_or(0., |(then, _)| {
                 now.duration_since(then).as_secs_f32().min(0.1)
             });
+            let camera = self.world.camera();
             self.world.tick(dt, flight)?;
             self.last = Some((now, flight));
+            // A stream draws every batch from one pose, so a new one starts over.
+            if mobile && set && self.world.camera() != camera {
+                self.hold_mobile_frame(device, commands.target_format);
+            }
             if let Some(props) = &mut self.props {
                 let root = self
                     .folder
@@ -3630,6 +3652,7 @@ pub(super) fn canvas_layer(
     state: Rc<RefCell<Preview>>,
     arrival: Option<f32>,
     settings: LandscapeSettings,
+    declared: Values,
     profile: Option<&str>,
     lens: super::flat_world::ResolvedLens,
     space: usize,
@@ -3708,6 +3731,7 @@ pub(super) fn canvas_layer(
                     lens,
                     render_scale,
                     backdrop_dof,
+                    &declared,
                     cx,
                 ) {
                     Ok(layer) => layer,
@@ -5281,6 +5305,36 @@ mod tests {
         assert!(Preview::remove_failed(&mut scene).is_none());
         std::fs::write(&init, "function update() end")?;
         Preview::from_folder(id, dir.0.clone())?.world.tick(0., 1.)?;
+        Ok(())
+    }
+
+    /// `world.json` declares a setting; the script reads it and hears changes.
+    #[test]
+    fn a_folder_world_reads_its_declared_settings_and_follows_changes() -> anyhow::Result<()> {
+        use graffitty_world_core::settings::Value;
+        let dir = TempDir::new("declared-settings");
+        write_manifest(&dir.0, "garden", "*");
+        let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join("world.json"))?)?;
+        manifest["settings"] = serde_json::json!({"deck.height": {"type": "number", "default": 1, "max": 5}});
+        std::fs::write(dir.0.join("world.json"), manifest.to_string())?;
+        std::fs::write(dir.0.join("init.lua"), "local height = world.settings.deck.height\n\
+            function settings_changed(key) if key == 'deck.height' then height = world.settings.deck.height end end\n\
+            function update(frame, scene) scene:surface('deck', {0, height, -5}) end")?;
+        let id = World::Custom("garden");
+        let chosen = |height: f64| Values::from([("deck.height".to_owned(), Value::Number(height))]);
+        let height = |preview: &mut Preview| -> anyhow::Result<f32> {
+            preview.world.tick(0., 1.)?;
+            Ok(preview.world.surfaces()["deck"].position[1])
+        };
+        assert_eq!(height(&mut Preview::from_folder(id, dir.0.clone())?)?, 1.);
+        let device = Device { settings: chosen(3.), ..device_profile() };
+        let mut preview = Preview::folder_for(id, dir.0.clone(), &device)?;
+        assert_eq!(height(&mut preview)?, 3.);
+        assert!(preview.world.set_settings(&preview.settings.resolve(&chosen(4.))));
+        assert_eq!(height(&mut preview)?, 4.);
+        // A value the world refuses falls back to the default.
+        assert!(preview.world.set_settings(&preview.settings.resolve(&chosen(9.))));
+        assert_eq!(height(&mut preview)?, 1.);
         Ok(())
     }
 
@@ -6881,11 +6935,13 @@ mod tests {
             "world.configure({post={preset='snowy_hill_ldr', grading={contrast=1.1}}})\nfunction update() end",
             dir.path(),
             "harbor",
+            &Values::new(),
         ).is_ok());
         assert!(validate_entry(
             "world.configure({post='no_such_preset'})\nfunction update() end",
             dir.path(),
             "harbor",
+            &Values::new(),
         ).is_err());
         Ok(())
     }

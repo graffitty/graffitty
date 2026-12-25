@@ -16,6 +16,21 @@ are converted exactly to cubic controls before sampling with 0.05 px tolerance.
 Only the horizontal same-side branch is needed for our right-output/left-input
 ports. Forward links retain Blender's Bezier calculation.
 
+Wires into one input do not meet it at one angle. Each rises in its own lane,
+turns level at its own height, and leans in to the socket over the last 24
+units (`return_lanes.rs`):
+
+```text
+ ───────╮
+ ────────●   one level with the socket
+ ───────╯    half of the others above, half below
+```
+
+The wire that rises farthest out arrives highest, so wires do not cross on the
+way in. Heights are 12 units apart, up to 48 from the socket, and closer
+together when another input is near. A forward wire, or one leaving an output
+right in front of the input, keeps the level place.
+
 ## Manual reroutes
 
 Manual reroutes replace automatic routing. They use an Graffitty-specific

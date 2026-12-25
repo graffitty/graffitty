@@ -8,7 +8,9 @@ pub struct Monitors(pub std::collections::HashMap<EntityId, AnyWindowHandle>);
 impl Global for Monitors {}
 #[derive(PartialEq)]
 struct Source {
-    window: u64,
+    /// [`Input::host`].
+    host: u64,
+    server: String,
     revision: u64,
     focus: Option<u64>,
     partition: Option<Vec<u64>>,
@@ -25,7 +27,7 @@ impl Cache {
         mut sources: Vec<Source>,
         build: impl FnOnce() -> Vec<graffitty_client_core::pane_resources::Group>,
     ) -> &[graffitty_client_core::pane_resources::Group] {
-        sources.sort_by_key(|s| s.window);
+        sources.sort_by_key(|s| s.host);
         if sources != self.sources {
             self.groups = build();
             self.sources = sources;
@@ -725,7 +727,7 @@ impl Desktop {
             let translate = |s: &str| self.label(s);
             agent = json!({"provider":provider,"name":name,"status":status,
                 "label":graffitty_client_core::agent_badge::status_label(status, false, &translate),"since":status_since(node),
-                "queued":queued,"detail":detail,"session":session,"queued_label":queued_label});
+                "queued":queued,"detail":detail,"session_id":text("session_id").unwrap_or_default(),"session":session,"queued_label":queued_label});
         }
         let Some(snapshot) = self.resource_samples.get(&id) else {
             let message = self.label("Resource monitoring is unavailable for this pane.");
@@ -776,9 +778,10 @@ impl Desktop {
             "cpu":cpu,"memory":memory,"metrics":metrics,"tooltip":tooltip,"agent":agent})
     }
 
-    fn resource_source(&self) -> Source {
+    fn resource_source(&self, host: u64) -> Source {
         Source {
-            window: self.host_window.window_id().as_u64(),
+            host,
+            server: self.remote_label(),
             revision: self.resource_revision,
             focus: self.pane,
             partition: self
@@ -789,7 +792,7 @@ impl Desktop {
         }
     }
 
-    fn resource_inputs(&self) -> Vec<Input> {
+    fn resource_inputs(&self, host: u64) -> Vec<Input> {
         let tabs: std::collections::HashSet<_> = self.visible_tabs().iter().copied().collect();
         let identity = |key: &str| format!("{}|{key}", self.connection.descriptor.display());
         let mut links = BTreeMap::<&str, Vec<String>>::new();
@@ -809,10 +812,15 @@ impl Desktop {
                 graph
                     .nodes
                     .iter()
-                    .filter(|n| n.builtin())
-                    .map(|n| (n.node.as_str(), n)),
+                    .filter_map(|n| {
+                        // Any program reporting OSC 7501 is an agent too (Badge.program).
+                        let app = n.extra.get("program_status").and_then(|p| p["app"].as_str()).unwrap_or_default();
+                        let provider = n.provider.as_deref().unwrap_or_default();
+                        Some((n.node.as_str(), graffitty_client_core::programs::agent(provider, app)?.key))
+                    }),
             );
         }
+        let server = self.remote_label();
         let session = self
             .sessions
             .as_array()
@@ -827,7 +835,7 @@ impl Desktop {
             .filter(|(_, m)| m["tab"].as_u64().is_some_and(|t| tabs.contains(&t)))
             .map(|(&id, m)| {
                 let key = pane_id::address(id);
-                let node = agents.get(key.as_str());
+                let agent = agents.get(key.as_str());
                 let mut connected = links.remove(key.as_str()).unwrap_or_default();
                 for owner in ["owner", "filetree_owner", "spawned_by"]
                     .iter()
@@ -840,7 +848,7 @@ impl Desktop {
                     "filetree"
                 } else if is_chromium_pane(id) {
                     "chromium"
-                } else if node.is_some() {
+                } else if agent.is_some() {
                     "agent"
                 } else {
                     "terminal"
@@ -850,13 +858,13 @@ impl Desktop {
                     title: self.pane_caption(m, &key).into_owned().into(),
                     key,
                     kind: kind.into(),
-                    provider: node.and_then(|n| n.provider.clone()).unwrap_or_default(),
+                    provider: agent.cloned().unwrap_or_default(),
                     app: m["app"]["id"].as_str().unwrap_or_default().into(),
-                    host: self.host_window.window_id().as_u64(),
-                    server: self.resource_server.clone(),
+                    host,
+                    server: server.clone(),
                     local: !self.connection.client.is_remote(),
                     session: session.clone(),
-                    focused: self.pane == Some(id),
+                    focused: !self.background_server && self.pane == Some(id),
                     sample: self.resource_samples.get(&id).map(Snapshot::live),
                     connected,
                 }
@@ -865,32 +873,16 @@ impl Desktop {
     }
 
     pub(super) fn pane_resource_groups(&self, cx: &App) -> Value {
-        let mut sources = vec![self.resource_source()];
-        let mut windows = BTreeMap::new();
-        for window in cx
-            .windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Desktop>())
-        {
-            let id = window.window_id().as_u64();
-            windows.insert(id, window);
-            if window.window_id() != self.host_window.window_id()
-                && let Ok(other) = window.read(cx)
-            {
-                sources.push(other.resource_source());
-            }
-        }
+        let mut shown = vec![(self.host_window.window_id().as_u64(), self)];
+        shown.extend(self.other_desktops(cx).into_iter().filter_map(|(window, other)| {
+            let host = if other.background_server { hidden_host(crate::background_servers::entity_of(other, cx)?) }
+                else { window.window_id().as_u64() };
+            Some((host, other))
+        }));
+        let sources = shown.iter().map(|(host, ui)| ui.resource_source(*host)).collect();
         let mut cache = self.resource_cache.borrow_mut();
         let groups = cache.refresh(sources, || {
-            let mut inputs = self.resource_inputs();
-            for window in windows
-                .values()
-                .filter(|w| w.window_id() != self.host_window.window_id())
-            {
-                if let Ok(other) = window.read(cx) {
-                    inputs.extend(other.resource_inputs());
-                }
-            }
+            let inputs: Vec<_> = shown.iter().flat_map(|(host, ui)| ui.resource_inputs(*host)).collect();
             groups(&inputs)
         });
         json!(groups)
@@ -911,6 +903,13 @@ impl Desktop {
         let id = pane_id::parse(key).ok_or_else(|| anyhow::anyhow!("Invalid pane {key}"))?;
         if host == self.host_window.window_id().as_u64() {
             return self.start_resource_pane_focus(id, key);
+        }
+        if let Some(entity) = hidden_entity(host) {
+            if let Some(desktop) = crate::background_servers::by_entity(entity, cx) {
+                let key = key.to_owned();
+                cx.defer(move |cx| crate::background_servers::present(desktop, move |ui, _, _| ui.start_resource_pane_focus(id, &key), cx));
+            }
+            return Ok(());
         }
         if let Some(target) = cx.windows().into_iter().filter_map(|w| w.downcast::<Desktop>())
             .find(|w| w.window_id().as_u64() == host)
@@ -940,6 +939,18 @@ impl Desktop {
         }
         Ok(())
     }
+}
+
+/// Marks a row's host as a server kept behind a window, by its entity ID.
+/// Below 2^53, so JavaScript keeps it exact.
+const HIDDEN_HOST: u64 = 1 << 52;
+
+fn hidden_host(entity: u64) -> u64 {
+    entity | HIDDEN_HOST
+}
+
+fn hidden_entity(host: u64) -> Option<u64> {
+    (host & HIDDEN_HOST != 0).then_some(host & !HIDDEN_HOST)
 }
 
 fn pending_resource_focus(workspace: &str, tab_present: bool, id: u64, key: &str) -> Result<mod_panel::PendingFocus> {
@@ -1162,12 +1173,22 @@ mod stale_tests {
     }
 
     #[test]
+    fn a_background_servers_rows_name_it_and_windows_do_not() {
+        use super::{hidden_entity, hidden_host};
+        let entity = (3 << 32) | 7;
+        assert_eq!(hidden_entity(hidden_host(entity)), Some(entity));
+        assert!(hidden_host(entity) < 1 << 53, "exact in JavaScript");
+        assert_eq!(hidden_entity(entity), None);
+    }
+
+    #[test]
     fn resource_cache_invalidates_when_language_changes() {
         use super::{Cache, Source};
         use graffitty_client_core::pane_resources::{Input, groups};
 
-        let make_source = |language: Option<&str>| Source {
-            window: 1,
+        let make_source = |language: Option<&str>, server: &str| Source {
+            host: 1,
+            server: server.to_owned(),
             revision: 5,
             focus: Some(3),
             partition: None,
@@ -1193,7 +1214,7 @@ mod stale_tests {
 
         let mut cache = Cache::default();
         let mut builds = 0usize;
-        let first = cache.refresh(vec![make_source(Some("en-US"))], || {
+        let first = cache.refresh(vec![make_source(Some("en-US"), "Lab")], || {
             builds += 1;
             make_groups("File viewer")
         });
@@ -1201,7 +1222,7 @@ mod stale_tests {
         assert_eq!(first[0].rows[0].title, "File viewer");
 
         // Same language hits cache.
-        let cached = cache.refresh(vec![make_source(Some("en-US"))], || {
+        let cached = cache.refresh(vec![make_source(Some("en-US"), "Lab")], || {
             builds += 1;
             make_groups("unexpected")
         });
@@ -1209,12 +1230,19 @@ mod stale_tests {
         assert_eq!(cached[0].rows[0].title, "File viewer");
 
         // Language change invalidates cache even when revision, focus, and partition stay equal.
-        let localized = cache.refresh(vec![make_source(Some("ko"))], || {
+        let localized = cache.refresh(vec![make_source(Some("ko"), "Lab")], || {
             builds += 1;
             make_groups("파일 뷰어")
         });
         assert_eq!(builds, 2);
         assert_eq!(localized[0].rows[0].title, "파일 뷰어");
+
+        // So does a renamed server.
+        cache.refresh(vec![make_source(Some("ko"), "Studio")], || {
+            builds += 1;
+            make_groups("파일 뷰어")
+        });
+        assert_eq!(builds, 3);
     }
 
     /// Covers the pure pieces of the session-rebind
@@ -1271,14 +1299,14 @@ mod stale_tests {
         };
         let mut cache = Cache::default();
         let before = cache.refresh(
-            vec![Source { window: 1, revision: 1, focus: Some(1), partition: None, language: None }],
+            vec![Source { host: 1, server: String::new(), revision: 1, focus: Some(1), partition: None, language: None }],
             || groups(&[make_input(Some(old_tracker.snapshot.live()))]),
         );
         assert_eq!(before[0].rows[0].cpu, Some(37.0));
         assert_eq!(before[0].rows[0].memory, Some(134_217_728));
 
         let after = cache.refresh(
-            vec![Source { window: 1, revision: 2, focus: Some(1), partition: None, language: None }],
+            vec![Source { host: 1, server: String::new(), revision: 2, focus: Some(1), partition: None, language: None }],
             || groups(&[make_input(None)]),
         );
         assert_eq!(after[0].rows[0].cpu, None);

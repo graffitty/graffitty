@@ -91,6 +91,11 @@ impl SharedStore {
         Self { values, path, revision: 0 }
     }
 
+    /// Moves on whenever a value changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.values.get(key)
     }

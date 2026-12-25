@@ -523,11 +523,11 @@ impl Desktop {
             let result = servers::connections_path()
                 .and_then(|path| transport::reorder_connections(&path, &server, target, args["before"] != false));
             forget_saved();
-            if let Err(error) = result {
-                // Graffitty publishes "Could not reorder servers." to the panel, which shows
-                // nothing.
+            if let Err(error) = &result {
                 eprintln!("Could not reorder servers: {error:#}");
             }
+            let error = result.err().map(|_| self.label("Could not reorder servers."));
+            self.publish_sessions_error(error);
             cx.notify();
             return Some(Ok(()));
         }

@@ -41,8 +41,10 @@ impl Desktop {
         let panels = self.mod_panels.borrow();
         let rect = panels.hit_rect(1, &format!("name-{row}")).or_else(|| panels.hit_rect(1, row))?;
         drop(panels);
-        let range = field.selection();
-        let mut text = div()
+        let shown = self.composition.over_field(field.input_field());
+        let (line, hit) = text_box::line("", Some(self.label("Automatic name")), Some((&field.input, &shown)));
+        let text = div()
+            .id("session-name-text")
             .relative()
             .flex()
             .items_center()
@@ -51,18 +53,9 @@ impl Desktop {
             .size_full()
             .bg(rgb(0x25252b))
             .text_color(rgb(0xffffff))
-            .child(field.text[..range.start].to_owned());
-        if !self.composition.text.is_empty() {
-            text = text.child(self.composition.text.clone());
-        } else if range.is_empty() {
-            text = text.child(div().w(px(1.)).h(px(16.)).bg(rgb(super::chrome::CARET)));
-        } else {
-            text = text.child(div().bg(rgb(super::chrome::SELECTION)).text_color(rgb(super::chrome::SELECTED_TEXT)).child(field.text[range.clone()].to_owned()));
-        }
-        text = text.child(field.text[range.end..].to_owned());
-        if field.text.is_empty() && self.composition.text.is_empty() {
-            text = text.child(div().text_color(rgb(0x7f8794)).child(self.label("Automatic name")));
-        }
+            .cursor_text()
+            .child(line);
+        let mut text = text_box::mouse(text, DeskText::Editor, Some(&field.input), false, hit, cx);
         let (focus, entity) = (self.focus.clone(), cx.entity());
         text = text.child(
             canvas(|_, _, _| (), move |bounds, _, win, cx| win.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx))

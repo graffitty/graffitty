@@ -116,7 +116,11 @@ impl Desktop {
             .text_color(if empty { rgba(0xffffff66) } else { rgba(0xffffffed) })
             .whitespace_normal()
             .child(text);
-        let mut preview = div().relative().child(scroll);
+        // Outside the scrolled text, which would clip the handles.
+        let touch = (!empty && d.editable())
+            .then(|| self.draft_touch_layer(crate::touch_field::Draft::Dictation, d.preview.layout.borrow().clone().expect("just drawn"), cx))
+            .flatten();
+        let mut preview = div().relative().child(scroll).children(touch);
         if max > 0.5 {
             preview = preview.child(self.preview_scroll_bar(&handle, offset, max, dragging, cx));
         }

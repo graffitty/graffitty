@@ -72,6 +72,7 @@ and Graffitty will still install the world as `garden`.
 | `engines.graffitty` | Supported app versions in npm range syntax. This example accepts 0.0.16 and later 0.0.x releases. |
 | `thumbnail` | Optional JPG, PNG or WebP filename in the same folder. If omitted, Graffitty looks for `thumbnail.jpg`. Without an image the card shows text only. |
 | `presets` | Optional variants of the world, up to 32. Each has an `id` (world `id` rules, unique), a `name` and an `entry`: a lowercase `.lua` file in the same folder. The first preset is the default. A submenu appears only for two or more presets. `init.lua` stays required. |
+| `settings` | Optional values people set in `[worlds.garden]`. See [Let people change your world](#5-let-people-change-your-world). |
 
 `Night` runs the `init.lua` you already have. `Day` is a hypothetical
 `day.lua` you would add beside it. Leave `presets` out for a single script.
@@ -105,7 +106,91 @@ Paths stay inside the world folder.
 For multiple tab destinations, call `world.configure` with a Lua table
 once above `update`. Put camera positions in `views` and optional paths in `routes`.
 
-## 5. Keep large worlds light
+## 5. Let people change your world
+
+> Needs Graffitty 0.0.20.
+
+### Declare the settings
+
+Add `settings` to `world.json` beside `init.lua`, and set
+`engines.graffitty` to `>=0.0.20 <0.1.0`: earlier versions ignore them.
+
+```json
+{
+  "id": "garden",
+  "name": "Garden",
+  "version": "1.1.0",
+  "engines": { "graffitty": ">=0.0.20 <0.1.0" },
+  "settings": {
+    "camera.distance": { "type": "number", "default": 4, "min": 2, "max": 9 },
+    "time": { "type": "string", "default": "day", "choices": ["day", "night"] }
+  }
+}
+```
+
+| Field | What to put here |
+| --- | --- |
+| `type` | `boolean`, `integer`, `number` or `string`. |
+| `default` | The value until someone picks another. |
+| `min`, `max` | Optional limits of an `integer` or `number`. |
+| `choices` | Optional list of the only values allowed. |
+
+- **Names** use lowercase letters, digits and `_`. A dot makes a table:
+  `camera.distance` is `distance` in `[worlds.garden.camera]`.
+- **Names Graffitty reads itself** cannot be declared: `terminal`, `terminal_window`,
+  `tab_switch`, `session_switch`, `backdrop`, `backdrop_dof`, `render_scale`,
+  `motion_render_scale`, `sheet`, `window`, `weather`, `lighting` and `surface_order`.
+- A world can declare up to 64 settings.
+
+### Read them in Lua
+
+`world.settings` always holds every declared setting. This `init.lua` replaces
+the one from step 1.
+
+```lua
+local settings = world.settings
+local distance = settings.camera.distance
+
+function settings_changed(key)
+    if key == "camera.distance" then
+        distance = settings.camera.distance
+    end
+end
+
+function update(frame, scene)
+    scene:camera({
+        eye = {0, 1, distance + 2 * (1 - frame.flight)},
+        target = {0, 1, 0},
+        fov_y = 1.0,
+    })
+end
+```
+
+Graffitty calls the optional `settings_changed(key)` once for each changed setting,
+before the next `update`. The table already holds the new value.
+
+A value read only at the top of the file, such as one passed to `world.configure`,
+takes effect the next time the world loads.
+
+### Set them
+
+```toml
+[worlds.garden.camera]
+distance = 6
+
+[[menu.items]]
+label = "View::Distance::Far"
+action = "SetWorldSetting"
+world = "garden"
+setting = "camera.distance"
+value = 9
+```
+
+The menu entry changes the open world at once, and the choice is remembered.
+An undeclared key, a wrong type or a value outside the limits shows a warning.
+A wrong value in `client.toml` makes Graffitty ignore the whole `[worlds.garden]` table.
+
+## 6. Keep large worlds light
 
 ### Choose a terminal and texture budget by device
 

@@ -81,8 +81,8 @@ windows of different sizes on the same session, expand one tile and tap
 the other tile's exposed Expand button. Compare its header before, during
 and after the transition at the same zoom and hover state. Close must
 stay at the right edge, Expand beside it, and Chromium, filetree and split
-icons must keep their slots. On desktop, hover the exposed header to
-reveal its normal toolbar. Only Expand may act. Tap Close and Chromium
+icons must keep their slots. On desktop, hover the exposed header: only
+Expand shows, in its usual place. Tap the empty places of Close and Chromium
 on the covered tile and verify that nothing opens or closes. Its body
 must stay blocked. Record the connected server version. If a server
 acknowledges Expand without applying it, check for a visible explanation.
@@ -660,26 +660,42 @@ Expand a tiled pane into Main View and save a checkpoint. Restore it in a
 new workspace. The corresponding restored pane must remain expanded.
 Collapse it and confirm the original split layout is still available.
 
-1. Connect to two servers with different layouts. In **Sessions**, check that
-   Save and the manual and automatic restore menus are adjacent. Open Save,
-   drag the separate desktop window by its title beyond the workspace, then
-   close it with its native close control. Closing must write nothing.
-2. Reopen Save. Desktop defaults to **This machine**. Android and iOS list
-   only connected servers. The preview above Save shows the selected server's
-   window, tab, pane and agent counts before writing a checkpoint.
-3. Save and check the confirmation includes the machine name and saved path.
-   Verify the file exists on the selected server and the other machine's
-   manual history is unchanged.
-   Switch machines. The confirmation clears and the preview refreshes. Switch
-   rapidly while a response is pending to check that stale counts stay hidden.
-4. For each restore menu, open a machine submenu. Check the list and counts
-   against that server's history. Test a server with no checkpoints and two
-   servers with identical checkpoint names. Restore a disposable fixture and
-   verify only the selected server changes.
-5. Disconnect the selected server during a request. Verify the client never
+1. Connect to two servers with different layouts. In **Sessions**, choose
+   **Checkpoints…**, the only checkpoint entry. It opens on **Save**. Drag the
+   separate desktop window by its title beyond the workspace, then close it
+   with its native close control. Closing must write nothing.
+2. Reopen it. Desktop defaults to **This Computer**. Android and iOS list
+   only connected servers. Every session of that server is listed and checked,
+   with its tab, pane and agent counts. The map shows the selected session's panes.
+3. Clear a session. Its row dims, the totals at the bottom drop, and
+   **All sessions** shows a partial mark. Clear all of them. Save must be disabled.
+4. Type a name and save one session. The notification names the machine and
+   the saved path. Verify the file on the selected server has the name and only
+   that session, and that the other machine's manual history is unchanged.
+5. Switch machines in the dialog. The sessions and the map change to that
+   server's. Switch rapidly while a response is pending. The other server's
+   sessions must never show under the new name.
+6. Choose **Restore** at the top. Switch between **Manual** and **Auto** and
+   check each entry's name, age and counts against that server's history. Test a
+   server with no checkpoints and two servers with identical checkpoint names.
+   Restore one session of a disposable fixture and verify only the selected
+   server changes, by that session alone.
+7. In the map, drag, scroll, pinch, and use Ctrl/Cmd and the wheel. The corner
+   button, a double click and choosing another checkpoint show every pane again.
+   Switch session and tab. The blue **Main View** outline stays around the same panes.
+8. Use only the keyboard: arrows, Space, Tab, Enter and Escape.
+9. In **Restore**, rename a checkpoint with a right click or long press, F2 and the
+   pencil. Type with an input method, undo, and use the edit menu. Escape or Back
+   ends only the edit. On a phone the row stays above the keyboard, and Done saves.
+   Rename one on another server, and one the server has removed.
+10. Drag the divider between the lists and the map, also with a finger. Double-click
+   it. Restart the app: the width is kept. In German and French no count is cut.
+11. Disconnect the selected server during a request. Verify the client never
    switches the operation to another machine or reports a false success.
-   In Korean, check that **집계 중…** disappears on failure and **다시 시도**
-   requests fresh counts.
+   The dialog offers **Retry**, in Korean **다시 시도**.
+
+[checkpoint-viewer](../gpui/e2e/cases/sessions/checkpoint-viewer.py) replays the
+parts that need one server.
 
 ### Chromium page widths after a touch close
 
@@ -922,6 +938,10 @@ Restore a saved folded bar and verify its contents are shown; a disallowed
 floating placement must use its default dock. Check desktop mouse and Android
 touch paths independently, at 1× and non-integer scale, then
 on a physical device.
+Point at it and press the font size keys: its contents, height and reserved space
+follow from 0.5× to 3×, and reset restores them. Close it zoomed and restart: it
+stays closed, and reopens at that size. Repeat the keys over a panel's title, a
+folded panel, a floating panel and an added bar. Replay with `integration/panel-zoom`.
 
 Click/tap a docked panel title without moving: only that panel folds to its title.
 Tap again to restore its expanded proportions; adjacent panels use released space.
@@ -1592,9 +1612,12 @@ Android version, navigation mode and target SDK.
 Disconnect and reconnect one server; the
 transition back to all connected opens the workspace again. After a failed
 sign-in, Edit server retains the masked password for correction. An equivalent
-address spelling keeps the password. Changing to a different server requires a
-password entered for that address on mobile and desktop. Connect all
+address spelling keeps the password. Changing the address
+keeps the password too, also after a failed first sign-in there. Connect all
 skips active transports; Touch to start explicitly opens a connected workspace.
+On desktop, Connect all uses one window. The first server to sign in takes the
+window, unless it already shows a server. The others connect behind it without
+taking the keyboard, and the Sessions panel lists them.
 In Add Server, use dummy text `gypqj 한글` in the password field. Reveal it,
 move focus away and back, and check that the baseline stays still and the
 letter tails remain visible. Clear the field. The caret should appear beside
@@ -1832,6 +1855,8 @@ including portrait/landscape geometry, rather than the default profile file.
    a pane header, then switch workspaces and check for stale tooltips or taps.
 5. From a desktop popup, open a child window. Use a control inside it twice.
    The child must stay open and keep keyboard focus.
+6. Point at each overlay and press the font size keys. It grows and shrinks, reset
+   restores it, and the terminal underneath keeps its font size.
 
 ## UI-15 — Touch selection: copy pill and handles
 
@@ -2027,11 +2052,13 @@ Record Android and iOS separately. This section has no recorded device pass.
 
 ## UI-16 — Checkpoint save dialog
 
-Open Save Checkpoint with multiple connected servers. Opening the selector
-must leave the dialog bounds and action buttons in place. Swipe up over the
-preview and verify that the title, close button, Cancel and Save or Retry
-stay fixed. With many servers, scroll the open list and select a server.
-The list closes and the counts update for that server.
+Open **Checkpoints…** with multiple connected servers. Opening the selector
+must leave the dialog bounds and action buttons in place. On a phone, swipe up over
+the session list and verify that the close button, Cancel and Save or Retry
+stay fixed. The map must stay tall enough to see its panes. With many servers,
+scroll the open list and select a server. The list closes and the sessions, map and
+totals change to that server's. With the server list open, Escape closes only
+the list.
 
 ## UI-17 — Main View indicator during tab and session transitions
 
@@ -2101,9 +2128,15 @@ workspace (`scenery_mount`). A desktop pass is not a device pass.
 
 ### Multiple return wires
 
-Connect seven distinct outputs to the same input to their left. Pan and
-zoom. Check that the seven vertical runs stay separate
-until they curve into the common socket.
+Run `uv run tests/gpui/e2e/run.py agent-graph/returns-fan-in`. By hand, connect
+seven distinct outputs to the same input to their left, then pan and zoom.
+
+- The seven vertical runs stay separate.
+- Each wire arrives level, at its own height. Only the last short piece leans
+  into the port, at the angle it needs.
+- One wire is level with the port. The others are half above and half below.
+  With a forward wire or another pane's port in front of the input, the level
+  place stays free.
 
 ### Flat 3D typing and session arrival
 
@@ -2258,33 +2291,35 @@ Both captures must retain the restored zoom and center on each tab.
 Connect to a second machine or a private server on another port. Keep a
 local window in focus while testing the remote machine.
 
-1. Open **Sessions → Save checkpoint** and choose the remote machine.
+1. Open **Sessions → Checkpoints…** and choose the remote machine.
    Check that the saved path belongs to that server. Its new checkpoint
    should lead its history and leave local history unchanged.
-2. Open **Resume manual checkpoint** and **Resume auto checkpoint** under
-   **Sessions**. Each connected machine has a submenu. On mobile, **This
-   Computer** is absent. Each entry shows age and session, tab, pane and
-   agent counts. Changing window focus must not hide another server's list.
-3. Pick the remote manual entry. Verify the restored sessions run on that
-   machine in their saved directories. Menu restore keeps the current window
-   and selection unchanged. Find the new sessions in the Sessions Panel.
+2. Open it again and select **Restore**. Every connected machine can be
+   chosen. On mobile, **This Computer** is absent. **Manual** and **Auto** list
+   that machine's checkpoints with name, age and session, tab, pane and agent counts.
+3. Pick a remote manual entry, clear one session and restore. Verify only the
+   checked sessions run on that machine, in their saved directories. The current
+   window and selection stay unchanged. Find the new sessions in the Sessions Panel.
 4. On desktop, save and restore on **This Computer**. Verify the remote
    history stays unchanged.
-5. Disconnect the remote machine with a remote entry selected. A stale
-   action must report the disconnection without running locally. Reopen the
-   menu and verify the machine is gone. With the command palette open,
-   reconnect and disconnect. Check the restore action updates without typing.
-   Give a local and remote checkpoint the same tag. In the remote window,
-   filter the palette by that tag and restore it. Verify the remote history
-   supplied the result and no local session was created.
+5. Disconnect the remote machine with a remote entry selected. Restore
+   must report the disconnection without running locally. Reopen the
+   dialog and verify the machine is gone.
+   Give a local and remote checkpoint the same name. Choose the remote machine
+   and restore it. Verify the remote history supplied the result and no local
+   session was created.
 6. Repeat the remote restore using an SSH profile. Verify the sessions
-   appear on the selected server. Close the tunnel and try the stale
-   entry. The app must never fall back to the local machine or ask for a
+   appear on the selected server. Close the tunnel and try the entry
+   still shown. The app must never fall back to the local machine or ask for a
    saved WebSocket password for that SSH profile.
 
-The client sends `checkpoint_save {shown}`,
-`checkpoint_info {history_only}` and `checkpoint_restore {tag, path}` on
-the chosen machine's connection. The server (`apps/server/src/checkpoint_commands.rs`)
+The client sends `checkpoint_info {history_only?}`, `checkpoint_preview {tag, path}`,
+`checkpoint_save {shown, name?, sessions?}`, `checkpoint_restore {tag, path, sessions?}`
+and `checkpoint_rename {tag, path, name}`
+on the chosen machine's connection. Without `sessions`, all of them are saved or
+restored. An empty list is refused. A checked session that has closed since the
+preview is an error, and the dialog reads the preview again.
+The server (`apps/server/src/checkpoint_commands.rs`)
 captures its own sessions, applies `workspace_core::checkpoint::apply_presentations`
 and runs its own CLI with fixed arguments. A remote restore imports through a
 connection of its own to that server (`restore_remote`). Unit tests:

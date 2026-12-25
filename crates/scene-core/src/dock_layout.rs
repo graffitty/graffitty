@@ -236,6 +236,24 @@ pub fn fit_band_heights(side: BandSide, heights: &[f32], limit: f32, gap: f32) -
     fit_band_rows(side, heights, limit, gap, &[])
 }
 
+/// How a band row relates to the status line in the same band.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeRow {
+    /// Between the status line and the terminals.
+    Inner,
+    /// Its panels are placed after the status line.
+    Follows,
+    /// Beyond the status line only while no inner row shares the band.
+    Lone,
+}
+
+/// How many band rows sit beyond the status line. `rows` run from the window
+/// edge inward.
+pub fn rows_beyond_status(rows: &[EdgeRow]) -> usize {
+    let run = rows.iter().take_while(|row| **row != EdgeRow::Inner).count();
+    if run == rows.len() || rows[..run].contains(&EdgeRow::Follows) { run } else { 0 }
+}
+
 /// Preserve scaled folded headers when shrinking rows toward the workspace.
 pub fn fit_band_rows(side: BandSide, heights: &[f32], limit: f32, gap: f32, floors: &[f32]) -> Vec<f32> {
     let mut fitted = heights.to_vec();
@@ -637,5 +655,20 @@ mod tests {
                 area.width - center_min - 2.0 * gap - MIN_PANEL,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod status_row_tests {
+    use super::{EdgeRow::*, rows_beyond_status};
+
+    #[test]
+    fn rows_after_the_status_line_sit_beyond_it() {
+        assert_eq!(rows_beyond_status(&[]), 0);
+        assert_eq!(rows_beyond_status(&[Lone]), 1);
+        assert_eq!(rows_beyond_status(&[Lone, Inner]), 0, "a shared band keeps the status line at the edge");
+        assert_eq!(rows_beyond_status(&[Follows, Inner]), 1);
+        assert_eq!(rows_beyond_status(&[Lone, Follows, Inner]), 2);
+        assert_eq!(rows_beyond_status(&[Inner, Follows]), 0);
     }
 }

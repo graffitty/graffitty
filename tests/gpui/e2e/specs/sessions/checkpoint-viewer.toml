@@ -1,0 +1,6 @@
+name = "checkpoint-viewer"
+instructions = "checkpoint-viewer.md"
+goal = "One dialog previews a checkpoint, and saves or restores only the checked sessions."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 400

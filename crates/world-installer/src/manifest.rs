@@ -1,3 +1,4 @@
+use graffitty_world_core::settings::Settings;
 use crate::{MAX_CUSTOM_ID, custom_id, id_shape, invalid};
 use js_semver::{Range, Version};
 use serde::Deserialize;
@@ -10,7 +11,7 @@ use std::{
 pub(crate) const LIMIT: u64 = 64 * 1024;
 
 /// Metadata shared by personal ZIP imports and installed worlds.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Manifest {
     pub id: String,
     pub name: String,
@@ -20,6 +21,9 @@ pub struct Manifest {
     pub thumbnail: String,
     #[serde(default, deserialize_with = "parse_presets")]
     pub presets: Vec<Preset>,
+    /// What the world reads from its `[worlds.<id>]` table.
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -108,6 +112,7 @@ impl Manifest {
                 return Err(invalid("invalid world.json preset"));
             }
         }
+        data.settings.validate().map_err(|error| invalid(format!("invalid world.json: {error}")))?;
         let file = &data.thumbnail;
         if file.starts_with('.')
             || file.contains(['/', '\\', ':'])
@@ -132,6 +137,7 @@ impl Manifest {
             || self.version != other.version
             || self.engines != other.engines
             || self.presets != other.presets
+            || self.settings != other.settings
         {
             return Err(invalid(
                 "ZIP world.json does not match published world.json",
@@ -231,6 +237,27 @@ mod tests {
     }
 
     #[test]
+    fn declared_settings_are_read_checked_and_compared() {
+        let parse = |settings: serde_json::Value| Manifest::parse(serde_json::json!({
+            "id": "harbor", "name": "Harbor", "version": "1.0.0", "engines": {"graffitty": "*"}, "settings": settings,
+        }).to_string().as_bytes());
+        let fog = |default: f64| serde_json::json!({"fog.density": {"type": "number", "default": default, "min": 0, "max": 1}});
+        let manifest = parse(fog(0.3)).unwrap();
+        assert_eq!(manifest.settings.get("fog.density").unwrap().max, Some(1.));
+        assert!(manifest.verify(&parse(fog(0.3)).unwrap()).is_ok());
+        assert!(manifest.verify(&parse(fog(0.4)).unwrap()).is_err());
+        for bad in [
+            fog(2.),
+            serde_json::json!([]),
+            serde_json::json!({"window": {"type": "boolean", "default": true}}),
+            serde_json::json!({"a": {"type": "color", "default": "red"}}),
+            serde_json::json!({"a": {"type": "boolean", "default": true, "label": "A"}}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn developer_doc_world_manifests_pass_validation() {
         let docs = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../docs/developers/worlds-and-plugins");
@@ -265,14 +292,12 @@ mod tests {
                 }
                 let manifest = Manifest::parse(block.as_bytes())
                     .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-                assert!(
-                    manifest
-                        .range()
-                        .expect("valid engines.graffitty range")
-                        .satisfies(&Version::parse("0.0.16").unwrap()),
-                    "{}: engines.graffitty must accept 0.0.16",
-                    path.display()
-                );
+                // Settings came in 0.0.20: a world with them must not install on 0.0.19.
+                let range = manifest.range().expect("valid engines.graffitty range");
+                let accepts = |version: &str| range.satisfies(&Version::parse(version).unwrap());
+                let settings = obj.contains_key("settings");
+                assert!(accepts(if settings { "0.0.20" } else { "0.0.16" }), "{}: engines.graffitty", path.display());
+                assert!(!settings || !accepts("0.0.19"), "{}: settings need 0.0.20", path.display());
                 for preset in &manifest.presets {
                     assert!(
                         preset.entry.ends_with(".lua")

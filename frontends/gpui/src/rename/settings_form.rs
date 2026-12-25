@@ -62,6 +62,8 @@ impl Form {
     /// TerminalAppearanceSettings._ready's rows, from the current settings.
     pub fn appearance(terminal: Option<&TerminalSection>, background: &BackgroundSection) -> Self {
         let color = |c: Option<&Color>, default: &str| c.map_or(default, Color::as_str).to_owned();
+        // Where "none" draws the default color, the row shows that color.
+        let solid = |c: Option<&Color>, default: &str| color(c.filter(|c| c.as_str() != "none"), default);
         let t = terminal;
         let shape = match t.and_then(|t| t.cursor_shape) {
             Some(CursorShape::Block) => "block",
@@ -72,12 +74,12 @@ impl Form {
         };
         let blink = match t.and_then(|t| t.cursor_blink) { Some(CursorBlink::On) => "on", Some(CursorBlink::Off) => "off", _ => "auto" };
         let mut rows = vec![
-            row("background", "Default background", Kind::Color, color(background.color.as_ref().filter(|c| c.as_str() != "none"), "#282c34")),
+            row("background", "Default background", Kind::Color, solid(background.color.as_ref(), "#282c34")),
             row("opacity", "Background opacity (0–1)", Kind::Text, number(background.alpha.unwrap_or(0.85))),
-            row("foreground", "Default text", Kind::Color, color(t.and_then(|t| t.foreground.as_ref()), "#ffffff")),
+            row("foreground", "Default text", Kind::Color, solid(t.and_then(|t| t.foreground.as_ref()), "#ffffff")),
             row("selection_background", "Selection background", Kind::Color, color(t.and_then(|t| t.selection_background.as_ref()), "#7f6699")),
             row("selection_foreground", "Selection text (transparent = original)", Kind::Color, color(t.and_then(|t| t.selection_foreground.as_ref()), "#00000000")),
-            row("cursor_color", "Cursor color", Kind::Color, color(t.and_then(|t| t.cursor_color.as_ref()), "#ffffff")),
+            row("cursor_color", "Cursor color", Kind::Color, cursor_text(t)),
             row("cursor_shape", "Cursor shape", Kind::Choice(SHAPES), shape),
             row("cursor_blink", "Cursor blink", Kind::Choice(BLINK), blink),
             row("cursor_blink_interval_ms", "Blink interval (ms)", Kind::Text, t.and_then(|t| t.cursor_blink_interval_ms).unwrap_or(500).to_string()),
@@ -85,11 +87,12 @@ impl Form {
             row("cursor_underline_thickness", "Underline width (0 = automatic)", Kind::Text, number(t.and_then(|t| t.cursor_underline_thickness).unwrap_or(0.))),
             row("text_outline", "Text outline", Kind::Check, t.and_then(|t| t.text_outline).unwrap_or(false).to_string()),
             row("text_outline_width", "Outline width (pixels)", Kind::Text, number(t.and_then(|t| t.text_outline_width).unwrap_or(1.))),
-            row("text_outline_color", "Outline color", Kind::Color, color(t.and_then(|t| t.text_outline_color.as_ref()), "#000000bf")),
+            row("text_outline_color", "Outline color", Kind::Color, solid(t.and_then(|t| t.text_outline_color.as_ref()), "#000000bf")),
         ];
         for (index, default) in PALETTE.into_iter().enumerate() {
             let value = t.and_then(|t| t.palette_overrides.as_ref()?.get(&index.to_string()).cloned())
                 .or_else(|| t.and_then(|t| t.palette.as_ref()?.get(index).cloned()))
+                .filter(|c| c.as_str() != "none")
                 .map_or_else(|| format!("#{default:06x}"), |c| c.as_str().to_owned());
             rows.push(Row { key: "palette", caption: "Palette color %d", index: Some(index), kind: Kind::Color, value });
         }
@@ -251,10 +254,16 @@ fn read_json(text: &str, draft: &Value, tr: &impl Fn(&str) -> String) -> std::re
     Ok(data)
 }
 
+/// `#RRGGBB`, `#RRGGBBAA`, a short form, or `none` as in client.toml.
 fn parse_color(text: &str) -> Option<Color> {
-    let text = text.trim();
-    Rgba::try_from(text).ok()?;
-    serde_json::from_value(json!(text)).ok().filter(|c: &Color| c.as_str() != "none")
+    serde_json::from_value(json!(text.trim())).ok()
+}
+
+/// The cursor color the terminal draws: without one of its own, the text's.
+fn cursor_text(terminal: Option<&TerminalSection>) -> String {
+    let set = |color: Option<&Color>| color.map(Color::as_str).filter(|c| *c != "none").map(str::to_owned);
+    terminal.and_then(|t| set(t.cursor_color.as_ref()).or_else(|| set(t.foreground.as_ref())))
+        .unwrap_or_else(|| "#ffffff".into())
 }
 
 /// TerminalAppearanceSettings.apply_changes, then TerminalConfig.validate's ranges.
@@ -299,10 +308,16 @@ fn read_appearance(form: &Form, text: &str, base: Option<&TerminalSection>, tr: 
         }
     }
     let mut terminal = base.cloned().unwrap_or_default();
+    // An untouched cursor color keeps following the text.
+    let cursor = colors.remove("cursor_color");
+    let shown = cursor_text(base);
+    let own = base.and_then(|t| t.cursor_color.as_ref()).is_some_and(|c| c.as_str() != "none");
+    if own || cursor.as_ref().is_some_and(|c| !c.as_str().eq_ignore_ascii_case(&shown)) {
+        terminal.cursor_color = cursor;
+    }
     terminal.foreground = colors.remove("foreground");
     terminal.selection_background = colors.remove("selection_background");
     terminal.selection_foreground = colors.remove("selection_foreground");
-    terminal.cursor_color = colors.remove("cursor_color");
     terminal.text_outline_color = colors.remove("text_outline_color");
     terminal.cursor_shape = serde_json::from_value(json!(form.value("cursor_shape", text))).ok();
     terminal.cursor_blink = serde_json::from_value(json!(form.value("cursor_blink", text))).ok();
@@ -344,11 +359,8 @@ impl Desktop {
             && let EditTarget::Form(form) = &mut field.target
             && next != form.active
         {
-            form.rows[form.active].value = std::mem::take(&mut field.text);
-            field.text = std::mem::take(&mut form.rows[next].value);
+            form.rows[form.active].value = field.input.swap(std::mem::take(&mut form.rows[next].value));
             form.active = next;
-            field.anchor = 0;
-            field.caret = field.text.len();
             self.composition = Default::default();
         }
     }
@@ -358,7 +370,8 @@ impl Desktop {
     fn set_form_value(&mut self, index: usize, value: String, win: &mut Window, cx: &mut Context<Self>) {
         self.commit_active_preedit(win, cx);
         let tr = |s: &str| self.label(s);
-        let Some(Editor { target: EditTarget::Form(form), text, .. }) = &self.editor else { return };
+        let Some(Editor { target: EditTarget::Form(form), input, .. }) = &self.editor else { return };
+        let text = &input.text;
         if matches!(form.purpose, Purpose::Fonts { pending: Some(_), .. }) { return; }
         let mut status = None;
         let mut json = None;
@@ -392,10 +405,8 @@ impl Desktop {
             let mut fresh = Form::fonts(&next);
             fresh.purpose = Purpose::Fonts { draft: next, pending: None };
             fresh.rows[0].value = "false".into();
-            if let Some(Editor { target, text, anchor, caret, .. }) = &mut self.editor {
-                *text = std::mem::take(&mut fresh.rows[fresh.active].value);
-                *anchor = 0;
-                *caret = text.len();
+            if let Some(Editor { target, input, .. }) = &mut self.editor {
+                input.swap(std::mem::take(&mut fresh.rows[fresh.active].value));
                 *target = EditTarget::Form(fresh);
             }
         }
@@ -438,7 +449,16 @@ impl Desktop {
                             self.pane_fill = fill;
                             self.settings.settings.terminal = Some(terminal);
                             self.reapply_terminal_themes()?;
-                            if let EditTarget::Form(form) = &mut field.target { form.status = Some(status); }
+                            let cursor = cursor_text(self.settings.settings.terminal.as_ref());
+                            if let EditTarget::Form(form) = &mut field.target {
+                                form.status = Some(status);
+                                let index = form.rows.iter().position(|row| row.key == "cursor_color").unwrap();
+                                if index != form.active {
+                                    form.rows[index].value = cursor;
+                                } else if field.input.text.trim() != cursor {
+                                    field.input.swap(cursor);
+                                }
+                            }
                         }
                         Err(message) => if let EditTarget::Form(form) = &mut field.target { form.status = Some(message); },
                     }
@@ -504,9 +524,10 @@ impl Desktop {
                 Kind::Text | Kind::Color | Kind::Json => {
                     let color = (row.kind == Kind::Color).then(|| self.form_color_button(index, &row.value, cx));
                     div().flex().gap(px(6.)).items_center().children(color).child(
-                        div().id(("form-field", index)).flex_1().min_w_0().bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.)).overflow_hidden().cursor_text()
-                            .child(row.value.clone())
-                            .on_click(cx.listener(move |ui, _, win, cx| { ui.switch_form_field(index, win, cx); cx.notify(); })),
+                        self.resting_box(
+                            div().id(("form-field", index)).relative().flex_1().min_w_0().bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.)).overflow_hidden(),
+                            &row.value, None, DeskText::Form(index), cx,
+                        ),
                     ).into_any_element()
                 }
                 Kind::Check => {
@@ -584,6 +605,51 @@ mod tests {
         assert_eq!(read_appearance(&form, "#101010", None, &korean).err().unwrap(), "“배경 불투명도 (0–1)” 값은 0에서 1 사이여야 합니다.");
         form.rows[1].value = "x".into();
         assert_eq!(read_appearance(&form, "#101010", None, &tr).err().unwrap(), "Enter a finite number for Background opacity (0–1).");
+    }
+
+    fn section(value: Value) -> super::TerminalSection {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn appearance_applies_with_none_colors() {
+        let palette: Vec<_> = std::iter::once("none").chain([ "#112233"; 15]).collect();
+        let base = section(json!({"foreground": "none", "selection_background": "none", "selection_foreground": "none",
+            "cursor_color": "none", "text_outline_color": "none", "palette": palette}));
+        let background: BackgroundSection = serde_json::from_value(json!({"color": "none"})).unwrap();
+        let form = Form::appearance(Some(&base), &background);
+        let shown = |key| form.rows.iter().find(|row| row.key == key).unwrap().value.as_str();
+        assert_eq!([shown("background"), shown("foreground"), shown("cursor_color"), shown("text_outline_color"), shown("palette")],
+            ["#282c34", "#ffffff", "#ffffff", "#000000bf", "#1d1f21"], "the colors they are drawn in");
+        let applied = read_appearance(&form, shown("background"), Some(&base), &tr).unwrap();
+        let text = |color: Option<super::Color>| color.unwrap().as_str().to_owned();
+        assert_eq!(text(applied.selection_background), "none");
+        assert_eq!(text(applied.selection_foreground), "none");
+        assert_eq!(read_appearance(&form, "red", Some(&base), &tr).err().unwrap(), "Default background");
+    }
+
+    #[test]
+    fn an_unset_cursor_color_shows_and_follows_the_text() {
+        let base = section(json!({"foreground": "#ff8800"}));
+        let mut form = Form::appearance(Some(&base), &BackgroundSection::default());
+        let cursor = form.rows.iter().position(|row| row.key == "cursor_color").unwrap();
+        let foreground = form.rows.iter().position(|row| row.key == "foreground").unwrap();
+        assert_eq!(form.rows[cursor].value, "#ff8800");
+        let drawn = |terminal: &super::TerminalSection| {
+            let mut mirror = graffitty_client_core::mirror::Mirror::new(20, 4, (10, 20), Default::default()).unwrap();
+            crate::terminal::apply_theme(&mut mirror, &Some(terminal.clone())).unwrap().cursor
+        };
+        assert_eq!(drawn(&base), [0xff, 0x88, 0]);
+        form.rows[foreground].value = "#00ff00".into();
+        let applied = read_appearance(&form, "#101010", Some(&base), &tr).unwrap();
+        assert!(applied.cursor_color.is_none(), "it was not chosen");
+        assert_eq!((drawn(&applied), super::cursor_text(Some(&applied)).as_str()), ([0, 0xff, 0], "#00ff00"));
+        form.rows[cursor].value = "#0000ff".into();
+        let applied = read_appearance(&form, "#101010", Some(&base), &tr).unwrap();
+        assert_eq!(drawn(&applied), [0, 0, 0xff]);
+        let form = Form::appearance(Some(&applied), &BackgroundSection::default());
+        let kept = read_appearance(&form, "#101010", Some(&applied), &tr).unwrap();
+        assert_eq!(drawn(&kept), [0, 0, 0xff], "a chosen color stays");
     }
 
     fn fonts() -> Value {

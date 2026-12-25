@@ -85,6 +85,9 @@ def play(t):
             grows = [b.width / a.width for a, b in zip(coming, coming[1:])]
             t.check(all((n > .999) if direction > 0 else (n < 1.001) for n in grows) and abs(coming[-1].width / coming[0].width - 1) > .15,
                     f"Arriving panes {'grow' if direction > 0 else 'shrink'} throughout ({coming[0].width:.0f} to {coming[-1].width:.0f} points)")
+            t.check(out[0].sharp > .9 and coming[-1].sharp > .9, f"At rest both tabs are sharp ({out[0].sharp:.2f}, {coming[-1].sharp:.2f})")
+            blurred = min(s.sharp for s in out[1:]), min(s.sharp for s in coming[:-1])
+            t.check(max(blurred) < .6, f"On the way both are out of focus ({blurred[0]:.2f}, {blurred[1]:.2f})")
             for name, spots, still in (("Leaving", out, out[0]), ("Arriving", coming, coming[-1])):
                 shape = max(abs(s.width / s.height / (still.width / still.height) - 1) for s in spots)
                 t.check(shape < .08, f"{name} panes keep their shape ({shape:.1%} off at most)")

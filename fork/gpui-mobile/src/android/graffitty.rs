@@ -18,7 +18,7 @@
 
 use super::window::AndroidWindow;
 use crate::screen::{self, NativeSurface, TouchStage};
-use android_activity::input::{InputEvent, KeyAction, KeyMapChar, Keycode, MetaState, MotionAction};
+use android_activity::input::{InputEvent, KeyAction, KeyMapChar, Keycode, MetaState, MotionAction, MotionEvent, Source, ToolType, Axis};
 use android_activity::{AndroidApp, InputStatus};
 use gpui::{DevicePixels, GpuSpecs, Keystroke, Modifiers, PlatformAtlas, Scene, WindowAppearance, point, px, size};
 use jni021 as jni;
@@ -357,7 +357,7 @@ pub(crate) fn set_form_field(field: Option<gpui::NativeTextField>) {
         }
         let state = field.as_ref().map(|f| {
             let b = f.bounds;
-            let kind = match f.kind { gpui::TextInputKind::Password => 1, gpui::TextInputKind::Address => 3, _ => 0 };
+            let kind = match f.kind { gpui::TextInputKind::Password => 1, gpui::TextInputKind::Address => 3, gpui::TextInputKind::Number => 4, _ => 0 };
             serde_json::json!({"x": f32::from(b.origin.x).round() as i32, "y": f32::from(b.origin.y).round() as i32,
                 "w": f32::from(b.size.width).round() as i32, "h": f32::from(b.size.height).round() as i32,
                 "kind":kind, "masked":f.masked, "covered":f.covered || f.pointer_covered, "blockEdits":f.covered, "hint":f.placeholder, "text":f.text, "start":f.selection.start, "end":f.selection.end})
@@ -418,6 +418,11 @@ extern "system" fn native_ime_hidden(_env: jni::JNIEnv, _class: jni::objects::JC
 
 extern "system" fn native_trim_memory(_env: jni::JNIEnv, _class: jni::objects::JClass, level: jni::sys::jint) {
     super::jni::request_memory_trim(level);
+}
+
+/// TalkBack or another accessibility client connected, or the last one left.
+extern "system" fn native_accessibility(_: jni::JNIEnv, _: jni::objects::JClass, connected: jni::sys::jboolean) {
+    super::a11y::clients_changed(connected != jni::sys::JNI_FALSE);
 }
 
 extern "system" fn native_back(_env: jni::JNIEnv, _class: jni::objects::JClass) {
@@ -541,6 +546,7 @@ fn editor() -> bool {
                     native("nativeImeHidden", "()V", native_ime_hidden as *mut _),
                     native("nativeTrimMemory", "(I)V", native_trim_memory as *mut _),
                     native("nativeBack", "()V", native_back as *mut _),
+                    native("nativeAccessibility", "(Z)V", native_accessibility as *mut _),
                 ],
             )?;
             Ok(true)
@@ -587,6 +593,7 @@ fn set_editor_kind(kind: gpui::TextInputKind) {
         gpui::TextInputKind::Password => 1,
         gpui::TextInputKind::Terminal => 2,
         gpui::TextInputKind::Address => 3,
+        gpui::TextInputKind::Number => 4,
     };
     if EDITOR_KIND.swap(kind, Ordering::Relaxed) != kind && EDITOR_SHOWN.load(Ordering::Relaxed) {
         show_editor(true);
@@ -950,6 +957,7 @@ fn geometry(width: i32, height: i32) -> (gpui::Size<gpui::Pixels>, gpui::Size<De
 pub(crate) fn attach(window: &Arc<AndroidWindow>) {
     // Registers nativeBack before the first frame, so an early Back is not dropped.
     editor();
+    super::a11y::attach_windows();
     let physical = window.physical_size();
     let (logical, drawable, scale) = geometry(physical.width.0, physical.height.0);
     screen::attach_surface(Rc::new(AndroidSurface { window: window.clone() }), logical, drawable, scale);
@@ -1113,6 +1121,61 @@ fn motion_time(nanos: i64) -> std::time::Instant {
     if nanos >= base { instant + elapsed } else { instant.checked_sub(elapsed).unwrap_or(instant) }
 }
 
+/// A mouse, or a trackpad moving a pointer, without the fingers of a trackpad
+/// gesture: those scroll like touches. False: not a mouse event.
+fn read_mouse(motion: &MotionEvent<'_>, scale: f32, time: std::time::Instant) -> bool {
+    use crate::mouse::{LEFT, scroll};
+    // A contact stays what it began as.
+    thread_local! {
+        static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if motion.source() != Source::Mouse || motion.pointer_count() == 0 {
+        return false;
+    }
+    let pointer = motion.pointer_at_index(0);
+    let position = point(px(pointer.x() / scale), px(pointer.y() / scale));
+    // Back and Forward also arrive as keys.
+    let buttons = motion.button_state().0 & 0b111;
+    let action = motion.action();
+    match action {
+        MotionAction::Down => HELD.set(buttons != 0 || pointer.tool_type() == ToolType::Mouse),
+        MotionAction::HoverEnter | MotionAction::HoverMove | MotionAction::HoverExit | MotionAction::Scroll => {}
+        _ if !HELD.get() => return false,
+        _ => {}
+    }
+    match action {
+        MotionAction::Down if !HELD.get() => return false,
+        MotionAction::Scroll => {
+            let (x, y) = (pointer.axis_value(Axis::Hscroll), pointer.axis_value(Axis::Vscroll));
+            screen::mouse(position, |_, at, _, modifiers| {
+                vec![scroll(at, gpui::ScrollDelta::Lines(point(-x, y)), gpui::TouchPhase::Moved, modifiers)]
+            });
+        }
+        MotionAction::HoverExit => screen::mouse(position, |mouse, at, size, modifiers| mouse.leave(at, size, modifiers).into_iter().collect()),
+        MotionAction::Cancel => {
+            HELD.set(false);
+            screen::mouse(position, |mouse, _, _, modifiers| mouse.cancel(modifiers, time));
+        }
+        _ => {
+            let buttons = match action {
+                MotionAction::Up => 0,
+                MotionAction::Down => if buttons == 0 { LEFT } else { buttons },
+                _ => buttons,
+            };
+            if action == MotionAction::Up {
+                HELD.set(false);
+            }
+            screen::mouse(position, |mouse, at, _, modifiers| {
+                if action == MotionAction::Down {
+                    mouse.press_begins();
+                }
+                mouse.update(at, buttons, modifiers, time)
+            });
+        }
+    }
+    true
+}
+
 /// Reads the activity's touches and keys into the screen.
 pub(crate) fn read_input(app: &AndroidApp) {
     let Ok(mut events) = app.input_events_iter() else { return };
@@ -1131,6 +1194,9 @@ pub(crate) fn read_input(app: &AndroidApp) {
             InputEvent::MotionEvent(motion) => {
                 screen::set_modifiers(modifiers(motion.meta_state()));
                 let time = motion_time(motion.event_time());
+                if read_mouse(motion, scale, time) {
+                    return InputStatus::Handled;
+                }
                 let at = |index: usize| {
                     let pointer = motion.pointer_at_index(index);
                     (pointer.pointer_id() as u64, point(px(pointer.x() / scale), px(pointer.y() / scale)))

@@ -252,6 +252,9 @@ impl WindowsPlatform {
 
         let disable_direct_composition = std::env::var(DISABLE_DIRECT_COMPOSITION)
             .is_ok_and(|value| value == "true" || value == "1");
+        // Graffitty: Vulkan and OpenGL draw on the window itself.
+        #[cfg(feature = "wgpu-renderer")]
+        let disable_direct_composition = disable_direct_composition || !gpui_wgpu::direct_composition();
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
 
@@ -804,6 +807,18 @@ impl Platform for WindowsPlatform {
         crate::dialog::show_dialog(owner, &self.foreground_executor, move |window| {
             file_open_dialog(options, Some(window))
         })
+    }
+
+    fn can_pick_screen_color(&self) -> Task<bool> {
+        Task::ready(true)
+    }
+
+    fn pick_screen_color(&self) -> Receiver<Result<Option<Rgba>>> {
+        let owner = self
+            .find_current_active_window()
+            .and_then(|hwnd| self.window_from_hwnd(hwnd))
+            .map(|window| window.dialog_owner.clone());
+        crate::dialog::show_dialog(owner, &self.foreground_executor, crate::color_sampler::pick)
     }
 
     fn prompt_for_new_path(

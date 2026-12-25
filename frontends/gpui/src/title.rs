@@ -63,11 +63,16 @@ pub struct Titles {
 }
 
 pub(super) fn ellipsis_width(window: &Window) -> f32 {
+    line_width("…", window)
+}
+
+/// A pane title's width at its full size.
+pub(super) fn line_width(text: &str, window: &Window) -> f32 {
     let mut style = window.text_style();
     style.font_family = pane_header::TITLE_FONT.into();
     style.font_weight = FontWeight::SEMIBOLD;
-    let run = style.to_run("…".len());
-    f32::from(window.text_system().layout_line("…", px(20.), &[run], None).width)
+    let run = style.to_run(text.len());
+    f32::from(window.text_system().layout_line(text, px(20.), &[run], None).width)
 }
 
 pub(super) fn tab_caption(

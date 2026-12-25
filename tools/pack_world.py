@@ -24,6 +24,9 @@ The folder needs `world.json`, `init.lua` and `<id>.mesh`. `--output` gets:
 the default. Each `entry` is a lowercase `.lua` file beside `init.lua`, which
 stays required.
 
+`settings` may declare what the world reads from `[worlds.<id>]`, each
+`{"type", "default"}` with optional `min`, `max` and `choices`.
+
 The ZIP is reproducible: sorted entries, fixed times and Unix modes.
 It never holds symlinks, special files, hidden files or names that
 another platform cannot unpack. `.DS_Store` files are left out.
@@ -33,6 +36,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -51,6 +55,16 @@ THUMBNAIL_LIMIT = 4 << 20
 MAX_ID = 48
 MAX_PRESETS = 32
 PRESET_KEYS = {"id", "name", "entry"}
+MAX_SETTINGS = 64
+MAX_CHOICES = 64
+MAX_SETTING_KEY = 128
+MAX_SETTING_TEXT = 1024
+SETTING_KEY = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*")
+# Keys Graffitty reads from every world's table.
+RESERVED_SETTINGS = {
+    "terminal", "terminal_window", "tab_switch", "session_switch", "backdrop", "render_scale", "motion_render_scale",
+    "backdrop_dof", "sheet", "window", "weather", "lighting", "surface_order",
+}
 ENTRY = re.compile(r"[a-z0-9][a-z0-9_.-]*\.lua")
 MAX_ENTRIES = 10_000
 MAX_PATH = 1024
@@ -118,6 +132,63 @@ def check_presets(presets):
             raise PackError(f"{where} entry must be a lowercase .lua file name beside init.lua")
 
 
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def setting_error(setting, value):
+    """Why `value` does not fit `setting`, or None."""
+    kind = setting["type"]
+    fits = {
+        "boolean": isinstance(value, bool),
+        "integer": isinstance(value, int) and not isinstance(value, bool) and -(2**63) <= value < 2**63,
+        "number": is_number(value),
+        "string": isinstance(value, str) and len(value.encode()) <= MAX_SETTING_TEXT,
+    }[kind]
+    if not fits:
+        return f"is not a valid {kind}"
+    if kind in ("integer", "number"):
+        if setting.get("min") is not None and value < setting["min"]:
+            return f"is below min {setting['min']}"
+        if setting.get("max") is not None and value > setting["max"]:
+            return f"is above max {setting['max']}"
+    if setting.get("choices") and value not in setting["choices"]:
+        return "is not one of the choices"
+    return None
+
+
+def check_settings(settings):
+    """The optional `settings` map: dotted key to `{type, default, min?, max?, choices?}`."""
+    if not isinstance(settings, dict) or len(settings) > MAX_SETTINGS:
+        raise PackError(f"world.json settings must be an object of at most {MAX_SETTINGS} settings")
+    for key, setting in settings.items():
+        where = f"world.json setting {key!r}"
+        if len(key) > MAX_SETTING_KEY or not SETTING_KEY.fullmatch(key):
+            raise PackError(f'{where} must be a dotted lowercase key such as "fog.density"')
+        if key.split(".")[0] in RESERVED_SETTINGS:
+            raise PackError(f"{where} uses a name Graffitty reads itself")
+        if any(other.startswith(key + ".") for other in settings):
+            raise PackError(f"{where} is also a table of settings")
+        if (not isinstance(setting, dict) or not {"type", "default"} <= set(setting)
+                or set(setting) - {"type", "default", "min", "max", "choices"}):
+            raise PackError(f"{where} needs type and default, and may have min, max and choices")
+        if setting["type"] not in ("boolean", "integer", "number", "string"):
+            raise PackError(f"{where} type must be boolean, integer, number or string")
+        limits = [setting[name] for name in ("min", "max") if setting.get(name) is not None]
+        if limits and setting["type"] not in ("integer", "number"):
+            raise PackError(f"{where} min and max need a number or integer")
+        if not all(map(is_number, limits)):
+            raise PackError(f"{where} min and max must be numbers")
+        if len(limits) == 2 and limits[0] > limits[1]:
+            raise PackError(f"{where} min is above max")
+        choices = setting.get("choices", [])
+        if not isinstance(choices, list) or len(choices) > MAX_CHOICES:
+            raise PackError(f"{where} choices must be a list of at most {MAX_CHOICES}")
+        for value in [*choices, setting["default"]]:
+            if error := setting_error(setting, value):
+                raise PackError(f"{where}: {value!r} {error}")
+
+
 def read_manifest(folder):
     path = folder / "world.json"
     if not path.is_file() or path.is_symlink():
@@ -146,6 +217,8 @@ def read_manifest(folder):
         raise PackError("world.json thumbnail must name a JPG, PNG or WebP beside world.json")
     if "presets" in data:
         check_presets(data["presets"])
+    if "settings" in data:
+        check_settings(data["settings"])
     return data, thumbnail
 
 

@@ -1,0 +1,9 @@
+platforms = ["windows"]
+name = "graphics-fallback"
+instructions = "graphics-fallback.md"
+goal = "After a graphics driver crashes at startup, the app opens with the next one."
+verify = "native_window_state"
+requires_headful = true
+[[stages]]
+name = "Run the case"
+tools = []

@@ -62,8 +62,6 @@ export default class PaneHeader extends View {
       if (a.id === "expand") return pinned || (shown && p.tiled && (!p.touch || p.can_expand));
       return shown && p.terminal;
     });
-    // Behind an expanded tile only Expand is live: it moves the expansion here.
-    if (p.covered) actions = p.tiled && p.can_expand ? ACTIONS.filter(a => a.id === "expand") : [];
     let agent = !narrow && !p.status_strip && Boolean(p.status);
     // A distant expanded tile can be narrower than the usual title slot.
     const titleMin = pinned ? Math.max(0, Math.min(60, p.width - 24 - gap)) : 60;
@@ -81,7 +79,11 @@ export default class PaneHeader extends View {
     root.child(div().id("title").flex_1().min_w(titleMin).h_full());
     if (agent) root.child(svg("circle-pause.svg").id("agent").size(20).flex_none().text_color("#ffd078")
       .tooltip(p.status_label ?? ""));
-    for (const action of actions) root.child(this.button(p, action));
+    // Behind an expanded tile only Expand is live: it moves the expansion here.
+    // The others leave their slots empty, so nothing shifts when it does.
+    for (const action of actions) {
+      root.child(p.covered && action.id !== "expand" ? div().size(action.size).flex_none() : this.button(p, action));
+    }
     return root;
   }
 }

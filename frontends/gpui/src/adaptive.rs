@@ -4,6 +4,7 @@ use graffitty_client_config::config::{EffectGroupLimit, EffectZoomMode};
 use graffitty_scene_core::{
     adaptive_projection::{Flat3dTarget, FlatAdaptiveProjection, FlatCanvasPose, flat_goal_frame, flat_navigation_rebased, navigated_typing_fit},
     camera_motion::Frame as WallFrame,
+    effects::DOF_BLUR_TINT,
     glam::{Vec2, Vec3},
     typing_camera::{
         FramingSettle, TypingCamera, adaptive_fit, contain_canvas, decay_step, gap_fraction, group_fit,
@@ -254,7 +255,6 @@ const TYPING_SHAKE_PX: f64 = 0.;
 const TYPING_SHAKE_SECONDS: f64 = 0.18;
 /// The presets/flat.conf `[scene.camera]` / `[scene.lighting]` (Mild) defaults
 /// used when the active `"world"` profile leaves optics keys unset.
-const DOF_BLUR_TINT: u32 = 0x6f5fa8;
 const DOF_BLUR_TINT_STRENGTH: f64 = 0.85;
 const LIGHTING_STRENGTH: f64 = 0.6;
 const LIGHTING_MINIMUM: f64 = 0.0;

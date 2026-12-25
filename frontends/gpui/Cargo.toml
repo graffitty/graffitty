@@ -78,7 +78,7 @@ raw-window-handle = "0.6"
 [target.'cfg(windows)'.dependencies]
 # Only to select its renderer (`windows-wgpu`); gpui_platform brings the platform.
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12", optional = true, default-features = false }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # The X11 pointer and window moves (desktop_pointer).
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]

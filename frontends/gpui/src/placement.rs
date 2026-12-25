@@ -223,7 +223,7 @@ impl Desktop {
         win: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preview = position.and_then(|_| tab_preview::take(cx));
+        let preview = position.and_then(|_| self.take_preview(cx));
         self.detach_tab_with_preview(tab, position, preview, win, cx);
     }
 

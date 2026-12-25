@@ -11,7 +11,7 @@ const TARGET: Vec2 = Vec2::new(100., 50.);
 const SOURCE: Vec2 = Vec2::new(600., 50.);
 
 fn feedback_routes() -> [Vec<Vec2>; 4] {
-    CLEARANCES.map(|up| return_route(SOURCE, TARGET, 300. + up, 40., up).points)
+    CLEARANCES.map(|up| return_route(SOURCE, TARGET, 300. + up, 40., up, 0.).points)
 }
 
 fn polyline_distance(point: Vec2, path: &[Vec2]) -> f32 {
@@ -138,7 +138,7 @@ fn forward_crossing_stays_clear_and_continuous_across_zoom() {
 
 #[test]
 fn rising_return_crossing_stays_clear_and_continuous_across_zoom() {
-    let ret = return_route(SOURCE, TARGET, 340., 40., 40.).points;
+    let ret = return_route(SOURCE, TARGET, 340., 40., 40., 0.).points;
     let hcross = [Vec2::new(0., 138.), Vec2::new(200., 138.)];
     let wires = [("ret", ret.as_slice()), ("hcross", hcross.as_slice())];
     let scales = zoom_sweep();

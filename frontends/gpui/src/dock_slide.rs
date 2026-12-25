@@ -348,6 +348,11 @@ impl Freeze {
         self.taken.is_some()
     }
 
+    /// The frame the image shows.
+    pub fn frame(&self) -> Option<[f32; 4]> {
+        self.taken.map(|(frame, _)| frame)
+    }
+
     /// The reservation changed again: wait for its reflow from now.
     pub fn restart(&mut self) {
         self.since = None;
@@ -402,11 +407,13 @@ pub(super) enum Shown {
     Capture(Scaling, Image),
     /// The kept image instead of the live workspace.
     Held(Scaling, Image),
+    /// The live workspace, with the kept image over it at this opacity.
+    Fading(Scaling, Image, f32),
 }
 
 /// Whether `shown` runs the stretch/freeze filter pass this frame.
 pub(super) fn is_scaled(shown: Option<&Shown>) -> bool {
-    matches!(shown, Some(Shown::Capture(..) | Shown::Held(..)))
+    matches!(shown, Some(Shown::Capture(..) | Shown::Held(..) | Shown::Fading(..)))
         || matches!(shown, Some(Shown::Live(scaling)) if scaling.source != scaling.dest)
 }
 
@@ -498,6 +505,16 @@ impl Element for Scaled {
                         return;
                     }
                 }
+                Shown::Fading(scaling, image, opacity) => {
+                    let scaling = *scaling;
+                    self.child.paint(w, cx);
+                    if let Some(image) = image.borrow().clone() {
+                        w.with_element_opacity(Some(*opacity), |w| {
+                            w.paint_filtered_layer(bounds(scaling.frame), None, |_, _| {}, crate::objc2_bridge::filter(|_, commands| render::stretch(&image, commands, scaling, [0.; 4], backing)));
+                        });
+                    }
+                    return;
+                }
             }
         }
         #[cfg(not(native_metal))]
@@ -533,6 +550,16 @@ impl Element for Scaled {
                         w.paint_filtered_layer(bounds(scaling.frame), None, |_, _| {}, |_, c| wgpu_render::stretch(commands(c)?, &image, scaling, backdrop, backing));
                         return;
                     }
+                }
+                Shown::Fading(scaling, image, opacity) => {
+                    let scaling = *scaling;
+                    self.child.paint(w, cx);
+                    if let Some(image) = image.borrow().clone() {
+                        w.with_element_opacity(Some(*opacity), |w| {
+                            w.paint_filtered_layer(bounds(scaling.frame), None, |_, _| {}, |_, c| wgpu_render::stretch(commands(c)?, &image, scaling, [0.; 4], backing));
+                        });
+                    }
+                    return;
                 }
             }
         }

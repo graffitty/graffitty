@@ -9,6 +9,7 @@
 //! history entries an interval apart, as herdr-core keeps one current
 //! `session.json` beside spaced snapshots.
 use graffitty_protocol::pane_id::address as pane_address;
+use graffitty_terminal_core::program_status::{ProgramStatus, app_key};
 use crate::{Error, Server, workspace};
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +20,9 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+/// Agents whose conversation a checkpoint resumes.
+const RESUMABLE: [&str; 5] = ["codex", "claude", "opencode", "pi", "antigravity"];
 
 /// Native lifecycle changes come from process-bound discovery, not hook status:
 /// SessionEnd runs while the old process can still be saved as resumable.
@@ -35,7 +39,7 @@ impl Lifecycle {
             return;
         }
         let provider = state["provider"].as_str().unwrap_or("");
-        if !["codex", "claude", "opencode", "pi"].contains(&provider)
+        if !RESUMABLE.contains(&provider)
             && !graffitty_workspace_core::graph::is_custom_node(state) {
             return;
         }
@@ -67,7 +71,7 @@ impl Lifecycle {
         }
         // Wait until a native conversation can actually be restored. This also
         // handles daemon agents whose hooks cannot be routed to their frontend.
-        if ["codex", "claude", "opencode", "pi"].contains(&provider)
+        if RESUMABLE.contains(&provider)
             && state["transport"] != "inbox"
             && identity["session_id"].as_str().is_none_or(str::is_empty)
         {
@@ -83,6 +87,21 @@ impl Lifecycle {
             if event == "SessionStart" || event == "SessionEnd" {
                 self.observe(id, node);
             }
+        }
+    }
+    /// An Antigravity client started without its launcher is known only by the
+    /// status it reports. Its first finished turn has a conversation to save.
+    pub fn reported(&mut self, id: u64, program: &ProgramStatus) {
+        let client = json!({"reported":"antigravity"});
+        let state = program.status.as_ref()
+            .filter(|status| app_key(&status.app) == "antigravity").map(|status| status.state.as_str());
+        match state {
+            None if self.agents.get(&id) == Some(&client) => self.closed(id),
+            Some(state) if state != "working" && program.turn > 0 && !self.agents.contains_key(&id) => {
+                self.agents.insert(id, client);
+                self.pending = true;
+            }
+            _ => {}
         }
     }
     pub fn closed(&mut self, id: u64) {
@@ -121,6 +140,13 @@ fn tab_tree(layout: &graffitty_workspace_core::tiling::TabLayout) -> Value {
         "expanded":layout.expanded,"physics_anchor":layout.physics_anchor,
         "tiling_axis":layout.axis,"tiling_gap":layout.gap,
         "tiles":layout.tiles.as_ref().map(|v|serde_json::to_value(v).unwrap()).unwrap_or(json!({}))})
+}
+
+/// Every session, oldest first, as the session list shows them.
+pub fn session_keys(server: &Server) -> Vec<String> {
+    let mut keys: Vec<_> = server.workspaces.iter().cloned().collect();
+    keys.sort_by_key(|key| server.workspaces.info(key).id);
+    keys
 }
 
 pub fn capture(server: &mut Server, names: &[String]) -> Result<Value, Error> {
@@ -327,8 +353,7 @@ impl Changes {
 
 /// Every session's state as the helper receives it.
 fn document(server: &mut Server) -> Result<Vec<u8>, Error> {
-    let mut names: Vec<_> = server.workspaces.iter().cloned().collect();
-    names.sort();
+    let names = session_keys(server);
     let bytes = serde_json::to_vec(&capture(server, &names)?)?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err("checkpoint exceeds 4 MiB".into());
@@ -588,6 +613,35 @@ mod tests {
         assert!(std::mem::take(&mut lifecycle.pending));
         lifecycle.observe(1, &node);
         assert!(!lifecycle.pending);
+        lifecycle.closed(1);
+        assert!(lifecycle.pending);
+    }
+
+    #[test]
+    fn antigravity_saves_after_its_first_turn_and_its_exit() {
+        let mut lifecycle = Lifecycle::default();
+        let mut program = ProgramStatus::default();
+        let mut report = |lifecycle: &mut Lifecycle, app: &str, state: Option<&str>, turn| {
+            program.turn = turn;
+            program.status = state.map(|state| serde_json::from_value(json!({"app":app,"state":state})).unwrap());
+            lifecycle.reported(1, &program);
+            std::mem::take(&mut lifecycle.pending)
+        };
+        assert!(!report(&mut lifecycle, "agy", Some("idle"), 0), "no conversation yet");
+        assert!(!report(&mut lifecycle, "agy", Some("working"), 0));
+        assert!(report(&mut lifecycle, "agy", Some("idle"), 1));
+        assert!(!report(&mut lifecycle, "agy", Some("working"), 1));
+        assert!(!report(&mut lifecycle, "agy", Some("idle"), 2));
+        assert!(report(&mut lifecycle, "agy", None, 2), "it exited");
+        assert!(!report(&mut lifecycle, "agy", None, 2));
+        assert!(!report(&mut lifecycle, "cargo", Some("done"), 3));
+
+        // The launcher registers its conversation; its status adds nothing.
+        let node = json!({"provider":"antigravity","transport":"inbox","pid":42,"session_id":"a","status":"idle"});
+        lifecycle.hook(1, &json!("SessionStart"), &node);
+        assert!(std::mem::take(&mut lifecycle.pending));
+        assert!(!report(&mut lifecycle, "agy", Some("idle"), 4));
+        assert!(!report(&mut lifecycle, "agy", None, 4));
         lifecycle.closed(1);
         assert!(lifecycle.pending);
     }

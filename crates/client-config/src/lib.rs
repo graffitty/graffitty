@@ -4,6 +4,7 @@
 //! accelerators, prefix maps, or command-line names.
 pub mod bindings;
 pub mod config;
+pub mod graphics_startup;
 pub mod mods;
 pub mod remembered;
 pub mod rendering;

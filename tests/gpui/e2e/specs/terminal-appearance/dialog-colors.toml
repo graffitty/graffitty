@@ -1,0 +1,6 @@
+name = "dialog-colors"
+instructions = "dialog-colors.md"
+goal = "Settings dialogs show the colors that are drawn, apply with none colors, and take a color from the screen."
+verify = "frontend_state_and_remembered_settings"
+tool_budget = 60
+turn_timeout_seconds = 300

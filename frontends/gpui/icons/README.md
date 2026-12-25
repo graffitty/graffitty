@@ -18,7 +18,8 @@
   licensed Tux artwork.
 - `ellipsis-vertical.svg`, `trash-2.svg`, `monitor.svg`, `plug.svg`, `settings.svg`,
   `ellipsis.svg`, `chevron-up.svg`, `square-terminal.svg`, `square-pen.svg`,
-  `eye.svg`, `eye-off.svg`, `panels-top-left.svg`, `history.svg`, `circle-help.svg`: [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons),
+  `eye.svg`, `eye-off.svg`, `panels-top-left.svg`, `history.svg`, `circle-help.svg`,
+  `pipette.svg`: [Lucide 0.468.0](https://github.com/lucide-icons/lucide/tree/0.468.0/icons),
   ISC license in `LUCIDE-LICENSE`. Only `currentColor` replaced with `white`.
 
 - Resource monitor SVG and its license moved to `assets/icons/`; see

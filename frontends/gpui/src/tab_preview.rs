@@ -4,8 +4,11 @@
 //! in-window chip stays there.
 use super::*;
 
-/// Whether a native window replaces the in-window chip.
-pub(crate) const NATIVE: bool = cfg!(target_os = "macos");
+/// Whether a native window replaces the in-window chip: not on mobile, nor
+/// on Wayland, where an app cannot place its windows.
+pub(crate) fn native() -> bool {
+    cfg!(target_os = "macos") || crate::desktop_pointer::can_follow()
+}
 
 /// TabDragPreview.configure: the preview is the source window's size, at
 /// least this large, in points.
@@ -20,54 +23,18 @@ const MENU_OFFSET: f32 = 36.;
 /// Where the one-tab header puts its tab: the pointer's grab is offset by it.
 pub(crate) const CHIP_ORIGIN: [f32; 2] = [HEADER_LEFT + MENU_OFFSET, crate::tab_bar::TAB_TOP];
 
-#[derive(Clone)]
-enum PreviewContent {
-    Terminal {
-        frame: Rc<Frame>,
-        graphics: Option<Rc<Vec<graphics::Layer>>>,
-        decorations: Option<Rc<graffitty_terminal_core::screen::Decorations>>,
-        cell: [f32; 2],
-        shift_rows: f32,
-        insets: [f32; 4],
-        baseline: Option<f32>,
-        thickness: f32,
-        focused: bool,
-    },
-    Browser {
-        picture: Option<video::Picture>,
-        url: SharedString,
-        chrome_height: f32,
-        presenting: bool,
-    },
-    Empty,
-}
-
-#[derive(Clone)]
-struct PreviewPane {
-    rect: [f32; 4],
-    title: SharedString,
-    content: PreviewContent,
-}
-
-#[derive(Clone)]
 pub(crate) struct TabPreview {
     caption: SharedString,
     width: f32,
     caption_size: f32,
     background: Rgba,
-    pane_fill: Rgba,
-    pane_radius: f32,
-    fonts: Rc<terminal_fonts::FontSet>,
-    look: terminal::Look,
-    /// The preview's size (the source window's) and workspace projection.
+    /// The preview's size (the source window's).
     size: [f32; 2],
-    scale: f32,
-    workspace_origin: [f32; 2],
-    panes: Vec<PreviewPane>,
-    /// Intra-group graph connection wires `(start, end, color)` in workspace coordinates below
-    /// the header.
-    wires: Vec<([f32; 2], [f32; 2], Rgba)>,
-    group_outline: bool,
+    /// The dragging window, which draws its panes here.
+    source: WeakEntity<Desktop>,
+    carried: pane_carry::Carried,
+    /// What the panes showed at the drop, when their window lets them go.
+    held: Option<pane_carry::Held>,
 }
 
 #[derive(Default)]
@@ -86,51 +53,10 @@ struct Native {
 impl Global for Native {}
 
 impl Desktop {
-    fn preview_pane(&self, key: &str, rect: [f32; 4]) -> PreviewPane {
-        let id = pane_id::parse(key);
-        let meta = id.map(|id| self.pane_meta(id));
-        let title: SharedString = meta
-            .map(|m| self.pane_caption(m, key))
-            .unwrap_or_else(|| key.into())
-            .replace('\n', " ")
-            .into();
-        let content = match (id, meta) {
-            (Some(id), Some(meta)) if id < pane_id::CHROMIUM_BASE => {
-                match pane_drag::held_frame(
-                    &self.frames,
-                    &self.tab_previews,
-                    pane_drag::carried_frame(self.geometry.as_ref(), self.arriving.as_ref(), id),
-                    id,
-                ) {
-                    Some(frame) => PreviewContent::Terminal {
-                        frame,
-                        graphics: self.graphics.layers.get(&id).cloned(),
-                        decorations: self.terminal_decorations.get(&id).cloned(),
-                        cell: self.cell(id),
-                        shift_rows: self.mirrors.get(&id).map_or(0., |m| m.scroll - m.scroll.ceil()),
-                        insets: self.terminal_content_insets(meta),
-                        baseline: meta["font_metrics"]["baseline"].as_f64().map(|b| b as f32),
-                        thickness: meta["font_metrics"]["thickness"].as_f64().unwrap_or(1.) as f32,
-                        focused: self.pane == Some(id),
-                    },
-                    None => PreviewContent::Empty,
-                }
-            }
-            (Some(id), Some(meta)) => PreviewContent::Browser {
-                picture: self.browsers.get(&id).cloned(),
-                url: meta["state"]["url"].as_str().unwrap_or_default().to_owned().into(),
-                chrome_height: self.browser_chrome_height(id),
-                presenting: self.is_browser_presenting(id),
-            },
-            _ => PreviewContent::Empty,
-        };
-        PreviewPane { rect, title, content }
-    }
-
     /// The dragged tab as its preview draws it: its caption and its panes
-    /// scaled and centred from the tab's Main area, retaining live frames.
+    /// scaled and centred from the tab's Main area.
     /// `window` is the source window's size in logical pixels.
-    pub(crate) fn tab_preview(&self, drag: &DraggedTab, window: [f32; 2]) -> TabPreview {
+    pub(crate) fn tab_preview(&self, drag: &DraggedTab, window: [f32; 2], cx: &Context<Self>) -> TabPreview {
         // A Sessions preview shows another session here: the tab's shape
         // comes from the snapshot taken when that preview began.
         let carried = self.tab_strip.carried.as_ref().filter(|c| c.tab() == drag.id).map(|c| c.shape());
@@ -143,31 +69,46 @@ impl Desktop {
         rects.sort_by_key(|(k, _)| pane_id::parse(k) == self.pane);
         let size = [window[0].max(MINIMUM[0]), window[1].max(MINIMUM[1])];
         let workspace = [size[0], size[1] - CHIP_ORIGIN[1] - CHIP];
-        let scale = (workspace[0] / area[2].max(1.)).min(workspace[1] / area[3].max(1.));
-        let (fitted, scaled) = thumbnail(area, workspace, &rects.iter().map(|(_, r)| *r).collect::<Vec<_>>());
-        let offset = [(workspace[0] - fitted[0]) * 0.5, (workspace[1] - fitted[1]) * 0.5];
-        let panes = rects
-            .iter()
-            .zip(scaled)
-            .map(|((key, _), [x, y, w, h])| self.preview_pane(key, [x + offset[0], y + offset[1], w, h]))
-            .collect();
-        let (look, _) = terminal::Look::new(self.settings.settings.terminal.as_ref());
+        let keys: Vec<_> = rects.iter().map(|(key, _)| key.clone()).collect();
         TabPreview {
             caption: drag.caption.clone(),
             width: drag.width,
             caption_size: drag.caption_size,
             background: self.world_background(),
-            pane_fill: self.pane_fill,
-            pane_radius: self.pane_radius,
-            fonts: self.fonts.clone(),
-            look,
             size,
-            scale,
-            workspace_origin: [offset[0] - area[0] * scale, offset[1] - area[1] * scale],
-            panes,
-            wires: Vec::new(),
-            group_outline: false,
+            source: cx.weak_entity(),
+            carried: pane_carry::Carried {
+                tab: drag.id,
+                graph: Rc::new(self.carried_graph(&keys, &layout.graph_visual)),
+                tiles: Some(layout),
+                ..fitted(rects, area, workspace)
+            },
+            held: None,
         }
+    }
+
+    /// Take the released preview, with what its panes show now: the server
+    /// may move them before the new window draws them.
+    pub(crate) fn take_preview(&self, cx: &mut App) -> Option<Handoff> {
+        let window = cx.try_global::<Native>()?.window?;
+        let _ = window.update(cx, |preview, _, _| preview.held = Some(self.hold_carried(&preview.carried.panes)));
+        take(cx)
+    }
+}
+
+/// `panes` of a tab whose Main area is centred in `room`, as large as fits.
+fn fitted(panes: Vec<(String, [f32; 4])>, area: [f32; 4], room: [f32; 2]) -> pane_carry::Carried {
+    let scale = (room[0] / area[2].max(1.)).min(room[1] / area[3].max(1.));
+    pane_carry::Carried {
+        tab: 0,
+        panes,
+        tiles: None,
+        area,
+        projection: (scale, (room[0] - area[2] * scale) * 0.5, (room[1] - area[3] * scale) * 0.5),
+        navigation_zoom: scale,
+        graph: Default::default(),
+        wall: false,
+        shift: [0.; 2],
     }
 }
 
@@ -190,126 +131,80 @@ impl Desktop {
     /// 280 pt tab titled like the pane over the source window's panes; a
     /// connected group shows only its panes and intra-group wires, fitted
     /// 80 x 160 pt inside the window and centred, titled "Connected group (N panes)".
-    pub(crate) fn pane_preview(&self, key: &str, window: [f32; 2]) -> Option<TabPreview> {
+    pub(crate) fn pane_preview(&self, key: &str, window: [f32; 2], cx: &Context<Self>) -> Option<TabPreview> {
         let drag = self.geometry.as_ref()?;
         let size = [window[0].max(MINIMUM[0]), window[1].max(MINIMUM[1])];
         let header = CHIP_ORIGIN[1] + CHIP;
         let (area, mut rects) = drag.rects();
         rects.sort_by_key(|(k, _)| k.as_str() == key);
         let keys = self.transfer_keys(key);
-        let title = |key: &str| -> SharedString {
-            pane_id::parse(key).map(|id| self.pane_caption(self.pane_meta(id), key))
-                .unwrap_or_else(|| key.into()).replace('\n', " ").into()
-        };
-        let (caption, scale, workspace_origin, panes, wires, group_outline) = if keys.len() > 1 {
-            let group: Vec<_> = rects.iter().filter(|(k, _)| keys.contains(k)).cloned().collect();
-            let raw: Vec<[f32; 4]> = group.iter().map(|(_, r)| *r).collect();
-            let (scale, placed) = fit_group_scaled(&raw, size, header);
-            let placed_by_key: Vec<(&str, [f32; 4])> = group.iter().map(|(k, _)| k.as_str()).zip(placed.iter().copied()).collect();
-            let wires = group_wires(&placed_by_key, &self.carried_edges(&keys));
-            let panes = group.iter().zip(placed).map(|((k, _), r)| self.preview_pane(k, r)).collect();
-            (
-                self.label("Connected group (%d panes)").replace("%d", &keys.len().to_string()).into(),
-                scale,
-                [0., 0.],
-                panes,
-                wires,
-                true,
-            )
+        let (caption, carried) = if keys.len() > 1 {
+            rects.retain(|(k, _)| keys.contains(k));
+            let raw: Vec<[f32; 4]> = rects.iter().map(|(_, r)| *r).collect();
+            let (scale, x, y) = fit_group(&raw, area, size, header);
+            let caption = self.label("Connected group (%d panes)").replace("%d", &keys.len().to_string()).into();
+            (caption, pane_carry::Carried {
+                tab: drag.tab_id(),
+                panes: rects,
+                tiles: None,
+                area,
+                projection: (scale, x, y),
+                navigation_zoom: scale,
+                graph: self.drag_graph(drag),
+                wall: false,
+                shift: [0.; 2],
+            })
         } else {
-            let workspace = [size[0], size[1] - header];
-            let scale = (workspace[0] / area[2].max(1.)).min(workspace[1] / area[3].max(1.));
-            let (fitted, scaled) = thumbnail(area, workspace, &rects.iter().map(|(_, r)| *r).collect::<Vec<_>>());
-            let offset = [(workspace[0] - fitted[0]) * 0.5, (workspace[1] - fitted[1]) * 0.5];
-            let panes = rects
-                .iter()
-                .zip(scaled)
-                .map(|((k, _), [x, y, w, h])| self.preview_pane(k, [x + offset[0], y + offset[1], w, h]))
-                .collect();
-            (title(key), scale, [offset[0] - area[0] * scale, offset[1] - area[1] * scale], panes, Vec::new(), false)
+            let caption = pane_id::parse(key).map(|id| self.pane_caption(self.pane_meta(id), key))
+                .unwrap_or_else(|| key.into()).replace('\n', " ").into();
+            let keys: Vec<_> = rects.iter().map(|(key, _)| key.clone()).collect();
+            let layout = drag.layout();
+            (caption, pane_carry::Carried {
+                tab: drag.tab_id(),
+                graph: Rc::new(self.carried_graph(&keys, &layout.graph_visual)),
+                tiles: Some(layout.clone()),
+                ..fitted(rects, area, [size[0], size[1] - header])
+            })
         };
-        let (look, _) = terminal::Look::new(self.settings.settings.terminal.as_ref());
         Some(TabPreview {
             caption,
             width: 280.,
             caption_size: 14.,
             background: self.world_background(),
-            pane_fill: self.pane_fill,
-            pane_radius: self.pane_radius,
-            fonts: self.fonts.clone(),
-            look,
             size,
-            scale,
-            workspace_origin,
-            panes,
-            wires,
-            group_outline,
+            source: cx.weak_entity(),
+            carried,
+            held: None,
         })
     }
 }
 
-/// Wire segments and colors for a connected group preview.
-fn group_wires(placed: &[(&str, [f32; 4])], edges: &[(String, String, bool)]) -> Vec<([f32; 2], [f32; 2], Rgba)> {
-    let by_key: std::collections::HashMap<&str, [f32; 4]> = placed.iter().copied().collect();
-    let mut out = Vec::new();
-    for (from, to, muted) in edges {
-        let (Some(&a), Some(&b)) = (by_key.get(from.as_str()), by_key.get(to.as_str())) else {
-            continue;
-        };
-        let start = [a[0] + a[2], a[1] + a[3] * 0.5];
-        let end = [b[0], b[1] + b[3] * 0.5];
-        let color = if *muted { rgb(0x89939f) } else { rgb(0x80bdff) };
-        out.push((start, end, color));
-    }
-    out
-}
-
-/// TabDragPreview's group canvas: `rects` fitted into a `size` window less
-/// 80 x 160, centred in it; returns `(scale, placed)` in workspace coordinates under `header`.
-fn fit_group_scaled(rects: &[[f32; 4]], size: [f32; 2], header: f32) -> (f32, Vec<[f32; 4]>) {
-    let Some(first) = rects.first() else { return (1., Vec::new()) };
+/// TabDragPreview's group canvas: the projection of `area` that fits `rects`
+/// into a `size` window less 80 x 160, centred in it, below `header`.
+fn fit_group(rects: &[[f32; 4]], area: [f32; 4], size: [f32; 2], header: f32) -> (f32, f32, f32) {
+    let Some(first) = rects.first() else { return (1., 0., 0.) };
     let mut bounds = [first[0], first[1], first[0] + first[2], first[1] + first[3]];
     for r in rects {
         bounds = [bounds[0].min(r[0]), bounds[1].min(r[1]), bounds[2].max(r[0] + r[2]), bounds[3].max(r[1] + r[3])];
     }
     let extent = [(bounds[2] - bounds[0]).max(1.), (bounds[3] - bounds[1]).max(1.)];
-    let scale = ((size[0] - 80.) / extent[0]).min((size[1] - 160.) / extent[1]).max(0.);
-    let origin = [(size[0] - extent[0] * scale) * 0.5, (size[1] - extent[1] * scale) * 0.5 - header];
-    let placed = rects
-        .iter()
-        .map(|r| [origin[0] + (r[0] - bounds[0]) * scale, origin[1] + (r[1] - bounds[1]) * scale, r[2] * scale, r[3] * scale])
-        .collect();
-    (scale, placed)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn fit_group(rects: &[[f32; 4]], size: [f32; 2], header: f32) -> Vec<[f32; 4]> {
-    fit_group_scaled(rects, size, header).1
-}
-
-/// The tab's Main area fitted into `room`: its size and each pane.
-pub(crate) fn thumbnail(area: [f32; 4], room: [f32; 2], rects: &[[f32; 4]]) -> ([f32; 2], Vec<[f32; 4]>) {
-    let scale = (room[0] / area[2].max(1.)).min(room[1] / area[3].max(1.));
-    let scaled = rects.iter().map(|r| [(r[0] - area[0]) * scale, (r[1] - area[1]) * scale, r[2] * scale, r[3] * scale]);
-    ([area[2] * scale, area[3] * scale], scaled.collect())
+    let scale = ((size[0] - 80.) / extent[0]).min((size[1] - 160.) / extent[1]).max(0.01);
+    let at = |i: usize| (size[i] - extent[i] * scale) * 0.5 - (bounds[i] - area[i]) * scale;
+    (scale, at(0), at(1) - header)
 }
 
 /// Show the preview with the pointer `grab` (logical pixels) inside its
 /// chip, opening it the first time. `units` converts to points. Like
 /// TabDragPreview's live texture, each move redraws the tab's current frames.
-pub(crate) fn follow(grab: Point<Pixels>, units: f32, make: impl FnOnce() -> TabPreview, cx: &mut App) {
-    if !NATIVE {
-        return;
-    }
+pub(crate) fn follow(grab: Point<Pixels>, units: f32, preview: TabPreview, cx: &mut App) {
     let native = cx.default_global::<Native>();
     native.wanted = true;
     native.grab = [(f32::from(grab.x) * units).into(), (f32::from(grab.y) * units).into()];
     let grab = native.grab;
     let reveal = std::mem::take(&mut native.concealed);
     if let Some(window) = native.window {
-        let fresh = make();
         let shown = window.update(cx, |content, w, cx| {
-            *content = fresh;
+            *content = preview;
             cx.notify();
             place(w, grab);
             if reveal {
@@ -328,8 +223,19 @@ pub(crate) fn follow(grab: Point<Pixels>, units: f32, make: impl FnOnce() -> Tab
     }
     native.opening = true;
     let generation = native.generation;
-    let preview = make();
     cx.defer(move |cx| open(preview, units, generation, cx));
+}
+
+/// Whether the preview shows what a drag carries, instead of a window.
+pub(crate) fn floating(cx: &App) -> bool {
+    cx.try_global::<Native>().is_some_and(|n| n.wanted && !n.concealed && n.window.is_some())
+}
+
+/// Draw new terminal or Chromium output of the carried panes.
+pub(crate) fn refresh(cx: &mut App) {
+    if let Some(window) = cx.try_global::<Native>().filter(|n| !n.concealed).and_then(|n| n.window) {
+        let _ = window.update(cx, |_, w, _| w.refresh());
+    }
 }
 
 /// Move a released preview out of the global drag state. Cancelling a later
@@ -365,7 +271,7 @@ impl Native {
     }
 }
 
-pub(crate) fn take(cx: &mut App) -> Option<Handoff> {
+fn take(cx: &mut App) -> Option<Handoff> {
     cx.try_global::<Native>()?.window?;
     let native = cx.global_mut::<Native>();
     let [x, y] = native.grab;
@@ -441,7 +347,9 @@ fn open(preview: TabPreview, units: f32, generation: u64, cx: &mut App) {
         titlebar: None,
         focus: false,
         // Shown once under the pointer, never first at the screen origin.
-        show: false,
+        // Elsewhere it has no picture before `place`, and Windows sizes
+        // only a shown window.
+        show: !cfg!(target_os = "macos"),
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -469,7 +377,7 @@ fn open(preview: TabPreview, units: f32, generation: u64, cx: &mut App) {
 }
 
 impl Render for TabPreview {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(retained_ink)]
         terminal_cache::begin_frame();
         terminal_runs::begin_frame();
@@ -477,13 +385,6 @@ impl Render for TabPreview {
         let header_h = CHIP_ORIGIN[1] + CHIP;
         let chip_width = self.width.min((self.size[0] - CHIP_ORIGIN[0] - 40.).max(48.));
         let caption_px = self.caption_size.round().clamp(10., 24.) as u8;
-        let scale = if self.scale.is_finite() && self.scale > 0. { self.scale } else { 1. };
-        let workspace = mod_panel::Workspace::new(
-            window,
-            scale,
-            [self.workspace_origin[0], header_h + self.workspace_origin[1]],
-            header_h,
-        );
         let header_bg = canvas(
             |_, _, _| (),
             move |b, _, win, _| {
@@ -529,183 +430,7 @@ impl Render for TabPreview {
             .justify_center()
             .rounded(px(14.))
             .child(tab_menu::TabIcon::Plus.element());
-        let pane_radius = px((self.pane_radius * scale).max(2.));
-        let pane_fill = self.pane_fill;
-        let fonts = self.fonts.clone();
-        let look = self.look;
-        let group_outline = self.group_outline;
-        let panes = self.panes.iter().map(|entry| {
-            let [left, top, width, height] = entry.rect;
-            let focused = matches!(entry.content, PreviewContent::Terminal { focused: true, .. });
-            let border_color = if group_outline {
-                rgb(0x80bdff)
-            } else if focused {
-                rgb(0x5a687d)
-            } else {
-                rgb(0x384151)
-            };
-            let mut pane = div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .h(px(height))
-                .rounded(pane_radius)
-                .bg(pane_fill)
-                .border_1()
-                .border_color(border_color)
-                .overflow_hidden()
-                .flex()
-                .flex_col();
-            let mut show_header = true;
-            match &entry.content {
-                PreviewContent::Terminal {
-                    frame,
-                    graphics,
-                    decorations,
-                    cell,
-                    shift_rows,
-                    insets,
-                    baseline,
-                    thickness,
-                    focused,
-                } => {
-                    let inset = |i: usize| px(insets[i] * scale);
-                    let layout_inset = |i: usize| inset(i) - px(1.);
-                    let origin = point(px(left) + inset(0), px(header_h + top) + inset(1));
-                    pane = pane.child(
-                        div()
-                            .absolute()
-                            .left(layout_inset(0))
-                            .top(layout_inset(1))
-                            .right(layout_inset(2))
-                            .bottom(layout_inset(3))
-                            .overflow_hidden()
-                            .child(terminal::surface_with_decorations(
-                                workspace,
-                                origin,
-                                *shift_rows,
-                                frame.clone(),
-                                effects::Paint::default(),
-                                graphics.clone(),
-                                None,
-                                *cell,
-                                None,
-                                pane_fill,
-                                None,
-                                *baseline,
-                                *thickness,
-                                fonts.clone(),
-                                scale,
-                                *focused,
-                                look,
-                                decorations.clone(),
-                            )),
-                    );
-                }
-                PreviewContent::Browser {
-                    picture,
-                    url,
-                    chrome_height,
-                    presenting,
-                } => {
-                    show_header = !presenting;
-                    let (hdr_h, bar_h) = graffitty_client_core::chromium_presentation::effective_chrome_heights(
-                        *presenting,
-                        pane_header::HEIGHT,
-                        *chrome_height,
-                    );
-                    let total_chrome = (hdr_h + bar_h) * scale;
-                    let inset = graffitty_client_core::chromium_presentation::effective_page_inset(*presenting, PAGE_INSET) * scale;
-                    if !presenting {
-                        pane = pane
-                            .child(div().h(px(pane_header::HEIGHT * scale)))
-                            .child(
-                                div()
-                                    .h(px((*chrome_height * scale).max(0.)))
-                                    .px(px(8. * scale))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px((11. * scale).clamp(8., 15.)))
-                                    .text_color(rgb(0x9fb0c4))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(url.clone()),
-                            );
-                    }
-                    if let Some(picture) = picture {
-                        let picture_el = picture.preview();
-                        pane = pane.child(
-                            div()
-                                .flex_1()
-                                .w(px((width - 2. * inset).max(1.)))
-                                .h(px((height - total_chrome).max(1.)))
-                                .ml(px((inset - 1.).max(0.)))
-                                .overflow_hidden()
-                                .child(picture_el),
-                        );
-                    }
-                }
-                PreviewContent::Empty => {}
-            }
-            if show_header {
-                let title_h = (pane_header::HEIGHT * scale).max(12.);
-                pane = pane.child(
-                    div()
-                        .absolute()
-                        .left(px((8. * scale).max(4.)))
-                        .top(px(0.))
-                        .right(px((8. * scale).max(4.)))
-                        .h(px(title_h))
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .font_family(pane_header::TITLE_FONT)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px((12. * scale).clamp(9., 15.)))
-                        .text_color(rgb(0xd7e3ea))
-                        .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(entry.title.clone())),
-                );
-            }
-            pane
-        });
-        let wires_layer = (!self.wires.is_empty()).then(|| {
-            let wires = self.wires.clone();
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, win, _| {
-                    for &(start, end, color) in &wires {
-                        let a = bounds.origin + point(px(start[0]), px(start[1]));
-                        let b = bounds.origin + point(px(end[0]), px(end[1]));
-                        let mut stroke = PathBuilder::stroke(px(3.));
-                        stroke.move_to(a);
-                        stroke.line_to(b);
-                        if let Ok(path) = stroke.build() {
-                            win.paint_path(path, color);
-                        }
-                        // Arrowhead:47-48`.
-                        let dx = end[0] - start[0];
-                        let dy = end[1] - start[1];
-                        let len = dx.hypot(dy);
-                        if len > 1e-3 {
-                            let (ux, uy) = (dx / len, dy / len);
-                            let (ox, oy) = (-uy, ux);
-                            let mut head = PathBuilder::fill();
-                            head.move_to(b);
-                            head.line_to(bounds.origin + point(px(end[0] - ux * 14. + ox * 7.), px(end[1] - uy * 14. + oy * 7.)));
-                            head.line_to(bounds.origin + point(px(end[0] - ux * 14. - ox * 7.), px(end[1] - uy * 14. - oy * 7.)));
-                            head.close();
-                            if let Ok(path) = head.build() {
-                                win.paint_path(path, color);
-                            }
-                        }
-                    }
-                },
-            )
-            .absolute()
-            .inset_0()
-        });
+        let panes = self.source.update(cx, |source, cx| source.carried_layer(&self.carried, self.held.as_ref(), window, cx)).ok();
         // TabDragPreview: a one-tab header matching TerminalTabBar over the carried workspace.
         let header = div()
             .relative()
@@ -723,7 +448,7 @@ impl Render for TabPreview {
             .child(chip)
             .child(new_tab);
         div().size_full().flex().flex_col().opacity(0.92).rounded_md().overflow_hidden().child(header).child(
-            div().relative().flex_1().w_full().overflow_hidden().bg(self.background).children(wires_layer).children(panes),
+            div().relative().flex_1().w_full().overflow_hidden().bg(self.background).children(panes),
         )
     }
 }
@@ -766,7 +491,11 @@ pub(crate) fn place(win: &Window, grab: [f64; 2]) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn place(_: &Window, _: [f64; 2]) {}
+pub(crate) fn place(win: &Window, grab: [f64; 2]) {
+    if let Some((cursor, _)) = crate::desktop_pointer::global_cursor() {
+        crate::desktop_pointer::place_at(win, cursor, point(px(grab[0] as f32), px(grab[1] as f32)));
+    }
+}
 
 /// Order a window in or out without closing it or changing the key window.
 #[cfg(target_os = "macos")]
@@ -777,7 +506,9 @@ pub(crate) fn set_shown(win: &Window, shown: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn set_shown(_: &Window, _: bool) {}
+pub(crate) fn set_shown(win: &Window, shown: bool) {
+    crate::desktop_pointer::set_shown(win, shown);
+}
 
 /// While it follows a drag, a window lets the pointer through to the
 /// window it covers and stays out of the Window menu.
@@ -789,12 +520,13 @@ pub(crate) fn pass_pointer(win: &Window, through: bool) {
     }
 }
 
+/// The pressed button keeps the pointer with the source window there.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn pass_pointer(_: &Window, _: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{dragged_shape, fit_group, group_wires, rgb, thumbnail};
+    use super::{dragged_shape, fit_group, fitted};
 
     /// Hovering Sessions shows another session, which lacks
     /// the dragged tab; its preview keeps the carried panes instead of none.
@@ -851,126 +583,33 @@ mod tests {
         assert_ne!(native.generation, pending);
     }
 
-    #[test]
-    fn group_wires_connect_right_to_left_edges_with_muted_color() {
-        let placed = [("t1", [40., 100., 200., 120.]), ("t2", [300., 140., 200., 120.])];
-        let edges = vec![
-            ("t1".into(), "t2".into(), false),
-            ("t2".into(), "t1".into(), true),
-            ("t1".into(), "t9".into(), false),
-        ];
-        let wires = group_wires(&placed, &edges);
-        assert_eq!(wires.len(), 2);
-        assert_eq!(wires[0], ([240., 160.], [300., 200.], rgb(0x80bdff)));
-        assert_eq!(wires[1], ([500., 200.], [40., 160.], rgb(0x89939f)));
+    /// Where a pane shows below the header: [x, y, width, height].
+    fn shown([x, y, w, h]: [f32; 4], area: [f32; 4], (scale, ox, oy): (f32, f32, f32)) -> [f32; 4] {
+        [ox + (x - area[0]) * scale, oy + (y - area[1]) * scale, w * scale, h * scale]
     }
 
     #[test]
     fn a_group_is_fitted_and_centred_in_the_window() {
         // Two 400 x 300 panes side by side in a 1080 x 760 window, 42 pt header.
-        let placed = fit_group(&[[100., 100., 400., 300.], [500., 100., 400., 300.]], [1080., 760.], 42.);
-        assert_eq!(placed, [[40., 150.5, 500., 375.], [540., 150.5, 500., 375.]]);
+        let (area, panes) = ([0., 34., 1280., 640.], [[100., 100., 400., 300.], [500., 100., 400., 300.]]);
+        let projection = fit_group(&panes, area, [1080., 760.], 42.);
+        assert_eq!(panes.map(|pane| shown(pane, area, projection)), [[40., 150.5, 500., 375.], [540., 150.5, 500., 375.]]);
     }
 
     #[test]
-    fn the_thumbnail_fits_the_main_area() {
-        let (size, panes) = thumbnail([0., 34., 1280., 640.], [320., 200.], &[[0., 34., 640., 640.], [640., 354., 640., 320.]]);
-        assert_eq!(size, [320., 160.]);
-        assert_eq!(panes, [[0., 0., 160., 160.], [160., 80., 160., 80.]]);
-        let (size, _) = thumbnail([0., 0., 400., 800.], [320., 200.], &[]);
-        assert_eq!(size, [100., 200.]);
+    fn a_tab_is_fitted_from_its_main_area() {
+        let area = [0., 34., 1280., 640.];
+        let at = |pane| shown(pane, area, fitted(Vec::new(), area, [320., 200.]).projection);
+        assert_eq!(at([0., 34., 640., 640.]), [0., 20., 160., 160.]);
+        assert_eq!(at([640., 354., 640., 320.]), [160., 100., 160., 80.]);
+        let tall = fitted(Vec::new(), [0., 0., 400., 800.], [320., 200.]);
+        assert_eq!(tall.projection, (0.25, 110., 0.));
     }
 
-    /// A terminal frame captured into `PreviewContent::Terminal` via
-    /// `held_frame` remains intact after the source terminal clears or its
-    /// live subscription is removed.
+    /// The source window draws the panes below its own tab bar, so the
+    /// preview's one-tab header must be as tall.
     #[test]
-    fn retained_terminal_frame_survives_source_clear_and_removal() {
-        use super::{PreviewContent, PreviewPane, pane_drag::held_frame};
-        use graffitty_protocol::{Cell, Frame};
-        use std::{collections::BTreeMap, rc::Rc};
-
-        let make_frame = |text: &str| {
-            Rc::new(Frame {
-                columns: 80,
-                rows: 24,
-                foreground: "#ffffff".into(),
-                background: "#000000".into(),
-                title: String::new(),
-                exited: false,
-                font_size: 18,
-                cursor: vec![0, 0],
-                cursor_color: None,
-                cursor_style: 0,
-                input_modes: Vec::new(),
-                kitty_keys: 0,
-                lines: vec![vec![Cell(0, 1, text.into(), "#d8a0ff".into(), "#000000".into(), 0)]],
-            })
-        };
-
-        let mut frames = BTreeMap::from([(1_u64, make_frame("RETAINED HANDOFF TEXT 0123456789"))]);
-        let mut previews = BTreeMap::new();
-        let captured = held_frame(&frames, &previews, None, 1).expect("live terminal frame");
-        let pane = PreviewPane {
-            rect: [0., 0., 640., 400.],
-            title: "t1".into(),
-            content: PreviewContent::Terminal {
-                frame: captured.clone(),
-                graphics: None,
-                decorations: None,
-                cell: [9., 18.],
-                shift_rows: 0.,
-                insets: [0.; 4],
-                baseline: None,
-                thickness: 1.,
-                focused: true,
-            },
-        };
-
-        // Clearing the source terminal and destroying its live entry cannot mutate the preview snapshot.
-        frames.insert(1, make_frame(""));
-        frames.remove(&1);
-        previews.clear();
-        match &pane.content {
-            PreviewContent::Terminal { frame, .. } => {
-                assert_eq!(frame.lines[0][0].2, "RETAINED HANDOFF TEXT 0123456789");
-            }
-            _ => panic!("expected terminal preview content"),
-        }
-
-        // Fallback precedence preserves retained frames across previews and carried drag state,
-        // while live frames take precedence over both previews and carried drag state.
-        assert_eq!(
-            held_frame(&frames, &previews, Some(&captured), 1).unwrap().lines[0][0].2,
-            "RETAINED HANDOFF TEXT 0123456789"
-        );
-        previews.insert(1, make_frame("PREVIEW SNAPSHOT"));
-        assert_eq!(
-            held_frame(&frames, &previews, Some(&captured), 1).unwrap().lines[0][0].2,
-            "PREVIEW SNAPSHOT"
-        );
-        frames.insert(1, make_frame("LIVE FRAME"));
-        assert_eq!(
-            held_frame(&frames, &previews, Some(&captured), 1).unwrap().lines[0][0].2,
-            "LIVE FRAME"
-        );
-    }
-
-    /// Header clearance: the preview header strip reserves `CHIP_ORIGIN[1] +
-    /// CHIP` above both fitted workspace and connected-group panes.
-    #[test]
-    fn preview_header_strip_stays_above_fitted_workspace_and_group_panes() {
-        use super::{CHIP, CHIP_ORIGIN, MINIMUM, fit_group_scaled};
-
-        // Header strip reserves CHIP_ORIGIN[1] + CHIP above the workspace body.
-        let header_h = CHIP_ORIGIN[1] + CHIP;
-        assert!(header_h > CHIP);
-        let workspace = [MINIMUM[0], MINIMUM[1] - header_h];
-        let (fitted, panes) = thumbnail([0., 0., 1280., 800.], workspace, &[[0., 0., 1280., 800.]]);
-        assert!(fitted[0] <= workspace[0] + 1e-3 && fitted[1] <= workspace[1] + 1e-3);
-        assert!(panes[0][1] >= 0. && panes[0][1] + panes[0][3] <= workspace[1] + 1e-3);
-
-        let (scale, placed) = fit_group_scaled(&[[0., 0., 400., 300.]], MINIMUM, header_h);
-        assert!(scale > 0. && placed[0][1] >= 0. && placed[0][1] + placed[0][3] <= workspace[1] + 1e-3);
+    fn the_preview_header_is_as_tall_as_the_tab_bar() {
+        assert_eq!(super::CHIP_ORIGIN[1] + super::CHIP, if cfg!(windows) { 40. } else { 42. });
     }
 }

@@ -96,6 +96,15 @@ the held frame follows it at one scale and fades out, so glyphs never stretch. T
 shared form lives in
 `crates/protocol/src/layout.rs`.
 
+A pane dragged over another window, or outside every window, is drawn there by
+the window it comes from (`frontends/gpui/src/pane_carry.rs`). It uses the
+workspace's own graph, header, status strip and Chromium code at the other
+window's projection. Carried panes take no pointer input. The source window
+leaves them out, with their wires, links, strips and outline
+(`Desktop::carried_out`), and keeps their Chromium streams running. The other
+window redraws when the source window changes. At the drop the floating preview keeps
+each pane's last content until the new window draws it.
+
 Clients never get a half-drawn frame from a program that uses synchronized
 output (DEC mode 2026, e.g. Claude Code). While a block is open, the server
 sends a terminal's scene only up to the revision before the block; the block

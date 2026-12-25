@@ -255,6 +255,32 @@ class ServerCheckpoints(unittest.TestCase):
                 self.assertEqual(len(history), 2)
                 self.assertTrue(Path(manual["path"]).exists())
 
+    def test_the_cli_saves_and_restores_chosen_sessions_under_a_name(self):
+        with tempfile.TemporaryDirectory(prefix="gr-checkpoint-") as tmp:
+            root = Path(tmp).resolve()
+            env = self.environment(root)
+            with PrivateServer(env, root, "/bin/sh"):
+                for name in ("api", "docs", "scratch"):
+                    self.cli(env, "session", "new", "-d", "-s", name, "-c", str(root))
+                refused = subprocess.run([CLI, "checkpoint", "save", "--session", "missing"], env=env,
+                                         capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("Unknown session: missing", refused.stderr)
+                self.assertEqual(json.loads(self.cli(env, "checkpoint", "list")), [])
+
+                self.cli(env, "checkpoint", "save", "--name", "Release", "--session", "api", "--session", "docs")
+                entry, = json.loads(self.cli(env, "checkpoint", "list"))
+                self.assertEqual((entry["name"], entry["windows"]), ("Release", 2))
+                preview = json.loads(self.cli(env, "checkpoint", "restore", "--preview"))
+                self.assertEqual((preview["name"], [s["name"] for s in preview["sessions"]]), ("Release", ["api", "docs"]))
+
+                before = json.loads(self.cli(env, "session", "list", "--json"))
+                restored = json.loads(self.cli(env, "checkpoint", "restore", "--session", "docs"))
+                self.assertEqual(len(restored["sessions"]), 1, restored)
+                after = json.loads(self.cli(env, "session", "list", "--json"))
+                rows = lambda listed: listed["sessions"] if isinstance(listed, dict) else listed
+                self.assertEqual(len(rows(after)), len(rows(before)) + 1)
+
     @unittest.skipUnless(sys.platform == "darwin", "the Chromium host is built for macOS")
     def test_chromium_is_saved_as_its_pages_and_profile(self):
         with tempfile.TemporaryDirectory(prefix="gr-checkpoint-chromium-") as tmp:

@@ -2653,8 +2653,15 @@ mod rounded_rect_tests {
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
+    // Only our own frame is rounded; the system draws the other's.
+    let radius = if state.decorations == WindowDecorations::Client {
+        f32::from(state.client_corner_radii.top_left) * state.scale
+    } else {
+        0.
+    };
     if let Some(renderer) = &mut state.renderer {
         renderer.update_transparency(!opaque);
+        renderer.set_corner_radius(radius);
     }
 
     let area = inset_by_tiling(

@@ -2,6 +2,7 @@
 pub mod scenery;
 pub mod landscape;
 pub mod scenery_motion;
+pub mod settings;
 pub mod slots;
 pub mod visibility;
 pub mod weather;

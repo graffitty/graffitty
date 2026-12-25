@@ -966,7 +966,7 @@ mod tests {
         assert!(parse(r#"{"version": 1, "shell": "sh", "steps": [{"type": "wait", "ms": 1}]}"#).is_err());
         assert!(parse(r#"{"version": 1, "steps": [{"type": "exec", "cmd": "ls"}]}"#).is_err());
         assert!(parse(r#"{"version":1,"steps":[{"type":"type","text":"hello\r"}]}"#).is_err());
-        for forbidden in ["ClosePane", "CloseTab", "SendText", "NewWindow", "CloseWindow", "CloseSession", "SaveCheckpoint", "OpenPanel", "NewChromium", "Paste", "Copy"] {
+        for forbidden in ["ClosePane", "CloseTab", "SendText", "NewWindow", "CloseWindow", "CloseSession", "Checkpoints", "OpenPanel", "NewChromium", "Paste", "Copy"] {
             let raw = format!(r#"{{"version": 1, "steps": [{{"type": "action", "action": "{forbidden}"}}]}}"#);
             assert!(parse(&raw).is_err(), "accepted disallowed action {forbidden}");
         }

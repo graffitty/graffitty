@@ -44,6 +44,8 @@ impl Desktop {
                 if name.is_empty() {
                     // Empty name warns in Messages.
                     self.messages.warn("OpenPanel needs a mod name".into());
+                } else if name == "status-line" && self.settings.mods.get(name).is_some_and(|m| m.enabled != Some(false)) {
+                    self.toggle_status_line(cx);
                 } else if let Some(index) = self.docks.panel_id(name) {
                     self.toggle_panel(index, cx);
                 } else {

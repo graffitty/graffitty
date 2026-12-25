@@ -1,0 +1,6 @@
+name = "panel-zoom"
+instructions = "panel-zoom.md"
+goal = "The font size keys resize the status line, panel, bar or overlay under the pointer, and the sizes and a closed status line survive a restart."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 300

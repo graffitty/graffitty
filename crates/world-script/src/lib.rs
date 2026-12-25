@@ -13,7 +13,7 @@
 //!   `os`) runs to completion; only Lua instructions are counted.
 //! - The memory limit counts garbage. LuaJIT has no emergency collection, so
 //!   a world whose live data nears half the limit can fail on churn.
-use graffitty_world_core::{Command, Frame};
+use graffitty_world_core::{Command, Frame, settings::{Value as Setting, Values}};
 use mlua::{Error, Function, HookTriggers, Lua, LuaSerdeExt, Result, Table, VmState, chunk::ChunkMode};
 use std::sync::{
     Arc,
@@ -31,6 +31,8 @@ pub struct Device {
     pub viewport: Option<[u32; 2]>,
     pub display: Option<[u32; 2]>,
     pub scale: Option<f32>,
+    /// The world's declared settings, read as `world.settings`.
+    pub settings: Values,
 }
 
 impl Device {
@@ -232,6 +234,28 @@ fn config_json(
     }
 }
 
+/// Writes `fog.density` as `settings.fog.density`.
+fn store_setting(lua: &Lua, settings: &Table, key: &str, value: &Setting) -> Result<()> {
+    let mut table = settings.clone();
+    let (groups, name) = key.rsplit_once('.').unwrap_or(("", key));
+    for group in groups.split('.').filter(|group| !group.is_empty()) {
+        table = match table.raw_get::<mlua::Value>(group)? {
+            mlua::Value::Table(inner) => inner,
+            _ => {
+                let inner = lua.create_table()?;
+                table.raw_set(group, &inner)?;
+                inner
+            }
+        };
+    }
+    match value {
+        Setting::Boolean(value) => table.raw_set(name, *value),
+        Setting::Integer(value) => table.raw_set(name, *value),
+        Setting::Number(value) => table.raw_set(name, *value),
+        Setting::String(value) => table.raw_set(name, value.as_str()),
+    }
+}
+
 enum SourceFiles<'a> {
     Folder(&'a std::path::Path),
     Embedded(fn(&str) -> Option<Vec<u8>>),
@@ -243,6 +267,13 @@ pub struct WorldScript {
     tick: Function,
     budget: Arc<Budget>,
     limits: Limits,
+    /// Where the script's globals live.
+    env: Table,
+    /// `world.settings`, kept in place so a script can hold on to it.
+    settings: Table,
+    values: Values,
+    /// Values for the next tick.
+    chosen: Option<Values>,
 }
 
 impl WorldScript {
@@ -323,6 +354,11 @@ impl WorldScript {
             lua.globals()
         };
         profile.install(&lua, &env)?;
+        let settings = lua.create_table()?;
+        for (key, value) in &profile.settings {
+            store_setting(&lua, &settings, key, value)?;
+        }
+        env.raw_get::<Table>("world")?.raw_set("settings", &settings)?;
         match &root {
             Some(SourceFiles::Folder(path)) => world_files::install(&lua, &env, path)?,
             Some(SourceFiles::Embedded(read)) => world_files::embedded(&lua, &env, *read)?,
@@ -357,14 +393,38 @@ impl WorldScript {
         {
             return Err(Error::runtime("world.configure terminal must be '2d' or '3d'"));
         }
-        Ok(Self { lua, tick, budget, limits, config })
+        Ok(Self { lua, tick, budget, limits, config, env, settings, values: profile.settings.clone(), chosen: None })
+    }
+
+    /// Changes `world.settings` at the next tick. Returns whether one is needed.
+    pub fn set_settings(&mut self, values: &Values) -> bool {
+        self.chosen = (*values != self.values).then(|| values.clone());
+        self.chosen.is_some()
+    }
+
+    /// Stores every changed value, then calls `settings_changed(key)` for each.
+    fn apply_settings(&mut self) -> Result<()> {
+        let Some(chosen) = self.chosen.take() else { return Ok(()) };
+        let changed: Vec<_> = chosen.iter().filter(|(key, value)| self.values.get(*key) != Some(value)).collect();
+        for (key, value) in &changed {
+            store_setting(&self.lua, &self.settings, key, value)?;
+        }
+        let changed: Vec<_> = changed.into_iter().map(|(key, _)| key.clone()).collect();
+        // Before the callback, which may fail: the table already holds them.
+        self.values = chosen;
+        if let Some(callback) = self.env.get::<Option<Function>>("settings_changed")? {
+            for key in changed {
+                callback.call::<()>(key)?;
+            }
+        }
+        Ok(())
     }
 
     /// Lua tables cross directly into the shared command schema. Each call
     /// gets a fresh update budget; a call that spends it fails alone.
     pub fn tick(&mut self, frame: &Frame) -> Result<Vec<Command>> {
         self.budget.start(true, self.limits.update_instructions);
-        let result = self.lua.to_value(frame).and_then(|frame| {
+        let result = self.apply_settings().and_then(|()| self.lua.to_value(frame)).and_then(|frame| {
             let commands: Table = self.tick.call(frame)?;
             self.lua.from_value(mlua::Value::Table(commands))
         });
@@ -421,6 +481,56 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn declared_settings_are_read_at_startup_and_change_live() -> Result<()> {
+        let values = |density: f64, time: &str| Values::from([
+            ("fog.density".into(), Setting::Number(density)),
+            ("fog.near".into(), Setting::Integer(3)),
+            ("time".into(), Setting::String(time.into())),
+        ]);
+        let source = r#"
+            local settings = world.settings
+            assert(settings.fog.density == 0.25 and settings.fog.near == 3 and settings.time == "day")
+            world.configure({terminal = settings.time == "day" and "2d" or "3d"})
+            local calls = {}
+            function settings_changed(key)
+                calls[#calls + 1] = key .. "=" .. tostring(settings.fog.density) .. settings.time
+            end
+            function update(frame, scene)
+                scene:load(table.concat(calls, ","), "a.glb")
+            end
+        "#;
+        let mut script = WorldScript::from_imported_source(source, std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            &Device { settings: values(0.25, "day"), ..Device::default() })?;
+        assert_eq!(script.config().unwrap()["terminal"], "2d");
+        let mut calls = |values: Values, changed: bool| -> Result<String> {
+            assert_eq!(script.set_settings(&values), changed);
+            match script.tick(&Frame::default())?.remove(0) {
+                Command::Load { id, .. } => Ok(id),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(calls(values(0.25, "day"), false)?, "");
+        assert_eq!(calls(values(0.5, "night"), true)?, "fog.density=0.5night,time=0.5night");
+        assert_eq!(calls(values(0.5, "night"), false)?, "fog.density=0.5night,time=0.5night");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failing_or_endless_settings_callback_fails_the_frame() -> Result<()> {
+        for body in ["error('bad setting')", "while true do end"] {
+            let source = format!("function settings_changed() {body} end\nfunction update() end");
+            let mut script = import(&source)?;
+            script.tick(&Frame::default())?;
+            assert!(script.set_settings(&Values::from([("on".into(), Setting::Boolean(true))])));
+            assert!(script.tick(&Frame::default()).is_err(), "{body}");
+        }
+        // Without a callback the values still change.
+        let mut script = import("function update() assert(world.settings.on == nil or world.settings.on == true) end")?;
+        script.set_settings(&Values::from([("on".into(), Setting::Boolean(true))]));
+        script.tick(&Frame::default()).map(drop)
+    }
+
     fn import(source: &str) -> Result<WorldScript> {
         WorldScript::from_imported_source(source, std::path::Path::new(env!("CARGO_MANIFEST_DIR")), &Device::default())
     }
@@ -444,6 +554,7 @@ mod tests {
             let profile = Device {
                 mobile, tablet: Some(true), model: Some("Sample".into()),
                 viewport: Some([800, 1200]), display: Some([1600, 1200]), scale: Some(2.),
+                settings: Values::new(),
             };
             for mut script in [
                 WorldScript::from_imported_source(source, root, &profile)?,

@@ -1,0 +1,6 @@
+name = "connect-all"
+instructions = "connect-all.md"
+goal = "Connect all signs in to every saved server in one window."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

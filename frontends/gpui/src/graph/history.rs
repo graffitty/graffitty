@@ -1,4 +1,6 @@
 use super::*;
+use crate::rename::DeskText;
+use crate::text_box::{self, TextBox, TextHost};
 use graffitty_client_core::graph_inspector::Inspector;
 
 /// GraphQueueInspector's colours over DialogTheme. The standalone window has
@@ -354,7 +356,7 @@ fn accepts(command: &str, text: &str) -> bool {
 
 struct Field {
     command: &'static str,
-    edit: crate::address_field::Field,
+    edit: TextBox,
 }
 
 impl Desktop {
@@ -607,8 +609,8 @@ impl Desktop {
     }
 
     pub(crate) fn edit_history_field(&mut self, command: &'static str, value: String) {
-        let mut edit = crate::address_field::Field::new(value);
-        edit.anchor = 0;
+        let mut edit = TextBox::default();
+        edit.swap(value);
         self.graph.history.field = Some(Field { command, edit });
     }
 
@@ -621,6 +623,9 @@ impl Desktop {
         if !history_key_allows_action(&k.key, action) {
             return Ok(());
         }
+        if self.graph.history.field.as_mut().is_some_and(|f| f.edit.close_menu()) {
+            return Ok(());
+        }
         if k.key == "escape" {
             if self.graph.history.choice.take().is_some()
                 || self.graph.history.confirm_pause.take().is_some()
@@ -631,65 +636,21 @@ impl Desktop {
             self.close_history();
             return Ok(());
         }
-        if self.graph.history.has_overlay() || self.graph.history.request.is_some() {
+        if self.queue_box_busy() {
             return Ok(());
         }
         let Some(f) = &mut self.graph.history.field else {
             return Ok(());
         };
-        let primary = if cfg!(target_os = "macos") {
-            k.modifiers.platform
-        } else {
-            k.modifiers.control
-        };
-        let before = f.edit.clone();
-        match k.key.as_str() {
-            "enter" => {
-                let command = if f.command == "limit" {
-                    "apply"
-                } else {
-                    "stop-apply"
-                };
-                if let Err(error) = self.history_command(command, "") {
-                    self.record_history_command_error(command, &error);
-                }
-                return Ok(());
+        if k.key == "enter" {
+            let command = if f.command == "limit" { "apply" } else { "stop-apply" };
+            if let Err(error) = self.history_command(command, "") {
+                self.record_history_command_error(command, &error);
             }
-            "a" if primary => {
-                f.edit.select_all();
-                return Ok(());
-            }
-            "c" if primary => {
-                let text = f.edit.selected_text();
-                if !text.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                }
-                return Ok(());
-            }
-            "x" if primary => {
-                let text = f.edit.selected_text();
-                if text.is_empty() {
-                    return Ok(());
-                }
-                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                f.edit.insert("");
-            }
-            "left" | "right" | "home" | "end" => {
-                f.edit.move_caret(&k.key, false, k.modifiers.shift);
-                return Ok(());
-            }
-            "backspace" => f.edit.delete(false),
-            "delete" => f.edit.delete(true),
-            "v" if primary => f.edit.insert(&cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()),
-            _ if !primary && !k.modifiers.alt => {
-                let text = k.key_char.clone().unwrap_or_else(|| if k.key.len() == 1 { k.key.clone() } else { String::new() });
-                if text.is_empty() {
-                    return Ok(());
-                }
-                f.edit.insert(&text);
-            }
-            _ => return Ok(()),
+            return Ok(());
         }
+        let before = f.edit.clone();
+        f.edit.key(k, false, cx);
         let command = f.command;
         if let Err(error) = self.history_edited(before) {
             self.record_history_command_error(command, &error);
@@ -700,9 +661,10 @@ impl Desktop {
     /// The field after an edit: printable ASCII up to 19 characters (the
     /// limit) or 64 (stop fields), else the edit is undone. A changed value
     /// goes to the inspector once nothing is being composed.
-    fn history_edited(&mut self, before: crate::address_field::Field) -> Result<()> {
+    fn history_edited(&mut self, before: TextBox) -> Result<()> {
+        let busy = self.queue_box_busy();
         let Some(f) = &mut self.graph.history.field else { return Ok(()) };
-        if !accepts(f.command, &f.edit.text) {
+        if busy || !accepts(f.command, &f.edit.text) {
             f.edit = before;
             return Ok(());
         }
@@ -713,6 +675,30 @@ impl Desktop {
         self.history_command(command, &value)
     }
 
+    /// A request or a question on top: the fields wait, menus included.
+    pub(crate) fn queue_box_busy(&self) -> bool {
+        self.graph.history.has_overlay() || self.graph.history.request.is_some()
+    }
+
+    pub(crate) fn queue_box(&mut self, command: &str) -> Option<&mut TextBox> {
+        self.graph.history.field.as_mut().filter(|f| f.command == command).map(|f| &mut f.edit)
+    }
+
+    /// A press on a field: it is edited from `value` unless it already is.
+    pub(crate) fn focus_queue_box(&mut self, command: &'static str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.queue_box(command).is_none() {
+            self.edit_history_field(command, value.to_owned());
+        }
+        self.history_field_focus(cx).focus(window, cx);
+    }
+
+    pub(crate) fn queue_box_edited(&mut self, before: TextBox) {
+        let Some(command) = self.graph.history.field.as_ref().map(|f| f.command) else { return };
+        if let Err(error) = self.history_edited(before) {
+            self.record_history_command_error(command, &error);
+        }
+    }
+
     /// The focused Queue Inspector field while it owns typing: input
     /// methods and phone keyboards compose into it.
     pub(crate) fn history_ime(&self) -> Option<&crate::address_field::Field> {
@@ -721,11 +707,25 @@ impl Desktop {
             && !self.tab_menu.open
             && !self.graph.history.has_overlay()
             && self.graph.history.request.is_none();
-        self.graph.history.field.as_ref().filter(|_| free && self.history_open()).map(|f| &f.edit)
+        self.graph.history.field.as_ref().filter(|_| free && self.history_open()).map(|f| f.edit.field())
+    }
+
+    /// Each field is its own to a phone's keyboard, which keeps its type
+    /// while the field stays the same.
+    pub(crate) fn history_ime_id(&self) -> String {
+        format!("graph-history-{}", self.graph.history.field.as_ref().map_or("", |field| field.command))
+    }
+
+    /// The queue limit takes digits only.
+    pub(crate) fn history_ime_kind(&self) -> gpui::TextInputKind {
+        match &self.graph.history.field {
+            Some(field) if field.command == "limit" => gpui::TextInputKind::Number,
+            _ => gpui::TextInputKind::Text,
+        }
     }
 
     /// Edits the focused field for the input method.
-    pub(crate) fn history_ime_edit(&mut self, edit: impl FnOnce(&mut crate::address_field::Field), cx: &mut Context<Self>) {
+    pub(crate) fn history_ime_edit(&mut self, edit: impl FnOnce(&mut TextBox), cx: &mut Context<Self>) {
         let Some(f) = &mut self.graph.history.field else { return };
         let command = f.command;
         let before = f.edit.clone();
@@ -846,18 +846,16 @@ impl Desktop {
             .as_ref()
             .filter(|f| f.command == command);
         let value = field.map_or(value, |f| f.edit.text.as_str()).to_owned();
-        let mut text = value.clone();
-        if let Some(f) = field
-            && f.edit.caret == f.edit.anchor
-        {
-            text.insert(f.edit.caret, '│');
-        }
-        let placeholder = (value.is_empty() && !placeholder.is_empty()).then(|| self.label(placeholder));
+        let hint = (!placeholder.is_empty()).then(|| self.label(placeholder));
+        let (text, hit) = text_box::line(&value, hint, field.map(|f| (&f.edit, f.edit.field())));
+        // The box is as wide as its text, up to a limit's 19 digits.
+        let text = div().relative().child(div().invisible().whitespace_nowrap().child(format!("{value}\u{200b}"))).child(text.absolute().inset_0());
         let focus = self.history_field_focus(cx);
-        let click_focus = focus.clone();
         let entity = cx.entity();
         let active = field.is_some();
-        div()
+        let target = DeskText::Queue(command, value);
+        let tapped = target.clone();
+        let element = div()
             .id(command)
             .relative()
             .min_w(px(min_width))
@@ -866,11 +864,7 @@ impl Desktop {
             .rounded_sm()
             .border_1()
             .border_color(rgb(if active { 0xeed18a } else { 0x485467 }))
-            .when(field.is_some_and(|f| f.edit.caret != f.edit.anchor), |d| {
-                d.bg(rgb(0x485467))
-            })
             .child(text)
-            .when_some(placeholder, |d, hint| d.child(div().text_color(rgb(0x7f8794)).child(hint)))
             .when(active, |d| {
                 d.child(
                     canvas(|_, _, _| (), move |bounds, _, window, cx| {
@@ -880,15 +874,14 @@ impl Desktop {
                     .inset_0(),
                 )
             })
-            .cursor_text()
-            .on_click(cx.listener(move |ui, _, w, cx| {
-                ui.edit_history_field(command, value.clone());
-                click_focus.focus(w, cx);
-                // GraphQueueInspector's LineEdit raises a phone's keyboard.
-                #[cfg(any(target_os = "ios", target_os = "android"))]
+            .cursor_text();
+        text_box::mouse(element, target, field.map(|f| &f.edit), false, hit, cx)
+            // GraphQueueInspector's LineEdit raises a phone's keyboard.
+            .when(cfg!(any(target_os = "ios", target_os = "android")), |d| d.on_click(cx.listener(move |ui, _, w, cx| {
+                ui.focus_text(&tapped, w, cx);
                 w.set_soft_keyboard_visible(true);
                 cx.notify();
-            }))
+            })))
     }
 
     fn history_delete_rows(&mut self, ids: &[String]) -> Result<()> {
@@ -1924,7 +1917,7 @@ mod tests {
         let mut h = History::default();
         assert!(!h.has_overlay());
 
-        h.field = Some(Field { command: "limit", edit: crate::address_field::Field::new("10".into()) });
+        h.field = Some(Field { command: "limit", edit: crate::text_box::TextBox::new("10".into()) });
         h.inspector.inspect("t1/send>t2/in".into());
         h.graph = serde_json::json!({"edges":[{"from":"t1","from_port":"send","to":"t2","to_port":"in","created_revision":4}]});
         h.inspector.checked.insert("e1".into());
@@ -1934,7 +1927,7 @@ mod tests {
         h.confirm_delete = None;
         assert!(!h.has_overlay());
 
-        h.field = Some(Field { command: "stop-duration", edit: crate::address_field::Field::new("5".into()) });
+        h.field = Some(Field { command: "stop-duration", edit: crate::text_box::TextBox::new("5".into()) });
         h.open_confirm_pause(graffitty_protocol::graph::Edge::default(), 2, 4);
         assert!(h.field.is_none());
         assert!(h.has_overlay());

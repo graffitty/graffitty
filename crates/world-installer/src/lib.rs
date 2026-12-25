@@ -58,13 +58,13 @@ pub const CATALOG: &[Entry] = &[Entry {
     download_bytes: 0,
 }];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Prepared {
     Installed(String),
     Preview(Preview),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub release: Release,
     pub thumbnail: Option<Vec<u8>>,

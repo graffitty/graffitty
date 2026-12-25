@@ -730,6 +730,11 @@ pub(super) fn popup_key(ui: &mut Desktop, key: &str, press: bool, down: bool, wi
     let here = window.window_handle().window_id();
     let open = ui.popup_menus.borrow().top_in_window(here);
     let Some((id, close)) = open else { return false };
+    // The pill over a text being edited leaves the keyboard to that text.
+    if id == crate::touch_field::PILL && key != "escape" {
+        ui.close_draft_menu();
+        return false;
+    }
     match key {
         "escape" => {
             let Some(close) = close else { return false };

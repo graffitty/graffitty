@@ -1,0 +1,4 @@
+name = "android-checkpoint-dialog"
+goal = "Save a named checkpoint from the phone, look at it with fingers in both orientations and restore it."
+instructions = "android-checkpoint-dialog.md"
+runtime = "android"

@@ -1,0 +1,6 @@
+name = "custom-pane-mods"
+instructions = "custom-pane-mods.md"
+goal = "A user's pane mod takes clicks and knows its pane, and a user's pane header draws the title and reads live data."
+verify = "state"
+tool_budget = 60
+turn_timeout_seconds = 240

@@ -28,8 +28,7 @@ def play(t):
 
     def sends(method, expected, shows, label, **params):
         """The server types into the program; the program itself draws nothing."""
-        t.settle(30)
-        rest, since, pictures = t.capture(), len(tty.received), []
+        rest, since, pictures = t.still(region), len(tty.received), []
         done = graph.ask(pane, method, {"interval_ms": 0, **params})
         until = time.monotonic() + 1
         while time.monotonic() < until:

@@ -76,6 +76,7 @@ def play(t):
     lift(incoming)
     t.move(t.find(f"tab-slot-{tab}").at(), seconds=.6)
     t.wait(lambda: t.state()["tab"] == tab, "Holding over the first tab opens it", 3)
+    t.wait(lambda: (t.state()["view"] or {}).get("tab") == tab, "It is painted", quiet=True)
     box = t.state()["rects"][f"t{second}"]
     t.move(t.on_sheet(box[0] + box[2] * .5, box[1] + box[3] - 40), seconds=.6)
     lower = [box[0], box[1] + (box[3] + 8) / 2, box[2], (box[3] - 8) / 2]

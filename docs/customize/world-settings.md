@@ -13,6 +13,7 @@ Choose the table for your world:
 | Bistro (separate download) | `[worlds.bistro]` |
 
 - A world's `terminal` subtable overrides global `[terminal]` appearance.
+- A downloaded or personal world can add its own settings; see that world's documentation.
 - Worlds validate their own settings; `--check-config` does not check these tables.
 - See [Author a world in Lua](../developers/worlds-and-plugins/authoring-a-world.md).
 

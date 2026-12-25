@@ -2,6 +2,9 @@
 //! floating panel's title drag previews and docks as on macOS. Wayland
 //! exposes neither: the system moves the window.
 //!
+//! A tab's window follows a drag, and a floating panel hides with the docks
+//! and stays above its workspace window, through the same calls.
+//!
 //! Desktop positions are device pixels, carried in [`Pixels`].
 #![cfg_attr(not(any(windows, target_os = "linux", target_os = "freebsd")), allow(dead_code))]
 use gpui::{Pixels, Point, Window};
@@ -9,6 +12,17 @@ use gpui::{Pixels, Point, Window};
 /// The pointer in desktop pixels, and whether the left button is down.
 pub(crate) fn global_cursor() -> Option<(Point<Pixels>, bool)> {
     platform::cursor().map(|([x, y], pressed)| (gpui::point(gpui::px(x as f32), gpui::px(y as f32)), pressed))
+}
+
+/// The hidden test desktop has no pointer: `at` of `win` stands in for it.
+/// `down` is None while no button changes.
+#[cfg(all(windows, feature = "e2e"))]
+pub(crate) fn pretend(win: &Window, at: Point<Pixels>, down: Option<bool>) {
+    let Some([x, y]) = platform::content_origin(win) else { return };
+    let scale = win.scale_factor();
+    let mut pointer = platform::PRETENDED.lock().unwrap();
+    let pressed = down.unwrap_or(pointer.is_some_and(|(_, pressed)| pressed));
+    *pointer = Some(([x + (f32::from(at.x) * scale).round() as i32, y + (f32::from(at.y) * scale).round() as i32], pressed));
 }
 
 /// The desktop pixel `cursor` in `win`'s logical coordinates.
@@ -27,6 +41,33 @@ pub(crate) fn place_at(win: &Window, cursor: Point<Pixels>, grab: Point<Pixels>)
     platform::move_content(win, target);
 }
 
+/// Whether the app may place its windows on the desktop, and hide one and
+/// show it again. Wayland allows neither.
+pub(crate) fn can_follow() -> bool {
+    platform::can_follow()
+}
+
+/// Shows or hides `win` without closing it or giving it the keyboard.
+pub(crate) fn set_shown(win: &Window, shown: bool) {
+    platform::set_shown(win, shown);
+}
+
+/// Keeps `child` above `owner`, hidden while that is minimized and out of
+/// the taskbar.
+pub(crate) fn set_owner(child: &Window, owner: &Window) {
+    platform::set_owner(child, owner);
+}
+
+/// Where `win`'s content starts, in desktop pixels.
+pub(crate) fn origin(win: &Window) -> Option<[i32; 2]> {
+    platform::content_origin(win)
+}
+
+/// Moves `win` so its content starts at `origin`.
+pub(crate) fn move_to(win: &Window, origin: [i32; 2]) {
+    platform::move_content(win, origin);
+}
+
 /// Where the outer frame at `frame`, whose content is at `content`, goes
 /// so its content lands on `target`.
 fn shifted(frame: [i32; 2], content: [i32; 2], target: [i32; 2]) -> [i32; 2] {
@@ -41,7 +82,10 @@ mod platform {
         Graphics::Gdi::ClientToScreen,
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
-            WindowsAndMessaging::{GetCursorPos, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos},
+            WindowsAndMessaging::{
+                GWL_EXSTYLE, GWLP_HWNDPARENT, GetCursorPos, GetWindowLongPtrW, GetWindowRect, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+                SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WS_EX_APPWINDOW,
+            },
         },
     };
 
@@ -52,7 +96,14 @@ mod platform {
         }
     }
 
+    #[cfg(feature = "e2e")]
+    pub(super) static PRETENDED: std::sync::Mutex<Option<([i32; 2], bool)>> = std::sync::Mutex::new(None);
+
     pub(super) fn cursor() -> Option<([i32; 2], bool)> {
+        #[cfg(feature = "e2e")]
+        if let Some(pointer) = *PRETENDED.lock().unwrap() {
+            return Some(pointer);
+        }
         let mut at = POINT { x: 0, y: 0 };
         // SAFETY: plain Win32 queries into a local POINT.
         unsafe {
@@ -82,6 +133,26 @@ mod platform {
             SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
+
+    pub(super) fn can_follow() -> bool {
+        true
+    }
+
+    pub(super) fn set_shown(win: &gpui::Window, shown: bool) {
+        let Some(hwnd) = hwnd(win) else { return };
+        // SAFETY: `hwnd` is live. Async: showing sends messages GPUI answers.
+        unsafe { ShowWindowAsync(hwnd, if shown { SW_SHOWNA } else { SW_HIDE }) };
+    }
+
+    pub(super) fn set_owner(child: &gpui::Window, owner: &gpui::Window) {
+        let (Some(child), Some(owner)) = (hwnd(child), hwnd(owner)) else { return };
+        // SAFETY: both windows are live and belong to this thread.
+        unsafe {
+            SetWindowLongPtrW(child, GWLP_HWNDPARENT, owner as isize);
+            let style = GetWindowLongPtrW(child, GWL_EXSTYLE);
+            SetWindowLongPtrW(child, GWL_EXSTYLE, style & !(WS_EX_APPWINDOW as isize));
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -90,8 +161,9 @@ mod platform {
     use std::sync::OnceLock;
     use x11rb::{
         connection::Connection,
-        protocol::xproto::{ConfigureWindowAux, ConnectionExt, KeyButMask},
+        protocol::xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt, EventMask, KeyButMask, PropMode, UNMAP_NOTIFY_EVENT, UnmapNotifyEvent},
         rust_connection::RustConnection,
+        wrapper::ConnectionExt as _,
     };
 
     /// A connection of our own to the X server GPUI draws on; none under
@@ -153,6 +225,45 @@ mod platform {
         let _ = conn.configure_window(window, &ConfigureWindowAux::new().x(x).y(y));
         let _ = conn.flush();
     }
+
+    pub(super) fn can_follow() -> bool {
+        x11().is_some()
+    }
+
+    pub(super) fn set_shown(win: &gpui::Window, shown: bool) {
+        let (Some((conn, root)), Some(window)) = (x11(), xid(win)) else { return };
+        if shown {
+            // A window manager may choose a new place for a window it maps.
+            let at = content_origin(win);
+            // EWMH: 0 asks not to get the keyboard when it is mapped.
+            if let Some(time) = conn.intern_atom(false, b"_NET_WM_USER_TIME").ok().and_then(|atom| atom.reply().ok()) {
+                let _ = conn.change_property32(PropMode::REPLACE, window, time.atom, AtomEnum::CARDINAL, &[0]);
+            }
+            let _ = conn.map_window(window);
+            let _ = conn.sync();
+            if let Some(at) = at {
+                move_content(win, at);
+            }
+            return;
+        }
+        // ICCCM 4.1.4: the window manager is told, also when the window was not mapped yet.
+        let gone = UnmapNotifyEvent {
+            response_type: UNMAP_NOTIFY_EVENT,
+            sequence: 0,
+            event: *root,
+            window,
+            from_configure: false,
+        };
+        let _ = conn.unmap_window(window);
+        let _ = conn.send_event(false, *root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, gone);
+        let _ = conn.flush();
+    }
+
+    pub(super) fn set_owner(child: &gpui::Window, owner: &gpui::Window) {
+        let (Some((conn, _)), Some(child), Some(owner)) = (x11(), xid(child), xid(owner)) else { return };
+        let _ = conn.change_property32(PropMode::REPLACE, child, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
+        let _ = conn.flush();
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
@@ -166,6 +277,14 @@ mod platform {
     }
 
     pub(super) fn move_content(_: &gpui::Window, _: [i32; 2]) {}
+
+    pub(super) fn can_follow() -> bool {
+        false
+    }
+
+    pub(super) fn set_shown(_: &gpui::Window, _: bool) {}
+
+    pub(super) fn set_owner(_: &gpui::Window, _: &gpui::Window) {}
 }
 
 #[cfg(test)]

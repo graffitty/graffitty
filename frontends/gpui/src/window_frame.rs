@@ -275,6 +275,16 @@ impl Desktop {
         .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_ARMED.set(false))
     }
 
+    /// Linux client frame: the renderer cuts the windowed frame's corners.
+    /// A maximized, tiled or system-drawn window stays square.
+    pub(crate) fn round_frame(&self, window: &mut Window) {
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            let radius = if mode(window) == Mode::Windowed { CORNER } else { 0. };
+            // The platform counts in points, the outline in layout pixels.
+            window.set_client_corner_radii(gpui::Corners::all(px(radius / window.logical_units_per_point())));
+        }
+    }
+
     /// Linux client frame: the 5 pt resize edges and 12 pt corners, and
     /// the opaque window's outline, while windowed.
     pub(crate) fn frame_edges(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -304,7 +314,7 @@ impl Desktop {
             div()
                 .absolute()
                 .inset_0()
-                .when(opaque, |d| d.child(div().absolute().inset_0().border(outline).border_color(rgb(OUTLINE))))
+                .when(opaque, |d| d.child(div().absolute().inset_0().rounded(px(CORNER)).border(outline).border_color(rgb(OUTLINE))))
                 .children(edges),
         )
     }

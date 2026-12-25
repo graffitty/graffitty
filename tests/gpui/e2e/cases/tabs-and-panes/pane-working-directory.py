@@ -1,5 +1,7 @@
 import os
 
+SETUP = {"client": '[effects]\nprofile = "off"\n'}  # Typing would move the camera.
+
 
 def play(t):
     alpha = t.state()["pane"]

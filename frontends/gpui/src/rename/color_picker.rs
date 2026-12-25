@@ -2,6 +2,7 @@
 //! the colour opens a picker with the saturation/value square, the hue
 //! bar and (unless the field has no alpha) the alpha bar. Picking
 //! writes `#rrggbb`, or `#rrggbbaa` when not opaque, into the field.
+//! The eyedropper takes a colour from anywhere on the screen.
 use super::*;
 use std::cell::Cell;
 
@@ -39,6 +40,34 @@ pub(super) struct Picker {
     square: Rc<Cell<Bounds<Pixels>>>,
     hue: Rc<Cell<Bounds<Pixels>>>,
     alpha_bar: Rc<Cell<Bounds<Pixels>>>,
+    eyedropper: Eyedropper,
+    /// The question whether there is an eyedropper, then its open pick.
+    /// Closing the picker drops it, and with it a late answer.
+    task: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Eyedropper {
+    /// This system has none, or has not answered yet.
+    Hidden,
+    Ready,
+    Picking,
+    Failed,
+}
+
+impl Picker {
+    fn text(&self) -> String {
+        html(hsv_to_rgb(self.hsv), self.alpha, self.edit_alpha)
+    }
+
+    /// Takes a colour from the screen. The alpha stays, unless nothing of the
+    /// colour would show.
+    fn take(&mut self, color: Rgba) {
+        self.hsv = rgb_to_hsv([color.r, color.g, color.b], self.hsv[0]);
+        if self.alpha <= 0. {
+            self.alpha = 1.;
+        }
+    }
 }
 
 /// HSV (0..=1 each) to RGB (0..=1 each).
@@ -132,14 +161,14 @@ impl Desktop {
     fn set_color_text(&mut self, target: Target, text: String) {
         let Some(field) = self.editor.as_mut() else { return };
         let slot = match (&mut field.target, target) {
-            (EditTarget::Form(form), Target::Form(index)) if form.active == index => &mut field.text,
+            (EditTarget::Form(form), Target::Form(index)) if form.active == index => &mut field.input.text,
             (EditTarget::Form(form), Target::Form(index)) => match form.rows.get_mut(index) {
                 Some(row) => &mut row.value,
                 None => return,
             },
-            (EditTarget::Effects { active, .. }, Target::Effect(key)) if *active == key => &mut field.text,
+            (EditTarget::Effects { active, .. }, Target::Effect(key)) if *active == key => &mut field.input.text,
             (EditTarget::Effects { inactive, .. }, Target::Effect(key)) => &mut inactive[key as usize],
-            (EditTarget::Bell { editing_color: true, .. }, Target::Bell) => &mut field.text,
+            (EditTarget::Bell { editing_color: true, .. }, Target::Bell) => &mut field.input.text,
             (EditTarget::Bell { other, .. }, Target::Bell) => other,
             _ => return,
         };
@@ -171,7 +200,59 @@ impl Desktop {
             square: Rc::default(),
             hue: Rc::default(),
             alpha_bar: Rc::default(),
+            eyedropper: Eyedropper::Hidden,
+            task: None,
         });
+        let available = cx.can_pick_screen_color();
+        let task = cx.spawn(async move |ui, cx| {
+            if available.await {
+                let _ = ui.update(cx, |ui, cx| {
+                    if let Some(picker) = ui.color_picker() {
+                        picker.eyedropper = Eyedropper::Ready;
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        if let Some(picker) = self.color_picker() {
+            picker.task = Some(task);
+        }
+    }
+
+    fn color_picker(&mut self) -> Option<&mut Picker> {
+        self.editor.as_mut()?.color.as_mut()
+    }
+
+    /// The eyedropper: the system picks from the screen. Cancelling keeps the
+    /// colour.
+    fn pick_from_screen(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.color_picker().filter(|picker| picker.eyedropper != Eyedropper::Picking) else { return };
+        picker.eyedropper = Eyedropper::Picking;
+        let answer = cx.pick_screen_color();
+        let task = cx.spawn(async move |ui, cx| {
+            let answer = answer.await.map_err(anyhow::Error::from).flatten();
+            let _ = ui.update(cx, |ui, cx| {
+                cx.notify();
+                let Some(picker) = ui.color_picker() else { return };
+                picker.eyedropper = Eyedropper::Ready;
+                match answer {
+                    Ok(Some(color)) => {
+                        picker.take(color);
+                        let (target, text) = (picker.target, picker.text());
+                        ui.set_color_text(target, text);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("Eyedropper: {error:#}");
+                        picker.eyedropper = Eyedropper::Failed;
+                    }
+                }
+            });
+        });
+        if let Some(picker) = self.color_picker() {
+            picker.task = Some(task);
+        }
+        cx.notify();
     }
 
     /// A press or drag at `at` on `part` picks there.
@@ -193,7 +274,7 @@ impl Desktop {
                 picker.alpha = fraction(at.x, b.origin.x, b.size.width);
             }
         }
-        let (target, text) = (picker.target, html(hsv_to_rgb(picker.hsv), picker.alpha, picker.edit_alpha));
+        let (target, text) = (picker.target, picker.text());
         self.set_color_text(target, text);
     }
 
@@ -264,7 +345,30 @@ impl Desktop {
                 .child(track(&picker.alpha_bar))
                 .on_mouse_down(MouseButton::Left, press(Part::Alpha))
         });
-        let hex = html([r, g, b], picker.alpha, picker.edit_alpha);
+        let hex = picker.text();
+        let eyedropper = (picker.eyedropper != Eyedropper::Hidden).then(|| {
+            let label = self.label("Pick a color from the screen");
+            let side = if self.touch.enabled { 44. } else { 28. } * scale;
+            div()
+                .id("color-eyedropper")
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(label.clone()))
+                .ml_auto()
+                .size(px(side))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|d| d.bg(rgb(0x3b4252)))
+                .when(picker.eyedropper == Eyedropper::Picking, |d| d.bg(rgb(0x485f84)))
+                .child(svg().path("pipette.svg").size(px(16. * scale)).text_color(rgb(0xd8dde6)))
+                .tooltip(crate::tab_bar::hint(label))
+                .on_click(cx.listener(|ui, _, _, cx| ui.pick_from_screen(cx)))
+        });
+        let failed = (picker.eyedropper == Eyedropper::Failed).then(|| {
+            div().max_w(px(alpha_w)).text_size(px(12. * scale)).text_color(rgb(0xed8796)).child(self.label("Could not pick a color"))
+        });
         let ui = cx.entity().downgrade();
         let follow = canvas(|_, _, _| (), move |_, _, window, _| {
             let motion = ui.clone();
@@ -307,8 +411,10 @@ impl Desktop {
                     .items_center()
                     .gap(px(gap))
                     .child(div().size(px(24. * scale)).rounded_sm().border_1().border_color(rgb(0x515c6c)).bg(current))
-                    .child(hex),
+                    .child(hex)
+                    .children(eyedropper),
             )
+            .children(failed)
             .child(follow.absolute().size_0());
         let close = cx.listener(|ui: &mut Self, _: &MouseDownEvent, _, cx| {
             if let Some(field) = ui.editor.as_mut() {
@@ -339,7 +445,24 @@ fn rgb_hsv(hue: f32) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{html, hsv_to_rgb, rgb_to_hsv};
+    use super::{Eyedropper, Picker, Rc, Target, html, hsv_to_rgb, rgb_to_hsv};
+    use gpui::rgb;
+
+    #[test]
+    fn a_screen_color_keeps_the_alpha_that_shows_it() {
+        let picked = |alpha, edit_alpha| {
+            let mut picker = Picker {
+                target: Target::Bell, hsv: [0.; 3], alpha, edit_alpha, at: Default::default(), drag: None,
+                square: Rc::default(), hue: Rc::default(), alpha_bar: Rc::default(), eyedropper: Eyedropper::Ready, task: None,
+            };
+            picker.take(rgb(0x9db2d6));
+            picker.text()
+        };
+        assert_eq!(picked(1., true), "#9db2d6");
+        assert_eq!(picked(128. / 255., true), "#9db2d680");
+        assert_eq!(picked(0., true), "#9db2d6", "a transparent color becomes visible");
+        assert_eq!(picked(1., false), "#9db2d6");
+    }
 
     #[test]
     fn hsv_round_trips() {

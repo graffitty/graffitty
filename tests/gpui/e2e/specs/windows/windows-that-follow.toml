@@ -1,0 +1,9 @@
+platforms = ["windows"]
+name = "windows-that-follow"
+instructions = "windows-that-follow.md"
+goal = "A floating panel belongs to its main window, and a dragged tab's window follows the pointer."
+verify = "native_window_state"
+requires_headful = true
+[[stages]]
+name = "Run the case"
+tools = []

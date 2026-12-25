@@ -43,6 +43,8 @@ The other GPUI crates are vendored next to it and patched in the root
 - **Root views:** `with_window` and `update_in` find a window's root view in
   its own window, even after another window read it while drawing. Upstream
   uses the window that drew it last.
+- **Redraws:** `Window::redraw_only_on_request` lets a window read an entity
+  while drawing without redrawing at each of its changes.
 - **Frame limit:** `RequestFrameOptions::presentation_can_wait`. An inactive
   window holds such a presentation until its frame limit allows it. macOS
   sets it for display-link and Metal frames; mobile never does.
@@ -59,6 +61,13 @@ The other GPUI crates are vendored next to it and patched in the root
   all of them sleep.
 - **Desktop:** popup native menus, `move_window_to`, checkable menu items,
   extra `OsAction`s, `on_request_quit`, `cancel_quit`, `ScrollHandle` overscroll and wheel hook.
+- **Pointers:** `CursorStyle` adds `Wait`, `Progress`, `Help` and `Move`.
+  Windows, X11 and Wayland show the system's own. macOS has no public cursor
+  for them, so `fork/gpui-macos/src/drawn_cursors.rs` draws still ones.
+- **Eyedropper:** `App::pick_screen_color` and `can_pick_screen_color`:
+  `NSColorSampler` on macOS, the Screenshot portal's `PickColor` on Linux and
+  a magnifier over a still picture of the screen on Windows
+  (`fork/gpui-windows/src/color_sampler.rs`). Mobile has none.
 - **Text scale:** the `UiTextScale` global multiplies every text element's
   font size (Linux desktop text scaling); explicit `shape_line` calls,
   such as terminal cells, keep their size.
