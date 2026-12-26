@@ -99,6 +99,10 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     static SIZENWSE: OnceLock<SafeCursor> = OnceLock::new();
     static SIZENESW: OnceLock<SafeCursor> = OnceLock::new();
     static NO: OnceLock<SafeCursor> = OnceLock::new();
+    static WAIT: OnceLock<SafeCursor> = OnceLock::new();
+    static APPSTARTING: OnceLock<SafeCursor> = OnceLock::new();
+    static HELP: OnceLock<SafeCursor> = OnceLock::new();
+    static SIZEALL: OnceLock<SafeCursor> = OnceLock::new();
     let (lock, name) = match style {
         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
@@ -114,6 +118,10 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
         CursorStyle::ResizeUpLeftDownRight => (&SIZENWSE, IDC_SIZENWSE),
         CursorStyle::ResizeUpRightDownLeft => (&SIZENESW, IDC_SIZENESW),
         CursorStyle::OperationNotAllowed => (&NO, IDC_NO),
+        CursorStyle::Wait => (&WAIT, IDC_WAIT),
+        CursorStyle::Progress => (&APPSTARTING, IDC_APPSTARTING),
+        CursorStyle::Help => (&HELP, IDC_HELP),
+        CursorStyle::Move => (&SIZEALL, IDC_SIZEALL),
         _ => (&ARROW, IDC_ARROW),
     };
     Some(

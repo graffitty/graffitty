@@ -1,0 +1,6 @@
+name = "text-boxes"
+instructions = "text-boxes.md"
+goal = "Text boxes in dialogs take clicks, drags, word keys, undo and a right-click menu."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

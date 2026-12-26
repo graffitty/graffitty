@@ -41,7 +41,7 @@ use xkbc::x11::ffi::{XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSIO
 use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
 use super::{
-    ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
+    ButtonOrScroll, ScrollDirection, X11Displays, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
     XimHandler, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
@@ -199,6 +199,7 @@ pub struct X11ClientState {
     pub(crate) compositor_gpu: Option<CompositorGpuHint>,
 
     pub(crate) scale_factor: f32,
+    pub(crate) displays: X11Displays,
 
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
@@ -478,6 +479,13 @@ impl X11Connection {
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
         let scale_factor = get_scale_factor(&xcb_connection, &resource_database, x_root_index);
+        let displays = X11Displays::new(&xcb_connection, scale_factor, x_root_index)?;
+        let notify = randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE;
+        check_reply(
+            || "Failed to select RandR events",
+            xcb_connection.randr_select_input(xcb_connection.setup().roots[x_root_index].root, notify),
+        )
+        .log_err();
         let cursor_handle = cursor::Handle::new(&xcb_connection, x_root_index, &resource_database)
             .context("Failed to initialize cursor theme handler")?
             .reply()
@@ -520,6 +528,7 @@ impl X11Connection {
                 gpu_context: Rc::new(RefCell::new(None)),
                 compositor_gpu,
                 scale_factor,
+                displays,
 
                 xkb_context,
                 xcb_connection,
@@ -880,6 +889,26 @@ impl X11Client {
             .map(|window_reference| window_reference.window.clone())
     }
 
+    /// Graffitty: a monitor came, went or moved. The app brings back windows it left.
+    fn refresh_displays(&self) {
+        let state = self.0.borrow();
+        let changed = state.displays.refresh(&state.xcb_connection, state.scale_factor, state.x_root_index).log_err();
+        let common = state.common.clone();
+        drop(state);
+        if changed != Some(true) {
+            return;
+        }
+        let windows: Vec<_> = self.0.borrow().windows.values().map(|reference| reference.window.clone()).collect();
+        for window in windows {
+            window.report_display();
+        }
+        let callback = common.borrow_mut().callbacks.displays_changed.take();
+        if let Some(mut callback) = callback {
+            callback();
+            common.borrow_mut().callbacks.displays_changed.get_or_insert(callback);
+        }
+    }
+
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::UnmapNotify(event) => {
@@ -1051,6 +1080,7 @@ impl X11Client {
                     .context("X11: Failed to set window bounds")
                     .log_err();
             }
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => self.refresh_displays(),
             Event::PropertyNotify(event) => {
                 let window = self.get_window(event.window)?;
                 window
@@ -1647,28 +1677,12 @@ impl X11Client {
 
     pub(crate) fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         let state = self.0.borrow();
-        let setup = state.xcb_connection.setup();
-        setup
-            .roots
-            .iter()
-            .enumerate()
-            .filter_map(|(root_id, _)| {
-                Some(Rc::new(
-                    X11Display::new(&state.xcb_connection, state.scale_factor, root_id).ok()?,
-                ) as Rc<dyn PlatformDisplay>)
-            })
-            .collect()
+        state.displays.all().into_iter().map(|display| display as Rc<dyn PlatformDisplay>).collect()
     }
 
     pub(crate) fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         let state = self.0.borrow();
-        X11Display::new(
-            &state.xcb_connection,
-            state.scale_factor,
-            state.x_root_index,
-        )
-        .log_err()
-        .map(|display| Rc::new(display) as Rc<dyn PlatformDisplay>)
+        state.displays.primary().map(|display| display as Rc<dyn PlatformDisplay>)
     }
 
     #[cfg(feature = "screen-capture")]
@@ -1725,6 +1739,7 @@ impl X11Client {
             x_window,
             &atoms,
             scale_factor,
+            state.displays.clone(),
             appearance,
             parent_window,
             supports_xinput_gestures,
@@ -2671,25 +2686,10 @@ fn get_scale_factor(
         DpiMode::NotSet => {}
     }
 
-    // TODO: Use scale factor from XSettings here
-
-    if let Some(dpi) = resource_database
-        .get_value::<f32>("Xft.dpi", "Xft.dpi")
-        .ok()
-        .flatten()
-    {
-        let scale = dpi / 96.0; // base dpi
-        log::info!("Using scale factor from Xft.dpi: {}", scale);
-        return scale;
-    }
-
-    if let Some(scale) = get_randr_scale_factor(connection, screen_index) {
-        log::info!("Using RandR scale factor: {}", scale);
-        return scale;
-    }
-
-    log::info!("Using default scale factor: 1.0");
-    1.0
+    let resource_dpi = resource_database.get_value::<f32>("Xft.dpi", "Xft.dpi").ok().flatten();
+    let scale = super::scale::desktop_scale(connection, resource_dpi, screen_index);
+    log::info!("Using the desktop's scale factor: {scale}");
+    scale
 }
 
 fn get_randr_scale_factor(connection: &XCBConnection, screen_index: usize) -> Option<f32> {

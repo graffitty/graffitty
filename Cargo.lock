@@ -4485,6 +4485,7 @@ name = "graffitty-world-installer"
 version = "0.0.1"
 dependencies = [
  "flate2",
+ "graffitty-world-core",
  "js-semver",
  "libc",
  "serde",

@@ -210,7 +210,7 @@ public final class TerminalIme {
 
     /** Opens an ordinary text editor of {@code variation}: {@link InputType#TYPE_TEXT_VARIATION_NORMAL}, an
      * address ({@link InputType#TYPE_TEXT_VARIATION_URI}, no auto-spacing after a dot), or a password
-     * ({@link InputType#TYPE_TEXT_VARIATION_PASSWORD}, without suggestions or learning). */
+     * ({@link InputType#TYPE_TEXT_VARIATION_PASSWORD}, without suggestions or learning), or digits ({@link InputType#TYPE_CLASS_NUMBER}). */
     public void openField(int epoch, int variation) {
         start(epoch, true, variation);
     }
@@ -221,8 +221,9 @@ public final class TerminalIme {
         // Changing the input type can immediately restart a focused keyboard.
         editor.setImeOptions(options | EditorInfo.IME_FLAG_NO_EXTRACT_UI
             | (secret ? EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING : 0));
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | flags
-            | (secret ? InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : 0));
+        // A number field is a class of its own: the digit pad.
+        int type = flags == InputType.TYPE_CLASS_NUMBER ? flags : InputType.TYPE_CLASS_TEXT | flags;
+        editor.setInputType(type | (secret ? InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : 0));
     }
 
     private void start(int epoch, boolean field, int variation) {

@@ -13,6 +13,10 @@ const DRAG_SLOP: f32 = 6.;
 /// TabStrip._touch_hold.
 const HOLD: Duration = Duration::from_millis(500);
 
+/// The gap between the finger and the dragged tab's label.
+const LABEL_LIFT: f32 = 18.;
+const LABEL_WIDTH: f32 = 280.;
+
 /// One finger on the strip.
 pub(crate) struct TabTouch {
     contact: u64,
@@ -25,6 +29,8 @@ pub(crate) struct TabTouch {
     /// The hold opened the tab menu: lifting does nothing more.
     held: bool,
     pub(crate) dragging: bool,
+    /// The tab's caption when the drag began. A Sessions preview can hide the tab.
+    caption: SharedString,
     began: Instant,
 }
 
@@ -189,6 +195,7 @@ impl Desktop {
             was_selected,
             held: false,
             dragging: false,
+            caption: self.tab_caption(tab).into(),
             began: Instant::now(),
         });
         // As a mouse press does, take the shared size back from another client.
@@ -281,6 +288,41 @@ impl Desktop {
             _ => {}
         }
         true
+    }
+
+    /// The dragged tab's caption above the finger, once it leaves the strip.
+    /// The strip itself draws the lifted tab.
+    pub(crate) fn tab_touch_label(&self, window: &Window) -> Option<impl IntoElement + use<>> {
+        let touch = self.tab_strip.touch.as_ref().filter(|touch| touch.dragging)?;
+        if tab_bar::in_reorder_band(touch.point, window.viewport_size(), self.tab_bar_height()) {
+            return None;
+        }
+        let label = div()
+            .id("tab-drag-label")
+            .flex_none()
+            .max_w(px(LABEL_WIDTH))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(touch_selection::ACCENT))
+            .bg(rgba(0x242b3be0))
+            .text_size(px(14.))
+            .text_color(rgb(0xf1f5fb))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(touch.caption.clone());
+        // An empty box at the finger centres the label over it.
+        Some(div()
+            .absolute()
+            .left(touch.point.x)
+            .top(touch.point.y - px(LABEL_LIFT))
+            .size_0()
+            .flex()
+            .justify_center()
+            .items_end()
+            .child(label))
     }
 
     /// Whether a finger lifting at `at` joins the dragged tab into the shown one.
@@ -397,6 +439,7 @@ mod tests {
             was_selected: true,
             held: false,
             dragging: false,
+            caption: Default::default(),
             began,
         };
         let contact = Some((3, began));

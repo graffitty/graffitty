@@ -1,4 +1,4 @@
-"""Verify that restored Codex and Claude stand-ins survive the next save.
+"""Verify that restored Codex, Claude and Antigravity stand-ins survive the next save.
 
 Restores a synthetic checkpoint into a private session server. The resumed
 Codex stand-in must show as a Codex node, and the next save must keep the
@@ -46,9 +46,10 @@ class AgentCheckpointRestore(unittest.TestCase):
         checkpoint.write_text(json.dumps(fixture))
 
         env = self.environment(root, binary)
-        def cli(*args, timeout=30):
+        def cli(*args, timeout=30, check=True):
             result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=timeout)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            if check:
+                self.assertEqual(result.returncode, 0, result.stderr)
             return result
         owner = owners.enter_context(PrivateServer(env, root, "/bin/sh"))
         restored = cli("checkpoint", "restore", "--checkpoint", str(checkpoint), timeout=65)
@@ -217,6 +218,99 @@ class AgentCheckpointRestore(unittest.TestCase):
             self.assertEqual(agent["env"], {"CLAUDE_CONFIG_DIR": str(account)}, agent)
             self.assertEqual(agent["pid"], int(pidfile.read_text()), agent)
             self.assertTrue(Path(agent["executable"]).is_absolute() and Path(agent["executable"]).name == "claude", agent)
+
+    def test_antigravity_resumes_and_saves_alone_and_on_its_shared_server(self):
+        if not Path("/bin/bash").is_file():
+            self.skipTest("requires /bin/bash")
+        with tempfile.TemporaryDirectory(prefix="gft-agy-restore-") as tmp, contextlib.ExitStack() as owners:
+            root = Path(tmp).resolve()
+            binary = Path(os.environ.get("GRAFFITTY_TEST_CLI", ROOT / "target/debug/gft")).resolve()
+            (root / "tools").mkdir()
+            work = root / "work"
+            work.mkdir()
+            # `agy` can be a wrapper around a program named `antigravity`.
+            image = root / "provider" / "antigravity"
+            image.parent.mkdir()
+            shutil.copyfile("/bin/bash", image)
+            image.chmod(0o700)
+            calls = root / "calls.txt"
+            # A client logs the conversation it shows. One without a shared server
+            # also holds that conversation's lock open.
+            client = root / "client.sh"
+            client.write_text(
+                "log= profile= id=\n"
+                'while [ $# -gt 0 ]; do case "$1" in\n'
+                '  --gemini_dir=*) profile="${1#*=}";;\n'
+                '  --conversation) id="$2"; shift;;\n'
+                '  --log-file) log="$2"; shift;;\n'
+                "esac; shift; done\n"
+                'if [ -z "$log" ]; then log=/dev/null; mkdir -p "$profile/antigravity-cli/presence"\n'
+                '  exec 4>>"$profile/antigravity-cli/presence/$id.lock"; fi\n'
+                'exec 3>>"$log"\n'
+                'echo "I1222 10:00:00 1 server.go:1] Starting language server process with pid $$" >&3\n'
+                'echo "I1222 10:00:00 1 conversation_manager.go:1] Streaming conversation $id" >&3\n'
+                "read -r _\n"
+            )
+            wrapper = root / "tools" / "agy"
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f"echo \"$AGY_ENABLE_SHARED_SERVER|$*\" >> '{calls}'\n"
+                'case "$*" in *"server start") exit 0;; esac\n'
+                f"exec '{image}' '{client}' \"$@\"\n"
+            )
+            wrapper.chmod(0o700)
+            alone, shared = root / "alone", root / "shared"
+            hook = [{"type": "command", "command": "gft internal agy-hook"}]
+            (shared / "config").mkdir(parents=True)
+            (shared / "config/hooks.json").write_text(json.dumps({"graffitty": {"PreInvocation": hook, "Stop": hook}}))
+            other = "44444444-4444-4444-8444-444444444444"
+
+            shell = {"program": "/bin/sh", "args": [], "login": False}
+            def pane(id, profile, conversation, attached):
+                return {"id": id, "pid": -1, "cwd": str(work), "title": f"Pane {id}", "font_size": 15, "shell": shell,
+                        "agent": {"kind": "antigravity", "session_id": conversation, "executable": "agy",
+                                  "env": {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true"},
+                                  "profile": str(profile), "shared": attached}}
+            fixture = {"version": 1, "windows": [{
+                "session_name": "agy", "active": 1, "position": [0, 0], "size": [1000, 700], "mode": 0, "plugin": "",
+                "panes": [pane(1, alone, SESSION, False), pane(2, shared, other, True)],
+                "tabs": [{"id": 1, "title": "Agents", "focused": "t1",
+                          "tree": {"windows": [{"pane": "t1", "shown": True, "rect": {"rect2": [20, 80, 420, 500]}},
+                                               {"pane": "t2", "shown": True, "rect": {"rect2": [470, 80, 420, 500]}}],
+                                   "physics": False, "tiling_gap": 8.0},
+                          "graph_visual": {"reroutes": {}, "routes": {}, "serial": 0}}],
+                "chromiums": [],
+            }]}
+            _, cli, _, _ = self.restore(owners, root, binary, fixture)
+
+            # The next save finds both again: one by its process, one by its launcher.
+            deadline = time.monotonic() + 30
+            while True:
+                result = cli("checkpoint", "save", check=False)
+                # A save refuses while an agent is still starting.
+                saved = json.loads(result.stdout) if result.returncode == 0 else {}
+                panes = {p["id"]: p for p in json.loads(Path(saved["path"]).read_text())["windows"][0]["panes"]} if saved else {}
+                if saved.get("agents") == 2 and "node" in panes[2]:
+                    break
+                self.assertLess(time.monotonic(), deadline, (result, panes, calls.exists() and calls.read_text()))
+                time.sleep(0.25)
+            agent = panes[1]["agent"]
+            self.assertEqual({key: agent[key] for key in ("kind", "session_id", "executable", "env", "profile", "shared")},
+                             fixture["windows"][0]["panes"][0]["agent"])
+            self.assertEqual(panes[2]["node"]["command"],
+                             ["gft", "agent", "run", "agy", "--home", str(shared), "--", "--conversation", other])
+            self.assertEqual(panes[2]["node"]["cwd"], str(work))
+            self.assertEqual(panes[2]["node"]["env"], {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "true"})
+            lines = calls.read_text().splitlines()
+            self.assertIn(f"|--gemini_dir={alone} --conversation {SESSION}", lines)
+            self.assertIn(f"1|--gemini_dir={shared} server start", lines)
+            self.assertTrue(any(line.startswith(f"1|--gemini_dir={shared} --conversation {other} --server --log-file ")
+                                for line in lines), lines)
+
+            # The preview shows both with their agent.
+            listed = json.loads(cli("checkpoint", "save", "--preview", "--input", saved["path"]).stdout)
+            agents = [p["agent"] for s in listed["sessions"] for t in s["tabs"] for p in t["panes"]]
+            self.assertEqual(agents, ["antigravity", "antigravity"], listed)
 
 
 if __name__ == "__main__":

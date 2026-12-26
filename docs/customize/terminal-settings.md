@@ -20,6 +20,7 @@ alpha = 0.85
 ```
 
 - Colors accept hex RGB/RGBA; `"none"` means transparent.
+- To pick a color in **View → Appearance…**, click its swatch. The eyedropper takes one from anywhere on the screen; **Escape** cancels. Phones and tablets have no eyedropper.
 - Set both selection colors to `"none"` for reverse-video selection.
 - Worlds can override appearance. See [world settings](world-settings.md#world-settings).
 
@@ -34,7 +35,7 @@ alpha = 0.85
 | Setting | Choices |
 | --- | --- |
 | `cursor_shape` | `auto`, `block`, `bar` / `beam`, `underline`, `hollow` |
-| `cursor_color` | Hex color |
+| `cursor_color` | Hex color; unset, it follows `foreground` |
 | `cursor_blink` | `auto`, `on`, `off` |
 | `cursor_blink_interval_ms` | Blink interval |
 | `cursor_beam_thickness` | Beam width |
@@ -69,6 +70,19 @@ These settings belong under `[terminal]`.
 | `clipboard_write` | Allow programs to write to the clipboard |
 | `open_hyperlinks` | Enable opening links |
 | `hyperlink_patterns` | Extra link patterns as regular expressions |
+| `hyperlink_handler` | Program that opens a clicked link, and its arguments. `{url}` becomes the link. Desktop only |
+
+On a Mac, this opens links in Firefox:
+
+```toml
+[terminal]
+hyperlink_handler = ["open", "-a", "Firefox", "{url}"]
+```
+
+The program runs on the computer you are using, also for a remote session.
+A remote session opens only `http://` and `https://` links. If the program is a
+shell, such as `cmd` or `sh`, remote links open in your default browser instead.
+A shell could run part of a link as a command.
 
 ### Scrolling and selection
 

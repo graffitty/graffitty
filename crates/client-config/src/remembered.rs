@@ -163,7 +163,7 @@ pub fn remember(path: &Path, choice: toml::Table) -> Result<(), String> {
     }
     update(path, |table, _| {
         crate::terminal_effects_upgrade::normalize_state(table);
-        let separate = ["server", "main_view"].map(|key| (key, table.remove(key)));
+        let separate = ["server", "main_view", "checkpoint_dialog"].map(|key| (key, table.remove(key)));
         keep(table, &mut Vec::new());
         merge_choice(table, choice)?;
         for (key, value) in separate {
@@ -222,6 +222,23 @@ pub fn save_fit_to_window(path: &Path, fit: bool) -> std::io::Result<()> {
         table.entry("main_view").or_insert_with(|| toml::Table::new().into())
             .as_table_mut().ok_or("Invalid main_view table")?
             .insert("fit_to_window".into(), fit.into());
+        Ok(())
+    })
+}
+
+/// How wide someone made the lists of the checkpoint dialog.
+pub fn checkpoint_sidebar(path: &Path) -> Option<f32> {
+    let width = read_table(path).ok()?.get("checkpoint_dialog")?.get("sidebar")?.as_float()? as f32;
+    width.is_finite().then_some(width)
+}
+
+/// None returns to the usual width.
+pub fn save_checkpoint_sidebar(path: &Path, width: Option<f32>) -> std::io::Result<()> {
+    update(path, |table, _| {
+        match width {
+            Some(width) => table.insert("checkpoint_dialog".into(), toml::Table::from_iter([("sidebar".into(), f64::from(width).into())]).into()),
+            None => table.remove("checkpoint_dialog"),
+        };
         Ok(())
     })
 }
@@ -458,6 +475,18 @@ mod tests {
             assert!(remember(&link, table("language = 'ko'")).is_err());
         }
         for path in [&client, &server] { assert_eq!(std::fs::read_to_string(path).unwrap(), source); }
+    }
+
+    #[test]
+    fn the_checkpoint_sidebar_is_kept_beside_the_other_choices() {
+        let path = file("sidebar", "language = 'ja'");
+        assert_eq!(checkpoint_sidebar(&path), None);
+        save_checkpoint_sidebar(&path, Some(412.5)).unwrap();
+        remember_touch_scroll_fingers(&path, 3).unwrap();
+        assert_eq!(checkpoint_sidebar(&path), Some(412.5));
+        assert_eq!(layer(&std::fs::read_to_string(&path).unwrap()), table("language = 'ja'\n[touch]\nscroll_fingers = 3"));
+        save_checkpoint_sidebar(&path, None).unwrap();
+        assert_eq!(checkpoint_sidebar(&path), None);
     }
 
     #[test]

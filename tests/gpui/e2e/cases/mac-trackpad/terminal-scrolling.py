@@ -52,7 +52,7 @@ def play(t):
     lines.write_text("".join(f"line {n}\n" for n in range(1, 201)))
     t.type(f"vim -Nu NONE -n -i NONE '+set number belloff=all' {lines}", enter=True)
     t.wait(lambda: "line 20" in t.text(pane) and "ROW_" not in t.text(pane), "Vim opens its own screen")
-    t.settle()
+    t.still(t.find("terminal-surface-1").bounds)  # The typed command's sparks are gone.
 
     before = left_edge(t, cell)
     finger(t, 1.5, "wheel")

@@ -276,33 +276,25 @@ impl Desktop {
     pub(super) fn switch_binding_field(&mut self, next: Slot) {
         if let Some(editor) = self.editor.as_mut()
             && let Some(draft) = editor.bindings.as_mut()
-            && draft.switch(&mut editor.text, next)
         {
-            editor.anchor = 0;
-            editor.caret = editor.text.len();
-            self.composition = Default::default();
+            let mut text = editor.input.text.clone();
+            if draft.switch(&mut text, next) {
+                editor.input.swap(text);
+                self.composition = Default::default();
+            }
         }
     }
 
     /// A LineEdit that is not being edited: its text, or its placeholder.
     pub(super) fn inactive_field(&self, id: String, text: &str, hint: &str, slot: Slot, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
-            .id(SharedString::from(id.clone()))
+        let element = div()
+            .id(SharedString::from(id))
             .relative()
-            .cursor_text()
             .overflow_hidden()
             .p(px(5.))
             .min_h(px(28.))
-            .bg(rgb(0x20242c))
-            .map(|d| if text.is_empty() {
-                d.child(div().text_color(rgb(0x7f8794)).child(self.label(hint)))
-            } else {
-                d.child(text.to_owned())
-            })
-            .on_click(cx.listener(move |ui, _, _, cx| {
-                ui.switch_binding_field(slot);
-                cx.notify();
-            }))
+            .bg(rgb(0x20242c));
+        self.resting_box(element, text, Some(hint).filter(|hint| !hint.is_empty()), crate::rename::DeskText::Binding(slot), cx)
     }
 
     /// TerminalInputSettings' rows: button choice, Modifiers and Action
@@ -343,9 +335,9 @@ impl Desktop {
                         if let Some(editor) = ui.editor.as_mut()
                             && let Some(draft) = editor.bindings.as_mut()
                         {
-                            draft.remove(i, &mut editor.text);
-                            editor.anchor = 0;
-                            editor.caret = editor.text.len();
+                            let mut text = editor.input.text.clone();
+                            draft.remove(i, &mut text);
+                            editor.input.swap(text);
                             editor.message = None;
                             ui.composition = Default::default();
                         }

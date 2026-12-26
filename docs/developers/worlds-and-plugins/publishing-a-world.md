@@ -53,6 +53,7 @@ harbor-1.0.0/
 | `engines.graffitty` | An npm-style version range for Graffitty, such as `*`, `>=0.0.16` or `^0.0.16`. |
 | `thumbnail` | Optional. A JPG, PNG or WebP file beside `world.json`. Defaults to `thumbnail.jpg`. The app skips missing files and images over 4 MiB or 16,777,216 pixels. |
 | `presets` | Optional. Up to 32 variants, each with `id`, `name` and `entry`. The first is the default. A submenu appears only for two or more presets. |
+| `settings` | Optional. Up to 64 settings people can change. See [the format](authoring-a-world.md#5-let-people-change-your-world). Needs Graffitty 0.0.20. |
 
 - Choose the version range carefully. `^0.0.16` excludes `0.0.17`.
   Use `>=0.0.16 <0.1.0` to accept later patches in the 0.0 series.

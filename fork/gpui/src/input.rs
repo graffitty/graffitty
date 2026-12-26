@@ -227,6 +227,8 @@ pub enum TextInputKind {
     /// A network address: the keyboard offers `/` and `.` and adds no
     /// space after a dot.
     Address,
+    /// Digits only, such as a one-time code: the number pad.
+    Number,
     /// A key stream (a terminal): typed keys go out at once, and the
     /// keyboard's shortcuts and shared modifiers apply.
     Terminal,

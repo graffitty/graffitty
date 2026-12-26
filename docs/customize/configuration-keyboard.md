@@ -8,7 +8,7 @@ Use [Keyboard shortcuts](../start-here/shortcuts.md) to look up the defaults.
 ```toml
 [bindings]
 NewTab = "CmdOrCtrlShift+T"
-SaveCheckpoint = "CmdOrCtrlShift+S"
+Checkpoints = "CmdOrCtrlShift+S"
 ```
 
 `CmdOrCtrlShift` means **Command** on macOS/iOS and **Ctrl+Shift** elsewhere.
@@ -46,8 +46,8 @@ or passthrough.
 
 ```toml
 [[menu.items]]
-label = "View::Save checkpoint"
-action = "SaveCheckpoint"
+label = "View::Checkpoints…"
+action = "Checkpoints"
 ```
 
 `::` creates submenus. A matching label replaces the built-in entry.

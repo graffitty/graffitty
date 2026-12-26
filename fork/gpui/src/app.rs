@@ -75,6 +75,11 @@ mod test_context;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 mod visual_test_context;
 
+/// Graffitty: what the next `pick_screen_color` of a windowless test picks;
+/// none cancels.
+#[cfg(feature = "e2e")]
+pub static TEST_SCREEN_COLOR: parking_lot::Mutex<Option<crate::Rgba>> = parking_lot::Mutex::new(None);
+
 /// The duration for which native applications wait for futures returned from
 /// [Context::on_app_quit] before fully quitting.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
@@ -2069,6 +2074,28 @@ impl App {
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         self.platform.prompt_for_new_path(directory, suggested_name)
+    }
+
+    /// Graffitty: whether [`Self::pick_screen_color`] works here. Linux asks
+    /// the desktop portal.
+    pub fn can_pick_screen_color(&self) -> Task<bool> {
+        #[cfg(feature = "e2e")]
+        return Task::ready(true);
+        #[cfg(not(feature = "e2e"))]
+        self.platform.can_pick_screen_color()
+    }
+
+    /// Graffitty: lets the person pick a color anywhere on the screen, with
+    /// the system's own tool where it has one. Relays `None` when they cancel.
+    pub fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<crate::Rgba>>> {
+        #[cfg(feature = "e2e")]
+        {
+            let (sender, receiver) = oneshot::channel();
+            _ = sender.send(Ok(TEST_SCREEN_COLOR.lock().take()));
+            receiver
+        }
+        #[cfg(not(feature = "e2e"))]
+        self.platform.pick_screen_color()
     }
 
     /// Reveals the specified path at the platform level, such as in Finder on macOS.

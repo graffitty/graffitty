@@ -152,6 +152,15 @@ impl DockLayout {
         self.floating[panel].as_ref().is_some_and(|f| f.window.is_none()) && !self.previewing(panel)
     }
 
+    /// The panels floating inside this window, bottom to top.
+    pub(super) fn inline_order(&self) -> Vec<usize> {
+        (0..self.panel_count())
+            .filter(|p| !self.raised.contains(p))
+            .chain(self.raised.iter().copied())
+            .filter(|&p| self.visible_inline(p))
+            .collect()
+    }
+
     /// Ends `contact`'s grab. A moved title over a previewing dock docks
     /// there; any other end restores the docks. Either way the panel is in
     /// exactly one place. Returns whether a grab ended.
@@ -359,13 +368,8 @@ impl Desktop {
     /// is previewing shows there only.
     pub(super) fn inline_panels(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let area = self.body_area(window);
-        let mut order: Vec<usize> = (0..self.docks.panel_count())
-            .filter(|p| !self.docks.raised.contains(p))
-            .chain(self.docks.raised.iter().copied())
-            .collect();
-        order.retain(|&p| self.docks.visible_inline(p));
         let mut elements = Vec::new();
-        for panel in order {
+        for panel in self.docks.inline_order() {
             let Some(saved) = self.docks.floating[panel].as_ref().map(|f| f.bounds.get()) else { continue };
             let folded = self.docks.folded[panel];
             let [x, y, w, h] = shown(saved, area, folded);
@@ -456,6 +460,7 @@ impl Desktop {
                     .flex_col()
                     .child(div().h(px(FLOATING_TITLE)).flex_shrink_0().flex().child(title).child(close))
                     .children(body.map(|body| div().flex_1().min_h_0().flex().flex_col().child(body)))
+                    .child(super::measured(&self.docks.areas[panel]))
                     .into_any_element(),
             );
             if folded {

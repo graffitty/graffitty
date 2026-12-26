@@ -28,7 +28,7 @@ pub(crate) struct KeyForm {
     model_anchor: Rc<Cell<Bounds<Pixels>>>,
     /// Each opening resets the list's scroll identity.
     model_opens: usize,
-    pub(crate) key: Field,
+    pub(crate) key: TextBox,
     /// The key's eye is open.
     pub(crate) revealed: bool,
     message: Option<String>,
@@ -62,7 +62,7 @@ impl KeyForm {
             model_motion: Cell::new(dropdown::Motion::closed(provider, initial_model)),
             model_anchor: Rc::default(),
             model_opens: 0,
-            key: Field::default(),
+            key: TextBox::default(),
             revealed: false,
             message: None,
             saving: false,
@@ -106,7 +106,7 @@ impl KeyForm {
     }
 
     /// Smoothly closes the model list when open.
-    pub(super) fn close_models(&mut self) {
+    pub(crate) fn close_models(&mut self) {
         self.close_models_at(None, std::time::Instant::now());
     }
 
@@ -117,7 +117,7 @@ impl KeyForm {
 
     fn choose_provider_at(&mut self, index: usize, now: std::time::Instant) {
         if self.provider != index {
-            self.key = Field::default();
+            self.key = TextBox::default();
         }
         self.provider = index;
         self.close_models_at(None, now);
@@ -165,7 +165,9 @@ impl KeyForm {
 }
 
 /// A view that shows a [`KeyForm`].
-pub(crate) trait KeyFormHost: Sized + 'static {
+pub(crate) trait KeyFormHost: TextHost {
+    /// Names the form's key field.
+    fn key_text() -> Self::Text;
     fn key_form(&mut self) -> Option<&mut KeyForm>;
     fn close_key_form(&mut self, cx: &mut Context<Self>);
     fn form_label(&self, source: &str, cx: &App) -> String;
@@ -222,7 +224,10 @@ pub(crate) fn dialog<V: KeyFormHost>(host: &V, form: &KeyForm, window: &Window, 
             }))
             .child(canvas(move |bounds, _, _| anchor.set(bounds), |_, _, _, _| {}).absolute().inset_0()),
     );
-    let key = line_edit("dictation-key", &form.key, label("API key", cx), !form.revealed, true, &form.scroll, &form.bounds, window)
+    let secret = !form.revealed;
+    let key = line_edit("dictation-key", &form.key, label("API key", cx), secret, true, &form.scroll, &form.bounds, window);
+    let hit = line_hit(&form.key.text, secret, &form.scroll, &form.bounds);
+    let key = text_box::mouse(key, V::key_text(), Some(&form.key), secret, hit, cx)
         .role(Role::PasswordInput)
         .aria_label(label("API key", cx))
         // A tap on the field brings up the on-screen keyboard.
@@ -429,9 +434,12 @@ pub(crate) fn key<V: KeyFormHost>(
     host: &mut V,
     k: &Keystroke,
     action: graffitty_client_core::input::KeyAction,
-    command: bool,
     cx: &mut Context<V>,
 ) {
+    if host.key_form().is_some_and(|form| form.key.close_menu()) {
+        cx.notify();
+        return;
+    }
     let (model_open, saving) = {
         let Some(form) = host.key_form() else { return };
         (form.model_open(), form.saving)
@@ -447,7 +455,8 @@ pub(crate) fn key<V: KeyFormHost>(
         KeyOp::Save => save(host, false, cx),
         KeyOp::Edit => {
             if let Some(form) = host.key_form() {
-                edit_field(&mut form.key, k, command, cx);
+                let secret = !form.revealed;
+                form.key.key(k, secret, cx);
             }
         }
     }
@@ -480,7 +489,7 @@ mod tests {
     fn a_model_change_keeps_the_key_and_a_provider_change_clears_it() {
         let mut form = KeyForm::with(&Preference::default(), false);
         form.choose_provider(openai());
-        form.key = Field::new("typed".into());
+        form.key = crate::text_box::TextBox::new("typed".into());
         form.toggle_models();
         let last = *provider::models("openai").last().unwrap();
         form.choose_model(last);
@@ -535,7 +544,7 @@ mod tests {
             let mut form = KeyForm::with(&Preference::default(), reason);
             let bounds = Bounds::new(point(px(24.), px(200.)), size(px(320.), px(48.)));
             form.bounds.set(bounds);
-            form.key = Field::new("draft".into());
+            form.key = crate::text_box::TextBox::new("draft".into());
             assert!(!form.model_open());
             form.toggle_models();
             assert!(form.model_open());

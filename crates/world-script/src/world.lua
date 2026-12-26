@@ -544,6 +544,10 @@ end
 world = {
     ---@type WorldDevice
     device = {},
+    ---The settings world.json declares: `settings.fog.density` for `fog.density`.
+    ---Define `settings_changed(key)` to hear about changes; the table is already updated.
+    ---@type table<string, any>
+    settings = {},
     ease = ease,
     clamp = clamp,
     mix = mix,

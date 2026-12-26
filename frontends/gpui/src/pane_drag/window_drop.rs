@@ -67,8 +67,10 @@ pub(crate) struct LiveCarry {
     pub anchor: String,
     /// Shown carried panes and their live positions in TARGET canvas units.
     pub placements: BTreeMap<String, [f32; 4]>,
-    /// Intra-group graph/ownership edges `(from, to, muted)` among carried panes.
-    pub edges: Vec<(String, String, bool)>,
+    /// The tab they come from, the graph among them, and how far they moved.
+    pub tab: u64,
+    pub graph: Rc<graph::diagram::CarriedGraph>,
+    pub shift: [f32; 2],
     /// Target tab ID the preview was computed for.
     pub target_tab: u64,
     /// Proposed tiling/floating layout (with `physics_anchor = Some(anchor)`).
@@ -558,7 +560,8 @@ fn build_live_pane_hint(
     keys: &[String],
     orig: &BTreeMap<String, [f32; 4]>,
     incoming_windows: &[graffitty_workspace_core::tiling::Window],
-    edges: Vec<(String, String, bool)>,
+    tab: u64,
+    graph: Rc<graph::diagram::CarriedGraph>,
     grab_offset: [f32; 2],
     started_outside_main: bool,
     hand: bool,
@@ -661,7 +664,9 @@ fn build_live_pane_hint(
                     source_window,
                     anchor: key,
                     placements: shown_placements,
-                    edges,
+                    tab,
+                    graph,
+                    shift: delta,
                     target_tab,
                     plan,
                     restore_main,
@@ -759,36 +764,14 @@ impl Desktop {
         self.connection.descriptor == other.connection.descriptor && self.session_group() == other.session_group()
     }
 
-    /// Intra-group graph & ownership edges among `keys`, for live carried wire previews.
-    pub(crate) fn carried_edges(&self, keys: &[String]) -> Vec<(String, String, bool)> {
-        if let Some(drag) = &self.geometry && drag.carried_keys == keys {
-            return drag.carried_edges.clone();
+    /// The graph among the dragged panes: live, or as it was at the press
+    /// while a Sessions hover shows another session.
+    pub(crate) fn drag_graph(&self, drag: &Drag) -> Rc<graph::diagram::CarriedGraph> {
+        if self.workspace != drag.origin_session {
+            return drag.carried_graph.clone();
         }
-        self.source_carried_edges(keys)
-    }
-
-    pub(super) fn source_carried_edges(&self, keys: &[String]) -> Vec<(String, String, bool)> {
-        let mut edges = Vec::new();
-        if let Some(graph) = self.connection.client.graph() {
-            for edge in &graph.edges {
-                if keys.contains(&edge.from) && keys.contains(&edge.to) {
-                    edges.push((edge.from.clone(), edge.to.clone(), edge.muted));
-                }
-            }
-        }
-        for key in keys {
-            if let Some(meta) = pane_id::parse(key).and_then(|id| self.metadata.get(&id)) {
-                for parent in ["owner", "filetree_owner", "spawned_by"] {
-                    if let Some(id) = meta[parent].as_u64() {
-                        let from = pane_id::address(id);
-                        if keys.contains(&from) && !edges.iter().any(|(a, b, _)| a == &from && b == key) {
-                            edges.push((from, key.clone(), false));
-                        }
-                    }
-                }
-            }
-        }
-        edges
+        let visual = self.state.layout.tabs.get(&drag.tab).map_or(&drag.layout.graph_visual, |layout| &layout.graph_visual);
+        Rc::new(self.carried_graph(&drag.carried_keys, visual))
     }
 
     /// Groups released source pane IDs into server connected components
@@ -848,7 +831,7 @@ impl Desktop {
                 .filter_map(|k| drag.layout.window(k).cloned())
                 .collect();
             let started_outside_main = drag.started_outside_main;
-            let edges = self.carried_edges(&keys);
+            let (tab, graph) = (drag.tab, self.drag_graph(drag));
             build_live_pane_hint(
                 source.clone(),
                 source_window,
@@ -859,7 +842,8 @@ impl Desktop {
                 &keys,
                 &orig,
                 &incoming_windows,
-                edges,
+                tab,
+                graph,
                 grab_offset,
                 started_outside_main,
                 false,
@@ -1828,7 +1812,7 @@ impl Desktop {
         let whole = self.carries_whole_tab(&key);
         let carried = drag.carried_keys.clone();
         // The regroup acknowledgement can arrive well after the mouse-up.
-        let preview = tab_preview::take(cx);
+        let preview = self.take_preview(cx);
         self.cancel_geometry();
         if whole {
             if self.tab_pane_ids(tab).len() != carried.len()
@@ -1850,6 +1834,9 @@ impl Desktop {
         // The regroup reply names the new tab; a failed regroup closes the channel.
         let (sender, receiver) = async_channel::bounded(1);
         self.pane_drop_replies.insert(ticket, sender);
+        if preview.is_some() {
+            self.leaving_panes.clone_from(&carried);
+        }
         let generation = self.connection_generation;
         cx.spawn_in(win, async move |ui, cx| {
             let started = std::time::Instant::now();
@@ -1879,7 +1866,11 @@ impl Desktop {
                     break;
                 }
             }
-            let _ = ui.update(cx, |ui, _| ui.pane_drop_replies.remove(&ticket));
+            let _ = ui.update(cx, |ui, cx| {
+                ui.pane_drop_replies.remove(&ticket);
+                ui.leaving_panes.clear();
+                cx.notify();
+            });
         }).detach();
         true
     }

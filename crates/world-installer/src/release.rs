@@ -16,7 +16,7 @@ impl std::error::Error for MissingAsset {}
 
 pub(crate) const MAX_METADATA: u64 = manifest::LIMIT;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub manifest: Manifest,
     pub size: u64,

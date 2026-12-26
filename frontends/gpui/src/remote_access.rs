@@ -6,8 +6,8 @@
 //! reads them, `auth_reload` applies them. The password verifier is built
 //! here, so only it reaches the server (`auth`).
 use super::*;
-use crate::address_field::Field;
-use crate::servers::{Status, edit_field, line_edit};
+use crate::text_box::{self, Limits, TextBox, TextHost};
+use crate::servers::{Status, line_edit, line_hit};
 use graffitty_client_core::transport::auth;
 use std::{cell::Cell, rc::Rc};
 
@@ -31,7 +31,7 @@ enum Request {
 
 /// The dialog's text fields, in Tab order.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Input {
+pub(crate) enum Input {
     Ip,
     Port,
     Password,
@@ -55,7 +55,7 @@ pub(super) struct Settings {
     /// The listener the server has now: turning sharing off keeps it.
     listening: (String, u16),
     sharing: bool,
-    fields: [Field; 7],
+    fields: [TextBox; 7],
     scrolls: [Rc<Cell<f32>>; 7],
     bounds: [Rc<Cell<Bounds<Pixels>>>; 7],
     focused: Option<Input>,
@@ -180,8 +180,10 @@ impl Desktop {
 
 impl Settings {
     fn new(owner: WeakEntity<Desktop>, focus: FocusHandle) -> Self {
-        let mut fields: [Field; 7] = Default::default();
-        fields[Input::Profile as usize] = Field::new(DEFAULT_PROFILE.into());
+        let mut fields: [TextBox; 7] = Default::default();
+        fields[Input::Profile as usize] = TextBox::new(DEFAULT_PROFILE.into());
+        // SpinBox: digits only, up to 65535.
+        fields[Input::Port as usize] = TextBox::limited(Limits { characters: Some(5), digits: true, lines: false });
         Self {
             owner,
             focus,
@@ -236,16 +238,16 @@ impl Settings {
         self.listening = (address.to_owned(), u16::try_from(port).unwrap_or(0));
         self.sharing = settings["remote"].is_object();
         self.temporary = settings["remote"]["token"].as_str().unwrap_or_default().to_owned();
-        self.fields[Input::Ip as usize] = Field::new(address.to_owned());
-        self.fields[Input::Port as usize] = Field::new(port.to_string());
+        self.fields[Input::Ip as usize].set(address.to_owned());
+        self.fields[Input::Port as usize].set(port.to_string());
         self.permanent = settings["manual"] == true;
         self.manual = self.permanent;
         self.length = settings["temporary_password_length"].as_u64().map_or(6, |n| n as usize);
         if let Some(profile) = settings["telegram_credential"].as_str() {
             self.telegram = true;
-            self.fields[Input::Profile as usize] = Field::new(profile.to_owned());
+            self.fields[Input::Profile as usize].set(profile.to_owned());
         }
-        self.fields[Input::Chat as usize] = Field::new(settings["chat_id"].as_str().unwrap_or_default().to_owned());
+        self.fields[Input::Chat as usize].set(settings["chat_id"].as_str().unwrap_or_default().to_owned());
         self.ready = true;
         if self.telegram {
             self.load_telegram();
@@ -261,12 +263,12 @@ impl Settings {
             return;
         }
         self.loaded_profile = profile.clone();
-        self.fields[Input::Token as usize] = Field::default();
+        self.fields[Input::Token as usize].set(String::new());
         match auth::telegram::saved(&profile) {
             Ok(saved) => {
                 self.saved_token = saved.is_some();
                 if let Some(credentials) = saved {
-                    self.fields[Input::Chat as usize] = Field::new(credentials.chat);
+                    self.fields[Input::Chat as usize].set(credentials.chat);
                 }
                 self.telegram_status = if self.saved_token { "Bot credentials saved".into() } else { String::new() };
             }
@@ -287,6 +289,12 @@ impl Settings {
                 Input::Password | Input::Confirm => self.manual,
                 Input::Profile | Input::Token | Input::Chat => self.telegram,
             }
+    }
+
+    /// Whether a password shows as bullets.
+    fn hidden(&self, input: Input) -> bool {
+        let slot = match input { Input::Password => 0, Input::Confirm => 1, Input::Token => 2, _ => return false };
+        !self.revealed[slot]
     }
 
     fn set_focus(&mut self, input: Option<Input>) {
@@ -370,7 +378,7 @@ impl Settings {
         if self.telegram && (!token.is_empty() || (self.saved_token && !chat.is_empty())) {
             save_credential(&profile, &token, &chat).map_err(Status::from)?;
             self.saved_token = true;
-            self.fields[Input::Token as usize] = Field::default();
+            self.fields[Input::Token as usize].set(String::new());
         }
         Ok(json!({"type":"auth_reload", "rotate": false, "remote": remote, "auth": auth}))
     }
@@ -420,7 +428,11 @@ impl Settings {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        let command = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
+        if self.focused.is_some_and(|input| self.fields[input as usize].close_menu()) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match settings_key_op(&k.key, event.is_held) {
             SettingsKeyOp::IgnoreRepeat => {
                 cx.stop_propagation();
@@ -440,15 +452,8 @@ impl Settings {
             SettingsKeyOp::CycleFocus => self.cycle_focus(k.modifiers.shift),
             SettingsKeyOp::Edit => {
                 let Some(input) = self.focused.filter(|input| self.editable(*input)) else { return };
-                let field = &mut self.fields[input as usize];
-                edit_field(field, k, command, cx);
-                // SpinBox: digits only, up to 65535.
-                if input == Input::Port {
-                    let digits: String = field.text.chars().filter(char::is_ascii_digit).take(5).collect();
-                    if digits != field.text {
-                        *field = Field::new(digits);
-                    }
-                }
+                let secret = self.hidden(input);
+                self.fields[input as usize].key(k, secret, cx);
             }
         }
         cx.stop_propagation();
@@ -577,7 +582,7 @@ impl Settings {
     fn input(&self, input: Input, placeholder: &str, reveal: Option<usize>, window: &Window, cx: &mut Context<Self>) -> Div {
         let index = input as usize;
         let enabled = self.editable(input);
-        let secret = reveal.is_some_and(|slot| !self.revealed[slot]);
+        let secret = self.hidden(input);
         let edit = line_edit(
             ("remote-field", index),
             &self.fields[index],
@@ -591,9 +596,9 @@ impl Settings {
         .flex_1()
         .min_w_0()
         .when(enabled, |el| {
-            el.on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, window, cx| {
-                ui.set_focus(Some(input));
-                ui.focus.focus(window, cx);
+            let hit = line_hit(&self.fields[index].text, secret, &self.scrolls[index], &self.bounds[index]);
+            text_box::mouse(el, input, Some(&self.fields[index]), secret, hit, cx).on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, window, cx| {
+                ui.focus_text(&input, window, cx);
                 cx.notify();
             }))
         })
@@ -783,14 +788,28 @@ impl Render for Settings {
     }
 }
 
+impl TextHost for Settings {
+    type Text = Input;
+
+    fn text_box(&mut self, text: &Input) -> Option<&mut TextBox> {
+        self.fields.get_mut(*text as usize)
+    }
+
+    fn focus_text(&mut self, text: &Input, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.set_focus(Some(*text));
+        self.focus.focus(window, cx);
+        true
+    }
+}
+
 impl EntityInputHandler for Settings {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn native_text_field(&self, _: Bounds<Pixels>, _: &Window, _: &App) -> Option<gpui::NativeTextField> {
         let input = self.focused.filter(|i| self.editable(*i))?;
         let index = input as usize;
-        let slot = match input { Input::Password => Some(0), Input::Confirm => Some(1), Input::Token => Some(2), _ => None };
-        let kind = if slot.is_some() { gpui::TextInputKind::Password } else { gpui::TextInputKind::Text };
-        Some(self.fields[index].native(format!("remote-{index}"), self.bounds[index].get(), kind, slot.is_some_and(|s| !self.revealed[s]), String::new()))
+        let secret = matches!(input, Input::Password | Input::Confirm | Input::Token);
+        let kind = if secret { gpui::TextInputKind::Password } else { gpui::TextInputKind::Text };
+        Some(self.fields[index].native(format!("remote-{index}"), self.bounds[index].get(), kind, self.hidden(input), String::new()))
     }
 
     #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -845,23 +864,7 @@ impl EntityInputHandler for Settings {
         let Some(input) = self.focused.filter(|i| self.editable(*i)) else {
             return;
         };
-        let field = &mut self.fields[input as usize];
-        if input == Input::Port {
-            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-            if digits.is_empty() && !text.is_empty() {
-                field.marked = None;
-                cx.notify();
-                return;
-            }
-            field.commit(range, &digits);
-            if field.text.len() > 5 {
-                field.text.truncate(5);
-                field.caret = field.caret.min(field.text.len());
-                field.anchor = field.anchor.min(field.text.len());
-            }
-        } else {
-            field.commit(range, text);
-        }
+        self.fields[input as usize].commit(range, text);
         cx.notify();
     }
 

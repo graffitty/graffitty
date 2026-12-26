@@ -247,8 +247,9 @@ Use `1.5` for 150%, another positive number for a different scale, or
 On X11, Graffitty reads desktop-wide `Xft/DPI` from XSettings, then the
 XSettings window scale, then the `Xft.dpi` X resource. For example, 192 DPI gives
 200% with the default text size. The fallback is GNOME's window scale or
-100%. `QT_SCALE_FACTOR` multiplies this result. Setting either `GDK_SCALE`
-or `GDK_DPI_SCALE` overrides it with their product (each defaults to 1).
+100%. `QT_SCALE_FACTOR` multiplies this result. `GDK_SCALE` alone replaces
+it. With `GDK_DPI_SCALE`, the scale is `GDK_SCALE` × `GDK_DPI_SCALE` × the
+desktop's, as in GTK apps: 2 × 0.5 × 200% is 200%.
 
 GNOME's text scaling preference applies separately to interface fonts on
 X11 and Wayland, including with a fixed window scale. Shared terminals use

@@ -1,0 +1,6 @@
+name = "world-declared-settings"
+instructions = "world-declared-settings.md"
+goal = "A Lua world declares its own settings in world.json; client.toml and the menu set them, bad values are refused, and choices are remembered."
+verify = "state"
+tool_budget = 60
+turn_timeout_seconds = 300

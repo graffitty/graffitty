@@ -36,7 +36,8 @@ final class FormField extends EditText {
         setShowSoftInputOnFocus(false);
         int kind = state.optInt("kind");
         int flags = kind == 1 ? InputType.TYPE_TEXT_VARIATION_PASSWORD
-            : kind == 3 ? InputType.TYPE_TEXT_VARIATION_URI : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+            : kind == 3 ? InputType.TYPE_TEXT_VARIATION_URI
+            : kind == 4 ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
         TerminalIme.configureEditor(this, flags, EditorInfo.IME_ACTION_DONE);
         setTextSize(16);
         setPadding(0, 0, 0, 0);

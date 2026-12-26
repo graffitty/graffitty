@@ -194,6 +194,11 @@ pub(super) fn scroll_gesture(phase: TouchPhase, now: f64) -> Option<ScrollGestur
     })
 }
 
+/// Rows a wheel turn moves toward older output. macOS counts notches.
+fn wheel_rows(lines: f32) -> f32 {
+    if cfg!(target_os = "macos") && lines != 0. { lines.signum() * lines.abs().max(1.) * 3. } else { lines }
+}
+
 fn smooth(mirror: &Mirror) -> bool {
     !mirror.tools.frozen() && mirror.tools.mode() != Some("quick_select")
         && mirror.vt.active_screen().ok() == Some(Screen::Primary)
@@ -278,6 +283,48 @@ impl Desktop {
             mirror.scroll += (delta / PIXELS_PER_ROW) as f32;
         }
         self.refresh(id)
+    }
+
+    /// Scroll `id`'s history by a trackpad or wheel event.
+    pub(super) fn scroll_history(&mut self, id: u64, event: &ScrollEvent) -> Result<()> {
+        match event.delta {
+            ScrollDelta::Pixels(d) => self.precise_scroll(id, f64::from(f32::from(d.y)), event.touch_phase),
+            ScrollDelta::Lines(d) => {
+                self.scroll_gestures.remove(&id);
+                let Some(mirror) = self.mirrors.get_mut(&id) else { return Ok(()) };
+                mirror.scroll += wheel_rows(d.y) * self.scroll_multiplier as f32;
+                self.refresh(id)
+            }
+        }
+    }
+
+    /// The wheel and trackpad scroll the focused terminal over its bar too.
+    /// Its history moves even when a program tracks the mouse.
+    fn bar_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if framing::zoom_modifier(event) {
+            self.canvas_scroll(event, window, cx);
+            return;
+        }
+        let Some(id) = self.pane else { return };
+        let Some(mirror) = self.mirrors.get(&id) else { return };
+        let result = if mirror.tools.copy_active() {
+            let (rows, precise) = match event.delta {
+                ScrollDelta::Pixels(d) => (f32::from(d.y) / PIXELS_PER_ROW as f32, true),
+                ScrollDelta::Lines(d) => (wheel_rows(d.y), false),
+            };
+            let rows = pointer::accumulate_wheel(&mut self.wheel_pending, id, rows * self.scroll_multiplier as f32, precise, Instant::now());
+            match self.scroll_range() {
+                Some((offset, ..)) if rows != 0. => self.scroll_to_offset(offset - f64::from(rows)),
+                _ => Ok(()),
+            }
+        } else if mirror.tools.mode() == Some("quick_select") {
+            Ok(())
+        } else {
+            self.scroll_history(id, event)
+        };
+        self.result(result, cx);
+        cx.notify();
     }
 
     pub(super) fn tick_scroll_gestures(&mut self, window: &Window) {
@@ -531,6 +578,7 @@ impl Desktop {
                 .occlude()
                 .child(skin.size_full())
                 .child(capture.absolute().size_0())
+                .on_scroll(cx.listener(|ui, e: &ScrollEvent, window, cx| ui.bar_scroll(e, window, cx)))
                 .on_mouse_move(cx.listener(|ui, e: &MouseMoveEvent, _, cx| {
                     if ui.bar_input.touch.is_none() && ui.bar_input.drag.is_none() {
                         let y = f32::from(e.position.y) - ui.bar_input.bounds.get().0;

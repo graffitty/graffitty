@@ -52,6 +52,11 @@ pub fn resolved_size(kind: OverlayKind, width: Option<f32>, height: Option<f32>)
     ]
 }
 
+/// `size` at a magnification, never below [`MIN_OVERLAY_SIZE`].
+pub fn scaled_size(size: [f32; 2], scale: f32) -> [f32; 2] {
+    std::array::from_fn(|i| (size[i] * scale).round().max(MIN_OVERLAY_SIZE[i]))
+}
+
 /// Computes `[x, y, w, h]` inside a viewport of `[vw, vh]`.
 /// Dialogs center; popups anchor near `anchor` (flipping if needed) and clamp inside the viewport.
 pub fn place_in_viewport(
@@ -122,6 +127,13 @@ mod tests {
         assert_eq!(resolved_size(OverlayKind::Window, None, None), DEFAULT_WINDOW_SIZE);
         assert_eq!(resolved_size(OverlayKind::Popup, Some(260.), Some(10.)), [260., MIN_OVERLAY_SIZE[1]]);
         assert_eq!(resolved_size(OverlayKind::Dialog, Some(1.), None), [MIN_OVERLAY_SIZE[0], DEFAULT_DIALOG_SIZE[1]]);
+    }
+
+    #[test]
+    fn a_magnified_overlay_grows_and_keeps_the_minimum() {
+        assert_eq!(scaled_size([320., 240.], 1.5), [480., 360.]);
+        assert_eq!(scaled_size([320., 240.], 1.), [320., 240.]);
+        assert_eq!(scaled_size([200., 100.], 0.5), MIN_OVERLAY_SIZE);
     }
 
     #[test]

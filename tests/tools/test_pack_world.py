@@ -133,6 +133,41 @@ class PackWorldTests(unittest.TestCase):
             self.assertEqual(json.loads(zf.read("harbor-1.0.0/world.json"))["presets"], presets)
             self.assertIn("harbor-1.0.0/night.lua", zf.namelist())
 
+    def test_settings_ship_in_both_world_json_files(self):
+        settings = {
+            "lanterns": {"type": "boolean", "default": True},
+            "fog.density": {"type": "number", "default": 0.3, "min": 0, "max": 1},
+            "time": {"type": "string", "default": "day", "choices": ["day", "night"]},
+        }
+        self.write_manifest(settings=settings)
+        self.pack()
+        self.assertEqual(self.external()["settings"], settings)
+        with zipfile.ZipFile(self.out / "harbor.zip") as zf:
+            self.assertEqual(json.loads(zf.read("harbor-1.0.0/world.json"))["settings"], settings)
+
+    def test_settings_are_checked(self):
+        on = {"type": "boolean", "default": True}
+        cases = [
+            ([], "must be an object"),
+            ({"Fog": on}, "dotted lowercase key"),
+            ({"fog-density": on}, "dotted lowercase key"),
+            ({"weather.kind": on}, "Graffitty reads itself"),
+            ({"fog": on, "fog.density": on}, "also a table"),
+            ({"a": {"type": "boolean"}}, "needs type and default"),
+            ({"a": {**on, "label": "A"}}, "needs type and default"),
+            ({"a": {"type": "color", "default": "red"}}, "type must be"),
+            ({"a": {**on, "min": 0}}, "need a number or integer"),
+            ({"a": {"type": "integer", "default": 1.0}}, "not a valid integer"),
+            ({"a": {"type": "number", "default": True}}, "not a valid number"),
+            ({"a": {"type": "number", "default": 2, "max": 1}}, "above max"),
+            ({"a": {"type": "number", "default": 2, "min": 3, "max": 1}}, "min is above max"),
+            ({"a": {"type": "string", "default": "x", "choices": ["y"]}}, "not one of the choices"),
+        ]
+        for settings, expected in cases:
+            with self.subTest(expected=expected, settings=settings):
+                self.write_manifest(settings=settings)
+                self.assertIn(expected, self.pack(ok=False).stderr)
+
     def test_presets_are_checked(self):
         (self.world / "night.lua").write_text("return {}\n")
         night = {"id": "night", "name": "Night", "entry": "night.lua"}

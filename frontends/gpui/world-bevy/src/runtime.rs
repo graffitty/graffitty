@@ -4,6 +4,7 @@ use graffitty_world_core::World;
 pub use graffitty_world_core::{CameraPose, Request, Surface};
 use graffitty_world_script::WorldScript;
 pub use graffitty_world_script::Device;
+use graffitty_world_core::settings::Values;
 use std::collections::BTreeMap;
 
 pub struct Runtime {
@@ -34,6 +35,11 @@ impl Runtime {
 
     pub fn config(&self) -> Option<&serde_json::Value> {
         self.script.config()
+    }
+
+    /// Changes the world's declared settings at the next tick. Returns whether one is needed.
+    pub fn set_settings(&mut self, values: &Values) -> bool {
+        self.script.set_settings(values)
     }
 
     fn new(script: WorldScript, mobile: bool) -> Self {

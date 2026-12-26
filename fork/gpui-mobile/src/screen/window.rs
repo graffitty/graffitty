@@ -98,6 +98,7 @@ struct Screen {
     origin: Point<Pixels>,
     windows: Vec<Weak<WindowShared>>,
     gestures: Gestures,
+    pointer: crate::mouse::Mouse,
     contact_positions: std::collections::HashMap<u64, Point<Pixels>>,
     /// What the recognizer still owes for a contact the window took over
     /// mid-touch (a scroll's end), delivered once that touch is handled.
@@ -126,6 +127,7 @@ thread_local! {
         origin: Point { x: px(0.), y: px(0.) },
         windows: Vec::new(),
         gestures: Gestures::default(),
+        pointer: Default::default(),
         contact_positions: Default::default(),
         owed: Vec::new(),
         modifiers: Modifiers::default(),
@@ -202,6 +204,7 @@ fn reset_screen_touches(screen: &mut Screen) {
         }));
         events.extend(screen.gestures.touch(id, TouchStage::Cancelled, position, now, screen.modifiers));
     }
+    events.extend(screen.pointer.abandon(screen.modifiers, now));
     screen.gestures.stop_momentum();
     if let Some(end) = screen.gestures.tick(now, screen.modifiers) { events.push(end); }
     screen.gestures = Gestures::default();
@@ -406,10 +409,31 @@ fn recognize(id: u64, stage: TouchStage, position: Point<Pixels>, modifiers: Mod
     let time = Instant::now();
     let Some(owner) = top() else { return };
     let events = with_screen(|screen| screen.gestures.touch(id, stage, position, time, modifiers));
+    send(&owner, events);
+    // A lift that starts a fling: momentum advances once per frame.
+    if with_screen(|screen| screen.gestures.animating()) {
+        schedule_frame();
+    }
+}
+
+/// Input from a mouse or trackpad. `events` gets the tracker, the position in
+/// the window, the window's size and the modifiers.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn mouse(position: Point<Pixels>, events: impl FnOnce(&mut crate::mouse::Mouse, Point<Pixels>, Size<Pixels>, Modifiers) -> Vec<PlatformInput>) {
+    deliver_cancelled_input();
+    let Some(owner) = top() else { return };
+    let events = with_screen(|screen| {
+        screen.mouse = position - screen.origin;
+        events(&mut screen.pointer, screen.mouse, screen.size, screen.modifiers)
+    });
+    send(&owner, events);
+}
+
+fn send(owner: &Rc<WindowShared>, events: Vec<PlatformInput>) {
     for event in events {
         let tap = matches!(&event, PlatformInput::MouseUp(e) if e.button == gpui::MouseButton::Left);
         let result = call!(owner, input, event);
-        if top().is_none_or(|front| !Rc::ptr_eq(&front, &owner)) { break; }
+        if top().is_none_or(|front| !Rc::ptr_eq(&front, owner)) { break; }
         // Tapping into a text field raises the keyboard, unless the tap's
         // handler prevented that (a button that hides the keyboard). The
         // input the tap focused registers with the frame the tap causes:
@@ -422,10 +446,6 @@ fn recognize(id: u64, stage: TouchStage, position: Point<Pixels>, modifiers: Mod
                 schedule_frame();
             }
         }
-    }
-    // A lift that starts a fling: momentum advances once per frame.
-    if with_screen(|screen| screen.gestures.animating()) {
-        schedule_frame();
     }
 }
 
@@ -743,6 +763,10 @@ pub(crate) fn set_content_origin(origin: Point<Pixels>) {
 /// the screen so stale editor callbacks (composition, keyboard images) from
 /// the outgoing window cannot land on the incoming window.
 fn notify_front_window_changed() {
+    #[cfg(target_os = "android")]
+    if let Some(front) = top() {
+        crate::android::a11y::raise_window(Rc::as_ptr(&front) as usize);
+    }
     let native = with_screen(|screen| screen.native.clone());
     if let Some(native) = native {
         native.front_window_changed();
@@ -873,6 +897,8 @@ impl Drop for MobileWindow {
             if was_top { reset_screen_touches(screen); }
             screen.windows.retain(|w| w.as_ptr() != ptr && w.strong_count() > 0);
         });
+        #[cfg(target_os = "android")]
+        crate::android::a11y::remove_window(ptr as usize);
         if was_top {
             notify_front_window_changed();
         }
@@ -901,6 +927,22 @@ impl rwh::HasDisplayHandle for MobileWindow {
 }
 
 impl PlatformWindow for MobileWindow {
+    #[cfg(target_os = "android")]
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        crate::android::a11y::add_window(Rc::as_ptr(&self.shared) as usize, callbacks);
+    }
+
+    #[cfg(target_os = "android")]
+    fn a11y_tree_update(&self, update: gpui::accesskit::TreeUpdate) {
+        if !self.is_top() {
+            return;
+        }
+        let (origin, drawable, scale) = with_screen(|screen| (screen.origin, screen.drawable, f64::from(screen.scale)));
+        // The view starts where the window does, below the status bar.
+        let left = |whole: i32, start: gpui::Pixels| f64::from(whole) - f64::from(f32::from(start)) * scale;
+        crate::android::a11y::update_front(update, (left(drawable.width.0, origin.x), left(drawable.height.0, origin.y)));
+    }
+
     /// GPUI calls this when a window turns dirty; the OS glue draws at the
     /// next display refresh.
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {

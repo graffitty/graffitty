@@ -144,7 +144,7 @@ export function resources(): ResourceSample | null;
 export interface PaneResourceRow {
   /** The same for every window that shows this pane. */
   id: string;
-  /** The window that shows it: pass with `key` to `FocusPane`. */
+  /** The window or background server that has it: pass with `key` to `FocusPane`. */
   host: number;
   /** `%N` in that window. */
   key: string;
@@ -177,9 +177,9 @@ export function paneResources(): PaneResourceGroup[];
 
 /** What the pane strip shows for one pane; the host publishes it per pane. */
 export interface PaneStatus {
-  /** The pane key, `%N`. */
+  /** The pane key, such as `t3`. */
   pane: string;
-  /** `.1 (%N)` with the pane's position in its tab, or `%N`. */
+  /** `.1 (t3)` with the pane's position in its tab, or `t3`. */
   label: string;
   /** `37%`, `128M`, `1.2G`, or `—` when there is no live sample. */
   cpu: string;
@@ -236,7 +236,7 @@ export interface VideoTransport {
   abandoned?: number;
 }
 
-/** The named session this window shows. `name` is "" when nobody named it. Live. */
+/** The named session this window shows. `name` is "" when nobody named it. `server` is the connection's URL, or `shared://local` for this computer. Live. */
 export function session(): { id: string; name: string; platform: string; server: string; local: boolean; connected: boolean; video: VideoTransport } | null;
 
 /**
@@ -259,7 +259,7 @@ export function prefix(): { active: boolean; available: boolean; key: string } |
 /** The window: platform, whether touch controls are on, size. Live. */
 export function window(): { platform: "macos" | "windows" | "linux" | "android"; touch: boolean; active: boolean } | null;
 
-/** Any published key. */
+/** Any published key, such as `sessions_error`: why the last Sessions action failed, or `null`. */
 export function live(key: string): unknown;
 
 /** Every theme colour by name, as `#rrggbb`. */
@@ -268,7 +268,7 @@ export function theme(): Record<string, string>;
 /** The user's language for a string in Graffitty's catalog; unknown strings come back unchanged. */
 export function tr(text: string): string;
 
-/** The props this copy was opened with. */
+/** The props this copy was opened with. A docked mod, the status line included, also gets `docked` and `side`. */
 export function props(): any;
 /** Scroll offsets of the element with this `.id()`: `x` for `overflow_x_scroll`, `y` for `overflow_y_scroll`. */
 export function scrollOffset(id: string): { x: number; y: number };

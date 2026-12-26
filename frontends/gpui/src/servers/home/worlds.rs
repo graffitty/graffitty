@@ -24,7 +24,7 @@
 //!   that world's manifest once and shows it as wrapped monospace text, in
 //!   the list's own scroll. It closes on removal, reinstall or a new version.
 use super::*;
-use crate::address_field::Field;
+use crate::text_box::{self, TextBox};
 use graffitty_world_installer::{self as wi, CATALOG, Entry};
 use crate::world_downloads::{can_cancel, failure, progress};
 use std::cell::RefCell;
@@ -103,7 +103,7 @@ fn catalog_action(status: &wi::Status) -> CatalogAction {
 #[derive(Default)]
 pub(in crate::servers) struct UrlForm {
     password_id: Option<u64>,
-    pub(in crate::servers) field: Field,
+    pub(in crate::servers) field: TextBox,
     scroll: Rc<Cell<f32>>,
     pub(in crate::servers) bounds: Rc<Cell<Bounds<Pixels>>>,
     error: Option<&'static str>,
@@ -112,7 +112,7 @@ pub(in crate::servers) struct UrlForm {
 impl Drop for UrlForm {
     fn drop(&mut self) {
         if self.password_id.is_some() {
-            zeroize::Zeroize::zeroize(&mut self.field.text);
+            self.field.wipe();
         }
     }
 }
@@ -385,6 +385,11 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.worlds.is_none() { return false; }
+        if self.world_url_field().is_some_and(TextBox::close_menu) {
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
         let has_form = self.worlds.as_ref().is_some_and(|w| w.form.is_some());
         let has_preview = k.key == "enter" && !has_form && crate::world_downloads::has_personal_preview();
         match worlds_key_op(&k.key, action, has_form, has_preview) {
@@ -402,11 +407,9 @@ impl Chooser {
             }
             WorldsKeyOp::EditForm => {
                 if let Some(form) = self.worlds.as_mut().and_then(|w| w.form.as_mut()) {
-                    let command = if cfg!(any(target_os = "macos", target_os = "ios")) { k.modifiers.platform } else { k.modifiers.control };
                     form.error = None;
-                    if !(form.is_password() && command && matches!(k.key.as_str(), "c" | "x")) {
-                        edit_field(&mut form.field, k, command, cx);
-                    }
+                    let secret = form.is_password();
+                    form.field.key(k, secret, cx);
                 }
                 cx.notify();
             }
@@ -427,11 +430,11 @@ impl Chooser {
         self.worlds.as_ref().is_some_and(|w| w.form.is_some())
     }
 
-    pub(in crate::servers) fn world_url_field(&mut self) -> Option<&mut Field> {
+    pub(in crate::servers) fn world_url_field(&mut self) -> Option<&mut TextBox> {
         Some(&mut self.worlds.as_mut()?.form.as_mut()?.field)
     }
 
-    pub(in crate::servers) fn world_url_typed(&self) -> Option<&Field> {
+    pub(in crate::servers) fn world_url_typed(&self) -> Option<&TextBox> {
         Some(&self.worlds.as_ref()?.form.as_ref()?.field)
     }
 
@@ -788,6 +791,7 @@ impl Chooser {
             && let Some(challenge_id) = form.password_id
         {
             let password = zeroize::Zeroizing::new(std::mem::take(&mut form.field.text));
+            form.field.wipe();
             worlds.form = None;
             self.start_import(Source::Unlock(challenge_id, password), cx);
             return;
@@ -1010,7 +1014,10 @@ impl Chooser {
     fn world_url_form(&self, form: &UrlForm, window: &Window, cx: &mut Context<Self>) -> Div {
         let secret = form.is_password();
         let hint = self.label(if secret { "Password" } else { URL_HINT }, cx);
-        let field = line_edit("home-world-url-field", &form.field, hint.clone(), secret, true, &form.scroll, &form.bounds, window)
+        let field = line_edit("home-world-url-field", &form.field, hint.clone(), secret, true, &form.scroll, &form.bounds, window);
+        let hit = line_hit(&form.field.text, secret, &form.scroll, &form.bounds);
+        let target = if secret { Typing::WorldPassword } else { Typing::WorldUrl };
+        let field = text_box::mouse(field, target, Some(&form.field), secret, hit, cx)
             .flex_none()
             .role(Role::TextInput)
             .aria_label(hint)
@@ -1245,7 +1252,7 @@ fn worlds_key_op(
 #[cfg(test)]
 mod tests {
     use super::{BAD_URL, CatalogAction, INCOMPATIBLE, URL_FAILED, UrlForm, ZIP_FAILED, catalog_action, import_failure, reselect, web_zip};
-    use crate::address_field::Field;
+    use crate::text_box::{self, TextBox};
     use graffitty_world_installer::{Stage, Status};
 
     /// Reinstalling or removing a world keeps the window's preset while the
@@ -1295,9 +1302,9 @@ mod tests {
         let mut form = UrlForm::default();
         assert_eq!(form.submit(), None, "An empty form never downloads");
         assert_eq!(form.error, Some(BAD_URL));
-        form.field = Field::new("http://example.com/w.zip".into());
+        form.field = TextBox::new("http://example.com/w.zip".into());
         assert_eq!(form.submit(), None);
-        form.field = Field::new("  https://example.com/w.zip ".into());
+        form.field = TextBox::new("  https://example.com/w.zip ".into());
         assert_eq!(form.submit().as_deref(), Some("https://example.com/w.zip"));
     }
 
@@ -1305,7 +1312,7 @@ mod tests {
     fn a_world_json_link_is_a_link_too() {
         assert!(web_zip("https://example.com/harbor/world.json"));
         let mut form = UrlForm::default();
-        form.field = Field::new("https://example.com/harbor/world.json".into());
+        form.field = TextBox::new("https://example.com/harbor/world.json".into());
         assert_eq!(form.submit().as_deref(), Some("https://example.com/harbor/world.json"));
     }
 
@@ -1321,7 +1328,7 @@ mod tests {
             assert!(form.is_password());
             assert!(form.field.text.is_empty());
             assert_eq!(form.error, None);
-            form.field = Field::new("typed-secret".into());
+            form.field = TextBox::new("typed-secret".into());
         }
         // Repaints for the same challenge never wipe active typing.
         first.sync_password_form(Some((1, false)));
@@ -1339,7 +1346,7 @@ mod tests {
         }
 
         // A retry challenge gets a new ID, fresh empty field, and error line.
-        reopened.form.as_mut().unwrap().field = Field::new("wrong-pass".into());
+        reopened.form.as_mut().unwrap().field = TextBox::new("wrong-pass".into());
         reopened.sync_password_form(Some((2, true)));
         {
             let form = reopened.form.as_ref().expect("retry prompt opens");

@@ -1,0 +1,6 @@
+name = "workspace-shortcuts"
+instructions = "workspace-shortcuts.md"
+goal = "Configured shortcuts and shortcuts with Shift reach the workspace while a page has the keyboard."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

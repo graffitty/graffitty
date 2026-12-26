@@ -310,7 +310,7 @@ def judge_terminal(folder, rows, control):
     """Rule 4: against `control`, the same family's no-hitch rows."""
     if not control:
         return None, dict(terminal="control")
-    usable = [r for r in control if moving(r) and not r["fit"].get("stretch") and r.get("projection")]
+    usable = [r for r in control if moving(r) and not r["fit"].get("fading") and r.get("projection")]
     reference = [(r["projection"][0], relative(folder, r)) for r in usable]
     reference = sorted((s, rel) for s, rel in reference if rel is not None)
     if len(reference) < 2:
@@ -319,12 +319,12 @@ def judge_terminal(folder, rows, control):
     # The block's width is its cells at the zoom: one ratio from the control,
     # not an interpolation between frames far apart (fitstall3 frames 5 and 6).
     per_zoom = float(np.median([ref[2] / s for s, ref in reference]))
-    worst, judged, stretched = 0., 0, 0
+    worst, judged, fading = 0., 0, 0
     for row in rows:
         if not moving(row) or not row.get("projection"):
             continue
-        if row["fit"].get("stretch"):
-            stretched += 1
+        if row["fit"].get("fading"):
+            fading += 1
             continue
         rel = relative(folder, row)
         scale = row["projection"][0]
@@ -335,7 +335,7 @@ def judge_terminal(folder, rows, control):
         worst, judged = max(worst, off), judged + 1
         if off > BLOCK_PX:
             return dict(frame=row["frame"], reason=f"block {rel} at zoom {scale:.4f}, control {want}"), {}
-    return None, dict(terminal_off_px=worst, terminal_frames=judged, stretched_frames=stretched,
+    return None, dict(terminal_off_px=worst, terminal_frames=judged, fading_frames=fading,
                       block_px_per_zoom=per_zoom)
 
 

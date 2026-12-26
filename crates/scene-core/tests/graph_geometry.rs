@@ -312,7 +312,7 @@ fn compare(actual: &[Vec2], expected: &Value, label: &str) {
 }
 
 #[test]
-fn reference_controls_feedback_sampling_arc_lengths_and_arrows() {
+fn reference_controls_sampling_arc_lengths_and_arrows() {
     let reference: Value =
         serde_json::from_str(include_str!("fixtures/graph-geometry.json")).unwrap();
     for (index, fixture) in reference["fixtures"].as_array().unwrap().iter().enumerate() {
@@ -328,11 +328,7 @@ fn reference_controls_feedback_sampling_arc_lengths_and_arrows() {
             _ => geometry::controls(a, b, 4.),
         };
         compare(&control, &fixture["control"], &label);
-        let points = if mode == "feedback" {
-            geometry::feedback(a, b, fixture["return_y"].as_f64().unwrap() as f32, 58.)
-        } else {
-            geometry::sample(control)
-        };
+        let points = geometry::sample(control);
         compare(&points, &fixture["points"], &label);
         let lengths = geometry::distances(&points);
         for (actual, expected) in lengths.iter().zip(fixture["lengths"].as_array().unwrap()) {
@@ -368,7 +364,7 @@ fn collinear_reversals_are_not_flattened_to_the_endpoint_chord() {
 
 #[test]
 fn spreading_ports_does_not_stretch_dense_return_corners_into_spikes() {
-    let route = geometry::feedback_route(Vec2::new(400., 200.), Vec2::new(0., 200.), 600., 40., true);
+    let route = geometry::return_route(Vec2::new(400., 200.), Vec2::new(0., 200.), 600., 40., 40., 0.);
     let length = *geometry::distances(&route.points).last().unwrap();
     // Zoom spreads the bottom output down while the receiver stays centered.
     // Smoothstep's maximum slope is 1.5, so local stretch must be bounded by
@@ -387,7 +383,7 @@ fn spreading_ports_does_not_stretch_dense_return_corners_into_spikes() {
 
 #[test]
 fn endpoint_motion_is_independent_of_straight_segment_subdivision() {
-    let route = geometry::feedback_route(Vec2::new(400., 200.), Vec2::new(0., 200.), 600., 40., true);
+    let route = geometry::return_route(Vec2::new(400., 200.), Vec2::new(0., 200.), 600., 40., 40., 0.);
     let mut denser = route.clone();
     denser.points.insert(1, route.points[0].lerp(route.points[1], 0.5));
     let source = Vec2::new(15., 300.);
@@ -444,29 +440,17 @@ fn natural_arrivals_preserve_source_side_and_distinct_return_approaches() {
         .collect();
     let (lanes, stats) = plan(&return_wires);
     assert_eq!(stats.cramped, 0);
-    let mut approaches = Vec::new();
     let mut up_lanes = std::collections::BTreeSet::new();
+    let mut levels = Vec::new();
     for (wire, lane) in return_wires.iter().zip(lanes) {
         let lane = lane.expect("return wire should receive a lane");
         up_lanes.insert(lane.up);
         let route = geometry::automatic_route(wire.source, wire.target, wire.bottom, lane);
-        let tangent = (route.last[3] - route.last[2]).normalize();
-        assert!(
-            tangent.y < -0.5,
-            "{} return route must approach steeply from below: {tangent:?}",
-            wire.key
-        );
-        approaches.push(route.last[2]);
+        assert_eq!(route.last[0].y, target.y + f32::from(lane.arrival));
+        levels.push((lane.up, lane.arrival));
     }
     assert_eq!(up_lanes.len(), 3, "distinct sources must use distinct up lanes");
-    for i in 0..approaches.len() {
-        for j in i + 1..approaches.len() {
-            assert!(
-                approaches[i].distance(approaches[j]) > 1.,
-                "sources {i} and {j} collapsed onto the same return approach: {:?} vs {:?}",
-                approaches[i],
-                approaches[j]
-            );
-        }
-    }
+    // One level with the input, one above and one below; the outermost highest.
+    levels.sort();
+    assert_eq!(levels.iter().map(|l| l.1).collect::<Vec<_>>(), [12, 0, -12]);
 }

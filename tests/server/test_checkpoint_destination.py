@@ -23,7 +23,7 @@ class CheckpointDestination(unittest.TestCase):
             remote = Peer(json.loads(selected.descriptor.read_text()), network=True)
             try:
                 info = request(remote, 1, "checkpoint_info")
-                self.assertGreater(info["preview"]["panes"], 0)
+                self.assertGreater(len(info["preview"]["sessions"][0]["tabs"][0]["panes"]), 0)
                 self.assertEqual(info["manual"], [])
                 saved = request(remote, 2, "checkpoint_save", shown=[])
                 path = Path(saved["receipt"]["path"]).resolve()

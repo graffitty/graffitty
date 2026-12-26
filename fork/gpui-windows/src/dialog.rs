@@ -24,7 +24,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{BOOL, HRESULT, w},
+    core::{BOOL, HRESULT, PCWSTR, w},
 };
 
 use crate::SafeHwnd;
@@ -236,8 +236,8 @@ unsafe extern "system" fn close_dialog(hwnd: HWND, _: LPARAM) -> BOOL {
     // on this dedicated thread, not hidden COM infrastructure windows.
     let mut class_name = [0u16; 32];
     let length = unsafe { GetClassNameW(hwnd, &mut class_name) } as usize;
-    let dialog_class = w!("#32770");
-    if class_name.get(..length) == Some(unsafe { dialog_class.as_wide() }) {
+    let is = |class: PCWSTR| class_name.get(..length) == Some(unsafe { class.as_wide() });
+    if is(w!("#32770")) || is(crate::color_sampler::CLASS) {
         unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).log_err() };
     }
     TRUE

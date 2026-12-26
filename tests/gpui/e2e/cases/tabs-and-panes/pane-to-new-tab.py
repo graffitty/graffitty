@@ -66,7 +66,10 @@ def play(t):
     t.press()
     t.move(t.find(f"tab-slot-{source}").at(), seconds=.8)
     t.wait(lambda: t.state()["tab"] == source, "Holding over ALPHA's tab opens it", 3)
-    plain = t.capture()
+    # The opened tab is compared later, so wait until it is fully drawn.
+    look = [t.capture()]
+    t.wait(lambda: look.append(t.capture()) or t.changed(look[-2], t.state()["area"], look[-1], by=2) == 0, "The opened tab is drawn", quiet=True)
+    plain = look[-1]
     t.move(content(t, .75, .5), seconds=.6)
     x, y, w, h = t.state()["area"]
     half = [x + w / 2 + 20, y + 80, w / 2 - 40, h - 120]

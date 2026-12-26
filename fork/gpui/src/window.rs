@@ -1334,6 +1334,8 @@ pub struct Window {
     /// Graffitty: frames drawn, for tests of drawing on demand.
     #[cfg(feature = "e2e")]
     frames_drawn: u64,
+    /// Graffitty: read while drawing, but their changes do not redraw this window.
+    redraw_only_on_request: FxHashSet<EntityId>,
     frame_interval: Rc<Cell<Option<Duration>>>,
     inactive_frame_interval: Rc<Cell<Option<Duration>>>,
     #[cfg(feature = "profiler")]
@@ -2492,6 +2494,7 @@ impl Window {
             input_rate_tracker,
             #[cfg(feature = "e2e")]
             frames_drawn: 0,
+            redraw_only_on_request: FxHashSet::default(),
             frame_interval,
             inactive_frame_interval,
             #[cfg(feature = "profiler")]
@@ -3061,6 +3064,12 @@ impl Window {
         }
     }
 
+    /// Graffitty: the pointer this window asks for where the mouse is.
+    #[cfg(feature = "e2e")]
+    pub fn pointer_style(&self) -> CursorStyle {
+        self.rendered_frame.cursor_style(self).unwrap_or(CursorStyle::Arrow)
+    }
+
     /// Graffitty: how many frames this window has drawn.
     #[cfg(feature = "e2e")]
     pub fn frames_drawn(&self) -> u64 {
@@ -3439,6 +3448,12 @@ impl Window {
     pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.platform_window
             .set_background_appearance(background_appearance);
+    }
+
+    /// Graffitty: drawing this window may read `entity` without redrawing at
+    /// each of its changes. A view that observes it asks when it matters.
+    pub fn redraw_only_on_request(&mut self, entity: EntityId) {
+        self.redraw_only_on_request.insert(entity);
     }
 
     /// Graffitty: updates this window's active and inactive frame intervals live.
@@ -4089,11 +4104,13 @@ impl Window {
     fn record_entities_accessed(&mut self, cx: &mut App) {
         let entities = cx.entities.take_accessed();
         let handle = self.handle;
+        let quiet = &self.redraw_only_on_request;
+        let tracked = (!quiet.is_empty()).then(|| entities.difference(quiet).copied().collect());
         cx.record_entities_accessed(
             handle,
             // Try moving window invalidator into the Window
             self.invalidator.clone(),
-            &entities,
+            tracked.as_ref().unwrap_or(&entities),
         );
         cx.entities.restore_accessed(entities);
     }

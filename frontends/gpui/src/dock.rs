@@ -3,7 +3,7 @@ use super::*;
 
 mod bands;
 mod inline;
-use graffitty_scene_core::dock_layout::{edge_reach, header_right_padding, stack_divider_reach};
+use graffitty_scene_core::dock_layout::{EdgeRow, edge_reach, header_right_padding, rows_beyond_status, stack_divider_reach};
 use bands::{
     BandRect, BandSide, DEFAULT_ROW_HEIGHT, MIN_BAND_HEIGHT, MIN_HEIGHT, MIN_PANEL, Placement, Slot,
 };
@@ -229,7 +229,8 @@ impl AssetSource for Icons {
         }
         // Installed clients have no checkout. Resolve bare icon names in the
         // same order on desktop and mobile, including the nested Lucide set.
-        if path.contains(['/', '\\']) {
+        // A path may name a folder inside them, as `lucide/circle-check.svg`.
+        if path.contains('\\') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return Ok(None);
         }
         Ok(ModIcons::get(path)
@@ -429,6 +430,14 @@ pub struct Preferences {
     /// The band the status line was dragged to; `None` keeps the mod's place.
     #[serde(default)]
     status_top: Option<bool>,
+    /// Whether the user left the status line open; `None` keeps the mod's `open`.
+    #[serde(default)]
+    status_open: Option<bool>,
+    #[serde(default = "natural")]
+    status_scale: f32,
+    /// Magnification of each mod's overlays, by mod name.
+    #[serde(default)]
+    overlay_scales: BTreeMap<String, f32>,
     /// The top and bottom bands' row heights (ListDockSpace.band_rows).
     #[serde(default)]
     band_rows: [Vec<f32>; 2],
@@ -525,9 +534,42 @@ fn header_height(scale: f32) -> f32 {
 
 /// PanelWindow.zoom_step: +1 larger, -1 smaller, 0 natural size; clamped
 /// and snapped to hundredths.
-pub(super) fn zoom_scale(scale: f32, direction: i32) -> f32 {
+fn zoom_scale(scale: f32, direction: i32) -> f32 {
     let next = if direction == 0 { 1. } else { scale + SCALE_STEP * direction as f32 };
     (next.clamp(MIN_SCALE, MAX_SCALE) * 100.).round() / 100.
+}
+
+/// A saved magnification, or the natural size for a broken one.
+fn restored_scale(scale: f32) -> f32 {
+    if scale.is_finite() { scale.clamp(MIN_SCALE, MAX_SCALE) } else { 1. }
+}
+
+/// What the font size keys resize under the pointer.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ZoomTarget {
+    Panel(usize),
+    StatusLine,
+    /// The overlays of this mod.
+    Overlay(String),
+}
+
+/// The magnification step a font size key asks for.
+pub(super) fn zoom_direction(k: &Keystroke, bindings: &graffitty_client_config::bindings::ResolvedBindings) -> Option<i32> {
+    use graffitty_client_config::bindings::{Action, Shortcut};
+    match bindings.action_for(&Shortcut { prefix: false, chord: crate::commands::key_chord(k) })? {
+        Action::IncreaseFontSize => Some(1),
+        Action::DecreaseFontSize => Some(-1),
+        Action::ResetFontSize => Some(0),
+        _ => None,
+    }
+}
+
+/// Whether mod `name` is placed after the status line, directly or behind
+/// another mod that is.
+fn follows_status(mods: &graffitty_client_config::mods::Registry, name: &str) -> bool {
+    let after = |name: &str| mods.get(name).and_then(|spec| spec.after.as_deref());
+    // `mods::order` rejects cycles; the bound only guards an unchecked registry.
+    std::iter::successors(after(name), |&name| after(name)).take(mods.len()).any(|name| name == "status-line")
 }
 
 struct Detached {
@@ -585,6 +627,11 @@ pub struct DockLayout {
     /// (PanelWindow's preferred_size.y, else MIN_BAND_HEIGHT); `None` for
     /// any other panel.
     bars: Vec<Option<f32>>,
+    /// Whether each panel is placed after the status line ([`follows_status`]).
+    after_status: Vec<bool>,
+    /// Where each panel was last painted in this window, title row included.
+    areas: Vec<Rc<std::cell::Cell<Bounds<Pixels>>>>,
+    status_area: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// Each panel's share of its stack or row (DockableListPanel.weight).
     weights: Vec<f32>,
     /// Each band panel's row, top to bottom ([`bands`]).
@@ -620,7 +667,14 @@ pub struct DockLayout {
     pub status_top: bool,
     /// The status line was dragged to its band (saved with the docks).
     status_moved: bool,
+    /// The user's own choice to show or close the status line (saved with the docks).
+    status_open: Option<bool>,
+    /// The status line's height before magnification.
+    status_natural: f32,
+    pub(super) status_scale: f32,
+    /// Its height on screen, 0 while closed ([`DockLayout::show_status`]).
     pub status_height: f32,
+    pub(super) overlay_scales: BTreeMap<String, f32>,
     /// The touch profile: floating panels stay in the workspace window and
     /// empty edges take a drop 56 points out.
     touch: bool,
@@ -841,31 +895,84 @@ impl DockLayout {
         !self.compact_keyboard_bands && if sliding { self.status_height > 0. } else { self.status_line_visible() }
     }
 
-    /// MessagesWindow.default_dock_row "outer": Graffitty messages sit at the
-    /// window edge, beyond the status line, not between it and the terminal.
-    /// True while they are the only panel in the status line's band.
-    pub(super) fn messages_outside_status(&self) -> bool {
-        let side = if self.status_top { 2 } else { 3 };
-        messages_outside(&self.columns[side], self.status_height)
+    fn show_status(&mut self, shown: bool) {
+        self.status_height = if shown { (self.status_natural * self.status_scale).round() } else { 0. };
+    }
+
+    /// The saved magnification, and the user's choice to show or close it.
+    fn restore_status(&mut self, prefs: &Preferences, enabled: bool) {
+        self.status_scale = restored_scale(prefs.status_scale);
+        self.status_open = prefs.status_open;
+        self.show_status(enabled && prefs.status_open.unwrap_or(self.status_height > 0.));
+    }
+
+    pub(super) fn overlay_scale(&self, name: &str) -> f32 {
+        self.overlay_scales.get(name).copied().unwrap_or(1.)
+    }
+
+    /// The status line or mod panel drawn at `at`, floating ones first. A
+    /// panel counts whole: its title row, folded or not.
+    fn zoom_target_at(&self, at: Point<Pixels>) -> Option<ZoomTarget> {
+        let on = |panel: &usize| mod_panel::mod_index(*panel).is_some() && self.areas[*panel].get().contains(&at);
+        if let Some(panel) = self.inline_order().into_iter().rev().find(|panel| self.areas[*panel].get().contains(&at)) {
+            return on(&panel).then_some(ZoomTarget::Panel(panel));
+        }
+        if self.status_area.get().contains(&at) {
+            return Some(ZoomTarget::StatusLine);
+        }
+        self.columns.iter().flatten().copied().find(on).map(ZoomTarget::Panel)
+    }
+
+    fn status_side(&self) -> usize {
+        if self.status_top { 2 } else { 3 }
+    }
+
+    /// The panels in band rows beyond the status line, at the window edge:
+    /// those placed after it, and Messages alone in the band.
+    fn beyond_status(&self) -> Vec<usize> {
+        let side = self.status_side();
+        if self.status_height <= 0. {
+            return Vec::new();
+        }
+        let mut rows = self.placement().rows_of(side);
+        if side == 3 {
+            rows.reverse();
+        }
+        let kinds: Vec<EdgeRow> = rows.iter().map(|row| {
+            // Rows run downward, so after a top status line is already inside it.
+            let follows = |&panel: &usize| side == 3 && self.after_status[panel];
+            if row.iter().all(|&panel| panel == MESSAGES) {
+                EdgeRow::Lone
+            } else if row.iter().all(|panel| *panel == MESSAGES || follows(panel)) {
+                EdgeRow::Follows
+            } else {
+                EdgeRow::Inner
+            }
+        }).collect();
+        rows.truncate(rows_beyond_status(&kinds));
+        rows.concat()
     }
 
     /// How far the status line stands from its window edge, beyond the gap:
-    /// the messages band's extent when that band sits outside it.
+    /// the extent of the rows beyond it.
     pub(super) fn status_offset(&self, insets: [f32; 4]) -> f32 {
-        let side = if self.status_top { 2 } else { 3 };
-        status_offset(self.messages_outside_status(), insets[side], self.status_height, self.gap)
+        let beyond = self.beyond_status();
+        if beyond.is_empty() {
+            return 0.;
+        }
+        let side = self.status_side();
+        let room = (insets[side] - self.status_room(side)).max(0.);
+        self.strips(side, room - self.gap)
+            .iter()
+            .filter(|(row, ..)| row.iter().all(|panel| beyond.contains(panel)))
+            .map(|(_, offset, length, _)| offset + length + self.gap)
+            .fold(0., f32::max)
+            .min(room)
     }
 
-    /// The status line's reservation between a side's band and its edge.
-    fn band_offset(&self, side: usize) -> f32 {
-        if side == if self.status_top { 2 } else { 3 }
-            && self.status_height > 0.
-            && !self.messages_outside_status()
-        {
-            self.status_height + self.gap
-        } else {
-            0.
-        }
+    /// The status line's reservation in `side`'s band.
+    fn status_room(&self, side: usize) -> f32 {
+        if side == self.status_side() && self.status_height > 0. { self.status_height + self.gap } else { 0. }
     }
 
     /// `float_panel` scheduled `panel`'s window, floating from `side`.
@@ -1072,6 +1179,9 @@ impl DockLayout {
                     })
                 })
                 .collect(),
+            after_status: names.iter().map(|name| follows_status(&settings.mods, name)).collect(),
+            areas: (0..count).map(|_| Default::default()).collect(),
+            status_area: Default::default(),
             weights: vec![1.; count],
             rows: vec![0; count],
             band_rows: Default::default(),
@@ -1087,7 +1197,11 @@ impl DockLayout {
             compact_keyboard_bands: false,
             status_top: false,
             status_moved: false,
+            status_open: None,
+            status_natural: 28.,
+            status_scale: 1.,
             status_height: 0.,
+            overlay_scales: Default::default(),
             touch,
             grab: None,
             width_touch: None,
@@ -1096,6 +1210,14 @@ impl DockLayout {
             slide: None,
             freeze: None,
         };
+        // Before the panels: one may be placed after it.
+        if let Some(spec) = settings.mods.get("status-line")
+            && spec.enabled != Some(false)
+        {
+            layout.status_top = spec.place == Some(Side::Top);
+            layout.status_natural = spec.size.unwrap_or(28.) as f32;
+            layout.show_status(spec.open != Some(false));
+        }
         for (i, name) in names.iter().enumerate() {
             if let Some(spec) = settings.mods.get(name)
                 && spec.open != Some(false)
@@ -1115,14 +1237,6 @@ impl DockLayout {
                 } else {
                     layout.attach_configured_sidebar(i, side, spec.size, spec.after.as_deref());
                 }
-            }
-        }
-        if let Some(spec) = settings.mods.get("status-line")
-            && spec.enabled != Some(false)
-        {
-            layout.status_top = spec.place == Some(Side::Top);
-            if spec.open != Some(false) {
-                layout.status_height = spec.size.unwrap_or(28.) as f32;
             }
         }
         layout
@@ -1328,6 +1442,9 @@ impl DockLayout {
             widths: self.widths,
             expanded: self.expanded,
             status_top: self.status_moved.then_some(self.status_top),
+            status_open: self.status_open,
+            status_scale: self.status_scale,
+            overlay_scales: self.overlay_scales.clone(),
             band_rows,
             panels,
         }
@@ -1524,6 +1641,13 @@ impl DockLayout {
         let count = p.rows_of(side).len();
         let row = match target {
             Some(target) => p.rows[target] + 1,
+            // Right below the status line, before the rows already there.
+            None if after == Some("status-line") && side == self.status_side() => {
+                let beyond = self.beyond_status();
+                let rows = p.rows_of(side);
+                let beyond = rows.iter().filter(|row| row.iter().all(|panel| beyond.contains(panel))).count();
+                if side == 2 { beyond } else { count - beyond }
+            }
             None if (side == 2) != outer => count,
             None => 0,
         };
@@ -1787,13 +1911,11 @@ impl Render for FloatingPanel {
             .on_key_down(keys)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |p, e: &MouseDownEvent, window, cx| {
-                    match chrome_hit(width, height, folded, false, [e.position.x.into(), e.position.y.into()]) {
-                        Some(ChromeHit::Resize(edge)) => start_resize(edge, window, cx),
-                        Some(ChromeHit::Title) => p.press = Some(e.position),
-                        _ => return,
+                cx.listener(move |p, e: &MouseDownEvent, _, cx| {
+                    if chrome_hit(width, height, folded, false, [e.position.x.into(), e.position.y.into()]) == Some(ChromeHit::Title) {
+                        p.press = Some(e.position);
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(cx.listener(|p, e: &MouseMoveEvent, window, cx| p.title_motion(e, window, cx)))
@@ -1831,7 +1953,12 @@ impl Render for FloatingPanel {
                         .top(px(y))
                         .w(px(w))
                         .h(px(h))
-                        .cursor(RESIZE_CURSORS[edge]),
+                        .cursor(RESIZE_CURSORS[edge])
+                        // Before the panel's content, which reaches the edges.
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                            start_resize(edge, window, cx);
+                            cx.stop_propagation();
+                        })),
                 );
             }
         }
@@ -2070,15 +2197,14 @@ impl Desktop {
         if spec.enabled == Some(false) {
             return;
         }
-        if self.docks.hidden || self.docks.status_height == 0. {
-            self.docks.status_height = spec.size.unwrap_or(28.) as f32;
-            if self.docks.hidden {
-                self.toggle_docks(cx);
-                return;
-            }
-        } else {
-            self.docks.status_height = 0.;
+        self.docks.status_natural = spec.size.unwrap_or(28.) as f32;
+        let shown = self.docks.hidden || self.docks.status_height == 0.;
+        self.docks.show_status(shown);
+        self.docks.status_open = Some(shown);
+        if self.docks.hidden {
+            self.toggle_docks(cx);
         }
+        self.save_docks(cx);
         cx.notify();
     }
 
@@ -2203,7 +2329,7 @@ impl Desktop {
         let mut content = panel(name).when(index == SESSIONS, |panel| panel.on_mouse_down(MouseButton::Right,
             cx.listener(move |ui, _, win, cx| {
                 focus_owner(&ui.focus, parent, win, cx);
-                ui.checkpoint_menu(cx);
+                ui.open_checkpoints(cx);
                 cx.stop_propagation();
             })
         ));
@@ -2353,21 +2479,22 @@ impl Desktop {
     /// During a fold the visible width drives both panel layout and compact mode.
     pub fn dock_columns(&self, insets: [f32; 4], travel: [f32; 4], window: &Window, cx: &mut Context<Self>) -> Div {
         let mut layer = div().absolute().inset_0().when(travel != [0.; 4], |d| d.overflow_hidden());
+        // Each one painted this frame measures itself again.
+        for area in self.docks.areas.iter().chain([&self.docks.status_area]) {
+            area.set(Default::default());
+        }
+        let beyond = self.docks.beyond_status();
         for side in 0..4 {
             if self.docks.columns[side].is_empty() {
                 continue;
             }
-            let bar = self.docks.band_offset(side);
-            // Outside the status line, the band leaves the status line's room.
-            let extent = insets[side] - if self.docks.messages_outside_status() && side == if self.docks.status_top { 2 } else { 3 } {
-                self.docks.status_height + self.docks.gap
-            } else {
-                bar
-            };
+            let room = self.docks.status_room(side);
+            let extent = insets[side] - room;
             if extent <= self.docks.gap {
                 continue;
             }
             for (stack, offset, length, row) in self.docks.strips(side, extent - self.docks.gap) {
+                let bar = if stack.iter().all(|panel| beyond.contains(panel)) { 0. } else { room };
                 let mut column = div().absolute().flex().gap(px(self.docks.gap));
                 column = if side < 2 {
                     column
@@ -2504,6 +2631,7 @@ impl Desktop {
                             |d| d.flex_basis(px(if horizontal { MIN_PANEL } else { MIN_HEIGHT })).flex_grow(self.docks.weights[panel].max(0.001) / weight_unit).flex_shrink(1.),
                         )
                         .child(list)
+                        .child(measured(&self.docks.areas[panel]))
                         .when(body, |d| d.child(self.touch_yield_surface(if header { header_height(scale) } else { 0. })))
                         .when_some(stack.get(place + 1), |d, &next| d.child(self.divider(side, panel, next, folded, header_height(scale), cx)));
                     column = column.child(cell);
@@ -2611,10 +2739,15 @@ impl Desktop {
                 layer = layer.child(column).child(edge);
             }
         }
-        if !self.docks.hidden {
-            layer = layer.children(self.inline_panels(window, cx));
-        }
         layer
+    }
+
+    /// The panels floating inside this window, over the docks and the status
+    /// line. `sliding` clips them like the docks.
+    pub(super) fn floating_layer(&self, sliding: bool, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let panels = if self.docks.hidden { Vec::new() } else { self.inline_panels(window, cx) };
+        (!panels.is_empty())
+            .then(|| div().absolute().inset_0().when(sliding, |d| d.overflow_hidden()).children(panels))
     }
 
     /// Persists the current dock layout immediately: phones are often killed
@@ -2697,7 +2830,7 @@ impl Desktop {
             let Some(panel) = panel else { continue };
             // ListDockSpace.restore_panel: a bar is never folded.
             self.docks.folded[i] = restored_folded(panel.folded, self.dock_only(i));
-            self.docks.scales[i] = if panel.scale.is_finite() { panel.scale.clamp(MIN_SCALE, MAX_SCALE) } else { 1. };
+            self.docks.scales[i] = restored_scale(panel.scale);
             self.docks.weights[i] = if panel.weight.is_finite() && panel.weight > 0. { panel.weight } else { 1. };
             self.docks.rows[i] = panel.row.min(self.docks.panel_count());
         }
@@ -2720,6 +2853,9 @@ impl Desktop {
             self.docks.status_top = top;
             self.docks.status_moved = true;
         }
+        let enabled = self.settings.mods.get("status-line").is_some_and(|spec| spec.enabled != Some(false));
+        self.docks.restore_status(prefs, enabled);
+        self.docks.overlay_scales = prefs.overlay_scales.iter().map(|(name, &scale)| (name.clone(), restored_scale(scale))).collect();
         self.docks.closed = (0..self.docks.panel_count())
             .map(|i| {
                 saved[i]
@@ -2823,7 +2959,33 @@ impl Desktop {
         }
     }
 
+    /// Wayland: opens the floating panels again that `show_floating` closed.
+    fn reopen_floating(&mut self, focused: Option<usize>, cx: &mut Context<Self>) {
+        let owner = cx.entity();
+        let host = self.host_window;
+        for panel in 0..self.docks.panel_count() {
+            let Some(detached) = self.docks.floating[panel].take_if(|d| d.window.is_some()) else { continue };
+            let [x, y, w, h] = detached.bounds.get();
+            self.docks.columns[detached.home].push(panel);
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                let _ = host.update(cx, |_, win, cx| {
+                    owner.update(cx, |ui, cx| {
+                        let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+                        let result = ui.float_panel(panel, bounds, focused == Some(panel), win, cx);
+                        ui.result(result, cx);
+                    });
+                });
+            });
+        }
+    }
+
     pub fn toggle_docks(&mut self, cx: &mut Context<Self>) {
+        self.toggle_docks_for(None, cx);
+    }
+
+    /// [`Self::toggle_docks`], giving the keyboard to a floating panel it opens again.
+    fn toggle_docks_for(&mut self, focused: Option<usize>, cx: &mut Context<Self>) {
         self.docks.hidden = !self.docks.hidden;
         let hidden = self.docks.hidden;
         if hidden {
@@ -2859,9 +3021,13 @@ impl Desktop {
         // DockableWindow.set_workspace_active: floating panels hide with the
         // docks and come back with them; they never go to the Dock.
         let parent = self.host_window;
-        for window in self.docks.floating.iter().flatten().filter_map(|panel| panel.window) {
-            let handle = window.into();
-            cx.defer(move |cx| show_floating(cx, parent, handle, !hidden));
+        if !hidden && !cfg!(target_os = "macos") && !crate::desktop_pointer::can_follow() {
+            self.reopen_floating(focused, cx);
+        } else {
+            for window in self.docks.floating.iter().flatten().filter_map(|panel| panel.window) {
+                let handle = window.into();
+                cx.defer(move |cx| show_floating(cx, parent, handle, !hidden));
+            }
         }
         self.sync_resource_subscription(cx);
         cx.notify();
@@ -2869,7 +3035,11 @@ impl Desktop {
 
     pub(super) fn show_sessions(&mut self, cx: &mut Context<Self>) {
         if self.docks.floating[SESSIONS].is_some() && self.docks.hidden {
-            self.toggle_docks(cx);
+            self.toggle_docks_for(Some(SESSIONS), cx);
+            // On its way back as a new window.
+            if self.docks.floating[SESSIONS].is_none() {
+                return;
+            }
         }
         if let Some(panel) = &self.docks.floating[SESSIONS] {
             match panel.window {
@@ -2943,18 +3113,82 @@ impl Desktop {
         cx.notify();
     }
 
-    /// The docked mod panel under the pointer of the key being handled.
-    pub(super) fn panel_under_key_pointer(&self) -> Option<usize> {
-        let at = self.key_pointer?;
-        if self.docks.hidden {
+    /// The mod view under the pointer that the font size keys resize: windows
+    /// above this one first, then what this window draws, top to bottom.
+    pub(super) fn zoom_target(&self, window: &Window, cx: &mut Context<Self>) -> Option<ZoomTarget> {
+        // A phone's or tablet's pointer stays where a finger last touched.
+        if self.touch.enabled && cfg!(any(target_os = "android", target_os = "ios")) {
             return None;
         }
-        let panels = self.mod_panels.borrow();
-        (0..self.docks.panel_count()).find(|&panel| {
-            !self.docks.folded[panel]
-                && self.docks.columns.iter().any(|c| c.contains(&panel))
-                && mod_panel::mod_index(panel).is_some_and(|index| panels.measured_bounds(index).contains(&at))
+        self.window_zoom_target(cx).or_else(|| {
+            let at = window.mouse_position();
+            let overlay = self.mod_panels.borrow().overlay_at(at);
+            overlay.map(ZoomTarget::Overlay).or_else(|| self.docks.zoom_target_at(at))
         })
+    }
+
+    /// The floating panel or overlay window under the pointer, while the
+    /// workspace has the keys.
+    fn window_zoom_target(&self, cx: &mut Context<Self>) -> Option<ZoomTarget> {
+        let overlays = self.mod_panels.borrow().overlay_windows();
+        let panels: Vec<_> = self.docks.floating.iter().enumerate()
+            .filter(|&(panel, _)| mod_panel::mod_index(panel).is_some())
+            .filter_map(|(panel, f)| Some((panel, f.as_ref()?.window?)))
+            .collect();
+        if overlays.is_empty() && panels.is_empty() {
+            return None;
+        }
+        let (cursor, _) = global_cursor()?;
+        let over = |window: &mut Window| {
+            dock_pointer(window, cursor)
+                .is_some_and(|at| Bounds::new(Point::default(), window.viewport_size()).contains(&at))
+        };
+        for (name, handle) in overlays {
+            if handle.update(cx, |_, window, _| over(window)).unwrap_or(false) {
+                return Some(ZoomTarget::Overlay(name));
+            }
+        }
+        panels.into_iter()
+            .find(|(_, handle)| handle.update(cx, |_, window, _| over(window)).unwrap_or(false))
+            .map(|(panel, _)| ZoomTarget::Panel(panel))
+    }
+
+    pub(super) fn zoom(&mut self, target: ZoomTarget, direction: i32, cx: &mut Context<Self>) {
+        match target {
+            ZoomTarget::Panel(panel) => self.zoom_panel(panel, direction, cx),
+            ZoomTarget::Overlay(name) => self.zoom_overlays(&name, direction, cx),
+            ZoomTarget::StatusLine => {
+                let next = zoom_scale(self.docks.status_scale, direction);
+                if next == self.docks.status_scale {
+                    return;
+                }
+                self.docks.status_scale = next;
+                self.docks.show_status(self.docks.status_height > 0.);
+                self.save_docks(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Steps the magnification of mod `name`'s overlays: the previous and the
+    /// new one, or `None` at the limit.
+    pub(super) fn step_overlay_scale(&mut self, name: &str, direction: i32) -> Option<[f32; 2]> {
+        let previous = self.docks.overlay_scale(name);
+        let next = zoom_scale(previous, direction);
+        if next == previous {
+            return None;
+        }
+        if next == 1. {
+            self.docks.overlay_scales.remove(name);
+        } else {
+            self.docks.overlay_scales.insert(name.to_owned(), next);
+        }
+        Some([previous, next])
+    }
+
+    /// Measures the status line for [`Self::zoom_target`].
+    pub(super) fn measure_status_line(&self) -> impl IntoElement {
+        measured(&self.docks.status_area)
     }
 
     /// Opens or closes the messages panel with the messages: it shows while
@@ -3028,7 +3262,7 @@ impl Desktop {
 
     /// PanelWindow.zoom_step for a docked panel: the panel redraws at its new
     /// magnification and the dock follows (ListDockSpace.rescale).
-    pub(super) fn zoom_panel(&mut self, panel: usize, direction: i32, cx: &mut Context<Self>) {
+    fn zoom_panel(&mut self, panel: usize, direction: i32, cx: &mut Context<Self>) {
         let previous = self.docks.scales[panel];
         let next = zoom_scale(previous, direction);
         if next == previous {
@@ -3075,6 +3309,12 @@ impl Desktop {
         let scale = win.logical_units_per_point();
         self.docks.begin_opening(panel, side, rectangle(bounds));
         win.defer(cx, move |_, cx| {
+            // A server behind the window shows no panels. It restores the saved
+            // docks when it is shown, so it neither opens nor saves this one.
+            if owner.read(cx).background_server {
+                owner.update(cx, |ui, _| { ui.docks.settle_opening(panel, false); });
+                return;
+            }
             // Already floating (raise it), or moved or closed meanwhile.
             let wanted = {
                 let desktop = owner.read(cx);
@@ -3118,6 +3358,13 @@ impl Desktop {
                         traffic_light_position: None,
                     }),
                     is_minimizable: false,
+                    // DockableWindow `transient`: above the workspace window,
+                    // without a taskbar button. macOS attaches it (`set_child`).
+                    #[cfg(not(target_os = "macos"))]
+                    kind: WindowKind::Floating,
+                    // Its title is ours; the system adds no second one.
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    window_decorations: Some(WindowDecorations::Client),
                     // The frame paints the rounded, translucent surface.
                     window_background: WindowBackgroundAppearance::Transparent,
                     ..Default::default()
@@ -3843,7 +4090,7 @@ impl Desktop {
                     }
                     let frame = window
                         .update(cx, |_, w, _| {
-                            let frame = native_frame(w);
+                            let frame = drag_origin(w);
                             place_title_at(w, cursor, grab);
                             frame
                         })
@@ -4101,7 +4348,7 @@ impl Desktop {
             let parent = self.host_window;
             cx.defer(move |cx| {
                 if let Some(frame) = moving.origin {
-                    let _ = child.update(cx, |_, w, _| set_native_frame(w, frame));
+                    let _ = child.update(cx, |_, w, _| restore_origin(w, frame));
                 }
                 set_child(cx, parent, child.into(), true);
             });
@@ -4207,7 +4454,7 @@ impl Desktop {
         let live = self.docks.placement();
         self.docks.place(settled.clone());
         let insets = self.docks.insets(w, h);
-        let offsets = [self.docks.band_offset(2), self.docks.band_offset(3)];
+        let beyond = self.docks.beyond_status();
         self.docks.place(live);
         let allowed = std::array::from_fn(|i| self.panel_allows(panel, SIDES[i]));
         let room = Room { gap: self.docks.gap, center: self.docks.center_width };
@@ -4220,16 +4467,22 @@ impl Desktop {
         rest.remove(panel);
         let gap = self.docks.gap;
         let heights = rest.heights_of(side);
-        let bar = offsets[side - 2];
-        let row_rects = bands::band_row_rects(
+        let mut row_rects = bands::band_row_rects(
             BandSide::from_top(side == 2),
             BandRect::new(0., 0., w, h),
             insets[0],
             insets[1],
-            bar,
+            0.,
             &heights,
             gap,
         );
+        // The rows inside the status line leave it its room.
+        let room = self.docks.status_room(side) * if side == 2 { 1. } else { -1. };
+        for (rect, row) in row_rects.iter_mut().zip(rest.rows_of(side)) {
+            if !row.iter().all(|panel| beyond.contains(panel)) {
+                rect.y += room;
+            }
+        }
         let rects: Vec<(f32, f32)> = row_rects.iter().map(|r| (r.y, r.end_y())).collect();
         let (row, new) = bands::plan_row(&rects, y, gap);
         let index = if new {
@@ -4687,6 +4940,23 @@ fn set_native_frame(win: &Window, [x, y, w, h]: [f64; 4]) {
 #[cfg(not(target_os = "macos"))]
 fn set_native_frame(_: &Window, _: [f64; 4]) {}
 
+/// Where a floating panel's drag began, for `restore_origin`: its frame on
+/// macOS, else its content's desktop pixel.
+fn drag_origin(win: &Window) -> Option<[f64; 4]> {
+    if cfg!(target_os = "macos") {
+        return native_frame(win);
+    }
+    crate::desktop_pointer::origin(win).map(|[x, y]| [x.into(), y.into(), 0., 0.])
+}
+
+fn restore_origin(win: &Window, frame: [f64; 4]) {
+    if cfg!(target_os = "macos") {
+        set_native_frame(win, frame);
+    } else {
+        crate::desktop_pointer::move_to(win, [frame[0] as i32, frame[1] as i32]);
+    }
+}
+
 /// Recomputes the window shadow from the transparent surface's current shape.
 #[cfg(target_os = "macos")]
 fn refresh_shadow(win: &Window) {
@@ -4782,7 +5052,14 @@ fn set_child(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, atta
 }
 
 #[cfg(not(target_os = "macos"))]
-fn set_child(_: &mut App, _: AnyWindowHandle, _: AnyWindowHandle, _: bool) {}
+fn set_child(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, attached: bool) {
+    // An owned window moves on its own: a drag need not detach it.
+    if attached {
+        let _ = parent.update(cx, |_, parent, cx| {
+            child.update(cx, |_, child, _| crate::desktop_pointer::set_owner(child, parent))
+        });
+    }
+}
 
 /// Hides a floating panel window with the docks, or shows it again above
 /// the workspace window.
@@ -4807,11 +5084,16 @@ fn show_floating(cx: &mut App, parent: AnyWindowHandle, child: AnyWindowHandle, 
         let was_active = child
             .update(cx, |_, w, _| {
                 let active = w.is_window_active();
-                if shown { w.activate_window() } else { w.minimize_window() }
+                if crate::desktop_pointer::can_follow() {
+                    crate::desktop_pointer::set_shown(w, shown);
+                } else if !shown {
+                    // Wayland cannot hide a window: `reopen_floating` brings it back.
+                    w.remove_window();
+                }
                 active
             })
             .unwrap_or(false);
-        if shown || was_active {
+        if !shown && was_active {
             let _ = parent.update(cx, |_, w, _| w.activate_window());
         }
     }
@@ -5212,16 +5494,10 @@ pub(super) fn capture(cx: &Context<Desktop>) -> impl IntoElement {
     .size_0()
 }
 
-/// MessagesWindow.default_dock_row "outer": a band holding only the messages
-/// goes beyond the status line, at the window edge.
-fn messages_outside(band: &[usize], status_height: f32) -> bool {
-    status_height > 0. && band == [MESSAGES]
-}
-
-/// The status line's distance from its window edge beyond the gap: the outer
-/// messages band's extent, so the line sits between it and the terminal.
-fn status_offset(outer: bool, inset: f32, status_height: f32, gap: f32) -> f32 {
-    if outer { (inset - status_height - gap).max(0.) } else { 0. }
+/// Fills its parent and keeps where that was painted in `area`.
+fn measured(area: &Rc<std::cell::Cell<Bounds<Pixels>>>) -> impl IntoElement + use<> {
+    let area = area.clone();
+    canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// Takes the saved messages panel out of the restored columns: its messages
@@ -5349,7 +5625,6 @@ fn floating_key_action(
     bindings: &graffitty_client_config::bindings::ResolvedBindings,
     mac: bool,
 ) -> Option<FloatingKeyAction> {
-    use graffitty_client_config::bindings::{Action, Shortcut};
     if panel == MESSAGES
         && let Some(shortcut) = crate::selectable::text_shortcut_for(k, bindings, mac)
     {
@@ -5358,13 +5633,7 @@ fn floating_key_action(
             crate::selectable::TextShortcut::SelectAll => FloatingKeyAction::SelectAllMessages,
         });
     }
-    let shortcut = Shortcut { prefix: false, chord: crate::commands::key_chord(k) };
-    match bindings.action_for(&shortcut) {
-        Some(Action::IncreaseFontSize) => Some(FloatingKeyAction::Zoom(1)),
-        Some(Action::DecreaseFontSize) => Some(FloatingKeyAction::Zoom(-1)),
-        Some(Action::ResetFontSize) => Some(FloatingKeyAction::Zoom(0)),
-        _ => None,
-    }
+    zoom_direction(k, bindings).map(FloatingKeyAction::Zoom)
 }
 
 #[cfg(test)]
@@ -5382,18 +5651,26 @@ mod grab_tests {
 
 #[cfg(test)]
 mod messages_tests {
-    use super::{messages_outside, status_offset, take_messages, MESSAGES};
+    use super::{DockLayout, take_messages, MESSAGES};
 
     /// MessagesWindow: "Messages sit below the status line, at the window
     /// edge, not between it and the terminal."
     #[test]
     fn messages_sit_beyond_the_status_line() {
-        assert!(messages_outside(&[MESSAGES], 28.));
-        assert!(!messages_outside(&[MESSAGES], 0.), "no status line, nothing to sit beyond");
-        assert!(!messages_outside(&[MESSAGES, 2], 28.), "a shared band stays inside");
-        // Band 180 + status 28 + gap 8 reserved: the status line rises by the band.
-        assert_eq!(status_offset(true, 216., 28., 8.), 180.);
-        assert_eq!(status_offset(false, 216., 28., 8.), 0.);
+        use graffitty_client_config::{bindings::Platform, config::resolve_documents};
+        let mut docks = DockLayout::new(&resolve_documents(vec![], Platform::Macos).unwrap(), false);
+        docks.dock_band(MESSAGES, 3, 180., true);
+        assert_eq!(docks.beyond_status(), [MESSAGES]);
+        // Band 180 + status 28 + two gaps reserved: the status line rises by the band.
+        let insets = docks.shown_insets(1280., 800.);
+        assert_eq!(insets[3], 180. + 28. + 2. * docks.gap);
+        assert_eq!(docks.status_offset(insets), 180. + docks.gap);
+        docks.dock_band(2, 3, 100., false);
+        assert!(docks.beyond_status().is_empty(), "a shared band stays inside");
+        assert_eq!(docks.status_offset(docks.shown_insets(1280., 800.)), 0.);
+        docks.remove_panel(2);
+        docks.show_status(false);
+        assert!(docks.beyond_status().is_empty(), "no status line, nothing to sit beyond");
     }
 
     #[test]
@@ -6530,7 +6807,7 @@ mod band_layout_tests {
         let insets = docks.shown_insets(1440., 862.);
         assert_eq!(insets, [308., 0., 0., 312.]);
 
-        let bar = docks.band_offset(3);
+        let bar = docks.status_room(3);
         assert_eq!(bar, 36.);
         let extent = insets[3] - bar;
         let strips = docks.strips(3, extent - docks.gap);
@@ -6578,7 +6855,7 @@ mod band_layout_tests {
         // Bottom rows [160, 120] shrink row 0 (terminal-facing) from 160 -> 32, row 1 from 120 -> 98.
         let landscape = docks.shown_insets(844., 390.);
         assert_eq!(landscape, [0., 0., 108., 182.]);
-        let bar = docks.band_offset(3);
+        let bar = docks.status_room(3);
         let bottom_strips = docks.strips(3, landscape[3] - bar - docks.gap);
         assert_eq!(bottom_strips.len(), 2);
         assert_eq!((bottom_strips[0].1, bottom_strips[0].2), (106., 32.));
@@ -7359,5 +7636,112 @@ mod pane_icon_tests {
 
         assert!(Icons.load("../x.svg").unwrap().is_none());
         assert!(Icons.load("nested/x.svg").unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod status_line_tests {
+    use super::{DockLayout, MESSAGES, Preferences, SESSIONS, ZoomTarget, point, px, size, zoom_direction, zoom_scale};
+    use gpui::{Bounds, Keystroke};
+    use graffitty_client_config::{bindings::Platform, config::{Resolved, parse, resolve_documents}};
+
+    fn settings(text: &str) -> Resolved {
+        let config = parse(text, std::path::Path::new("/config/client.toml"), &Default::default()).unwrap();
+        resolve_documents(vec![config], Platform::Macos).unwrap()
+    }
+
+    fn reloaded(docks: &DockLayout, settings: &Resolved) -> DockLayout {
+        // The docks are stored as TOML.
+        let saved: Preferences = toml::Value::try_from(docks.preferences()).unwrap().try_into().unwrap();
+        let mut next = DockLayout::new(settings, false);
+        next.restore_status(&saved, true);
+        next.overlay_scales = saved.overlay_scales;
+        next
+    }
+
+    #[test]
+    fn the_status_line_zooms_with_its_reservation_and_keeps_its_scale() {
+        let settings = settings("");
+        let mut docks = DockLayout::new(&settings, false);
+        assert_eq!((docks.status_height, docks.shown_insets(1280., 800.)[3]), (28., 28. + docks.gap));
+        for (steps, direction, scale, height) in [(5, 1, 1.5, 42.), (40, 1, 3., 84.), (40, -1, 0.5, 14.), (1, 0, 1., 28.), (5, 1, 1.5, 42.)] {
+            for _ in 0..steps {
+                docks.status_scale = zoom_scale(docks.status_scale, direction);
+            }
+            docks.show_status(true);
+            assert_eq!((docks.status_scale, docks.status_height), (scale, height));
+            assert_eq!(docks.shown_insets(1280., 800.)[3], height + docks.gap);
+        }
+        docks.overlay_scales.insert("picker".into(), 1.2);
+        let next = reloaded(&docks, &settings);
+        assert_eq!((next.status_scale, next.status_height), (1.5, 42.));
+        assert_eq!((next.overlay_scale("picker"), next.overlay_scale("other")), (1.2, 1.));
+    }
+
+    #[test]
+    fn a_closed_status_line_stays_closed_and_an_untouched_one_follows_its_mod() {
+        let (open, closed) = (settings(""), settings("[mods.status-line]\nopen = false\n"));
+        let mut docks = DockLayout::new(&open, false);
+        assert!(!reloaded(&docks, &closed).status_line_visible(), "never toggled: the mod decides");
+        for shown in [false, true] {
+            docks.show_status(shown);
+            docks.status_open = Some(shown);
+            assert_eq!(reloaded(&docks, &open).status_line_visible(), shown);
+            assert_eq!(reloaded(&docks, &closed).status_line_visible(), shown);
+        }
+        let saved = docks.preferences();
+        docks.restore_status(&saved, false);
+        assert!(!docks.status_line_visible(), "a disabled mod never shows");
+    }
+
+    /// ListDockSpace.dock_default: a band's rows run top to bottom, and
+    /// `after` takes the row below its target.
+    #[test]
+    fn a_panel_after_the_status_line_takes_the_row_below_it() {
+        let after = |place: &str| settings(&format!(
+            "[mods.status-line]\nplace = \"{place}\"\n[mods.notes]\nentry = \"/n.js\"\nhost = \"panel\"\nplace = \"{place}\"\nafter = \"status-line\"\nsize = 160\nopen = true\n\
+             [mods.ticker]\nentry = \"/t.js\"\nhost = \"bar\"\nplace = \"{place}\"\nafter = \"notes\"\nsize = 20\nopen = true\n"));
+        let mut docks = DockLayout::new(&after("bottom"), false);
+        let (notes, ticker) = (docks.panel_id("notes").unwrap(), docks.panel_id("ticker").unwrap());
+        assert_eq!(docks.beyond_status(), [ticker, notes], "a mod after one of them follows too");
+        let insets = docks.shown_insets(1280., 800.);
+        assert_eq!(insets[3], 160. + 20. + 28. + 3. * docks.gap);
+        assert_eq!(docks.status_offset(insets), 160. + 20. + 2. * docks.gap, "both rows are below it");
+        // A panel docked next to the terminals stays above the status line.
+        docks.dock_band(SESSIONS, 3, 100., false);
+        assert_eq!(docks.beyond_status(), [ticker, notes]);
+        assert_eq!(docks.status_offset(docks.shown_insets(1280., 800.)), 160. + 20. + 2. * docks.gap);
+
+        let mut docks = DockLayout::new(&after("top"), false);
+        docks.dock_band(MESSAGES, 2, 100., false);
+        assert!(docks.beyond_status().is_empty(), "below a top status line is toward the terminals");
+        assert_eq!(docks.status_offset(docks.shown_insets(1280., 800.)), 0.);
+        assert_eq!(docks.placement().rows_of(2)[0], [notes]);
+    }
+
+    #[test]
+    fn font_size_keys_reach_a_whole_panel_and_the_topmost_one() {
+        let mut docks = DockLayout::new(&settings(""), false);
+        docks.columns = [vec![SESSIONS], vec![], vec![], vec![MESSAGES]];
+        let area = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        docks.areas[SESSIONS].set(area(0., 0., 200., 500.));
+        docks.areas[MESSAGES].set(area(200., 400., 600., 100.));
+        docks.status_area.set(area(200., 500., 600., 28.));
+        let at = |docks: &DockLayout, x: f32, y: f32| docks.zoom_target_at(point(px(x), px(y)));
+        assert_eq!(at(&docks, 5., 2.), Some(ZoomTarget::Panel(SESSIONS)), "its title row");
+        docks.folded[SESSIONS] = true;
+        assert_eq!(at(&docks, 5., 2.), Some(ZoomTarget::Panel(SESSIONS)), "folded");
+        assert_eq!(at(&docks, 300., 510.), Some(ZoomTarget::StatusLine));
+        assert_eq!(at(&docks, 300., 450.), None, "Messages is not a mod");
+        assert_eq!(at(&docks, 300., 200.), None, "a terminal");
+        // One floating in this window covers what is under it.
+        docks.areas[0].set(area(100., 0., 300., 600.));
+        docks.floating[0] = Some(super::Detached { window: None, home: 0, bounds: Default::default() });
+        assert_eq!(at(&docks, 150., 2.), Some(ZoomTarget::Panel(0)));
+        assert_eq!(at(&docks, 300., 510.), Some(ZoomTarget::Panel(0)));
+
+        let bindings = settings("").bindings;
+        let step = |key: &'static str| zoom_direction(&Keystroke::parse(key).unwrap(), &bindings);
+        assert_eq!((step("cmd-="), step("cmd--"), step("cmd-0"), step("a")), (Some(1), Some(-1), Some(0), None));
     }
 }

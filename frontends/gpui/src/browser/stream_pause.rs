@@ -182,6 +182,19 @@ impl Desktop {
         paused
     }
 
+    /// A page a drag shows outside this window streams, wherever it was here.
+    pub(crate) fn stream_carried_browser(&self, id: u64, cx: &mut Context<Self>) {
+        let was = std::mem::replace(&mut self.browser_streams.borrow_mut().entry(id).or_default().pause, Pause::warm());
+        if was.paused == Some(true) {
+            // What shows it may have drawn the gray veil already.
+            let window = self.host_window;
+            cx.defer(move |cx| {
+                pane_drag::window_drop::refresh_receiver(window, cx);
+                tab_preview::refresh(cx);
+            });
+        }
+    }
+
     /// The pane's last pause decision, for its gray veil.
     pub(super) fn browser_paused(&self, id: u64) -> bool {
         self.browser_streams.borrow().get(&id).is_some_and(|s| s.pause.paused == Some(true))

@@ -424,6 +424,8 @@ impl Import<'_> {
         // Lets a later restore of the same checkpoint find these sessions.
         if let Some(checkpoint) = document["source"].as_str() {
             for (window, session) in sessions.iter().enumerate() {
+                // A restore of some sessions keeps where each was in the file.
+                let window = id(&document["source_windows"][window]).unwrap_or(window as u64);
                 let origin = json!({"checkpoint": checkpoint, "window": window});
                 if let Err(error) = checked(&mut first, json!({"type":"session_origin","name":session,"origin":origin})) {
                     eprintln!("Restored {session} without its checkpoint's name: {error}");
@@ -1274,6 +1276,9 @@ mod tests {
         let document = json!({
             "version": 1,
             "keep_ids": true,
+            "source": "checkpoint-1.json",
+            // Chosen from a longer checkpoint: the second session was left out.
+            "source_windows": [0, 2, 3],
             "windows": [first_window, second_window, third_window],
         });
         let world = Rc::new(RefCell::new(World::default()));
@@ -1284,6 +1289,10 @@ mod tests {
         let world = world.borrow();
         let pane = |saved: u64| receipt["panes"][saved.to_string()].as_u64().unwrap();
         let tab_id = |saved: u64| receipt["tabs"][saved.to_string()].as_u64().unwrap();
+
+        let origins: Vec<_> = sent(&world, "session_origin").iter().map(|r| r["origin"].clone()).collect();
+        assert_eq!(json!(origins), json!([{"checkpoint":"checkpoint-1.json","window":0},
+            {"checkpoint":"checkpoint-1.json","window":2}, {"checkpoint":"checkpoint-1.json","window":3}]));
 
         // Multi-tab windowless sessions transfer later tabs into the same destination.
         let transfers = sent(&world, "session_transfer");

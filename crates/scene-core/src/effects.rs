@@ -128,6 +128,9 @@ impl Default for TrailConfig {
         }
     }
 }
+/// The blur color when the settings have none.
+pub const DOF_BLUR_TINT: u32 = 0x6f5fa8;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -200,7 +203,7 @@ impl Default for Config {
             splash_speed: 900.,
             splash_life: 1.1,
             dof_blur_amount: 0.125,
-            dof_tint: "#6f5fa8".into(),
+            dof_tint: format!("#{DOF_BLUR_TINT:06x}"),
             dof_tint_strength: 0.2,
             lighting_strength: 1.8,
             lighting_minimum: 0.,

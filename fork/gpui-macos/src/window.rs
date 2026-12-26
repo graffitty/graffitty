@@ -2786,6 +2786,9 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
+            CursorStyle::Wait | CursorStyle::Progress | CursorStyle::Help | CursorStyle::Move => {
+                Retained::autorelease_ptr(crate::drawn_cursors::drawn_cursor(cursor_style)).cast()
+            }
         };
 
         let bounds: NSRect = msg_send![this, bounds];

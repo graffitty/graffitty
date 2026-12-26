@@ -64,6 +64,8 @@ pub struct Editor {
     pub(crate) pending_edits: Vec<u64>,
     pub(crate) visual_edits: BTreeMap<u64, visual_edit::VisualEdit>,
     pub(crate) live: Live,
+    /// Routes of the panes a drag shows away from this window.
+    carried: Option<Box<Editor>>,
 }
 
 type PulseRoutes = BTreeMap<(String, u64), (u64, Vec<[f32; 2]>)>;

@@ -13,8 +13,6 @@ pub(super) enum Target {
     Profile(String),
     Navigation(&'static str),
     Language(String),
-    /// A saved checkpoint: (tag, path).
-    Checkpoint(&'static str, String),
     /// A configured `[[menu]]` entry's SendText, OpenPanel or NewChromium.
     Command(checkpoints::configured::MenuCommand),
     /// A configured SetWorldSetting entry.
@@ -31,7 +29,6 @@ impl Target {
             Self::Profile(name) => json!({"profile": name}),
             Self::Navigation(mode) => json!({"navigation": mode}),
             Self::Language(code) => json!({"language": code}),
-            Self::Checkpoint(tag, path) => json!({"checkpoint": path, "tag": tag}),
             Self::WorldSetting(entry) => json!({"world_setting": {"world": entry.world, "setting": entry.setting, "value": entry.value}}),
             Self::Command(command) => {
                 use checkpoints::configured::MenuCommand;
@@ -86,11 +83,6 @@ pub(super) struct MenuState {
     pub custom_profiles: Vec<String>,
     pub navigation: String,
     pub language: String,
-    /// The newest saved checkpoint, for the RestoreCheckpoint row.
-    pub latest_checkpoint: Option<(&'static str, String)>,
-    /// RestoreCheckpoint opens the Sessions dialog's machine list instead
-    /// (`checkpoints::native::restore_by_machine`).
-    pub checkpoint_machines: bool,
     /// LiveSessionMenu: a remote window that came from a local session.
     pub return_home: bool,
     /// The configured `[[menu]]` entries for the active world
@@ -167,16 +159,7 @@ const PARAMETERIZED: [Action; 5] =
     [Action::SendText, Action::Ignore, Action::SetEffectsProfile, Action::ToggleEffect, Action::OpenPanel];
 
 /// The reference command line's rows for `state`, in its menu order: menu
-/// entries first, then every other action as a row listed once typed. The
-/// command line lists the focused window's server history
-/// (`Checkpoints.history_connection`), local or remote, except on mobile:
-/// touch has none. A window that lost its server lists none at once, ahead
-/// of the history watcher (and This Computer, which desktop always lists).
-#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
-fn lists_checkpoints(touch: bool, lost: bool) -> bool {
-    !touch && !lost
-}
-
+/// entries first, then every other action as a row listed once typed.
 pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
     use Action::*;
     // (menu label, target, checked, names an action)
@@ -240,9 +223,7 @@ pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
     }
     // The View menu mirrors this toggle. List the action once in the palette.
     entries.push(("Sessions::Sessions Panel".into(), Target::Action(AllSessions), state.sessions_open, true));
-    if !state.mobile {
-        entries.push(("Sessions::Save checkpoint".into(), Target::Action(SaveCheckpoint), false, true));
-    }
+    entries.push(("Sessions::Checkpoints…".into(), Target::Action(Checkpoints), false, true));
     for (label, name) in [
         ("Edit::Input Settings…", "InputSettings"),
         ("View::Effects…", "Effects"), ("View::Appearance…", "Appearance"),
@@ -313,7 +294,7 @@ pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
         }
     }
     if state.mobile {
-        for desktop_only in [NewWindow, RemoteAccessSettings, SaveCheckpoint] {
+        for desktop_only in [NewWindow, RemoteAccessSettings] {
             names.insert(desktop_only.name().to_owned());
         }
     }
@@ -333,24 +314,6 @@ pub(super) fn command_rows(state: &MenuState) -> Vec<Row> {
             continue;
         }
         rows.push(Row { label: name, title: parts[parts.len() - 1].to_owned(), target, checked, shortcut, alias: false });
-    }
-    // CommandLineModel._commands: one RestoreCheckpoint row runs the newest
-    // checkpoint; typing a space after it lists every one.
-    // With several machines (or only remote ones on phones), it opens the
-    // same machine list as the Sessions dialog, so nothing restores on a
-    // server the user did not pick.
-    let restore = if state.checkpoint_machines {
-        Some(Target::Menu("RestoreCheckpoint"))
-    } else if state.mobile {
-        None
-    } else {
-        state.latest_checkpoint.clone().map(|(tag, path)| Target::Checkpoint(tag, path))
-    };
-    if let Some(target) = restore && names.insert("RestoreCheckpoint".into()) {
-        rows.push(Row {
-            label: "RestoreCheckpoint".into(), title: "Restore checkpoint".into(),
-            target, checked: false, shortcut: false, alias: false,
-        });
     }
     for &a in Action::ALL {
         if names.contains(a.name()) || PARAMETERIZED.contains(&a) {
@@ -478,7 +441,6 @@ fn session_candidates(
                 detail: if multi && !peer.server.is_empty() { peer.server.clone() } else { session_detail.to_owned() },
                 checked: is_active && id == peer.workspace,
                 session: Some(SessionName { server: peer.server.clone(), display, id: id.into(), name }),
-                checkpoint: None,
             });
         }
     }
@@ -496,7 +458,6 @@ fn session_candidates(
             detail: if multi { local_server.to_owned() } else { session_detail.to_owned() },
             checked: false,
             session: Some(SessionName { server: local_server.to_owned(), display, id: id.into(), name: String::new() }),
-            checkpoint: None,
         });
     }
     candidates
@@ -535,7 +496,6 @@ fn hash_palette_window_titles<H: std::hash::Hasher>(
 impl Desktop {
     pub fn open_palette(&mut self, text: String, cx: &App) {
         if !self.palette.open {
-            checkpoints::native::invalidate(cx);
             self.palette_history = Default::default();
             self.palette_watch = Watch { rows: self.palette_sources(cx), pane: self.pane, workspace: self.workspace.clone() };
         }
@@ -588,35 +548,7 @@ impl Desktop {
                 .filter(|entry| entry.world.as_deref().is_none_or(|w| w == self.world.path()))
                 .cloned()
                 .collect(),
-            latest_checkpoint: {
-                let [manual, auto] = self.saved_checkpoints(cx);
-                let newest = |list: &[(String, i64, String)]| list.first().map(|(path, at, _)| (*at, path.clone()));
-                match (newest(&manual), newest(&auto)) {
-                    (Some(m), Some(a)) if a.0 > m.0 => Some(("auto", a.1)),
-                    (Some(m), _) => Some(("manual", m.1)),
-                    (None, Some(a)) => Some(("auto", a.1)),
-                    (None, None) => None,
-                }
-            },
-            checkpoint_machines: checkpoints::native::restore_by_machine(cx),
             mobile: cfg!(any(target_os = "android", target_os = "ios")) || self.touch.enabled,
-        }
-    }
-    /// This window's server's saved checkpoints per tag, newest first, from
-    /// the history watcher's cache (no request); phones have none.
-    /// `restore_checkpoint` restores on the same server.
-    fn saved_checkpoints(&self, cx: &App) -> [Vec<(String, i64, String)>; 2] {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        {
-            if !lists_checkpoints(self.touch.enabled, self.messages.server_lost()) {
-                return Default::default();
-            }
-            return checkpoints::native::saved_on(&self.connection.descriptor, &|source| self.label(source), cx);
-        }
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        {
-            let _ = cx;
-            Default::default()
         }
     }
     pub(super) fn update_palette(&mut self, cx: &App) {
@@ -704,30 +636,6 @@ impl Desktop {
                     detail: if row.detail == "other window" { self.label("other window") } else { row.detail },
                     checked: false,
                     session: None,
-                    checkpoint: None,
-                });
-            }
-        } else if graffitty_client_core::command_line::checkpoint_arg_query(&query) {
-            let saved = self.saved_checkpoints(cx);
-            let times = saved.each_ref().map(|list| list.iter().map(|(_, at, _)| *at).collect::<Vec<_>>());
-            for (tag, at, row, label) in graffitty_client_core::command_line::checkpoint_listing(&query, &times[0], &times[1]) {
-                let (path, _, title) = &saved[usize::from(tag == "auto")][at];
-                // The row remembers the server that listed it (`restore_checkpoint`).
-                let mut target = Target::Checkpoint(tag, path.clone()).value();
-                if let Some(server) = self.connection.descriptor.to_str() {
-                    target["server"] = json!(server);
-                }
-                candidates.push(Candidate {
-                    identity: target.to_string(),
-                    label,
-                    title: title.clone(),
-                    action: target,
-                    hidden: false,
-                    alias: false,
-                    detail: tag.into(),
-                    checked: false,
-                    session: None,
-                    checkpoint: Some(row),
                 });
             }
         } else {
@@ -752,7 +660,6 @@ impl Desktop {
                     detail,
                     checked: row.checked,
                     session: None,
-                    checkpoint: None,
                 });
             }
         }
@@ -825,10 +732,6 @@ impl Desktop {
                 "TerminalBell" => Box::new(rename::TerminalBell),
                 "SessionDefaults" => Box::new(rename::SessionDefaults),
                 "FloatingPanePhysics" => Box::new(commands::FloatingPanePhysics),
-                "RestoreCheckpoint" => {
-                    self.checkpoint_menu(cx);
-                    return Ok(());
-                }
                 "ReturnToThisComputer" => {
                     self.return_to_this_computer(cx);
                     return Ok(());
@@ -882,10 +785,6 @@ impl Desktop {
             }
         } else if let Some(id) = target["session"].as_str() {
             self.request(json!({"type":"session_switch","name":id}))?;
-        } else if let Some(path) = target["checkpoint"].as_str() {
-            let tag = if target["tag"] == "auto" { "auto" } else { "manual" };
-            let listed_on = target["server"].as_str().map(std::path::Path::new);
-            self.restore_checkpoint(tag, path.to_owned(), listed_on, cx);
         }
         Ok(())
     }
@@ -946,10 +845,6 @@ impl Desktop {
     fn palette_sources(&self, cx: &App) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        // This Computer's rows and the Restore target, which a server connecting can change.
-        checkpoints::native::palette_source(cx).hash(&mut hasher);
-        // This window's server's rows, which a remote window lists.
-        checkpoints::native::published_on(&self.connection.descriptor, cx).hash(&mut hasher);
         let mut add = |ui: &Desktop| {
             ui.host_window.window_id().hash(&mut hasher);
             ui.strip_owner.hash(&mut hasher);
@@ -979,11 +874,10 @@ impl Desktop {
         hasher.finish()
     }
 
-    /// After each poll or background checkpoint update: CommandLine closes when
+    /// After each poll: CommandLine closes when
     /// focus moves to a pane or the session changes (TerminalHost.focus_pane,
     /// active_session_changed), and re-ranks and repaints its rows when tabs,
-    /// panes, sessions or connected checkpoint machines change, keeping the
-    /// chosen row by identity.
+    /// panes or sessions change, keeping the chosen row by identity.
     pub(super) fn watch_palette(&mut self, cx: &mut Context<Self>) {
         if !self.palette.open {
             return;
@@ -1507,7 +1401,7 @@ mod tests {
             physics: false, follow_server: true, world: framing::World::default(), cursor_trail: 3,
             tab_effect: tab_transition::Mode::PushPull, session_effect: session_transition::Mode::COMMANDS[0].1,
             effects_profile: "world".into(), custom_profiles: vec![], navigation: "weighted".into(), language: "auto".into(),
-            latest_checkpoint: None, checkpoint_machines: false, return_home: false, configured: vec![], world_table: None,
+            return_home: false, configured: vec![], world_table: None,
             mobile: false,
         }
     }
@@ -1623,7 +1517,7 @@ mod tests {
             ("RemoteAccessSettings", "Remote Access Settings…"),
             ("Servers", "Servers…"),
             ("AllSessions", "Sessions Panel"),
-            ("SaveCheckpoint", "Save checkpoint"),
+            ("Checkpoints", "Checkpoints…"),
             ("InputSettings", "Input Settings…"),
             ("Effects", "Effects…"),
             ("Appearance", "Appearance…"),
@@ -1738,32 +1632,8 @@ mod tests {
         assert!(matches!(&row("TabsPlain").target, super::Target::WorldSetting(entry) if entry.setting == "tab_switch.effect"));
     }
 
-    /// The command line has no checkpoint rows on mobile; the window's own
-    /// server is chosen by `native::saved_on` (its tests).
     #[test]
-    fn checkpoint_arguments_are_listed_except_on_touch() {
-        use super::lists_checkpoints;
-        assert!(lists_checkpoints(false, false));
-        assert!(!lists_checkpoints(true, false), "touch, as the reference mobile");
-        // t72 r54 #1: a disconnected window shows no stale rows.
-        assert!(!lists_checkpoints(false, true), "the window lost its server");
-    }
-
-    #[test]
-    fn restore_checkpoint_asks_for_a_machine_when_several_or_only_remote_ones_list_history() {
-        let latest = Some(("manual", "/saved/a.json".to_owned()));
-        let restore = |machines, mobile| command_rows(&MenuState {
-            latest_checkpoint: latest.clone(), checkpoint_machines: machines, mobile, ..state([false; 3])
-        }).into_iter().find(|row| row.label == "RestoreCheckpoint").map(|row| row.target);
-        assert_eq!(restore(false, false), Some(Target::Checkpoint("manual", "/saved/a.json".into())));
-        assert_eq!(restore(true, false), Some(Target::Menu("RestoreCheckpoint")));
-        // Phones have no This Computer: only the machine list restores there.
-        assert_eq!(restore(false, true), None);
-        assert_eq!(restore(true, true), Some(Target::Menu("RestoreCheckpoint")));
-    }
-
-    #[test]
-    fn open_palette_watch_updates_restore_action_on_disconnect_and_reconnect_without_typing() {
+    fn an_open_palette_refreshes_when_its_rows_change_and_closes_on_another_pane() {
         let mut watch = Watch {
             rows: 10,
             pane: Some(1),
@@ -1776,68 +1646,6 @@ mod tests {
         assert!(watch.refresh(20));
         assert!(!watch.refresh(20));
         assert!(watch.refresh(10));
-
-        let latest = Some(("manual", "/saved/a.json".to_owned()));
-        let candidates = |machines, mobile| {
-            command_rows(&MenuState {
-                latest_checkpoint: latest.clone(),
-                checkpoint_machines: machines,
-                mobile,
-                ..state([false; 3])
-            })
-            .into_iter()
-            .map(|row| {
-                let target = row.target.value();
-                super::Candidate {
-                    identity: target.to_string(),
-                    label: row.label,
-                    title: row.title,
-                    action: target,
-                    hidden: false,
-                    alias: row.alias,
-                    detail: String::new(),
-                    checked: row.checked,
-                    session: None,
-                    checkpoint: None,
-                }
-            })
-            .collect()
-        };
-
-        // Desktop: open palette with "RestoreCheckpoint" typed updates without retyping on disconnect & reconnect.
-        let mut model = graffitty_client_core::command_line::Model::default();
-        model.set_text("RestoreCheckpoint".into());
-        model.refresh(candidates(true, false));
-        assert_eq!(
-            model.accepted().map(|c| &c.action),
-            Some(&serde_json::json!({"menu": "RestoreCheckpoint"}))
-        );
-        model.refresh(candidates(false, false));
-        assert_eq!(
-            model.accepted().map(|c| &c.action),
-            Some(&serde_json::json!({"checkpoint": "/saved/a.json", "tag": "manual"}))
-        );
-        model.refresh(candidates(true, false));
-        assert_eq!(
-            model.accepted().map(|c| &c.action),
-            Some(&serde_json::json!({"menu": "RestoreCheckpoint"}))
-        );
-
-        // Mobile: RestoreCheckpoint disappears on disconnect and reappears on reconnect.
-        let mut mobile = graffitty_client_core::command_line::Model::default();
-        mobile.set_text("RestoreCheckpoint".into());
-        mobile.refresh(candidates(true, true));
-        assert_eq!(
-            mobile.accepted().map(|c| &c.action),
-            Some(&serde_json::json!({"menu": "RestoreCheckpoint"}))
-        );
-        mobile.refresh(candidates(false, true));
-        assert_eq!(mobile.accepted().map(|c| &c.action), None);
-        mobile.refresh(candidates(true, true));
-        assert_eq!(
-            mobile.accepted().map(|c| &c.action),
-            Some(&serde_json::json!({"menu": "RestoreCheckpoint"}))
-        );
     }
 
     #[test]
@@ -1870,8 +1678,6 @@ mod tests {
         let desktop: Vec<String> = command_rows(&state([false; 3])).into_iter().map(|r| r.label).collect();
         assert!(!desktop.iter().any(|l| l == "Displays"));
         assert!(desktop.iter().any(|l| l == "MultiMonitor"));
-        assert!(desktop.iter().any(|l| l == "SaveCheckpoint"));
-        assert!(!desktop.iter().any(|l| l == "SaveCheckpointAndQuit"));
         let mobile: Vec<String> = command_rows(&MenuState { mobile: true, ..state([false; 3]) })
             .into_iter()
             .map(|r| r.label)
@@ -1881,9 +1687,11 @@ mod tests {
             "Displays",
             "MultiMonitor",
             "RemoteAccessSettings",
-            "SaveCheckpoint",
         ] {
             assert!(!mobile.iter().any(|l| l == forbidden), "mobile should omit {forbidden}");
+        }
+        for rows in [&desktop, &mobile] {
+            assert_eq!(rows.iter().filter(|l| *l == "Checkpoints").count(), 1);
         }
     }
 
@@ -2435,7 +2243,6 @@ mod tests {
                         detail: String::new(),
                         checked: row.checked,
                         session: None,
-                        checkpoint: None,
                     }
                 })
                 .collect();
@@ -2559,17 +2366,12 @@ mod tests {
         .unwrap();
         let bindings = resolve_documents(vec![config], Platform::Linux).unwrap().bindings;
 
-        let rows = command_rows(&MenuState {
-            latest_checkpoint: Some(("auto", "/tmp/a1.json".into())),
-            ..state([false; 3])
-        });
+        let rows = command_rows(&state([false; 3]));
         assert!(
-            !rows.iter().any(|r| r.label.starts_with("SwitchSession")
-                || r.label.starts_with("ResumeAutoCheckpoint")
-                || r.label.starts_with("ResumeManualCheckpoint")),
-            "session and checkpoint submenu entries must not pollute command mode",
+            !rows.iter().any(|r| r.label.starts_with("SwitchSession")),
+            "session submenu entries must not pollute command mode",
         );
-        assert_eq!(rows.iter().filter(|r| r.label == "RestoreCheckpoint").count(), 1);
+        assert_eq!(rows.iter().filter(|r| r.label == "Checkpoints").count(), 1);
 
         let candidates: Vec<_> = rows
             .into_iter()
@@ -2589,7 +2391,6 @@ mod tests {
                     detail,
                     checked: row.checked,
                     session: None,
-                    checkpoint: None,
                 }
             })
             .collect();

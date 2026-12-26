@@ -101,6 +101,7 @@ features = [
     "inhibit",
     "open_uri",
     "file_chooser",
+    "screenshot",
     "settings",
 ]
 optional = true

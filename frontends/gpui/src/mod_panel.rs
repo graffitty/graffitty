@@ -17,7 +17,7 @@ pub(super) const RESOURCE_MONITOR: usize = 4;
 /// (`dock::user_panels`).
 const NAMES: [&str; 5] = ["agents", "sessions", "status-line", "pane-status", "resource-monitor"];
 
-/// The dock panel (`dock::PANELS`) a mod panel draws in; the status line has none.
+/// The dock panel (`dock::PANELS`) a mod panel draws in; the status line has a place of its own.
 pub(super) fn dock_index(index: usize) -> Option<usize> {
     match index {
         0 | 1 => Some(index),
@@ -195,6 +195,13 @@ fn mod_cursor_style(cursor: graffitty_mods::Cursor) -> CursorStyle {
     }
 }
 
+/// ModView.gui_input: Shift turns a vertical wheel sideways, as browsers do.
+fn mod_wheel(e: &ScrollEvent) -> (f32, f32) {
+    let d = e.delta.pixel_delta(px(24.));
+    let (dx, dy) = (-f32::from(d.x), -f32::from(d.y));
+    if e.modifiers.shift && dx == 0. { (dy, 0.) } else { (dx, dy) }
+}
+
 fn tip_id(index: usize, tip: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     index.hash(&mut hasher);
@@ -286,11 +293,9 @@ fn mod_asset_root(entry: Option<&str>) -> Option<PathBuf> {
     mod_entry_path(entry?).parent().map(Path::to_path_buf)
 }
 
+/// A mod's own file: absolute, or relative to its entry. Anything else is a
+/// bundled icon name, which `dock::Icons` reads from the app itself.
 fn resolve_mod_asset(path: &str, asset_root: Option<&Path>) -> Option<PathBuf> {
-    if let Some(relative) = path.strip_prefix("res://") {
-        let file = Path::new(ROOT).join(relative);
-        return file.is_file().then_some(file);
-    }
     if path.trim_start().starts_with('<') || path.contains("://") {
         return None;
     }
@@ -326,7 +331,7 @@ impl StripPayloadKey {
             },
         );
         let label = self.numbered.map_or_else(|| key.to_owned(), |i| format!(".{} ({key})", i + 1));
-        json!({"label": label, "cpu": cpu, "memory": memory, "agent": self.agent})
+        json!({"pane": key, "label": label, "cpu": cpu, "memory": memory, "agent": self.agent})
     }
 }
 
@@ -335,6 +340,9 @@ struct CachedStrip {
     key: StripPayloadKey,
     copies: Vec<(u64, Option<String>)>,
     frame: graffitty_mods::Frame,
+    /// Custom mods' copies, each with its top and height in `frame`. They take
+    /// pointer input first; the bundled strip is only a handle of its pane.
+    inputs: Vec<(u64, f32, f32)>,
 }
 
 impl CachedStrip {
@@ -381,6 +389,8 @@ pub struct Panels {
     touch_faces: Vec<u64>,
     /// One pane-header copy per subscribed pane.
     headers: BTreeMap<u64, u64>,
+    /// Each pane's title copy of a custom pane-header mod.
+    titles: BTreeMap<u64, u64>,
     host: Result<Mods, String>,
     /// Each mod's name: [`NAMES`], then the configured panels.
     names: Vec<String>,
@@ -477,6 +487,19 @@ pub(crate) fn set_sessions_drop_hint(target: Option<SessionDropTarget>, cx: &mut
     }
 }
 
+/// The [`ModPreferences`] revision every window was last asked to draw.
+#[derive(Default)]
+struct SharedRevision(u64);
+impl Global for SharedRevision {}
+
+/// Redraws every window after a mod called `setShared`: each has its own host.
+fn refresh_shared_readers(cx: &mut App) {
+    let Some(revision) = cx.try_global::<ModPreferences>().map(|store| store.0.borrow().revision()) else { return };
+    if std::mem::replace(&mut cx.default_global::<SharedRevision>().0, revision) != revision {
+        cx.refresh_windows();
+    }
+}
+
 /// Matches a Sessions panel hit key against `groups` and
 /// `source_server`.
 pub(crate) fn classify_sessions_hits<'a, I>(
@@ -544,6 +567,7 @@ impl Panels {
         });
         // A replacement workspace can reuse the same pane ID before the next draw.
         retired.extend(self.headers.remove(&id));
+        retired.extend(self.titles.remove(&id));
         for copy in retired {
             self.retire_copy(copy);
         }
@@ -694,6 +718,7 @@ impl Panels {
             command_rows: Default::default(),
             touch_faces: Default::default(),
             headers: Default::default(),
+            titles: Default::default(),
             bounds: (0..names.len()).map(|_| Default::default()).collect(),
             zooms: (0..names.len()).map(|_| Cell::new(1.)).collect(),
             cursors: Default::default(),
@@ -2171,7 +2196,10 @@ impl Desktop {
     ) -> Stateful<Div> {
         let mut panels = self.mod_panels.borrow_mut();
         let bounds = panels.bounds[index].clone();
-        panels.zooms[index].set(dock_index(index).map_or(1., |panel| self.docks.scales[panel]));
+        // ModView.set_zoom: the mod lays out in its own units and draws
+        // `zoom` times larger; pointer positions are divided back.
+        let zoom = dock_index(index).map_or(self.docks.status_scale, |panel| self.docks.scales[panel]);
+        panels.zooms[index].set(zoom);
         let mut el = div()
             .id(("script-panel", index))
             .relative()
@@ -2249,9 +2277,6 @@ impl Desktop {
             json!({"touch":self.touch.enabled,"platform":std::env::consts::OS,"active":window.is_window_active()}),
         );
         let mut props = json!(self.settings.mods[&name].props);
-        // ModView.set_zoom: the mod lays out in its own units and draws
-        // `zoom` times larger; pointer positions are divided back.
-        let zoom = dock_index(index).map_or(1., |panel| self.docks.scales[panel]);
         let size = bounds.get().size / zoom;
         if streams.session_bar {
             let streaming = self
@@ -2269,7 +2294,7 @@ impl Desktop {
                 .into_iter()
                 .flatten()
                 .find(|s| s["id"] == self.workspace);
-            host.publish("session",json!({"name":session.map(session_name),"id":self.workspace,"local":!self.connection.client.is_remote(),"server":self.resource_server,
+            host.publish("session",json!({"name":session.map(session_name),"id":self.workspace,"local":!self.connection.client.is_remote(),"server":self.session_group(),
                 // ModService._session: a remote session shows its server's OS.
                 "platform":if self.connection.client.is_remote() { self.server_platform.as_str() } else { std::env::consts::OS },
                 "connected":!self.messages.server_lost(),
@@ -2284,8 +2309,8 @@ impl Desktop {
         // PanelWindow._props: the host window, whether and where it is
         // docked, and `row` for a compact band's body.
         let side = dock_index(index)
+            .map_or(Some(if self.docks.status_top { 2 } else { 3 }), |panel| self.docks.side_of(panel))
             .filter(|_| parent.is_none())
-            .and_then(|panel| self.docks.side_of(panel))
             .map_or("", |side| ["left", "right", "top", "bottom"][side]);
         props["window"] = json!(self.host_window.window_id().as_u64());
         props["docked"] = json!(!side.is_empty());
@@ -2457,13 +2482,7 @@ impl Desktop {
                 return;
             }
             let (x, y) = local(e.position);
-            let d = e.delta.pixel_delta(px(24.));
-            let (mut dx, mut dy) = (-f32::from(d.x), -f32::from(d.y));
-            // ModView.gui_input: Shift turns a vertical wheel sideways, as browsers do.
-            if e.modifiers.shift && dx == 0. && dy != 0. {
-                dx = dy;
-                dy = 0.;
-            }
+            let (dx, dy) = mod_wheel(e);
             // Trackpad phases pull the list past its ends; the host's
             // clock times them.
             let now = ui.mod_panels.get_mut().began.elapsed().as_secs_f64();
@@ -2868,6 +2887,7 @@ impl Desktop {
         }
         self.drain_retired_overlay_windows(cx);
         self.refresh_dirty_overlay_windows(cx);
+        refresh_shared_readers(cx);
         if redraw || result.handled || chrome_changed {
             cx.notify();
             win.refresh();
@@ -2993,6 +3013,7 @@ impl Desktop {
         self.schedule_mod_timer(cx);
         self.drain_retired_overlay_windows(cx);
         self.sync_overlay_windows(cx);
+        refresh_shared_readers(cx);
         let Ok(host) = &mut self.mod_panels.get_mut().host else { return };
         let requests = host.take_requests();
         if requests.is_empty() { return; }
@@ -3394,6 +3415,53 @@ impl Desktop {
         }
     }
 
+    /// Pointer areas over the custom mods in `key`'s strip. What a mod does not
+    /// handle reaches the strip beneath, which moves its pane.
+    fn strip_inputs(&self, key: &str, scale: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(pane) = pane_id::parse(key) else { return Vec::new() };
+        let areas: Vec<_> = {
+            let panels = self.mod_panels.borrow();
+            let Some(strip) = panels.strip_frames.get(&pane) else { return Vec::new() };
+            strip.inputs.iter().map(|&(copy, top, height)| {
+                (copy, top, height, panels.cursors.get(&copy).copied().filter(|c| *c != graffitty_mods::Cursor::Arrow))
+            }).collect()
+        };
+        areas.into_iter().map(|(copy, top, height, cursor)| {
+            let origin: Rc<Cell<Point<Pixels>>> = Default::default();
+            let measured = origin.clone();
+            let surface = self.flat_surface.clone();
+            let local = move |p| header_pointer(surface.get(), p, origin.get(), scale);
+            let area = div()
+                .id(("pane-strip-input", copy))
+                .absolute().left_0().right_0()
+                .top(px(top * scale)).h(px(height * scale))
+                .when_some(cursor, |d, cursor| d.cursor(mod_cursor_style(cursor)))
+                // A press the mod handles stops there, so select the pane first.
+                .capture_any_mouse_down(cx.listener(move |ui, e: &MouseDownEvent, win, cx| {
+                    if e.button == MouseButton::Left {
+                        ui.click_pane(pane, cx);
+                        ui.focus.focus(win, cx);
+                        cx.notify();
+                    }
+                }))
+                .child(canvas(move |b, _, _| measured.set(b.origin), |_, _, _, _| {}).absolute().inset_0());
+            self.mod_mouse_handlers(area, copy, local.clone(), None, cx)
+                .on_hover(cx.listener(move |ui, inside: &bool, win, cx| {
+                    if !inside {
+                        ui.mod_event(copy, PointerEvent::Leave, None, win, cx);
+                    }
+                }))
+                .on_scroll(cx.listener(move |ui, e: &ScrollEvent, win, cx| {
+                    let (x, y) = local(e.position);
+                    let now = ui.mod_panels.get_mut().began.elapsed().as_secs_f64();
+                    let (dx, dy) = mod_wheel(e);
+                    let gesture = crate::scroll_bar::scroll_gesture(e.touch_phase, now);
+                    ui.mod_event(copy, PointerEvent::Wheel { x, y, dx, dy, gesture }, None, win, cx);
+                }))
+                .into_any_element()
+        }).collect()
+    }
+
     pub(super) fn pane_strips(
         &self,
         win: &Window,
@@ -3540,6 +3608,9 @@ impl Desktop {
                         .tooltip(move |_, cx| cx.new(|_| status::Hint(tip.clone())).into()),
                 );
             }
+            if interactive {
+                strip = strip.children(self.strip_inputs(&key, draw_scale, cx));
+            }
             let card = if interactive {
                 self.geometry_handle(strip, pane_drag::Handle::Position(key), scale, cx).into_any_element()
             } else {
@@ -3607,11 +3678,14 @@ impl Desktop {
         let spec = self.settings.mods.get("pane-header").filter(|s| s.enabled != Some(false));
         let mut panels = self.mod_panels.borrow_mut();
         let mut retired = Vec::new();
-        panels.headers.retain(|pane, copy| {
-            let keep = spec.is_some() && self.drawn_pane(*pane);
-            if !keep { retired.push(*copy); }
-            keep
-        });
+        let Panels { headers, titles, .. } = &mut *panels;
+        for copies in [headers, titles] {
+            copies.retain(|pane, copy| {
+                let keep = spec.is_some() && self.drawn_pane(*pane);
+                if !keep { retired.push(*copy); }
+                keep
+            });
+        }
         for copy in retired {
             panels.retire_copy(copy);
         }
@@ -3629,43 +3703,59 @@ impl Desktop {
 
     /// Lay out one pane's header with the pane-header mod, in header units.
     pub(super) fn pane_header_frame(&self, id: u64, props: Value, width: f32, win: &Window) -> Option<pane_header::HeaderLayout> {
-        let spec = self.settings.mods.get("pane-header").filter(|s| s.enabled != Some(false));
+        let spec = self.settings.mods.get("pane-header").filter(|s| s.enabled != Some(false))?;
         let mut panels = self.mod_panels.borrow_mut();
         let Panels { host, headers, reports, .. } = &mut *panels;
         let host = host.as_mut().ok()?;
-        let spec = spec?;
-        let mut merged = match json!(spec.props) {
-            Value::Object(map) => map,
-            _ => Default::default(),
-        };
-        merged.extend(props.as_object().cloned().unwrap_or_default());
-        let props = Value::Object(merged);
-        let copy = match headers.get(&id) {
-            Some(&copy) => {
-                host.set_props(copy, props);
-                copy
-            }
-            None => {
-                let loaded = match spec.entry.as_deref() {
-                    Some("res://mods/pane-header/main.js") => host.load_source(
-                        "pane-header",
-                        include_str!("../mods/pane-header/main.js"),
-                        props,
-                    ),
-                    Some(path) => host.load_entry("pane-header", &mod_entry_path(path), props),
-                    None => return None,
-                };
-                let copy = loaded.map_err(|e| reports.borrow_mut().push(false, format!("Mod pane-header: {e}"))).ok()?;
-                headers.insert(id, copy);
-                copy
-            }
-        };
+        let copy = pane_header_copy(host, headers, id, spec, props, reports)?;
         let frame = host.frame(copy, (width.max(1.), pane_header::HEIGHT), &mut Measure(win.text_system(), Some(STRIP_FONT))).ok()?;
         if frame.animated_text || host.needs_frame(copy) {
             win.request_animation_frame();
         }
         let title = frame.hits.iter().find(|hit| hit.key == "title").map(|hit| hit.rect);
         Some(pane_header::HeaderLayout { title, interactive: Some((copy, frame)) })
+    }
+
+    /// Whether the user's own mod replaces the bundled pane header.
+    fn custom_pane_header(&self) -> bool {
+        self.settings.mods.get("pane-header")
+            .is_some_and(|s| s.enabled != Some(false) && is_custom_row_mod("pane-header", s.entry.as_deref()))
+    }
+
+    /// Live data for a custom pane header, once before the panes lay out.
+    pub(super) fn publish_pane_header_streams(&self, win: &Window, cx: &App) {
+        if self.custom_pane_header() {
+            let streams = self.custom_window_streams(cx);
+            if let Ok(host) = &mut self.mod_panels.borrow_mut().host {
+                self.publish_custom_streams(host, win.is_window_active(), streams);
+            }
+        }
+    }
+
+    /// The title a custom pane-header mod draws for `part: "title"`, `width`
+    /// header units wide. A mod that draws nothing keeps the app's own title.
+    pub(super) fn custom_pane_title(&self, id: u64, text: &str, width: f32, scale: f32, win: &Window, cx: &App) -> Option<AnyElement> {
+        if !self.custom_pane_header() { return None; }
+        let spec = self.settings.mods.get("pane-header")?;
+        let size = (width.max(1.), pane_header::TITLE_HEIGHT);
+        let props = json!({"part": "title", "text": text, "width": size.0, "font_size": 20, "color": "#ffffff"});
+        let frame = {
+            let mut panels = self.mod_panels.borrow_mut();
+            let Panels { host, titles, reports, .. } = &mut *panels;
+            let host = host.as_mut().ok()?;
+            let copy = pane_header_copy(host, titles, id, spec, props, reports)?;
+            let frame = host.frame(copy, size, &mut Measure(win.text_system(), Some(STRIP_FONT))).ok()?;
+            if frame.animated_text || host.needs_frame(copy) {
+                win.request_animation_frame();
+            }
+            frame
+        };
+        if frame.draws.is_empty() { return None; }
+        let root = mod_asset_root(spec.entry.as_deref());
+        let mut draws = frame.draws.into_iter().map(|draw| scale_draw(draw, scale));
+        Some(div().absolute().w(px(size.0 * scale)).h(px(size.1 * scale)).overflow_hidden().font_family(STRIP_FONT)
+            .child(painted(&mut draws, Rect::default(), None, None, None, root.as_deref(), cx))
+            .into_any_element())
     }
 
     /// Paint a header frame at `scale` and route pointer input to its copy.
@@ -3829,6 +3919,23 @@ impl Desktop {
         }
     }
 
+    /// Everything a mod outside the docks can read, from [`Self::custom_window_streams`].
+    fn publish_custom_streams(&self, host: &mut Mods, active: bool, (agents, sessions, pane_resources, drop_hint): (Value, Value, Value, Value)) {
+        self.publish_local_window_streams(host, active);
+        host.publish("agents", agents);
+        host.publish("agent_selection", json!(self.pane.map(|p| self.agent_row_id(p))));
+        host.publish("sessions", sessions);
+        host.publish("sessions_drop", drop_hint);
+        host.publish("pane_resources", pane_resources);
+    }
+
+    /// Reports why a Sessions action failed as `live("sessions_error")`; `null` clears it.
+    pub(super) fn publish_sessions_error(&mut self, error: Option<String>) {
+        if let Ok(host) = &mut self.mod_panels.get_mut().host {
+            host.publish("sessions_error", json!(error));
+        }
+    }
+
     // Read peers before borrowing this window's panel host for painting.
     fn custom_window_streams(&self, cx: &App) -> (Value, Value, Value, Value) {
         let sources = agent_sources(self, cx);
@@ -3861,7 +3968,7 @@ impl Desktop {
                 "name": session.map(session_name),
                 "id": self.workspace,
                 "local": !self.connection.client.is_remote(),
-                "server": self.resource_server,
+                "server": self.session_group(),
                 "platform": if self.connection.client.is_remote() { self.server_platform.as_str() } else { std::env::consts::OS },
                 "connected": !self.messages.server_lost(),
                 "video": video,
@@ -3906,13 +4013,8 @@ impl Desktop {
         };
         let Ok(host) = host else { return Vec::new() };
         let Some(spec) = spec else { return Vec::new() };
-        if let Some((agents, sessions, pane_resources, drop_hint)) = custom_streams {
-            self.publish_local_window_streams(host, win.is_window_active());
-            host.publish("agents", agents);
-            host.publish("agent_selection", json!(self.pane.map(|p| self.agent_row_id(p))));
-            host.publish("sessions", sessions);
-            host.publish("sessions_drop", drop_hint);
-            host.publish("pane_resources", pane_resources);
+        if let Some(streams) = custom_streams {
+            self.publish_custom_streams(host, win.is_window_active(), streams);
         }
         let row_root = mod_asset_root(spec.entry.as_deref());
         let mut animated = false;
@@ -3980,6 +4082,165 @@ impl Desktop {
         }).collect()
     }
 
+    /// Lays out pane `key`'s strip again when what it shows changed.
+    #[allow(clippy::too_many_arguments)]
+    fn refresh_strip_frame(
+        &self,
+        host: &mut Mods,
+        strips: &mut BTreeMap<(u64, String), u64>,
+        strip_frames: &mut BTreeMap<u64, CachedStrip>,
+        reports: &std::cell::RefCell<Reports>,
+        specs: &[(&String, &graffitty_client_config::mods::Mod)],
+        id: u64,
+        key: &str,
+        numbered: Option<usize>,
+        win: &Window,
+    ) {
+        // Only the main Chromium window shows its session status strip.
+        if self.metadata.get(&id).is_some_and(|m| m["state"]["mainWindow"] == false)
+        {
+            strip_frames.remove(&id);
+            return;
+        }
+        let mut copies = Vec::new();
+        for (name, spec) in specs {
+            if let Some(&copy) = strips.get(&(id, (*name).clone())) {
+                copies.push((copy, spec.entry.as_deref()));
+                continue;
+            }
+            let mut props = json!(spec.props);
+            props["pane"] = json!(key);
+            props["window"] = json!(self.host_window.window_id().as_u64());
+            let result = match spec.entry.as_deref() {
+                Some("res://mods/pane-strip/main.js") => host.load_source(
+                    name,
+                    include_str!("../mods/pane-strip/main.js"),
+                    props,
+                ),
+                Some(path) => host.load_entry(name, &mod_entry_path(path), props),
+                None => continue,
+            };
+            match result {
+                Ok(copy) => {
+                    strips.insert((id, (*name).clone()), copy);
+                    copies.push((copy, spec.entry.as_deref()));
+                }
+                Err(error) => reports.borrow_mut().push(false, format!("Mod {name}: {error}")),
+            }
+        }
+        if copies.is_empty() {
+            strip_frames.remove(&id);
+            return;
+        }
+        let sample = self
+            .resource_samples
+            .get(&id)
+            .filter(|s| s.status() == "running")
+            .map(|s| &s.sample);
+        let cpu = sample.filter(|s| s.cpu_valid).and_then(|s| s.cpu_percent);
+        let memory = sample.filter(|s| s.memory_valid != Some(false)).and_then(|s| s.memory_current);
+        let agent = self.connection.client.graph()
+            .filter(|_| id < pane_id::CHROMIUM_BASE)
+            .and_then(|g| g.nodes.iter().find(|n| n.node == key))
+            .and_then(|n| graffitty_client_core::agent_badge::badge(n, &|s| self.label(s)));
+        let payload = StripPayloadKey {
+            numbered,
+            cpu_bits: cpu.map(f64::to_bits),
+            memory_bits: memory.map(f64::to_bits),
+            agent,
+        };
+        let clean = strip_frames
+            .get(&id)
+            .is_some_and(|cached| cached.matches(&payload, &copies, |copy| host.needs_frame(copy)));
+        if !clean {
+            host.publish(&format!("pane/{key}"), payload.json(key));
+            let copy_specs: Vec<(u64, Option<String>)> =
+                copies.iter().map(|&(copy, entry)| (copy, entry.map(str::to_owned))).collect();
+            let fitted: Vec<_> = copies
+                .into_iter()
+                .filter_map(|(copy, entry)| {
+                    host.frame_fit(copy, &mut Measure(win.text_system(), Some(STRIP_FONT)))
+                        .ok()
+                        .map(|frame| (copy, entry, frame))
+                })
+                .collect();
+            let single = fitted.len() == 1;
+            let (mut inputs, mut top) = (Vec::new(), 0.);
+            let stacked = fitted.into_iter().map(|(copy, entry, mut frame)| {
+                // The extent: a lone presenter is at least 44 points tall.
+                if single
+                    && frame.size.1 < 44.
+                    && let Ok(tall) = host.frame(
+                        copy,
+                        (frame.size.0.max(1.), 44.),
+                        &mut Measure(win.text_system(), Some(STRIP_FONT)),
+                    )
+                {
+                    frame = tall;
+                }
+                resolve_strip_assets(&mut frame, entry);
+                if is_custom_pane_mod(entry) {
+                    inputs.push((copy, top, frame.size.1));
+                }
+                top += frame.size.1;
+                frame
+            });
+            match stack_frames(stacked) {
+                Some(frame) => {
+                    strip_frames.insert(id, CachedStrip { key: payload, copies: copy_specs, frame, inputs });
+                }
+                None => {
+                    strip_frames.remove(&id);
+                }
+            }
+        }
+    }
+
+    /// The strip each of `ids` last showed.
+    pub(super) fn strip_frames(&self, ids: impl Iterator<Item = u64>) -> BTreeMap<u64, graffitty_mods::Frame> {
+        let panels = self.mod_panels.borrow();
+        ids.filter_map(|id| Some((id, panels.strip_frames.get(&id)?.frame.clone()))).collect()
+    }
+
+    /// The strips of panes drawn at `owners` (screen points) away from this
+    /// window's workspace, each where it clears those panes inside `bounds`.
+    pub(super) fn carried_strips(&self, win: &Window, owners: &[(String, [f32; 4])], bounds: [f32; 4],
+        held: &BTreeMap<u64, graffitty_mods::Frame>) -> Vec<(String, graffitty_mods::Frame, [f32; 4], f32)> {
+        use graffitty_workspace_core::status_strip::{Strip, place};
+        let specs: Vec<_> = self.pane_strip_specs().collect();
+        let numbered = self.tab.and_then(|tab| self.state.layout.tabs.get(&tab)).map(|tab| tab.numbered_keys()).unwrap_or_default();
+        let mut panels = self.mod_panels.borrow_mut();
+        let Panels { host, strips, strip_frames, reports, .. } = &mut *panels;
+        let Ok(host) = host else { return Vec::new() };
+        let mut shown = Vec::new();
+        for (key, owner) in owners {
+            let Some(id) = pane_id::parse(key) else { continue };
+            // Once the pane has left this window, its last strip stays.
+            let frame = match held.get(&id) {
+                Some(frame) => frame.clone(),
+                None => {
+                    let number = numbered.iter().position(|k| k == key);
+                    self.refresh_strip_frame(host, strips, strip_frames, reports, &specs, id, key, number, win);
+                    let Some(cached) = strip_frames.get(&id) else { continue };
+                    cached.frame.clone()
+                }
+            };
+            let (w, h) = (frame.size.0.max(1.), frame.size.1.max(44.));
+            shown.push((key.clone(), frame, Strip { owner: *owner, desired: [owner[0], owner[1] - h - 3., w, h], previous: None }));
+        }
+        let obstacles: Vec<_> = owners.iter().map(|(_, rect)| *rect).collect();
+        let wanted: Vec<_> = shown.iter().map(|(.., strip)| *strip).collect();
+        let placed = place(&wanted, bounds, &obstacles, &[]);
+        shown.into_iter().zip(placed).filter_map(|((key, frame, _), at)| Some((key, frame, at?, 1.))).collect()
+    }
+
+    /// ModService.create_pane_strip: every enabled `host = "pane"` mod,
+    /// stacked in registry order.
+    fn pane_strip_specs(&self) -> impl Iterator<Item = (&String, &graffitty_client_config::mods::Mod)> {
+        self.settings.mods.iter()
+            .filter(|(_, spec)| spec.host == Some(graffitty_client_config::mods::Host::Pane) && spec.enabled != Some(false))
+    }
+
     pub(super) fn pane_strip_layout(
         &self,
         win: &Window,
@@ -3990,11 +4251,7 @@ impl Desktop {
         cx: &App,
     ) -> Vec<(String, graffitty_mods::Frame, [f32; 4], f32)> {
         use graffitty_workspace_core::status_strip::{Motion, Strip, carry, place, reanchor};
-        // ModService.create_pane_strip: every enabled `host = "pane"` mod,
-        // stacked in registry order.
-        let specs: Vec<(&String, &graffitty_client_config::mods::Mod)> = self.settings.mods.iter()
-            .filter(|(_, spec)| spec.host == Some(graffitty_client_config::mods::Host::Pane) && spec.enabled != Some(false))
-            .collect();
+        let specs: Vec<_> = self.pane_strip_specs().collect();
         let custom_streams = specs.iter().any(|(_, spec)| is_custom_pane_mod(spec.entry.as_deref()))
             .then(|| self.custom_window_streams(cx));
         let mut panels = self.mod_panels.borrow_mut();
@@ -4020,13 +4277,8 @@ impl Desktop {
             *strip_motion = None;
             return Vec::new();
         }
-        if let Some((agents, sessions, pane_resources, drop_hint)) = custom_streams {
-            self.publish_local_window_streams(host, win.is_window_active());
-            host.publish("agents", agents);
-            host.publish("agent_selection", json!(self.pane.map(|p| self.agent_row_id(p))));
-            host.publish("sessions", sessions);
-            host.publish("sessions_drop", drop_hint);
-            host.publish("pane_resources", pane_resources);
+        if let Some(streams) = custom_streams {
+            self.publish_custom_streams(host, win.is_window_active(), streams);
         }
         // WorkspaceView._presentation_settled: hide ordinary live strips while a
         // camera glide is still in flight; transition captures pass `for_transition = true`.
@@ -4054,6 +4306,7 @@ impl Desktop {
         let displayed_rects: BTreeMap<String, [f32; 4]> = self
             .pane_rects
             .iter()
+            .filter(|(k, _)| !self.carried_out.contains(k))
             .map(|(k, &r)| (k.clone(), self.displayed_pane_rect(k, r, area)))
             .collect();
         // Both transition endpoints share a single stack when strips are visible.
@@ -4070,104 +4323,14 @@ impl Desktop {
         for (i, k) in numbered.iter().enumerate() {
             numbered_index.entry(k.as_str()).or_insert(i);
         }
-        let graph = self.connection.client.graph();
         // Each eligible pane's strip: its id and stacked size; the frame stays in `strip_frames`.
         let mut pane_sizes: BTreeMap<String, (u64, [f32; 2])> = BTreeMap::new();
         for key in displayed_rects.keys() {
             let Some(id) = pane_id::parse(key) else {
                 continue;
             };
-            // Only the main Chromium window shows its session status strip.
-            if self.metadata.get(&id).is_some_and(|m| m["state"]["mainWindow"] == false)
-            {
-                continue;
-            }
-            let mut copies = Vec::new();
-            for (name, spec) in &specs {
-                if let Some(&copy) = strips.get(&(id, (*name).clone())) {
-                    copies.push((copy, spec.entry.as_deref()));
-                    continue;
-                }
-                let mut props = json!(spec.props);
-                props["pane"] = json!(key);
-                props["window"] = json!(self.host_window.window_id().as_u64());
-                let result = match spec.entry.as_deref() {
-                    Some("res://mods/pane-strip/main.js") => host.load_source(
-                        name,
-                        include_str!("../mods/pane-strip/main.js"),
-                        props,
-                    ),
-                    Some(path) => host.load_entry(name, &mod_entry_path(path), props),
-                    None => continue,
-                };
-                match result {
-                    Ok(copy) => {
-                        strips.insert((id, (*name).clone()), copy);
-                        copies.push((copy, spec.entry.as_deref()));
-                    }
-                    Err(error) => reports.borrow_mut().push(false, format!("Mod {name}: {error}")),
-                }
-            }
-            if copies.is_empty() {
-                continue;
-            }
-            let sample = self
-                .resource_samples
-                .get(&id)
-                .filter(|s| s.status() == "running")
-                .map(|s| &s.sample);
-            let cpu = sample.filter(|s| s.cpu_valid).and_then(|s| s.cpu_percent);
-            let memory = sample.filter(|s| s.memory_valid != Some(false)).and_then(|s| s.memory_current);
-            let agent = graph
-                .filter(|_| id < pane_id::CHROMIUM_BASE)
-                .and_then(|g| g.nodes.iter().find(|n| n.node == *key))
-                .and_then(|n| graffitty_client_core::agent_badge::badge(n, &|s| self.label(s)));
-            let payload = StripPayloadKey {
-                numbered: numbered_index.get(key.as_str()).copied(),
-                cpu_bits: cpu.map(f64::to_bits),
-                memory_bits: memory.map(f64::to_bits),
-                agent,
-            };
-            let clean = strip_frames
-                .get(&id)
-                .is_some_and(|cached| cached.matches(&payload, &copies, |copy| host.needs_frame(copy)));
-            if !clean {
-                host.publish(&format!("pane/{key}"), payload.json(key));
-                let copy_specs: Vec<(u64, Option<String>)> =
-                    copies.iter().map(|&(copy, entry)| (copy, entry.map(str::to_owned))).collect();
-                let fitted: Vec<_> = copies
-                    .into_iter()
-                    .filter_map(|(copy, entry)| {
-                        host.frame_fit(copy, &mut Measure(win.text_system(), Some(STRIP_FONT)))
-                            .ok()
-                            .map(|frame| (copy, entry, frame))
-                    })
-                    .collect();
-                let single = fitted.len() == 1;
-                let stacked = fitted.into_iter().map(|(copy, entry, mut frame)| {
-                    // The extent: a lone presenter is at least 44 points tall.
-                    if single
-                        && frame.size.1 < 44.
-                        && let Ok(tall) = host.frame(
-                            copy,
-                            (frame.size.0.max(1.), 44.),
-                            &mut Measure(win.text_system(), Some(STRIP_FONT)),
-                        )
-                    {
-                        frame = tall;
-                    }
-                    resolve_strip_assets(&mut frame, entry);
-                    frame
-                });
-                match stack_frames(stacked) {
-                    Some(frame) => {
-                        strip_frames.insert(id, CachedStrip { key: payload, copies: copy_specs, frame });
-                    }
-                    None => {
-                        strip_frames.remove(&id);
-                    }
-                }
-            }
+            let number = numbered_index.get(key.as_str()).copied();
+            self.refresh_strip_frame(host, strips, strip_frames, reports, &specs, id, key, number, win);
             if let Some(cached) = strip_frames.get(&id) {
                 pane_sizes.insert(key.clone(), (id, [cached.frame.size.0, cached.frame.size.1]));
             }
@@ -4400,6 +4563,31 @@ fn resolve_strip_assets(frame: &mut graffitty_mods::Frame, entry: Option<&str>) 
     }
 }
 
+/// `id`'s copy of the pane-header mod in `copies`, loaded once, with `props`
+/// over the configured ones.
+fn pane_header_copy(
+    host: &mut Mods, copies: &mut BTreeMap<u64, u64>, id: u64, spec: &graffitty_client_config::mods::Mod,
+    props: Value, reports: &std::cell::RefCell<Reports>,
+) -> Option<u64> {
+    let mut merged = match json!(spec.props) {
+        Value::Object(map) => map,
+        _ => Default::default(),
+    };
+    merged.extend(props.as_object().cloned().unwrap_or_default());
+    let props = Value::Object(merged);
+    if let Some(&copy) = copies.get(&id) {
+        host.set_props(copy, props);
+        return Some(copy);
+    }
+    let loaded = match spec.entry.as_deref()? {
+        "res://mods/pane-header/main.js" => host.load_source("pane-header", include_str!("../mods/pane-header/main.js"), props),
+        path => host.load_entry("pane-header", &mod_entry_path(path), props),
+    };
+    let copy = loaded.map_err(|e| reports.borrow_mut().push(false, format!("Mod pane-header: {e}"))).ok()?;
+    copies.insert(id, copy);
+    Some(copy)
+}
+
 /// ModService.create_pane_strip's VBoxContainer (separation 0): `frames`
 /// one under another, as wide as the widest.
 fn stack_frames(frames: impl IntoIterator<Item = graffitty_mods::Frame>) -> Option<graffitty_mods::Frame> {
@@ -4557,14 +4745,26 @@ mod panel_data_tests {
     use super::Reports;
     use crate::messages::HISTORY_LIMIT;
 
+    /// Only files the user can have resolve to disk; the source checkout never does.
     #[test]
-    fn project_resources_resolve_independently_of_the_presenting_mod() {
-        let name = "icons/os-macos.svg";
-        let expected = std::path::Path::new(super::ROOT).join(name);
-        for root in [None, Some(std::path::Path::new("/unused-mod"))] {
-            assert_eq!(super::resolve_mod_asset(&format!("res://{name}"), root), Some(expected.clone()));
-            assert!(super::resolve_mod_asset("res://absent/example.svg", root).is_none());
-            assert!(super::resolve_mod_asset("https://example.org/image.svg", root).is_none());
+    fn mod_assets_resolve_beside_the_entry_or_from_an_absolute_path() {
+        let root = std::path::Path::new(super::ROOT);
+        let file = root.join("icons/os-macos.svg");
+        let resolve = |path: &str| super::resolve_mod_asset(path, Some(root));
+        assert_eq!(resolve("icons/os-macos.svg"), Some(file.clone()));
+        assert_eq!(super::resolve_mod_asset(file.to_str().unwrap(), None), Some(file));
+        for path in ["os-macos.svg", "res://icons/os-macos.svg", "https://example.org/image.svg", "<svg/>"] {
+            assert_eq!(resolve(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn bundled_icons_load_by_name_or_folder_from_the_app_itself() {
+        let load = |path: &str| gpui::AssetSource::load(&super::dock::Icons, path).unwrap();
+        assert!(load("circle-check.svg").is_some());
+        assert_eq!(load("lucide/circle-check.svg"), load("circle-check.svg"));
+        for path in ["../icons/os-macos.svg", "lucide/../lucide/circle-check.svg", "/lucide/circle-check.svg", "lucide\\circle-check.svg", "absent/circle-check.svg"] {
+            assert!(load(path).is_none(), "{path}");
         }
     }
 
@@ -4789,6 +4989,7 @@ mod pane_mod_tests {
             key: key.clone(),
             copies: vec![(7, Some("res://mods/pane-strip/main.js".into()))],
             frame: Frame::default(),
+            inputs: Vec::new(),
         };
 
         // Clean hit.
@@ -4824,14 +5025,14 @@ mod pane_mod_tests {
         };
         assert_eq!(
             payload.json("t3"),
-            serde_json::json!({"label": ".2 (t3)", "cpu": "12%", "memory": "1.5G", "agent": null}),
+            serde_json::json!({"pane": "t3", "label": ".2 (t3)", "cpu": "12%", "memory": "1.5G", "agent": null}),
         );
         payload.numbered = None;
         payload.cpu_bits = None;
         payload.memory_bits = Some((8. * 1048576.0_f64).to_bits());
         assert_eq!(
             payload.json("t3"),
-            serde_json::json!({"label": "t3", "cpu": "—", "memory": "8M", "agent": null}),
+            serde_json::json!({"pane": "t3", "label": "t3", "cpu": "—", "memory": "8M", "agent": null}),
         );
     }
 
@@ -4848,12 +5049,12 @@ mod pane_mod_tests {
         };
         assert_eq!(
             live_zero_numbered.json("t3"),
-            serde_json::json!({"label": ".1 (t3)", "cpu": "0%", "memory": "10M", "agent": null}),
+            serde_json::json!({"pane": "t3", "label": ".1 (t3)", "cpu": "0%", "memory": "10M", "agent": null}),
         );
         let live_zero_unnumbered = StripPayloadKey { numbered: None, ..live_zero_numbered.clone() };
         assert_eq!(
             live_zero_unnumbered.json("t3"),
-            serde_json::json!({"label": "t3", "cpu": "0%", "memory": "10M", "agent": null}),
+            serde_json::json!({"pane": "t3", "label": "t3", "cpu": "0%", "memory": "10M", "agent": null}),
         );
         let unavailable = StripPayloadKey {
             numbered: None,
@@ -4863,7 +5064,7 @@ mod pane_mod_tests {
         };
         assert_eq!(
             unavailable.json("t8"),
-            serde_json::json!({"label": "t8", "cpu": "—", "memory": "—", "agent": null}),
+            serde_json::json!({"pane": "t8", "label": "t8", "cpu": "—", "memory": "—", "agent": null}),
         );
 
         let mut host = Mods::new(Options {
@@ -4981,6 +5182,7 @@ mod pane_mod_tests {
             key: initial_key.clone(),
             copies: vec![(strip, Some("res://mods/pane-strip/main.js".into()))],
             frame: strip_frame,
+            inputs: Vec::new(),
         };
         assert!(cached.matches(&initial_key, &copies, |c| host.needs_frame(c)));
 
@@ -5023,6 +5225,7 @@ mod pane_mod_tests {
                 key: next_key,
                 copies: vec![(strip, Some("res://mods/pane-strip/main.js".into()))],
                 frame,
+                inputs: Vec::new(),
             };
         }
 
@@ -5039,6 +5242,7 @@ mod pane_mod_tests {
             key: detached_key,
             copies: vec![(strip, Some("res://mods/pane-strip/main.js".into()))],
             frame,
+            inputs: Vec::new(),
         };
 
         // 4. Hidden strip receives a newer sample (61.0%, 256 MiB) before being rendered again.

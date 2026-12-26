@@ -86,7 +86,7 @@ def play(t):
             t.check(not failed, "It types")
             t.wait(lambda: f"MCP-{pane}-42" in json.dumps(mcp.call("terminal.get_text", target=f"t{pane}")[0]), "It reads what the shell answered")
             t.check(t.state()["pane"] == focus and t.state()["workspace"] == home, "The window's focus does not move")
-        t.check(f"MCP-{beside}-42" in t.text(beside), "The window shows it too")
+        t.wait(lambda: f"MCP-{beside}-42" in t.text(beside), "The window shows it too")
 
         t.say("What it must refuse")
         for method, params, what in (("chromium.navigate", {"chromium": page, "url": "about:blank#taken"}, "a Chromium pane of another session"),

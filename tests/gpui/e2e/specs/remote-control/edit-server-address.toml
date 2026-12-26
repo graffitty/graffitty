@@ -1,0 +1,6 @@
+name = "edit-server-address"
+instructions = "edit-server-address.md"
+goal = "Changing a saved server's address keeps its password, and the app connects with it."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

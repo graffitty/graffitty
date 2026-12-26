@@ -8,4 +8,4 @@ Connect to a second server in the same window. The first one is now hidden.
 Go back. The second server is now hidden.
 
 - `gft pane list -t <alias>/` and `gft terminal send-text` still reach it.
-- Save checkpoint lists it, and its own server saves the checkpoint.
+- **Checkpoints…** lists it, and its own server saves the checkpoint.

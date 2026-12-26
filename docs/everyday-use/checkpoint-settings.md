@@ -14,7 +14,8 @@ Enabled by default, even with no frontend connected. The server saves:
 - Every **30 minutes** otherwise.
 
 A save that changed nothing writes no entry. History entries stay at least
-**30 minutes** apart: until then a new save replaces the newest entry. The
+**30 minutes** apart: until then a new save replaces the newest entry,
+unless you named it. The
 latest **20** automatic checkpoints are kept, separately from manual saves, so
 they cover at least 10 hours of changes.
 
@@ -62,11 +63,11 @@ gft checkpoint restore --checkpoint /absolute/path/checkpoint.json
 Only checkpoints in local history may relaunch saved commands.
 Imported checkpoints restore those panes as shells and report the skipped commands, so opening someone else's layout does not execute their programs.
 
-## Add a save shortcut
+## Add a shortcut
 
 In `client.toml`:
 
 ```toml
 [bindings]
-SaveCheckpoint = "CmdOrCtrlShift+S"
+Checkpoints = "CmdOrCtrlShift+S"
 ```

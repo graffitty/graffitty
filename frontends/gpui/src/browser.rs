@@ -1370,11 +1370,12 @@ impl Desktop {
             }
         } else if cmd && !k.modifiers.alt {
             match k.key.as_str() {
-                "t" => Some("tab-new"),
+                "t" if !k.modifiers.shift => Some("tab-new"),
                 "r" => Some("tab-reload"),
-                "[" if cfg!(target_os = "macos") => Some("tab-back"),
-                "]" if cfg!(target_os = "macos") => Some("tab-forward"),
-                "w" => Some("tab-close"),
+                "[" if cfg!(target_os = "macos") && !k.modifiers.shift => Some("tab-back"),
+                "]" if cfg!(target_os = "macos") && !k.modifiers.shift => Some("tab-forward"),
+                // Shift+W and Shift+T belong to the workspace.
+                "w" if !k.modifiers.shift => Some("tab-close"),
                 _ => None,
             }
         } else {
@@ -1391,7 +1392,7 @@ impl Desktop {
             }
             return Ok(true);
         }
-        if cmd && k.key == "l" {
+        if cmd && k.key == "l" && !k.modifiers.alt && !k.modifiers.shift {
             if self.is_browser_presenting(id) {
                 return Ok(false);
             }
@@ -3303,6 +3304,10 @@ impl FieldLine {
     pub fn width(&self) -> Pixels {
         self.line.width
     }
+
+    pub fn paint(&self, origin: Point<Pixels>, height: Pixels, window: &mut Window, cx: &mut App) {
+        let _ = self.line.paint(origin, height, gpui::TextAlign::Left, None, window, cx);
+    }
 }
 
 /// One line of an edited field in the chrome's title font.
@@ -3311,9 +3316,14 @@ pub(super) fn field_line(text: &str, look: crate::address_field::Look, size: Pix
     if semibold {
         style.weight = FontWeight::SEMIBOLD;
     }
+    line_with(text, look, style, size, rgb(0xe1e7f2).into(), window)
+}
+
+/// [`field_line`] in any font and colour.
+pub(super) fn line_with(text: &str, look: crate::address_field::Look, style: Font, size: Pixels, color: Hsla, window: &Window) -> FieldLine {
     let (drawn, map) = crate::address_field::shown(text, look.controls);
     let drawn: SharedString = drawn.into();
-    let run = TextRun { len: drawn.len(), font: style, color: rgb(0xe1e7f2).into(), background_color: None, underline: None, strikethrough: None };
+    let run = TextRun { len: drawn.len(), font: style, color, background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(drawn, size, &[run], None);
     FieldLine { reversed: reversed_stops(&line), line, map }
 }

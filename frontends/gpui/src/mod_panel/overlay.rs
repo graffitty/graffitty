@@ -2,7 +2,7 @@
 //! opened via `openOverlay` / `closeOverlay`.
 use super::*;
 
-pub(super) use graffitty_client_core::overlay_layout::{MIN_OVERLAY_SIZE, OverlayKind, place_in_viewport, resolved_size};
+pub(super) use graffitty_client_core::overlay_layout::{MIN_OVERLAY_SIZE, OverlayKind, place_in_viewport, resolved_size, scaled_size};
 
 /// Effective presentation kind on this platform/input mode.
 /// Touch screens and mobile platforms show one GPUI window at a time, so
@@ -76,6 +76,8 @@ impl OverlaySpec {
 
 pub(super) struct OverlayEntry<W = WindowHandle<OverlayWindow>> {
     pub(super) id: String,
+    /// The mod it shows; its overlays share one magnification.
+    pub(super) mod_name: String,
     pub(super) copy: u64,
     pub(super) source: u64,
     pub(super) asset_root: Option<PathBuf>,
@@ -320,12 +322,8 @@ impl<W> OverlayStore<W> {
         std::mem::take(&mut self.retired_windows)
     }
 
-    pub(super) fn topmost_in_window_id(&self) -> Option<String> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| entry.kind != OverlayKind::Window)
-            .map(|entry| entry.id.clone())
+    pub(super) fn topmost_in_window(&self) -> Option<&OverlayEntry<W>> {
+        self.entries.iter().rev().find(|entry| entry.kind != OverlayKind::Window)
     }
 
     pub(super) fn has_in_window_popup(&self) -> bool {
@@ -336,11 +334,12 @@ impl<W> OverlayStore<W> {
         self.entries.iter().any(|entry| entry.kind == OverlayKind::Dialog)
     }
 
-    pub(super) fn in_window_specs(&self) -> Vec<(String, u64, OverlayKind, [f32; 2], Option<[f32; 2]>)> {
+    /// Each in-window overlay, bottom to top, `scale` being its mod's magnification.
+    pub(super) fn in_window_specs(&self, scale: impl Fn(&str) -> f32) -> Vec<(String, u64, OverlayKind, [f32; 2], Option<[f32; 2]>)> {
         self.entries
             .iter()
             .filter(|entry| entry.kind != OverlayKind::Window)
-            .map(|entry| (entry.id.clone(), entry.copy, entry.kind, entry.size, entry.anchor))
+            .map(|entry| (entry.id.clone(), entry.copy, entry.kind, scaled_size(entry.size, scale(&entry.mod_name)), entry.anchor))
             .collect()
     }
 
@@ -394,7 +393,7 @@ impl OverlayStore<WindowHandle<OverlayWindow>> {
     }
 }
 
-pub(super) struct OverlayWindow {
+pub(crate) struct OverlayWindow {
     owner: WeakEntity<Desktop>,
     id: String,
     copy: u64,
@@ -444,6 +443,7 @@ impl Render for OverlayWindow {
         let id = self.id.clone();
         let copy = self.copy;
         let owner = self.owner.clone();
+        let (zoom_owner, zoom_id) = (owner.clone(), id.clone());
         let body = self.owner.update(cx, |ui, desktop_cx| {
             ui.tick_mods();
             let el = ui
@@ -468,6 +468,16 @@ impl Render for OverlayWindow {
                     });
                     cx.stop_propagation();
                     window.remove_window();
+                    return;
+                }
+                let zoomed = zoom_owner.update(cx, |ui, cx| {
+                    let direction = crate::dock::zoom_direction(&e.keystroke, &ui.settings.bindings)?;
+                    let name = ui.mod_panels.get_mut().overlays.get(&zoom_id)?.mod_name.clone();
+                    ui.zoom_overlays(&name, direction, cx);
+                    Some(())
+                });
+                if matches!(zoomed, Ok(Some(()))) {
+                    cx.stop_propagation();
                 }
             })
             .child(content)
@@ -475,6 +485,18 @@ impl Render for OverlayWindow {
 }
 
 impl Panels {
+    /// The mod of the topmost in-window overlay at `at`.
+    pub(crate) fn overlay_at(&self, at: Point<Pixels>) -> Option<String> {
+        self.overlays.entries.iter().rev()
+            .find(|entry| entry.kind != OverlayKind::Window && entry.bounds.get().contains(&at))
+            .map(|entry| entry.mod_name.clone())
+    }
+
+    /// Every native overlay window with its mod, topmost first.
+    pub(crate) fn overlay_windows(&self) -> Vec<(String, WindowHandle<OverlayWindow>)> {
+        self.overlays.entries.iter().rev().filter_map(|entry| Some((entry.mod_name.clone(), entry.window?))).collect()
+    }
+
     /// Unloads `copy` and every overlay it opened (transitively), so an
     /// overlay never outlives the view that asked for it.
     pub(super) fn retire_copy(&mut self, copy: u64) {
@@ -613,9 +635,11 @@ impl Desktop {
                 let vp = win.viewport_size();
                 x > 0. && y > 0. && x < f32::from(vp.width) && y < f32::from(vp.height)
             });
+        let window_size = scaled_size(desired, self.docks.overlay_scale(&parsed.mod_name));
         let title = parsed.title.unwrap_or_else(|| self.label(mod_spec.title.as_deref().unwrap_or(&parsed.mod_name)));
         let replaced = self.mod_panels.get_mut().overlays.insert(OverlayEntry {
             id: id.clone(),
+            mod_name: parsed.mod_name,
             copy,
             source: source_copy,
             asset_root: mod_asset_root(Some(&entry_path)),
@@ -650,7 +674,7 @@ impl Desktop {
             if !pending {
                 return;
             }
-            let bounds = Bounds::centered(display, gpui::size(px(desired[0]), px(desired[1])), cx);
+            let bounds = Bounds::centered(display, gpui::size(px(window_size[0]), px(window_size[1])), cx);
             let options = WindowOptions {
                 #[cfg(target_os = "linux")]
                 app_id: Some(crate::DESKTOP_APP_ID.into()),
@@ -762,16 +786,49 @@ impl Desktop {
         self.mod_panels.borrow().overlays.has_focused_window(cx)
     }
 
-    /// Escape closes the topmost in-window overlay. Whether the key is taken:
-    /// a dialog keeps every key from the workspace.
+    /// Steps the magnification of `name`'s overlays. A native window keeps
+    /// its content's extent, as far as its display allows.
+    pub(crate) fn zoom_overlays(&mut self, name: &str, direction: i32, cx: &mut Context<Self>) {
+        let Some([previous, next]) = self.step_overlay_scale(name, direction) else { return };
+        let windows: Vec<_> = self.mod_panels.get_mut().overlay_windows().into_iter()
+            .filter(|(owner, _)| owner == name).map(|(_, handle)| handle).collect();
+        // The key may come from one of these windows, which is updating now.
+        cx.defer(move |cx| {
+            for handle in windows {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let at = window.viewport_size();
+                    let mut size = scaled_size([at.width.into(), at.height.into()], next / previous).map(px);
+                    if let Some(display) = window.display(cx) {
+                        let room = display.visible_bounds().size;
+                        size = [size[0].min(room.width), size[1].min(room.height)];
+                    }
+                    window.resize(gpui::size(size[0], size[1]));
+                    window.refresh();
+                });
+            }
+        });
+        self.save_docks(cx);
+        cx.notify();
+    }
+
+    /// Escape closes the topmost in-window overlay, and the font size keys
+    /// resize it under a dialog. Whether the key is taken: a dialog keeps
+    /// every key from the workspace.
     pub(crate) fn mod_overlay_key(&mut self, k: &Keystroke, action: input::KeyAction, cx: &mut Context<Self>) -> bool {
         if action == input::KeyAction::Press && k.key == "escape"
-            && let Some(id) = self.mod_panels.get_mut().overlays.topmost_in_window_id()
+            && let Some(id) = self.mod_panels.get_mut().overlays.topmost_in_window().map(|entry| entry.id.clone())
         {
             self.close_overlay(&id, cx);
             return true;
         }
-        self.has_modal_mod_overlay()
+        let modal = self.has_modal_mod_overlay();
+        if modal && action != input::KeyAction::Release
+            && let Some(direction) = crate::dock::zoom_direction(k, &self.settings.bindings)
+            && let Some(name) = self.mod_panels.get_mut().overlays.topmost_in_window().map(|entry| entry.mod_name.clone())
+        {
+            self.zoom_overlays(&name, direction, cx);
+        }
+        modal
     }
 }
 
@@ -968,7 +1025,7 @@ impl Desktop {
         if Self::mod_overlays_suppressed(self.editor.is_some(), self.dictation.key_form_open()) {
             return Vec::new();
         }
-        let in_window = self.mod_panels.borrow().overlays.in_window_specs();
+        let in_window = self.mod_panels.borrow().overlays.in_window_specs(|name| self.docks.overlay_scale(name));
         if in_window.is_empty() {
             return Vec::new();
         }
@@ -1053,7 +1110,7 @@ impl Desktop {
                 "name": session.map(session_name),
                 "id": self.workspace,
                 "local": !self.connection.client.is_remote(),
-                "server": self.resource_server,
+                "server": self.session_group(),
                 "platform": if self.connection.client.is_remote() { self.server_platform.as_str() } else { std::env::consts::OS },
                 "connected": !self.messages.server_lost(),
                 "video": video,
@@ -1106,6 +1163,9 @@ impl Desktop {
         };
         let mut panels = self.mod_panels.borrow_mut();
         let window_id = self.host_window.window_id().as_u64();
+        // As a panel, it lays out in its own units and draws `zoom` times larger.
+        let zoom = panels.overlays.get(id).map_or(1., |entry| self.docks.overlay_scale(&entry.mod_name));
+        let dimensions = dimensions.map(|v| v / zoom);
         let Some((bounds, asset_root, next_props)) = panels.overlays.get_mut(id).filter(|entry| entry.copy == copy).map(|entry| {
             let props = overlay_props(
                 &entry.base_props, &entry.id, entry.kind, window_id, dimensions, entry.caller_width_prop, entry.caller_height_prop,
@@ -1134,8 +1194,9 @@ impl Desktop {
         let mut animated_text = false;
         let mut measure = Measure(window.text_system(), None);
         match host.frame(copy, (dimensions[0], dimensions[1]), &mut measure) {
-            Ok(frame) => {
+            Ok(mut frame) => {
                 animated_text = frame.animated_text;
+                frame.scale(zoom);
                 el = el.child(painted(&mut frame.draws.into_iter(), Rect::default(), None, None, None, asset_root.as_deref(), cx));
             }
             Err(err) => el = el.child(err),
@@ -1171,7 +1232,7 @@ impl Desktop {
                         }
                         let over = e.phase == TouchPhase::Started && hitbox.is_hovered(window);
                         let claimed = owner
-                            .update(cx, |ui, cx| ui.mod_touch(copy, e, over, 1., &bounds, parent, window, cx))
+                            .update(cx, |ui, cx| ui.mod_touch(copy, e, over, zoom, &bounds, parent, window, cx))
                             .unwrap_or(false);
                         if claimed {
                             cx.stop_propagation();
@@ -1184,7 +1245,7 @@ impl Desktop {
         );
         let local = move |p: Point<Pixels>| {
             let p = p - bounds.get().origin;
-            (f32::from(p.x), f32::from(p.y))
+            (f32::from(p.x) / zoom, f32::from(p.y) / zoom)
         };
         drop(panels);
         el = self
@@ -1280,6 +1341,7 @@ mod tests {
     fn make_entry(id: &str, copy: u64, source: u64, kind: OverlayKind) -> OverlayEntry<u64> {
         OverlayEntry {
             id: id.into(),
+            mod_name: "child".into(),
             copy,
             source,
             asset_root: None,
@@ -1631,7 +1693,7 @@ mod tests {
         store.insert(make_entry("win", 11, 10, OverlayKind::Window));
         store.insert(make_entry("popup", 12, 10, OverlayKind::Popup));
         let stacked: Vec<(String, u64, OverlayKind)> = store
-            .in_window_specs()
+            .in_window_specs(|_| 1.)
             .into_iter()
             .map(|(id, copy, kind, _, _)| (id, copy, kind))
             .collect();
@@ -1656,7 +1718,7 @@ mod tests {
         let mut store: OverlayStore<u64> = OverlayStore::default();
         store.insert(make_entry("dialog", 10, 1, OverlayKind::Dialog));
         store.insert(make_entry("popup", 12, 10, OverlayKind::Popup));
-        assert_eq!(store.in_window_specs().len(), 2);
+        assert_eq!(store.in_window_specs(|_| 1.).len(), 2);
     }
 
     #[test]
@@ -1674,5 +1736,17 @@ mod tests {
         assert!(overlay_window_escape_closes("escape", false));
         assert!(record_overlay_window_close_key(&mut owner_held, "escape", false));
         assert!(owner_held.contains("escape"));
+    }
+
+    #[test]
+    fn overlays_of_one_mod_share_its_magnification() {
+        let mut store: OverlayStore<u64> = OverlayStore::default();
+        store.insert(make_entry("dialog", 1, 0, OverlayKind::Dialog));
+        let mut other = make_entry("popup", 2, 0, OverlayKind::Popup);
+        other.mod_name = "picker".into();
+        store.insert(other);
+        let sizes: Vec<_> = store.in_window_specs(|name| if name == "picker" { 1.5 } else { 1. }).into_iter().map(|spec| spec.3).collect();
+        assert_eq!(sizes, [resolved_size(OverlayKind::Dialog, None, None), [480., 360.]]);
+        assert_eq!(store.topmost_in_window().unwrap().mod_name, "picker");
     }
 }

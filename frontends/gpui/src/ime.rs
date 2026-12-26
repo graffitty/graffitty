@@ -404,14 +404,14 @@ impl EntityInputHandler for Desktop {
                 let kind = if which == browser_field::BrowserField::Address { TextInputKind::Address } else { TextInputKind::Text };
                 return Some(self.browser_field(which).native(format!("browser-{id}-{which:?}"), bounds, kind, false, String::new()));
             }
-            let (field, id) = self.tab_menu_ime().map(|field| (field, "tab-search"))
-                .or_else(|| self.history_ime().map(|field| (field, "graph-history")))?;
-            Some(field.native(id.into(), bounds, TextInputKind::Text, false, String::new()))
+            let (field, id, kind) = self.tab_menu_ime().map(|field| (field, "tab-search".to_owned(), TextInputKind::Text))
+                .or_else(|| self.history_ime().map(|field| (field, self.history_ime_id(), self.history_ime_kind())))?;
+            Some(field.native(id, bounds, kind, false, String::new()))
         };
         let mut field = editor().filter(|field| !field.bounds.is_empty())?;
         let above_dialogs = self.editor.is_some() || self.dictation.owns_keyboard();
         field.pointer_covered = pointer_covered(
-            self.editor.is_some() || self.dictation.key_form_open() || field.id == "graph-history",
+            self.editor.is_some() || self.dictation.key_form_open() || field.id.starts_with("graph-history-"),
             self.touch.menu_over(field.bounds),
             self.notice_over(field.bounds),
         );

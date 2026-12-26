@@ -320,8 +320,7 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
         return Ok(json!({"draining_holders":holders,"draining_terminals":terminals,"build":crate::build_id()}));
     }
     if method == "session.checkpoint" {
-        let mut keys: Vec<_> = server.workspaces.iter().cloned().collect();
-        keys.sort();
+        let keys = crate::session_checkpoints::session_keys(server);
         return crate::session_checkpoints::capture(server, &keys);
     }
     if method == "session.list" {

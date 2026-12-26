@@ -463,6 +463,19 @@ pub trait Platform: 'static {
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>>;
     fn can_select_mixed_files_and_dirs(&self) -> bool;
+
+    /// Graffitty: whether `pick_screen_color` works here.
+    fn can_pick_screen_color(&self) -> Task<bool> {
+        Task::ready(false)
+    }
+
+    /// Graffitty: lets the person pick a color from the screen; none when
+    /// they cancel.
+    fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<crate::Rgba>>> {
+        let (sender, receiver) = oneshot::channel();
+        _ = sender.send(Err(anyhow::anyhow!("no color sampler on this platform")));
+        receiver
+    }
     fn reveal_path(&self, path: &Path);
     fn open_with_system(&self, path: &Path);
 
@@ -3271,6 +3284,22 @@ pub enum CursorStyle {
     /// A cursor indicating that the operation will result in a context menu
     /// corresponds to the CSS cursor value `context-menu`
     ContextualMenu,
+
+    /// Graffitty: the program is busy and takes no input
+    /// corresponds to the CSS cursor value `wait`
+    Wait,
+
+    /// Graffitty: the program is busy but still takes input
+    /// corresponds to the CSS cursor value `progress`
+    Progress,
+
+    /// Graffitty: help is available
+    /// corresponds to the CSS cursor value `help`
+    Help,
+
+    /// Graffitty: something can be moved in any direction
+    /// corresponds to the CSS cursor values `move` and `all-scroll`
+    Move,
 }
 
 /// A clipboard item that should be copied to the clipboard

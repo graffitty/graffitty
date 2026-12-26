@@ -30,7 +30,7 @@ Platforms: `macos`, `windows`, `linux`, `android`, `ios`. Omitted platforms keep
 | Scroll | `ScrollPageUp`, `ScrollPageDown`, `ScrollTop`, `ScrollBottom` |
 | Font size | `IncreaseFontSize`, `DecreaseFontSize`, `ResetFontSize` |
 | Effects | `SettleEffects`, `ReleaseEffectHolds` |
-| Checkpoints | `SaveCheckpoint` |
+| Checkpoints | `Checkpoints` |
 | Diagnostics | `PaneStatus`, `ResourceMonitor`, `Messages`, `Notifications`, `Info` |
 
 `CloseTab` closes the active tab and its panes. `CloseSession` asks before

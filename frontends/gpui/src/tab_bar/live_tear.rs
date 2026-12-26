@@ -8,10 +8,6 @@
 //! the pointer.
 use super::*;
 
-/// Platforms where a second window can follow the pointer during a drag.
-/// Elsewhere the tab preview chip stands in.
-pub(crate) const LIVE: bool = tab_preview::NATIVE;
-
 /// The torn-off window's lifecycle within one drag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -188,7 +184,8 @@ impl Desktop {
     /// password-less servers open a prompt. No sign-in is prompt- and
     /// side-effect-free in advance, so none may start before the release.
     fn live_tear_allowed(&self, drag: &DraggedTab) -> bool {
-        LIVE && live_source(
+        // Where no window can follow the pointer, the chip stands in.
+        tab_preview::native() && live_source(
             self.connection.client.is_remote(),
             self.tab_strip
                 .session_origin

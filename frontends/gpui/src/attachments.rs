@@ -275,7 +275,9 @@ impl Desktop {
             ToolPasteRoute::Pane => {}
         }
         if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-            return self.paste_text(pane, text.to_string());
+            self.paste_text(pane, text.to_string())?;
+            cx.notify();
+            return Ok(());
         }
         if pane < pane_id::CHROMIUM_BASE
             && let Some(image) = item.into_entries().find_map(|entry| match entry {
@@ -287,6 +289,8 @@ impl Desktop {
                 self.upload_attachments(pane, vec![AttachmentSource::Image(image.bytes)], cx);
             } else {
                 self.send_pane_input(pane, &[0x16])?;
+                self.show_prompt(pane)?;
+                cx.notify();
             }
         }
         Ok(())
@@ -396,12 +400,15 @@ impl Desktop {
                     }
                 }
                 if !destinations.is_empty() {
-                    let receiver = match ui.update(cx, |ui, _| {
+                    let receiver = match ui.update(cx, |ui, cx| {
                         if !ui.owns_upload(&guard) {
                             return Ok(None);
                         }
                         let paste = ui.path_paste_request(pane, &destinations)?;
-                        ui.upload_request(paste).map(Some)
+                        let receiver = ui.upload_request(paste)?;
+                        ui.show_prompt(pane)?;
+                        cx.notify();
+                        Ok(Some(receiver))
                     }) {
                         Ok(Ok(Some(receiver))) => receiver,
                         Ok(Ok(None)) | Err(_) => return Err(UploadStepError::Stale),
@@ -490,7 +497,26 @@ impl Desktop {
         let Some(text) = self.upload_input.queue_paste(pane, text) else {
             return Ok(());
         };
-        self.request(json!({"type":"paste","session":pane,"text":text}))
+        self.request(json!({"type":"paste","session":pane,"text":text}))?;
+        self.show_prompt(pane)
+    }
+
+    /// Pasted text follows typed keys: clear the selection and show the
+    /// prompt again, unless copy mode or quick select froze the screen.
+    fn show_prompt(&mut self, pane: u64) -> Result<()> {
+        let Some(mirror) = self.mirrors.get_mut(&pane).filter(|m| !m.tools.frozen()) else { return Ok(()) };
+        let selected = mirror.vt.selection().ok().flatten().is_some();
+        if selected {
+            let _ = mirror.vt.set_selection(None);
+        }
+        let scrolled = std::mem::replace(&mut mirror.scroll, 0.) != 0.;
+        if scrolled {
+            self.end_scroll_motion(pane);
+        }
+        if selected || scrolled {
+            self.refresh(pane)?;
+        }
+        Ok(())
     }
 
     /// TerminalHost._files_dropped: paste into the focused terminal unless
@@ -501,7 +527,7 @@ impl Desktop {
             || self.palette.open
             || self.editor.is_some()
             || self.pending_close.is_some()
-            || self.checkpoints.menu.is_some()
+            || self.checkpoints.is_open()
             || self.text_field_focused()
         {
             return;
@@ -553,7 +579,8 @@ impl Desktop {
     }
 
     fn paste_paths(&mut self, pane: u64, paths: &[String]) -> Result<()> {
-        self.request(self.path_paste_request(pane, paths)?)
+        self.request(self.path_paste_request(pane, paths)?)?;
+        self.show_prompt(pane)
     }
 
     fn path_paste_request(&self, pane: u64, paths: &[String]) -> Result<Value> {
@@ -605,6 +632,7 @@ impl Desktop {
                     {
                         let result = path.and_then(|path| ui.paste_paths(drop.pane, &[path]));
                         ui.result(result, cx);
+                        cx.notify();
                     }
                 });
             })

@@ -121,6 +121,48 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(newest.parent.stat().st_mode & 0o777, 0o700)
         self.assertFalse(list(self.state.rglob("*.tmp")))
 
+    def test_rename_changes_only_the_name_of_a_history_entry(self):
+        old = self.save("--tag", "auto")
+        self.save("--tag", "auto")
+        before, was = json.loads(old.read_text()), self.run_cli("list", "--tag", "auto")
+        # By index and by path, which finds its own history; a relative path works too.
+        for args in (("--tag", "auto", "--checkpoint", "1"), ("--checkpoint", str(old)),
+                     ("--checkpoint", os.path.relpath(old))):
+            for name in ("Release", ""):
+                entry = self.run_cli("rename", *args, "--name", name)
+                self.assertEqual({**entry, "path": old.name}, {**was[1], "path": old.name, "name": name or None})
+                self.assertEqual(json.loads(old.read_text()), {**before, **({"name": name} if name else {})})
+                self.assertEqual([item["path"] for item in self.run_cli("list", "--tag", "auto")], [item["path"] for item in was])
+        self.assertEqual(old.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(self.state.rglob("*.tmp")))
+
+        outside = self.root / "checkpoint-1.json"
+        outside.write_text(json.dumps(before))
+        other = old.with_name("notes.json")
+        other.write_text(json.dumps(before))
+        for path in (outside, other, old.with_name("checkpoint-0.json")):
+            error = self.run_cli("rename", "--checkpoint", str(path), "--name", "x", success=False)
+            self.assertIn("Checkpoint is not in this history", error)
+        self.assertEqual((json.loads(outside.read_text()), json.loads(other.read_text())), (before, before))
+        self.assertFalse(outside.with_name("history.lock").exists())
+        self.assertIn("at most 80 characters", self.run_cli("rename", "--checkpoint", str(old), "--name", "x" * 81, success=False))
+        self.assertIn("index not found", self.run_cli("rename", "--checkpoint", "9", "--name", "x", success=False))
+
+    def test_an_automatic_save_keeps_a_named_entry(self):
+        def rolling(cwd):
+            self.document["windows"][0]["panes"][0]["cwd"] = cwd
+            self.layout.write_text(json.dumps(self.document))
+            return self.save("--tag", "auto", "--rolling", "1800")
+        rolling("/")
+        named = rolling("/usr")
+        self.run_cli("rename", "--checkpoint", str(named), "--name", "Release")
+        plain = rolling("/bin")
+        last = rolling("/usr/bin")
+        self.assertTrue(named.exists())
+        self.assertFalse(plain.exists(), "Only the unnamed latest entry is replaced")
+        self.assertEqual(len(self.run_cli("list", "--tag", "auto")), 3)
+        self.assertTrue(last.exists())
+
     def test_unreadable_checkpoint_does_not_hide_restorable_entries(self):
         good = self.save("--tag", "auto")
         broken = good.with_name("checkpoint-zzz.json")

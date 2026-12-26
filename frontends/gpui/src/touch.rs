@@ -1778,7 +1778,7 @@ impl Desktop {
     }
 
     /// Follows the raw contacts the touch layer's elements took.
-    fn raw_contacts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn raw_contacts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
         canvas(
             |_, _, _| {},
@@ -2315,7 +2315,7 @@ impl Desktop {
             && self.osc_clipboard.consent.is_none()
             && self.close_state.failure.is_none()
             && !self.empty_session.is_failed()
-            && self.checkpoints.menu.is_none()
+            && !self.checkpoints.is_open()
             && self.editor.is_none()
             && !self.has_modal_mod_overlay()
             && !self.dictation.owns_keyboard()
@@ -2410,12 +2410,13 @@ impl Desktop {
         }
     }
 
-    /// The open modal dialog that has no field to type into.
+    /// A modal dialog covers the native text fields.
     #[cfg(any(target_os = "ios", target_os = "android"))]
     pub(super) fn dialog_over_input(&self) -> bool {
-        self.read_only_dialog().is_some()
+        self.checkpoints.is_open() || self.read_only_dialog().is_some()
     }
 
+    /// The open modal dialog that has no field to type into.
     #[cfg(any(target_os = "ios", target_os = "android"))]
     fn read_only_dialog(&self) -> Option<ModalDialog> {
         if self.pending_close.is_some() {
@@ -2428,7 +2429,7 @@ impl Desktop {
             Some(ModalDialog::Failure)
         } else if self.empty_session.is_failed() {
             Some(ModalDialog::EmptySession)
-        } else if self.checkpoints.menu.is_some() {
+        } else if self.checkpoints.is_open() && !self.checkpoints.is_typing() {
             Some(ModalDialog::Checkpoint)
         } else if self.has_modal_mod_overlay() {
             Some(ModalDialog::ModOverlay)

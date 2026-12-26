@@ -52,7 +52,7 @@ with the diagonal arrows in the title bar.
 | Toggle side panels and status bar | **Cmd+B** | **Ctrl+Shift+B** |
 | Focus the next / previous agent in the Agents panel | **Cmd+]** / **Cmd+[** | **Ctrl+Shift+]** / **Ctrl+Shift+[** |
 | Switch to the next / previous session | **Cmd+Option+]** / **Cmd+Option+[** | **Ctrl+Shift+Alt+]** / **Ctrl+Shift+Alt+[** |
-| Make the panel under the pointer larger / smaller / normal size | **Cmd+Plus** / **Cmd+Minus** / **Cmd+0** | **Ctrl+Plus** / **Ctrl+Minus** / **Ctrl+0** |
+| Make the panel or status line under the pointer larger / smaller / normal size | **Cmd+Plus** / **Cmd+Minus** / **Cmd+0** | **Ctrl+Plus** / **Ctrl+Minus** / **Ctrl+0** |
 | Quick Select | **Ctrl+Shift+Space** | **Ctrl+Shift+Space** |
 | Pan with a two-finger trackpad drag | Hold **Cmd** | Hold **Ctrl** |
 

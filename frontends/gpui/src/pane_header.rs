@@ -38,6 +38,8 @@ impl gpu_canvas::Pass for TitlePaint {
 }
 
 pub(super) const HEIGHT: f32 = 30.;
+/// A title line's height, in header units.
+pub(super) const TITLE_HEIGHT: f32 = 28.;
 pub(super) const TITLE_FONT: &str = "Open Sans";
 
 pub(super) fn title_text(
@@ -69,6 +71,45 @@ pub(super) fn title_text(
     }).size_full().into_any_element()
 }
 
+/// A title in its slot, `budget` wide in header units. The slot clips one
+/// shaped line. The ellipsis lives on the moving boundary, independently of
+/// the glyphs passing under it.
+pub(super) struct TitleInk {
+    pub text: SharedString,
+    /// The slot's top-left in the window.
+    pub origin: [f32; 2],
+    pub budget: f32,
+    pub wide: f32,
+    pub offset: f32,
+    pub clipped: bool,
+    pub navigation_zoom: f32,
+}
+
+impl TitleInk {
+    fn element(self, workspace: mod_panel::Workspace, scale: f32, header_scale: f32, window: &Window) -> AnyElement {
+        let shift = self.offset * header_scale;
+        let paint = |text: SharedString, x: f32, width: f32, inset: f32| {
+            let origin = [self.origin[0] + x, self.origin[1]];
+            workspace.title(window, origin, text.clone(), width, header_scale)
+                .unwrap_or_else(|| title_text(window, text, scale, header_scale, x - inset))
+        };
+        let line_width = (self.wide + 2. * self.navigation_zoom) * header_scale;
+        if !self.clipped {
+            return paint(self.text, shift, line_width, 0.);
+        }
+        let dots = title::ellipsis_width(window) * header_scale;
+        let leading = shift < 0.;
+        let inset = if leading { dots + 2. * scale } else { 0. };
+        let end = if leading { 0. } else { dots };
+        let dot_x = if leading { 0. } else { (self.budget * header_scale - dots).max(0.) };
+        div().size_full().overflow_hidden()
+            .child(div().absolute().top_0().h_full().left(px(inset)).right(px(end)).overflow_hidden()
+                .child(paint(self.text, shift, line_width, inset)))
+            .child(paint("…".into(), dot_x, dots + 1., 0.))
+            .into_any_element()
+    }
+}
+
 pub(super) fn show_status_strip(scale: f32) -> bool {
     HEIGHT * scale < 24.
 }
@@ -84,8 +125,7 @@ pub(super) fn header_scale(sheet: f32, deliberate: f32) -> f32 {
 
 /// Screen-space title band shared by live terminals and flying letters.
 pub(super) fn title_band(scale: f32, header_scale: f32, height: f32, compact: bool) -> f32 {
-    const TITLE_LINE: f32 = 28.;
-    let line = scale + (TITLE_LINE + 1.) * header_scale;
+    let line = scale + (TITLE_HEIGHT + 1.) * header_scale;
     let band = if compact { line } else { line.max(HEIGHT * header_scale) };
     band.min(height * scale)
 }
@@ -219,6 +259,8 @@ pub(super) struct Header {
     pub focused: bool,
     pub hovered: bool,
     pub status_strip: bool,
+    /// Behind an expanded tile, where only Expand takes input.
+    pub covered: bool,
 }
 
 impl Desktop {
@@ -235,7 +277,7 @@ impl Desktop {
     }
 
     /// Lay out a pane's header: either the title-only fast path or the mod's copy and frame.
-    /// Covering a tile changes hit testing only. Keep its ordinary layout.
+    /// Covering a tile hides its dead buttons but keeps its ordinary layout.
     pub(super) fn pane_header_layout(
         &self,
         id: u64,
@@ -301,7 +343,7 @@ impl Desktop {
             "compact": header.compact, "compact_close": compact_close,
             "hovered": header.hovered, "touch": touch, "status": status, "status_label": status_label,
             "status_strip": header.status_strip, "filetree_open": filetree_open, "gap": DEFAULT_GAP,
-            "tiled": tiled, "can_expand": tiled && layout.is_some_and(|l| l.can_expand(key)), "expanded": expanded,
+            "covered": header.covered, "tiled": tiled, "can_expand": tiled && layout.is_some_and(|l| l.can_expand(key)), "expanded": expanded,
             "icon_color": "#ffffff",
             "tooltips": {
                 "expand": self.label(if expanded { "Restore pane size" } else { "Expand pane to Main View" }),
@@ -315,6 +357,31 @@ impl Desktop {
             },
         });
         self.pane_header_frame(id, props, header.width, window)
+    }
+
+    /// A pane's title: a custom pane-header mod's, else `ink`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn header_title(&self, id: u64, ink: TitleInk, workspace: mod_panel::Workspace, scale: f32, header_scale: f32, window: &Window, cx: &App) -> AnyElement {
+        match self.custom_pane_title(id, &ink.text, ink.budget, header_scale, window, cx) {
+            Some(title) => div().size_full().overflow_hidden()
+                .child(div().absolute().left(px(2. * scale)).top(px(scale)).child(title))
+                .into_any_element(),
+            None => ink.element(workspace, scale, header_scale, window),
+        }
+    }
+
+    /// Zoomed out, the title keeps its screen size and covers terminal rows:
+    /// they show at half strength under it (`band` px deep), so the title
+    /// reads over them. The progress bar sits under the title's cut.
+    pub(super) fn title_shade(&self, id: u64, band: f32, border: f32, width: f32, scale: f32, window: &mut Window) -> Vec<Div> {
+        let body_top = HEIGHT * scale;
+        let shade = (band > body_top).then(|| {
+            div().absolute().left_0().right_0().top(px(body_top - border)).h(px(band - body_top))
+                .bg(Rgba { a: 0.5, ..self.pane_fill })
+        });
+        let bar = self.mirrors.get(&id)
+            .and_then(|m| title::progress_bar(&m.progress, band.max(body_top) - border, width, scale, window));
+        shade.into_iter().chain(bar).collect()
     }
 
     /// Run a header button for the pane whose header copy sent it.
@@ -525,6 +592,7 @@ mod tests {
             "status": status,
             "status_label": status,
             "status_strip": header.status_strip,
+            "covered": header.covered,
             "filetree_open": false,
             "gap": 4,
             "tiled": true,
@@ -549,19 +617,25 @@ mod tests {
         let source = include_str!("../mods/pane-header/main.js");
         let copy = host.load_source("pane-header", source, serde_json::json!({})).unwrap();
         for (touch, hovered) in [(true, false), (false, false), (false, true)] {
-            let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false };
-            host.set_props(copy, pane_header_props(&header, false, touch, false, ""));
-            let frame = host.frame(copy, (header.width, HEIGHT), &mut graffitty_mods::MonospaceMeasure).unwrap();
-            let layout = HeaderLayout { title: None, interactive: Some((copy, frame)) };
+            let mut lay_out = |covered| {
+                let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false, covered };
+                host.set_props(copy, pane_header_props(&header, false, touch, false, ""));
+                let frame = host.frame(copy, (header.width, HEIGHT), &mut graffitty_mods::MonospaceMeasure).unwrap();
+                HeaderLayout { title: frame.hits.iter().find(|hit| hit.key == "title").map(|hit| hit.rect), interactive: Some((copy, frame)) }
+            };
+            let layout = lay_out(false);
+            let covered = lay_out(true);
             let holes = layout.button_holes(8., 1.);
+            assert_eq!(covered.title, layout.title);
             if !touch && !hovered {
-                assert!(layout.covered_expand(8., 1.).is_none());
+                assert!(covered.button_holes(8., 1.).is_empty());
                 continue;
             }
             let frame = &layout.interactive.as_ref().unwrap().1;
             let keys: Vec<_> = HeaderLayout::buttons(frame).map(|hit| hit.key.as_str()).collect();
             assert_eq!(keys, ["filetree", "chromium", "split_right", "split_down", "expand", "close"]);
-            assert_eq!(layout.covered_expand(8., 1.), Some(holes[4]));
+            assert_eq!(covered.button_holes(8., 1.), [holes[4]], "only Expand shows, in its usual slot");
+            assert_eq!(covered.covered_expand(8., 1.), Some(holes[4]));
             assert!(holes[4][0] + holes[4][2] <= holes[5][0]);
         }
     }
@@ -585,6 +659,7 @@ mod tests {
                 focused: true,
                 hovered,
                 status_strip: false,
+                covered: false,
             };
             let mut props = pane_header_props(&header, false, touch, false, "");
             props["tiled"] = serde_json::json!(tiled);
@@ -617,6 +692,7 @@ mod tests {
                 let [left, width] = row(1592. - x, scale, zoom);
                 let header = Header {
                     width, terminal: true, compact: false, focused: true, hovered: true, status_strip: false,
+                    covered: false,
                 };
                 host.set_props(copy, pane_header_props(&header, x < 828., false, false, ""));
                 let frame = host.frame(copy, (width, HEIGHT), &mut MonospaceMeasure).unwrap();
@@ -644,6 +720,7 @@ mod tests {
 
         let mut header = Header {
             width: 400., terminal: true, compact: false, focused: false, hovered: true, status_strip: false,
+            covered: false,
         };
         let props = pane_header_props(&header, false, false, false, "");
         let size = (header.width, HEIGHT);
@@ -726,6 +803,7 @@ mod tests {
                         focused,
                         hovered: true,
                         status_strip: false,
+                        covered: false,
                     };
                     assert!(is_bundled_title_only(&header, false, touch, true));
                     let props = pane_header_props(&header, false, touch, false, "waiting");
@@ -768,6 +846,7 @@ mod tests {
                         focused: true,
                         hovered: false,
                         status_strip,
+                        covered: false,
                     };
                     assert!(is_bundled_title_only(&header, false, false, !status.is_empty()));
                     let props = pane_header_props(&header, false, false, false, status);
@@ -808,13 +887,13 @@ mod tests {
         // Narrow headers still run the mod, which decides which controls fit.
         let cases = [
             // (header, expanded, touch, compact_close, status)
-            (Header { width: 300., terminal: true, compact: false, focused: true, hovered: true, status_strip: false }, false, false, false, ""),
-            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false }, true, false, false, ""),
-            (Header { width: 300., terminal: true, compact: true, focused: true, hovered: false, status_strip: false }, false, false, true, ""),
-            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false }, false, true, false, ""),
-            (Header { width: 207.9, terminal: true, compact: false, focused: false, hovered: false, status_strip: false }, false, false, false, ""),
-            (Header { width: 87.9, terminal: false, compact: false, focused: false, hovered: false, status_strip: false }, false, false, false, ""),
-            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false }, false, false, false, "waiting"),
+            (Header { width: 300., terminal: true, compact: false, focused: true, hovered: true, status_strip: false, covered: false }, false, false, false, ""),
+            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false, covered: false }, true, false, false, ""),
+            (Header { width: 300., terminal: true, compact: true, focused: true, hovered: false, status_strip: false, covered: false }, false, false, true, ""),
+            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false, covered: false }, false, true, false, ""),
+            (Header { width: 207.9, terminal: true, compact: false, focused: false, hovered: false, status_strip: false, covered: false }, false, false, false, ""),
+            (Header { width: 87.9, terminal: false, compact: false, focused: false, hovered: false, status_strip: false, covered: false }, false, false, false, ""),
+            (Header { width: 300., terminal: true, compact: false, focused: false, hovered: false, status_strip: false, covered: false }, false, false, false, "waiting"),
         ];
         for (idx, (header, expanded, touch, compact_close, status)) in cases.into_iter().enumerate() {
             assert!(
@@ -862,6 +941,7 @@ mod tests {
                 focused: true,
                 hovered: true,
                 status_strip: false,
+                covered: false,
             };
             assert!(!is_bundled_title_only(&header, false, false, false));
             host.set_props(copy, pane_header_props(&header, false, false, true, ""));
@@ -900,6 +980,7 @@ mod tests {
             focused: true,
             hovered: true,
             status_strip: false,
+            covered: false,
         };
         host.set_props(copy, pane_header_props(&full, false, false, false, ""));
         let frame = host.frame(copy, (400., HEIGHT), &mut measure).unwrap();
@@ -932,6 +1013,7 @@ mod tests {
             focused: true,
             hovered: false,
             status_strip: false,
+            covered: false,
         };
         let mut props = pane_header_props(&header, false, false, false, "");
         props["tiled"] = serde_json::json!(false);
@@ -1016,7 +1098,7 @@ mod tests {
         //    from `title`, `close`, and every other toolbar button.
         let (left, scale) = (12.0_f32, 1.5_f32);
         for (terminal, touch, hovered) in [(true, true, false), (false, true, false), (true, false, true)] {
-            let header = Header { width: 400., terminal, compact: false, focused: false, hovered, status_strip: false };
+            let header = Header { width: 400., terminal, compact: false, focused: false, hovered, status_strip: false, covered: false };
             host.set_props(copy, pane_header_props(&header, false, touch, false, ""));
             let frame = host.frame(copy, (header.width, HEIGHT), &mut measure).unwrap();
             let title = frame.hits.iter().find(|h| h.key == "title").unwrap().rect;
@@ -1047,7 +1129,7 @@ mod tests {
             (true, false, false, false),
             (false, true, false, false),
         ] {
-            let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false };
+            let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false, covered: false };
             let mut props = pane_header_props(&header, false, touch, false, "");
             props["tiled"] = serde_json::json!(tiled);
             props["can_expand"] = serde_json::json!(can_expand);
@@ -1063,7 +1145,7 @@ mod tests {
 
         // 3. Desktop hover reveal (`covered-header` on_hover): false -> true -> false.
         for (hovered, expect_some) in [(false, false), (true, true), (false, false)] {
-            let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false };
+            let header = Header { width: 400., terminal: true, compact: false, focused: false, hovered, status_strip: false, covered: false };
             host.set_props(copy, pane_header_props(&header, false, false, false, ""));
             let frame = host.frame(copy, (header.width, HEIGHT), &mut measure).unwrap();
             let layout = HeaderLayout { title: None, interactive: Some((copy, frame)) };
@@ -1095,6 +1177,7 @@ mod tests {
             focused: false,
             hovered: true,
             status_strip: false,
+            covered: false,
         };
         assert!(is_bundled_title_only(&unfocused_compact, false, false, false));
 
@@ -1111,6 +1194,7 @@ mod tests {
                 focused: false,
                 hovered: false,
                 status_strip: false,
+                covered: false,
             };
             assert!(!is_bundled_title_only(&narrow_touch, false, true, false), "width={width}");
         }
@@ -1278,6 +1362,7 @@ mod tests {
                     focused: true,
                     hovered,
                     status_strip: false,
+                    covered: false,
                 };
                 host.set_props(copy, pane_header_props(&header, false, false, false, ""));
                 let frame = host

@@ -1,0 +1,6 @@
+name = "fit-reflow"
+instructions = "fit-reflow.md"
+goal = "Fit to Main View with a new main area never squashes text and starts where the text was."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

@@ -31,6 +31,10 @@ impl Dictation {
 }
 
 impl KeyFormHost for Desktop {
+    fn key_text() -> crate::rename::DeskText {
+        crate::rename::DeskText::Key
+    }
+
     fn key_form(&mut self) -> Option<&mut KeyForm> {
         self.dictation.key_form.as_mut()
     }
@@ -96,7 +100,7 @@ mod tests {
         dictation.key_offer = Some(std::time::Instant::now());
         dictation.open_settings();
         assert!(dictation.key_offer.is_none());
-        dictation.key_form.as_mut().unwrap().key = Field::new("draft key".into());
+        dictation.key_form.as_mut().unwrap().key = crate::text_box::TextBox::new("draft key".into());
         dictation.open_settings();
         assert_eq!(dictation.typed().text, "draft key");
         dictation.key_form = Some(KeyForm::new(true));

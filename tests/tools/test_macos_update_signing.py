@@ -34,6 +34,16 @@ class UpdateSigningTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "tools/gft"):
                     package_macos.verify_mach_objects(app)
 
+    def test_the_app_shows_the_version_of_its_gft(self):
+        from package_macos import bundle_version
+
+        self.assertEqual(bundle_version("gft 0.0.20\n"), {"CFBundleShortVersionString": "0.0.20", "CFBundleVersion": "20"})
+        self.assertEqual(bundle_version("gft 1.2.3-4-gabc1234")["CFBundleShortVersionString"], "1.2.3")
+        numbers = [int(bundle_version(f"gft {v}")["CFBundleVersion"]) for v in ("0.0.18", "0.0.20", "0.1.0", "1.0.0")]
+        self.assertEqual(numbers, sorted(set(numbers)))
+        with self.assertRaises(SystemExit):
+            bundle_version("gft unknown")
+
     def test_each_component_must_satisfy_its_own_previous_rule(self):
         old, new = pathlib.Path("old"), pathlib.Path("new")
 

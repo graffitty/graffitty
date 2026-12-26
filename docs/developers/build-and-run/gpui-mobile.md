@@ -291,6 +291,11 @@ The hold reads raw contacts beside the chrome recognizer and takes the finger
 just before its 450 ms long press, so there is one hold, not two. GPUI has no
 native selectable view: there are no system handles or toolbar.
 
+Boxes of several lines and the dictation draft select the same way, with
+handles and Cut / Copy / Paste / Select All
+(`frontends/gpui/src/touch_field.rs`). Single-line fields are native.
+
+
 Button positions (UI-03, UI-04, UI-10 in
 `tests/e2e/controls.md`):
 
@@ -329,5 +334,17 @@ Server switching (`frontends/gpui/src/remote_swipe.rs`) needs two or more
 connected servers. Each server is its own window and only the top one draws,
 so the outgoing desktop slides alone; on a commit the incoming one settles in
 from beside it.
+
+</details>
+
+<details>
+<summary>Mouse, trackpad and screen readers</summary>
+
+- **Mouse and trackpad:** hover, wheel, right and middle clicks arrive as
+  pointer events, not touches (`fork/gpui-mobile/src/screen/window.rs`).
+  Android and iPadOS share that path.
+- **TalkBack:** Android asks for names, roles and places through
+  `fork/gpui-mobile/src/android/a11y.rs`. Give a new control a `role` and an
+  `aria_label`.
 
 </details>

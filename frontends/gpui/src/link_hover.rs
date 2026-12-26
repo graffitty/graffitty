@@ -24,19 +24,21 @@ pub(super) struct Hover {
     since: Instant,
 }
 
-/// OSC 22 names; "" is the terminal's I-beam. GPUI has no wait, progress,
-/// help or move cursor: those keep the arrow.
+/// OSC 22 names; "" is the terminal's I-beam.
 pub(super) fn cursor_style(name: &str) -> CursorStyle {
     match name {
         "pointer" => CursorStyle::PointingHand,
         "crosshair" => CursorStyle::Crosshair,
         "not-allowed" | "no-drop" => CursorStyle::OperationNotAllowed,
-        "move" | "all-scroll" => CursorStyle::ClosedHand,
+        "move" | "all-scroll" => CursorStyle::Move,
+        "wait" => CursorStyle::Wait,
+        "progress" => CursorStyle::Progress,
+        "help" => CursorStyle::Help,
         "ew-resize" | "col-resize" => CursorStyle::ResizeLeftRight,
         "ns-resize" | "row-resize" => CursorStyle::ResizeUpDown,
         "nesw-resize" => CursorStyle::ResizeUpRightDownLeft,
         "nwse-resize" => CursorStyle::ResizeUpLeftDownRight,
-        "default" | "wait" | "progress" | "help" => CursorStyle::Arrow,
+        "default" => CursorStyle::Arrow,
         _ => CursorStyle::IBeam,
     }
 }
@@ -219,6 +221,11 @@ mod tests {
         assert_eq!(cursor_style("pointer"), CursorStyle::PointingHand);
         assert_eq!(cursor_style("col-resize"), CursorStyle::ResizeLeftRight);
         assert_eq!(cursor_style("default"), CursorStyle::Arrow);
+        assert_eq!(cursor_style("wait"), CursorStyle::Wait);
+        assert_eq!(cursor_style("progress"), CursorStyle::Progress);
+        assert_eq!(cursor_style("help"), CursorStyle::Help);
+        assert_eq!(cursor_style("move"), CursorStyle::Move);
+        assert_eq!(cursor_style("all-scroll"), CursorStyle::Move);
     }
 
     #[test]

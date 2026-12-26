@@ -876,6 +876,54 @@ impl Platform for LinuxPlatform {
         done_rx
     }
 
+    fn can_pick_screen_color(&self) -> Task<bool> {
+        #[cfg(not(any(feature = "wayland", feature = "x11")))]
+        return Task::ready(false);
+
+        // The portal has PickColor from version 2.
+        #[cfg(any(feature = "wayland", feature = "x11"))]
+        self.foreground_executor().spawn(async {
+            match ashpd::desktop::screenshot::ScreenshotProxy::new().await {
+                Ok(portal) => portal.get_property::<u32>("version").await.is_ok_and(|version| version >= 2),
+                Err(_) => false,
+            }
+        })
+    }
+
+    fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<gpui::Rgba>>> {
+        let (done_tx, done_rx) = oneshot::channel();
+
+        #[cfg(not(any(feature = "wayland", feature = "x11")))]
+        let _ = done_tx.send(Ok(None));
+
+        #[cfg(any(feature = "wayland", feature = "x11"))]
+        {
+            let identifier = self.connection.borrow().window_identifier();
+            self.foreground_executor()
+                .spawn(async move {
+                    let color = async {
+                        ashpd::desktop::Color::pick()
+                            .identifier(identifier.await)
+                            .send()
+                            .await?
+                            .response()
+                    };
+                    let _ = done_tx.send(match color.await {
+                        Ok(color) => Ok(Some(gpui::Rgba {
+                            r: color.red() as f32,
+                            g: color.green() as f32,
+                            b: color.blue() as f32,
+                            a: 1.,
+                        })),
+                        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(None),
+                        Err(error) => Err(error.into()),
+                    });
+                })
+                .detach();
+        }
+        done_rx
+    }
+
     fn prompt_for_new_path(
         &self,
         directory: &Path,
@@ -1386,6 +1434,10 @@ pub(super) fn cursor_style_to_icon_names(style: CursorStyle) -> &'static [&'stat
         CursorStyle::DragLink => &["alias"],
         CursorStyle::DragCopy => &["copy"],
         CursorStyle::ContextualMenu => &["context-menu"],
+        CursorStyle::Wait => &["wait", "watch"],
+        CursorStyle::Progress => &["progress", "left_ptr_watch", "half-busy"],
+        CursorStyle::Help => &["help", "question_arrow", "whats_this"],
+        CursorStyle::Move => &["move", "fleur", "all-scroll", "size_all"],
     }
 }
 

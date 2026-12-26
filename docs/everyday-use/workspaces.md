@@ -12,7 +12,8 @@ A tab groups related terminal, browser, and filetree panes.
 | Resize tiles | Drag a shared border; a shared corner changes both directions |
 | Resize floating panes | Drag an edge or corner. On the focused pane, you can grab the blue outline itself. |
 
-New panes tile inside Main View and inherit the source directory.
+New panes tile inside Main View and inherit the source directory. The camera
+stays where it is, also when you have zoomed or panned.
 Each tab keeps its own tiling and [spacing](../customize/configuration-workspace.md#adjust-pane-spacing).
 
 ## Expand a tile
@@ -122,7 +123,7 @@ In **View**, a checkmark next to a panel means it’s open. Select the same entr
 **Sessions Panel** also appears in **Sessions**. Both entries control the same panel.
 Panels remember their positions when reopened.
 
-To resize one panel's text and controls, point at it and press the font size keys (Cmd+Plus, Cmd+Minus, Cmd+0 on macOS; Ctrl elsewhere). Each panel keeps its own size, and it is remembered with the panel's position. With the pointer over a terminal, the same keys change that terminal's font size. View → Toggle Side Panels offers the same toggle.
+To resize one panel's text and controls, point anywhere on it and press the font size keys (Cmd+Plus, Cmd+Minus, Cmd+0 on macOS; Ctrl elsewhere). This also works on folded and floating panels, the status line, and dialogs and windows opened by mods. Each keeps its own size, from half to three times normal, after a restart. With the pointer over a terminal, the same keys change that terminal's font size. View → Toggle Side Panels offers the same toggle.
 
 ## CLI
 

@@ -171,7 +171,7 @@ impl Chooser {
             in_new_window: false,
             password,
             pending,
-            field: Field::default(),
+            field: TextBox::limited(CODE),
             scroll: Default::default(),
             bounds: Default::default(),
             tunnel: None,

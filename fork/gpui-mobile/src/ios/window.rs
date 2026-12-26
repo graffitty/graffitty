@@ -378,6 +378,41 @@ fn register_metal_view_class() -> &'static AnyClass {
                     });
                 }
             }
+            unsafe extern "C" fn hover(this: *mut AnyObject, _sel: Sel, recognizer: *mut AnyObject) {
+                #[allow(deprecated)]
+                let window_ptr: *mut std::ffi::c_void = *(*this).get_ivar(GPUI_WINDOW_IVAR);
+                let Some(window) = super::ffi::lookup(window_ptr) else { return };
+                let at: super::cg_types::ObjcCGPoint = msg_send![recognizer, locationInView: this];
+                let state: isize = msg_send![recognizer, state];
+                window.handle_hover(point(px(at.x as f32), px(at.y as f32)), matches!(state, 1 | 2));
+            }
+            decl.add_method(sel!(gpuiHover:), hover as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject));
+            // A wheel or a trackpad's two fingers; screen touches never reach it.
+            unsafe extern "C" fn wheel(this: *mut AnyObject, _sel: Sel, recognizer: *mut AnyObject) {
+                #[allow(deprecated)]
+                let window_ptr: *mut std::ffi::c_void = *(*this).get_ivar(GPUI_WINDOW_IVAR);
+                let Some(window) = super::ffi::lookup(window_ptr) else { return };
+                let state: isize = msg_send![recognizer, state];
+                let phase = match state {
+                    1 => gpui::TouchPhase::Started,
+                    2 => gpui::TouchPhase::Moved,
+                    3 => gpui::TouchPhase::Ended,
+                    4 | 5 => gpui::TouchPhase::Cancelled,
+                    _ => return,
+                };
+                let at: super::cg_types::ObjcCGPoint = msg_send![recognizer, locationInView: this];
+                let moved: super::cg_types::ObjcCGPoint = msg_send![recognizer, translationInView: this];
+                // The next report counts from here.
+                let _: () = msg_send![recognizer, setTranslation: super::cg_types::ObjcCGPoint { x: 0., y: 0. }, inView: this];
+                let event = crate::mouse::scroll(
+                    point(px(at.x as f32), px(at.y as f32)),
+                    gpui::ScrollDelta::Pixels(point(px(moved.x as f32), px(moved.y as f32))),
+                    phase,
+                    window.modifiers.get(),
+                );
+                with_callback(&window.input_callback, |callback| { callback(event); });
+            }
+            decl.add_method(sel!(gpuiWheel:), wheel as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject));
             decl.add_method(
                 sel!(gpuiPinch:),
                 pinch as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
@@ -963,6 +998,7 @@ pub(crate) struct IosWindow {
     pub(super) presses: RefCell<super::presses::State>,
     /// Stable, non-reused GPUI IDs for UIKit's live touch objects.
     active_touches: RefCell<HashMap<usize, gpui::TouchId>>,
+    pointer: RefCell<crate::mouse::Mouse>,
     next_touch_id: Cell<u64>,
     last_pinch_scale: Cell<Option<f32>>,
     /// Shared wgpu context (`Instance` + `Adapter` + `Device` + `Queue`) reused
@@ -1249,6 +1285,19 @@ impl IosWindow {
             let _: () = msg_send![recognizer, setDelaysTouchesEnded: false];
             let _: () = msg_send![view, addGestureRecognizer: recognizer];
             let _: () = msg_send![recognizer, release];
+            let recognizer: *mut AnyObject = msg_send![class!(UIHoverGestureRecognizer), alloc];
+            let recognizer: *mut AnyObject = msg_send![recognizer, initWithTarget: view, action: sel!(gpuiHover:)];
+            let _: () = msg_send![view, addGestureRecognizer: recognizer];
+            let _: () = msg_send![recognizer, release];
+            let recognizer: *mut AnyObject = msg_send![class!(UIPanGestureRecognizer), alloc];
+            let recognizer: *mut AnyObject = msg_send![recognizer, initWithTarget: view, action: sel!(gpuiWheel:)];
+            let none: *mut AnyObject = msg_send![class!(NSArray), array];
+            let _: () = msg_send![recognizer, setAllowedTouchTypes: none];
+            // UIScrollTypeMaskAll: wheel notches and trackpads.
+            let _: () = msg_send![recognizer, setAllowedScrollTypesMask: 3_isize];
+            let _: () = msg_send![recognizer, setCancelsTouchesInView: false];
+            let _: () = msg_send![view, addGestureRecognizer: recognizer];
+            let _: () = msg_send![recognizer, release];
 
             // A scene window's root view is a container; `layout_in_safe_area`
             // frames the Metal view to its safe area. An embedded view is the
@@ -1346,6 +1395,7 @@ impl IosWindow {
                 capslock: Cell::new(Capslock::default()),
                 presses: Default::default(),
                 active_touches: RefCell::new(HashMap::new()),
+                pointer: Default::default(),
                 next_touch_id: Cell::new(0),
                 last_pinch_scale: Cell::new(None),
                 gpu_context: Rc::clone(&gpu_context),
@@ -1835,8 +1885,13 @@ impl IosWindow {
 
     /// Forward raw contacts to GPUI's gesture recognizer. It owns tap synthesis,
     /// long press, claimed control drags, pan scrolling, and scroll momentum.
-    pub fn handle_touch(&self, touch: *mut AnyObject, _event: *mut AnyObject) {
+    pub fn handle_touch(&self, touch: *mut AnyObject, event: *mut AnyObject) {
         let position = touch_location_in_view(touch, self.view);
+        // UITouchTypeIndirectPointer: a mouse or trackpad button.
+        let kind: isize = unsafe { msg_send![touch, r#type] };
+        if kind == 3 {
+            return self.handle_pointer(touch_phase(touch), position, event);
+        }
         let phase = match touch_phase(touch) {
             UITouchPhase::Began => gpui::TouchPhase::Started,
             UITouchPhase::Moved => gpui::TouchPhase::Moved,
@@ -1880,6 +1935,55 @@ impl IosWindow {
         }
         if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
             self.active_touches.borrow_mut().remove(&key);
+        }
+    }
+
+    /// A mouse or trackpad with a button down, or just released.
+    fn handle_pointer(&self, phase: UITouchPhase, position: Point<Pixels>, event: *mut AnyObject) {
+        if matches!(phase, UITouchPhase::Began) {
+            self.hardware_auto_focused_at.set(None);
+            // As a finger's contact: finish the old input's composition first.
+            unsafe {
+                let _: () = msg_send![self.text_input_view, unmarkText];
+            }
+        }
+        let modifiers = self.modifiers.get();
+        let events = {
+            let mut pointer = self.pointer.borrow_mut();
+            match phase {
+                UITouchPhase::Cancelled => pointer.cancel(modifiers, Instant::now()),
+                UITouchPhase::Ended => pointer.update(position, 0, modifiers, Instant::now()),
+                _ => {
+                    let buttons: isize = unsafe { msg_send![event, buttonMask] };
+                    let buttons = if buttons == 0 { crate::mouse::LEFT } else { buttons as u32 };
+                    pointer.update(position, buttons, modifiers, Instant::now())
+                }
+            }
+        };
+        self.send_pointer(position, events);
+    }
+
+    /// A pointer moving with no button down, or no longer reported.
+    fn handle_hover(&self, position: Point<Pixels>, here: bool) {
+        let modifiers = self.modifiers.get();
+        let events = {
+            let mut pointer = self.pointer.borrow_mut();
+            if here && pointer.pressed() {
+                // The press reports its own movement.
+                return;
+            } else if here {
+                pointer.update(position, 0, modifiers, Instant::now())
+            } else {
+                pointer.leave(position, self.bounds.get().size, modifiers).into_iter().collect()
+            }
+        };
+        self.send_pointer(position, events);
+    }
+
+    fn send_pointer(&self, position: Point<Pixels>, events: Vec<PlatformInput>) {
+        self.mouse_position.set(position);
+        for event in events {
+            with_callback(&self.input_callback, |callback| { callback(event); });
         }
     }
 
@@ -3026,6 +3130,7 @@ impl PlatformWindow for IosPlatformWindow {
             let kind = match field.kind {
                 gpui::TextInputKind::Password => 1,
                 gpui::TextInputKind::Address => 2,
+                gpui::TextInputKind::Number => 3,
                 _ => 0,
             };
             let mounted = gpui_form_current(self.view);

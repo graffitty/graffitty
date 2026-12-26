@@ -60,6 +60,10 @@ Without the alias, use `gft agent run agy -- --continue`.
 
 Outside Graffitty, the alias runs `agy` directly.
 
+[Checkpoints](../everyday-use/checkpoints.md) save the conversation and profile
+of each pane, with or without the alias. Restoring resumes the conversation; other
+options, such as `--model`, are not saved.
+
 ??? info "What `gft agent run agy` does (technical details)"
 
     1. Starts the shared server with `agy server start` if needed.

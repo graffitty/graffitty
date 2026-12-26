@@ -1,0 +1,6 @@
+name = "empty-subtabs"
+instructions = "empty-subtabs.md"
+goal = "Empty subtabs have a visible title and stay reachable with the tab shortcuts and the mouse."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

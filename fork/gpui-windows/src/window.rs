@@ -485,6 +485,9 @@ impl WindowsWindow {
                 };
                 Some(parent_window)
             }
+        } else if params.kind == WindowKind::Floating {
+            // Graffitty: owned from the start, so it never gets a taskbar button.
+            Some(unsafe { GetActiveWindow() }).filter(|parent| !parent.is_invalid())
         } else {
             None
         };
@@ -517,6 +520,8 @@ impl WindowsWindow {
             let dwexstyle = if params.kind == WindowKind::Dialog {
                 dwstyle |= WS_POPUP | WS_CAPTION;
                 WS_EX_DLGMODALFRAME
+            } else if params.kind == WindowKind::Floating {
+                WINDOW_EX_STYLE(0)
             } else {
                 WS_EX_APPWINDOW
             };
@@ -557,7 +562,9 @@ impl WindowsWindow {
             directx_devices,
             invalidate_devices,
             draw_coordinator,
-            parent_hwnd,
+            // Graffitty: closing a dialog wakes its parent. A floating window's
+            // owner stays as it is.
+            parent_hwnd: parent_hwnd.filter(|_| params.kind == WindowKind::Dialog),
         };
         let creation_result = unsafe {
             CreateWindowExW(
@@ -955,6 +962,25 @@ impl PlatformWindow for WindowsWindow {
                 // DWMSBT_TABBEDWINDOW => MicaAlt
                 dwm_set_window_composition_attribute(hwnd, 4);
             }
+        }
+    }
+
+    /// Graffitty: Windows resizes from the pointer until the button is up.
+    fn start_window_resize(&self, edge: ResizeEdge) {
+        let side = match edge {
+            ResizeEdge::Left => WMSZ_LEFT,
+            ResizeEdge::Right => WMSZ_RIGHT,
+            ResizeEdge::Top => WMSZ_TOP,
+            ResizeEdge::TopLeft => WMSZ_TOPLEFT,
+            ResizeEdge::TopRight => WMSZ_TOPRIGHT,
+            ResizeEdge::Bottom => WMSZ_BOTTOM,
+            ResizeEdge::BottomLeft => WMSZ_BOTTOMLEFT,
+            ResizeEdge::BottomRight => WMSZ_BOTTOMRIGHT,
+        };
+        // Posted: the system's loop must not run inside this event.
+        unsafe {
+            ReleaseCapture().log_err();
+            PostMessageW(Some(self.0.hwnd), WM_SYSCOMMAND, WPARAM((SC_SIZE | side) as usize), LPARAM(0)).log_err();
         }
     }
 

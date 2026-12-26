@@ -32,7 +32,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark,
     NSAppearanceNameVibrantLight, NSApplication, NSApplicationActivationPolicy,
-    NSControlStateValueOn, NSCursor, NSDocumentController, NSEventModifierFlags, NSMenu,
+    NSColor, NSColorSampler, NSColorSpace, NSControlStateValueOn, NSCursor, NSDocumentController, NSEventModifierFlags, NSMenu,
     NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSScroller,
     NSScrollerStyle, NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceWillSleepNotification,
 };
@@ -971,6 +971,39 @@ impl Platform for MacPlatform {
                 }
 
                 panel.beginWithCompletionHandler(&handler);
+            })
+            .detach();
+        done_rx
+    }
+
+    fn can_pick_screen_color(&self) -> Task<bool> {
+        Task::ready(true)
+    }
+
+    fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<gpui::Rgba>>> {
+        let (done_tx, done_rx) = oneshot::channel();
+        self.foreground_executor()
+            .spawn(async move {
+                let done_tx = Cell::new(Some(done_tx));
+                // Escape gives no color.
+                let handler = RcBlock::new(move |color: *mut NSColor| {
+                    let Some(done_tx) = done_tx.take() else {
+                        return;
+                    };
+                    // SAFETY: AppKit passes a color or nil.
+                    let color = unsafe { color.as_ref() }
+                        .and_then(|color| color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()))
+                        .map(|color| gpui::Rgba {
+                            r: color.redComponent() as f32,
+                            g: color.greenComponent() as f32,
+                            b: color.blueComponent() as f32,
+                            a: 1.,
+                        });
+                    _ = done_tx.send(Ok(color));
+                });
+                // SAFETY: the handler takes the nullable color AppKit passes.
+                // AppKit keeps the sampler until the person is done.
+                unsafe { NSColorSampler::new().showSamplerWithSelectionHandler(&handler) };
             })
             .detach();
         done_rx

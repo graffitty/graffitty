@@ -204,7 +204,8 @@ pub struct Drag {
     session_hover: Option<(String, Instant)>,
     origin_session: String,
     carried_keys: Vec<String>,
-    carried_edges: Vec<(String, String, bool)>,
+    /// The graph among them, for when a Sessions hover shows another session.
+    carried_graph: Rc<graph::diagram::CarriedGraph>,
     destination_session: Option<String>,
     frame: Option<Rc<Frame>>,
     /// The carried pane's metadata: its metrics and insets leave with its session.
@@ -419,6 +420,14 @@ impl Drag {
         (self.area, self.layout.clone().arrange(self.area).into_iter().collect())
     }
 
+    pub(crate) fn tab_id(&self) -> u64 {
+        self.tab
+    }
+
+    pub(crate) fn layout(&self) -> &TabLayout {
+        &self.layout
+    }
+
     /// The pane this drag carries out of `workspace`'s tab, and that tab:
     /// over the strip it would become a new tab there.
     pub(crate) fn tab_candidate(&self, workspace: &str) -> Option<(u64, u64)> {
@@ -498,6 +507,11 @@ impl Drag {
                 rects.get_mut(&w.key).unwrap()[..2].copy_from_slice(&pos);
             }
         }
+    }
+
+    /// The panes the pointer carries, once they move.
+    fn carried_out(&self) -> Option<&Vec<String>> {
+        (self.changed && self.moves_pane()).then_some(&self.carried_keys)
     }
 
     pub(super) fn previewing_session(&self, session: &str) -> bool {
@@ -1396,7 +1410,7 @@ impl Desktop {
             Handle::Position(key) => self.source_transfer_keys(layout, key),
             _ => Vec::new(),
         };
-        let carried_edges = self.source_carried_edges(&carried_keys);
+        let carried_graph = Rc::new(self.carried_graph(&carried_keys, &layout.graph_visual));
         let (_end_tx, end_rx) = async_channel::bounded(1);
         self.drop_motion = None;
         self.geometry = Some(Drag {
@@ -1405,7 +1419,7 @@ impl Desktop {
             session_hover: None,
             origin_session: self.workspace.clone(),
             carried_keys,
-            carried_edges,
+            carried_graph,
             destination_session: None,
             frame: None,
             meta: None,
@@ -2676,16 +2690,16 @@ impl Desktop {
 }
 
 impl Desktop {
-    /// Live carried panes preview inside this target window's canvas, rendered
-    /// at this window's canvas projection below `WorkspaceDropPreview` tiling
-    /// outlines (`window_drop::hint`).
+    /// Panes another window's drag would drop here, drawn by that window at
+    /// this canvas projection, below `WorkspaceDropPreview` tiling outlines
+    /// (`window_drop::hint`).
     pub(super) fn live_carried_panes(
         &self,
         area: [f32; 4],
-        (scale, ox, oy): (f32, f32, f32),
+        projection: (f32, f32, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let carry = window_drop::live_carry(window, cx)?;
         let Some(source_entity) = carry.source.upgrade() else {
             window.defer(cx, |_, cx| window_drop::clear_stale(cx));
@@ -2694,214 +2708,35 @@ impl Desktop {
         if source_entity.entity_id() == cx.entity_id() {
             return None;
         }
-        let src = source_entity.read(cx);
-        if src.geometry.is_none() {
+        if source_entity.read(cx).geometry.is_none() {
             window.defer(cx, |_, cx| window_drop::clear_stale(cx));
             return None;
         }
         if self.tab != Some(carry.target_tab) {
             return None;
         }
-        let sheet_origin = [ox - area[0] * scale, self.tab_bar_height() + oy - area[1] * scale];
-        let workspace = mod_panel::Workspace::new(window, scale, sheet_origin, self.tab_bar_height());
-        let navigation_zoom = self.deliberate_scale(window, area).max(0.01);
-        let header_scale = pane_header::header_scale(scale, navigation_zoom);
-        let mut container = div().absolute().inset_0();
-        // z = 0: intra-group graph & ownership wires between carried panes.
-        if !carry.edges.is_empty() {
-            let mut segments: Vec<(Point<Pixels>, Point<Pixels>, bool)> = Vec::new();
-            for (from, to, muted) in &carry.edges {
-                let (Some(&a), Some(&b)) = (carry.placements.get(from), carry.placements.get(to)) else {
-                    continue;
-                };
-                let center = |[x, y, w, h]: [f32; 4]| {
-                    point(
-                        px(ox + (x + w * 0.5 - area[0]) * scale),
-                        px(oy + (y + h * 0.5 - area[1]) * scale),
-                    )
-                };
-                segments.push((center(a), center(b), *muted));
-            }
-            if !segments.is_empty() {
-                let stroke = (2. * scale).max(1.);
-                container = container.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, win, _| {
-                            for &(a, b, muted) in &segments {
-                                let mut path = gpui::PathBuilder::stroke(px(stroke));
-                                path.move_to(bounds.origin + a);
-                                path.line_to(bounds.origin + b);
-                                if let Ok(path) = path.build() {
-                                    let color = if muted {
-                                        Rgba { r: 0.50, g: 0.56, b: 0.62, a: 0.75 }
-                                    } else {
-                                        Rgba { r: 0.54, g: 0.87, b: 0.74, a: 0.90 }
-                                    };
-                                    win.paint_path(path, color);
-                                }
-                            }
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
-            }
-        }
-        // z = 1: live carried panes (non-interactive) at target canvas projection.
-        let mut keys: Vec<&String> = carry.placements.keys().collect();
-        keys.sort_by_key(|k| (*k == &carry.anchor) as u8);
-        for key in keys {
-            let Some(&[x, y, w, h]) = carry.placements.get(key) else { continue };
-            let Some(id) = pane_id::parse(key) else { continue };
-            let left = ox + (x - area[0]) * scale;
-            let top = oy + (y - area[1]) * scale;
-            let width = w * scale;
-            let height = h * scale;
-            let radius = px(src.pane_radius * scale);
-            let meta = pane_meta(&src.metadata, src.geometry.as_ref(), src.arriving.as_ref(), id);
-            let title = src.pane_caption(meta, &key).into_owned();
-            let mut pane = div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(width))
-                .h(px(height))
-                .rounded(radius)
-                        .bg(src.pane_fill)
-                        .border_1()
-                        .border_color(rgb(0x384151))
-                .overflow_hidden()
-                .flex()
-                .flex_col();
-            if id < pane_id::CHROMIUM_BASE {
-                if let Some(frame) = held_frame(
-                    &src.frames,
-                    &src.tab_previews,
-                    carried_frame(src.geometry.as_ref(), src.arriving.as_ref(), id),
-                    id,
-                ) {
-                    let cell = src.cell(id);
-                    let shift_rows = src.mirrors.get(&id).map_or(0., |m| m.scroll - m.scroll.ceil());
-                    let insets = meta["content_insets"].as_array();
-                    let inset = |i: usize, default: f64| {
-                        px(insets
-                            .and_then(|a| a.get(i))
-                            .and_then(Value::as_f64)
-                            .unwrap_or(default) as f32
-                            * scale)
-                    };
-                    let layout_inset = |i: usize, fallback| inset(i, fallback) - px(1.);
-                    let origin = point(
-                        px(left) + inset(0, 12.),
-                        px(self.tab_bar_height() + top) + inset(1, 38.),
-                    );
-                    let (look, _) = terminal::Look::new(src.settings.settings.terminal.as_ref());
-                    let cell_decorations = src
-                        .terminal_decorations
-                        .get(&id)
-                        .cloned()
-                        .or_else(|| self.terminal_decorations.get(&id).cloned());
-                    pane = pane.child(
-                        div()
-                            .absolute()
-                            .left(layout_inset(0, 12.))
-                            .top(layout_inset(1, 38.))
-                            .right(layout_inset(2, 12.))
-                            .bottom(layout_inset(3, 12.))
-                            .overflow_hidden()
-                            .child(terminal::surface_with_decorations(
-                                workspace,
-                                origin,
-                                shift_rows,
-                                frame,
-                                effects::Paint::default(),
-                                src.graphics.layers.get(&id).cloned(),
-                                None,
-                                cell,
-                                None,
-                                src.pane_fill,
-                                None,
-                                meta["font_metrics"]["baseline"].as_f64().map(|b| b as f32),
-                                meta["font_metrics"]["thickness"].as_f64().unwrap_or(1.) as f32,
-                                src.fonts.clone(),
-                                scale,
-                                false,
-                                look,
-                                cell_decorations,
-                            )),
-                    );
-                }
-            } else {
-                let presenting = src.is_browser_presenting(id);
-                let (header_h, bar_h) = graffitty_client_core::chromium_presentation::effective_chrome_heights(
-                    presenting,
-                    pane_header::HEIGHT,
-                    src.browser_chrome_height(id),
-                );
-                let chrome_h = (header_h + bar_h) * scale;
-                let inset = graffitty_client_core::chromium_presentation::effective_page_inset(presenting, PAGE_INSET) * scale;
-                let clip = (
-                    Bounds::new(point(px(left), px(self.tab_bar_height() + top)), size(px(width), px(height))),
-                    radius,
-                );
-                let url = meta["state"]["url"].as_str().unwrap_or_default().to_owned();
-                if !presenting {
-                    pane = pane
-                        .child(div().h(px(pane_header::HEIGHT * scale)))
-                        .child(
-                            div()
-                                .h(px((src.browser_chrome_height(id) * scale).max(0.)))
-                                .px(px(8. * scale))
-                                .flex()
-                                .items_center()
-                                .text_size(px((11. * scale).clamp(8., 15.)))
-                                .text_color(rgb(0x9fb0c4))
-                                .overflow_hidden()
-                                .child(url),
-                        );
-                }
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                let gpu = src.gpu.preview_picture(id, clip);
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let _ = clip;
-                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                let gpu: Option<(f32, f32, AnyElement)> = None;
-                let picture = gpu.map(|(_, _, el)| el).or_else(|| {
-                    src.browsers.get(&id).map(video::Picture::preview)
-                });
-                if let Some(picture) = picture {
-                    pane = pane.child(
-                        div()
-                            .flex_1()
-                            .w(px((width - 2. * inset).max(1.)))
-                            .h(px((height - chrome_h).max(1.)))
-                            .ml(px((inset - 1.).max(0.)))
-                            .overflow_hidden()
-                            .child(picture),
-                    );
-                }
-            }
-            // Non-interactive pane header title matching target header scale.
-                let header_h = (pane_header::HEIGHT * scale).max(12.);
-                pane = pane.child(
-                    div()
-                        .absolute()
-                        .left(px(8. * scale))
-                        .top(px(0.))
-                        .right(px(8. * scale))
-                        .h(px(header_h))
-                        .flex()
-                        .items_center()
-                        .overflow_hidden()
-                        .text_size(px((12. * header_scale).clamp(9., 18.)))
-                        .text_color(rgb(0xd7e3ea))
-                        .child(title),
-                );
-            
-            container = container.child(pane);
-        }
-        Some(container)
+        let mut panes: Vec<_> = carry.placements.into_iter().collect();
+        panes.sort_by_key(|(key, _)| *key == carry.anchor);
+        let carried = pane_carry::Carried {
+            tab: carry.tab,
+            panes,
+            tiles: None,
+            area,
+            projection,
+            navigation_zoom: self.deliberate_scale(window, area),
+            graph: carry.graph,
+            wall: self.terminal_world().has_3d_wall(),
+            shift: carry.shift,
+        };
+        Some(source_entity.update(cx, |source, cx| source.carried_layer(&carried, None, window, cx)))
+    }
+
+    /// The dragged panes that another window or the floating preview shows,
+    /// which this window then leaves out.
+    pub(super) fn carried_away(&self, window: &Window, cx: &App) -> Vec<String> {
+        window_drop::is_carried_out(window, cx)
+            .or_else(|| self.geometry.as_ref()?.carried_out().filter(|_| tab_preview::floating(cx)).cloned())
+            .unwrap_or_else(|| self.leaving_panes.clone())
     }
 
     /// TerminalApplication.update_drag's FLOATING mode: a pane carried out of
@@ -2922,8 +2757,8 @@ impl Desktop {
         let [x, y] = tab_preview::CHIP_ORIGIN;
         let viewport = win.viewport_size();
         let window = [f32::from(viewport.width), f32::from(viewport.height)];
-        if let Some(preview) = self.pane_preview(&key, window) {
-            tab_preview::follow(point(px(x + 20.), px(y + 16.)), 1. / win.logical_units_per_point(), || preview, cx);
+        if tab_preview::native() && let Some(preview) = self.pane_preview(&key, window, cx) {
+            tab_preview::follow(point(px(x + 20.), px(y + 16.)), 1. / win.logical_units_per_point(), preview, cx);
         }
         true
     }

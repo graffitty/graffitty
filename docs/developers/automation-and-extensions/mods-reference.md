@@ -23,7 +23,7 @@ A built-in override must preserve its host contract.
 | --- | --- | --- |
 | `panel` | Dockable or floating window | `place`, `sides`, `size`, `title` |
 | `bar` | Titleless top/bottom strip | Cannot float or fold |
-| `pane` | One strip per pane | Receives `{window, pane}`; presses pass through |
+| `pane` | One strip per pane | Receives `{window, pane}`; `pane()` is that pane’s data. Your mod gets clicks, pointer movement and wheel; a press still selects the pane, and a drag moves it unless it starts on something clickable |
 | `embedded` | Existing native presenter's content | Preserve its props and hit IDs; arbitrary new mounting points are unsupported |
 
 New IDs need both `entry` and `host`. IDs use letters, digits, `_`, and `-`.
@@ -33,11 +33,36 @@ New IDs need both `entry` and `host`. IDs use letters, digits, `_`, and `-`.
 | `enabled = false` | Disable the mod |
 | `open` | Initial visibility; saved state wins |
 | `place`, `sides` | Initial and allowed dock sides; `none` floats |
-| `after` | Order after another mod on the same side |
+| `after` | Order after another mod on the same side; `"status-line"` takes the row below the status line |
 | `props` | Script options; host context overrides conflicting keys |
+
+### Draw a pane header
+
+A `pane-header` override is asked for two things. `props().part` tells which:
+
+| `part` | Draw |
+| --- | --- |
+| `"title"` | The title: `text`, `width`, `font_size` and `color` are in `props()`. Return an empty view to keep Graffitty's own title. |
+| anything else | The buttons. Keep their IDs. When `covered` is true, another pane is on top and only `expand` works. |
 
 Panels save their placement and folded state. Click the title to fold or unfold;
 drag it to move or dock. Desktop floating panels use native windows; Android embeds them.
+
+`run("OpenPanel", { name: "status-line" })` toggles the status line. Every docked
+mod, the status line included, reads `props().docked` and `props().side`
+(`"left"`, `"right"`, `"top"`, `"bottom"`, or `""` when floating).
+
+### Zoom
+
+The font size keys zoom the mod under the pointer from 0.5 to 3 times. The mod
+needs no code for it: it lays out in its own units, with less room as it grows.
+
+| Mod | Size |
+| --- | --- |
+| `panel`, `bar`, `status-line` | Its own, saved with its place. A docked panel keeps its width; a bar's height grows. |
+| `openOverlay` | One for all overlays of a mod. The card or window grows, up to its window's edges. |
+| `pane` | Follows its pane's zoom in the workspace. |
+| `embedded` | Follows the pane, menu, command line or touch button it draws in. |
 
 ## Elements and interaction
 
@@ -71,6 +96,13 @@ current offsets, clamped to the last layout. Missing axes or IDs return zero
 for the corresponding offsets.
 
 SVG icons inherit text color; use `image(path)` for original-color artwork.
+
+| Path | Finds |
+| --- | --- |
+| `icon.svg`, `images/logo.png` | A file beside your `main.js`, or in a folder there |
+| `/Users/me/logo.png` | That file |
+| `cpu.svg`, `lucide/circle-check.svg` | An icon included with Graffitty, when your mod has no such file |
+
 Text input, keyboard focus, popovers, retained child views, and text selection
 are not available.
 
@@ -85,6 +117,10 @@ Never retain `cx` across callbacks. Use `cx.timer.every(ms, callback)` and
 Read `sessions()`, `agents()`, `panes()`, `focused()`, `resources()`, `systemUsage()`, `session()`,
 `effects()`, `window()`, or `live(key)` from `graffitty`. `pane()` is available
 only in a pane host. Data belongs to the hosting window.
+
+`live("sessions_error")` is why the last Sessions action failed, or `null`.
+`session().server` is the connection's URL, or `shared://local` for this computer.
+It matches `id` in `sessions()`.
 
 Two kinds of usage, never mixed:
 

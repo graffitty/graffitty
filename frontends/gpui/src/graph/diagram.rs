@@ -2,9 +2,10 @@
 //! Wires, previews and message markers follow AgentGraphOverlay.
 use super::*;
 use graffitty_client_core::graph_flow::{Pulse, PulseFrame, Waiting, wire_paused, wire_style};
-use graffitty_protocol::graph::{Edge, INPUT_COLOR, LineStyle, OUTPUT_COLOR, Port, PortMode};
-use super::topology::{self, Segment};
-use graffitty_workspace_core::tile_slide::TileSlide;
+use graffitty_protocol::graph::{Edge, INPUT_COLOR, LineStyle, Node, OUTPUT_COLOR, Port, PortMode};
+use super::{PulseRoutes, topology::{self, Segment}};
+use crate::pane_carry::Carried;
+use graffitty_workspace_core::{checkpoint_preview, tile_slide::TileSlide, tiling::GraphVisual};
 
 type Pos = Point<f32>;
 
@@ -776,6 +777,21 @@ pub(crate) struct Diagram {
 }
 
 impl Diagram {
+    fn empty(area: [f32; 4], (scale, x, y): (f32, f32, f32)) -> Self {
+        Self {
+            strokes: vec![],
+            sockets: vec![],
+            compact: Default::default(),
+            wires: vec![],
+            hops: vec![],
+            handles: BTreeMap::new(),
+            indicators: vec![],
+            previews: vec![], ring: None,
+            origin: point(area[0] - x / scale, area[1] - y / scale),
+            scale: point(scale, scale),
+        }
+    }
+
     fn project(&self, p: [f32; 2]) -> Pos {
         point(
             (p[0] - self.origin.x) * self.scale.x,
@@ -1473,6 +1489,34 @@ fn snapshot_sockets(snapshot: &mut TransitionSnapshot, d: &Diagram) {
     snapshot.sockets = sockets.into();
 }
 
+/// `d`'s queue markers and moving messages, as a transition snapshot draws them.
+fn snapshot_flow(
+    snapshot: &mut TransitionSnapshot, d: &Diagram, flow: &graffitty_client_core::graph_flow::Flow,
+    graph: Option<&graffitty_protocol::graph::Snapshot>, tab: u64, routes: &PulseRoutes,
+) {
+    snapshot.blink = flow.blink;
+    snapshot.indicators = d.indicators.iter().map(|(key, at, w)| {
+        let fraction = if w.received {
+            reveal::INPUT
+        } else {
+            reveal::queue(false, d.wire(key).map_or(0., |wire| length(&wire.points)))
+        };
+        (*at, Rc::new(w.clone()), fraction)
+    }).collect();
+    let unit = d.wires.first().map_or(2. * d.scale.x.max(0.25), |w| w.unit);
+    let mut pulses = Vec::new();
+    for pulse in &flow.pulses {
+        let Some((points, source, detached)) = d.pulse_route(pulse, tab, routes) else { continue };
+        let total = length(&points);
+        if total > 0. {
+            pulses.push((points, total, PulseMarker::capture(graph, pulse), source, detached, unit));
+        }
+    }
+    if !pulses.is_empty() {
+        snapshot.pulses = pulses.into();
+    }
+}
+
 /// `d`'s GPU strokes and their projection, as a transition snapshot draws them.
 fn snapshot_strokes(snapshot: &mut TransitionSnapshot, d: &Diagram) {
     snapshot.strokes = d.strokes.as_slice().into();
@@ -1781,13 +1825,7 @@ impl Desktop {
             let Some(meta) = pane_id::parse(child).and_then(|id| self.metadata.get(&id)) else {
                 continue;
             };
-            let owner = if child.starts_with('c') {
-                meta["owner"].as_u64()
-            } else {
-                meta["filetree_owner"]
-                    .as_u64()
-                    .or_else(|| meta["spawned_by"].as_u64())
-            };
+            let owner = link_owner(child, meta);
             let Some(owner) = owner.map(pane_id::address) else { continue };
             let Some(&parent) = self.pane_rects.get(&owner) else { continue };
             if owner == *child || graph.is_some_and(|g| wired(&g.edges, &owner, child)) {
@@ -1803,28 +1841,7 @@ impl Desktop {
         if self.state.layout.tabs.contains_key(&tab) && graph.is_some() {
             let built = drawn.is_none().then(|| self.diagram_at(tab, area, projection));
             let d = drawn.or(built.as_ref()).expect("a drawn or built diagram");
-            snapshot.blink = self.graph.live.flow.blink;
-            snapshot.indicators = d.indicators.iter().map(|(key, at, w)| {
-                let fraction = if w.received {
-                    reveal::INPUT
-                } else {
-                    reveal::queue(false, d.wire(key).map_or(0., |wire| length(&wire.points)))
-                };
-                (*at, Rc::new(w.clone()), fraction)
-            }).collect();
-            let routes = self.graph.live.routes.borrow();
-            let unit = d.wires.first().map_or(2. * scale.max(0.25), |w| w.unit);
-            let mut pulses = Vec::new();
-            for pulse in &self.graph.live.flow.pulses {
-                let Some((points, source, detached)) = d.pulse_route(pulse, tab, &routes) else { continue };
-                let total = length(&points);
-                if total > 0. {
-                    pulses.push((points, total, PulseMarker::capture(graph, pulse), source, detached, unit));
-                }
-            }
-            if !pulses.is_empty() {
-                snapshot.pulses = pulses.into();
-            }
+            snapshot_flow(&mut snapshot, d, &self.graph.live.flow, graph, tab, &self.graph.live.routes.borrow());
             let canvas_size = Vec2::new(
                 f32::from(view.width),
                 (f32::from(view.height) - self.chrome_height()).max(1.),
@@ -1923,18 +1940,14 @@ impl Desktop {
             let Some(meta) = pane_id::parse(child).and_then(|id| self.metadata.get(&id)) else {
                 continue;
             };
-            let owner = if child.starts_with('c') {
-                meta["owner"].as_u64()
-            } else {
-                meta["filetree_owner"]
-                    .as_u64()
-                    .or_else(|| meta["spawned_by"].as_u64())
-            };
+            let owner = link_owner(child, meta);
             let Some(owner) = owner.map(pane_id::address) else {
                 continue;
             };
             let Some(&parent) = self.pane_rects.get(&owner) else { continue };
-            if owner == *child || graph.is_some_and(|g| wired(&g.edges, &owner, child)) {
+            if owner == *child || graph.is_some_and(|g| wired(&g.edges, &owner, child))
+                || self.carried_out.contains(child) || self.carried_out.contains(&owner)
+            {
                 continue;
             }
             let resting = [self.shared_move_rect(&owner, parent), self.shared_move_rect(child, *rect)];
@@ -1979,24 +1992,17 @@ impl Desktop {
         d
     }
 
-    fn build_diagram(&self, tab: u64, area: [f32; 4], (scale, x, y): (f32, f32, f32), include_wires: bool) -> Diagram {
-        let mut d = Diagram {
-            strokes: vec![],
-            sockets: vec![],
-            compact: Default::default(),
-            wires: vec![],
-            hops: vec![],
-            handles: BTreeMap::new(),
-            indicators: vec![],
-            previews: vec![], ring: None,
-            origin: point(area[0] - x / scale, area[1] - y / scale),
-            scale: point(scale, scale),
+    fn build_diagram(&self, tab: u64, area: [f32; 4], projection: (f32, f32, f32), include_wires: bool) -> Diagram {
+        let (Some(layout), Some(graph)) = (self.state.layout.tabs.get(&tab), self.connection.client.graph()) else {
+            return Diagram::empty(area, projection);
         };
-        let (Some(layout), Some(graph)) = (self.state.layout.tabs.get(&tab), self.connection.client.graph()) else { return d };
         // Only shown panes in this tab get sockets/wires; hidden/stashed
         // windows are excluded, and displayed typing/shared-move transforms
         // match the exact drawn pane edges.
         let layout_rect = |node: &str| {
+            if self.carried_out.iter().any(|key| key == node) {
+                return None;
+            }
             self.pane_rects.get(node).copied().or_else(|| {
                 layout
                     .windows
@@ -2022,18 +2028,62 @@ impl Desktop {
             Some(_) => Some(self.laid_out_pane_rect(node, layout_rect(node)?, area)),
             None => pane_rect(node),
         };
+        Source {
+            editor: &self.graph,
+            tab,
+            nodes: &graph.nodes,
+            edges: &graph.edges,
+            visual: &layout.graph_visual,
+            touch: self.touch.enabled,
+            slide,
+            layout_rect: &layout_rect,
+            pane_rect: &pane_rect,
+            route_rect: &route_rect,
+            covered: &|node| self.tab == Some(tab) && self.covered_tile(node),
+            bend: &|id, at| self.shared_move_bend(id, at),
+            label: &|name| self.label(name),
+        }
+        .build(area, projection, include_wires)
+    }
+}
+
+/// What a tab's diagram is built from: the live workspace, or a checkpoint.
+struct Source<'a> {
+    /// Its caches, drag and hover.
+    editor: &'a Editor,
+    tab: u64,
+    nodes: &'a [Node],
+    edges: &'a [Edge],
+    visual: &'a GraphVisual,
+    touch: bool,
+    slide: Option<&'a TileSlide>,
+    /// Where a pane rests, is drawn, and has its wires routed.
+    layout_rect: &'a dyn Fn(&str) -> Option<[f32; 4]>,
+    pane_rect: &'a dyn Fn(&str) -> Option<[f32; 4]>,
+    route_rect: &'a dyn Fn(&str) -> Option<[f32; 4]>,
+    covered: &'a dyn Fn(&str) -> bool,
+    /// Where a reroute is drawn, by its ID and stored position.
+    bend: &'a dyn Fn(&str, [f32; 2]) -> [f32; 2],
+    label: &'a dyn Fn(&str) -> String,
+}
+
+impl Source<'_> {
+    fn build(self, area: [f32; 4], projection: (f32, f32, f32), include_wires: bool) -> Diagram {
+        let Self { editor, tab, nodes, edges, visual, touch, slide, layout_rect, pane_rect, route_rect, covered, bend, label } = self;
+        let scale = projection.0;
+        let mut d = Diagram::empty(area, projection);
         // Each socket's sheet-space centre on its laid-out and drawn panes, in `d.sockets` order.
         let mut route_sheets: Vec<Vec2> = Vec::new();
         let mut drawn_sheets: Vec<Vec2> = Vec::new();
         let mut resting = Vec::new();
         // Read only: `present_diagram` alone records what was drawn.
-        let compact_before = self.graph.compact_nodes.borrow().get(&tab).cloned().unwrap_or_default();
-        for n in &graph.nodes {
+        let compact_before = editor.compact_nodes.borrow().get(&tab).cloned().unwrap_or_default();
+        for n in nodes {
             let Some(base) = layout_rect(&n.node) else { continue };
             let r = pane_rect(&n.node).unwrap();
             let laid = route_rect(&n.node).unwrap();
-            let covered = self.tab == Some(tab) && self.covered_tile(&n.node);
-            let hit = if self.touch.enabled { 44. } else { 28. };
+            let covered = covered(&n.node);
+            let hit = if touch { 44. } else { 28. };
             // Decide compact mode, row pitch and stack pitch from resting
             // `base[3]` so typing pane pulses never flip compact mode or shift
             // rows, while keeping the drawn anchor on rendered `r`.
@@ -2048,7 +2098,7 @@ impl Desktop {
                 d.compact.insert(n.node.clone());
             }
             let manifest = n.manifest.is_some();
-            let name = |p: &Port| if manifest || p.name.is_empty() { p.name.clone() } else { self.label(&p.name) };
+            let name = |p: &Port| if manifest || p.name.is_empty() { p.name.clone() } else { label(&p.name) };
             for output in [false, true] {
                 let ports = n.ports(output);
                 let anchor = d.project(socket_anchor(r, output));
@@ -2079,7 +2129,7 @@ impl Desktop {
                         covered,
                         stack: if first { colors.clone() } else { vec![] },
                         stack_pitch,
-                        hit: if self.touch.enabled { 44. } else { 24. },
+                        hit: if touch { 44. } else { 24. },
                     });
                 }
             }
@@ -2089,22 +2139,22 @@ impl Desktop {
             return d;
         }
         bench_count(BenchCount::WiredDiagram);
-        let segments = if layout.graph_visual.reroutes.is_empty() {
+        let segments = if visual.reroutes.is_empty() {
             Vec::new()
         } else {
-            layout.graph_visual.segments(&graph.edges)
+            visual.segments(edges)
         };
         let endpoints: std::collections::BTreeSet<&str> = segments.iter()
             .flat_map(|seg| [seg.from.as_str(), seg.to.as_str()]).collect();
         // Routes and reroute turns read each handle in sheet units (`handle_sheet`).
         let mut handle_sheets = BTreeMap::<String, Pos>::new();
-        for (id, waypoint) in &layout.graph_visual.reroutes {
+        for (id, waypoint) in &visual.reroutes {
             if !endpoints.contains(id.as_str()) { continue; }
-            let dragged = match &self.graph.drag {
+            let dragged = match &editor.drag {
                 Some(Drag::Waypoint { id: active, tip, grab_offset, .. }) if active == id => Some(*tip + *grab_offset),
                 _ => None,
             };
-            let stored = self.shared_move_bend(id, waypoint.position);
+            let stored = bend(id, waypoint.position);
             let screen = dragged.unwrap_or_else(|| d.project(slide.map_or(stored, |slide| slide.point(stored))));
             d.handles.insert(id.clone(), screen);
             // A handle dragged mid-slide routes from where it is laid out, so
@@ -2132,14 +2182,14 @@ impl Desktop {
             .keys()
             .map(|id| (id.clone(), topology::reroute_direction(id, &segments, place)))
             .collect();
-        let hovered = match &self.graph.drag {
+        let hovered = match &editor.drag {
             Some(Drag::Reconnect {
                 output: false,
                 wires,
                 picked: Some(key),
                 ..
             }) if wires.len() > 1 => Some(key.as_str()),
-            _ => self.graph.hovered.as_ref().map(|(key, _, _)| key.as_str()),
+            _ => editor.hovered.as_ref().map(|(key, _, _)| key.as_str()),
         };
         // Established wires keep a constant screen width zoomed out and grow
         // zoomed in.
@@ -2165,22 +2215,22 @@ impl Desktop {
         let resting_bottom = |node: &str| layout_rect(node).map_or(f32::NEG_INFINITY, |r| r[1] + r[3]);
         // Like the drawn route's `floor`: both panes and both sockets.
         let (live_edges, wires) = prepare_automatic_wires(
-            &graph.edges,
-            &layout.graph_visual.routes,
+            edges,
+            &visual.routes,
             &endpoints,
             &resting,
             resting_bottom,
         );
         let lanes: BTreeMap<String, wire_lanes::Lanes> = {
-            let mut plans = self.graph.return_lanes.borrow_mut();
+            let mut plans = editor.return_lanes.borrow_mut();
             let keys: Vec<String> = wires.iter().map(|w| w.key.clone()).collect();
             let planned = plans.entry(tab).or_default().update(wires);
             keys.into_iter().zip(planned.iter().map(|l| l.unwrap_or_default())).collect()
         };
-        let mut cache = self.graph.auto_routes.borrow_mut();
+        let mut cache = editor.auto_routes.borrow_mut();
         cache.retain(|key, _| live_edges.contains(key));
         let mut hop_index = BTreeMap::<(String, String), usize>::new();
-        for e in &graph.edges {
+        for e in edges {
             let Some((a, b)) = endpoints(e) else { continue };
             let rest = [resting[a], resting[b]];
             let (end_indices, (a, b)) = ([a, b], (&d.sockets[a], &d.sockets[b]));
@@ -2191,7 +2241,7 @@ impl Desktop {
             let route_ids = if bundle.is_some() {
                 vec![]
             } else {
-                layout.graph_visual.routes.get(&key).cloned().unwrap_or_default()
+                visual.routes.get(&key).cloned().unwrap_or_default()
             };
             let route_ids: Vec<String> = route_ids.into_iter().filter(|id| d.handles.contains_key(id)).collect();
             let handles: Vec<Pos> = route_ids.iter().map(|id| d.handles[id]).collect();
@@ -2209,7 +2259,7 @@ impl Desktop {
             // its socket is drawn (`shown_route`).
             let drawn_ends = [(route_ends_sheet[0], end_indices[0]), (route_ends_sheet[1], end_indices[1])]
                 .map(|(laid, i)| laid + (drawn_sheets[i] - route_sheets[i]));
-            let dragged = match &self.graph.drag {
+            let dragged = match &editor.drag {
                 Some(Drag::Reconnect { wires, output, tip, .. }) if *output || wires.len() == 1 => {
                     wires.iter().find(|old| old.key() == key).map(|old| (old, *output, *tip))
                 }
@@ -2386,7 +2436,7 @@ impl Desktop {
                     .segment
                     .edges
                     .iter()
-                    .filter_map(|key| graph.edges.iter().find(|e| e.key() == *key))
+                    .filter_map(|key| edges.iter().find(|e| e.key() == *key))
                     .filter(|e| !d.compact.contains(&e.from))
                     .collect();
                 let Some(&first_edge) = stem_edges.first() else {
@@ -2423,7 +2473,7 @@ impl Desktop {
             port,
             output,
             tip,
-        }) = &self.graph.drag
+        }) = &editor.drag
             && let Some(a) = d
                 .sockets
                 .iter()
@@ -2456,12 +2506,12 @@ impl Desktop {
         }
         // Synced on every wired build, so a snapshot taken from this diagram
         // copies routes that match it.
-        let mut plans = self.graph.marker_plans.borrow_mut();
+        let mut plans = editor.marker_plans.borrow_mut();
         let plans = plans.entry(tab).or_default();
         plans.sync(&d.wires, &sheet_routes);
         let covered = plans.covers(&d.wires);
         let origin = [d.origin.x, d.origin.y];
-        for (waiting, index, w) in waiting_wires(&d.wires, &self.graph.live.flow.waiting) {
+        for (waiting, index, w) in waiting_wires(&d.wires, &editor.live.flow.waiting) {
             // Mid-slide a received mark is solved on the laid-out route,
             // then drawn with the route.
             let slid = if let Some(slide) = slide
@@ -2481,7 +2531,183 @@ impl Desktop {
         // `paint_routes` partitions curves before straights right before GPU draw.
         d
     }
+}
 
+/// A checkpoint's tab, built as the live workspace is. `editor` keeps its
+/// routes between frames.
+fn saved_diagram(editor: &Editor, tab: &checkpoint_preview::Tab, projection: (f32, f32, f32)) -> Diagram {
+    let rects: BTreeMap<&str, [f32; 4]> = tab.panes.iter().map(|pane| (pane.key.as_str(), pane.rect)).collect();
+    let rect = |node: &str| rects.get(node).copied();
+    let d = Source {
+        editor,
+        tab: tab.id,
+        nodes: &tab.nodes,
+        edges: &tab.wires,
+        visual: &tab.visual,
+        // Nothing presses these ports: no room for fingers.
+        touch: false,
+        slide: None,
+        layout_rect: &rect,
+        pane_rect: &rect,
+        route_rect: &rect,
+        covered: &|_| false,
+        bend: &|_, at| at,
+        label: &str::to_owned,
+    }
+    .build(tab.area, projection, true);
+    editor.compact_nodes.borrow_mut().insert(tab.id, d.compact.clone());
+    d
+}
+
+/// Where the wires of a checkpoint's tab run, in canvas units.
+pub(crate) fn saved_wires(tab: &checkpoint_preview::Tab) -> Vec<Vec2> {
+    let d = saved_diagram(&Editor::default(), tab, (1., 0., 0.));
+    d.wires.iter().flat_map(|wire| &wire.points).map(|&p| d.workspace(p).into()).collect()
+}
+
+/// The graph of a checkpoint's tab: what goes under its panes, and over them.
+/// `shrink`: a picture this much smaller than the workspace that shows as much.
+pub(crate) fn saved_tab(editor: &Editor, tab: &checkpoint_preview::Tab, (scale, x, y): (f32, f32, f32), shrink: f32) -> [AnyElement; 2] {
+    let d = saved_diagram(editor, tab, (scale / shrink, x / shrink, y / shrink));
+    // Main View has room for a detour below its panes, not above.
+    let [left, top, width, height] = tab.area;
+    let visible = [left, top, width, height + 48.];
+    let links = tab.panes.iter().filter_map(|pane| {
+        let owner = pane.owner.as_deref().filter(|owner| *owner != pane.key && !wired(&tab.wires, owner, &pane.key))?;
+        let ends = [tab.panes.iter().find(|p| p.key == owner)?.rect, pane.rect];
+        let mut route = graffitty_scene_core::ownership::Route::default();
+        Some(route.sample(owner, ends, ends, visible).iter().map(|p| d.project(p.to_array())).collect())
+    });
+    let mut snapshot = TransitionSnapshot { ownership: links.collect(), ownership_scale: d.scale.x, socket_radius: 4., ..Default::default() };
+    snapshot_sockets(&mut snapshot, &d);
+    snapshot_strokes(&mut snapshot, &d);
+    let handles = div().absolute().inset_0().children(d.handles.values().map(|&at| reroute_dot(at * shrink, shrink, default_color(true))));
+    let wires = d.wires;
+    let under = canvas(|_, _, _| (), move |bounds, _, window, cx| {
+        snapshot_wires(&mut snapshot, wires, Vec2::new(bounds.size.width.into(), bounds.size.height.into()) / shrink);
+        let snapshot = snapshot.zoomed([0.; 2], shrink);
+        paint_wires_with_alpha(window, bounds, &snapshot, 1., 1., cx);
+        paint_sockets_with_alpha(window, bounds.origin, &snapshot, 1.);
+    });
+    [under.absolute().size_full().into_any_element(), handles.into_any_element()]
+}
+
+/// The graph among carried panes, as the drag's own workspace has it.
+#[derive(Clone, Default)]
+pub(crate) struct CarriedGraph {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    /// Each pane drawn with a link to its owner: `(child, owner)`.
+    pub owners: Vec<(String, String)>,
+    pub visual: GraphVisual,
+}
+
+impl CarriedGraph {
+    /// The wires, ownership links and reroutes among `keys` alone.
+    pub(crate) fn among(keys: &[String], nodes: &[Node], edges: &[Edge], metadata: &BTreeMap<u64, Value>, visual: &GraphVisual) -> Self {
+        let has = |key: &str| keys.iter().any(|k| k == key);
+        let edges: Vec<Edge> = edges.iter().filter(|e| has(&e.from) && has(&e.to)).cloned().collect();
+        let owners = keys.iter().filter_map(|child| {
+            let owner = pane_id::address(link_owner(child, metadata.get(&pane_id::parse(child)?)?)?);
+            (owner != *child && has(&owner) && !wired(&edges, &owner, child)).then(|| (child.clone(), owner))
+        }).collect();
+        let routes: BTreeMap<_, _> = edges.iter().filter_map(|e| visual.routes.get_key_value(&e.key()))
+            .map(|(key, route)| (key.clone(), route.clone())).collect();
+        let reroutes = visual.reroutes.iter().filter(|(id, _)| routes.values().flatten().any(|used| used == *id))
+            .map(|(id, reroute)| (id.clone(), reroute.clone())).collect();
+        Self { nodes: nodes.iter().filter(|n| has(&n.node)).cloned().collect(), edges, owners, visual: GraphVisual { routes, reroutes } }
+    }
+}
+
+/// The pane a Chromium, filetree or spawned pane hangs from.
+fn link_owner(child: &str, meta: &Value) -> Option<u64> {
+    if child.starts_with('c') {
+        meta["owner"].as_u64()
+    } else {
+        meta["filetree_owner"].as_u64().or_else(|| meta["spawned_by"].as_u64())
+    }
+}
+
+/// Carried panes' diagram, built as the live workspace's is. `editor` keeps
+/// its routes between frames.
+fn carried_diagram(editor: &Editor, carried: &Carried, label: &dyn Fn(&str) -> String) -> Diagram {
+    let rects: BTreeMap<&str, [f32; 4]> = carried.panes.iter().map(|(key, rect)| (key.as_str(), *rect)).collect();
+    let rect = |node: &str| rects.get(node).copied();
+    let d = Source {
+        editor,
+        tab: carried.tab,
+        nodes: &carried.graph.nodes,
+        edges: &carried.graph.edges,
+        visual: &carried.graph.visual,
+        touch: false,
+        slide: None,
+        layout_rect: &rect,
+        pane_rect: &rect,
+        route_rect: &rect,
+        covered: &|_| false,
+        bend: &|_, [x, y]| [x + carried.shift[0], y + carried.shift[1]],
+        label,
+    }
+    .build(carried.area, carried.projection, true);
+    editor.compact_nodes.borrow_mut().insert(carried.tab, d.compact.clone());
+    d
+}
+
+/// Carried panes' links to their owners, in canvas points, routed inside `visible`.
+fn carried_links(carried: &Carried, d: &Diagram, visible: [f32; 4]) -> Vec<Vec<Pos>> {
+    let rect = |key: &str| carried.panes.iter().find(|(k, _)| k == key).map(|(_, rect)| *rect);
+    carried.graph.owners.iter().filter_map(|(child, owner)| {
+        let ends = [rect(owner)?, rect(child)?];
+        let mut route = graffitty_scene_core::ownership::Route::default();
+        Some(route.sample(owner, ends, ends, visible).iter().map(|p| d.project(p.to_array())).collect())
+    }).collect()
+}
+
+impl Desktop {
+    /// The live graph among carried panes: what goes under them, and over them.
+    pub(crate) fn carried_wires(&mut self, carried: &Carried, win: &Window) -> [AnyElement; 2] {
+        let mut editor = self.graph.carried.take().unwrap_or_default();
+        editor.live.flow.waiting.clone_from(&self.graph.live.flow.waiting);
+        let d = carried_diagram(&editor, carried, &|name| self.label(name));
+        self.graph.carried = Some(editor);
+        let view = win.viewport_size();
+        let canvas_size = Vec2::new(f32::from(view.width), (f32::from(view.height) - self.tab_bar_height()).max(1.));
+        let (scale, x, y) = carried.projection;
+        let visible = [carried.area[0] - x / scale, carried.area[1] - y / scale, canvas_size.x / scale, canvas_size.y / scale];
+        let mut snapshot = TransitionSnapshot {
+            ownership: carried_links(carried, &d, visible).into(),
+            ownership_scale: scale,
+            socket_radius: 4.,
+            ..Default::default()
+        };
+        // A wire cut mid-drag fails on its path in the source window only.
+        snapshot_flow(&mut snapshot, &d, &self.graph.live.flow, self.connection.client.graph(), carried.tab, &PulseRoutes::new());
+        snapshot_sockets(&mut snapshot, &d);
+        snapshot_strokes(&mut snapshot, &d);
+        let handles = div().absolute().inset_0().children(d.handles.values().map(|&at| reroute_dot(at, 1., default_color(true))));
+        snapshot_wires(&mut snapshot, d.wires, canvas_size);
+        let snapshot = Rc::new(snapshot);
+        let under = div().absolute().inset_0()
+            .child(paint_transition_wires(snapshot.clone(), 1., 1., Cover::default()))
+            .child(paint_transition_sockets(snapshot, 1.));
+        [under.into_any_element(), handles.into_any_element()]
+    }
+}
+
+/// A reroute: an r5 dark disc with a 1.5 point ring, times `scale`.
+fn reroute_dot(at: Pos, scale: f32, ring: Rgba) -> Div {
+    div()
+        .absolute()
+        .left(px(at.x - 5.75 * scale))
+        .top(px(at.y - 5.75 * scale))
+        .size(px(11.5 * scale))
+        .rounded_full()
+        .bg(rgb(INK))
+        .border(px(1.5 * scale))
+        .border_color(ring)
+}
+
+impl Desktop {
     /// Apply a finished right-drag as one undo step.
     fn cut_links(&mut self, d: &Diagram, path: &[Pos], action: PathAction, win: &Window, cx: &mut Context<Self>) -> Result<()> {
         let view = win.viewport_size();
@@ -2709,18 +2935,7 @@ impl Desktop {
                 .selected_reroutes
                 .as_ref()
                 .is_some_and(|(tab, ids)| Some(*tab) == self.tab && ids.contains(id));
-            // The reroute: an r5 dark disc with a 1.5 point ring.
-            view = view.child(
-                div()
-                    .absolute()
-                    .left(px(pos.x - 5.75))
-                    .top(px(pos.y - 5.75))
-                    .size(px(11.5))
-                    .rounded_full()
-                    .bg(rgb(INK))
-                    .border(px(1.5))
-                    .border_color(if selected { rgb(AMBER) } else { default_color(true) }),
-            );
+            view = view.child(reroute_dot(*pos, 1., if selected { rgb(AMBER) } else { default_color(true) }));
         }
         view
     }
@@ -2750,6 +2965,11 @@ impl Desktop {
                     .w(px(s.hit))
                     .h(px(height))
                     .cursor(CursorStyle::Crosshair)
+                    // Half of a port lies over its pane. A finger there draws
+                    // a wire instead of scrolling the terminal or page.
+                    .when(self.touch.enabled && editable, |socket| {
+                        socket.child(self.touch_control_surface())
+                    })
                     .when(!tip.is_empty(), |socket| {
                         socket.tooltip(move |_, cx| cx.new(|_| status::Hint(tip.clone())).into())
                     }),
@@ -5028,7 +5248,7 @@ mod tests {
     }
 
     #[test]
-    fn three_return_wires_into_one_input_keep_distinct_upward_approaches_in_cached_routes() {
+    fn three_return_wires_into_one_input_arrive_at_their_own_heights_in_cached_routes() {
         use super::wire_lanes::{ReturnLanePlan, Wire as LaneWire};
 
         let target = Vec2::new(550. - 6., 50. + 75.);
@@ -5050,7 +5270,7 @@ mod tests {
         let planned = plan.update(wires.clone()).to_vec();
         assert_eq!(plan.stats.cramped, 0);
 
-        let mut rising_xs = Vec::new();
+        let (mut rising_xs, mut arrivals) = (Vec::new(), Vec::new());
         for (wire, lane) in wires.iter().zip(planned) {
             let lane = lane.expect("return wire should receive a lane");
             let ends = [wire.source, wire.target];
@@ -5060,7 +5280,9 @@ mod tests {
             assert_eq!(*cached.points.last().unwrap(), wire.target);
             let n = cached.points.len();
             let approach = (cached.points[n - 1] - cached.points[n - 2]).normalize();
-            assert!(approach.y < -0.5, "{} approach should rise steeply: {approach:?}", wire.key);
+            // Lean in from the wire's own height: up from below, down from above.
+            assert!(approach.x > 0. && approach.y * f32::from(lane.arrival) <= 0., "{}: {approach:?}", wire.key);
+            arrivals.push(lane.arrival);
             let lane_x = wire.target.x - lane.up_clearance();
             assert!(
                 cached.points.iter().any(|p| (p.x - lane_x).abs() < 0.05 && p.y > wire.target.y),
@@ -5070,6 +5292,8 @@ mod tests {
             rising_xs.push(lane_x);
             assert!(cached.matches(ends, ends.map(|v| v + Vec2::splat(0.0001)), wire.bottom, lane));
         }
+        arrivals.sort();
+        assert_eq!(arrivals, [-12, 0, 12]);
         for i in 0..rising_xs.len() {
             for j in i + 1..rising_xs.len() {
                 assert!(
@@ -6826,15 +7050,13 @@ mod tests {
     /// On GPUI's production `FitMotion` + `CachedRoute` + `ReturnLanePlan` +
     /// `MarkerPlans` path: mid-zoom dock inset projection updates reuse cached
     /// routes (0 rebuilds), simultaneous zoom + server layout arrival rebuilds
-    /// each wire once (not twice), and the landing frame relaxes stretch to
-    /// identity with zero stale `old_area` coordinate residue.
+    /// each wire once (not twice), and the landing frame has zero stale `old_area` coordinate residue.
     #[test]
     fn fit_zoom_step_with_dock_or_layout_update_syncs_routes_once_and_lands_cleanly() {
         use super::{
             MarkerPlans, place_marker, prepare_automatic_wires, route_sheet_bounds, socket_sheet,
             wire_lanes::ReturnLanePlan,
         };
-        use crate::fit_reflow::{factor_at, stretch};
         use crate::framing::FitMotion;
         use std::{rc::Rc, time::Duration};
 
@@ -6950,8 +7172,7 @@ mod tests {
         let layout_b = [[260_f32, 96., 220., 160.], [700., 112., 220., 160.]];
 
         let mut motion = FitMotion::held(start, old_area);
-        motion.release(new_area);
-        let factor = motion.stretch().expect("aspect change produces stretch");
+        motion.release(new_area, |_| None);
         let began = motion.began();
 
         // Release frame (weight == 0): initial build once per wire.
@@ -6998,20 +7219,15 @@ mod tests {
         assert_eq!(built_mid, 0, "subsequent zoom-only frame must reuse cached routes");
         assert_eq!(lane_plan.builds, 2);
 
-        // Landing frame: stretch relaxes to [1, 1], projection snaps to target, 0 extra rebuilds,
+        // Landing frame: projection snaps to target, 0 extra rebuilds,
         // and projected sockets match resting Main View on new_area within < 0.01 px.
         for step in 13..=25u64 {
             motion.tick(began + Duration::from_millis(step * 16));
         }
         assert!(motion.finished());
         assert_eq!(motion.weight(), 1.0);
-        let landed_stretch = factor_at(factor, motion.weight());
-        assert_eq!(landed_stretch, [1.0, 1.0]);
         let landed_proj = motion.project(target_dock_shifted, centre);
         assert_eq!(landed_proj, target_dock_shifted);
-        let shown_main = [landed_proj.1, landed_proj.2, new_area[2] * landed_proj.0, new_area[3] * landed_proj.0];
-        let landed_scaling = stretch(FRAME, shown_main, landed_stretch);
-        assert_eq!(landed_scaling.source, landed_scaling.dest);
 
         let (d_landed, built_landed) =
             sync_frame(layout_b, new_area, landed_proj, &mut lane_plan, &mut cache, &mut plans, &mut rebuilds);
@@ -8040,3 +8256,131 @@ mod ownership_path_tests {
 #[cfg(test)]
 #[path = "zoom_cost_bench.rs"]
 mod zoom_cost_bench;
+
+#[cfg(test)]
+mod saved_tab_tests {
+    use super::{Editor, INPUT_COLOR, OUTPUT_COLOR, PAUSED, Pattern, rgb, saved_diagram, vec2};
+    use gpui::Rgba;
+    use graffitty_workspace_core::checkpoint_preview::Preview;
+    use serde_json::json;
+
+    /// Ports, wire styles, colours and bends all come from the saved file.
+    #[test]
+    fn a_saved_tab_draws_its_ports_and_wires_as_the_workspace_does() {
+        let ports = json!({"inputs": [{"id": "in"}], "outputs": [{"id": "a"}, {"id": "b", "color": "#ffd47a", "line_style": "solid"}]});
+        let node = |key: &str| json!({"node": key, "manifest": ports});
+        let wire = |from: &str, port: &str, to: &str, muted: bool| {
+            json!({"from": from, "from_port": port, "to": to, "to_port": "in", "read": true, "muted": muted})
+        };
+        let leaf = |key: &str, x: f32| json!({"pane": key, "rect": {"rect2": [x, 0, 400, 300]}});
+        let document = json!({"windows": [{
+            "panes": [{"id": 1, "cwd": "/a"}, {"id": 2, "cwd": "/b"}],
+            "graph": {"nodes": [node("t1"), node("t2")],
+                "edges": [wire("t1", "a", "t2", false), wire("t1", "b", "t2", false), wire("t2", "a", "t1", true)]},
+            "tabs": [{"id": 5, "area": [0, 0, 1000, 600], "tree": {"windows": [leaf("t1", 0.), leaf("t2", 600.)]},
+                "graph_visual": {"reroutes": {"r": {"position": {"vec2": [500, 400]}}}, "routes": {"t1/b>t2/in": ["r"]}}}],
+        }]});
+        let preview = Preview::from_document(&document);
+        let d = saved_diagram(&Editor::default(), &preview.sessions[0].tabs[0], (0.5, 20., 10.));
+
+        let sockets: Vec<_> = d.sockets.iter().filter(|s| s.node == "t1").map(|s| (s.port.as_str(), s.center.x, s.color)).collect();
+        let color = |hex: &str| Rgba::try_from(hex).unwrap();
+        assert_eq!(sockets, [("in", 17., color(INPUT_COLOR)), ("a", 223., color(OUTPUT_COLOR)), ("b", 223., rgb(0xffd47a))]);
+        let wire = |key: &str| d.wires.iter().find(|w| w.key == key).unwrap();
+        let (dashed, solid, paused) = (wire("t1/a>t2/in"), wire("t1/b>t2/in"), wire("t2/a>t1/in"));
+        assert_eq!([dashed.pattern, solid.pattern, paused.pattern], [Pattern::Dashed, Pattern::Solid, Pattern::Dotted]);
+        assert_eq!((dashed.color, solid.color, paused.color), (color(OUTPUT_COLOR), rgb(0xffd47a), rgb(PAUSED)));
+        let bend = d.handles["r"];
+        assert_eq!((bend.x, bend.y), (270., 210.));
+        assert!(solid.points.iter().any(|p| vec2(*p).distance(vec2(bend)) < 0.5), "it passes its reroute");
+    }
+}
+
+#[cfg(test)]
+mod carried_tests {
+    use super::{CarriedGraph, Editor, INPUT_COLOR, OUTPUT_COLOR, PAUSED, Pattern, carried_diagram, carried_links, rgb, vec2};
+    use crate::pane_carry::Carried;
+    use gpui::Rgba;
+    use graffitty_protocol::graph::{Edge, Node};
+    use graffitty_workspace_core::tiling::{GraphVisual, Reroute};
+    use serde_json::json;
+    use std::{collections::BTreeMap, rc::Rc};
+
+    fn graph(keys: &[&str]) -> CarriedGraph {
+        let ports = json!({"inputs": [{"id": "in"}], "outputs": [{"id": "a"}, {"id": "b", "color": "#ffd47a", "line_style": "solid"}]});
+        let nodes: Vec<Node> = ["t1", "t2", "t9"].iter()
+            .map(|key| serde_json::from_value(json!({"node": key, "manifest": ports})).unwrap()).collect();
+        let edges: Vec<Edge> = [("t1", "a", "t2", false), ("t1", "b", "t2", false), ("t2", "a", "t1", true), ("t1", "a", "t9", false)].iter()
+            .map(|(from, port, to, muted)| serde_json::from_value(json!({"from": from, "from_port": port, "to": to, "to_port": "in", "read": true, "muted": muted})).unwrap())
+            .collect();
+        let visual = GraphVisual {
+            routes: BTreeMap::from([("t1/b>t2/in".into(), vec!["r".into()]), ("t1/a>t9/in".into(), vec!["far".into()])]),
+            reroutes: ["r", "far"].map(|id| (id.into(), Reroute { position: [500., 400.] })).into(),
+        };
+        let metadata = BTreeMap::from([(1, json!({"spawned_by": 9})), (2, json!({"spawned_by": 1})), (3, json!({"spawned_by": 1}))]);
+        CarriedGraph::among(&keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(), &nodes, &edges, &metadata, &visual)
+    }
+
+    fn carried(shift: [f32; 2]) -> Carried {
+        let at = |x: f32, y: f32| [x + shift[0], y + shift[1], 400., 300.];
+        Carried {
+            tab: 5,
+            panes: vec![("t1".into(), at(0., 0.)), ("t2".into(), at(600., 0.)), ("t3".into(), at(0., 500.))],
+            tiles: None,
+            area: [0., 0., 1000., 600.],
+            projection: (0.5, 20., 10.),
+            navigation_zoom: 0.5,
+            graph: Rc::new(graph(&["t1", "t2", "t3"])),
+            wall: false,
+            shift,
+        }
+    }
+
+    #[test]
+    fn only_the_graph_among_carried_panes_goes_along() {
+        let graph = graph(&["t1", "t2", "t3"]);
+        assert_eq!(graph.nodes.iter().map(|n| n.node.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+        assert_eq!(graph.edges.iter().map(Edge::key).collect::<Vec<_>>(), ["t1/a>t2/in", "t1/b>t2/in", "t2/a>t1/in"]);
+        assert_eq!(graph.visual.routes.keys().collect::<Vec<_>>(), ["t1/b>t2/in"]);
+        assert_eq!(graph.visual.reroutes.keys().collect::<Vec<_>>(), ["r"]);
+        // A wire stands in for t2's link to its parent, and t1's stayed behind.
+        assert_eq!(graph.owners, [("t3".to_owned(), "t1".to_owned())]);
+    }
+
+    /// Away from home they keep their ports, colours, patterns and bends.
+    #[test]
+    fn carried_wires_are_the_workspace_wires_moved() {
+        let label = |name: &str| name.to_owned();
+        let home = carried_diagram(&Editor::default(), &carried([0., 0.]), &label);
+        let away = carried_diagram(&Editor::default(), &carried([240., 80.]), &label);
+        let color = |hex: &str| Rgba::try_from(hex).unwrap();
+        let ports: Vec<_> = home.sockets.iter().filter(|s| s.node == "t1").map(|s| (s.port.as_str(), s.color)).collect();
+        assert_eq!(ports, [("in", color(INPUT_COLOR)), ("a", color(OUTPUT_COLOR)), ("b", rgb(0xffd47a))]);
+        let look = |key: &str| { let w = home.wires.iter().find(|w| w.key == key).unwrap(); (w.pattern, w.color) };
+        assert_eq!(look("t1/a>t2/in"), (Pattern::Dashed, color(OUTPUT_COLOR)));
+        assert_eq!(look("t1/b>t2/in"), (Pattern::Solid, rgb(0xffd47a)));
+        assert_eq!(look("t2/a>t1/in"), (Pattern::Dotted, rgb(PAUSED)));
+        let bend = home.handles["r"];
+        assert_eq!((bend.x, bend.y), (270., 210.));
+
+        assert_eq!(home.wires.len(), away.wires.len());
+        for (a, b) in home.wires.iter().zip(&away.wires) {
+            assert_eq!((&a.key, a.pattern, a.color, a.points.len()), (&b.key, b.pattern, b.color, b.points.len()));
+            for (p, q) in a.points.iter().zip(&b.points) {
+                assert!((vec2(*q) - vec2(*p) - super::Vec2::new(120., 40.)).length() < 0.05, "{} moved by the drag", a.key);
+            }
+        }
+    }
+
+    #[test]
+    fn an_owner_link_joins_the_panes_as_carried() {
+        let carried = carried([240., 80.]);
+        let d = carried_diagram(&Editor::default(), &carried, &|name| name.to_owned());
+        let links = carried_links(&carried, &d, [-40., -20., 2000., 1400.]);
+        let [link] = &links[..] else { panic!("one link, not {}", links.len()) };
+        // t1 above, t3 below: both 200 x 150 points on screen, t1 at (140, 50).
+        let on = |p: &super::Pos, y: f32| p.x > 130. && p.x < 350. && p.y > y - 10. && p.y < y + 160.;
+        assert!(on(&link[0], 50.), "from its owner: {:?}", link[0]);
+        assert!(on(&link[link.len() - 1], 300.), "to the pane: {:?}", link[link.len() - 1]);
+    }
+}

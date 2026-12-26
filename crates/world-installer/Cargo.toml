@@ -6,6 +6,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
+graffitty-world-core = { path = "../world-core" }
 flate2 = "1.1"
 zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2"] }
 tar = { version = "0.4", default-features = false }

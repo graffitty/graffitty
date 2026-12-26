@@ -25,9 +25,13 @@ title and a combined zoom and pan. By hand on macOS, wait until the new tab has 
 and the camera and docks have settled. A combined 1.25× zoom and 28-point
 right, 16-point upward pan must keep the same canvas point under the moving
 midpoint. Click the painted
-split button. Double-click the new pane title twice. The first double-click
+split button. The view must stay where it was. Double-click the new pane title twice. The first double-click
 fits the pane or shows its 30% overview if the pane already fits. Check for
 an intermediate camera position and a return to Main on the second click.
+
+Run `uv run tests/gpui/e2e/run.py tabs-and-panes/split-keeps-view`. Zoom out, zoom
+in, pan, fit a pane and open the overview, then split by button and by shortcut.
+Scale and position must be the same before and after each split.
 
 On a Windows Precision Touchpad, put the cursor over an off-center workspace
 point. A stationary pinch should keep that point under the cursor. During the
@@ -373,6 +377,16 @@ notification history) selects like a terminal, and has no Copy button.
 - Selecting never scrolls the dialog away under the finger; dragging a desktop
   selection past an edge scrolls toward the pointer.
 
+### GE-13E — Text you can edit
+
+Boxes of several lines and the dictation draft, on a phone or tablet:
+
+- A hold selects the word, with a handle at each end. The pill offers Cut,
+  Copy, Paste and Select All; an empty box offers only Paste.
+- Dragging a handle moves that end, across lines too.
+- A tap places the caret and opens the keyboard. Typing closes the pill.
+- A handle that scrolls out of the box hides.
+
 ## GE-11 — Graffitty slow tap on a terminal
 
 With one-finger terminal scrolling, rest a finger on a terminal without moving
@@ -419,6 +433,27 @@ Use a tiled tab with two or more panes and one floating pane.
    No extra tab or window opens.
 4. Repeat over an empty canvas at exactly 48 points below the strip.
    The strip stops showing a reorder and the drag preview takes over.
+
+## GE-17 — Carried panes look as they do at home
+
+1. Connect two terminals, with one wire solid and one dashed in its own
+   color. Queue a message for a busy agent. Add a Chromium pane to the tab
+   and open a second window on the same server.
+2. Drag a connected pane's title over the second window. Before the drop,
+   compare its panes with the first window at the same zoom: title, header
+   buttons, borders, terminal text, and Chromium's tab strip, address bar
+   and page.
+3. The wires keep their curves, colors, patterns, arrowheads, reroutes and
+   sockets. A link from a terminal to its Chromium pane follows both.
+   Queue marks blink and a sent message travels along its wire.
+4. Zoom the second window out. Each carried pane shows its status strip.
+5. Type in the first window from a script. The carried text updates.
+6. Hover and click cannot reach a carried pane before the drop.
+7. Drag the pane outside every window. The floating preview shows the same
+   panes, and a Chromium page does not turn gray. Release it: the preview
+   stays whole until the new window draws.
+8. In steps 2 and 7 the first window shows nothing of the carried panes: no
+   wire, socket, link, status strip or outline.
 
 ## Main View resize and trackpad regression
 

@@ -63,10 +63,13 @@ stay unchanged.
 ## Graphics startup on Windows and Linux
 
 Open Graffitty normally. If a graphics driver crashes during startup, the
-installed launcher automatically tries the next renderer and remembers the
-one that works. A notice names the renderer in use. If effects are missing,
+app starts again with the next renderer and remembers the one that works. A notice names the renderer in use. If effects are missing,
 update your graphics driver and reopen Graffitty. A driver or Graffitty
 version change triggers a fresh check.
+
+If every renderer fails, a message shows why and where the log is. Choose
+**Retry** to try them all again. Without a real GPU, Graffitty draws with the
+CPU and starts with effects off.
 
 ## Update
 
