@@ -749,8 +749,14 @@ pub struct CheckpointSave {
     /// then. Automatic saves use this.
     #[usage(long)]
     pub rolling: Option<u64>,
-    /// Internal: count what --input would save, agents included, without
-    /// writing. The server uses this for its checkpoint menu preview.
+    /// A name to recognize this checkpoint by, at most 80 characters.
+    #[usage(long)]
+    pub name: Option<String>,
+    /// Save only this session, by name or ID; repeat for more. Omit for every session.
+    #[usage(long)]
+    pub session: Vec<String>,
+    /// Internal: print the sessions, tabs and panes that --input would save,
+    /// agents included, without writing. The server uses this for its preview.
     #[usage(long)]
     pub preview: bool,
 }
@@ -764,6 +770,12 @@ pub struct CheckpointRestore {
     /// History index (0 is newest) or a checkpoint file path.
     #[usage(long, default = "0")]
     pub checkpoint: String,
+    /// Restore only this saved session, by name or ID; repeat for more. Omit for every session.
+    #[usage(long)]
+    pub session: Vec<String>,
+    /// Print the saved sessions, tabs and panes without restoring anything.
+    #[usage(long)]
+    pub preview: bool,
     /// Prepare a validated restore document without creating sessions.
     #[usage(long)]
     pub prepare_only: bool,

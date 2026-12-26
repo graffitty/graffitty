@@ -44,10 +44,19 @@ def play(t):
     t.settle()
     t.say("A tab dropped onto its own content moves nothing")
     active, windows = t.state()["tab"], len(t.windows())
-    content = lambda name: (lambda p: p.crop((p.width // 8, p.height // 4, p.width, p.height * 7 // 8)).tobytes())(t.shot(name))
-    before = content("own-content-before")
+    before = t.shot("own-content-before")
     finger = Finger(t, t.find(f"tab-{active}").at(.4)).to(middle(t), .5)
-    t.check(content("own-content") == before and len(t.windows()) == windows, "No drop or new-window preview is shown")
+    after = t.shot("own-content")
+    t.check(t.has("tab-drag-label"), "The tab's name follows above the finger")
+    left, top, wide, high = t.find("tab-drag-label").bounds
+    scale = after.width / t.state()["size"][0]
+    # A phone's picture starts at the edge of the screen, above the app's own origin.
+    x, y = getattr(t, "insets", (0, 0))[:2]
+    box = [round(n * scale + o) for n, o in ((left - 30, x), (top - 30, y), (left + wide + 30, x), (top + high + 30, y))]
+    for picture in (before, after):
+        picture.paste((0, 0, 0), box)
+    content = lambda p: p.crop((p.width // 8, p.height // 4, p.width, p.height * 7 // 8)).tobytes()
+    t.check(content(after) == content(before) and len(t.windows()) == windows, "No drop or new-window preview is shown")
     finger.lift()
     t.settle()
     t.check(len(t.order()) == 3 and len(t.windows()) == windows and t.state()["tab"] == active, "It creates no tab or window")

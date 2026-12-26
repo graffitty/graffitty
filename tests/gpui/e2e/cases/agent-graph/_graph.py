@@ -30,10 +30,10 @@ class Graph:
         self.t.need("error" not in reply, f"{method} succeeds" + (f" ({reply['error']})" if "error" in reply else ""))
         return reply["result"]
 
-    def node(self, pane, inputs=("in",), outputs=("out",), name="Node"):
-        """Make a pane a graph node with these ports."""
+    def node(self, pane, inputs=("in",), outputs=("out",), name="Node", **output):
+        """Make a pane a graph node with these ports. `output` adds to every output, such as its `line_style`."""
         for method, params in (("agent.event", {"provider": "adapter", "event": "SessionStart"}),
-                               ("agent.register", {"name": name, "inputs": [{"id": i} for i in inputs], "outputs": [{"id": o} for o in outputs]})):
+                               ("agent.register", {"name": name, "inputs": [{"id": i} for i in inputs], "outputs": [{"id": o, **output} for o in outputs]})):
             reply = self.rpc(pane, method, params)
             if "error" in reply:
                 self.t.need(False, f"{method} succeeds ({reply['error']})")

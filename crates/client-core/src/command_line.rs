@@ -19,16 +19,6 @@ pub struct Candidate {
     pub checked: bool,
     /// A session row's parts, for `$server/session` queries.
     pub session: Option<SessionName>,
-    /// A `RestoreCheckpoint …` row's tag and number.
-    pub checkpoint: Option<CheckpointRow>,
-}
-
-/// A saved checkpoint as CommandLineModel._checkpoints lists it.
-#[derive(Clone, Debug, Serialize)]
-pub struct CheckpointRow {
-    pub tag: &'static str,
-    /// 1 is the newest in its list.
-    pub number: usize,
 }
 
 /// CommandLineModel._sessions: what a `$server/session` query matches.
@@ -139,111 +129,6 @@ fn rank_qualified(raw: &str, candidates: &[Candidate]) -> Vec<Row> {
     matched.into_iter().map(|(tier, _, mut row)| { row.tier = tier as usize; row }).collect()
 }
 
-/// CommandLineModel.checkpoint_arg_query: `RestoreCheckpoint` followed by a space.
-pub fn checkpoint_arg_query(query: &str) -> bool {
-    query.find(' ').is_some_and(|space| space > 0 && command_needle(&query[..space]).to_lowercase() == "restorecheckpoint")
-}
-
-/// CommandLineModel._parse_checkpoint_args.
-#[derive(Debug, Default, PartialEq)]
-pub struct CheckpointArgs {
-    pub used_flag: bool,
-    pub tag_filter: String,
-    pub num_filter: String,
-    pub valid: bool,
-}
-
-pub fn checkpoint_args(text: &str) -> CheckpointArgs {
-    let tag_prefix = |tag: &str| "manual".starts_with(tag) || "auto".starts_with(tag);
-    let mut args = CheckpointArgs { valid: true, ..Default::default() };
-    let mut expect_tag = false;
-    for token in text.split(' ').filter(|t| !t.is_empty()) {
-        let lower = token.to_lowercase();
-        if lower == "--tag" || lower == "-t" {
-            args.used_flag = true;
-            expect_tag = true;
-        } else if let Some(tag) = lower.strip_prefix("--tag=") {
-            args.used_flag = true;
-            args.tag_filter = tag.to_owned();
-            expect_tag = false;
-            args.valid &= !tag.is_empty() && tag_prefix(tag);
-        } else if expect_tag {
-            expect_tag = false;
-            args.valid &= tag_prefix(&lower);
-            args.tag_filter = lower;
-        } else if token.parse::<i64>().is_ok_and(|n| n > 0) && args.num_filter.is_empty() {
-            args.num_filter = token.to_owned();
-        } else if args.tag_filter.is_empty() && tag_prefix(&lower) {
-            args.tag_filter = lower;
-        } else {
-            args.valid = false;
-        }
-    }
-    args
-}
-
-/// CommandLineModel._checkpoints: the labels for `query`'s arguments, from
-/// each tag's save times newest first. Without a tag both lists are merged
-/// newest first (manual first on a tie) and numbered together; with one,
-/// each tag is numbered on its own. Returns (tag, index in that tag's list, row).
-pub fn checkpoint_listing(query: &str, manual: &[i64], auto: &[i64]) -> Vec<(&'static str, usize, CheckpointRow, String)> {
-    let text = query.split_once(' ').map_or("", |(_, rest)| rest.trim());
-    let args = checkpoint_args(text);
-    let mut rows = Vec::new();
-    if !args.used_flag && args.tag_filter.is_empty() {
-        let mut all: Vec<(&'static str, usize, i64)> = manual.iter().enumerate().map(|(i, &t)| ("manual", i, t))
-            .chain(auto.iter().enumerate().map(|(i, &t)| ("auto", i, t))).collect();
-        all.sort_by_key(|&(tag, _, saved_at)| (std::cmp::Reverse(saved_at), tag != "manual"));
-        for (index, (tag, at, _)) in all.into_iter().enumerate() {
-            let number = index + 1;
-            rows.push((tag, at, CheckpointRow { tag, number }, format!("RestoreCheckpoint {number}")));
-        }
-    } else {
-        for (tag, saved) in [("manual", manual), ("auto", auto)] {
-            if !args.tag_filter.is_empty() && !tag.starts_with(args.tag_filter.as_str()) {
-                continue;
-            }
-            for at in 0..saved.len() {
-                let number = at + 1;
-                let label = if args.used_flag { format!("RestoreCheckpoint --tag {tag} {number}") } else { format!("RestoreCheckpoint {tag} {number}") };
-                rows.push((tag, at, CheckpointRow { tag, number }, label));
-            }
-        }
-    }
-    rows
-}
-
-/// CommandLineModel._rank_checkpoints: rows keep list order; the number
-/// typed must prefix a row's number, and the first row of an exact query is exact.
-fn rank_checkpoints(text: &str, candidates: &[Candidate]) -> Vec<Row> {
-    let args = checkpoint_args(text);
-    if !args.valid {
-        return Vec::new();
-    }
-    let exact_tag = matches!(args.tag_filter.as_str(), "" | "manual" | "auto");
-    let mut rows = Vec::new();
-    for candidate in candidates {
-        let Some(checkpoint) = &candidate.checkpoint else { continue };
-        let number = checkpoint.number.to_string();
-        let label = &candidate.label;
-        let mut indices = Vec::new();
-        if !args.tag_filter.is_empty() && let Some(at) = label.get(18..).and_then(|rest| rest.find(checkpoint.tag)) {
-            indices.extend((0..args.tag_filter.len().min(checkpoint.tag.len())).map(|i| 18 + at + i));
-        }
-        let tier = if args.num_filter.is_empty() {
-            if exact_tag && checkpoint.number == 1 { Tier::Exact } else { Tier::Prefix }
-        } else if number.starts_with(args.num_filter.as_str()) {
-            let at = label.rfind(&number).unwrap_or(0);
-            indices.extend((0..args.num_filter.len()).map(|i| at + i));
-            if number == args.num_filter && exact_tag { Tier::Exact } else { Tier::Prefix }
-        } else {
-            continue;
-        };
-        rows.push(Row { candidate: candidate.clone(), tier: tier as usize, indices });
-    }
-    rows
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct Row {
     pub candidate: Candidate,
@@ -300,7 +185,6 @@ impl Model {
         let labels: Vec<_> = candidates.iter().map(|c| c.label.as_str()).collect();
         let sessions = self.query.strip_prefix('$');
         let targets = number_mode(&self.query);
-        let checkpoints = sessions.is_none() && !targets && checkpoint_arg_query(&self.query);
         let needle = match sessions {
             Some(rest) => rest.to_owned(),
             None if targets => self.query.clone(),
@@ -309,8 +193,6 @@ impl Model {
         let previous = self.selected.unwrap_or(0);
         self.rows = if let Some(rest) = sessions.filter(|rest| rest.contains('/')) {
             rank_qualified(rest, &candidates)
-        } else if checkpoints {
-            rank_checkpoints(self.query.split_once(' ').map_or("", |(_, rest)| rest.trim()), &candidates)
         } else {
             rank(&needle, &labels, !targets && sessions.is_none()).into_iter().map(|found| Row {
                 candidate: candidates[found.index].clone(), tier: found.tier as usize, indices: found.indices,
@@ -385,7 +267,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn candidate(id: &str, label: &str) -> Candidate {
-        Candidate {identity:id.into(),label:label.into(),title:label.into(),action:json!({"id":id}),hidden:false,alias:false,detail:String::new(),checked:false,session:None,checkpoint:None}
+        Candidate {identity:id.into(),label:label.into(),title:label.into(),action:json!({"id":id}),hidden:false,alias:false,detail:String::new(),checked:false,session:None}
     }
     #[test]
     fn enter_accepts_the_top_fuzzy_command_and_cycle_keeps_the_query() {
@@ -401,36 +283,6 @@ mod tests {
         model.set_text("new-pane-r".into());
         model.refresh(vec![candidate("split", "NewPaneRight")]);
         assert_eq!(model.accepted().unwrap().identity,"split");
-    }
-    #[test]
-    fn restore_checkpoint_arguments_list_and_pick_saved_checkpoints() {
-        let (manual, auto) = ([-180, -600], [-60, -120]);
-        let paths = [["m1", "m2"], ["a1", "a2"]];
-        let pick = |typed: &str| {
-            let mut model = Model::default();
-            model.set_text(typed.into());
-            let candidates = checkpoint_listing(typed, &manual, &auto).into_iter().map(|(tag, at, row, label)| {
-                let path = paths[usize::from(tag == "auto")][at];
-                let mut c = candidate(path, &label);
-                c.checkpoint = Some(row);
-                c
-            }).collect();
-            model.refresh(candidates);
-            let labels: Vec<_> = model.rows.iter().map(|r| r.candidate.label.clone()).collect();
-            (labels, model.accepted().map(|c| c.identity.clone()))
-        };
-        assert!(checkpoint_arg_query("RestoreCheckpoint ") && checkpoint_arg_query("restore-checkpoint 2"));
-        assert!(!checkpoint_arg_query("RestoreCheckpoint") && !checkpoint_arg_query(" 2"));
-        let (labels, accepted) = pick("RestoreCheckpoint ");
-        assert_eq!(labels, ["RestoreCheckpoint 1", "RestoreCheckpoint 2", "RestoreCheckpoint 3", "RestoreCheckpoint 4"]);
-        assert_eq!(accepted.as_deref(), Some("a1"));
-        assert_eq!(pick("RestoreCheckpoint 2").1.as_deref(), Some("a2"));
-        let (labels, accepted) = pick("RestoreCheckpoint manual");
-        assert_eq!(labels, ["RestoreCheckpoint manual 1", "RestoreCheckpoint manual 2"]);
-        assert_eq!(accepted.as_deref(), Some("m1"));
-        assert_eq!(pick("RestoreCheckpoint --tag manual 2").1.as_deref(), Some("m2"));
-        assert_eq!(pick("RestoreCheckpoint -t a").0, ["RestoreCheckpoint --tag auto 1", "RestoreCheckpoint --tag auto 2"]);
-        assert!(pick("RestoreCheckpoint bogus").0.is_empty());
     }
     #[test]
     fn separators_in_a_command_query_are_ignored() {
@@ -533,7 +385,6 @@ mod tests {
                 detail: row.detail,
                 checked: false,
                 session: None,
-                checkpoint: None,
             }).collect()
         };
 

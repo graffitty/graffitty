@@ -366,6 +366,8 @@ impl Chooser {
             error: None,
             attempts: BTreeMap::new(),
             sign_ins: BTreeMap::new(),
+            batch: Default::default(),
+            batch_shown: false,
             session_actions: BTreeMap::new(),
             passwords: BTreeMap::new(),
             menu: None,
@@ -774,6 +776,7 @@ impl Chooser {
         let url = url.to_owned();
         cx.defer(move |cx| {
             for handle in handles {
+                crate::view_state::flush(handle.into(), cx);
                 let _ = handle.update(cx, |ui, window, _| {
                     if ui.remote_url.as_deref() == Some(&url) && (keep.is_none() || ui.messages.server_lost()) {
                         window.remove_window();
@@ -786,8 +789,14 @@ impl Chooser {
     /// RemoteManager._disconnect: the server's window closes.
     pub(in crate::servers) fn disconnect_home(&mut self, cx: &mut Context<Self>) {
         let Some(url) = self.menu.take().and_then(|index| self.entries.get(index)).map(|e| e.url.clone()) else { return };
+        // Whatever is still signing in or redialing ends with it.
         self.sign_ins.remove(&url);
+        cx.default_global::<SignInRetries>().0.remove(&url);
+        self.codes.retain(|code| code.profile.url != url);
         self.ssh.remove(&url);
+        if cx.has_global::<BackgroundSsh>() {
+            cx.global_mut::<BackgroundSsh>().remove(&url);
+        }
         Self::close_home_workspaces(&url, None, cx);
         // Explicit Disconnect: the launch no longer reopens this server.
         update_recent_servers(&url, false);
@@ -1542,7 +1551,7 @@ impl Chooser {
         if self.key_form().is_none() {
             return false;
         }
-        key_form::key(self, k, action, command, cx);
+        key_form::key(self, k, action, cx);
         cx.stop_propagation();
         true
     }
@@ -1567,6 +1576,10 @@ impl Chooser {
 }
 
 impl KeyFormHost for Chooser {
+    fn key_text() -> Typing {
+        Typing::DictationKey
+    }
+
     fn key_form(&mut self) -> Option<&mut KeyForm> {
         self.home.as_mut()?.dictation.as_mut()
     }

@@ -69,6 +69,19 @@ These settings belong under `[terminal]`.
 | `clipboard_write` | Allow programs to write to the clipboard |
 | `open_hyperlinks` | Enable opening links |
 | `hyperlink_patterns` | Extra link patterns as regular expressions |
+| `hyperlink_handler` | Program that opens a clicked link, and its arguments. `{url}` becomes the link. Desktop only |
+
+On a Mac, this opens links in Firefox:
+
+```toml
+[terminal]
+hyperlink_handler = ["open", "-a", "Firefox", "{url}"]
+```
+
+The program runs on the computer you are using, also for a remote session.
+A remote session opens only `http://` and `https://` links. If the program is a
+shell, such as `cmd` or `sh`, remote links open in your default browser instead.
+A shell could run part of a link as a command.
 
 ### Scrolling and selection
 

@@ -344,11 +344,8 @@ impl Desktop {
             && let EditTarget::Form(form) = &mut field.target
             && next != form.active
         {
-            form.rows[form.active].value = std::mem::take(&mut field.text);
-            field.text = std::mem::take(&mut form.rows[next].value);
+            form.rows[form.active].value = field.input.swap(std::mem::take(&mut form.rows[next].value));
             form.active = next;
-            field.anchor = 0;
-            field.caret = field.text.len();
             self.composition = Default::default();
         }
     }
@@ -358,7 +355,8 @@ impl Desktop {
     fn set_form_value(&mut self, index: usize, value: String, win: &mut Window, cx: &mut Context<Self>) {
         self.commit_active_preedit(win, cx);
         let tr = |s: &str| self.label(s);
-        let Some(Editor { target: EditTarget::Form(form), text, .. }) = &self.editor else { return };
+        let Some(Editor { target: EditTarget::Form(form), input, .. }) = &self.editor else { return };
+        let text = &input.text;
         if matches!(form.purpose, Purpose::Fonts { pending: Some(_), .. }) { return; }
         let mut status = None;
         let mut json = None;
@@ -392,10 +390,8 @@ impl Desktop {
             let mut fresh = Form::fonts(&next);
             fresh.purpose = Purpose::Fonts { draft: next, pending: None };
             fresh.rows[0].value = "false".into();
-            if let Some(Editor { target, text, anchor, caret, .. }) = &mut self.editor {
-                *text = std::mem::take(&mut fresh.rows[fresh.active].value);
-                *anchor = 0;
-                *caret = text.len();
+            if let Some(Editor { target, input, .. }) = &mut self.editor {
+                input.swap(std::mem::take(&mut fresh.rows[fresh.active].value));
                 *target = EditTarget::Form(fresh);
             }
         }
@@ -504,9 +500,10 @@ impl Desktop {
                 Kind::Text | Kind::Color | Kind::Json => {
                     let color = (row.kind == Kind::Color).then(|| self.form_color_button(index, &row.value, cx));
                     div().flex().gap(px(6.)).items_center().children(color).child(
-                        div().id(("form-field", index)).flex_1().min_w_0().bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.)).overflow_hidden().cursor_text()
-                            .child(row.value.clone())
-                            .on_click(cx.listener(move |ui, _, win, cx| { ui.switch_form_field(index, win, cx); cx.notify(); })),
+                        self.resting_box(
+                            div().id(("form-field", index)).relative().flex_1().min_w_0().bg(rgb(0x20242c)).p(px(5.)).min_h(px(28.)).overflow_hidden(),
+                            &row.value, None, DeskText::Form(index), cx,
+                        ),
                     ).into_any_element()
                 }
                 Kind::Check => {

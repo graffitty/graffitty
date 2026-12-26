@@ -4,6 +4,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.20] - 2026-12-26
+### :sparkles: New Features
+- **checkpoints**: see what a checkpoint holds before you save or restore it: sessions, tabs, panes and agents, with counts. Pan, zoom and switch tabs in the preview.
+- **checkpoints**: choose which sessions to save or restore, and give a checkpoint a name.
+- **cli**: name a checkpoint with `gft checkpoint save --name`, and choose sessions with `--session`.
+- **android**: use a mouse or trackpad: point, scroll, and click with any button. iPad too.
+- **android**: let TalkBack and other screen readers read the app.
+- **mobile**: select text in boxes of several lines and in the dictation draft with handles, and Cut, Copy, Paste or Select All.
+- **windows**, **linux**: show a real window under the pointer while you drag a tab out.
+- **windows**, **linux**: when a graphics driver fails at startup, start again with the next one and say which. Offer Retry when every driver fails.
+
+### :bug: Bug Fixes
+- restore text editing, mouse and window behavior from before the Rust rewrite ([#23](https://github.com/graffitty/graffitty/pull/23)).
+- **dialogs**: undo, jump by word, place the caret with a click and right-click for the edit menu in every text box.
+- **terminal**: remember the font size when the server restarts.
+- **terminal**: clear the selection and scroll to the bottom when you paste.
+- **terminal**: scroll with the wheel over the scrollbar.
+- **terminal**: open links from remote sessions with your `hyperlink_handler` too.
+- **tabs**: show a title on empty subtabs, and reach them with Ctrl+Tab.
+- **tabs**: blur depth in the Push/Pull switch again.
+- **tabs**: stop counting finished agents in a tab's tooltip.
+- **panes**: keep your view where it is when you split a pane.
+- **graph**: bring return wires into a port level and at their own heights, half above and half below, instead of all at one angle.
+- **panes**: keep text from being squashed for a moment by Fit to Pane.
+- **chromium**: let workspace shortcuts and panel zoom keys work while a page has the keyboard.
+- **windows**, **linux**: hide floating panels with the other side panels instead of minimizing them, keep them above their window, and put one back with Escape during a drag.
+- **windows**: resize a floating panel from any edge.
+- **linux**: remove the second title bar from floating panels, and round the corners of windows that Graffitty frames itself.
+- **linux**: on X11, blur the desktop behind the window on KDE, follow the desktop's scale, and move windows back when a display disconnects.
+- **linux**: open a normal window instead of a black one on a PC without a GPU.
+- **windows**, **linux**: start with effects off when the CPU draws.
+- **macos**: show the shortcuts in the menu bar.
+- **macos**: show the right version in Finder.
+- **macos**: blur the desktop behind a see-through world when panes are opaque.
+- **servers**: keep a server's password when you change its address.
+- **servers**: connect every server in one window with Connect all, instead of opening a window for each.
+- **servers**: remember the last view when a window closes quickly.
+- **android**: a touch that stops a scroll no longer taps what is under it.
+- **mobile**: disconnect a server that is offline or connecting, and close its workspace when you remove it.
+- **mobile**: draw a graph wire from anywhere on a port, show the tab's name above your finger while you drag it, and open the number keyboard for two-factor codes.
+
 ## [v0.0.19] - 2026-12-25
 ### :bug: Bug Fixes
 - slide tabs, keep hidden servers in use, let macOS log out, and show Windows update progress in the terminal ([#22](https://github.com/graffitty/graffitty/pull/22)).

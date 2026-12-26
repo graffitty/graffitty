@@ -92,6 +92,9 @@ pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Wi
             previous.go_to_background(window, cx);
             cx.entity()
         });
+        if kept.is_none() {
+            previous.sync_saved_views(window, cx, true);
+        }
         show(window, cx);
         window.refresh();
         (home_view, owner, kept, left, flight)
@@ -116,6 +119,29 @@ pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Wi
             next.parked_server = Some(owner);
         }
     });
+    Ok(())
+}
+
+/// Keeps a new desktop behind `window`. The one shown stays as it is, with
+/// its keyboard focus, dialogs and dictation.
+pub(super) fn add(
+    window: WindowHandle<Desktop>,
+    build: impl FnOnce(&mut Window, &mut Context<Desktop>) -> Desktop,
+    cx: &mut App,
+) -> Result<()> {
+    let desktop = window.update(cx, |_, window, cx| {
+        let focused = window.focused(cx);
+        let desktop = cx.new(|cx| build(window, cx));
+        desktop.update(cx, |ui, cx| ui.let_go_of_window(window, cx));
+        // Building took the window's close button and keyboard.
+        close::watch_close(window, cx);
+        match focused {
+            Some(focused) => focused.focus(window, cx),
+            None => window.blur(cx),
+        }
+        desktop
+    })?;
+    cx.default_global::<Servers>().0.push(desktop);
     Ok(())
 }
 
@@ -157,10 +183,15 @@ impl Desktop {
             && !(remote && self.other_desktops(cx).iter().any(|(_, other)| other.remote_url == self.remote_url))
     }
 
-    /// Lets go of the window: its panels, dialogs, held input and videos.
+    /// Saves what the window showed, then lets go of it.
     fn go_to_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_saved_views(window, cx, true);
         self.save_docks(cx);
+        self.let_go_of_window(window, cx);
+    }
+
+    /// The window's panels, dialogs, held input and videos.
+    fn let_go_of_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.background_server = true;
         self.report_terminal_focus(false);
         #[cfg(target_os = "macos")]

@@ -65,6 +65,7 @@ Short paths start at `frontends/gpui/src/`. Other paths start at the repository 
 | mac-trackpad/terminal-scrolling | `scroll_bar.rs` `precise_scroll` | [terminal-scrolling.py](e2e/cases/mac-trackpad/terminal-scrolling.py) | Windows and Linux. |
 | mac-trackpad/zoom-and-pan | `framing.rs` `scroll_zoom`, `framing.rs` `pan_by` | [zoom-and-pan.py](e2e/cases/mac-trackpad/zoom-and-pan.py) | Windows and Linux. |
 | mac-trackpad/zoom-only | `framing.rs`, `tab_strip_macos.m` | [zoom-only.py](e2e/cases/mac-trackpad/zoom-only.py) | Windows and Linux. |
+| sessions/checkpoint-viewer | `checkpoints/form.rs`, `checkpoints/preview.rs`, `apps/server/src/checkpoint_commands.rs` | [checkpoint-viewer.py](e2e/cases/sessions/checkpoint-viewer.py) | Windows and Linux. A second server. |
 | sessions/last-session-shutdown | `close.rs`, `apps/server/src/close_policy.rs` | [last-session-shutdown.py](e2e/cases/sessions/last-session-shutdown.py) | Windows and Linux. |
 | sessions/launch-policy-and-limits | `rename.rs` `SessionDefaults`, `apps/server/src/spawn.rs` | [launch-policy-and-limits.py](e2e/cases/sessions/launch-policy-and-limits.py) | Windows and Linux. |
 | sessions/live-session-switch | `sessions_panel.rs` `step_session`, `view_state.rs` | [live-session-switch.py](e2e/cases/sessions/live-session-switch.py) | Windows and Linux. |

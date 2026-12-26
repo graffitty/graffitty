@@ -1,0 +1,6 @@
+name = "remote-link-handler"
+instructions = "remote-link-handler.md"
+goal = "A web link in a remote session starts the configured handler on this computer."
+verify = "state"
+tool_budget = 40
+turn_timeout_seconds = 240

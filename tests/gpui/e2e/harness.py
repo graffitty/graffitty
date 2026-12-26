@@ -442,10 +442,14 @@ class Test:
 
     def header(self, pane, key):
         """Move onto a pane's header, then click one of its buttons."""
+        self.click(self.header_button(pane, key))
+
+    def header_button(self, pane, key):
+        """Move onto a pane's header until this button is painted. The script's own
+        list keeps the places from the last time the pointer was there."""
         self.move(self.find(f"pane-header-{pane}").at(.6, .5))
-        self.wait(lambda: any(n == key for n, _ in self.state()["hits"]["headers"].get(f"pane-header-{pane}", [])),
-                  f"The header of t{pane} shows {key}", 3, quiet=True)
-        self.click(self.button(f"pane-header-{pane}", key))
+        self.wait(lambda: self.has(f"pane-header-{pane}-{key}"), f"The header of t{pane} shows {key}", 3, quiet=True)
+        return self.find(f"pane-header-{pane}-{key}")
 
     # --- tabs -------------------------------------------------------------
 
@@ -505,7 +509,7 @@ class Test:
 
     @contextmanager
     def slow_motion(self, factor=5):
-        """Tab switches, session flights and camera glides run `factor` times
+        """Tab switches, session flights, fits and camera glides run `factor` times
         slower, so a busy Mac still draws enough of them to judge. Scrolling,
         typing and terminals keep real time."""
         self.ask("clock", speed=1 / factor)
@@ -902,10 +906,7 @@ class Test:
     def split(self, pane, button="split_right", click="left"):
         """Click a split icon in a pane's title bar; returns the new pane."""
         before = self.tab_panes()
-        self.move(self.find(f"pane-header-{pane}").at(.6, .5))
-        self.wait(lambda: any(n == button for n, _ in self.state()["hits"]["headers"].get(f"pane-header-{pane}", [])),
-                  f"The header of t{pane} shows {button}", 3, quiet=True)
-        self.click(self.button(f"pane-header-{pane}", button), button=click)
+        self.click(self.header_button(pane, button), button=click)
         self.wait(lambda: len(self.tab_panes()) == len(before) + 1, "A pane opens", quiet=True)
         self.settle()
         return next(p for p in self.tab_panes() if p not in before)

@@ -492,6 +492,26 @@ width, and closing the keyboard restores the top and bottom docks. With the
 terminal keyboard open, show About and verify its selectable report dismisses
 the keyboard and its OK button remains reachable.
 
+## IN-12 — Mouse and trackpad on a phone or tablet
+
+With a USB or Bluetooth mouse on Android or iPad:
+
+- Moving without a button hovers. It never presses, scrolls or drags.
+- Left, middle and right clicks reach the app and terminal programs once each.
+- One wheel step scrolls one way only. A trackpad scrolls with two fingers.
+- A left drag selects text or moves panes and tabs, as on a computer. It
+  does not scroll like a finger.
+- Touch keeps working while the mouse is connected.
+
+## IN-13 — Screen readers on Android
+
+With TalkBack or UI Automator:
+
+- Every button, field and tab on screen has a name, and its box is where it
+  is drawn.
+- Activating a named control does what a tap does.
+- Names still arrive after the app goes to the background and returns.
+
 ## Desktop composition and modal shortcuts
 
 1. Compose Korean in terminal search and the command palette. Commit once,
@@ -505,6 +525,9 @@ the keyboard and its OK button remains reachable.
    cancellation and return to normal typing.
 3. Select a match spanning spaces. Check every label cell and the continuous
    underline of an explicit hyperlink whose label contains spaces.
+4. Set `hyperlink_handler` and click a web link in a local and a remote session.
+   The program runs on the client with the exact address. In the remote session,
+   a link with another scheme opens nothing.
 
 ## Interrupted edits and keyboard focus
 

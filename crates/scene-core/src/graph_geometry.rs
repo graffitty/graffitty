@@ -3,7 +3,7 @@
 //! docs/developers/automation-and-extensions/n8n-link-routing.md and licenses/vue-flow-MIT.txt.
 use glam::Vec2;
 
-use crate::return_lanes::Lanes;
+use crate::return_lanes::{CLEARANCE, Lanes};
 
 pub type Control = [Vec2; 4];
 
@@ -360,7 +360,7 @@ mod dash_tests {
     }
     #[test]
     fn long_fractional_segments_do_not_drop_dashes() {
-        let route = feedback_route(Vec2::new(980., 480.), Vec2::new(80., 350.), 620., 58., true);
+        let route = return_route(Vec2::new(980., 480.), Vec2::new(80., 350.), 620., 58., 58., 0.);
         let segments = dashed_segments(&route.points, 10., 6.);
         let painted: f32 = segments.chunks_exact(2).map(|p| p[0].distance(p[1])).sum();
         let total = *distances(&route.points).last().unwrap();
@@ -572,52 +572,30 @@ pub fn smooth_step_same_side(a: Vec2, b: Vec2, side: f32, clearance: f32) -> Vec
     }
     rounded_steps(&[a, ag, corner, bg, b], 16.)
 }
-pub fn feedback(a: Vec2, b: Vec2, return_y: f32, clearance: f32) -> Vec<Vec2> {
-    feedback_route(a, b, return_y, clearance, true).points
-}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
     pub points: Vec<Vec2>,
     pub first: Control,
     pub last: Control,
 }
-pub fn feedback_route(a: Vec2, b: Vec2, return_y: f32, clearance: f32, natural_end: bool) -> Route {
-    if natural_end {
-        return return_route(a, b, return_y, clearance, clearance);
-    }
-    let join = feedback_join(a, b, return_y);
-    let mut points = smooth_step_same_side(a, join, 1., clearance);
-    points.extend(smooth_step_same_side(join, b, -1., clearance).into_iter().skip(1));
-    Route { points, first: controls(a, join, 4.), last: controls(join, b, 4.) }
-}
-/// Corner radius of a return wire's across-to-up turn.
+/// Corner radius of a return wire's turns near its input.
 const RETURN_BEND: f32 = 16.;
+/// The last stretch into an input, where wires that arrive level at their own
+/// heights lean in to the socket.
+const ARRIVAL_TIP: f32 = CLEARANCE - RETURN_BEND;
 
-/// Where the final curve of a return wire leaves its up run, given how far
-/// that run rises. A full run leaves straight up; with no run left it leaves
-/// along the across run. The turn eases over one bend radius, as the rounded
-/// corner shrinks. A hard switch moved the curve's control point about a
-/// third of its length at once: a socket near its pane's bottom edge, whose
-/// shown height follows the zoom (`port_row_pitch`), flipped the wire's
-/// shape back and forth while zooming.
-fn return_outgoing(rise: f32) -> Vec2 {
-    // `rise > 0.` also sends a NaN rise along the across run, as before.
-    let t = if rise > 0. { (rise / RETURN_BEND).min(1.) } else { 0. };
-    (-Vec2::X).lerp(-Vec2::Y, t).normalize()
-}
-
-fn feedback_join(a: Vec2, b: Vec2, return_y: f32) -> Vec2 {
-    Vec2::new((a.x + b.x) * 0.5, if return_y.is_nan() { a.y + 130. } else { return_y })
-}
-/// A return wire: right of `a` by `down`, across at `return_y`, up left of
-/// `b` by `up`, then a curve into `b`. Lanes move these runs, not the sockets.
-pub fn return_route(a: Vec2, b: Vec2, return_y: f32, down: f32, up: f32) -> Route {
-    let join = feedback_join(a, b, return_y);
+/// A return wire: right of `a` by `down`, across at `return_y`, up left of `b`
+/// by `up`, level toward `b` at `arrival` below (negative: above) it, then a
+/// short tip into the socket. Lanes move these runs, not the sockets.
+pub fn return_route(a: Vec2, b: Vec2, return_y: f32, down: f32, up: f32, arrival: f32) -> Route {
+    let join = Vec2::new((a.x + b.x) * 0.5, if return_y.is_nan() { a.y + 130. } else { return_y });
     let mut points = smooth_step_same_side(a, join, 1., down);
     let left = join.x.min(b.x) - up;
-    let anchor = Vec2::new(left, join.y.min(b.y + 56_f32.max(up)));
-    points.extend(rounded_steps(&[join, Vec2::new(left, join.y), anchor], RETURN_BEND).into_iter().skip(1));
-    let last = directed_controls(anchor, b, return_outgoing(join.y - anchor.y), arrival_direction(anchor, b));
+    let level = (b.y + arrival).min(join.y);
+    let tip = Vec2::new(b.x - ARRIVAL_TIP.min(up * 0.5), level);
+    points.extend(rounded_steps(&[join, Vec2::new(left, join.y), Vec2::new(left, level), tip], RETURN_BEND).into_iter().skip(1));
+    // Leave the level run softly, then point straight at the socket.
+    let last = directed_controls(tip, b, Vec2::X, (b - tip).normalize_or(Vec2::X));
     points.extend(sample(last).into_iter().skip(1));
     Route { points, first: controls(a, join, 4.), last }
 }
@@ -657,7 +635,7 @@ impl AutomaticRoute {
     pub fn build(self) -> Route {
         let Self { rest, shown: [a, b], bottom, lanes } = self;
         if is_return(rest[0], rest[1]) {
-            return return_route(a, b, lanes.return_y(a, b, bottom), lanes.down_clearance(), lanes.up_clearance());
+            return return_route(a, b, lanes.return_y(a, b, bottom), lanes.down_clearance(), lanes.up_clearance(), f32::from(lanes.arrival));
         }
         let [start, out, incoming, end] = arrival_controls(rest[0], rest[1]);
         let plain = [a, out + (a - start), incoming + (b - end), b];
@@ -973,6 +951,10 @@ const MARKER_DESIGN_SCALE: f32 = 0.4;
 // A slide continues toward the input only while clearance falls at least this
 // fast per sheet unit, so it moves at most 1/slope units per unit of gap.
 const MARKER_MIN_SLIDE_SLOPE: f32 = 0.25;
+// Marks on a rising run start at least this far below its input,
+const MARKER_FAN_CLEARANCE: f32 = 56.;
+// unless that leaves less than this much of the run.
+const MARKER_LANE_ROOM: f32 = 24.;
 
 fn same_input_end(a: Vec2, b: Vec2) -> bool {
     a.distance_squared(b) <= MARKER_SAME_END_TOLERANCE * MARKER_SAME_END_TOLERANCE
@@ -1058,12 +1040,12 @@ fn lane_gap(eff: f32) -> f32 {
 }
 
 fn strict_rises(end: Vec2, a: Vec2, b: Vec2) -> bool {
-    b.x < end.x && b.y > end.y && (a.x - b.x).abs() < 0.01 && a.y - b.y > 0.01
+    b.x < end.x && (a.x - b.x).abs() < 0.01 && a.y - b.y > 0.01
 }
 
 fn tilted_rises(end: Vec2, a: Vec2, b: Vec2) -> bool {
     let dy = a.y - b.y;
-    b.x < end.x && b.y > end.y && dy > 0.01 && (a.x - b.x).abs() <= dy * 0.25
+    b.x < end.x && dy > 0.01 && (a.x - b.x).abs() <= dy * 0.25
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1075,7 +1057,12 @@ struct RisingLane {
 }
 
 impl RisingLane {
-    fn from_segment(bottom: Vec2, top: Vec2) -> Self {
+    /// Marks stay below the fan of wires leaning in to `end`: the farther out
+    /// a run rises, the lower its marks start, as far as the run allows.
+    fn from_segment(bottom: Vec2, top: Vec2, end: Vec2) -> Self {
+        let clear = end.y + (end.x - top.x).max(MARKER_FAN_CLEARANCE);
+        let start = clear.min(bottom.y - MARKER_LANE_ROOM).max(top.y);
+        let top = top.lerp(bottom, (start - top.y) / (bottom.y - top.y));
         let delta = bottom - top;
         let run = delta.length();
         let down_dir = if run > 0. { delta / run } else { Vec2::Y };
@@ -1133,7 +1120,7 @@ fn rising_lane(path: &[Vec2], end: Vec2) -> Option<RisingLane> {
     let i = strict.or(tilted.map(|(_, i)| i))?;
     let reach = path[i + 1].distance(end);
     let cap = reach.max(MARKER_RADIUS) + 16.;
-    path[i + 1..].iter().all(|p| p.distance(end) <= cap).then(|| RisingLane::from_segment(path[i], path[i + 1]))
+    path[i + 1..].iter().all(|p| p.distance(end) <= cap).then(|| RisingLane::from_segment(path[i], path[i + 1], end))
 }
 
 fn segments_in_region(points: &[Vec2], region: MarkerRegion) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
@@ -1718,27 +1705,42 @@ mod adapter_tests {
     #[test]
     fn a_return_wire_bends_continuously_as_its_input_nears_the_across_run() {
         // Zooming moves a low input socket of a short pane (`port_row_pitch`)
-        // through the height where its up run vanishes: 300 - 56 = 244.
-        let wire = |y: f32| return_route(Vec2::new(600., 50.), Vec2::new(100., y), 300., 40., 40.);
-        let mut previous = wire(230.).last;
-        for step in 1..=160 {
-            let y = 230. + step as f32 * 0.125;
+        // through the height where its up run vanishes.
+        let wire = |y: f32| return_route(Vec2::new(600., 50.), Vec2::new(100., y), 300., 40., 40., 12.);
+        let mut previous = wire(270.).last;
+        for step in 1..=320 {
+            let y = 270. + step as f32 * 0.125;
             let last = wire(y).last;
             for (was, now) in previous.iter().zip(&last) {
                 assert!(was.distance(*now) < 1., "the curve jumped at y = {y}: {previous:?} -> {last:?}");
             }
             previous = last;
         }
-        // A full up run still leaves straight up; none leaves along the across run.
-        let full = wire(100.).last;
-        assert!((full[1].x - full[0].x).abs() < 0.001 && full[1].y < full[0].y);
-        let none = wire(260.).last;
-        assert!((none[1].y - none[0].y).abs() < 0.001 && none[1].x < none[0].x);
+    }
+
+    #[test]
+    fn a_return_wire_arrives_level_and_leans_in_only_at_its_tip() {
+        let (source, input) = (Vec2::new(600., 50.), Vec2::new(100., 50.));
+        for arrival in [-48., -12., 0., 12., 48.] {
+            for up in [40., 58., 112.] {
+                let route = return_route(source, input, 300., 40., up, arrival);
+                assert_eq!(route.points.last(), Some(&input));
+                let level = route.points.windows(2)
+                    .filter(|s| s[0].y == s[1].y && s[0].x < input.x && s[1].x > s[0].x)
+                    .map(|s| (s[0].y, s[1].x))
+                    .next_back()
+                    .expect("a level run toward the input");
+                assert_eq!(level.0, 50. + arrival, "up {up}");
+                if arrival != 0. {
+                    assert_eq!(level.1, input.x - ARRIVAL_TIP.min(up * 0.5));
+                }
+            }
+        }
     }
 
     #[test]
     fn arrival_marker_precedes_the_feedback_curve_and_avoids_unrelated_paths() {
-        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40.);
+        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40., 0.);
         let mark = arrival_marker("loop", &wire.points, [], |p: &Vec2| *p);
         assert!(mark.distance(Vec2::new(60., 118.)) < 0.01);
         let crossing = [mark - Vec2::X * 40., mark + Vec2::X * 40.];
@@ -1751,19 +1753,18 @@ mod adapter_tests {
     #[test]
     fn tight_feedback_lanes_keep_marks_near_the_final_bend_at_half_zoom() {
         let routes = [40., 58., 76., 94.].map(|up| {
-            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 300. + up, 40., up);
-            let points = wire.points.iter().map(|p| *p * 0.5).collect::<Vec<_>>();
-            (points, Vec2::new(100. - up, 50. + up.max(56.)) * 0.5)
+            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 300. + up, 40., up, 0.);
+            (wire.points, Vec2::new(100. - up, 50. + up.max(56.)))
         });
         let keys = ["a", "b", "c", "d"];
         let mut marks = Vec::new();
         for (key, (route, bend)) in keys.into_iter().zip(&routes) {
             let paths = keys.into_iter().zip(routes.iter().map(|(p, _)| p.as_slice()));
-            let mark = arrival_marker(key, route, paths, |p| *p);
-            assert!(marks.iter().all(|&other| mark.distance(other) >= 16.), "{marks:?} {mark:?}");
+            let mark = arrival_marker_at_scale(key, route, paths, |p| *p, 0.5);
+            assert!(marks.iter().all(|&other| mark.distance(other) * 0.5 >= 15.99), "{marks:?} {mark:?}");
             marks.push(mark);
             assert!((mark.x - bend.x).abs() < 0.01, "{key} {mark:?}");
-            assert!((11.99..=48.01).contains(&(mark.y - bend.y)), "{key} {mark:?}");
+            assert!((11.99..=96.01).contains(&(mark.y - bend.y)), "{key} {mark:?}");
         }
     }
 
@@ -1825,7 +1826,7 @@ mod adapter_tests {
             let ups: Vec<f32> = (0..n).map(|i| 40. + 18. * i as f32).collect();
             let keys: Vec<String> = (0..n).map(|i| format!("w{i:02}")).collect();
             let routes: Vec<Vec<Vec2>> = ups.iter()
-                .map(|&up| return_route(Vec2::new(500. + up, 0.), Vec2::ZERO, 400. + up, 40., up).points)
+                .map(|&up| return_route(Vec2::new(500. + up, 0.), Vec2::ZERO, 400. + up, 40., up, 0.).points)
                 .collect();
             let (mut scale, mut prev) = (0.45_f32, None::<Vec<Vec2>>);
             while scale <= 6. {
@@ -1873,7 +1874,7 @@ mod adapter_tests {
         for (name, depths) in fans {
             // Each route with its lane's first and last mark positions.
             let routes: Vec<(Vec<Vec2>, Vec2, f32)> = ups.iter().zip(depths).map(|(&up, depth)| {
-                let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), depth, 40., up);
+                let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), depth, 40., up, 0.);
                 (wire.points, Vec2::new(100. - up, 50. + up.max(56.) + 12.), depth - 16. - 12.)
             }).collect();
             let plans: Vec<ArrivalMarkerPlan> = keys.iter().zip(&routes).map(|(&key, (route, _, _))| {
@@ -1938,7 +1939,7 @@ mod adapter_tests {
         // checks the search.
         let fan = |depths: [f32; 5], count: usize| -> Vec<(f32, f32)> {
             let routes: Vec<Vec<Vec2>> = ups.iter().zip(depths).take(count)
-                .map(|(&up, depth)| return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), depth, 40., up).points)
+                .map(|(&up, depth)| return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), depth, 40., up, 0.).points)
                 .collect();
             let plans: Vec<ArrivalMarkerPlan> = keys.iter().zip(&routes).map(|(&key, route)| {
                 ArrivalMarkerPlan::new(key, route, keys.into_iter().zip(routes.iter().map(Vec::as_slice)), |p| *p)
@@ -1971,7 +1972,7 @@ mod adapter_tests {
         let crossing = [Vec2::new(-19., -80.), Vec2::new(-19., 80.)];
         let mark = arrival_marker("a", &straight, [("b", crossing.as_slice())], |p| *p);
         assert!((35.0..=35.5).contains(&mark.length()), "{mark:?}");
-        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40.);
+        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40., 0.);
         let crossing = [Vec2::new(30., 119.), Vec2::new(90., 119.)];
         let mark = arrival_marker("a", &wire.points, [("b", crossing.as_slice())], |p| *p);
         assert!((135.0..=135.5).contains(&mark.y), "{mark:?}");
@@ -1979,7 +1980,7 @@ mod adapter_tests {
 
     #[test]
     fn distant_bends_and_long_shared_trunks_never_take_receipts_away_from_the_input() {
-        let wire = return_route(Vec2::new(800., 50.), Vec2::ZERO, 1500., 80., 400.);
+        let wire = return_route(Vec2::new(800., 50.), Vec2::ZERO, 1500., 80., 400., 0.);
         let straight = [Vec2::new(-2000., 0.), Vec2::ZERO];
         for path in [wire.points.as_slice(), straight.as_slice()] {
             let bundled = [("a", path); 30];
@@ -1998,7 +1999,7 @@ mod adapter_tests {
         let ups = [40., 58., 76., 94., 112., 130.];
         let keys = ["a", "b", "c", "d", "e", "f"];
         let routes = ups.map(|up| {
-            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 320. + up, 40., up);
+            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 320. + up, 40., up, 0.);
             let bend = Vec2::new(100. - up, 50. + up.max(56.));
             (wire.points, bend)
         });
@@ -2030,7 +2031,7 @@ mod adapter_tests {
         let ups = [40., 58., 76., 94., 112.];
         let keys = ["a", "b", "c", "d", "e"];
         let routes = ups.map(|up| {
-            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 360. + up, 40., up);
+            let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 360. + up, 40., up, 0.);
             let bend = Vec2::new(100. - up, 50. + up.max(56.));
             let bottom_y = 360. + up - 16.;
             (wire.points, bend, bottom_y)
@@ -2088,7 +2089,7 @@ mod adapter_tests {
 
     #[test]
     fn arrival_marker_at_scale_avoids_crossings_bounds_detours_and_avoids_rescanning() {
-        let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 340., 40., 40.);
+        let wire = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 340., 40., 40., 0.);
         let crossing = [Vec2::new(20., 118.), Vec2::new(90., 118.)];
         for scale in [0.5, 1.0, 4.6] {
             let mark = arrival_marker_at_scale("loop", &wire.points, [("c", crossing.as_slice())], |p| *p, scale);
@@ -2097,7 +2098,7 @@ mod adapter_tests {
         }
 
         // Distant bend & bundled trunks remain bounded within 144 sheet units at every zoom.
-        let distant = return_route(Vec2::new(800., 50.), Vec2::ZERO, 1500., 80., 400.);
+        let distant = return_route(Vec2::new(800., 50.), Vec2::ZERO, 1500., 80., 400., 0.);
         let bundled = [("a", distant.points.as_slice()); 30];
         for scale in [0.4, 1.0, 4.6, 0.0, -1.0, f32::NAN, f32::INFINITY] {
             let mark = arrival_marker_at_scale("z", &distant.points, bundled, |p| *p, scale);
@@ -2105,7 +2106,7 @@ mod adapter_tests {
         }
 
         // Single-pass scan on plan build; zero vertex conversions across zoom sweep.
-        let other = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 358., 40., 58.);
+        let other = return_route(Vec2::new(600., 50.), Vec2::new(100., 50.), 358., 40., 58., 0.);
         let conversions = std::cell::Cell::new(0usize);
         let plan = ArrivalMarkerPlan::new("a", &wire.points, [("b", other.points.as_slice())], |p| {
             conversions.set(conversions.get() + 1);
@@ -2208,7 +2209,7 @@ mod adapter_tests {
         assert!(mark_a.distance(mark_b) >= 16., "shared trunk marks collapsed: {mark_a:?} vs {mark_b:?}");
 
         // Perspective tilt slants the vertical return leg; marker stays on the rising run.
-        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40.);
+        let wire = return_route(Vec2::new(300., 50.), Vec2::new(100., 50.), 250., 40., 40., 0.);
         let rest_mark = arrival_marker("loop", &wire.points, [], |p| *p);
         let tilt = |p: Vec2| Vec2::new(p.x + (p.y - 50.) * 0.06, p.y);
         let tilted: Vec<Vec2> = wire.points.iter().copied().map(tilt).collect();
@@ -2231,7 +2232,7 @@ mod adapter_tests {
         let ups12: Vec<f32> = (0..n12).map(|i| 40. + 18. * i as f32).collect();
         let keys12: Vec<String> = (0..n12).map(|i| format!("w{i:02}")).collect();
         let routes12: Vec<Vec<Vec2>> = ups12.iter()
-            .map(|&up| return_route(Vec2::new(500. + up, 0.), Vec2::ZERO, 520. + up, 40., up).points)
+            .map(|&up| return_route(Vec2::new(500. + up, 0.), Vec2::ZERO, 520. + up, 40., up, 0.).points)
             .collect();
         let c1 = [Vec2::new(-280., 285.), Vec2::new(-234., 285.)];
         let c2 = [Vec2::new(-280., 325.), Vec2::new(-234., 325.)];
@@ -2260,7 +2261,7 @@ mod adapter_tests {
         let ups17: Vec<f32> = (0..n17).map(|i| 40. + 18. * i as f32).collect();
         let keys17: Vec<String> = (0..n17).map(|i| format!("f{i:02}")).collect();
         let routes17: Vec<Vec<Vec2>> = ups17.iter()
-            .map(|&up| return_route(Vec2::new(600. + up, 0.), Vec2::ZERO, 700. + up, 40., up).points)
+            .map(|&up| return_route(Vec2::new(600. + up, 0.), Vec2::ZERO, 700. + up, 40., up, 0.).points)
             .collect();
         let cross16 = [Vec2::new(-380., 340.), Vec2::new(-322., 340.)];
         let far = [Vec2::new(3000., 4000.), Vec2::new(3500., 4200.)];
@@ -2307,7 +2308,7 @@ mod adapter_tests {
 
         // Non-fan sibling ending at the same input (first.x > end.x, no rising run)
         // detouring past 320 units still counts as an obstacle for outer lanes.
-        let non_fan_sibling = [Vec2::new(600., 340.), Vec2::new(-380., 340.), Vec2::new(-380., 0.), Vec2::ZERO];
+        let non_fan_sibling = [Vec2::new(600., 340.), Vec2::new(-380., 340.), Vec2::new(-200., 0.), Vec2::ZERO];
         assert!(rising_lane(&non_fan_sibling, Vec2::ZERO).is_none());
         let mut with_sibling: Vec<(&str, &[Vec2])> = keys17.iter().map(String::as_str).zip(routes17.iter().map(Vec::as_slice)).collect();
         with_sibling.push(("detour", non_fan_sibling.as_slice()));
@@ -2334,7 +2335,7 @@ mod adapter_tests {
             Vec2::new(0.4, 0.5),
         ];
         let routes: Vec<Vec<Vec2>> = ups.iter().zip(offsets).map(|(&up, off)| {
-            return_route(Vec2::new(600., 50.), target + off, 380. + up, 40., up).points
+            return_route(Vec2::new(600., 50.), target + off, 380. + up, 40., up, 0.).points
         }).collect();
         let wires: Vec<(&str, &[Vec2])> = keys.into_iter().zip(routes.iter().map(Vec::as_slice)).collect();
         let reversed: Vec<(&str, &[Vec2])> = wires.iter().copied().rev().collect();
@@ -2371,8 +2372,8 @@ mod adapter_tests {
                 let gap = ma.distance(mb) * scale;
                 assert!(gap >= 15.5, "forward trunk delta {delta:?} collapsed at {scale}x: {gap}px ({ma:?} vs {mb:?})");
             }
-            let ra = return_route(Vec2::new(600., 50.), target, 340., 40., 40.).points;
-            let rb = return_route(Vec2::new(600., 50.), target + delta, 358., 40., 58.).points;
+            let ra = return_route(Vec2::new(600., 50.), target, 340., 40., 40., 0.).points;
+            let rb = return_route(Vec2::new(600., 50.), target + delta, 358., 40., 58., 0.).points;
             for scale in [0.45_f32, 1.0, 4.6] {
                 let ma = arrival_marker_at_scale("a", &ra, [("b", rb.as_slice())], |p| *p, scale);
                 let mb = arrival_marker_at_scale("b", &rb, [("a", ra.as_slice())], |p| *p, scale);
@@ -2390,8 +2391,8 @@ mod adapter_tests {
         let mb = arrival_marker("b", &pb, [("a", pa.as_slice())], |p| *p);
         assert!(ma.distance(Vec2::new(-18., 0.)) < 1e-4, "distinct port a shifted: {ma:?}");
         assert!(mb.distance(Vec2::new(-18., 28.)) < 1e-4, "distinct port b shifted: {mb:?}");
-        let distinct_a = return_route(Vec2::new(600., 50.), target, 340., 40., 40.).points;
-        let distinct_b = return_route(Vec2::new(600., 50.), target + Vec2::new(0., 28.), 358., 40., 58.).points;
+        let distinct_a = return_route(Vec2::new(600., 50.), target, 340., 40., 40., 0.).points;
+        let distinct_b = return_route(Vec2::new(600., 50.), target + Vec2::new(0., 28.), 358., 40., 58., 0.).points;
         let plan_a = ArrivalMarkerPlan::new("a", &distinct_a, [("b", distinct_b.as_slice())], |p| *p);
         let plan_b = ArrivalMarkerPlan::new("b", &distinct_b, [("a", distinct_a.as_slice())], |p| *p);
         assert!(matches!(&plan_a.placement, Placement::Rising { lanes, .. } if lanes.len() == 1), "distinct port a merged: {plan_a:?}");

@@ -58,7 +58,7 @@ impl Field {
 
     /// Selects what an input method replaces: `range` (UTF-16) when it
     /// names one, else the marked text, else the selection.
-    fn target(&mut self, range: Option<std::ops::Range<usize>>) {
+    pub(super) fn target(&mut self, range: Option<std::ops::Range<usize>>) {
         let marked = self.marked.take();
         if let Some(range) = range.map(|r| self.byte(r.start)..self.byte(r.end)).or(marked) {
             self.anchor = range.start;
@@ -207,10 +207,12 @@ impl Field {
                 }
             }
             2 => {
-                let chars: Vec<char> = self.text.chars().collect();
-                let column = self.text[..index].chars().count();
+                let first = self.text[..index].rfind('\n').map_or(0, |i| i + 1);
+                let line = self.text[first..].split('\n').next().unwrap_or_default();
+                let chars: Vec<char> = line.chars().collect();
+                let column = self.text[first..index].chars().count();
                 let (start, end) = text_words::word_range(&chars, column, text_words::DEFAULT_WORD_BOUNDARIES);
-                let byte = |column: usize| self.text.char_indices().nth(column).map_or(self.text.len(), |(b, _)| b);
+                let byte = |column: usize| first + line.char_indices().nth(column).map_or(line.len(), |(b, _)| b);
                 (self.anchor, self.caret) = (byte(start), byte(end));
             }
             _ => self.select_all(),
@@ -232,7 +234,7 @@ fn is_word(c: char) -> bool {
 
 /// LineEdit's undo stack: each edit saves the text and caret before it; a
 /// composition saves once, when it starts.
-#[derive(Default, Debug)]
+#[derive(Default, Clone, Debug)]
 pub(super) struct History {
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
@@ -245,6 +247,14 @@ impl History {
             self.undo.push((before.text.clone(), before.caret));
             self.redo.clear();
         }
+    }
+
+    /// Overwrites the saved texts in memory.
+    pub fn wipe(&mut self) {
+        for (text, _) in self.undo.iter_mut().chain(&mut self.redo) {
+            zeroize::Zeroize::zeroize(text);
+        }
+        *self = Self::default();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -282,6 +292,22 @@ pub(super) enum KeyEdit {
 /// words, and Control+A/E for line ends; elsewhere Control does clipboard
 /// and words. Undoable edits are recorded.
 pub(super) fn edit_key(field: &mut Field, history: &mut History, k: &gpui::Keystroke, mac: bool) -> KeyEdit {
+    match (caret_key(field, history, k, mac), typed(k)) {
+        (KeyEdit::Unhandled, Some(text)) => {
+            paste(field, history, text);
+            KeyEdit::Done
+        }
+        (result, _) => result,
+    }
+}
+
+/// The text a key types.
+pub(super) fn typed(k: &gpui::Keystroke) -> Option<&str> {
+    k.key_char.as_deref().filter(|_| !k.modifiers.platform && !k.modifiers.control)
+}
+
+/// [`edit_key`] without typing: `Unhandled` for a key that types.
+pub(super) fn caret_key(field: &mut Field, history: &mut History, k: &gpui::Keystroke, mac: bool) -> KeyEdit {
     let m = k.modifiers;
     let command = if mac { m.platform } else { m.control };
     let word = if mac { m.alt && !m.platform } else { m.control && !m.alt };
@@ -336,13 +362,7 @@ pub(super) fn edit_key(field: &mut Field, history: &mut History, k: &gpui::Keyst
             field.delete(key == "delete");
             KeyEdit::Done
         }
-        _ => match &k.key_char {
-            Some(text) if !m.platform && !m.control => {
-                field.insert(text);
-                KeyEdit::Done
-            }
-            _ => KeyEdit::Unhandled,
-        },
+        _ => return KeyEdit::Unhandled,
     };
     history.record(&before, field);
     result

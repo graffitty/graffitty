@@ -1,26 +1,19 @@
 use super::*;
+use graffitty_workspace_core::checkpoint_preview::Preview;
 use std::time::Duration;
 
 #[derive(Clone)]
 pub(super) struct Machine {
     pub(super) label: String,
-    hostname: String,
+    pub(super) hostname: String,
     pub(super) descriptor: PathBuf,
     pub(super) local: bool,
     pub(super) handle: Option<WindowHandle<Desktop>>,
-    generation: u64,
 }
 
 /// Mobile lists only remote servers; desktop also lists This Computer.
 fn listed(local: bool) -> bool {
     !(local && cfg!(any(target_os = "ios", target_os = "android")))
-}
-
-/// Keeps cached checkpoint history only while a lost window is actively
-/// retrying; hides it from menus until reconnected, and drops the cache once
-/// recovery stops or the window closes.
-fn retain_cache(server_lost: bool, reconnecting: bool, local: bool) -> bool {
-    server_lost && reconnecting && listed(local)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,15 +67,7 @@ impl Machine {
             descriptor: ui.connection.descriptor.clone(),
             local,
             handle: ui.host_window.downcast::<Desktop>(),
-            generation: ui.connection_generation,
         })
-    }
-
-    /// The window and connection a reply belongs to. A change means a
-    /// reconnect or another window, so earlier requests are stale.
-    pub(super) fn connection(&self) -> Option<(u64, u64)> {
-        self.handle
-            .map(|handle| (handle.window_id().as_u64(), self.generation))
     }
 
     /// The desktop on this server: the one its window shows, or one kept
@@ -92,25 +77,6 @@ impl Machine {
             .filter(|handle| handle.try_read(cx).is_some_and(|ui| ui.connection.descriptor == self.descriptor))
             .and_then(|handle| handle.entity(cx).ok())
             .or_else(|| background_servers::at(&self.descriptor, cx))
-    }
-
-    /// Servers of open windows temporarily retrying a lost connection. Their
-    /// cached history stays preserved in memory until reconnect succeeds,
-    /// recovery stops, or the window closes, while hidden from menus.
-    pub(super) fn waiting(cx: &App) -> Vec<PathBuf> {
-        cx.windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Desktop>()?.try_read(cx))
-            .chain(background_servers::all(cx))
-            .filter(|ui| {
-                retain_cache(
-                    ui.messages.server_lost(),
-                    ui.reconnecting,
-                    !ui.connection.client.is_remote(),
-                )
-            })
-            .map(|ui| ui.connection.descriptor.clone())
-            .collect()
     }
 
     pub(super) fn all(current: Option<&Desktop>, cx: &App) -> Vec<Self> {
@@ -140,7 +106,6 @@ impl Machine {
                 descriptor,
                 local: true,
                 handle: None,
-                generation: 0,
             });
         }
         machines.sort_by(|a, b| {
@@ -253,238 +218,19 @@ fn has_no_sessions(descriptor: &Path) -> bool {
 fn without_sessions(request: &Value) -> Result<Value> {
     match request["type"].as_str() {
         Some("checkpoint_info") => {
-            Ok(json!({"preview": {"windows": 0, "tabs": 0, "panes": 0, "agents": 0}}))
+            Ok(json!({"preview": Preview::default()}))
         }
         _ => anyhow::bail!("No terminal layout to save"),
     }
 }
 
-pub(super) struct SaveForm {
-    pub(super) machines: Vec<Machine>,
-    pub(super) selected: usize,
-    pub(super) expanded: bool,
-    pub(super) preview: Option<[u64; 4]>,
-    pub(super) message: Option<String>,
-}
-
-impl SaveForm {
-    fn select(&mut self, index: usize) -> Option<Machine> {
-        let machine = self.machines.get(index)?.clone();
-        self.selected = index;
-        self.expanded = false;
-        self.message = None;
-        self.preview = None;
-        Some(machine)
-    }
-}
-
-fn preview(value: &Value) -> Result<[u64; 4]> {
-    let count = |key: &str| {
-        value[key]
-            .as_u64()
-            .context("Could not count checkpoint items")
-    };
-    Ok([
-        count("windows")?,
-        count("tabs")?,
-        count("panes")?,
-        count("agents")?,
-    ])
-}
-
-impl Desktop {
-    pub(super) fn close_checkpoints(&mut self, cx: &mut Context<Self>) {
-        self.checkpoints.generation += 1;
-        self.checkpoints.menu = None;
-        self.checkpoints.window = None;
-        self.checkpoints.save = None;
-        cx.notify();
-    }
-
-    pub(crate) fn checkpoint_save(&mut self, cx: &mut Context<Self>) {
-        if is_busy() {
-            return;
-        }
-        let mut machines = Machine::all(Some(self), cx);
-        if machines.is_empty() {
-            return self.checkpoint_message("Session connection closed", cx);
-        }
-        for m in &mut machines {
-            if m.local {
-                m.label = self.label("This Computer");
-            }
-        }
-        self.checkpoint_list(SAVE, Vec::new(), cx);
-        self.checkpoints.save = Some(SaveForm {
-            machines,
-            selected: 0,
-            expanded: false,
-            preview: None,
-            message: None,
-        });
-        self.select_checkpoint_machine(0, cx);
-    }
-
-    pub(super) fn select_checkpoint_machine(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.checkpoints.busy {
-            return;
-        }
-        let Some(form) = self.checkpoints.save.as_mut() else {
-            return;
-        };
-        let Some(machine) = form.select(index) else {
-            return;
-        };
-        self.checkpoints.generation += 1;
-        let generation = self.checkpoints.generation;
-        cx.spawn(async move |ui, cx| {
-            let result = machine
-                .request(json!({"type":"checkpoint_info"}), cx)
-                .await
-                .and_then(|info| preview(&info["preview"]));
-            let _ = ui.update(cx, |ui, cx| {
-                if ui.checkpoints.generation != generation {
-                    return;
-                }
-                if let Some(form) = ui.checkpoints.save.as_mut() {
-                    match result {
-                        Ok(counts) => form.preview = Some(counts),
-                        Err(e) => {
-                            eprintln!("Checkpoint preview: {e}");
-                            form.message = Some("Could not count checkpoint items".into());
-                        }
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn submit_checkpoint(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.checkpoints.save.as_mut() else {
-            return;
-        };
-        if form.preview.is_none() && form.message.is_some() && !self.checkpoints.busy {
-            let index = form.selected;
-            return self.select_checkpoint_machine(index, cx);
-        }
-        if form.preview.is_none_or(|p| p[0] == 0) || !try_begin() {
-            return;
-        }
-        let machine = form.machines[form.selected].clone();
-        form.message = None;
-        form.expanded = false;
-        self.checkpoints.busy = true;
-        let generation = self.checkpoints.generation;
-        cx.spawn(async move |ui, cx| {
-            let shown = cx.update(|cx| shown_windows(&machine.descriptor, cx));
-            // The selected server captures and writes the checkpoint; this
-            // client only says how its windows were shown.
-            let result = machine
-                .request(json!({"type":"checkpoint_save","shown":shown}), cx)
-                .await
-                .map(|mut response| response["receipt"].take());
-            finish();
-            let _ = ui.update(cx, |ui, cx| {
-                ui.checkpoints.busy = false;
-                cx.notify();
-                if result.is_ok() {
-                    native::invalidate(cx);
-                }
-                let name = if machine.hostname.is_empty() || machine.label == machine.hostname {
-                    machine.label
-                } else {
-                    format!("{} ({})", machine.label, machine.hostname)
-                };
-                let (path, counts) = match &result {
-                    Ok(receipt) => (receipt["path"].as_str(), preview(receipt).ok()),
-                    Err(error) => {
-                        eprintln!("Checkpoint save: {error}");
-                        (None, None)
-                    }
-                };
-                let (title, body) = match path {
-                    Some(path) => ("Checkpoint saved", format!("{name}\n{path}")),
-                    None => ("Checkpoint save failed", name),
-                };
-                let label = ui.label(title);
-                if ui.checkpoints.generation == generation
-                    && let Some(form) = ui.checkpoints.save.as_mut()
-                {
-                    if let Some(counts) = counts {
-                        form.preview = Some(counts);
-                    }
-                    let message = if path.is_some() {
-                        format!("{label} · {body}")
-                    } else {
-                        title.into()
-                    };
-                    form.message = Some(message);
-                } else {
-                    let id = cx
-                        .default_global::<notifications::History>()
-                        .post(title, body);
-                    ui.deliver_notice(id, cx);
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        Duration, Machine, SaveForm, Value, json, local_attach_options, preview, request_timeout,
-        retain_cache, without_sessions,
-    };
+    use super::{Duration, Preview, Value, json, local_attach_options, request_timeout, without_sessions};
+    use graffitty_workspace_core::{checkpoint_choice::entries, checkpoint_preview::Counts};
 
-    #[test]
-    fn temporary_retry_retains_cache_while_stopped_or_connected_does_not() {
-        assert!(retain_cache(true, true, false));
-        assert!(!retain_cache(true, false, false));
-        assert!(!retain_cache(false, false, false));
-        assert!(!retain_cache(false, true, false));
-        let desktop = !cfg!(any(target_os = "ios", target_os = "android"));
-        assert_eq!(retain_cache(true, true, true), desktop);
-        assert!(!retain_cache(true, false, true));
-    }
-
-    #[test]
-    fn switching_machines_clears_the_receipt_and_old_counts_before_the_reply() {
-        let mut form = SaveForm {
-            machines: ["local", "remote"]
-                .into_iter()
-                .map(|name| Machine {
-                    label: name.into(),
-                    hostname: name.into(),
-                    descriptor: name.into(),
-                    local: name == "local",
-                    handle: None,
-                    generation: 0,
-                })
-                .collect(),
-            selected: 0,
-            expanded: true,
-            preview: Some([1, 2, 3, 4]),
-            message: Some("saved".into()),
-        };
-        assert_eq!(form.select(1).unwrap().label, "remote");
-        assert_eq!(form.selected, 1);
-        assert!(!form.expanded);
-        assert_eq!(form.preview, None);
-        assert_eq!(form.message, None);
-        assert!(form.select(99).is_none());
-        assert_eq!(form.selected, 1);
-        assert!(preview(&Value::Null).is_err());
-        assert!(preview(&json!({"windows": 1, "tabs": 2, "panes": 3})).is_err());
-        assert_eq!(
-            preview(&json!({"windows":2,"tabs":4,"panes":7,"agents":3})).unwrap(),
-            [2, 4, 7, 3]
-        );
+    fn preview(reply: &Value) -> Preview {
+        serde_json::from_value(reply["preview"].clone()).unwrap()
     }
 
     #[test]
@@ -495,9 +241,9 @@ mod tests {
         for key in ["new_session", "workspace_fallback", "spawn", "saved"] {
             assert!(!options.capabilities.contains_key(key), "{key}");
         }
-        // No sessions: Save shows zero counts and cannot save.
+        // No sessions: Save shows none and cannot save.
         let info = without_sessions(&json!({"type":"checkpoint_info"})).unwrap();
-        assert_eq!(preview(&info["preview"]).unwrap(), [0; 4]);
+        assert_eq!(preview(&info), Preview::default());
         let save = without_sessions(&json!({"type":"checkpoint_save","shown":[]}));
         assert_eq!(save.unwrap_err().to_string(), "No terminal layout to save");
         // Preview and save wait as long as the server's own CLI runs allow.
@@ -643,7 +389,7 @@ mod tests {
         // No sessions: the attach is refused, nothing is created.
         assert_eq!(sessions(), 0);
         let info = ask(json!({"type":"checkpoint_info"})).unwrap();
-        assert_eq!(preview(&info["preview"]).unwrap(), [0; 4]);
+        assert_eq!(preview(&info), Preview::default());
         let save = ask(json!({"type":"checkpoint_save","shown":[]}));
         assert_eq!(save.unwrap_err().to_string(), "No terminal layout to save");
         assert_eq!(
@@ -663,14 +409,22 @@ mod tests {
         drop(Connection::attach(&descriptor, &created).unwrap());
         assert_eq!(sessions(), 1, "the session outlives its frontend");
         let info = ask(json!({"type":"checkpoint_info"})).unwrap();
-        let counts = preview(&info["preview"]).unwrap();
-        assert!(counts[0] >= 1 && counts[2] >= 1, "{counts:?}");
+        let shown = preview(&info);
+        assert_eq!(shown.sessions.len(), 1, "{shown:?}");
+        let counts = shown.sessions[0].counts();
+        assert!(counts.tabs >= 1 && counts.panes >= 1, "{counts:?}");
         let reply = ask(json!({"type":"checkpoint_save","shown":[]})).unwrap();
         let receipt = &reply["receipt"];
         let path = receipt["path"].as_str().expect("receipt path");
         let saved = std::path::Path::new(path);
         assert!(saved.is_file(), "{path}");
-        assert_eq!(preview(receipt).unwrap(), counts);
+        let saved_counts = Counts {
+            sessions: receipt["windows"].as_u64().unwrap() as usize,
+            tabs: receipt["tabs"].as_u64().unwrap() as usize,
+            panes: receipt["panes"].as_u64().unwrap() as usize,
+            agents: receipt["agents"].as_u64().unwrap() as usize,
+        };
+        assert_eq!(saved_counts, counts);
         let history = ask(json!({"type":"checkpoint_info","history_only":true})).unwrap();
         let same_path = |listed: &str| {
             let listed = std::path::Path::new(listed);
@@ -681,11 +435,8 @@ mod tests {
                     .is_some_and(|(a, b)| a == b)
         };
         assert!(
-            history["manual"]
-                .as_array()
-                .is_some_and(|rows| rows
-                    .iter()
-                    .any(|row| row["path"].as_str().is_some_and(same_path))),
+            entries(&history["manual"])
+                .is_some_and(|rows| rows.iter().any(|row| same_path(&row.path))),
             "{history}"
         );
         assert_eq!(

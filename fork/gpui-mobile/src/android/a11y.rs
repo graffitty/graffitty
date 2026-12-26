@@ -30,6 +30,7 @@
 use accesskit_android::{jni as jni21, InjectingAdapter};
 use gpui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, Rect, TreeUpdate};
 use gpui::A11yCallbacks;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -216,6 +217,91 @@ pub(crate) fn install(callbacks: A11yCallbacks) -> Option<InjectingAdapter> {
             None
         }
     }
+}
+
+/// Graffitty's windows, back to front, on the one view they share. Each builds
+/// its own tree; Android sees the front one's.
+static WINDOWS: Mutex<Vec<(usize, A11yCallbacks)>> = Mutex::new(Vec::new());
+
+/// A client is connected, so a window opened now builds its tree at once.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// The adapter and the activity whose view it is on.
+    static ADAPTER: RefCell<Option<(InjectingAdapter, usize)>> = const { RefCell::new(None) };
+}
+
+/// Window `id` opened in front of the others.
+pub(crate) fn add_window(id: usize, callbacks: A11yCallbacks) {
+    {
+        // Held for both: a client may connect or leave on Android's thread.
+        let mut windows = lock(&WINDOWS);
+        if WANTED.load(Ordering::SeqCst) {
+            let _ = (callbacks.activation)();
+        }
+        windows.push((id, callbacks));
+    }
+    attach_windows();
+}
+
+/// Window `id` came to the front.
+pub(crate) fn raise_window(id: usize) {
+    let mut windows = lock(&WINDOWS);
+    if let Some(at) = windows.iter().position(|(window, _)| *window == id) {
+        let window = windows.remove(at);
+        windows.push(window);
+    }
+}
+
+pub(crate) fn remove_window(id: usize) {
+    lock(&WINDOWS).retain(|(window, _)| *window != id);
+}
+
+/// Puts the adapter on the activity's view; again after Android made another
+/// activity.
+pub(crate) fn attach_windows() {
+    let activity = super::jni::activity_as_ptr() as usize;
+    if activity == 0 || lock(&WINDOWS).is_empty() {
+        return;
+    }
+    ADAPTER.with_borrow_mut(|adapter| {
+        if adapter.as_ref().is_some_and(|(_, on)| *on == activity) {
+            return;
+        }
+        // The old one leaves its view before the new one installs.
+        drop(adapter.take());
+        *adapter = install(A11yCallbacks {
+            activation: Box::new(|| {
+                let windows = lock(&WINDOWS);
+                WANTED.store(true, Ordering::SeqCst);
+                windows.iter().map(|(_, window)| (window.activation)()).last().flatten()
+            }),
+            action: Box::new(|request| {
+                if let Some((_, front)) = lock(&WINDOWS).last() {
+                    (front.action)(request);
+                }
+            }),
+            deactivation: Box::new(|| {
+                let windows = lock(&WINDOWS);
+                WANTED.store(false, Ordering::SeqCst);
+                for (_, window) in windows.iter() {
+                    (window.deactivation)();
+                }
+            }),
+        })
+        .map(|adapter| (adapter, activity));
+    });
+}
+
+/// The front window's tree. The window has the view's origin and is `size` in
+/// physical pixels.
+pub(crate) fn update_front(update: TreeUpdate, size: (f64, f64)) {
+    set_root_size(size.0, size.1);
+    ADAPTER.with_borrow_mut(|adapter| {
+        if let Some((adapter, _)) = adapter {
+            adapter.update_if_active(|| with_root_bounds(update));
+        }
+    });
 }
 
 /// `toString()` of the pending Java exception, its cause and its suppressed

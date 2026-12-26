@@ -740,7 +740,6 @@ impl Desktop {
         let now = Some(std::time::Instant::now());
         match touch::menu_tap(self.touch.menu_expanded, groups.len(), full, x, self.menu_icons_scrolled()) {
             touch::MenuTap::Expand => {
-                checkpoints::native::invalidate(cx);
                 self.touch.set_menu_expanded(true, now);
             }
             touch::MenuTap::Collapse => {

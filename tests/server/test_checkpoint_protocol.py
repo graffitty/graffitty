@@ -104,10 +104,57 @@ class CheckpointProtocol(unittest.TestCase):
                         self.assertRefused(requests("checkpoint_restore", **args), "invalid_params")
                 info = requests.ok("checkpoint_info")
                 self.assertEqual((info["manual"], info["auto"]), ([], []))
-                self.assertGreater(info["preview"]["panes"], 0)
+                self.assertEqual(len(info["preview"]["sessions"]), 1)
+                self.assertGreater(len(info["preview"]["sessions"][0]["tabs"][0]["panes"]), 0)
+                for args in ({"name": "x" * 81}, {"name": "a\nb"}, {"name": 3}, {"sessions": []},
+                             {"sessions": ["$999"]}, {"sessions": [info["preview"]["sessions"][0]["id"]] * 2}):
+                    with self.subTest(save=str(args)[:60]):
+                        self.assertRefused(requests("checkpoint_save", shown=[], **args), "invalid_params")
+                self.assertEqual(history(requests), [])
                 # The connection still serves a valid save afterwards.
                 saved = requests.ok("checkpoint_save", shown=[])["receipt"]["path"]
                 self.assertEqual(history(requests), [saved])
+            finally:
+                requests.close()
+
+    def test_a_named_save_and_a_restore_hold_only_the_chosen_sessions(self):
+        with Owner(network=True) as owner:
+            requests = Requests(owner)
+            try:
+                kept = requests.ok("session_new", name="kept")
+                self.assertTrue(kept)
+                requests.ok("session_new", name="dropped")
+                preview = requests.ok("checkpoint_info")["preview"]
+                self.assertIsNone(preview["name"])
+                ids = {session["name"]: session["id"] for session in preview["sessions"]}
+                self.assertEqual(len(ids), 3, preview)
+                self.assertEqual(list(ids)[1:], ["kept", "dropped"], "Oldest first, as the session list")
+                first = next(id for name, id in ids.items() if name not in ("kept", "dropped"))
+
+                path = requests.ok("checkpoint_save", shown=[], name="  Before the upgrade ",
+                                   sessions=[ids["kept"], first])["receipt"]["path"]
+                entry = requests.ok("checkpoint_info", history_only=True)["manual"][0]
+                self.assertEqual((entry["path"], entry["name"], entry["windows"]), (path, "Before the upgrade", 2))
+                files = sorted(p.name for p in Path(path).parent.iterdir())
+                saved = requests.ok("checkpoint_preview", tag="manual", path=path)["preview"]
+                self.assertEqual(saved["name"], "Before the upgrade")
+                self.assertEqual({session["id"] for session in saved["sessions"]}, {ids["kept"], first})
+                by_id = {session["id"]: session for session in preview["sessions"]}
+                for session in saved["sessions"]:
+                    self.assertEqual(session, by_id[session["id"]], "The saved preview is the one shown before saving")
+                self.assertEqual(sorted(p.name for p in Path(path).parent.iterdir()), files, "A preview writes nothing")
+
+                self.assertRefused(requests("checkpoint_preview", tag="auto", path=path), "not_found")
+                self.assertRefused(requests("checkpoint_preview", tag="manual", path="/etc/passwd"), "not_found")
+                self.assertRefused(requests("checkpoint_restore", tag="manual", path=path, sessions=[ids["dropped"]]),
+                                   "invalid_params")
+                self.assertRefused(requests("checkpoint_restore", tag="manual", path=path, sessions=[]), "invalid_params")
+
+                document = requests.ok("checkpoint_restore", tag="manual", path=path, sessions=[ids["kept"]])["document"]
+                self.assertEqual([window["workspace"] for window in document["windows"]], [ids["kept"]])
+                index = [session["id"] for session in saved["sessions"]].index(ids["kept"])
+                self.assertEqual(document["source_windows"], [index])
+                self.assertEqual(sorted(p.name for p in Path(path).parent.iterdir()), files)
             finally:
                 requests.close()
 

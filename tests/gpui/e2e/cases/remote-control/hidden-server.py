@@ -83,11 +83,9 @@ def hidden(t, bravo):
     t.click("checkpoint-machine-choice-1")
     kept = lambda: [p for p in (t.home / "bravo").rglob("*.json") if "checkpoint" in str(p)]
     before = len(kept())
-    def saves():  # The button works once the dialog has counted what it saves.
-        t.click("save-checkpoint")
-        return len(kept()) > before
-    t.wait(saves, "Bravo's server saves it", 20)
-    t.click("dismiss-checkpoints")
+    t.wait(lambda: t.has("checkpoint-pane-0"), "It shows Bravo's session", 20)
+    t.click("save-checkpoint")
+    t.wait(lambda: len(kept()) > before, "Bravo's server saves it", 20)
     t.wait(lambda: all(w["desktop"] for w in t.windows()), "The dialog closes", quiet=True)
     t.window = None
 

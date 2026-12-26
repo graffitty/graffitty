@@ -2750,6 +2750,11 @@ impl Desktop {
                     .w(px(s.hit))
                     .h(px(height))
                     .cursor(CursorStyle::Crosshair)
+                    // Half of a port lies over its pane. A finger there draws
+                    // a wire instead of scrolling the terminal or page.
+                    .when(self.touch.enabled && editable, |socket| {
+                        socket.child(self.touch_control_surface())
+                    })
                     .when(!tip.is_empty(), |socket| {
                         socket.tooltip(move |_, cx| cx.new(|_| status::Hint(tip.clone())).into())
                     }),
@@ -5028,7 +5033,7 @@ mod tests {
     }
 
     #[test]
-    fn three_return_wires_into_one_input_keep_distinct_upward_approaches_in_cached_routes() {
+    fn three_return_wires_into_one_input_arrive_at_their_own_heights_in_cached_routes() {
         use super::wire_lanes::{ReturnLanePlan, Wire as LaneWire};
 
         let target = Vec2::new(550. - 6., 50. + 75.);
@@ -5050,7 +5055,7 @@ mod tests {
         let planned = plan.update(wires.clone()).to_vec();
         assert_eq!(plan.stats.cramped, 0);
 
-        let mut rising_xs = Vec::new();
+        let (mut rising_xs, mut arrivals) = (Vec::new(), Vec::new());
         for (wire, lane) in wires.iter().zip(planned) {
             let lane = lane.expect("return wire should receive a lane");
             let ends = [wire.source, wire.target];
@@ -5060,7 +5065,9 @@ mod tests {
             assert_eq!(*cached.points.last().unwrap(), wire.target);
             let n = cached.points.len();
             let approach = (cached.points[n - 1] - cached.points[n - 2]).normalize();
-            assert!(approach.y < -0.5, "{} approach should rise steeply: {approach:?}", wire.key);
+            // Lean in from the wire's own height: up from below, down from above.
+            assert!(approach.x > 0. && approach.y * f32::from(lane.arrival) <= 0., "{}: {approach:?}", wire.key);
+            arrivals.push(lane.arrival);
             let lane_x = wire.target.x - lane.up_clearance();
             assert!(
                 cached.points.iter().any(|p| (p.x - lane_x).abs() < 0.05 && p.y > wire.target.y),
@@ -5070,6 +5077,8 @@ mod tests {
             rising_xs.push(lane_x);
             assert!(cached.matches(ends, ends.map(|v| v + Vec2::splat(0.0001)), wire.bottom, lane));
         }
+        arrivals.sort();
+        assert_eq!(arrivals, [-12, 0, 12]);
         for i in 0..rising_xs.len() {
             for j in i + 1..rising_xs.len() {
                 assert!(
@@ -6826,15 +6835,13 @@ mod tests {
     /// On GPUI's production `FitMotion` + `CachedRoute` + `ReturnLanePlan` +
     /// `MarkerPlans` path: mid-zoom dock inset projection updates reuse cached
     /// routes (0 rebuilds), simultaneous zoom + server layout arrival rebuilds
-    /// each wire once (not twice), and the landing frame relaxes stretch to
-    /// identity with zero stale `old_area` coordinate residue.
+    /// each wire once (not twice), and the landing frame has zero stale `old_area` coordinate residue.
     #[test]
     fn fit_zoom_step_with_dock_or_layout_update_syncs_routes_once_and_lands_cleanly() {
         use super::{
             MarkerPlans, place_marker, prepare_automatic_wires, route_sheet_bounds, socket_sheet,
             wire_lanes::ReturnLanePlan,
         };
-        use crate::fit_reflow::{factor_at, stretch};
         use crate::framing::FitMotion;
         use std::{rc::Rc, time::Duration};
 
@@ -6950,8 +6957,7 @@ mod tests {
         let layout_b = [[260_f32, 96., 220., 160.], [700., 112., 220., 160.]];
 
         let mut motion = FitMotion::held(start, old_area);
-        motion.release(new_area);
-        let factor = motion.stretch().expect("aspect change produces stretch");
+        motion.release(new_area, |_| None);
         let began = motion.began();
 
         // Release frame (weight == 0): initial build once per wire.
@@ -6998,20 +7004,15 @@ mod tests {
         assert_eq!(built_mid, 0, "subsequent zoom-only frame must reuse cached routes");
         assert_eq!(lane_plan.builds, 2);
 
-        // Landing frame: stretch relaxes to [1, 1], projection snaps to target, 0 extra rebuilds,
+        // Landing frame: projection snaps to target, 0 extra rebuilds,
         // and projected sockets match resting Main View on new_area within < 0.01 px.
         for step in 13..=25u64 {
             motion.tick(began + Duration::from_millis(step * 16));
         }
         assert!(motion.finished());
         assert_eq!(motion.weight(), 1.0);
-        let landed_stretch = factor_at(factor, motion.weight());
-        assert_eq!(landed_stretch, [1.0, 1.0]);
         let landed_proj = motion.project(target_dock_shifted, centre);
         assert_eq!(landed_proj, target_dock_shifted);
-        let shown_main = [landed_proj.1, landed_proj.2, new_area[2] * landed_proj.0, new_area[3] * landed_proj.0];
-        let landed_scaling = stretch(FRAME, shown_main, landed_stretch);
-        assert_eq!(landed_scaling.source, landed_scaling.dest);
 
         let (d_landed, built_landed) =
             sync_frame(layout_b, new_area, landed_proj, &mut lane_plan, &mut cache, &mut plans, &mut rebuilds);

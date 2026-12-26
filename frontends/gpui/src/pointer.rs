@@ -147,6 +147,15 @@ fn left_click_opens_link(bindings: &[mouse_bindings::MouseBinding], mods: Modifi
     }
 }
 
+/// Whether `program` would read a link as part of a command. `&` or `;` in a
+/// link from another computer must not start a program on this one.
+fn is_shell(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(name, "cmd" | "powershell" | "pwsh" | "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "nu")
+        || [".bat", ".cmd", ".ps1"].iter().any(|kind| name.ends_with(kind))
+}
+
 fn open_hyperlink(ui: &mut Desktop, uri: &str, cx: &mut Context<Desktop>) {
     // `open_hyperlinks = false` stops direct activation;
     // the link menu still opens links explicitly.
@@ -163,14 +172,15 @@ fn open_hyperlink(ui: &mut Desktop, uri: &str, cx: &mut Context<Desktop>) {
     {
         return;
     }
-    // terminal_config: custom hyperlink_handler runs without a shell.
+    // terminal_config: custom hyperlink_handler runs without a shell, on this
+    // computer. A remote session's link got here only as a web address.
     let handler = ui
         .settings
         .settings
         .terminal
         .as_ref()
         .and_then(|t| t.hyperlink_handler.as_ref())
-        .filter(|h| !h.is_empty() && !ui.connection.client.is_remote());
+        .filter(|h| !h.is_empty() && (!ui.connection.client.is_remote() || !is_shell(&h[0])) && cfg!(not(any(target_os = "ios", target_os = "android"))));
     if let Some(cmd) = handler {
         let args = cmd.iter().skip(1).map(|a| a.replace("{url}", uri));
         if let Err(error) = std::process::Command::new(&cmd[0]).args(args).spawn() {
@@ -181,7 +191,7 @@ fn open_hyperlink(ui: &mut Desktop, uri: &str, cx: &mut Context<Desktop>) {
     }
 }
 
-fn accumulate_wheel(
+pub(super) fn accumulate_wheel(
     map: &mut BTreeMap<u64, (f32, std::time::Instant)>,
     id: u64,
     movement: f32,
@@ -1414,6 +1424,16 @@ mod capture_tests {
     fn capture(kind: CaptureKind) -> Capture {
         let surface = Surface { id: 7, origin: point(px(0.), px(0.)), scale: 1., cell: [8., 16.] };
         Capture { surface, button: MouseButton::Left, kind, at: point(px(4.), px(4.)) }
+    }
+
+    #[test]
+    fn a_shell_never_gets_a_remote_link() {
+        for shell in ["cmd", r"C:\Windows\System32\CMD.EXE", "/bin/sh", "pwsh", "open-link.bat"] {
+            assert!(super::is_shell(shell), "{shell}");
+        }
+        for program in ["open", "/usr/bin/firefox", "xdg-open", r"C:\Program Files\Browser\browser.exe"] {
+            assert!(!super::is_shell(program), "{program}");
+        }
     }
 
     #[test]

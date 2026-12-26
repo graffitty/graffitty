@@ -27,14 +27,14 @@ pane must not overwrite the recent preference. No existing shell restarts.
 
 Reset the focused pane with Command+0. Only that pane returns to the configured
 default; this explicit reset becomes the recent preference for subsequent panes.
-Change a pane again, then relaunch using the same isolated state directory. A
+Change a pane again, then restart the server with `gft server restart`. A
 fresh pane must start at the most recently selected size. Session save/restore
 must retain each saved pane's individual size rather than applying the recent
 preference to all restored panes. Restoring old panes does not change the recent
 preference for genuinely new panes.
 
 An empty/missing or invalid recent preference falls back to configuration. The
-recent preference is application state (`recent.conf`), not a rewrite of the
+recent preference is server state (`server.recent.json`), not a rewrite of the
 user's authored terminal configuration.
 
 ## Evidence and result

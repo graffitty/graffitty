@@ -6,13 +6,33 @@ terminal scrollback, or unsaved editor buffers.
 
 ## Save and restore
 
-On desktop, open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">)**:
+Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">)**:
 
-- **Save checkpoint** saves each session with at least one terminal on the selected server, including sessions without an open window. It records visible window positions and skips Chromium-only sessions. The file stays on that server.
-- **Resume manual checkpoint** restores the saved sessions in the background.
-- **Resume auto checkpoint** lists restorable automatic saves, including agent session starts and ends.
+- **Save checkpoint…** saves your sessions on the server you choose. The file stays on that server.
+- **Restore checkpoint…** brings saved sessions back in the background.
 
-In either resume menu, choose a connected machine, then choose a checkpoint. Each entry shows its age and the number of sessions, tabs, panes and agents. If the machine disconnects, reconnect before restoring. A remote restore starts shells without relaunching saved agents or nodes.
+Both open one dialog. **Save** and **Restore** at its top switch between them.
+
+1. With several servers connected, choose one.
+2. To restore, choose a checkpoint under **Manual** or **Auto**. Each shows its name, age and number of sessions, tabs, panes and agents.
+3. Clear the sessions you don't want. All are checked at first; **All sessions** checks or clears them together.
+4. To save, type a name if you want one.
+5. Select **Save** or **Restore**.
+
+The preview shows where each pane sits and which agent it runs, not a live picture.
+Select a session to see it, or a tab above the map. Drag or scroll to move the map,
+and pinch or **Ctrl/Cmd**+scroll to zoom. The corner button shows every pane again.
+
+| Key | Does |
+| --- | --- |
+| **Up** / **Down** | Move in the list |
+| **Space** | Check or clear the session |
+| **Left** / **Right** | Switch between Manual and Auto in the checkpoint list |
+| **Tab** | Go to the sessions, and back to the name or checkpoint list |
+| **Enter** | Save or restore |
+| **Escape** | Close |
+
+A save includes sessions without an open window and records where visible windows are. Sessions with only browser panes are skipped. **Auto** holds automatic saves, including those at agent session starts and ends. If a server disconnects, reconnect before restoring. A remote restore starts shells without relaunching saved agents or nodes.
 
 Restore keeps your current windows and selection unchanged. When it finishes, choose **Open session** in the notification to show the restored session in this window. The **Sessions** panel lists it too. If sessions from the same checkpoint are still open, Graffitty asks whether to open them or restore another copy. Sessions keep their explicit names when available. Unnamed sessions use automatic titles.
 
@@ -21,9 +41,9 @@ For an automatically named session, the checkpoint stores `session_name` as
 helps you identify the session in the file. Restore computes the title again
 from the restored working directories.
 
-The agent count shows how many panes have a saved conversation ID. A pane with an unresolved conversation opens as a shell.
+The agent count shows how many Claude, Codex, Pi and OpenCode panes have a saved conversation. A pane with an unresolved conversation opens as a shell.
 
-On mobile, the menus list only connected remote machines.
+On mobile, the dialog stacks the lists above the preview and lists only connected servers.
 
 From a Graffitty terminal:
 
@@ -32,6 +52,18 @@ gft checkpoint save
 gft checkpoint list
 gft checkpoint restore
 ```
+
+Name a checkpoint or choose its sessions. Repeat `--session` for each one, by name or ID:
+
+```sh
+gft checkpoint save --name "Before the upgrade" --session api --session docs
+gft checkpoint restore --preview
+gft checkpoint restore --session docs
+```
+
+`gft checkpoint list` shows each name. `restore --preview` prints the saved
+sessions, tabs and panes and restores nothing. Without `--session`, a save or
+restore includes every session. A name has at most 80 characters.
 
 CLI saves include the same terminal sessions on the selected local server. Restore uses the newest manual checkpoint by default. Run `gft session list` to see the restored sessions. Restore starts the local server if needed and leaves desktop windows alone.
 

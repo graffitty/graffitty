@@ -123,6 +123,7 @@ mise run gpui:e2e android-runtime --adb SERIAL
 | Type | `type("text")`, or `tap_key("a")` on the on-screen keyboard; `keyboard()` says if it shows |
 | Android keys | `key("HOME")`, `key("BACK")`, `key("CTRL_LEFT", "A")` |
 | A USB keyboard | `with t.usb_keyboard() as keys: keys.press("LEFTCTRL", "A")` |
+| A USB mouse | `with t.usb_mouse() as mouse: mouse.move("add-server"); mouse.click("right"); mouse.wheel(-1)` |
 | The display | `rotate(1)`, `capture()` (the app's part), `picture()` (all of it) |
 | The system | `shell("dumpsys", …)` and `adb(…)` from `phone` |
 | Stay at the server list | `SETUP = {"connect": False}`, then `t.sign_in()` |

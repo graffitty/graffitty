@@ -42,6 +42,8 @@ mod frame_view;
 mod framing;
 mod frontend;
 mod gpu_canvas;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod graphics_startup;
 mod graph;
 mod graphics;
 mod ime;
@@ -116,6 +118,7 @@ mod tab_transition;
 mod session_transition;
 mod tab_menu;
 mod terminal;
+mod text_box;
 #[cfg(retained_ink)]
 mod terminal_cache;
 mod terminal_fonts;
@@ -124,6 +127,7 @@ mod terminal_runs;
 mod terminal_bench;
 mod title;
 mod touch;
+mod touch_field;
 mod touch_selection;
 mod vault;
 mod video;
@@ -280,6 +284,7 @@ struct Desktop {
     session_tabs: BTreeMap<String, u64>,
     last_pane_by_tab: BTreeMap<u64, u64>,
     dictation: dictation::Dictation,
+    draft_touch: touch_field::DraftTouch,
     toasts: notifications::Toasts,
     touch: touch::Controls,
     direct_touch: direct_touch::DirectTouch,
@@ -618,6 +623,8 @@ struct Desktop {
     tab_motion: tab_motion::TabMotion,
     /// The survivor of a focused pane's close, revealed next frame.
     close_reveal: Option<(u64, pane_close::Origin)>,
+    /// The tab and view a new tile must leave as they are, applied next frame.
+    split_view: Option<(u64, (f32, f32, f32))>,
     attention: attention::Attention,
     wheel: framing::WheelZoom,
     magnet: framing::MainMagnet,
@@ -1009,13 +1016,7 @@ impl Desktop {
                             (self.state.layout.tabs.get(&tab), next.layout.tabs.get(&tab))
                         && added_main_tile(old, new)
                     {
-                        self.framing = Default::default();
-                        self.previous_framing = Default::default();
-                        self.navigation = Default::default();
-                        self.previous_navigation = Default::default();
-                        self.adaptive = Default::default();
-                        self.cancel_strip_motion();
-                        self.fit_motion = None;
+                        self.keep_view_through_split(tab);
                     }
                     if let Some((_, tab, id)) = self.regroup_focus
                         && next.layout.tabs.get(&tab).is_some_and(|layout| layout.window(&pane_id::address(id)).is_some())
@@ -2873,8 +2874,8 @@ impl Desktop {
             return Ok(());
         }
         if self.checkpoint_embedded() {
-            if action == input::KeyAction::Press {
-                self.checkpoint_key(k, cx);
+            if action != input::KeyAction::Release {
+                self.checkpoint_key(k, action == input::KeyAction::Repeat, cx);
                 let still_open = self.checkpoint_embedded();
                 palette::track_palette_close_key(&mut self.held, &k.key, still_open);
             }
@@ -3678,7 +3679,7 @@ struct DraggedTab {
 impl Render for DraggedTab {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // The strip already draws the lifted tab throughout the reorder band.
-        if self.carries_window || tab_preview::NATIVE
+        if self.carries_window || tab_preview::native()
             || (self.source_window == window.window_handle()
                 && tab_bar::in_reorder_band(window.mouse_position(), window.viewport_size(), self.tab_bar))
         {
@@ -3809,14 +3810,8 @@ impl Desktop {
                 cx.notify();
             }))
             .on_action(cx.listener(|ui, _: &rename::InputSettings, _, cx| { ui.input_settings(); cx.notify(); }))
-            .on_action(cx.listener(|ui, _: &checkpoints::Save, _, cx| ui.checkpoint_save(cx)))
-            .when(!self.checkpoints.busy && !checkpoints::is_busy(), |root| {
-                root.on_action(cx.listener(|ui, record: &checkpoints::RestoreRecord, _, cx| {
-                    ui.restore_record(record, cx);
-                }))
-            })
-            .on_action(cx.listener(|ui, _: &checkpoints::ManualHistory, _, cx| ui.checkpoint_history("manual",cx)))
-            .on_action(cx.listener(|ui, _: &checkpoints::AutoHistory, _, cx| ui.checkpoint_history("auto",cx)))
+            .on_action(cx.listener(|ui, _: &checkpoints::Save, _, cx| ui.open_checkpoints(checkpoints::Mode::Save, cx)))
+            .on_action(cx.listener(|ui, _: &checkpoints::Restore, _, cx| ui.open_checkpoints(checkpoints::Mode::Restore, cx)))
     }
 }
 
@@ -3826,11 +3821,12 @@ impl Render for Desktop {
         // strips, graph, panes and docks all show the same moment.
         let frame_time = std::time::Instant::now();
         if let Some(motion) = self.fit_motion.as_mut() {
-            motion.tick(frame_time);
+            motion.tick(if cfg!(feature = "e2e") { framing::fit_instant() } else { frame_time });
         }
         #[cfg(retained_ink)]
         terminal_cache::begin_frame();
         terminal_runs::begin_frame();
+        self.round_frame(window);
         self.prune_pane_headers();
         if self.messages.menu.is_some() {
             notifications::prune_menu(&mut self.messages, cx.try_global::<notifications::History>());
@@ -3868,7 +3864,7 @@ impl Render for Desktop {
             let blur = window_blur(config);
             window.set_background_appearance(background_appearance(self.pane_fill.a, blur, config, &self.backdrop));
             #[cfg(target_os = "macos")]
-            set_live_blur(window, config, blur && self.pane_fill.a < 1.);
+            set_live_blur(window, config, blur && (self.pane_fill.a < 1. || self.backdrop.translucent()));
             self.refresh_panel_backdrops(cx);
         }
         if std::mem::take(&mut self.sync_window) {
@@ -3887,6 +3883,7 @@ impl Render for Desktop {
         // Commit any finished dock capture frame before rebasing navigation or
         // projecting the sheet so zoomed-out views stay pinned across panel toggles.
         self.commit_dock_reservation(window);
+        self.apply_split_view(window);
         self.anchor_navigation_on_resize(window);
         // Before sync_main_size: a fit that reflows Main View claims its area this frame.
         self.begin_requested_fit(window, owner_window, cx);
@@ -4299,17 +4296,14 @@ impl Render for Desktop {
                 },
                 |old| old.projection,
             );
-            // Push/Pull blurs each already-scaled pane on Metal (`depth_blur_fill`);
-            // elsewhere it only zooms and fades, with no extra full-layer pass.
+            // Push/Pull blurs each already-scaled pane on Metal (`depth_blur_fill`)
+            // and the whole tab layer, without its graph, on wgpu.
             // Fly Away arrival blurs post-zoom in `session_transition::Zoomed`.
-            #[cfg(native_metal)]
             let blur_radius = if opacity.is_some() && self.effect_allows("camera.dof") {
                 depth_blur
             } else {
                 0.
             };
-            #[cfg(not(native_metal))]
-            let _ = depth_blur;
             // Push/Pull zooms every component live, as a manual zoom does.
             let zoom_ratio = ratio;
             let center = [
@@ -4872,23 +4866,9 @@ impl Render for Desktop {
                             cx.notify();
                             return;
                         }
-                        if let ScrollDelta::Pixels(d) = event.delta {
-                            let result = ui.precise_scroll(id, f64::from(f32::from(d.y)), event.touch_phase);
-                            ui.result(result, cx);
-                            cx.notify();
-                        } else if let (Some(m), ScrollDelta::Lines(d)) = (ui.mirrors.get_mut(&id), event.delta) {
-                            ui.scroll_gestures.remove(&id);
-                            let rows = if cfg!(target_os = "macos") && d.y != 0. {
-                                d.y.signum() * d.y.abs().max(1.) * 3.
-                            } else {
-                                d.y
-                            };
-
-                            m.scroll += rows * ui.scroll_multiplier as f32;
-                            let r = ui.refresh(id);
-                            ui.result(r, cx);
-                            cx.notify();
-                        }
+                        let result = ui.scroll_history(id, event);
+                        ui.result(result, cx);
+                        cx.notify();
                     }));
                 // A Cmd+B or fold slide that shrinks this grid, or grows it
                 // before its program repaints, keeps the content shown as it
@@ -5421,6 +5401,12 @@ impl Render for Desktop {
                 Some(alpha) => layer.opacity(alpha),
                 None => layer,
             };
+            #[cfg(not(native_metal))]
+            let layer = {
+                let blur = session_transition::ArrivalZoom { ratio: 1., opacity: 1., center: Some(center), blur: blur_radius };
+                let blurred = active_flight.is_none() && graffitty_scene_core::depth_blur::depth_blur_active(blur_radius);
+                session_transition::zoomed(blurred.then_some(blur), layer)
+            };
             match active_flight {
                 // Fly Away's arrival zooms and fades in as one image (TabDepthMotion);
                 // its graph zooms and fades with it, unblurred, over its blurred outlines
@@ -5884,9 +5870,10 @@ impl Render for Desktop {
             .when(self.touch.enabled || touch::DESKTOP_MENU || self.dictation.shown() || self.touch.status_mic_held(), |root| {
                 root.child(remote_swipe::slid(self.page_offset(), self.touch_layer(window, cx)))
             })
+            .children(self.tab_touch_label(window))
             .when(inline_history, |root| root.child(self.history_panel(cx)))
             .when_some(self.log_viewer(window, cx), |root, viewer| root.child(viewer))
-                .when_some(self.checkpoint_overlay(cx), |root, panel| root.child(panel))
+                .children(self.checkpoint_overlay())
                 .when_some(self.menu_overlay(window, cx), |root, menu| root.child(menu))
                 .when_some(self.browser_toolbar_menu_overlay(window, cx), |root, menu| root.child(menu))
                 .when(self.tab_menu.open, |root| {
@@ -6020,6 +6007,8 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     launch::ensure_macos_packaged_path();
     app_log::start();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    graphics_startup::enter();
     let args = launch::args();
     app_socket::remember_executable();
     // SharedWorkspace._ready: an invalid configuration ends the launch (2).
@@ -6057,6 +6046,10 @@ fn main() -> Result<()> {
         app_socket::Handover::Exit(code) => app_log::exit(code),
         app_socket::Handover::Alone(reason) => Some(reason),
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if !recording {
+        graphics_startup::choose();
+    }
     #[cfg(not(target_os = "windows"))]
     let startup = connect_startup_session(&args, isolated)?;
     // Later windows start from the configuration and apply their own flags.
@@ -6102,8 +6095,13 @@ fn main() -> Result<()> {
             }
         })
         .detach();
-        cx.on_app_quit(|_| {
+        cx.on_app_quit(|cx| {
+            for window in cx.windows() {
+                view_state::flush(window, cx);
+            }
             app_socket::release();
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            graphics_startup::closed();
             async {}
         })
         .detach();
@@ -6149,17 +6147,23 @@ fn main() -> Result<()> {
         framing::install_main_view_size(cx);
         language::register(choice.clone(), cx);
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        checkpoints::native::watch(cx);
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         power::start(cx);
         #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
         if args.iter().any(|arg| arg == "--bench-workspace") && launch::session_connection(&args).is_some() {
             cx.set_global(terminal_bench::WorkspaceTrial::default());
         }
         app_socket::set_primary_server(startup.connection.descriptor.clone());
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        let opening = graphics_startup::opening(&args);
         let handle = match startup.with_backdrop(backdrop::parse(&args)).open(settings, true, cx) {
             Ok(handle) => handle,
             Err(error) => {
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
+                {
+                    // The watcher must not inherit the CPU driver.
+                    drop(opening);
+                    graphics_startup::refused(&args);
+                }
                 let message = desktop_window_open_error(&error, cfg!(target_os = "windows"));
                 #[cfg(target_os = "windows")]
                 {
@@ -6175,6 +6179,12 @@ fn main() -> Result<()> {
                 }
             }
         };
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            drop(opening);
+            graphics_startup::opened();
+            let _ = handle.update(cx, |_, window, cx| Desktop::settle_graphics(window, cx));
+        }
         #[cfg(target_os = "macos")]
         {
             let (folder_tx, folder_rx) = async_channel::bounded::<()>(1);
@@ -6883,7 +6893,7 @@ fn open_desktop(
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, backdrop::Backdrop::default(), display, saved, main_work_window, None, None, cx)
+    desktop_window(connection, settings, backdrop::Backdrop::default(), display, saved, main_work_window, None, false, None, cx)
 }
 
 fn open_desktop_with_backdrop(
@@ -6895,7 +6905,7 @@ fn open_desktop_with_backdrop(
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, cli_backdrop, display, saved, main_work_window, None, None, cx)
+    desktop_window(connection, settings, cli_backdrop, display, saved, main_work_window, None, false, None, cx)
 }
 
 /// Checkpoints._present_window's frame: a restored session's window opens
@@ -6909,7 +6919,7 @@ fn open_restored_desktop_with_backdrop(
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, cli_backdrop, None, None, main_work_window, None, Some(saved_window), cx)
+    desktop_window(connection, settings, cli_backdrop, None, None, main_work_window, None, false, Some(saved_window), cx)
 }
 
 /// TerminalApplication.open_remote_server in place: `window` now presents
@@ -6920,7 +6930,18 @@ fn swap_desktop(
     settings: graffitty_client_config::config::Resolved,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, backdrop::Backdrop::default(), None, None, false, Some(window), None, cx)
+    desktop_window(connection, settings, backdrop::Backdrop::default(), None, None, false, Some(window), false, None, cx)
+}
+
+/// `connection` behind `window`, which keeps what it shows (`background_servers`).
+fn background_desktop(
+    window: WindowHandle<Desktop>,
+    connection: Connection,
+    settings: graffitty_client_config::config::Resolved,
+    cx: &mut App,
+) -> Result<Entity<Desktop>> {
+    desktop_window(connection, settings, backdrop::Backdrop::default(), None, None, false, Some(window), true, None, cx)?;
+    background_servers::entities(cx).pop().ok_or_else(|| anyhow::anyhow!("The server was not kept"))
 }
 
 /// A tab layer drawn from its departure (Push/Pull's leaving tab and the
@@ -7022,6 +7043,7 @@ fn desktop_window(
     saved: Option<placement::Saved>,
     main_work_window: bool,
     into: Option<WindowHandle<Desktop>>,
+    behind: bool,
     restored: Option<&Value>,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
@@ -7056,6 +7078,8 @@ fn desktop_window(
     {
         settings.settings.world.get_or_insert_default().path = Some(resolved.selection_path());
     }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    graffitty_client_config::rendering::apply_defaults(&mut settings.settings, graphics_startup::software());
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let power = power::initial_world(&settings.settings, cx);
     #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -7151,9 +7175,8 @@ fn desktop_window(
     // The checkpoint's frame wins over the display's saved placement bounds.
     let bounds = restored_frame.map_or(bounds, |frame| frame.window.get_bounds());
     let (frame_interval, inactive_frame_interval) = frame_limit::intervals(settings.settings.window.as_ref());
-    #[cfg(target_os = "macos")]
+    // The window of a dragged tab never takes the keyboard from its source.
     let carried = saved.as_ref().is_some_and(|placement| placement.carried);
-    #[cfg(target_os = "macos")]
     let show = !carried;
     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
     let show = show && !cx.has_global::<terminal_bench::WorkspaceTrial>();
@@ -7162,7 +7185,6 @@ fn desktop_window(
             app_id: Some(crate::DESKTOP_APP_ID.into()),
             #[cfg(target_os = "macos")]
             show,
-            #[cfg(target_os = "macos")]
             focus: show,
             #[cfg(target_os = "macos")]
             srgb_window: true,
@@ -7181,7 +7203,7 @@ fn desktop_window(
             ..Default::default()
         };
     #[cfg(target_os = "macos")]
-    let live_blur = (blur && pane_fill.a < 1.).then(|| settings.settings.window.clone());
+    let live_blur = (blur && (pane_fill.a < 1. || effective_backdrop.translucent())).then(|| settings.settings.window.clone());
     let swapped = into.is_some();
     let sync_ui_scale = window_ui_scale(settings.settings.window.as_ref())
         != window_ui_scale(world_settings.user_window(&settings.settings));
@@ -7541,7 +7563,8 @@ fn desktop_window(
                 #[cfg(target_os = "macos")]
                 framing::listen_for_sidecar(window, cx);
                 #[cfg(target_os = "macos")]
-                let pinch_monitor = framing::listen_for_pinch(window, cx);
+                // One per window: the server in front keeps it.
+                let pinch_monitor = (!behind).then(|| framing::listen_for_pinch(window, cx)).flatten();
                 #[cfg(not(target_os = "macos"))]
                 framing::listen_for_pinch(window, cx);
                 let focus = cx.focus_handle();
@@ -7611,6 +7634,7 @@ fn desktop_window(
                     started: std::time::Instant::now(),
                     composition: Default::default(),
                     dictation: Default::default(),
+                    draft_touch: Default::default(),
                     toasts: Default::default(),
                     touch,
                     direct_touch: Default::default(),
@@ -7880,6 +7904,7 @@ fn desktop_window(
                     inset_shift: [0.; 2],
                     pending_reveal: None,
                     close_reveal: None,
+                    split_view: None,
                     tab_motion: Default::default(),
                     attention: Default::default(),
                     wheel: Default::default(),
@@ -7918,6 +7943,10 @@ fn desktop_window(
                 desktop
     };
     let handle = match into {
+        Some(handle) if behind => {
+            background_servers::add(handle, build, cx)?;
+            return Ok(handle);
+        }
         Some(handle) => {
             background_servers::swap_root(handle, |window, cx| { window.replace_root(cx, build); }, cx)?;
             return Ok(handle);
@@ -8416,8 +8445,8 @@ fn workspace_media_ready(
     !server_lost && topology_ready && !workspace.is_empty() && !pending_workspace_requests
 }
 
-/// Floating windows also pass Window::in_main. Keep the user's camera
-/// when a new neighbour needs room to settle outside Main View.
+/// Whether a new tile takes room from the others. Floating windows also pass
+/// Window::in_main, but leave the tiles as they are.
 fn added_main_tile(
     old: &graffitty_workspace_core::tiling::TabLayout,
     new: &graffitty_workspace_core::tiling::TabLayout,
@@ -9084,7 +9113,7 @@ mod workspace_edit_tests {
     }
 
     #[test]
-    fn only_a_new_main_tile_reframes_overview() {
+    fn only_a_new_main_tile_takes_room_from_the_others() {
         use graffitty_workspace_core::tiling::{TabLayout, Window};
         let mut old = TabLayout { enabled: false, ..Default::default() };
         old.windows.push(Window::new("t1", [0., 0., 360., 240.]));

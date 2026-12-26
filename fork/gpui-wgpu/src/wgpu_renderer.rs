@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_family = "wasm"))]
 mod frame_retry;
+mod corner_mask;
 mod instances;
 mod direct_upload;
 mod linear_bridge;
@@ -680,6 +681,8 @@ struct WgpuRendererCore {
     /// (`DownlevelFlags::SURFACE_VIEW_FORMATS`: not GLES, not Vulkan without
     /// `VK_KHR_swapchain_mutable_format`, common on Android).
     surface_view_formats: bool,
+    /// Built with the first rounded frame.
+    corner_mask: Option<corner_mask::CornerMask>,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -756,6 +759,8 @@ pub struct WgpuRenderer {
     /// Graffitty: the platform's text gamma and contrast, reapplied after
     /// device recovery rebuilds `RenderingParameters`.
     text_contrast: Option<TextContrast>,
+    /// Graffitty: the window's corner radius in device pixels, 0 for square.
+    corner_radius: f32,
 }
 
 impl WgpuRenderer {
@@ -815,6 +820,7 @@ impl WgpuRenderer {
         let surface = unsafe {
             instance
                 .create_surface_unsafe(target)
+                .inspect_err(|_| crate::wgpu_context::mark_renderer_failed())
                 .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
         };
 
@@ -873,6 +879,7 @@ impl WgpuRenderer {
             compositor_gpu,
             atlas,
         )
+        .inspect_err(|_| crate::wgpu_context::mark_renderer_failed())
     }
 
     #[cfg(target_family = "wasm")]
@@ -1100,6 +1107,7 @@ impl WgpuRenderer {
             surface_copies: None,
             surface_linear: None,
             text_contrast: None,
+            corner_radius: 0.,
         }
     }
 }
@@ -1976,6 +1984,11 @@ impl WgpuRenderer {
         }
     }
 
+    /// Graffitty: rounds the window's corners, in device pixels.
+    pub fn set_corner_radius(&mut self, radius: f32) {
+        self.corner_radius = radius;
+    }
+
     pub fn update_transparency(&mut self, transparent: bool) {
         self.transparent = transparent;
         let new_alpha_mode = if transparent {
@@ -2249,6 +2262,9 @@ impl WgpuRenderer {
             return false;
         }
 
+        if self.corner_radius > 0. {
+            core.mask_corners(&frame.texture, self.corner_radius);
+        }
         let present = Clock::start();
         core.resources.queue.present(frame);
         present.stop(Profile::PresentNanos);
@@ -2450,6 +2466,7 @@ impl WgpuRendererCore {
             frame_steps: Vec::new(),
             group: GroupScratch::default(),
             surface_view_formats,
+            corner_mask: None,
         }
     }
 
@@ -4108,6 +4125,7 @@ impl WgpuRenderer {
         let is_bgr = self.is_bgr;
         let content_origin = self.content_origin;
         let text_contrast = self.text_contrast;
+        let corner_radius = self.corner_radius;
         let recovered = Self::new_internal(
             Some(gpu_context.clone()),
             context,
@@ -4122,6 +4140,7 @@ impl WgpuRenderer {
         self.set_subpixel_layout(is_bgr);
         self.set_content_origin(content_origin);
         self.apply_text_contrast(text_contrast);
+        self.set_corner_radius(corner_radius);
 
         log::info!("GPU recovery complete");
         Ok(())
