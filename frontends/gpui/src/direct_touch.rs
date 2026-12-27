@@ -51,6 +51,14 @@ pub(crate) struct DirectTouch {
     pub(crate) yield_surfaces: Rc<RefCell<Vec<Hitbox>>>,
     /// The pane the last workspace gesture started on (MobilePointer.scroll_target).
     scroll_target: Option<String>,
+    /// Where the first finger landed, and the point of each pane under it
+    /// ([`Desktop::pane_grab`]). Its press comes up to `PINCH_GRACE_MS` later,
+    /// when the view or the panes may have moved.
+    grab: Option<(Point<Pixels>, Vec<(String, [f32; 2])>)>,
+    /// The first finger is down on a pane's title or a divider. Taking Main
+    /// View's size then would lay the panes out anew and pull what it holds
+    /// from under it, so the claim waits for the lift: whether one is due.
+    held_claim: Option<bool>,
     /// A synthesized left press is down.
     left: Option<Point<Pixels>>,
     /// A scroll gesture (finger drag or coasting fling) is still open until `ScrollStage::Ended`.
@@ -67,6 +75,23 @@ pub(crate) struct DirectTouch {
 }
 
 impl DirectTouch {
+    /// Whether a claim on Main View's size waits for the finger to lift.
+    pub(crate) fn holds_claim(&mut self) -> bool {
+        self.held_claim.as_mut().map(|due| *due = true).is_some()
+    }
+
+    /// Whether `at` is on a pane's title or a divider, off their buttons.
+    fn on_handle(&self, at: Point<Pixels>) -> bool {
+        let contains = |b: &Bounds<Pixels>| b.contains(&at);
+        self.geometry_surfaces.borrow().iter().any(contains) && !self.control_surfaces.borrow().iter().any(contains)
+    }
+
+    /// The point of pane `key` the finger pressing at `at` landed on.
+    pub(crate) fn grabbed(&self, key: &str, at: Point<Pixels>) -> Option<[f32; 2]> {
+        let (landed, panes) = self.grab.as_ref()?;
+        (is_synthesizing() && *landed == at).then(|| panes.iter().find(|(pane, _)| pane == key).map(|(_, grab)| *grab))?
+    }
+
     fn now(&mut self) -> i64 {
         self.epoch.get_or_insert_with(Instant::now).elapsed().as_millis() as i64
     }
@@ -285,6 +310,10 @@ impl Desktop {
         let mut zone = Zone::Workspace;
         let contact = match e.phase {
             TouchPhase::Started => {
+                // A second finger ends the hold: a pinch claims at once.
+                let first = self.direct_touch.arena.gesture.fingers().is_empty();
+                self.direct_touch.held_claim = (first && over
+                    && self.unproject_wall_hit(e.position).is_some_and(|at| self.direct_touch.on_handle(at))).then_some(false);
                 self.note_main_activity(true, cx);
                 if self.has_active_dock_touch(e.id) {
                     self.cancel_dock_drag(cx);
@@ -298,6 +327,9 @@ impl Desktop {
                     self.touch_selection.workspace_touched();
                 }
                 if zone == Zone::Workspace && self.direct_touch.arena.gesture.fingers().is_empty() {
+                    let panes = self.pane_rects.keys()
+                        .filter_map(|key| Some((key.clone(), self.pane_grab(key, e.position, window)?))).collect();
+                    self.direct_touch.grab = Some((e.position, panes));
                     self.direct_touch.moved_view = false;
                     // Momentum builds only within one pane: a touch on the
                     // flinging pane brakes it, one anywhere else stops it.
@@ -378,6 +410,10 @@ impl Desktop {
             self.touch_actions(ended, e.modifiers, window, cx);
         }
         self.touch_actions(routed.actions, e.modifiers, window, cx);
+        // After the drop, which was aimed at the panes as they were.
+        if self.direct_touch.arena.gesture.fingers().is_empty() && self.direct_touch.held_claim.take() == Some(true) {
+            self.note_main_activity(true, cx);
+        }
         if routed.workspace && e.phase == TouchPhase::Started {
             let ended = self.direct_touch.flush_braked_fling(now);
             self.touch_actions(ended, e.modifiers, window, cx);
@@ -405,6 +441,7 @@ impl Desktop {
     pub(super) fn cancel_direct_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browser_presentation_touch_cancel(cx);
         self.direct_touch.stalled = false;
+        self.direct_touch.held_claim = None;
         let actions = self.direct_touch.arena.cancel();
         self.touch_actions(actions, Modifiers::default(), window, cx);
         self.direct_touch.scroll_open = false;
@@ -622,6 +659,16 @@ mod tests {
 
     /// Zoomed out, a pane-header button covers terminal rows. A tap there
     /// stays a tap, so finger drift cannot turn it into a terminal scroll.
+    #[test]
+    fn a_held_title_puts_off_the_main_view_claim_until_the_lift() {
+        let mut touch = super::DirectTouch::default();
+        assert!(!touch.holds_claim(), "nothing held: input claims at once");
+        touch.held_claim = Some(false);
+        assert!(touch.holds_claim());
+        assert_eq!(touch.held_claim.take(), Some(true), "the lift owes the claim");
+        assert!(!touch.holds_claim());
+    }
+
     #[test]
     fn header_button_over_terminal_rows_never_drag_scrolls() {
         let touch = super::DirectTouch::default();

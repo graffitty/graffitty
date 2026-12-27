@@ -101,6 +101,15 @@ along both axes at small and large scales.
   a sidebar stops at once, and coming back starts a fresh dwell. A frame stall
   or a backgrounded window never jumps the view. Panning stops at the layout
   limit.
+- The point of the title you grabbed stays under the finger for the whole drag,
+  and the pane lands where it is shown. Check:
+  - a narrow pane, all the way to both screen edges;
+  - a press while the view still glides (right after a tap or Overview);
+  - a pane that typing has just enlarged;
+  - a pane carried into another tab.
+- Show the same tab on a computer and a phone, and use the computer. After three
+  quiet seconds, let the phone's first touch drag a title. The panes keep their
+  places until the lift. The pane drops, then Main View takes the phone's size.
 - In Main View on Android and iOS, open a scratch shell at an idle prompt.
   Drag the inside edge of each sidebar slowly, pause, reverse and lift.
   The pane border follows the sidebar on every frame, including while

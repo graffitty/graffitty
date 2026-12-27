@@ -284,6 +284,25 @@ pub fn reachable_x(x: f32, width: f32, controls: f32, left: f32, right: f32) -> 
     x.clamp(low, low.max(right - grab))
 }
 
+/// A held pane's x: the point the pointer grabbed stays under it, up to the
+/// visible edges. No header controls are reserved, so a narrow pane follows
+/// all the way too.
+pub fn held_x(x: f32, pointer: f32, left: f32, right: f32) -> f32 {
+    x + pointer.clamp(left, right.max(left)) - pointer
+}
+
+/// The corner of a pane held `grab` from it, with the pointer at `pointer`.
+pub fn held_corner(pointer: [f32; 2], grab: [f32; 2]) -> [f32; 2] {
+    [pointer[0] - grab[0], pointer[1] - grab[1]]
+}
+
+/// Where a pane was grabbed, when a press at `press` found it drawn at
+/// `shown`, magnified by `factor` (typing zoom): the offset from the
+/// pane's corner once it is back at its own size.
+pub fn grab_offset(shown: [f32; 2], factor: f32, press: [f32; 2]) -> [f32; 2] {
+    [0, 1].map(|i| (press[i] - shown[i]) / factor.max(f32::EPSILON))
+}
+
 /// Free panes can settle anywhere in Overview. Explicit drag bounds still
 /// constrain the handle even when the view extends beyond Main.
 pub fn constrain_floating(mut rect: Rect, area: Rect, overview: bool, controls: f32) -> Rect {
@@ -438,6 +457,21 @@ mod tests {
         );
         assert_eq!(constrain_floating(pane, area, true, 200.), pane);
         assert_eq!(reachable_x(-900., 600., 120., 20., 800.), -380.);
+    }
+
+    #[test]
+    fn a_held_pane_stays_under_the_pointer_up_to_the_visible_edges() {
+        // A 170-wide pane grabbed 68 in, on a phone 363 wide from 48.
+        assert_eq!(held_x(62. - 68., 62., 48., 411.), -6.);
+        // Past an edge the grabbed point waits on it.
+        assert_eq!(held_x(20. - 68., 20., 48., 411.), 48. - 68.);
+        assert_eq!(held_x(500. - 68., 500., 48., 411.), 411. - 68.);
+    }
+
+    #[test]
+    fn a_grab_on_a_magnified_pane_is_measured_at_its_own_size() {
+        assert_eq!(grab_offset([10., 20.], 1., [40., 30.]), [30., 10.]);
+        assert_eq!(grab_offset([10., 20.], 2., [40., 30.]), [15., 5.]);
     }
 
     #[test]

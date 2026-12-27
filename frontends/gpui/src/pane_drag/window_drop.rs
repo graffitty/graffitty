@@ -590,7 +590,7 @@ fn build_live_pane_hint(
             ];
             if !hand {
                 if let Some((start, end)) = ui.visible_canvas_bounds(w, 0.) {
-                    anchor_rect[0] = reachable_x(anchor_rect[0], anchor_rect[2], start[0], end[0]);
+                    anchor_rect[0] = graffitty_scene_core::pane_physics::held_x(anchor_rect[0], point[0], start[0], end[0]);
                     let max_y = (end[1] - pane_header::HEIGHT).max(start[1]);
                     anchor_rect[1] = anchor_rect[1].clamp(start[1], max_y);
                 }
@@ -823,9 +823,7 @@ impl Desktop {
             let label = if keys.len() > 1 { self.pane_drag_title(&key) } else { self.label("Move here") };
             let drag = self.geometry.as_ref()?;
             let orig = drag.layout.clone().arrange(drag.area);
-            let anchor_orig = orig.get(&key).copied().unwrap_or([0., 0., extent[0], extent[1]]);
-            let grab = drag.laid_origin(drag.moves_floating());
-            let grab_offset = [grab[0] - anchor_orig[0], grab[1] - anchor_orig[1]];
+            let grab_offset = drag.grab;
             let incoming_windows: Vec<_> = keys
                 .iter()
                 .filter_map(|k| drag.layout.window(k).cloned())

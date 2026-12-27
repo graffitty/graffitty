@@ -142,6 +142,8 @@ impl Desktop {
     }
 
     fn sample_pane(&self, id: u64, key: &str, rect: [f32; 4], area: [f32; 4]) -> ([f32; 4], f32) {
+        // A held pane follows the pointer alone, at its own size.
+        if self.geometry.as_ref().is_some_and(|drag| drag.has_moved() && drag.moving_pane() == Some(id)) { return (rect, 1.); }
         let rect = self.shared_move_rect(key, rect);
         if self.expansion.raised() == Some(id) || !self.typing_pane.animating(id) { return (rect, 1.); }
         let bounds = self.tab.and_then(|tab| self.state.layout.tabs.get(&tab))
@@ -167,6 +169,11 @@ impl Desktop {
     /// plan on it; the drawn wires then map through the slide.
     pub(crate) fn laid_out_pane_rect(&self, key: &str, rect: [f32; 4], area: [f32; 4]) -> [f32; 4] {
         self.posed(key, rect, area).0
+    }
+
+    /// [`Self::laid_out_pane_rect`] with its content's magnification.
+    pub(crate) fn laid_out_pane_pose(&self, key: &str, rect: [f32; 4], area: [f32; 4]) -> ([f32; 4], f32) {
+        self.posed(key, rect, area)
     }
 
     fn posed(&self, key: &str, rect: [f32; 4], area: [f32; 4]) -> ([f32; 4], f32) {
