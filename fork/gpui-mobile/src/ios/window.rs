@@ -872,6 +872,13 @@ fn register_text_input_view_class() -> &'static AnyClass {
     class!(GPUITextInputView)
 }
 
+/// `-[UITouch type]`. `type` is a Rust keyword, and `msg_send![touch, r#type]`
+/// asks for a method named `r#type`: UIKit then ends the app on every touch.
+fn touch_kind(touch: *mut AnyObject) -> isize {
+    use objc2::runtime::MessageReceiver;
+    unsafe { touch.send_message(Sel::register(c"type"), ()) }
+}
+
 /// Handle touch events from the GPUIMetalView
 fn handle_touches(view: *mut AnyObject, touches: *mut AnyObject, event: *mut AnyObject) {
     unsafe {
@@ -1888,7 +1895,7 @@ impl IosWindow {
     pub fn handle_touch(&self, touch: *mut AnyObject, event: *mut AnyObject) {
         let position = touch_location_in_view(touch, self.view);
         // UITouchTypeIndirectPointer: a mouse or trackpad button.
-        let kind: isize = unsafe { msg_send![touch, r#type] };
+        let kind = touch_kind(touch);
         if kind == 3 {
             return self.handle_pointer(touch_phase(touch), position, event);
         }

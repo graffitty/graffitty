@@ -832,7 +832,8 @@ phone fits only that tab to the phone; other tabs keep their areas and the deskt
 letterboxes it. Input on the desktop takes it back. While someone keeps typing,
 clicking or scrolling on the owning client, input on the other client keeps the
 owner's area and the owner's terminal grids do not change; three seconds after
-that input stops, the next input takes it. While the claim is pending, the
+that input stops, the next input takes it. A finger that lands on a pane's title
+or a divider takes it only when it lifts, so nothing moves from under it. While the claim is pending, the
 pane frame stays at the current owner’s size. After the desktop takes over,
 a late resize from the hidden phone must leave both the frame and the PTY
 at the desktop dimensions. Repeat with both clients at the same size. A tap or

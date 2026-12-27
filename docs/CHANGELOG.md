@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.21] - 2026-12-27
+### :bug: Bug Fixes
+- **ios**: fix crash on touch ([#24](https://github.com/graffitty/graffitty/pull/24)).
+- **touch**: keep a dragged pane under your finger, and drop it where it is shown. It could move at a distance from the finger when the view or the pane size changed as you touched it.
+- **touch**: drag a narrow pane all the way to the edge of a phone screen.
+- **touch**: keep the panes in place while you hold a title or a divider. Main View takes the phone's size when you let go.
+
 ## [v0.0.20] - 2026-12-27
 ### :boom: BREAKING CHANGES
 - **config**: the `Checkpoints` action replaces `SaveCheckpoint`. Rename it in `[bindings]` and `[[menu.items]]`.

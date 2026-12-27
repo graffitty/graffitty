@@ -221,6 +221,9 @@ pub struct Drag {
     sheet_origin: [f32; 2],
     /// [`LaidOffset`] at the press: nonzero when it came mid-slide.
     press_laid: LaidOffset,
+    /// The point of the moving pane under the pointer, from the pane's corner
+    /// at its own size ([`Desktop::pane_grab`]). It stays there for the whole drag.
+    grab: [f32; 2],
     layout: TabLayout,
     area: Rect,
     physics: PanePhysics,
@@ -285,12 +288,6 @@ fn header_moved(origin: Point<Pixels>, pos: Point<Pixels>, scale: f32) -> bool {
 
 fn pane_window_target(outside: bool, shift_on_canvas: bool, touch: bool, monitor: bool) -> bool {
     (outside || shift_on_canvas) && !touch && !monitor
-}
-
-/// WorkspaceView.reachable_rect's x: the header's grab handle (the header
-/// minus its controls) keeps GRAB_EXTENT inside `[left, right]`.
-fn reachable_x(x: f32, width: f32, left: f32, right: f32) -> f32 {
-    pane_physics::reachable_x(x, width, pane_physics::DEFAULT_CONTROLS, left, right)
 }
 
 pub(super) fn rect_has_point(area: Rect, point: [f32; 2]) -> bool {
@@ -552,11 +549,6 @@ impl Drag {
         }
     }
 
-    /// The press as laid out, on a floating window or among the tiles.
-    fn laid_origin(&self, floating: bool) -> [f32; 2] {
-        offset_by(self.sheet_origin, self.press_laid.get(floating))
-    }
-
     /// The handle's move in layout coordinates: the pointer's move on the
     /// sheet, `raw`, plus how the slide's offset changed since the press,
     /// with `now` the [`LaidOffset`] under the pointer.
@@ -566,6 +558,18 @@ impl Drag {
 }
 
 impl Desktop {
+    /// The point of pane `key` under `at`, from its corner at its own size,
+    /// as this frame draws it: mid-slide, moving or enlarged by typing.
+    pub(crate) fn pane_grab(&self, key: &str, at: Point<Pixels>, win: &Window) -> Option<[f32; 2]> {
+        let tab = self.tab?;
+        let layout = self.state.layout.tabs.get(&tab)?;
+        let floating = !(layout.enabled && layout.window(key).is_some_and(|w| w.in_main()));
+        let shown = self.canvas_point(at, win)?;
+        let press = offset_by(shown, self.laid_offset(shown).get(floating));
+        let ([x, y, ..], factor) = self.laid_out_pane_pose(key, *self.pane_rects.get(key)?, self.tab_area(tab)?);
+        Some(pane_physics::grab_offset([x, y], factor, press))
+    }
+
     /// This frame's tile map for the live tab (`tile_slide`), if any. A pan,
     /// zoom or pane move that took the slide over (`take_over_dock_slide`)
     /// shows the tiles as laid out from the next frame on, so none then.
@@ -1406,6 +1410,12 @@ impl Desktop {
             }
             _ => false,
         };
+        let grab = match &handle {
+            // A finger's press arrives late (`DirectTouch::grab`).
+            Handle::Position(key) => self.direct_touch.grabbed(key, origin)
+                .or_else(|| self.pane_grab(key, origin, win)).unwrap_or_default(),
+            _ => [0.; 2],
+        };
         let carried_keys = match &handle {
             Handle::Position(key) => self.source_transfer_keys(layout, key),
             _ => Vec::new(),
@@ -1437,6 +1447,7 @@ impl Desktop {
             origin,
             sheet_origin,
             press_laid,
+            grab,
             scale,
             layout: layout.clone(),
             area,
@@ -1920,8 +1931,8 @@ impl Desktop {
             self.cancel_geometry();
             return Ok(());
         }
-        let grab = drag.laid_origin(drag.moves_floating());
-        let delta = [point[0] - grab[0], point[1] - grab[1]];
+        let held = orig[&key];
+        let delta = [point[0] - drag.grab[0] - held[0], point[1] - drag.grab[1] - held[1]];
         let mut rectangles = BTreeMap::new();
         let mut incoming_windows = Vec::new();
         for k in &keys {
@@ -2076,6 +2087,14 @@ impl Desktop {
         if !drag.changed && matches!(drag.handle, Handle::Position(_)) {
             self.anchor_drag_view(win, drag.area);
         }
+        // Another device can take Main View's size during the drag.
+        if let Some(area) = self.tab.and_then(|tab| self.tab_area(tab))
+            && let Some(drag) = &mut self.geometry
+            && matches!(drag.handle, Handle::Position(_)) && drag.area != area
+        {
+            drag.area = area;
+            self.pane_rects = drag.layout.clone().arrange(area);
+        }
         // WorkspaceView.visible_canvas_rect, in canvas units.
         let visible = self.visible_canvas_bounds(win, self.key_strip_reserve());
         let visible_y = visible.map(|(start, end)| (start[1], (end[1] - pane_header::HEIGHT).max(start[1])));
@@ -2119,13 +2138,15 @@ impl Desktop {
                     rect[2] = rect[2].max(320.);
                     rect[3] = rect[3].max(200.);
                 }
-                let raw_x = rect[0] + dx;
-                let raw_y = rect[1] + dy;
-                rect[0] = visible.map_or(raw_x, |(start, end)| reachable_x(raw_x, rect[2], start[0], end[0]));
+                // Where the pointer is now, not how far it moved: the view can
+                // have moved since the press (a fit still gliding).
+                let Some(shown) = shown else { return Ok(()) };
+                let [raw_x, raw_y] = pane_physics::held_corner(offset_by(shown, now.get(drag.moves_floating())), drag.grab);
+                rect[0] = visible.map_or(raw_x, |(start, end)| pane_physics::held_x(raw_x, shown[0], start[0], end[0]));
                 rect[1] = visible_y.map_or(raw_y, |(top, bottom)| raw_y.clamp(top, bottom));
                 rect = clamp_window_position(rect);
                 // The drop aims among the tiles laid out under the pointer.
-                let point = offset_by(offset_by(drag.sheet_origin, raw), now.get(false));
+                let point = offset_by(shown, now.get(false));
                 let restore_main = drag.started_outside_main && rect_has_point(drag.area, point);
                 let plan = drag.layout.preview_pane_drop(
                     drag.tab,
@@ -2987,22 +3008,6 @@ mod stale_drag_tests {
         assert_eq!(tracking_move(None, false, true), TrackingMove::Abandon);
         assert_eq!(tracking_move(Some(MouseButton::Right), true, true), TrackingMove::Abandon);
         assert_eq!(tracking_move(Some(MouseButton::Left), false, false), TrackingMove::Follow);
-    }
-}
-
-#[cfg(test)]
-mod reachable_tests {
-    use super::reachable_x;
-
-    #[test]
-    fn a_dragged_pane_keeps_80_px_of_its_handle_in_view() {
-        // 600 wide: a 420 px handle. Left edge: 80 px of it stay right of 0.
-        assert_eq!(reachable_x(-1000., 600., 0., 1000.), 80. - 420.);
-        // Right edge: 80 px stay left of 1000.
-        assert_eq!(reachable_x(5000., 600., 0., 1000.), 920.);
-        assert_eq!(reachable_x(300., 600., 0., 1000.), 300.);
-        // A narrow pane's whole handle is the grab.
-        assert_eq!(reachable_x(-50., 230., 0., 1000.), 0.);
     }
 }
 

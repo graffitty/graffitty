@@ -2203,6 +2203,9 @@ impl Desktop {
     /// client's owned Main View against steals during ongoing input, and claims
     /// another client's Main View on discrete presses/typing.
     pub(super) fn note_main_activity(&mut self, claim: bool, cx: &mut Context<Self>) {
+        if claim && self.direct_touch.holds_claim() {
+            return;
+        }
         if self.workspace.is_empty()
             || !self.workspace_topology_ready
             || self.session_switching.is_some()
