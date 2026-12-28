@@ -852,6 +852,14 @@ fn apply_deferred_lifecycle(app: &AndroidApp) {
     if take_real_pause() {
         log::info!("deferred: real pause");
         run_activity_pause_hook();
+        // Android sends Destroy about a second after it closes the activity. An
+        // app reopened before then starts in this process, which cannot start
+        // twice. Home, a lock or a rotation pauses without finishing.
+        if super::graffitty::activity_finishing() {
+            if let Some(platform) = PLATFORM.get() {
+                platform.quit();
+            }
+        }
     }
 }
 

@@ -55,6 +55,34 @@ def play(t):
                 f"The title bar and content of t{pane} are painted together")
     t.check(all(t.pid(p) == pids[p] and grid(p) == grids[p] for p in panes), "Every shell and its columns and rows stay the same")
 
+    def still(what, frames=30):
+        """The panes are where they settled in every frame from the first."""
+        settled = {p: rest[p] for p in panes}
+        seen = [{p: rect(p) for p in panes} for _ in range(frames)]
+        off = max(math.dist(s[p][:2], settled[p][:2]) for s in seen for p in panes)
+        t.check(off < 1, f"{what} ({off:.1f} px)")
+
+    t.say("Show another tab and come back")
+    rest, home = {p: rect(p) for p in panes}, t.state()["tab"]
+    t.open_tabs(2)
+    t.wait(lambda: t.state()["tab"] != home, "The second tab is shown", quiet=True)
+    t.settle()
+    t.select_tab(0)
+    t.wait(lambda: t.state()["tab"] == home, "The first tab is shown", quiet=True)
+    still("The panes stay where they settled")
+
+    t.say("Show another session and come back")
+    session = t.state()["workspace"]
+    t.action("NewSession")
+    t.wait(lambda: t.state()["workspace"] != session and t.state()["ready"], "A new session opens", quiet=True)
+    t.settle()
+    t.type('"$GRAFFITTY_BIN" session attach -t main', enter=True)
+    t.wait(lambda: t.state()["workspace"] == session and t.state()["ready"] and "session" not in t.state()["moving"],
+           "The first session is back", 10)
+    t.check(t.state()["tab"] == home, "It shows the same tab")
+    still("The panes stay where they settled")
+    t.shot("back")
+
     t.say("Type in the second pane while the held one lands on it")
     t.click(t.find(f"terminal-surface-{second}"))
     t.wait(lambda: t.state()["pane"] == second, "The second pane has the keyboard")
@@ -89,7 +117,7 @@ def play(t):
     t.say("The setting belongs to the tab")
     checked = lambda: t.tab_layout()["physics"]
     t.set_physics(False)
-    t.open_tabs(2)
+    t.open_tabs(3)
     t.check(checked(), "A new tab starts with physics on")
     t.select_tab(0)
     t.check(not checked(), "The first tab keeps it off")

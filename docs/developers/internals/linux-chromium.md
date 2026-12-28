@@ -59,7 +59,8 @@ The session server negotiates frame kinds before CEF starts. On a software-only
 endpoint, Alloy requests windowless CPU paint at 10 fps. Each changed view
 becomes a sealed, tightly packed BGRA memfd. Chrome uses the SDK's bundled ANGLE
 SwiftShader compositor for its unmapped window. An attached CDP page session
-delivers PNG screencasts sized to the pane, up to 1280 × 900.
+delivers PNG screencasts sized to the pane. A zoomed-in pane renders
+more pixels, up to 1920 × 1200 in total; frames over 1280 × 900 travel as JPEG.
 
 On Linux the host selects Wayland when `WAYLAND_DISPLAY` or `WAYLAND_SOCKET`
 is set, X11 when only `DISPLAY` is set, and Chromium's bundled Ozone headless

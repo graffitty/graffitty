@@ -97,7 +97,14 @@ static CefRefPtr<CefBrowser> active;
 static std::map<int, std::string> titles;
 static bool visible = false, ending = false, capture = false;
 static int captured = -1, queuedCapture = -1;
-static int width = 1280, height = 720;
+// CSS size of every page, and the rendered size of the page that the server
+// last resized. Another page has no scaled layout yet, so rendering it larger
+// would show its scripts the wrong viewport.
+static int cssWidth = 1280, cssHeight = 720;
+static int width = 1280, height = 720, scaledPage = -1;
+static CefRect pageRect(CefRefPtr<CefBrowser> page) {
+    return page && page->GetIdentifier() == scaledPage ? CefRect(0, 0, width, height) : CefRect(0, 0, cssWidth, cssHeight);
+}
 // WasResized() can be followed by one more picture of the old size and no
 // other. Ask for a new one then, one request at a time. The limit per resize
 // ends this when the size never matches.
@@ -119,7 +126,8 @@ static void repaintWrongSize() {
     if (wrongSize && active && !ending) active->GetHost()->Invalidate(PET_VIEW);
 }
 static void checkPictureSize(const cef_size_t &size) {
-    wrongSize = size.width != width || size.height != height;
+    const CefRect wanted = pageRect(active);
+    wrongSize = size.width != wanted.width || size.height != wanted.height;
     if (!wrongSize || repaintPending || repaintsLeft <= 0) return;
     --repaintsLeft;
     repaintPending = CefPostDelayedTask(TID_UI, base::BindOnce(&repaintWrongSize), REPAINT_DELAY_MS);
@@ -347,8 +355,14 @@ class Client final : public CefClient,
         callback->Continue(CEF_PERMISSION_RESULT_DENY);
         return true;
     }
+    // window.outerWidth of a windowless page. The rendered size would look like
+    // an open developer-tools panel to some sites.
+    bool GetRootScreenRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
+        if (alloy()) rect = CefRect(0, 0, cssWidth, cssHeight);
+        return alloy();
+    }
     void GetViewRect(CefRefPtr<CefBrowser> b, CefRect &rect) override {
-        rect = alloy() || (capture && !visible && active && active->IsSame(b)) ? CefRect(0, 0, width, height)
+        rect = alloy() || (capture && !visible && active && active->IsSame(b)) ? pageRect(b)
                                                                   : CefRect();
     }
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType, const RectList &, const void *, int,
@@ -359,6 +373,7 @@ class Client final : public CefClient,
                             const CefAcceleratedPaintInfo &info) override {
         if (!gpuEnabled || !capture || visible || !active || !active->IsSame(b) || type != PET_VIEW) return;
         if (alloy()) checkPictureSize(info.extra.coded_size);
+        if (stretchedFrame(info)) return;
         if (info.shared_texture_handle && gpu.transfer(info.shared_texture_handle)) {
             queuedCapture = b->GetIdentifier();
             publishCapture();
@@ -459,6 +474,9 @@ static void sync_alloy_capture() {
 static D diagnostics() {
     auto result = object();
     result->SetString("backend", backendName());
+    // Chrome captures at the display scale; windowless pages do not.
+    HWND nativeWindow = alloy() || !active ? nullptr : window(active);
+    result->SetDouble("backingScale", nativeWindow ? GetDpiForWindow(nativeWindow) / 96.0 : 1.0);
     result->SetString("captureTransport", softwareCapture ? "cdp-screencast" : "d3d-shared-texture");
     result->SetBool("nativeWindowSupported", !alloy());
     result->SetBool("sandboxEnabled", true);
@@ -533,10 +551,14 @@ static void dispatch(const std::string &bytes) {
         reply(id, result);
         return;
     } else if (method == "Graffitty.resize") {
-        width = std::clamp(params->GetInt("width"), 64, 4096);
-        height = std::clamp(params->GetInt("height"), 64, 4096);
+        cssWidth = std::clamp(params->GetInt("width"), 64, 4096);
+        cssHeight = std::clamp(params->GetInt("height"), 64, 4096);
+        width = renderedSize(params, "renderedWidth");
+        height = renderedSize(params, "renderedHeight");
+        scaledPage = active->GetIdentifier();
         if (alloy()) resizeAlloy(active);
-        else SetWindowPos(window(active), nullptr, 0, 0, width, height,
+        else SetWindowPos(window(active), nullptr, 0, 0,  // CDP sizes the page view itself.
+                     cssWidth, cssHeight,
                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     } else if (method == "Graffitty.select") {
         CefRefPtr<CefBrowser> target;
@@ -747,6 +769,7 @@ CEF_BOOTSTRAP_EXPORT int RunWinMain(HINSTANCE instance, LPWSTR, int,
     active = nullptr;
     pages.clear();
     gpu.releaseDevice();
+    chromium.close();
     CefShutdown();
     return 0;
 }

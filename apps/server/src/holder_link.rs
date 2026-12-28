@@ -367,13 +367,34 @@ pub struct Holders {
     prefix: String,
     restart: Vec<String>,
     links: Vec<Arc<Link>>,
+    /// The systemd service this server runs as, if any. It starts the server
+    /// again, so holders must not.
+    service: Option<graffitty_platform::service::Service>,
 }
 
 impl Holders {
     /// `descriptor` names the server; `restart` is how a holder starts it again.
     pub fn new(descriptor: &Path, restart: Vec<String>) -> Self {
         let base = descriptor.with_extension("").display().to_string();
-        Self { prefix: format!("{base}.holder."), restart, links: Vec::new() }
+        Self { prefix: format!("{base}.holder."), restart, links: Vec::new(), service: None }
+    }
+
+    /// This server is the main process of `service`. Its holders leave the
+    /// service's process group and wait for the service to start a new server.
+    pub fn run_as(&mut self, service: graffitty_platform::service::Service) {
+        self.restart.clear();
+        self.service = Some(service);
+    }
+
+    pub fn service(&self) -> Option<&graffitty_platform::service::Service> {
+        self.service.as_ref()
+    }
+
+    /// Whether terminals outlive this server when systemd stops its service.
+    pub fn outlive_service(&self) -> bool {
+        self.service.as_ref().is_some_and(|service| {
+            self.links.iter().filter(|l| l.alive.load(Ordering::SeqCst)).all(|l| !service.contains(l.pid))
+        })
     }
 
     /// The command line a holder uses to start this server again.
@@ -441,6 +462,12 @@ impl Holders {
         let adopted = self.take_over(stream, true)?;
         // A brand-new holder runs nothing yet.
         debug_assert!(adopted.is_empty());
+        if self.service.is_some()
+            && let Some(link) = self.links.iter().find(|l| l.current)
+            && let Err(error) = graffitty_platform::service::escape(&[link.pid])
+        {
+            eprintln!("[holder] terminals will end with this service: {error}");
+        }
         self.links.iter().find(|l| l.current).cloned().ok_or_else(|| io::Error::other("holder is not current"))
     }
 

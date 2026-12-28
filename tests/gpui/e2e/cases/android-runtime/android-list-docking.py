@@ -29,9 +29,13 @@ def play(t):
     target = width * .55, top + 60
     finger = Finger(t, title(t, "agents")).to(target, .6)
     t.soon(lambda: at()[0] == "floating", "It floats before the finger lifts")
+    # Android smooths a moving finger: one that stops dead stays a little behind.
+    arrive = lambda: finger.by(2, 2, .4).by(-2, -2, .4)
+    arrive()
     time.sleep(1)  # A busy phone takes the last movement late.
     grabbed = at()
     finger.by(-20, 30)
+    arrive()
     t.soon(lambda: near(at()[1:3], (grabbed[1] - 20, grabbed[2] + 30)), "It follows the finger one to one")
     t.shot("undocking")
     finger.lift()

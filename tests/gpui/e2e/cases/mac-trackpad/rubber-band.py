@@ -1,4 +1,4 @@
-from _rows import PIXELS_PER_ROW, Rows, colour, finger, left_edge, paint, pull, rest, same, scroll_to, shows
+from _rows import PIXELS_PER_ROW, Rows, colour, finger, left_edge, paint, pull, rest, resting_edge, same, scroll_to, shows
 
 PULL = 200 / 20 / PIXELS_PER_ROW  # 200 points of finger travel, in rows.
 
@@ -97,7 +97,7 @@ def play(t):
     t.type(f"vim -Nu NONE -n -i NONE '+set number belloff=all' {lines}", enter=True)
     t.wait(lambda: "line 20" in t.text(pane) and "ROW_" not in t.text(pane), "Vim opens its own screen")
     t.settle()
-    still = left_edge(t, before.cell)
+    still = resting_edge(t, before.cell)
     pull(t, 200)
     t.settle()
     t.check(same(left_edge(t, before.cell), still), "A full-screen program does not stretch")

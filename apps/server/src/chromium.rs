@@ -1,7 +1,9 @@
 //! A CEF host process belongs to the server, including its profile and page
 //! state. The host pushes GPU frames; terminals remain VT data.
+use crate::chromium_region::{self, Region};
 use crate::chromium_video::Source;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use graffitty_protocol::ChromiumRegion;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -341,40 +343,73 @@ mod profile_template_tests {
 const PAGE_HEARTBEAT: Duration = Duration::from_secs(2);
 const UNRESPONSIVE_PAGE: Duration = Duration::from_secs(8);
 const MIN_RENDER_SCALE: f64 = 0.125;
+/// Zooming in renders the page sharper up to this many times its CSS size.
+const MAX_RENDER_SCALE: f64 = 3.0;
+/// Longest side of a rendered page; captures and encoders accept no more.
+const MAX_RENDER_SIDE: f64 = 4096.0;
+/// Without a GPU, drawing, reading back and encoding all cost CPU time per
+/// pixel. This much keeps zoomed text readable and the page usable.
+#[cfg(any(windows, target_os = "linux", test))]
+const SOFTWARE_PIXELS: f64 = 1920.0 * 1200.0;
+/// Larger software frames travel as JPEG: compressing them as PNG is slow and
+/// can exceed the control channel's frame budget.
+#[cfg(any(windows, target_os = "linux"))]
+const PNG_PIXELS: u32 = 1280 * 900;
+
+/// Size of a software frame: the rendered page, shrunk only when the page
+/// itself is larger than the software budget.
+#[cfg(any(windows, target_os = "linux"))]
+fn software_frame((width, height): (u32, u32)) -> (u32, u32) {
+    let shrink = (SOFTWARE_PIXELS / (f64::from(width) * f64::from(height))).sqrt().min(1.0);
+    ((f64::from(width) * shrink) as u32, (f64::from(height) * shrink) as u32)
+}
 
 /// Chromium renders at the largest client's displayed size while its CSS
-/// layout stays width x height.
-///
-/// Rendering never exceeds CSS resolution: the browser window would then be
-/// larger than its page, which window.outerWidth exposes and some sites treat
-/// as an open developer-tools panel.
+/// layout stays width x height: smaller for a pane shown small, sharper for
+/// one zoomed in.
 ///
 /// Near 1:1 stays exact for crisp text; the view keeps at least 64 pixels.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn render_scale(width: u32, height: u32, demand: Option<u32>) -> f64 {
+/// `pixels` limits enlarging for software rendering.
+fn render_scale(width: u32, height: u32, demand: Option<u32>, pixels: f64) -> f64 {
     let Some(demand) = demand else { return 1.0 };
-    let scale = f64::from(demand) / f64::from(height.max(1));
-    if scale >= 0.85 {
-        return 1.0;
-    }
-    let smallest = 64.0 / f64::from(width.min(height).max(1));
-    let scale = scale.max(MIN_RENDER_SCALE).max(smallest).min(1.0);
-    (scale * 1000.0).round() / 1000.0
+    let (width, height) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = f64::from(demand) / height;
+    let scale = if scale > 1.2 {
+        let largest = (MAX_RENDER_SIDE / width.max(height)).min((pixels / (width * height)).sqrt());
+        scale.min(MAX_RENDER_SCALE).min(largest).max(1.0)
+    } else if scale >= 0.85 {
+        1.0
+    } else {
+        scale.max(MIN_RENDER_SCALE).max(64.0 / width.min(height)).min(1.0)
+    };
+    // Round down so an enlarged page never passes its limits.
+    if scale > 1.0 { (scale * 1000.0).floor() / 1000.0 } else { (scale * 1000.0).round() / 1000.0 }
 }
 
 #[cfg(test)]
 mod render_scale_tests {
-    use super::render_scale;
+    use super::{SOFTWARE_PIXELS, render_scale};
 
     #[test]
     fn displayed_height_sets_resolution_without_unknown_or_extreme_views() {
-        assert_eq!(render_scale(1280, 800, None), 1.0, "Unknown displays keep CSS resolution");
-        assert_eq!(render_scale(1280, 800, Some(720)), 1.0, "Nearby tiers stay exact");
-        assert_eq!(render_scale(1280, 800, Some(360)), 0.45);
-        assert_eq!(render_scale(1280, 800, Some(144)), 0.18);
-        assert_eq!(render_scale(1280, 2000, Some(144)), 0.125, "Tiny panes keep a legible floor");
-        assert_eq!(render_scale(1280, 800, Some(2160)), 1.0, "Magnified panes render at CSS resolution");
-        assert_eq!(render_scale(64, 4096, Some(144)), 1.0, "Views keep at least 64 pixels");
+        let scale = |width, height, demand| render_scale(width, height, demand, f64::INFINITY);
+        assert_eq!(scale(1280, 800, None), 1.0, "Unknown displays keep CSS resolution");
+        assert_eq!(scale(1280, 800, Some(720)), 1.0, "Nearby tiers stay exact");
+        assert_eq!(scale(1000, 700, Some(720)), 1.0, "Nearby tiers stay exact");
+        assert_eq!(scale(1280, 800, Some(360)), 0.45);
+        assert_eq!(scale(1280, 800, Some(144)), 0.18);
+        assert_eq!(scale(1280, 2000, Some(144)), 0.125, "Tiny panes keep a legible floor");
+        assert_eq!(scale(64, 4096, Some(144)), 1.0, "Views keep at least 64 pixels");
+        assert_eq!(scale(1280, 800, Some(1440)), 1.8, "Magnified panes render sharper");
+        assert_eq!(scale(600, 400, Some(2160)), 3.0, "Magnification is bounded");
+        assert_eq!(scale(3000, 800, Some(2160)), 1.365, "No side exceeds the capture limit");
+    }
+
+    #[test]
+    fn software_rendering_enlarges_within_its_pixel_budget() {
+        assert_eq!(render_scale(600, 400, Some(1080), SOFTWARE_PIXELS), 2.7);
+        assert_eq!(render_scale(1000, 700, Some(2160), SOFTWARE_PIXELS), 1.814);
+        assert_eq!(render_scale(2560, 1440, Some(2160), SOFTWARE_PIXELS), 1.0, "Never below CSS resolution");
     }
 }
 
@@ -588,12 +623,12 @@ pub struct Chromium {
     tx: mpsc::SyncSender<(u64, String, Value)>,
     rx: mpsc::Receiver<Update>,
     input: mpsc::SyncSender<Value>,
-    latest_frame: Arc<Mutex<Option<Source>>>,
+    latest_frame: LatestFrame,
     capture: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
     /// Last displayed height delivered to the worker; None means unknown.
-    render_demand: Option<Option<u32>>,
+    render_demand: Option<(Option<u32>, Option<chromium_region::Wanted>)>,
     /// How a main window was created; a stopped one is relaunched from it.
     restart_profile: Option<Profile>,
     adapter_luid: Option<i64>,
@@ -748,11 +783,21 @@ impl Chromium {
                     height: 700,
                     render_demand: None,
                     render_scale: 1.0,
+                    parts: Default::default(),
                     inputs,
                     latest_frame: frame_sink,
                     streaming: false,
                     #[cfg(any(windows, target_os = "linux"))]
                     screencast_size: None,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    software: false,
+                    #[cfg(not(target_os = "macos"))]
+                    native_visible: false,
+                    #[cfg(not(target_os = "macos"))]
+                    frame_size: None,
+                    #[cfg(not(target_os = "macos"))]
+                    resizing: None,
+                    density: 1.0,
                     context_menu: Value::Null,
                     find_result: Value::Null,
                     finding: false,
@@ -776,9 +821,12 @@ impl Chromium {
                 while !stopping.load(Ordering::Relaxed) {
                     cdp.resources.expire_idle();
                     cdp.flush_input()?;
-                    for _ in 0..4 {
+                    let mut budget = 4;
+                    while budget > 0 {
                         match commands.try_recv() {
                             Ok((ticket, action, args)) => {
+                                // A moving view sends many; only the newest is applied, below.
+                                if action != "render-demand" { budget -= 1; }
                                 let result = match cdp.command(&action, &args) {
                                     Ok(value) => json!({"result":value}),
                                     Err(e) => {
@@ -806,6 +854,9 @@ impl Chromium {
                         last_state_check = Instant::now();
                     }
                     cdp.heartbeat()?;
+                    cdp.sync_render_scale()?;
+                    #[cfg(not(target_os = "macos"))]
+                    cdp.settle_resize()?;
                     cdp.set_streaming(capturing.load(Ordering::Relaxed))?;
                     cdp.receive()?;
                 }
@@ -882,7 +933,7 @@ impl Chromium {
             profile:runtime.profile.to_string_lossy().into_owned(), temporary_profile:runtime.temporary,
             runtime_directory:runtime.directory.to_string_lossy().into_owned(),
             socket:Transport::Shared(runtime.connect()?), sequence:0,targets:vec![],selected:0,
-            session:String::new(),width:1000,height:700,render_demand:None,render_scale:1.0,inputs,latest_frame:latest_frame.clone(),
+            session:String::new(),width:1000,height:700,render_demand:None,render_scale:1.0,parts:Default::default(),density:1.0,inputs,latest_frame:latest_frame.clone(),
             streaming:false,context_menu:Value::Null,find_result:Value::Null,finding:false,context_dirty:false,tab_ids:HashMap::new(),next_tab_id:1,page_crashed:false,heartbeat:None,heartbeat_at:Instant::now(),page_unresponsive:false,capture:Some(capture_receiver),
         };
         let main_window=window_id.is_none();
@@ -965,23 +1016,26 @@ impl Chromium {
         self.capture.store(enabled, Ordering::Relaxed);
     }
     /// Report the largest physical height at which clients display this
-    /// pane. A full command queue retries on the next server tick.
-    pub fn render_demand(&mut self, height: Option<u32>) {
-        if self.render_demand != Some(height)
-            && self.tx.try_send((0, "render-demand".into(), json!({"height": height}))).is_ok()
+    /// pane, and the part of the page its only viewer sees. A full command
+    /// queue retries on the next server tick.
+    pub fn render_demand(&mut self, height: Option<u32>, region: Option<chromium_region::Wanted>) {
+        let demand = (height, region);
+        if self.render_demand != Some(demand)
+            && self.tx.try_send((0, "render-demand".into(), json!({"height": height,
+                "region": region.map(|region| json!({"part": region.part, "height": region.height}))}))).is_ok()
         {
-            self.render_demand = Some(height);
+            self.render_demand = Some(demand);
         }
     }
     pub fn poll(&mut self) {
-        if let Some(bytes) = self.latest_frame.lock().unwrap().take() {
+        if let Some((bytes, region)) = self.latest_frame.lock().unwrap().take() {
             self.revision += 1;
             // Captured frames are the input to every rendition: a stalled page
             // and a stalled stream look identical to a client without this.
             if std::env::var("RUST_LOG").is_ok_and(|v| v.contains("graffitty_video")) {
                 eprintln!("Chromium {} capture revision {}", self.id, self.revision);
             }
-            self.video.source(self.revision, bytes);
+            self.video.source_part(self.revision, bytes, region);
         }
         while let Ok(update) = self.rx.try_recv() {
             match update {
@@ -1194,6 +1248,28 @@ impl Transport {
         }
     }
 }
+/// The newest captured frame, and the part of the page it shows.
+type LatestFrame = Arc<Mutex<Option<(Source, Option<ChromiumRegion>)>>>;
+/// How long a new part may take to appear before the whole page returns.
+const PART_DEADLINE: Duration = Duration::from_millis(1500);
+/// Drawing only the visible part of a zoomed page; see `chromium_region`.
+#[derive(Default)]
+struct Parts {
+    /// What the page's only viewer shows of it.
+    wanted: Option<chromium_region::Wanted>,
+    /// The request already answered, by `drawn` or by the whole page.
+    request: Option<chromium_region::Request>,
+    drawn: Option<Region>,
+    /// `drawn` is only a step to another scale of the whole page.
+    between: bool,
+    /// When `drawn` was requested, until its first frame arrives.
+    awaited: Option<Instant>,
+    /// The rendered size last requested from Chromium.
+    applied: Option<(u32, u32)>,
+    /// The size before that, and since when: its late frames can already show
+    /// the new scale or part, cut off.
+    left: Option<((u32, u32), Instant)>,
+}
 struct Cdp {
     playwright: playwright::Broker,
     trace_cdp: bool,
@@ -1217,11 +1293,26 @@ struct Cdp {
     render_demand: Option<u32>,
     /// Applied render scale; CSS layout stays width x height.
     render_scale: f64,
+    parts: Parts,
     inputs: mpsc::Receiver<Value>,
-    latest_frame: Arc<Mutex<Option<Source>>>,
+    latest_frame: LatestFrame,
     streaming: bool,
     #[cfg(any(windows, target_os = "linux"))]
     screencast_size: Option<(u32, u32)>,
+    /// Pages are drawn and captured on the CPU: no usable GPU.
+    #[cfg(any(windows, target_os = "linux"))]
+    software: bool,
+    /// The page is shown in its own desktop window, at that window's size.
+    #[cfg(not(target_os = "macos"))]
+    native_visible: bool,
+    /// Pixels of the newest GPU frame, and the wait for one of the new size:
+    /// when it was last requested, and how often.
+    #[cfg(not(target_os = "macos"))]
+    frame_size: Option<(u32, u32)>,
+    #[cfg(not(target_os = "macos"))]
+    resizing: Option<(Instant, u32)>,
+    /// Captured pixels per rendered pixel: the display scale of Chrome's window.
+    density: f64,
     context_menu: Value,
     /// Latest find-in-page result for the selected page; cleared when the
     /// selection changes, because Chromium's find state is per page.
@@ -1244,6 +1335,16 @@ impl Cdp {
         #[cfg(target_os = "macos")]
         if method.starts_with("Graffitty.") || method.starts_with("Input.") {
             params["windowId"] = json!(self.window_id);
+        }
+        // Callers use CSS pixels; Chromium hit-tests in the rendered view. The
+        // macOS host converts for itself. Wheel distances already are CSS.
+        #[cfg(not(target_os = "macos"))]
+        if method == "Input.dispatchMouseEvent" && self.render_scale != 1.0 {
+            for axis in ["x", "y"] {
+                if let Some(value) = params[axis].as_f64() {
+                    params[axis] = json!(value * self.render_scale);
+                }
+            }
         }
         self.sequence += 1;
         let id = self.sequence;
@@ -1307,7 +1408,11 @@ impl Cdp {
         if let Some(capture) = &mut self.capture {
             if let Some(surface) = capture.receiver.receive() {
                 if self.streaming {
-                    *self.latest_frame.lock().unwrap() = Some(Source::Surface(Arc::new(surface)));
+                    #[cfg(not(target_os = "macos"))]
+                    { self.frame_size = Some((surface.width, surface.height)); }
+                    if let Some(part) = self.shown_part((surface.width, surface.height)) {
+                        *self.latest_frame.lock().unwrap() = Some((Source::Surface(Arc::new(surface)), part));
+                    }
                 }
             }
         }
@@ -1384,8 +1489,14 @@ impl Cdp {
                         if data.len() <= 6 * 1024 * 1024 {
                             let bytes = STANDARD.decode(data)?;
                             // Keep only the newest frame if the client/network is slower.
-                            *self.latest_frame.lock().unwrap() =
-                                Some(Source::Image(Arc::new(bytes)));
+                            // Whole pages need no size check, which parses the image.
+                            let part = if self.parts.drawn.is_none() && self.parts.left.is_none() { Some(None) } else {
+                                image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()
+                                    .and_then(|image| image.into_dimensions().ok()).and_then(|size| self.shown_part(size))
+                            };
+                            if let Some(part) = part {
+                                *self.latest_frame.lock().unwrap() = Some((Source::Image(Arc::new(bytes)), part));
+                            }
                         }
                     }
                 }
@@ -1498,22 +1609,195 @@ impl Cdp {
         Ok(())
     }
     /// Leased automation keeps exact CSS-pixel screenshots and coordinates.
-    #[cfg(target_os = "macos")]
     fn render_target(&self) -> f64 {
-        if self.playwright.is_active() { 1.0 } else { render_scale(self.width, self.height, self.render_demand) }
+        if self.playwright.is_active() { return 1.0; }
+        #[cfg(not(target_os = "macos"))]
+        if self.native_visible { return 1.0; }
+        #[cfg(any(windows, target_os = "linux"))]
+        let pixels = if self.software { SOFTWARE_PIXELS } else { f64::INFINITY };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let pixels = f64::INFINITY;
+        let scale = render_scale(self.width, self.height, self.render_demand, pixels);
+        // A scaled display already captures several pixels per CSS pixel. The
+        // macOS host accounts for its own.
+        #[cfg(not(target_os = "macos"))]
+        if scale > 1.0 { return ((scale / self.density).max(1.0) * 1000.0).floor() / 1000.0; }
+        scale
     }
-    fn resize_params(&self) -> Value {
-        json!({"width":self.width,"height":self.height,"scale":self.render_scale})
+    /// Whether a captured frame shows the rendered size `pixels`.
+    fn captured(&self, pixels: (u32, u32), frame: (u32, u32)) -> bool {
+        [(pixels.0, frame.0), (pixels.1, frame.1)].into_iter()
+            .all(|(side, frame)| (f64::from(side) * self.density - f64::from(frame)).abs() < 2.0)
+    }
+    /// The part of the page a captured frame shows, `Some(None)` for all of
+    /// it, or `None` for a late frame of an earlier part.
+    fn shown_part(&mut self, frame: (u32, u32)) -> Option<Option<ChromiumRegion>> {
+        if let Some(region) = self.parts.drawn {
+            if !self.captured(region.pixels, frame) { return None; }
+            self.parts.awaited = None;
+            return Some((!self.parts.between).then_some(region.css));
+        }
+        if self.parts.left.is_some_and(|(size, since)| since.elapsed() < PART_DEADLINE && self.captured(size, frame))
+            && !self.captured(self.rendered_size(), frame)
+        {
+            return None;
+        }
+        self.parts.left = None;
+        Some(None)
+    }
+    /// Forget the drawn part; the caller applies the whole page.
+    fn leave_part(&mut self) {
+        (self.parts.request, self.parts.drawn, self.parts.awaited, self.parts.between) = (None, None, None, false);
+    }
+    /// Choose between the whole page and a part of it. True when that changed.
+    fn choose_size(&mut self) -> bool {
+        let whole = self.render_target();
+        let before = (self.parts.drawn, self.render_scale);
+        let late = self.streaming && self.parts.awaited.is_some_and(|since| since.elapsed() > PART_DEADLINE);
+        #[cfg(any(windows, target_os = "linux"))]
+        let pixels = if self.software { SOFTWARE_PIXELS } else { chromium_region::PIXELS };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let pixels = chromium_region::PIXELS;
+        #[cfg(not(target_os = "macos"))]
+        let native = self.native_visible;
+        #[cfg(target_os = "macos")]
+        let native = false;
+        let request = self.parts.wanted.filter(|_| !native && !self.playwright.is_active()).map(|wanted| {
+            chromium_region::Request { wanted, page: (self.width, self.height), whole: self.host_scale(whole),
+                whole_pixels: self.scaled_size(whole), density: self.density, pixels }
+        });
+        let was_between = std::mem::take(&mut self.parts.between) && self.parts.drawn.is_some();
+        let drawn = if was_between && self.parts.awaited.is_some() && !late && self.streaming && !native {
+            self.parts.between = true;
+            self.parts.drawn
+        } else if late {
+            // This part never appeared. Keep the whole page until the next request.
+            self.parts.request = request;
+            None
+        } else if !was_between && (request == self.parts.request || (request.is_some() && self.parts.awaited.is_some())) {
+            // One change at a time: frames are told apart by the size before.
+            self.parts.drawn
+        } else {
+            self.parts.request = request;
+            request.and_then(|request| request.region(self.parts.applied))
+        };
+        let drawn = drawn.or_else(|| {
+            let previous = self.parts.applied.filter(|_| self.streaming && !native && before.0.is_none() && before.1 != whole)?;
+            let step = chromium_region::between_scales((self.width, self.height), self.host_scale(whole), self.scaled_size(whole), previous);
+            self.parts.between = step.is_some();
+            step
+        });
+        if drawn != self.parts.drawn {
+            self.parts.awaited = drawn.map(|_| Instant::now());
+            self.parts.drawn = drawn;
+        }
+        // Input stays in CSS pixels while a part is drawn.
+        self.render_scale = if drawn.is_some() { 1.0 } else { whole };
+        before != (self.parts.drawn, self.render_scale)
+    }
+    /// Pixels Chromium renders for the page.
+    fn rendered_size(&self) -> (u32, u32) {
+        if let Some(region) = &self.parts.drawn { return region.pixels; }
+        self.scaled_size(self.render_scale)
+    }
+    /// The macOS host divides a magnified page's scale by its density itself.
+    fn host_scale(&self, scale: f64) -> f64 {
+        if cfg!(target_os = "macos") && scale > 1.0 { (scale / self.density).max(1.0) } else { scale }
+    }
+    fn scaled_size(&self, scale: f64) -> (u32, u32) {
+        let scale = self.host_scale(scale);
+        let pixels = |css: u32| (f64::from(css) * scale).round().clamp(64.0, MAX_RENDER_SIDE) as u32;
+        (pixels(self.width), pixels(self.height))
+    }
+    /// Pins the CSS layout while the page renders at its scale times `nudge`.
+    #[cfg(not(target_os = "macos"))]
+    fn metrics(&self, nudge: f64) -> Value {
+        let mut metrics = json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false});
+        let scale = self.render_scale * nudge;
+        if let Some(Region { css, scale, .. }) = &self.parts.drawn {
+            // Chromium offsets the part in captured, not rendered, pixels, and
+            // divides its scale by the display's when the page's is set to 1.
+            let scale = scale * self.density * nudge;
+            metrics["viewport"] = json!({"x":css.x * self.density,"y":css.y * self.density,"width":css.width,"height":css.height,"scale":scale});
+            metrics["dontSetVisibleSize"] = json!(true);
+        } else if scale != 1.0 {
+            metrics["scale"] = json!(scale);
+            metrics["dontSetVisibleSize"] = json!(true);
+        }
+        metrics
+    }
+    /// A still page draws one frame after a resize, and Chromium can hand it
+    /// to the capturer of the previous size; the new one then waits forever.
+    /// A 0.01% scale change draws another frame without changing the layout.
+    #[cfg(not(target_os = "macos"))]
+    fn settle_resize(&mut self) -> Result<()> {
+        let Some((requested, tries)) = self.resizing else { return Ok(()) };
+        if requested.elapsed() < Duration::from_millis(120) { return Ok(()); }
+        // CDP screencasts resend by themselves.
+        let settled = !self.streaming || self.native_visible || self.screencast_size.is_some()
+            || self.session.is_empty() || self.frame_size.is_some_and(|frame| self.captured(self.rendered_size(), frame));
+        if settled || tries >= 6 {
+            self.resizing = None;
+            if tries > 0 && !self.session.is_empty() {
+                let exact = self.metrics(1.0);
+                self.page("Emulation.setDeviceMetricsOverride", exact)?;
+            }
+            return Ok(());
+        }
+        self.resizing = Some((Instant::now(), tries + 1));
+        let nudged = self.metrics(if tries % 2 == 0 { 1.0 - 1e-4 } else { 1.0 + 1e-4 });
+        self.page("Emulation.setDeviceMetricsOverride", nudged)?;
+        Ok(())
     }
     fn sync_render_scale(&mut self) -> Result<()> {
+        if !self.session.is_empty() && self.choose_size() {
+            self.context_dirty = true;
+            self.apply_size()?;
+        }
+        Ok(())
+    }
+    /// Give the page its CSS size and its rendered size.
+    fn apply_size(&mut self) -> Result<()> {
+        let rendered = self.rendered_size();
+        if let Some(previous) = self.parts.applied.replace(rendered) && previous != rendered {
+            self.parts.left = Some((previous, Instant::now()));
+        }
         #[cfg(target_os = "macos")]
         {
-            let scale = self.render_target();
-            if scale != self.render_scale {
-                self.render_scale = scale;
-                self.call("Graffitty.resize", self.resize_params(), false)?;
+            let mut size = json!({"width":self.width,"height":self.height,"scale":self.render_scale});
+            if let Some(Region { css, scale, pixels }) = &self.parts.drawn {
+                // Offsets as in `metrics`.
+                size["region"] = json!({"x":css.x * self.density,"y":css.y * self.density,"width":css.width,"height":css.height,"scale":scale,
+                    "renderedWidth":pixels.0,"renderedHeight":pixels.1});
+            }
+            self.call("Graffitty.resize", size, false)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (self.frame_size, self.resizing) = (None, Some((Instant::now(), 0)));
+            let metrics = self.metrics(1.0);
+            let (width, height) = rendered;
+            let size = json!({"width":self.width,"height":self.height,"renderedWidth":width,"renderedHeight":height});
+            if self.render_scale == 1.0 && self.parts.drawn.is_none() {
+                if self.parts.left.is_some() {
+                    // Leave the old scale or part before changing the size, or a
+                    // frame of the new size could still show it.
+                    let mut whole = metrics.clone();
+                    whole["dontSetVisibleSize"] = json!(true);
+                    self.page("Emulation.setDeviceMetricsOverride", whole)?;
+                }
+                self.call("Graffitty.resize", size, false)?;
+                self.page("Emulation.setDeviceMetricsOverride", metrics)?;
+            } else {
+                // Pin the layout first, so the page never sees the rendered
+                // size. Set that size last: resizing a window lays out its page.
+                self.page("Emulation.setDeviceMetricsOverride", metrics)?;
+                self.call("Graffitty.resize", size, false)?;
+                self.page("Emulation.setVisibleSize", json!({"width":width,"height":height}))?;
             }
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.screencast_size.is_some() { self.sync_screencast(true)?; }
         Ok(())
     }
     fn set_streaming(&mut self, enabled: bool) -> Result<()> {
@@ -1527,13 +1811,14 @@ impl Cdp {
         }
         let _capture = self.call("Graffitty.capture", json!({"enabled":enabled}), false)?;
         self.streaming = enabled;
+        // Frames only arrive from now on.
+        if self.parts.awaited.is_some() { self.parts.awaited = Some(Instant::now()); }
         #[cfg(any(windows, target_os = "linux"))]
         self.sync_screencast(_capture["softwareScreencast"] == true && _capture["nativeVisible"] != true)?;
         Ok(())
     }
     #[cfg(any(windows, target_os = "linux"))]
     fn sync_screencast(&mut self, embedded_software: bool) -> Result<()> {
-        // Bound even high-entropy PNGs to the control channel's frame budget.
         // Every repaint matters: sampling every Nth update can miss a static page.
         if self.session.is_empty() {
             // Chromium already destroyed the old target and its screencast.
@@ -1541,7 +1826,7 @@ impl Cdp {
             return Ok(());
         }
         let wanted = (self.streaming && embedded_software)
-            .then_some((self.width.min(1280), self.height.min(900)));
+            .then(|| software_frame(self.rendered_size()));
         if wanted == self.screencast_size { return Ok(()); }
         if self.screencast_size.is_some() {
             self.page("Page.stopScreencast", json!({}))?;
@@ -1550,8 +1835,12 @@ impl Cdp {
         if let Some((width, height)) = wanted {
             // receive() may see the first static frame while waiting for the reply.
             self.screencast_size = wanted;
-            if let Err(error) = self.page("Page.startScreencast", json!({"format":"png",
-                "maxWidth":width,"maxHeight":height,"everyNthFrame":1})) {
+            // A smaller limit would shrink a late frame of the previous size,
+            // which then passes for one of the new size.
+            let limit = if (width, height) == self.rendered_size() { (4096, 4096) } else { (width, height) };
+            if let Err(error) = self.page("Page.startScreencast", json!({
+                "format":if width * height > PNG_PIXELS { "jpeg" } else { "png" },"quality":92,
+                "maxWidth":limit.0,"maxHeight":limit.1,"everyNthFrame":1})) {
                 self.screencast_size = None;
                 return Err(error);
             }
@@ -1586,6 +1875,17 @@ impl Cdp {
         self.set_streaming(false)?;
         #[cfg(any(windows, target_os = "linux"))]
         self.sync_screencast(false)?;
+        // Detaching drops the pinned layout; the page left behind must already
+        // be back at its CSS size.
+        #[cfg(not(target_os = "macos"))]
+        if !self.session.is_empty() && (self.render_scale != 1.0 || self.parts.drawn.is_some()) {
+            self.render_scale = 1.0;
+            self.leave_part();
+            if let Err(error) = self.apply_size() && error.downcast_ref::<tungstenite::Error>().is_some() {
+                self.context_dirty = true;
+                return Err(error);
+            }
+        }
         if !self.session.is_empty() {
             let session = std::mem::take(&mut self.session);
             // Clear before detaching so a later failure cannot leave a dead
@@ -1638,12 +1938,10 @@ impl Cdp {
         self.heartbeat = None;
         self.page_unresponsive = false;
         self.page("Inspector.enable", json!({}))?;
-        #[cfg(not(target_os = "macos"))]
-        self.page(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}),
-        )?;
-        self.call("Graffitty.resize", self.resize_params(), false)?;
+        // A new page starts whole; the next tick may draw a part of it.
+        self.leave_part();
+        self.render_scale = self.render_target();
+        self.apply_size()?;
         self.set_streaming(streaming)?;
         Ok(())
     }
@@ -1719,9 +2017,16 @@ impl Cdp {
             // detach this pane's CDP session before choosing its survivor.
             self.attach(selection)?;
         } else { self.selected=selection; }
+        #[cfg(not(target_os = "macos"))]
+        { self.native_visible = diagnostics["nativeVisible"] == true; }
+        self.density = diagnostics["backingScale"].as_f64().filter(|scale| (0.5..=8.0).contains(scale)).unwrap_or(1.0);
         #[cfg(any(windows, target_os = "linux"))]
-        self.sync_screencast(diagnostics["captureTransport"] == "cdp-screencast" &&
-            diagnostics["nativeVisible"] != true)?;
+        {
+            let transport = diagnostics["captureTransport"].as_str();
+            self.software = matches!(transport, Some("cdp-screencast" | "sealed-memfd"));
+            self.sync_render_scale()?;
+            self.sync_screencast(transport == Some("cdp-screencast") && !self.native_visible)?;
+        }
         let targets = self.targets.clone();
         self.tab_ids.retain(|target, _| targets.contains(target));
         let ids: Vec<u64> = targets.iter().map(|target| self.tab_id(target)).collect();
@@ -1749,6 +2054,13 @@ impl Cdp {
         // host instead of caching the last requested mode in the owner.
         state.as_object_mut().unwrap().extend(
             diagnostics.as_object().ok_or("Invalid chromium diagnostics")?.clone());
+        // Clients map pointers through these; the macOS host reports its own.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let (width, height) = self.scaled_size(self.render_scale);
+            state["renderScale"] = json!(self.render_scale);
+            state["previewSize"] = json!([width, height]);
+        }
         Ok(state)
     }
     fn runtime_directory(&self) -> String {
@@ -1901,7 +2213,9 @@ impl Cdp {
             }
             "render-demand" => {
                 self.render_demand = args["height"].as_u64().map(|height| height.clamp(1, 8192) as u32);
-                self.sync_render_scale()?;
+                let region = &args["region"];
+                self.parts.wanted = serde_json::from_value(region["part"].clone()).ok().zip(region["height"].as_u64())
+                    .map(|(part, height)| chromium_region::Wanted { part, height: height as u32 });
                 Ok(json!({}))
             }
             "chrome-state" => self.state(),
@@ -1912,12 +2226,10 @@ impl Cdp {
             "resize" => {
                 self.width = args["width"].as_u64().unwrap_or(1000).clamp(64, 4096) as u32;
                 self.height = args["height"].as_u64().unwrap_or(700).clamp(64, 4096) as u32;
-                #[cfg(target_os = "macos")]
-                { self.render_scale = self.render_target(); }
-                self.call("Graffitty.resize", self.resize_params(), false)?;
-                #[cfg(not(target_os = "macos"))]
-                return self.page("Emulation.setDeviceMetricsOverride",json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}));
-                #[cfg(target_os = "macos")]
+                self.parts.awaited = None; // The awaited part belongs to the old size.
+                self.choose_size();
+                self.context_dirty = true;
+                self.apply_size()?;
                 Ok(json!({}))
             }
             "tab-select" => {
@@ -2066,6 +2378,11 @@ impl Cdp {
             }
             "chrome-native" | "chrome-world" => {
                 self.context_dirty = true;
+                #[cfg(not(target_os = "macos"))]
+                if action == "chrome-native" {
+                    self.native_visible = true;
+                    self.sync_render_scale()?;
+                }
                 self.call("Graffitty.present", json!({"mode":if action == "chrome-native" {"native"} else {"embedded"}}), false)
             }
             "capture-enabled" => Ok(json!({"ok":true})),
@@ -2206,11 +2523,21 @@ mod cdp_tests {
             height: 700,
             render_demand: None,
             render_scale: 1.0,
+            parts: Default::default(),
             inputs,
             latest_frame: Arc::new(Mutex::new(None)),
             streaming: false,
             #[cfg(any(windows, target_os = "linux"))]
             screencast_size: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            software: false,
+            #[cfg(not(target_os = "macos"))]
+            native_visible: false,
+            #[cfg(not(target_os = "macos"))]
+            frame_size: None,
+            #[cfg(not(target_os = "macos"))]
+            resizing: None,
+            density: 1.0,
             context_menu: Value::Null,
             find_result: Value::Null,
             finding: false,

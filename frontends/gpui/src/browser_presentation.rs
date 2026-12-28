@@ -449,7 +449,7 @@ impl Desktop {
                 zoom("+".into(), 1),
             ])));
             let requested = self.browser_resolution.get(&pane).copied();
-            let current = requested.or_else(|| self.video_viewports.get(&pane).copied())
+            let current = requested.or_else(|| self.video_viewports.get(&pane).map(|view| view.height))
                 .unwrap_or(1080).clamp(360, 2160);
             let [lower, higher] = resolution_steps(current);
             let label = requested.map_or_else(|| self.label("Auto"), |h| format!("{h}p"));

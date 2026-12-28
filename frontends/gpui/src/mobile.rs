@@ -43,7 +43,10 @@ fn android_main(app: gpui_mobile::android::graffitty::android_activity::AndroidA
     // the same process would poll it from another thread and panic. Ending
     // here makes Android start the next launch afresh. Exit non-zero on
     // panic/error so Android exit-info distinguishes crashes from Destroy.
-    std::process::exit(exit_code);
+    // `process::exit` would first destroy C++ globals that Android's drawing
+    // threads still wait on, and Android would report the abort as a crash.
+    // SAFETY: ends the process at once; nothing here is left to flush.
+    unsafe { libc::_exit(exit_code) }
 }
 
 /// Android drops a native app's stdout and stderr; send their lines (mod
@@ -132,6 +135,14 @@ pub(crate) fn run() -> Result<()> {
         framing::install_main_view_size(cx);
         language::register(choice.clone(), cx);
         checkpoints::install(&choice, cx);
+        // Closing the app must not lose a view moved just before.
+        cx.on_app_quit(|cx| {
+            for window in cx.windows() {
+                view_state::flush(window, cx);
+            }
+            async {}
+        })
+        .detach();
         #[cfg(target_os = "android")]
         keyboard_editor::install(cx);
         // GPU scratch exists even when Android retained ink is disabled.

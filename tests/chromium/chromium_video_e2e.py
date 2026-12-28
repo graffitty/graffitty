@@ -37,7 +37,7 @@ def barrier(client, pane, request):
 def render_scale(rpc, owner, descriptor, clients):
     """Chromium renders at its largest viewer's displayed size without reflow."""
     created = rpc("chromium.create", url="about:blank")["chromium"]
-    sid = int(created[1:])
+    sid = (1 << 32) + int(created[1:])
     owner.until(lambda: any(b["id"] == sid and b["state"].get("chromiumId", -1) > 0
                            for b in owner.topology.get("chromiums", [])))
     rpc("chromium.command", chromium=created, action="resize", args={"width": 1000, "height": 700})
@@ -49,9 +49,16 @@ def render_scale(rpc, owner, descriptor, clients):
     source = lambda client: (client.frames.get(sid, {}).get("source_width"), client.frames.get(sid, {}).get("source_height"))
     viewer.until(lambda: source(viewer) == (1000, 700))
     print("PASS a viewer without a displayed size receives CSS resolution")
-    for requested, expected in [(240, (342, 240)), (1440, (1000, 700)), (144, (206, 144)), (720, (1000, 700)), (360, (514, 360))]:
+    # Zooming in renders more pixels than CSS, unless a Retina window already does.
+    state = next(b["state"] for b in owner.topology["chromiums"] if b["id"] == sid)
+    enlarge = max(1, int(1440 / 700 * 1000) / 1000 / state.get("backingScale", 1))
+    magnified = tuple(int(side * enlarge + .5) & ~1 for side in (1000, 700))
+    for requested, expected in [(240, (342, 240)), (1440, magnified), (144, (206, 144)), (720, (1000, 700)), (360, (514, 360))]:
         viewer.action("chromium_stream", viewports={str(sid): requested})
-        viewer.until(lambda: source(viewer) == expected)
+        try:
+            viewer.until(lambda: source(viewer) == expected)
+        except AssertionError:
+            raise AssertionError((requested, expected, viewer.frames.get(sid))) from None
         assert (viewer.frames[sid]["width"], viewer.frames[sid]["height"]) == expected, viewer.frames[sid]
         inner_width, inner_height, outer_width, ratio = evaluate(rpc, created, "[innerWidth,innerHeight,outerWidth,devicePixelRatio]")
         assert [inner_width, inner_height, ratio] == [1000, 700, 1], "Render scale must not change website layout"
@@ -60,16 +67,21 @@ def render_scale(rpc, owner, descriptor, clients):
     resizes = evaluate(rpc, created, "window.resizes||null")
     assert resizes is None, f"The page saw intermediate CSS viewports: {resizes}"
     print("PASS render resolution follows displayed size without changing website layout")
+    def press(x, y, scale):
+        for kind in ("mousePressed", "mouseReleased"):
+            rpc("chromium.input", chromium=created, event={"method": "Input.dispatchMouseEvent", "params": {
+                "type": kind, "x": x, "y": y, "button": "left", "buttons": int(kind == "mousePressed"), "clickCount": 1}})
+        deadline = time.monotonic() + 5
+        while evaluate(rpc, created, "window.press||null") != [x, y] and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert evaluate(rpc, created, "window.press||null") == [x, y], f"CSS input coordinates survive {scale} render scaling"
+        print(f"PASS input coordinates remain CSS pixels at {scale} render scale")
+    viewer.action("chromium_stream", viewports={str(sid): 1440})
+    viewer.until(lambda: source(viewer) == magnified)
+    press(610, 410, "enlarged")
     viewer.action("chromium_stream", viewports={str(sid): 240})
     viewer.until(lambda: source(viewer) == (342, 240))
-    for kind in ("mousePressed", "mouseReleased"):
-        rpc("chromium.input", chromium=created, event={"method": "Input.dispatchMouseEvent", "params": {
-            "type": kind, "x": 600, "y": 400, "button": "left", "buttons": int(kind == "mousePressed"), "clickCount": 1}})
-    deadline = time.monotonic() + 5
-    while evaluate(rpc, created, "window.press||null") != [600, 400] and time.monotonic() < deadline:
-        time.sleep(.05)
-    assert evaluate(rpc, created, "window.press||null") == [600, 400], "CSS input coordinates survive render scaling"
-    print("PASS input coordinates remain CSS pixels at reduced render scale")
+    press(600, 400, "reduced")
     assert evaluate(rpc, created, "document.body.style.height='10000px';document.documentElement.style.scrollBehavior='auto';scrollTo(0,0);window.wheelDelta=null;addEventListener('wheel',e=>window.wheelDelta=e.deltaY,{passive:true});true")
     evaluate(rpc, created, "window.wheelReady=false;requestAnimationFrame(()=>requestAnimationFrame(()=>window.wheelReady=true));true")
     deadline = time.monotonic() + 3
@@ -88,7 +100,7 @@ def render_scale(rpc, owner, descriptor, clients):
     larger = Client(descriptor, chromium_video=["h264"])
     clients.append(larger)
     larger.action("subscribe", sessions=[sid])
-    larger.action("chromium_stream", viewports={str(sid): 1080})
+    larger.action("chromium_stream", viewports={str(sid): 720})
     larger.until(lambda: source(larger) == (1000, 700))
     viewer.until(lambda: source(viewer) == (1000, 700))
     assert (viewer.frames[sid]["width"], viewer.frames[sid]["height"]) == (342, 240), viewer.frames[sid]
@@ -126,7 +138,7 @@ def main():
                 assert result["type"] == "ack", result
                 return result["result"]
             chromium = rpc("chromium.create", url="about:blank")
-            bid = int(chromium["chromium"][1:])
+            bid = (1 << 32) + int(chromium["chromium"][1:])
             owner.until(lambda: any(b["id"] == bid and b["state"].get("chromiumId", -1) > 0
                                    for b in owner.topology.get("chromiums", [])))
             if os.uname().sysname == "Darwin":
@@ -184,7 +196,7 @@ def main():
             # The refusal is that pane's alone: another browser on the same
             # client still gets the client's best codec.
             other = rpc("chromium.create", url="about:blank")
-            oid = int(other["chromium"][1:])
+            oid = (1 << 32) + int(other["chromium"][1:])
             owner.action("subscribe", sessions=[bid, oid])
             owner.until(lambda: owner.frames.get(oid, {}).get("format") == codec)
             assert owner.frames[bid]["format"] == "h264"

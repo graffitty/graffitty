@@ -10,7 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+/// Where a development build finds `res://` files. A release has the built-in
+/// mods inside it, and not the folders of the computer that built it.
+const ROOT: &str = match option_env!("GRAFFITTY_BUILD_VERSION") {
+    Some(_) => "",
+    None => env!("CARGO_MANIFEST_DIR"),
+};
 pub(super) const PANE_STATUS: usize = 3;
 pub(super) const RESOURCE_MONITOR: usize = 4;
 /// The built-in mods; configured `[mods.X]` panels follow, in dock order

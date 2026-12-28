@@ -133,6 +133,21 @@ and rejection of native presentation on a headless host. For the desktop X11 cas
 run the same script in an X11 session with `--platform x11`; Chrome also checks
 capture after returning from native presentation.
 
+Check that zooming in sharpens a page without changing its layout or input:
+
+```sh
+GRAFFITTY_CAPTURE=software uv run tests/chromium/chromium_zoom_e2e.py \
+  --server "$GFT" --host "$CEF_HOST" --backend chrome --platform headless \
+  --output .cache/linux-chromium-e2e/zoom
+```
+
+With a GPU, omit `GRAFFITTY_CAPTURE` and use `--platform wayland` or `x11`. The
+script also runs on macOS and Windows with `--platform ""`.
+
+`chromium_region_e2e.py` takes the same options. It checks that a page zoomed
+past its window streams only the visible part, and that every frame shows the
+part it names while that part moves.
+
 On x86_64 Ubuntu 26.04, both backends passed with no GPU devices, X server,
 Wayland compositor or Xvfb installed. Diagnostics reported `ozonePlatform=headless`
 and `nativeWindowSupported=false`. The WebSocket client received RGB (208, 32, 32)

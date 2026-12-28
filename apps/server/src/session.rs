@@ -665,7 +665,14 @@ impl Session {
         // runs. Without a delegated parent the terminal still starts; its
         // monitor reports unavailable.
         #[cfg(target_os = "linux")]
-        let resource_boundary = match terminal_resource_monitor::linux::Boundary::prepare() {
+        let prepared = if holders.as_ref().is_some_and(|holders| holders.service().is_some()) {
+            // The group would be part of the service and end with it.
+            Err("the server runs as a systemd service".into())
+        } else {
+            terminal_resource_monitor::linux::Boundary::prepare()
+        };
+        #[cfg(target_os = "linux")]
+        let resource_boundary = match prepared {
             Ok(boundary) => {
                 let original = cmd.get_argv().clone();
                 // The bootstrap shell joins before exec of the user shell.

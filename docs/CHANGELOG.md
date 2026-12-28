@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.22] - 2026-12-28
+### :sparkles: New Features
+- **dictation**: on a desktop, the client-side dictation settings open in their own window. Move and resize it, and keep using your terminals while you set it up.
+
+### :bug: Bug Fixes
+- **chromium**: keep text sharp when you zoom in on a browser pane, on Linux, Windows and macOS servers ([#25](https://github.com/graffitty/graffitty/pull/25)). Without a GPU it is limited to about 1920 × 1200 pixels.
+- **chromium**: zoom in past the window on a remote browser pane and only the part you see is drawn, much sharper. It follows as you move. This needs both the app and the server on this version, and one viewer at a time.
+- **chromium**: a browser pane shown small uses less video data on Linux and Windows servers too.
+- **chromium**: on macOS, a new tab opened in a zoomed-out pane keeps the pane's page size.
+- **chromium**: the picture no longer jumps for a moment when you zoom.
+- **chromium**: on Windows, Chromium no longer stays in memory after its server stops.
+- **android**: closing the app no longer counts as a crash.
+- **android**: reopen the app right after closing it without a failed first start.
+- **android**: Back works on Android 13 to 15. It hides the keyboard, closes a dialog and returns to the server list.
+- **linux**: terminals keep running when you update, restart or stop a server that systemd runs as a user service.
+- **windows**: update from 0.0.15 or earlier while Graffitty is open. The update stopped with "Could not switch Graffitty releases". Your terminals keep running and the windows reopen.
+- **update**: the window reopens after an update on macOS and Linux. With many terminals open it closed and stayed closed.
+- **panes**: a pane that was pushed aside stays where it settled when you switch tabs or sessions and come back.
+
 ## [v0.0.21] - 2026-12-27
 ### :bug: Bug Fixes
 - **ios**: fix crash on touch ([#24](https://github.com/graffitty/graffitty/pull/24)).

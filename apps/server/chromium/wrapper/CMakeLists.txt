@@ -4,4 +4,7 @@ set(CMAKE_CXX_STANDARD 20)
 get_filename_component(CEF_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../fork/cef/artifacts/macos-arm64/sdk" ABSOLUTE)
 set(CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
 find_package(CEF REQUIRED)
+# Its checks name their source file. Keep this computer's folders out of them.
+get_filename_component(REPOSITORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${REPOSITORY}/=")
 add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" libcef_dll_wrapper)

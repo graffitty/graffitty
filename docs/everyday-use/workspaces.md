@@ -112,8 +112,8 @@ See [window transfers](multi-window.md).
 | --- | --- |
 | Browser | Chromium button in terminal title bar; each click creates a session. From a terminal outside Main View, it opens to the terminal's right |
 | Saved browser logins | [Profiles](../customize/chromium-profiles.md) |
-| CPU/memory across panes | View → Resource Monitor Panel |
-| Focused pane details | View → Pane Status Panel, or its context menu |
+| CPU/memory across panes | View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Resource Monitor Panel |
+| Focused pane details | View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Pane Status Panel, or its context menu |
 | Hide/restore side panels and status bar (docked panels slide toward their edge) | Cmd+B on macOS/iOS; Ctrl+Shift+B elsewhere |
 | Fold a side panel to its compact rail, or widen it again | Double-click the gap between the panel and the terminals |
 | Leave programs running | [Sessions](sessions.md) |
@@ -123,7 +123,7 @@ In **View**, a checkmark next to a panel means it’s open. Select the same entr
 **Sessions Panel** also appears in **Sessions**. Both entries control the same panel.
 Panels remember their positions when reopened.
 
-To resize one panel's text and controls, point anywhere on it and press the font size keys (Cmd+Plus, Cmd+Minus, Cmd+0 on macOS; Ctrl elsewhere). This also works on folded and floating panels, the status line, and dialogs and windows opened by mods. Each keeps its own size, from half to three times normal, after a restart. With the pointer over a terminal, the same keys change that terminal's font size. View → Toggle Side Panels offers the same toggle.
+To resize one panel's text and controls, point anywhere on it and press the font size keys (Cmd+Plus, Cmd+Minus, Cmd+0 on macOS; Ctrl elsewhere). This also works on folded and floating panels, the status line, and dialogs and windows opened by mods. Each keeps its own size, from half to three times normal, after a restart. With the pointer over a terminal, the same keys change that terminal's font size. View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Toggle Side Panels offers the same toggle.
 
 ## CLI
 

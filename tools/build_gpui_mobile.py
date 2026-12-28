@@ -23,6 +23,8 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
+from build_environment import release_environment
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "build/gpui-mobile"
 BUNDLE_ID = "com.graffitty.client"
@@ -234,7 +236,7 @@ def ios_build_env():
 
 def ios(args):
     target = "aarch64-apple-ios" if args.device else "aarch64-apple-ios-sim"
-    env = ios_build_env()
+    env = release_environment(ios_build_env(), target) if args.release else ios_build_env()
     cargo = rustup_cargo()
     run("rustup", "target", "add", target)
     link_args = []
@@ -367,7 +369,7 @@ MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <application android:label="{label}" android:hasCode="true" android:debuggable="{debuggable}"
-      android:allowBackup="false"
+      android:allowBackup="false" android:enableOnBackInvokedCallback="true"
       android:extractNativeLibs="true" android:icon="@mipmap/icon"
       android:theme="@style/GraffittyLaunch">
     <activity android:name="com.graffitty.gpui.GraffittyActivity" android:exported="true"
@@ -563,6 +565,8 @@ def android(args):
         RUSTC_WRAPPER=str(Path(__file__).resolve()),
         RUSTC=rustup_rustc(),
     )
+    if args.release:
+        env = release_environment(env, "aarch64-linux-android")
     cargo = rustup_cargo()
     run(
         cargo,

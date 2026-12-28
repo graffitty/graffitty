@@ -47,6 +47,10 @@ gpui-pre-wgpu = { path = "fork/gpui-wgpu" }
 gpui-pre-linux = { path = "fork/gpui-linux" }
 gpui-pre-windows = { path = "fork/gpui-windows" }
 
+# Stripping can misalign a macro library, which macOS 27 then refuses to load.
+[profile.release.build-override]
+strip = "none"
+
 # The windowless GPUI test app (`mise run gpui:e2e`): near-release speed with
 # short rebuilds. Its own folder keeps it apart from installable builds.
 [profile.e2e]

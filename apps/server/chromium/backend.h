@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include "include/cef_browser.h"
 
@@ -35,4 +37,16 @@ static void configureBrowser(CefWindowInfo &info, CefBrowserSettings &settings) 
 static void zoomAlloy(CefRefPtr<CefBrowser> browser, int direction) {
     auto host = browser->GetHost();
     host->SetZoomLevel(direction ? host->GetZoomLevel() + direction : 0);
+}
+// While a page view changes size, Chromium can fit a frame of the old size into
+// the new one, with bars around it. Its pixels are not where viewers expect.
+inline bool stretchedFrame(const CefAcceleratedPaintInfo &info) {
+    const cef_rect_t &content = info.extra.content_rect, &all = info.extra.visible_rect;
+    return content.width > 0 && content.height > 0 &&
+           (all.width - content.width > 1 || all.height - content.height > 1);
+}
+// One side of the rendered view. The server chooses it to match what viewers
+// see: the page larger or smaller than its CSS size, or a magnified part of it.
+inline int renderedSize(CefRefPtr<CefDictionaryValue> params, const char *side) {
+    return std::clamp(params->GetInt(side), 64, 4096);
 }

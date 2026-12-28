@@ -21,15 +21,15 @@ one every time, [set the default world](#set-the-default-world).
 by the Graffitty project: a night-time Paris street and café with your panes
 placed through the scene. The download size appears on the installation card.
 
-Open **View → World → Install…** on macOS, Windows or Linux, or
-**Settings → Install Worlds** on Android or iOS. Choose **Install** next
+Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Install…** on macOS, Windows or Linux, or
+**Settings (<img class="menu-icon" src="../images/menu/settings.svg" alt="" width="18" height="18">) → Install Worlds** on Android or iOS. Choose **Install** next
 to Bistro. **Remove** deletes it again. The card reads Bistro's
 published `world.json` at `https://cdn.graffitty.com/worlds/bistro/world.json`
 for its version, download and thumbnail. The card shows the available version
 before download and the installed version afterward. The thumbnail is kept on the device,
 so the card still shows it offline after one visit online.
 
-Choose **View → World → Bistro** to open Night directly. Worlds with two or
+Choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Bistro** to open Night directly. Worlds with two or
 more presets show a submenu. All presets share one installation. On any installed card, tap **world.json** to read the file
 inside the installed archive. Tap again to collapse it.
 
@@ -91,7 +91,7 @@ Graffitty falls back to its built-in world.
 
 The installer opens personal worlds from ZIP or tar.zst files, offline or by link. Scripts imported through the dialog run in a sandbox. If a configured desktop folder uses the same ID, that folder takes precedence.
 
-1. Open **View → World → Install…** on desktop or **Settings → Install Worlds** on mobile. Find **Personal worlds**.
+1. Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Install…** on desktop or **Settings (<img class="menu-icon" src="../images/menu/settings.svg" alt="" width="18" height="18">) → Install Worlds** on mobile. Find **Personal worlds**.
 2. Pick one:
    - **Import ZIP / tar.zst**, then the archive. Works offline.
    - **Import URL**, then the `https://` link to a world's published

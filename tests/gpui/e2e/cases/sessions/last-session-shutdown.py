@@ -154,6 +154,12 @@ def monitor_group(t):
     t.wait(lambda: any(not w["desktop"] for w in t.windows()), "The Multi-Monitor dialog opens", quiet=True)
     t.window = next(w["id"] for w in t.windows() if not w["desktop"])
     t.click(t.find("monitor-enabled").at(.05))
+    # It suggests one window for each display of this computer.
+    t.click("monitor-count")
+    t.keys("end")
+    t.keys("backspace")
+    t.keys("backspace")
+    t.type("2")
     t.shot("multi-monitor")
     t.click("monitor-apply")
     t.window = first

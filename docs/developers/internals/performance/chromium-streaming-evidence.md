@@ -15,9 +15,29 @@ and stop frame delivery. Initially tiny panes pause immediately; displayed ones
 wait 0.5 s and resume at 128 px. Paused panes consume no video budget. Capture
 stops when all viewers pause, including shared local GPU viewers.
 
-The largest viewer determines raster demand. On macOS scale is tier/CSS height,
-clamped 1/8–1; unknown demand retains CSS resolution. Device emulation changes
-raster/capture, not CSS layout/DPR. Retain idle surfaces for late viewers/keyframes.
+The largest viewer determines raster demand on every platform. Scale is tier/CSS
+height, clamped 1/8–3 with no side over 4096 px; 0.85–1.2 stays exactly 1 and
+unknown demand retains CSS resolution. Without a GPU an enlarged page is limited
+to 1920 × 1200 px in total. A Retina window counts its display scale. Device
+emulation changes raster/capture, not CSS layout/DPR. Retain idle surfaces for late viewers/keyframes.
+
+A page zoomed past the window draws only its visible part, up to 12× CSS size:
+
+- The client sends `regions` in `chromium_stream`: the part as fractions of the
+  page, and the lines of pixels it covers. Old servers ignore it.
+- The server uses it for a page with exactly one viewer, unless the whole page
+  is about as sharp. Local GPU sharing always gets whole pages.
+- Consecutive parts differ in size and shape, which tells a late frame apart.
+  Each part starts a new video epoch, and its frames carry `region`.
+- The client paints the part over its last whole picture. Outside the part the
+  page can be out of date until the next part arrives.
+
+A new scale of the whole page also passes through a slightly lower view, for
+one frame. Chromium stretches its last frame over a new size of the same shape,
+so a page at 1.8× showed at 1.8 × 1.8 for about 0.1 s. Bars around the stretched
+frame now give it away, and it is dropped.
+
+Code: `chromium_region.rs` (server), `VisiblePart` in `chromium_presentation.rs` (client).
 
 ## Encoding and recovery
 

@@ -17,10 +17,7 @@ pub fn executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
         return Err("GRAFFITTY_CHROMIUM_HOST is not a file".into());
     }
     let mut roots = Vec::new();
-    for path in [
-        std::env::current_exe()?,
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-    ] {
+    for path in std::iter::once(std::env::current_exe()?).chain(graffitty_platform::checkout::checkout()) {
         roots.extend(path.ancestors().take(6).map(Path::to_path_buf));
     }
     for root in roots {

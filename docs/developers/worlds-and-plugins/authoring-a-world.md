@@ -80,7 +80,7 @@ and Graffitty will still install the world as `garden`.
 ### Import an archive
 
 Create a ZIP or tar.zst with one folder containing `world.json`, `init.lua`, `garden.mesh` and any
-thumbnail. Open **View → World → Install…** on desktop or **Settings → Install Worlds** on mobile and find **Personal worlds**.
+thumbnail. Open **View (<img class="menu-icon" src="../../images/menu/eye.svg" alt="" width="18" height="18">) → World → Install…** on desktop or **Settings (<img class="menu-icon" src="../../images/menu/settings.svg" alt="" width="18" height="18">) → Install Worlds** on mobile and find **Personal worlds**.
 
 - **Import ZIP / tar.zst** reads the manifest directly from the archive before extraction.
 - **Import URL** takes a public HTTPS link to a published `world.json` or

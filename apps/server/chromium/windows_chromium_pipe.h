@@ -7,6 +7,7 @@
 #include <sddl.h>
 #include <algorithm>
 #include <string>
+#include <utility>
 // Chromium's browser-level CDP endpoint. Raw handles are adopted by its own
 // CRT via remote-debugging-io-pipes; no inherited CRT fd table or TCP listener.
 class ChromiumPipe {
@@ -18,13 +19,20 @@ class ChromiumPipe {
     static constexpr size_t limit = 32 * 1024 * 1024;
 public:
     ~ChromiumPipe() {
+        close();
+        if (writing_.hEvent) CloseHandle(writing_.hEvent);
+        for (auto handle : {chrome_read_, chrome_write_}) if (handle) CloseHandle(handle);
+    }
+    // Call before CefShutdown. Chromium closes its ends there, and Windows makes
+    // that wait for a read or write in progress. Only closing ours ends those.
+    void close() {
         if (pending_) {
             CancelIoEx(write_, &writing_);
             DWORD count;
             GetOverlappedResult(write_, &writing_, &count, TRUE);
+            pending_ = false;
         }
-        if (writing_.hEvent) CloseHandle(writing_.hEvent);
-        for (auto handle : {read_, write_, chrome_read_, chrome_write_}) if (handle) CloseHandle(handle);
+        for (auto handle : {&read_, &write_}) if (*handle) CloseHandle(std::exchange(*handle, nullptr));
     }
     bool prepare() {
         // Chromium expects a blocking reader. Use overlapped writes at our

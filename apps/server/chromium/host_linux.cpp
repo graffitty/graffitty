@@ -11,6 +11,7 @@
 #include "build_info.h"
 #include "include/cef_app.h"
 #include "include/cef_client.h"
+#include "include/views/cef_display.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_parser.h"
 #include "include/cef_command_line.h"
@@ -71,7 +72,14 @@ static bool visible = false, ending = false, capture = false;
 // macOS and Windows hosts report the same three counters.
 static uint64_t unexpectedWindowOrders = 0, unexpectedKeyEvents = 0, unexpectedActivations = 0;
 static int captured = -1;
-static int width = 1280, height = 720;
+// CSS size of every page, and the rendered size of the page that the server
+// last resized. Another page has no scaled layout yet, so rendering it larger
+// would show its scripts the wrong viewport.
+static int cssWidth = 1280, cssHeight = 720;
+static int width = 1280, height = 720, scaledPage = -1;
+static CefRect pageRect(CefRefPtr<CefBrowser> page) {
+    return page && page->GetIdentifier() == scaledPage ? CefRect(0, 0, width, height) : CefRect(0, 0, cssWidth, cssHeight);
+}
 static void event(D d) { if (!control.send(json(d))) close_all(); }
 #include "context_menu_windows.h"
 static bool chromeStateDirty = true;
@@ -259,8 +267,14 @@ class Client final : public CefClient,
         callback->Continue(CEF_PERMISSION_RESULT_DENY);
         return true;
     }
+    // window.outerWidth of a windowless page. The rendered size would look like
+    // an open developer-tools panel to some sites.
+    bool GetRootScreenRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
+        if (alloy()) rect = CefRect(0, 0, cssWidth, cssHeight);
+        return alloy();
+    }
     void GetViewRect(CefRefPtr<CefBrowser> b, CefRect &rect) override {
-        rect = alloy() || (!software_screencast() && capture && !visible && active && active->IsSame(b)) ? CefRect(0, 0, width, height)
+        rect = alloy() || (!software_screencast() && capture && !visible && active && active->IsSame(b)) ? pageRect(b)
                                                                   : CefRect();
     }
     bool capture_view(CefRefPtr<CefBrowser> b, PaintElementType type) {
@@ -276,7 +290,7 @@ class Client final : public CefClient,
     }
     void OnAcceleratedPaint(CefRefPtr<CefBrowser> b, PaintElementType type, const RectList &,
                             const CefAcceleratedPaintInfo &info) override {
-        if (!capture_view(b, type) || software_screencast()) return;
+        if (!capture_view(b, type) || software_screencast() || stretchedFrame(info)) return;
         if (gpu.transfer(info)) frame_sent(b);
         else if (gpu.needs_screencast()) chromeStateChanged();
     }
@@ -396,6 +410,9 @@ static D diagnostics() {
     result->SetDictionary("pageDetails", details);
     if (!active) return result;
 
+    // Chrome captures at the display scale; windowless pages do not.
+    auto display = alloy() ? nullptr : CefDisplay::GetPrimaryDisplay();
+    result->SetDouble("backingScale", display ? display->GetDeviceScaleFactor() : 1.0);
     result->SetString("captureTransport", software_screencast() ? "cdp-screencast" : gpu.software() ? "sealed-memfd" : "vulkan-opaque-fd");
     auto capturedTarget = targets.find(captured);
     auto selectedTarget = targets.find(active->GetIdentifier());
@@ -453,8 +470,11 @@ static void dispatch(const std::string &bytes) {
         reply(id, result);
         return;
     } else if (method == "Graffitty.resize") {
-        width = std::clamp(params->GetInt("width"), 64, 4096);
-        height = std::clamp(params->GetInt("height"), 64, 4096);
+        cssWidth = std::clamp(params->GetInt("width"), 64, 4096);
+        cssHeight = std::clamp(params->GetInt("height"), 64, 4096);
+        width = renderedSize(params, "renderedWidth");
+        height = renderedSize(params, "renderedHeight");
+        scaledPage = active->GetIdentifier();
         if (alloy()) active->GetHost()->WasResized();
         // Chrome capture sizes its RenderWidgetHostView from GetViewRect;
         // embedded layout must not depend on native window-manager constraints.

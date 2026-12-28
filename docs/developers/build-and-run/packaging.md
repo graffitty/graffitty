@@ -14,6 +14,7 @@
 - Restore the required DVC assets, or unpack the release's [build assets](build-assets.md).
 - On macOS and Windows, run `python3 tools/build_filetree_runtime.py` to stage Neovim and plugins. The Linux container does this itself.
 - The build exports the pinned filetree plugins and generates Neovim's package lockfile. The bundled filetree loads those packages offline with `vim.pack`.
+- Keep the build computer's home folder out of the programs. Mobile release builds do this themselves; on macOS and Windows set the flags their guides show.
 - Include licenses and source notices for bundled dependencies.
 
 ## Release checks
@@ -78,11 +79,13 @@ from an older installer still resumes to recover its sessions.
 - `finish` does nothing when no server runs or the server already runs the installed build, so it is safe to run twice.
 - A holder from the previous version keeps its terminals until they end, then exits; new terminals use the installed version's holder.
 - Holder sockets (`server.holder.<id>.sock`) and logs sit beside the server descriptor in the state directory. A Unix socket path is limited to about 104 bytes (macOS) or 108 (Linux, Windows), so a state directory deeper than about 75 bytes cannot start a holder; the server reports the path instead of moving the sockets elsewhere.
+- **systemd service:** systemd ends a service's whole process group with the server, holders included. So holders move to their own scope, `finish` first moves out what an older server left in the group, and systemd starts the next server. If the terminals cannot be moved, such as in a system service, the update stops before it touches the server. See `crates/platform/src/service.rs`.
 - Linux (`current`) and Windows (`%LOCALAPPDATA%\Programs\Graffitty`) address the active release through stable links so shortcuts, `PATH` tools, and new launches follow upgrades.
 
 | Test | Covers |
 | --- | --- |
 | `tests/server/test_terminal_holder.py` | macOS and Linux: restart, park and resume, versioned directories, and `install.sh` upgrading a running server twice. |
+| `tests/server/test_systemd_service.py` | Linux user service: update from an older release, restart, stop, crash. |
 | `tests/platform/windows/windows_terminal_holder.py` | Windows: restart, park, replacing a locked executable, resume. |
 | `tests/platform/macos/macos_install_script_e2e.py` | `install.sh` on macOS: install, then upgrade a running packaged app. |
 | `packaging/windows/test_install.ps1` | `install.ps1` on Windows with downloads and `gft` mocked: install, upgrade a running app, failed hand-over, a file in use. |

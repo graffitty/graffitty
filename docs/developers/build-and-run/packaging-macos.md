@@ -20,6 +20,11 @@ Fetch the pinned DVC assets. Start with a clean staging directory.
 
 ```sh
 export GRAFFITTY_BUILD_VERSION=0.0.16
+# Keep your home folder out of the app.
+# Cargo keeps C code built without these flags. If check-package.py finds the
+# folder, run `cargo clean --release -p opusic-sys` and build again.
+export RUSTFLAGS="--remap-path-prefix=$HOME=~"
+export CFLAGS="-ffile-prefix-map=$HOME=~" CXXFLAGS="-ffile-prefix-map=$HOME=~"
 export GRAFFITTY_MACOS_SIGN_IDENTITY="Developer ID Application"
 python3 tools/build_chromium_video.py
 export GRAFFITTY_VIDEO_REQUIRED=1

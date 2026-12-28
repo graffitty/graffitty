@@ -132,6 +132,8 @@ try {
     $script:archiveRequests = 0
     $script:finishTarget = $null
     $script:finishReceipt = $null
+    $script:window = $null
+    $script:windowCloses = $false
     $archiveAddress = 'https://storage.example/builds/win-1.2.3-build7.bin'
     function Get-GraffittyPlatform { }
     # Exercise the Invoke-WebRequest fallback, which the mock below replaces.
@@ -204,8 +206,16 @@ try {
         if ($call -eq 'gft.exe internal update finish') {
             $script:finishTarget = if (Test-IsJunction $destination) { Get-JunctionTarget $destination } else { $null }
             $script:finishReceipt = Read-Installed '.archive-sha256'
+            if ($script:window) { Remove-Item -LiteralPath $record -ErrorAction SilentlyContinue }
         } elseif ($call -eq 'gft.exe --version' -or $call -eq 'gft.exe internal update prepare') {
-            # Recorded in $script:calls; prepare must never be invoked under the new contract.
+            # Recorded in $script:calls. Only a window that works in the old fixed folder needs prepare.
+            if ($call -like '*prepare' -and $script:window) {
+                if ($script:windowCloses) {
+                    $script:window.Kill()
+                    $script:window.WaitForExit()
+                }
+                Write-Fixture $record '{}'
+            }
         } else {
             Assert ($call.StartsWith('icacls.exe ')) "Unexpected program: $call"
             $quotedChromium = @($ArgumentList | Where-Object { $_ -like '"*\chromium-windows"' })
@@ -321,7 +331,7 @@ try {
 
     $cases = @(
         'fresh', 'reinstall', 'upgrade-running-default', 'upgrade-running-handoff',
-        'migrate-old-fixed', 'migrate-old-fixed-locked', 'safety-unmanaged-destination',
+        'migrate-old-fixed', 'migrate-old-fixed-locked', 'migrate-old-fixed-window', 'migrate-old-fixed-window-stays', 'safety-unmanaged-destination',
         'retention-and-locked', 'icacls-failure',
         'local-listing', 'relative-listing', 'http-listing', 'missing-tag',
         'http-address', 'missing-payload', 'bad-hash', 'missing-hash', 'duplicate-hash', 'network-failure'
@@ -518,6 +528,50 @@ try {
                     Assert (-not ($script:calls -contains 'gft.exe internal update finish')) 'Failed migration ran finish'
                     Assert-UserFilesKept
                 }
+                { $_ -like 'migrate-old-fixed-window*' } {
+                    # A window of 0.0.15 works in the installation folder.
+                    foreach ($outcome in $(if ($case -like '*-stays') { 'opted-out', 'stays' } else { 'closes' })) {
+                        Remove-TestTree $env:LOCALAPPDATA
+                        Remove-TestTree $env:USERPROFILE
+                        Install-OldFixed
+                        $script:mode = 'ok'
+                        $script:calls = @()
+                        $script:windowCloses = $outcome -eq 'closes'
+                        $info = [Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\PING.EXE", '-n 60 127.0.0.1')
+                        $info.WorkingDirectory = $destination
+                        $info.UseShellExecute = $false
+                        $info.CreateNoWindow = $true
+                        $info.RedirectStandardOutput = $true
+                        $script:window = [Diagnostics.Process]::Start($info)
+                        $server = Hold-ServerLock
+                        try {
+                            Start-Sleep -Milliseconds 300
+                            $env:GRAFFITTY_HANDOFF = if ($outcome -eq 'opted-out') { '0' } else { $null }
+                            if ($outcome -eq 'closes') {
+                                Install-Graffitty
+                                Assert-ActiveRelease '1.2.3' $completeHash | Out-Null
+                                Assert (@($script:calls | Where-Object { $_ -like '*prepare' }).Count -eq 1) 'The window was not asked to close once'
+                                Assert ($script:calls[-1] -eq 'gft.exe internal update finish') 'The windows were not reopened'
+                                Assert ($null -ne $script:finishTarget) 'The windows reopened before the new release was active'
+                            } else {
+                                Expect-Failure { Install-Graffitty } 'Moved a folder a window works in' 'close it and retry'
+                                Assert (-not (Test-IsJunction $destination)) 'The old folder became a junction'
+                                Assert ((Read-Installed 'Graffitty.exe') -eq 'old') 'The old version changed'
+                                Assert (-not (Test-IsJunction $currentLink)) 'A failed migration left a release link'
+                                $expected = if ($outcome -eq 'stays') { 1 } else { 0 }
+                                foreach ($step in 'prepare', 'finish') {
+                                    Assert (@($script:calls | Where-Object { $_ -like "*$step" }).Count -eq $expected) "$outcome ran $step a wrong number of times"
+                                }
+                            }
+                            Assert-UserFilesKept
+                        } finally {
+                            $server.Dispose()
+                            if (-not $script:window.HasExited) { $script:window.Kill(); $script:window.WaitForExit() }
+                            $script:window = $null
+                            $env:GRAFFITTY_HANDOFF = $null
+                        }
+                    }
+                }
                 'safety-unmanaged-destination' {
                     $script:mode = 'ok'
 
@@ -705,7 +759,7 @@ try {
             if ($held) { $held.Dispose() }
             if ($serverLock) { $serverLock.Dispose() }
         }
-        if ($case -notin @('fresh', 'reinstall', 'upgrade-running-default', 'upgrade-running-handoff', 'migrate-old-fixed', 'retention-and-locked', 'local-listing')) {
+        if ($case -notin @('fresh', 'reinstall', 'upgrade-running-default', 'upgrade-running-handoff', 'migrate-old-fixed', 'migrate-old-fixed-window', 'retention-and-locked', 'local-listing')) {
             Assert ($script:integrated.Count -eq 0) "PATH, shortcut or menu changed after failure in $case"
         }
         Assert (-not (Test-Path -LiteralPath $record)) "A parked record was left behind in $case"

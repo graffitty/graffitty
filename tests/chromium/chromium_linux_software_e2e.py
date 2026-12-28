@@ -35,7 +35,7 @@ def run(args):
             os.environ["GRAFFITTY_TEST_OBSERVE_EXPORT"] = "1"
     with Fixture(args) as fixture:
         pane = fixture.rpc("chromium.create", url="about:blank")["chromium"]
-        sid = int(pane[1:])
+        sid = (1 << 32) + int(pane[1:])
         def browser_state():
             return next((p["state"] for p in fixture.owner.topology.get("chromiums", [])
                          if p["id"] == sid), {})

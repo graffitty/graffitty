@@ -1,5 +1,6 @@
 //! Dictation._offer_key_settings: "Client-side dictation" centred over the
 //! workspace (ClientDictationSettings.popup_centered), drawn by this window.
+//! A desktop moves it to its own window ([`super::key_window`]).
 //!
 //! - It opens once the microphone has idled after a missing key
 //!   ([`super::KEY_OFFER_IDLE`]); the floating controls stay beneath it.

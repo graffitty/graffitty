@@ -198,15 +198,29 @@ static void pollServerControl() {
                 double scale = [params[@"scale"] isKindOfClass:NSNumber.class] ? [params[@"scale"] doubleValue] : 1;
                 if (!std::isfinite(scale)) scale = 1;
                 // Preview pixels are bounded like CSS pixels; keep both axes on one scale.
-                scale = std::clamp(scale, 0.05, 1.0);
+                // A Retina window already draws several pixels per point.
+                if (scale > 1 && !alloy() && view().active)
+                    scale = std::max(1.0, scale / std::max<double>(1, windowFor(view().active).backingScaleFactor));
+                scale = std::clamp(scale, 0.05, 64.0);
                 scale = std::min({scale, 4096.0 / view().cssWidth, 4096.0 / view().cssHeight});
                 scale = std::max({scale, 64.0 / view().cssWidth, 64.0 / view().cssHeight});
+                NSDictionary *region = [params[@"region"] isKindOfClass:NSDictionary.class] ? params[@"region"] : nil;
+                for (NSString *key in @[@"x", @"y", @"width", @"height", @"scale", @"renderedWidth", @"renderedHeight"])
+                    if (![region[key] isKindOfClass:NSNumber.class]) region = nil;
+                if (region) scale = 1;
+                const bool wasPart = view().region;
                 view().renderScale = scale;
+                view().region = region ? [region dictionaryWithValuesForKeys:@[@"x", @"y", @"width", @"height", @"scale"]] : nil;
                 const int oldWidth = view().previewWidth, oldHeight = view().previewHeight;
-                view().previewWidth = std::clamp((int)std::lround(view().cssWidth * scale), 64, 4096);
-                view().previewHeight = std::clamp((int)std::lround(view().cssHeight * scale), 64, 4096);
+                view().previewWidth = std::clamp(region ? [region[@"renderedWidth"] intValue] : (int)std::lround(view().cssWidth * scale), 64, 4096);
+                view().previewHeight = std::clamp(region ? [region[@"renderedHeight"] intValue] : (int)std::lround(view().cssHeight * scale), 64, 4096);
                 if (view().previewWidth != oldWidth || view().previewHeight != oldHeight)
                     view().resizedAt = NSProcessInfo.processInfo.systemUptime;
+                // Draw the whole page before changing the size, or a frame of the
+                // new size could still show the old part.
+                if (wasPart && !region && view().active)
+                    sendOverride(view().active, overrideParams(view()), scale);
+                confirmOverride(view().active, view());
                 if (view().active) settleView(currentView);
             } else if ([method isEqual:@"Graffitty.select"]) {
                 CefRefPtr<CefBrowser> target;

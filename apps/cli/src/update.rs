@@ -187,6 +187,9 @@ fn parked_launcher_with(
         let prefix = format!("{APP}{ASIDE}");
         if name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix)) {
             path.with_file_name(APP)
+        // 0.0.15 and earlier; remove on 2027-01-28 (see AGENTS.md).
+        } else if name.eq_ignore_ascii_case("GraffittyRuntime.exe") {
+            path.with_file_name(APP)
         } else {
             path.to_owned()
         }
@@ -426,6 +429,7 @@ mod tests {
             current.join("Graffitty.exe").to_string_lossy(),
             programs.join("Graffitty.exe.old-42-abcd").to_string_lossy(),
             programs.join("Graffitty.exe").to_string_lossy(),
+            programs.join("GraffittyRuntime.exe").to_string_lossy(),
             unmanaged_custom.to_string_lossy(),
             unmanaged_install.to_string_lossy(),
         ]);

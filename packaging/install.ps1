@@ -296,6 +296,33 @@
         return $previous
     }
 
+    # An open window of 0.0.15 or earlier works in the fixed installation
+    # folder, which Windows then refuses to move. The installed gft closes the
+    # windows and keeps the terminals; `gft internal update finish` starts the
+    # server again and reopens the windows.
+    function Switch-GraffittyRelease([string]$Root, [string]$Release, [string]$Current, [string]$Destination) {
+        try {
+            return Set-GraffittyRelease $Root $Release $Current $Destination
+        } catch {
+            $blocked = $_
+        }
+        $existing = Get-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+        $gft = Join-Path $Destination 'tools\gft.exe'
+        if ($env:GRAFFITTY_HANDOFF -eq '0' -or -not $existing -or
+            ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not [IO.File]::Exists($gft) -or -not (Test-GraffittyServerRunning)) { throw $blocked }
+        Write-Host 'Closing the Graffitty windows. Your terminals keep running, and the windows reopen after the update.'
+        if ((Invoke-GraffittyTool $gft @('internal', 'update', 'prepare')) -ne 0) { throw $blocked }
+        try {
+            return Set-GraffittyRelease $Root $Release $Current $Destination
+        } catch {
+            $blocked = $_
+            # Still the old version: start its server and windows again.
+            Invoke-GraffittyTool $gft @('internal', 'update', 'finish') | Out-Null
+            throw $blocked
+        }
+    }
+
     function Remove-GraffittyOldReleases([string]$Root, [string]$Active, [string]$Previous) {
         foreach ($dir in Get-ChildItem -LiteralPath $Root -Directory -Force) {
             if ($dir.FullName -in @($Active, $Previous) -or
@@ -424,7 +451,7 @@
                 }
                 [IO.File]::WriteAllText((Join-Path $payload '.archive-sha256'), $entry.Hash.ToLowerInvariant())
                 [IO.Directory]::Move($payload, $release)
-                $previous = Set-GraffittyRelease $root $release $current $destination
+                $previous = Switch-GraffittyRelease $root $release $current $destination
                 Remove-GraffittyOldReleases $root $release $previous
                 if ($env:GRAFFITTY_NO_DESKTOP -ne '1') {
                     New-GraffittyShortcut (Join-Path $destination 'Graffitty.exe')
