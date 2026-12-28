@@ -54,7 +54,7 @@ impl Runtime {
         if let Ok(exe) = std::env::current_exe() {
             roots.extend(exe.ancestors().skip(1).take(5).map(Path::to_path_buf));
         }
-        roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        roots.extend(graffitty_platform::checkout::checkout());
         for root in roots {
             for directory in [root.clone(), root.join("dist"), root.join("Resources/graffitty")] {
                 // Remote installs keep versioned runtimes and point at the current one.

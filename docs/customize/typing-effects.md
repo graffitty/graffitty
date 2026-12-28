@@ -79,7 +79,7 @@ adaptive_group = { main_view = true, filetree = 0.25, chromium = false, spawned 
 
 - Groups include Main View, filetree, browser, panes launched with `gft pane run`, and graph neighbors.
 - Manual pan or zoom pauses adaptive movement; fresh typing resumes it.
-- The **Effects…** dialog also has group controls.
+- The **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects…** dialog also has group controls.
 
 ## Effects profiles
 

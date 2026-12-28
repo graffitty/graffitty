@@ -45,6 +45,7 @@ use std::{
 
 mod edit;
 mod key_dialog;
+mod key_window;
 pub(crate) use key_dialog::ClientDictation;
 mod preview;
 
@@ -302,6 +303,8 @@ pub struct Dictation {
     preview: preview::Preview,
     /// "Client-side dictation", open over the workspace; it takes the keyboard.
     key_form: Option<crate::servers::key_form::KeyForm>,
+    /// Its own window failed to open: it stays over the workspace.
+    key_embedded: bool,
 }
 
 impl Dictation {

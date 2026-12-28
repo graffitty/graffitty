@@ -317,7 +317,8 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
         // Terminals started under an earlier build stay with that build's
         // holder after a restart; it exits once they all end.
         let (holders, terminals) = server.holders.as_ref().map_or((0, 0), |h| h.draining());
-        return Ok(json!({"draining_holders":holders,"draining_terminals":terminals,"build":crate::build_id()}));
+        return Ok(json!({"draining_holders":holders,"draining_terminals":terminals,"build":crate::build_id(),
+            "service":server.holders.as_ref().and_then(|h| h.service()).map(|service| &service.unit)}));
     }
     if method == "session.checkpoint" {
         let keys = crate::session_checkpoints::session_keys(server);

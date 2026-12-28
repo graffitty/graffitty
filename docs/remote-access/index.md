@@ -26,6 +26,26 @@ gft server --set-password
 gft server --listen 192.0.2.10:7183
 ```
 
+**Start with a Linux computer** — Save this as `~/.config/systemd/user/graffitty.service`:
+
+```ini
+[Service]
+ExecStart=%h/.local/bin/gft server --listen 192.0.2.10:7183
+Restart=always
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now graffitty
+loginctl enable-linger   # keep it running after you log out
+```
+
+Terminals keep running through `gft self update`, `gft server restart` and
+`systemctl --user restart` or `stop`. A stopped server picks them up at its next
+start. To end them, run `gft server stop --kill-sessions`. Use a user service: a system service ends its terminals when it stops.
+
 ### Connect from the other device
 
 1. Open **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers… → Add server**.

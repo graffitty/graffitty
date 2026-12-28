@@ -149,6 +149,13 @@ pub fn launch_opacity(opacity: f32) {
     }
 }
 
+/// Whether Android is closing the activity for good.
+pub(crate) fn activity_finishing() -> bool {
+    with_activity(|env, activity| env.call_method(activity, "isFinishing", "()Z", &[])?.z())
+        .inspect_err(|error| log::error!("Could not ask whether the app is closing: {error}"))
+        .unwrap_or(false)
+}
+
 /// True when the app may record audio. Otherwise asks Android for the
 /// microphone and returns false: the user answers, then presses again. A
 /// failed call lets capture report.

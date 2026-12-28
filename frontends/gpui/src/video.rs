@@ -1,7 +1,7 @@
 //! Consume interdependent hardware video packets in order, off the UI thread.
 use super::*;
 use graffitty_chromium_video::{Codec, DecodeError, Decoded, Decoder};
-use graffitty_protocol::ChromiumVideoHeader as Header;
+use graffitty_protocol::{ChromiumRegion, ChromiumVideoHeader as Header};
 use std::collections::VecDeque;
 use std::sync::{
     Mutex,
@@ -115,16 +115,23 @@ pub struct Picture {
     pub bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// `None` for a PNG.
     pub codec: Option<Codec>,
+    /// The part of the page it shows, or all of it.
+    pub part: Option<ChromiumRegion>,
 }
 
+/// A PNG or JPEG picture, and the part of the page it shows.
+type Encoded = (Vec<u8>, Option<ChromiumRegion>);
+type Shown = (Arc<RenderImage>, Option<ChromiumRegion>);
+
 impl Picture {
-    fn png(image: Arc<RenderImage>) -> Self {
+    fn png((image, part): Shown) -> Self {
         let size = image.size(0);
         Self {
             source: [size.width.0.max(1) as u32, size.height.0.max(1) as u32],
             image,
             bounds: Default::default(),
             codec: None,
+            part,
         }
     }
 
@@ -160,7 +167,8 @@ type DecodedPng = std::result::Result<Arc<RenderImage>, String>;
 struct PngDecode {
     done: Arc<Mutex<Option<DecodedPng>>>,
     /// The newest PNG received during this decode. Older ones are skipped.
-    next: Option<Vec<u8>>,
+    next: Option<Encoded>,
+    part: Option<ChromiumRegion>,
     _task: Task<()>,
 }
 
@@ -169,14 +177,14 @@ fn decode_png(bytes: Vec<u8>, renderer: SvgRenderer) -> DecodedPng {
 }
 
 impl PngDecode {
-    fn start(bytes: Vec<u8>, wake: async_channel::Sender<()>, cx: &App) -> Self {
+    fn start((bytes, part): Encoded, wake: async_channel::Sender<()>, cx: &App) -> Self {
         let done = Arc::new(Mutex::new(None));
         let (result, renderer) = (done.clone(), cx.svg_renderer());
         let task = cx.background_executor().spawn(async move {
             *result.lock().unwrap() = Some(decode_png(bytes, renderer));
             let _ = wake.try_send(());
         });
-        Self { done, next: None, _task: task }
+        Self { done, next: None, part, _task: task }
     }
 }
 
@@ -184,11 +192,11 @@ impl PngDecode {
 pub struct PngDecodes(BTreeMap<u64, PngDecode>);
 
 impl PngDecodes {
-    pub fn push(&mut self, id: u64, bytes: Vec<u8>, wake: &async_channel::Sender<()>, cx: &App) {
+    pub fn push(&mut self, id: u64, bytes: Encoded, wake: &async_channel::Sender<()>, cx: &App) {
         self.push_with(id, bytes, |bytes| PngDecode::start(bytes, wake.clone(), cx));
     }
 
-    fn push_with(&mut self, id: u64, bytes: Vec<u8>, start: impl FnOnce(Vec<u8>) -> PngDecode) {
+    fn push_with(&mut self, id: u64, bytes: Encoded, start: impl FnOnce(Encoded) -> PngDecode) {
         match self.0.get_mut(&id) {
             Some(decode) => decode.next = Some(bytes),
             None => {
@@ -207,14 +215,14 @@ impl PngDecodes {
     }
 
     /// Takes the finished pictures and starts the PNGs that waited for them.
-    fn take_ready(&mut self, start: impl Fn(Vec<u8>) -> PngDecode) -> Vec<(u64, Arc<RenderImage>)> {
+    fn take_ready(&mut self, start: impl Fn(Encoded) -> PngDecode) -> Vec<(u64, Shown)> {
         let mut ready = Vec::new();
         self.0.retain(|&id, decode| {
             let Some(result) = decode.done.lock().unwrap().take() else {
                 return true;
             };
             match result {
-                Ok(image) => ready.push((id, image)),
+                Ok(image) => ready.push((id, (image, decode.part))),
                 Err(error) => eprintln!("Chromium {id} PNG: {error}"),
             }
             let Some(bytes) = decode.next.take() else {
@@ -266,6 +274,9 @@ struct Worker {
     packets: mpsc::SyncSender<(u64, Vec<u8>)>,
     output: Arc<Mutex<Output>>,
     stop: Arc<AtomicBool>,
+    /// The part of the page this decoder's pictures show. Another part starts
+    /// another epoch, and so another decoder.
+    part: Option<ChromiumRegion>,
 }
 
 impl Drop for Worker {
@@ -416,7 +427,6 @@ impl Worker {
         };
         #[cfg(not(target_os = "android"))]
         let mut decoder = {
-            let _ = header;
             Decoder::new(codec).map_err(anyhow::Error::msg)?
         };
         let (packets, incoming) = mpsc::sync_channel::<(u64, Vec<u8>)>(PACKET_QUEUE);
@@ -546,6 +556,7 @@ impl Worker {
             packets,
             output,
             stop,
+            part: header.region,
         })
     }
 }
@@ -836,7 +847,18 @@ impl Desktop {
     fn show_picture(&mut self, id: u64, picture: Picture) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.gpu.release_held(id);
-        if let Some(old) = self.browsers.insert(id, picture) {
+        let pictures = if picture.part.is_some() { &mut self.browser_parts } else {
+            self.drop_browser_part(id);
+            &mut self.browsers
+        };
+        if let Some(old) = pictures.insert(id, picture) {
+            self.retired_previews.push(old);
+        }
+    }
+
+    /// Forgets the sharp part of `id`'s page; its whole picture stays.
+    pub(crate) fn drop_browser_part(&mut self, id: u64) {
+        if let Some(old) = self.browser_parts.remove(&id) {
             self.retired_previews.push(old);
         }
     }
@@ -862,6 +884,7 @@ impl Desktop {
             let Some(worker) = &stream.worker else {
                 continue;
             };
+            let part = worker.part;
             let (ack_num, is_failed, err, raster, has_more) = {
                 let mut out = worker.output.lock().unwrap();
                 let ack_num = out.ack.take();
@@ -887,16 +910,16 @@ impl Desktop {
             if let Some(image) = raster
                 && let Some(codec) = stream.codec
             {
-                presented.push((id, image, stream.source, codec));
+                presented.push((id, image, stream.source, codec, part));
                 more_frames |= has_more;
             }
         }
 
         self.send_video_acks(acks)?;
 
-        for (id, image, source, codec) in presented {
+        for (id, image, source, codec, part) in presented {
             self.png_decodes.cancel(id);
-            self.show_picture(id, Picture { image, source, bounds: Default::default(), codec: Some(codec) });
+            self.show_picture(id, Picture { image, source, bounds: Default::default(), codec: Some(codec), part });
             changed = true;
         }
 
@@ -1108,45 +1131,46 @@ mod tests {
 
     #[test]
     fn a_png_replaces_the_picture_only_once_decoded() {
-        let start = |bytes: Vec<u8>| {
+        let start = |(bytes, part): super::Encoded| {
             // Each test decode finishes when `finish` runs it.
-            PngDecode { done: Default::default(), next: Some(bytes), _task: gpui::Task::ready(()) }
+            PngDecode { done: Default::default(), next: Some((bytes, part)), part, _task: gpui::Task::ready(()) }
         };
         let finish = |decodes: &mut PngDecodes, bytes: Vec<u8>| {
             let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
             *decodes.0[&7].done.lock().unwrap() = Some(decode_png(bytes, renderer));
         };
         // `start` parks its bytes in `next`; move them out as a real decode does.
-        let started = |decodes: &mut PngDecodes| decodes.0.get_mut(&7).unwrap().next.take().unwrap();
+        let started = |decodes: &mut PngDecodes| decodes.0.get_mut(&7).unwrap().next.take().unwrap().0;
         let widths = |decodes: &mut PngDecodes| {
-            decodes.take_ready(start).iter().map(|(id, image)| (*id, image.size(0).width.0)).collect::<Vec<_>>()
+            decodes.take_ready(start).iter().map(|(id, (image, part))| (*id, image.size(0).width.0, part.is_some())).collect::<Vec<_>>()
         };
         let mut decodes = PngDecodes::default();
+        let part = graffitty_protocol::ChromiumRegion { x: 1., y: 2., width: 3., height: 4., page_width: 5, page_height: 6 };
 
-        decodes.push_with(7, png(16), start);
+        decodes.push_with(7, (png(16), None), start);
         let first = started(&mut decodes);
         assert!(widths(&mut decodes).is_empty(), "the old picture stays while decoding");
         // Only the newest PNG that arrived meanwhile is decoded next.
-        decodes.push_with(7, png(24), start);
-        decodes.push_with(7, png(32), start);
+        decodes.push_with(7, (png(24), None), start);
+        decodes.push_with(7, (png(32), Some(part)), start);
         finish(&mut decodes, first);
-        assert_eq!(widths(&mut decodes), [(7, 16)]);
+        assert_eq!(widths(&mut decodes), [(7, 16, false)]);
         let second = started(&mut decodes);
         finish(&mut decodes, second);
-        assert_eq!(widths(&mut decodes), [(7, 32)]);
+        assert_eq!(widths(&mut decodes), [(7, 32, true)]);
         assert!(decodes.0.is_empty());
 
         // A damaged PNG shows nothing new and does not block the next one.
-        decodes.push_with(7, b"broken".to_vec(), start);
+        decodes.push_with(7, (b"broken".to_vec(), None), start);
         let broken = started(&mut decodes);
         finish(&mut decodes, broken);
         assert!(widths(&mut decodes).is_empty());
-        decodes.push_with(7, png(40), start);
+        decodes.push_with(7, (png(40), None), start);
         let next = started(&mut decodes);
         finish(&mut decodes, next);
-        assert_eq!(widths(&mut decodes), [(7, 40)]);
+        assert_eq!(widths(&mut decodes), [(7, 40, false)]);
 
-        decodes.push_with(7, png(48), start);
+        decodes.push_with(7, (png(48), None), start);
         decodes.cancel(7);
         assert!(widths(&mut decodes).is_empty(), "a cancelled PNG never appears");
     }

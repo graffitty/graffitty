@@ -17,7 +17,7 @@ connected computer, or **Copy Link Address** to copy the URL.
 - At the right end of the strip, **Del** deletes after the cursor and **⌫** deletes before it. Both deletion keys and the arrows wait 100 ms for a swipe and start repeating 250 ms after contact. A quicker tap acts on release. Once repeating starts, the strip stays still until you lift. Slide off the key to stop repeating. Start a swipe in the divider gap to scroll without deleting.
 - **Arrows** repeat while held. Each key lights up purple when pressed.
 - **Slide the strip sideways:** reach more keys or bring them closer to your thumb. Past either end it stretches and springs back.
-- **Drag on a terminal:** scroll with one finger. To select with one finger instead, choose **View → Terminal Touch Scrolling → Three Fingers**; three fingers then scroll.
+- **Drag on a terminal:** scroll with one finger. To select with one finger instead, choose **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Terminal Touch Scrolling → Three Fingers**; three fingers then scroll.
 - **Shift, then drag on a terminal:** select text, including in mouse-aware apps.
 - **Copy / Paste:** use the terminal clipboard actions.
 - **Copy a touch selection:** double-tap a word (or double-tap and drag) and lift. Tap the copy pill beside the end you touched last: below the selection after a drag down, above it after a drag up (the other side when the screen has no room). It hides while you scroll and returns when the text stops. The keyboard stays closed. Drag either purple handle to grow or shrink the selection; hold it at the top or bottom edge to scroll.

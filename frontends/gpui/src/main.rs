@@ -521,7 +521,7 @@ struct Desktop {
     video: BTreeMap<u64, video::Stream>,
     video_wake: async_channel::Sender<()>,
     browser_streams: std::cell::RefCell<BTreeMap<u64, browser::Stream>>,
-    video_viewports: BTreeMap<u64, u32>,
+    video_viewports: BTreeMap<u64, StreamView>,
     stream_background: bool,
     /// Connected but not shown: another desktop has its window (`background_servers`).
     background_server: bool,
@@ -560,6 +560,9 @@ struct Desktop {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     gpu: chromium_gpu::Gpu,
     browsers: BTreeMap<u64, video::Picture>,
+    /// The sharp visible part of a zoomed page, drawn over its last whole
+    /// picture in `browsers`.
+    browser_parts: BTreeMap<u64, video::Picture>,
     upload_input: attachments::UploadInput,
     pane_drop_replies: BTreeMap<u64, async_channel::Sender<u64>>,
     upload_replies: Vec<(u64, async_channel::Sender<Result<Value>>)>,
@@ -907,6 +910,7 @@ impl Desktop {
                         }
                         self.reset_session_tab_strip_for(false, cx);
                         self.session_tabs.remove(&self.workspace);
+                        self.settle.forget_session(&self.workspace);
                         self.workspace.clear();
                     } else if let Some(next) = v["workspace"].as_str()
                         && next != self.workspace
@@ -1035,7 +1039,7 @@ impl Desktop {
                         && v["workspace"].as_str() == Some(self.workspace.as_str());
                     next.validate()?;
                     if !same_workspace {
-                        self.settle = Default::default();
+                        self.settle.leave_tab();
                         self.pending_reveal = None;
                         self.view_state.clear_instant_reveal();
                     }
@@ -1043,8 +1047,8 @@ impl Desktop {
                         .filter(|tab| same_workspace && !next.tabs.contains_key(tab))
                         .and_then(|tab| self.closing_tab(tab));
                     self.state = next;
-                    self.prune_tab_caches();
                     self.workspace_topology_ready = v["workspace"].as_str() == Some(self.workspace.as_str());
+                    self.prune_tab_caches();
                     if let Some(epoch) = v["epoch"].as_str() {
                         self.dictation.set_server_epoch(epoch);
                         if self.workspace_topology_ready {
@@ -1206,7 +1210,8 @@ impl Desktop {
                         }
                         #[cfg(any(target_os = "macos", target_os = "windows"))]
                         self.gpu.offer(session.0, &mut self.connection.client)?;
-                        self.png_decodes.push(session.0, bytes, &self.video_wake, cx);
+                        let part = serde_json::from_value(header["region"].clone()).ok();
+                        self.png_decodes.push(session.0, (bytes, part), &self.video_wake, cx);
                     } else if format == video::Format::Error {
                         let _ = self.video_error_frame(session.0, &header, datagram_held_ms);
                         chromium_changed = true;
@@ -1822,7 +1827,7 @@ impl Desktop {
         self.upload_input.input_with_commit(&mut self.connection.client, pane, bytes, commit)
     }
 
-    pub(crate) fn sync_video_viewports(&mut self, video_viewports: BTreeMap<u64, u32>) {
+    pub(crate) fn sync_video_viewports(&mut self, video_viewports: BTreeMap<u64, StreamView>) {
         self.browser_streams.get_mut().retain(|id, _| video_viewports.contains_key(id));
         let Some(next) = next_video_viewports(
             self.workspace_media_ready(),
@@ -1833,11 +1838,13 @@ impl Desktop {
             return;
         };
         // The wire protocol accepts per-pane quality hints for up to 32 views.
-        let hints = if next.len() <= 32 { json!(next) } else { json!({}) };
+        let few = next.len() <= 32;
+        let hints: BTreeMap<_, _> = next.iter().filter(|_| few).map(|(id, view)| (id, view.height)).collect();
+        let regions: BTreeMap<_, _> = next.iter().filter(|_| few).filter_map(|(id, view)| Some((id, view.part?))).collect();
         match self
             .connection
             .client
-            .send(&json!({"type":"chromium_stream","viewports":hints}))
+            .send(&json!({"type":"chromium_stream","viewports":hints,"regions":regions}))
         {
             Ok(_) => self.video_viewports = next,
             Err(e) => self.messages.record(e.to_string()),
@@ -1912,6 +1919,7 @@ impl Desktop {
                             if let Some(prev) = self.browsers.remove(&id) {
                                 self.retired_previews.push(prev);
                             }
+                            self.drop_browser_part(id);
                             if let Some(ack) = self.release_video(id) {
                                 let _ = self.send_video_ack(ack);
                             }
@@ -2283,7 +2291,10 @@ impl Desktop {
     /// Forget per-tab caches of tabs the current topology no longer has.
     /// Call wherever `self.state` takes a new snapshot, never per frame.
     pub(crate) fn prune_tab_caches(&mut self) {
-        self.settle.reconcile(&mut self.state);
+        // A late topology of the session just left must not touch this one's.
+        if self.workspace_topology_ready {
+            self.settle.reconcile(&self.workspace, &mut self.state);
+        }
         let tabs = &self.state.tabs;
         self.last_pane_by_tab.retain(|tab, _| tabs.contains_key(tab));
         self.graph.retain_lane_tabs(|tab| tabs.contains_key(&tab));
@@ -2585,6 +2596,11 @@ impl Desktop {
         self.video
             .retain(|id, _| stream.contains(&SessionId(*id)));
         self.png_decodes.retain(|id| stream.contains(&SessionId(id)));
+        self.browser_parts.retain(|id, image| {
+            let kept = stream.contains(&SessionId(*id));
+            if !kept { self.retired_previews.push(image.clone()); }
+            kept
+        });
         self.browsers.retain(|id, image| {
             if stream.contains(&SessionId(*id)) {
                 true
@@ -4721,7 +4737,7 @@ impl Render for Desktop {
                     // the pause timer running even after camera culling.
                     if old.is_none() && id >= pane_id::CHROMIUM_BASE {
                         let paused = self.browser_stream_paused(id, Bounds::default(), window, cx);
-                        video_viewports.insert(id, if paused { 0 } else { self.browser_stream_height(id, 0., cx) });
+                        video_viewports.insert(id, StreamView::whole(if paused { 0 } else { self.browser_stream_height(id, 0., cx) }));
                     }
                     continue;
                 };
@@ -5126,7 +5142,8 @@ impl Render for Desktop {
                         let extent = [(page_w - 2. * page_inset).max(0.), (page_h - chrome / scale).max(0.)];
                         let demand = graffitty_client_core::chromium_presentation::stream_demand(extent, height);
                         let resolved = if paused { 0 } else { self.browser_stream_height(id, demand, cx) };
-                        video_viewports.insert(id, resolved);
+                        let part = if paused { None } else { self.browser_visible_part(id, page, resolved, window) };
+                        video_viewports.insert(id, StreamView { height: resolved, part });
                         browser_extents.insert(id, extent);
                     }
                     let inset = page_inset * scale;
@@ -5678,6 +5695,7 @@ impl Render for Desktop {
         }
         self.sync_queue_window(window, cx);
         self.sync_checkpoint_window(window, cx);
+        self.sync_key_window(window, cx);
         if self.palette.open {
             body = body.child(self.palette_panel(window, cx));
         }
@@ -7811,6 +7829,7 @@ fn desktop_window(
                     retired_previews: vec![],
                     png_decodes: Default::default(),
                     browsers: Default::default(),
+                    browser_parts: Default::default(),
                     video: Default::default(),
                     video_wake,
                     browser_streams: Default::default(),
@@ -8435,19 +8454,31 @@ fn can_target_pane(media_ready: bool, known_pane: bool, transferred: bool) -> bo
     media_ready && known_pane && !transferred
 }
 
+/// What this window shows of a browser: the height its page streams at, zero
+/// while paused, and the visible part of a page zoomed past the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct StreamView {
+    height: u32,
+    part: Option<graffitty_client_core::chromium_presentation::PagePart>,
+}
+
+impl StreamView {
+    fn whole(height: u32) -> Self { Self { height, part: None } }
+}
+
 /// Viewport quality/pause hints to send on `chromium_stream`, filtered to
 /// currently subscribed panes so unready or backgrounded renders never cache
 /// or drop hints across reconnects.
 fn next_video_viewports(
     ready: bool,
     streamed: &[SessionId],
-    sent: &BTreeMap<u64, u32>,
-    desired: &BTreeMap<u64, u32>,
-) -> Option<BTreeMap<u64, u32>> {
+    sent: &BTreeMap<u64, StreamView>,
+    desired: &BTreeMap<u64, StreamView>,
+) -> Option<BTreeMap<u64, StreamView>> {
     if !ready || desired == sent {
         return None;
     }
-    let filtered: BTreeMap<u64, u32> = desired
+    let filtered: BTreeMap<u64, StreamView> = desired
         .iter()
         .filter(|(id, _)| streamed.contains(&SessionId(**id)))
         .map(|(&id, &height)| (id, height))
@@ -8665,7 +8696,7 @@ fn reveal_needs_main_sync(
 mod workspace_edit_tests {
     use super::{
         BTreeMap, SessionId, added_main_tile, bundled_gft_for, can_target_pane, cancel_layout_requests, desktop_window_open_error,
-        flush_pending_assets, flush_pending_themes, next_video_viewports, pane_subscription_due,
+        StreamView, flush_pending_assets, flush_pending_themes, next_video_viewports, pane_subscription_due,
         reveal_needs_main_sync, schedule_theme, streamed_panes, take_restored_session,
         windows_noninteractive_error, workspace_media_ready,
     };
@@ -8726,8 +8757,8 @@ mod workspace_edit_tests {
         assert!(workspace_media_ready(false, true, "$1", false));
 
         let browser = graffitty_protocol::pane_id::CHROMIUM_BASE + 1;
-        let unchanged = BTreeMap::from([(browser, 720)]);
-        let paused = BTreeMap::from([(browser, 0)]);
+        let unchanged = BTreeMap::from([(browser, StreamView::whole(720))]);
+        let paused = BTreeMap::from([(browser, StreamView::whole(0))]);
         let mut sent = unchanged.clone();
         assert_eq!(next_video_viewports(true, &[SessionId(browser)], &sent, &unchanged), None);
 

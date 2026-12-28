@@ -100,6 +100,18 @@ id!(ChromiumId);
 id!(RequestId);
 id!(FrontendId);
 
+/// The part of a page a frame shows, in CSS pixels, and that page's size.
+/// Without one a frame shows the whole page.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChromiumRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub page_width: u32,
+    pub page_height: u32,
+}
+
 /// Encoded chromium frames always carry both encoded and original input dimensions.
 /// Required fields deliberately have no deserialization defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -115,6 +127,8 @@ pub struct ChromiumVideoHeader {
     pub height: u32,
     pub source_width: u32,
     pub source_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<ChromiumRegion>,
 }
 
 impl ChromiumVideoHeader {
@@ -287,7 +301,7 @@ mod chromium_video_header_tests {
     fn chromium_dimensions_are_required_and_preserved() {
         let header = ChromiumVideoHeader {
             session: 7, format: "h264".into(), frame: 1, epoch: 2, sequence: 3,
-            key: true, width: 640, height: 360, source_width: 1920, source_height: 1080,
+            key: true, width: 640, height: 360, source_width: 1920, source_height: 1080, region: None,
         };
         let mut value = serde_json::to_value(&header).unwrap();
         assert_eq!(value["type"], "chromium");
@@ -312,7 +326,11 @@ mod chromium_video_header_tests {
             }
             value[field] = serde_json::json!(1);
         }
-        assert!(serde_json::from_value::<ChromiumVideoHeader>(value).is_ok());
+        assert!(serde_json::from_value::<ChromiumVideoHeader>(value.clone()).is_ok());
+        assert!(value.get("region").is_none(), "Whole pages name no region");
+        let part = ChromiumVideoHeader { region: Some(ChromiumRegion {
+            x: 10.5, y: 20.0, width: 300.0, height: 200.0, page_width: 1200, page_height: 800 }), ..header.clone() };
+        assert_eq!(serde_json::from_value::<ChromiumVideoHeader>(serde_json::to_value(&part).unwrap()).unwrap(), part);
         assert!(serde_json::to_value(ChromiumVideoHeader { source_height: 0, ..header }).is_err());
     }
 }

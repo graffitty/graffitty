@@ -39,7 +39,7 @@ The [effects gallery](effects.md) has previews and copyable settings.
 
 ## Keep related panes in view
 
-In **Effects…**, choose adaptive zoom and the groups to include.
+In **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Effects…**, choose adaptive zoom and the groups to include.
 Manual pan or zoom pauses adaptive movement; fresh typing resumes it.
 See [typing effects settings](typing-effects.md#framing-related-panes-together)
 for configuration examples.

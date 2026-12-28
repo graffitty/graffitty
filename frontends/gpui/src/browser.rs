@@ -84,6 +84,15 @@ fn editing_command(k: &Keystroke) -> Option<String> {
     }
 }
 
+/// Where a page drawn at `page` shows its `part`.
+fn part_bounds(page: Bounds<Pixels>, part: &graffitty_protocol::ChromiumRegion) -> Bounds<Pixels> {
+    let (x, y) = (page.size.width / part.page_width.max(1) as f32, page.size.height / part.page_height.max(1) as f32);
+    Bounds::new(
+        page.origin + point(x * part.x as f32, y * part.y as f32),
+        size(x * part.width as f32, y * part.height as f32),
+    )
+}
+
 /// Computes `(visible_bounds, corner_radii)` for a browser page's `paint_image` where
 /// `image_bounds` is the full page rect and `clip` is `(pane_bounds, radius)`.
 /// Only corners of `visible_bounds` that meet `pane_bounds`'s corners get
@@ -243,6 +252,10 @@ impl Desktop {
         };
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let gpu: Option<(f32, f32, AnyElement)> = if stale { None } else { gpu_override };
+        // The sharp visible part covers its place in the last whole picture.
+        // A local GPU channel always shares the whole page.
+        let part = if stale || gpu.is_some() { None } else { self.browser_parts.get(&id).cloned() };
+        let part = part.and_then(|picture| Some((picture.part?, picture.image)));
         let Some((width, height, picture)) = gpu.or_else(|| {
             if stale {
                 return None;
@@ -267,6 +280,12 @@ impl Desktop {
                     .into_any_element(),
                 )
             })
+        }).map(|(width, height, picture)| match &part {
+            Some((part, _)) => (part.page_width as f32, part.page_height as f32, picture),
+            None => (width, height, picture),
+        }).or_else(|| {
+            let (part, _) = part.as_ref()?;
+            Some((part.page_width as f32, part.page_height as f32, div().into_any_element()))
         }) else {
             // A stopped browser (or a tab switch awaiting a frame for the newly
             // selected tab) has no picture: its panel fills the page area.
@@ -309,6 +328,20 @@ impl Desktop {
             .w(px(width * fit))
             .h(px(height * fit))
             .child(picture)
+            .children(part.map(|(part, image)| {
+                canvas(
+                    |_, _, _| (),
+                    move |page, _, window, _| {
+                        let rect = part_bounds(page, &part);
+                        let (visible, corners) = clip_to_pane(rect, pane);
+                        let _ = window.paint_image(visible, rect, corners, image.clone(), 0, false);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            }))
             .children(self.browser_veil(id))
             .children(failure)
             .children(page_ime)

@@ -4,6 +4,7 @@
 pub mod clipboard;
 #[cfg(unix)]
 pub mod chromium_host;
+pub mod checkout;
 pub mod checkpoint_paths;
 pub mod install;
 pub mod spawn;
@@ -23,3 +24,4 @@ use graffitty_terminal_core::clipboard_core;
 pub mod port_owner;
 pub mod process_cwd;
 pub mod process_env;
+pub mod service;

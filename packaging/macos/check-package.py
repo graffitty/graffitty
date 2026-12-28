@@ -63,6 +63,10 @@ assert (
     host
     / "Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Chromium Embedded Framework"
 ).is_file()
+# The build computer's folders must not ship. The flags in packaging-macos.md hide them.
+home = str(pathlib.Path.home()).encode() + b"/"
+leaks = [str(p.relative_to(app)) for p in app.rglob("*") if p.is_file() and not p.is_symlink() and home in p.read_bytes()]
+assert not leaks, f"These files name {home.decode()}: {leaks}"
 assert "sha256=" in (host / "Contents/Resources/custom-cef-source.txt").read_text()
 assert (
     root / "chromium-host-path.txt"

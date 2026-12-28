@@ -135,3 +135,15 @@ def left_edge(t, cell, rows=20):
 def same(a, b):
     """The same glyphs in the same places; the typing glow may still be fading."""
     return ImageChops.difference(a, b).getextrema()[1] < 60
+
+
+def resting_edge(t, cell):
+    """`left_edge` once its glow has faded: it outlives the layout's motion."""
+    last = left_edge(t, cell)
+    def faded():
+        nonlocal last
+        time.sleep(.3)
+        before, last = last, left_edge(t, cell)
+        return ImageChops.difference(before, last).getextrema()[1] <= 1
+    t.wait(faded, "The text stops glowing", 10, quiet=True)
+    return last

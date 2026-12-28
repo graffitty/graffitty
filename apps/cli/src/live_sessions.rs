@@ -54,6 +54,11 @@ pub fn stop_server(kill_sessions: bool) -> Result<()> {
 /// version.
 pub fn restart_server(relaunch: bool) -> Result<()> {
     let before = context()?;
+    if let Some(pid) = server_pid()
+        && let Some(service) = graffitty_platform::service::of(pid)
+    {
+        return restart_service(&service, pid, relaunch, &before.1);
+    }
     let result = call("server.restart", json!({"relaunch": relaunch}))?;
     // Start the new server here, as soon as the old one has exited. A holder
     // would also start it, but only after a delay, and there is no holder when
@@ -74,10 +79,44 @@ pub fn restart_server(relaunch: bool) -> Result<()> {
             spawn_server(&command)?;
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
+    report_restart(&before.1, &result, Duration::from_secs(30))
+}
+
+fn server_pid() -> Option<u32> {
+    let bytes = fs::read(descriptor().ok()?).ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()?["pid"].as_u64()?.try_into().ok()
+}
+
+/// Restarts a server that systemd runs. systemd must start the next one: a
+/// server started here would lock the service out of its own terminals.
+fn restart_service(service: &graffitty_platform::service::Service, pid: u32, relaunch: bool, before: &str) -> Result<()> {
+    let leftover = service.keep_terminals(pid)
+        .map_err(|error| format!("The server was not restarted; terminals keep running. {error}"))?;
+    // A server from before 0.0.22 tells its holders to start the next server.
+    // Parking it stops them.
+    let park = call("server.status", json!({}))?["service"].is_null();
+    let result = call("server.restart", if park { json!({"park": true}) } else { json!({"relaunch": relaunch}) })?;
+    service.start(pid, &leftover)?;
+    let descriptor = descriptor()?;
+    // Neither file is for this restart: systemd brings the command and the
+    // environment.
+    let record = descriptor.with_extension("update.json");
+    let parked: Value = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let _ = fs::remove_file(record);
+    let _ = fs::remove_file(graffitty_server::handover_environment_path(&descriptor));
+    if parked["frontends"].as_array().is_some_and(|windows| !windows.is_empty()) {
+        println!("Open Graffitty windows closed; open them again");
+    }
+    report_restart(before, &result, Duration::from_secs(60))
+        .map_err(|error| format!("{error}. Terminals keep running; check the service {}", service.unit).into())
+}
+
+/// Waits until the next server answers, then says what was kept.
+fn report_restart(before: &str, result: &Value, wait: Duration) -> Result<()> {
+    let deadline = Instant::now() + wait;
     loop {
         // The next owner keeps the endpoint but publishes a new local token.
-        if context().is_ok_and(|now| now.1 != before.1) && call("session.list", json!({})).is_ok() {
+        if context().is_ok_and(|now| now.1 != before) && call("session.list", json!({})).is_ok() {
             let kept = result["terminals"].as_u64().unwrap_or(0);
             // Kept terminals stay on the holder of the build that started
             // them; say so, so older processes left running are explained.

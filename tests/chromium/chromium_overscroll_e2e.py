@@ -107,7 +107,7 @@ def run(owner):
         return stretch()
 
     handle = call('chromium.create', url='about:blank')['chromium']
-    bid = int(handle[1:])
+    bid = (1 << 32) + int(handle[1:])
     end = time.monotonic() + 60
     while not any(b['id'] == bid and b['state'].get('chromiumId', -1) > 0 for b in owner.topology.get('chromiums', [])):
         assert time.monotonic() < end, 'Chromium did not start'

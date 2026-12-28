@@ -43,6 +43,20 @@ directory or redirect a foreign junction. Recover an interrupted parked
 upgrade even without a new handoff request. Keep user data and live holders.
 This exception covers the installer layout only.
 
+**Closing old Windows windows during an update ends 2027-01-28.** From
+2026-12-28 through 2027-01-27, `packaging/install.ps1` may run
+`gft internal update prepare` of the installed version. Windows of 0.0.15 and
+earlier work in the fixed installation folder, so Windows refuses to move it.
+Do this only when the move fails, the folder is not yet a junction, a session
+server runs and `GRAFFITTY_HANDOFF` is not `0`. Keep the terminals, reopen the
+windows, and restore the old version if the update still fails. Those releases
+record their windows as `GraffittyRuntime.exe`, so `gft internal update finish`
+opens `Graffitty.exe` instead.
+
+On or after 2027-01-28, remove `Switch-GraffittyRelease` from `install.ps1` and
+call `Set-GraffittyRelease` directly. Remove the `GraffittyRuntime.exe` name from
+`apps/cli/src/update.rs`, the `migrate-old-fixed-window` tests and this exception. Keep the installer layout exception above.
+
 **Pane expansion has a one-month server upgrade grace period.** From
 2026-12-21 until 2027-01-21, keep the client's Graffitty 0.0.16 minimum
 server version notice for Expand pane to Main View. A 0.0.15 server can
@@ -247,6 +261,7 @@ Don't:
 
 - Document the GPUI behavior and controls under the name **Graffitty**.
 - Do not document experimental frontends or present them as user options.
+- Put the menu icon after the menu name in every Graffitty menu path in `docs/` and `README.md`: `**View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → World → Install…**`. Icons for Shell, Edit, View, Sessions, Help and the mobile Settings tab are in `docs/images/menu/`. README uses the `-github` copy.
 
 ## Localize UI
 

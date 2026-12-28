@@ -1,10 +1,10 @@
 # Build assets
 
-Unpack the release's `graffitty-build-assets.zip` at the repository root, then
-build. You do not need DVC access.
+Download `graffitty-build-assets.zip` from the
+[v0.0.21 release](https://github.com/graffitty/graffitty/releases/tag/v0.0.21)
+and unzip it at the repository root, then build. There is no public DVC server.
 
 ```sh
-git checkout v0.0.17
 unzip graffitty-build-assets.zip
 ```
 
@@ -24,7 +24,7 @@ unzip graffitty-build-assets.zip
 2. Run the tool. It stops if any file differs from the tag's `.dvc` files:
 
 ```sh
-python3 tools/build_assets_zip.py --version v0.0.17
+python3 tools/build_assets_zip.py --version v0.0.21
 ```
 
 3. Check the printed folders, then upload `dist/graffitty-build-assets.zip` to the

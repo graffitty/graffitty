@@ -227,13 +227,25 @@ impl Connection {
     /// The server's descriptor lock arbitrates simultaneous frontend starts.
     /// Successfully attached persistent servers outlive every frontend window.
     pub fn connect_or_start(path: &Path, launch: &Launch, options: &AttachOptions) -> Result<Self> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut deadline = Instant::now() + Duration::from_secs(2);
         let lock = path.with_extension("lock");
         loop {
             // Once connected, never replay an authentication request. It can
             // create a session even if its reply is delayed or lost.
             let error = match Self::endpoint(path) {
-                Ok((descriptor, peer)) => return Self::authenticate(path, options, descriptor, peer),
+                Ok((descriptor, peer)) => {
+                    let pid = descriptor_pid(&descriptor);
+                    match Self::authenticate(path, options, descriptor, peer) {
+                        // A server that is restarting still accepts connections
+                        // but answers none. The app reopened by an update meets
+                        // it. Ask the server that takes its place.
+                        Err(error) if disconnected(&error) && succeeded(path, pid) => {
+                            deadline = Instant::now() + Duration::from_secs(2);
+                            continue;
+                        }
+                        result => return result,
+                    }
+                }
                 Err(error) => error,
             };
             if options.capabilities.get("require_workspace") == Some(&json!(true)) {
@@ -342,6 +354,26 @@ fn read_descriptor(path: &Path) -> Result<Value> {
     );
     serde_json::from_slice(&bytes).context("Invalid session descriptor")
 }
+/// The server closed the connection instead of answering.
+fn disconnected(error: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected, UnexpectedEof};
+    error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+        matches!(error.kind(), BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected | UnexpectedEof)
+    })
+}
+
+/// Waits for another server to publish itself in place of `pid`.
+fn succeeded(path: &Path, pid: Option<u32>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if read_descriptor(path).is_ok_and(|descriptor| descriptor_pid(&descriptor) != pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
 fn descriptor_pid(value: &Value) -> Option<u32> {
     u32::try_from(value["pid"].as_u64()?).ok()
 }
@@ -776,6 +808,45 @@ mod owner_lock_tests {
         assert!(connect().to_string().contains("holds the lock"));
         drop(lock);
         assert!(connect().to_string().contains("binary is missing"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restarting_server_hands_the_launch_to_its_successor() {
+        use super::ipc::{Packet, Peer};
+        let (dir, launch) = fixture();
+        let path = dir.path().join("server.json");
+        let publish = |pid: u32, socket: &std::path::Path| {
+            let local = serde_json::json!({"url": format!("ipc://{}", socket.display()), "token":"fixture"});
+            std::fs::write(&path, serde_json::json!({"pid":pid,"local":local}).to_string()).unwrap();
+        };
+        let accept = |listener: &_| loop {
+            match super::ipc::accept(listener) {
+                Ok(stream) => break Peer::new(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let (leaving, next) = (super::ipc::bind(&old).unwrap(), super::ipc::bind(&new).unwrap());
+        publish(1, &old);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                drop(accept(&leaving));
+                drop(leaving);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                publish(2, &new);
+                let mut peer = accept(&next);
+                let ready = serde_json::json!({"type":"ready","version":graffitty_protocol::VERSION,"workspace":"$1"});
+                peer.send(Packet::Text(ready.to_string().into_bytes())).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            });
+            let connection = super::Connection::connect_or_start(&path, &launch, &Default::default()).unwrap();
+            assert_eq!(connection.server_pid, Some(2));
+            assert!(!connection.newly_started);
+        });
     }
 
     #[cfg(unix)]

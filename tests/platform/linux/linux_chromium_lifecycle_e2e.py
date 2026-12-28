@@ -20,6 +20,25 @@ from chromium_video_e2e import evaluate
 from linux_chromium_stress_e2e import Stream, eventually, memory
 
 
+def running(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    process = kernel.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+    if not process:
+        return False
+    try:
+        return kernel.WaitForSingleObject(ctypes.c_void_p(process), 0) == 0x102  # WAIT_TIMEOUT
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(process))
+
+
 class Fixture:
     def __init__(self, args):
         self.args = args
@@ -35,7 +54,7 @@ class Fixture:
         self.log = (self.out / "server.log").open("wb")
         self.server = subprocess.Popen([str(args.server.resolve()), "server", "--listen", "127.0.0.1:0",
             "--connection", str(self.out / "connection.json"), "--auth-file", str(self.out / "auth.json"),
-            "--shell", "/bin/sh"], env=env, stdout=self.log, stderr=self.log)
+            "--shell", "cmd.exe" if os.name == "nt" else "/bin/sh"], env=env, stdout=self.log, stderr=self.log)
         self.clients = []
         self.owner = None
         self.request = 0
@@ -63,7 +82,7 @@ class Fixture:
 
     def page(self, identity, channel=0):
         created = self.rpc("chromium.create", url="about:blank")["chromium"]
-        sid = int(created[1:])
+        sid = (1 << 32) + int(created[1:])
         self.owner.until(lambda: any(b["id"] == sid and b["state"].get("chromiumId", -1) > 0
                                     for b in self.owner.topology.get("chromiums", [])))
         host = next(b["state"]["pid"] for b in self.owner.topology["chromiums"] if b["id"] == sid)
@@ -85,7 +104,9 @@ class Fixture:
     def __exit__(self, error, *_):
         for client in self.clients:
             client.close()
+        hosts = set()
         if self.owner:
+            hosts = {b["state"]["pid"] for b in self.owner.topology.get("chromiums", []) if b["state"].get("pid")}
             self.owner.ws.close()
         self.server.terminate()
         try:
@@ -98,7 +119,10 @@ class Fixture:
         cleanup = {"exit": self.server.returncode, "leaked_cgroups": [p.name for p in parent.glob(f"graffitty-terminal-{self.server.pid}-*")]}
         self.save("cleanup.json", cleanup)
         if not error:
-            assert cleanup == {"exit": 0, "leaked_cgroups": []}, cleanup
+            # Chromium leaves by itself, also when the server had no time to close it.
+            eventually(lambda: not any(map(running, hosts)), f"Chromium kept running after its server: {hosts}")
+            # Windows ends a process without letting it choose its exit code.
+            assert cleanup == {"exit": 1 if os.name == "nt" else 0, "leaked_cgroups": []}, cleanup
 
 
 class Encoders:

@@ -35,6 +35,7 @@ mod chromium_capture;
 mod chromium_capture;
 mod chromium_control;
 mod chromium;
+mod chromium_region;
 mod connection;
 mod identity;
 use connection::Connection;
@@ -298,6 +299,8 @@ struct Client {
     /// Displayed physical height tier per subscribed chromium. It selects
     /// this client's video rendition and the page's shared render scale.
     chromium_viewports: HashMap<u64,u32>,
+    /// The parts of zoomed pages this client shows.
+    chromium_regions: HashMap<u64, chromium_region::Wanted>,
     /// Subscribed chromiums this client paused because they are off-screen
     /// or too small to read. They keep their pane state but receive no frames.
     chromium_paused: std::collections::HashSet<u64>,
@@ -1952,6 +1955,7 @@ impl Server {
                 })
                 .collect();
             c.chromium_viewports.retain(|id,_| c.subscribed.contains(id));
+            c.chromium_regions.retain(|id,_| c.subscribed.contains(id));
             c.chromium_paused.retain(|id| c.subscribed.contains(id));
             c.video_isolated.retain(|id| c.subscribed.contains(id));
             for session in self.sessions.values_mut() {
@@ -1971,6 +1975,7 @@ impl Server {
                 c.subscribed.contains(&id)
                     && self.chromiums.get(&id).is_some_and(|b| b.workspace == c.workspace)
             })?;
+            let regions = chromium_region::parse(&value["regions"], |id| views.displayed.contains_key(&id))?;
             let changed = chromium_video::changed_viewports(c.video_quality, &c.chromium_viewports, &views.displayed);
             // A camera move can leave most panes in their current rendition.
             // Preserve their reference cursors rather than forcing keyframes.
@@ -1982,6 +1987,7 @@ impl Server {
                 if let Some(flow) = c.chromium_flow.get_mut(id) { flow.restart(); }
             }
             c.chromium_viewports = views.displayed;
+            c.chromium_regions = regions;
             c.chromium_paused = views.paused;
             return Ok(());
         }
@@ -2539,6 +2545,7 @@ impl Server {
                             epoch: frame.epoch, sequence: frame.sequence, key: frame.key,
                             width: frame.width, height: frame.height,
                             source_width: frame.source_width, source_height: frame.source_height,
+                            region: frame.region,
                         };
                         if *TRACE_VIDEO {
                             eprintln!("chromium {id} sends epoch {} sequence {}", frame.epoch, frame.sequence);
@@ -2562,7 +2569,7 @@ impl Server {
                 if !c.chromium_png { continue; }
             }
             if !c.chromium_png { continue; }
-            let Some((revision, bytes)) = chromium.video.preview() else { continue; };
+            let Some((revision, bytes, region)) = chromium.video.preview() else { continue; };
             if bytes.is_empty() || c.revisions.get(&id) == Some(&revision) {
                 continue;
             }
@@ -2570,11 +2577,13 @@ impl Server {
             if *TRACE_VIDEO {
                 eprintln!("chromium {id} sends PNG revision {revision}, {} bytes", bytes.len());
             }
+            let mut header = json!({"type":"chromium","session":id,"format":"png","frame":number});
+            if let Some(region) = region { header["region"] = serde_json::to_value(region)?; }
             queue(
                 c,
                 Message::Binary(
                     packet(
-                        &json!({"type":"chromium","session":id,"format":"png","frame":number}),
+                        &header,
                         &bytes,
                     )
                     .into(),
@@ -2703,7 +2712,7 @@ fn new_client(socket: Connection, network_generation: u64) -> Client {
         revisions:HashMap::new(),topology:Default::default(),pane_updates:Default::default(),scenes:Default::default(),font_pending:None,bell_events:false,clipboard_events:false,clipboard_generations:HashMap::new(),
         #[cfg(any(target_os = "macos", windows))]
         gpu: Default::default(),
-        video_codecs:None, video_rejected:HashMap::new(), video_quality:chromium_video::Quality::default(), chromium_viewports:HashMap::new(), chromium_paused:Default::default(), chromium_png:false, video_isolated:Default::default(), video_cursors:HashMap::new(), chromium_flow:HashMap::new(),
+        video_codecs:None, video_rejected:HashMap::new(), video_quality:chromium_video::Quality::default(), chromium_viewports:HashMap::new(), chromium_regions:HashMap::new(), chromium_paused:Default::default(), chromium_png:false, video_isolated:Default::default(), video_cursors:HashMap::new(), chromium_flow:HashMap::new(),
         datagram_key:None, datagram:None,
         notifications:HashMap::new(),input_sequences:HashMap::new(),resources_at:Instant::now(),resources_enabled:true,system_usage_sent:None,layouts:vec![] }
 }
@@ -2851,6 +2860,9 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             std::iter::once(graffitty_platform::install::stable_path(&exe).to_string_lossy().into_owned()).chain(std::env::args().skip(1)).collect()
         }).unwrap_or_default();
         let mut holders = holder_link::Holders::new(&descriptor, restart);
+        if let Some(service) = graffitty_platform::service::of(std::process::id()) {
+            holders.run_as(service);
+        }
         let adopted = holders.attach_all();
         (holders, adopted)
     };
@@ -3252,9 +3264,18 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
             // Paused viewers keep the last render scale; no frames reach them.
             let mut viewers = clients.iter().filter(|c| displays(c)).peekable();
             if viewers.peek().is_some() {
+                // Only a page with one viewer can draw just the part they see.
+                let mut watching = clients.iter().filter(|c| displays(c));
+                let region = match (watching.next(), watching.next()) {
+                    (Some(c), None) if !uses_gpu(c, id) => c.chromium_regions.get(&id).map(|wanted| {
+                        let height = wanted.height.min(client_video_quality(c, id).lines());
+                        chromium_region::Wanted { height, ..*wanted }
+                    }),
+                    _ => None,
+                };
                 chromium.render_demand(viewers.try_fold(0, |largest, c| {
                     c.chromium_viewports.get(&chromium.id).map(|&height| largest.max(height))
-                }));
+                }), region);
             }
             chromium.video.retain_pacing(&clients.iter()
                 .filter(|c| displays(c))
@@ -3476,6 +3497,15 @@ pub fn run(options: Options, foreground_apps: fn(&Value) -> Value) -> Result<(),
         if let Err(error) = server.finish_owner_write(true) {
             eprintln!("[recovery] Final background save failed: {error}");
         }
+    }
+    // systemd stops or restarts the service we run as. Terminals wait in their
+    // holders for the next start. The checkpoint covers a computer shutdown.
+    if !server.handover && !server.closing && !running.load(Ordering::Relaxed)
+        && server.holders.as_ref().is_some_and(|holders| holders.outlive_service())
+        && server.sessions.values().any(|session| session.is_held() && !session.exited)
+    {
+        automatic_checkpoints.finish(&mut server);
+        server.handover = true;
     }
     let handover = server.handover;
     if handover {

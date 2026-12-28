@@ -239,7 +239,7 @@ routed by `frontends/gpui/src/direct_touch.rs`):
 | --- | --- |
 | Tap / double tap | Left click (click count 1, 2); a tap on a terminal raises the keyboard once no second tap follows within 300 ms, so a double tap selects with the keyboard down |
 | Lift after a touch selection | Shows a copy pill and accent handles ([UI-15](../../../tests/e2e/controls.md), `frontends/gpui/src/touch_selection.rs`): the translucent pill sits clear of the selection beside the end last moved, copies and clears without the keyboard, and returns 150 ms after a scroll stops; a handle moves its end and scrolls at the top or bottom edge |
-| One-finger drag on a terminal | Scrolls it, with momentum after a fling. With View → Terminal Touch Scrolling → Three Fingers (`[touch] scroll_fingers = 3`), or Shift on the strip, it selects instead and leaves the keyboard down |
+| One-finger drag on a terminal | Scrolls it, with momentum after a fling. With View (<img class="menu-icon" src="../../images/menu/eye.svg" alt="" width="18" height="18">) → Terminal Touch Scrolling → Three Fingers (`[touch] scroll_fingers = 3`), or Shift on the strip, it selects instead and leaves the keyboard down |
 | Three-finger vertical drag | Scrolls |
 | One-finger drag elsewhere | Pans the workspace |
 | Pinch | Zooms around the fingers; moving them pans |

@@ -41,7 +41,7 @@ pub fn executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
     // A source build can be frozen outside the checkout for isolated tests.
     // Installed bundles above remain the first choice; the build-time checkout
     // is only a development fallback when its explicit host pointer exists.
-    roots.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    roots.extend(crate::checkout::checkout());
     for root in roots {
         for directory in [root.join("dist"), root.clone()] {
             if let Ok(relative) = fs::read_to_string(directory.join("chromium-host-path.txt")) {

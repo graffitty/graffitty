@@ -2,6 +2,7 @@
 //! 0) and show gray over their last picture:
 //! RemoteClient.chromium_stream_paused and WorkspacePane's frozen overlay.
 use super::*;
+use graffitty_client_core::chromium_presentation::{PagePart, VisiblePart};
 use std::time::{Duration, Instant};
 
 /// Readable extents below this pause the pane (RemoteClient.PAUSE_HEIGHT).
@@ -106,11 +107,12 @@ impl HeightHysteresis {
 pub(crate) struct Stream {
     pause: Pause,
     height: HeightHysteresis,
+    part: VisiblePart,
 }
 
 impl Default for Stream {
     fn default() -> Self {
-        Self { pause: Pause::warm(), height: HeightHysteresis::warm() }
+        Self { pause: Pause::warm(), height: HeightHysteresis::warm(), part: VisiblePart::default() }
     }
 }
 
@@ -157,6 +159,16 @@ fn readable_extent(page: Bounds<Pixels>, view: Bounds<Pixels>, has_picture: bool
 fn pane_view(window: Size<Pixels>, tab_bar: f32) -> Bounds<Pixels> {
     let top = px(tab_bar).min(window.height);
     Bounds::new(point(px(0.), top), size(window.width, window.height - top))
+}
+
+/// Where a `page` of this shape sits in its pane's page `area`.
+fn page_bounds(area: Bounds<Pixels>, [width, height]: [f32; 2]) -> Option<Bounds<Pixels>> {
+    let shown = [f32::from(area.size.width), f32::from(area.size.height)];
+    if width <= 0. || height <= 0. || shown[0] <= 0. || shown[1] <= 0. { return None; }
+    let fit = (shown[0] / width).min(shown[1] / height);
+    let page = size(px(width * fit), px(height * fit));
+    let inset = point((area.size.width - page.width) / 2., (area.size.height - page.height) / 2.);
+    Some(Bounds::new(area.origin + inset, page))
 }
 
 impl Desktop {
@@ -209,6 +221,27 @@ impl Desktop {
             wake_after_pause(cx);
         }
         self.browser_resolution.get(&id).copied().unwrap_or(resolved)
+    }
+
+    /// The part of browser `id`'s page worth streaming sharply, given its page
+    /// `area` on the sheet and the whole page's stream `height`.
+    pub(crate) fn browser_visible_part(&self, id: u64, area: Bounds<Pixels>, height: u32, window: &Window) -> Option<PagePart> {
+        let state = &self.metadata.get(&id)?["state"];
+        let page = [state["previewSize"][0].as_f64()? as f32, state["previewSize"][1].as_f64()? as f32];
+        let page = page_bounds(area, page)?;
+        // A leaning or curved sheet shows a different part than a flat one.
+        let view = pane_view(window.viewport_size(), self.tab_bar_height());
+        let (mut from, mut to) = (point(px(f32::MAX), px(f32::MAX)), point(px(f32::MIN), px(f32::MIN)));
+        for (x, y) in [(0., 0.), (0.5, 0.), (1., 0.), (0., 0.5), (1., 0.5), (0., 1.), (0.5, 1.), (1., 1.)] {
+            let at = self.unproject_wall(view.origin + point(view.size.width * x, view.size.height * y));
+            from = point(from.x.min(at.x), from.y.min(at.y));
+            to = point(to.x.max(at.x), to.y.max(at.y));
+        }
+        let density = window.scale_factor();
+        let pixels = |bounds: Bounds<Pixels>| [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
+            .map(|side| f32::from(side) * density);
+        self.browser_streams.borrow_mut().entry(id).or_default().part
+            .step(pixels(page), pixels(Bounds::from_corners(from, to)), height as f32)
     }
 }
 

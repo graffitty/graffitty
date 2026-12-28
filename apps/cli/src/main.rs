@@ -268,8 +268,8 @@ fn launch(mut args: Vec<String>, cwd: Option<String>) -> io::Error {
         return command.env("GRAFFITTY_INITIAL_PWD", directory).args(args).exec();
     }
     // A development build opens the app from the source checkout it came from.
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
-    if checkout.join("frontends/gpui/Cargo.toml").is_file() && checkout.join("mise.toml").is_file() {
+    if let Some(checkout) = graffitty_platform::checkout::checkout()
+        && checkout.join("frontends/gpui/Cargo.toml").is_file() && checkout.join("mise.toml").is_file() {
         let mut dev = Process::new("mise");
         #[cfg(target_os = "linux")]
         graffitty_platform::process_env::sanitize_gui_loader(&mut dev);

@@ -85,6 +85,11 @@ impl KeyForm {
         self.model_motion.get().is_open()
     }
 
+    /// The microphone opened it.
+    pub(crate) fn reason(&self) -> bool {
+        self.reason
+    }
+
     /// Whether an asynchronous save is in flight and will close this dialog on success.
     pub(crate) fn saving(&self) -> bool {
         self.saving
@@ -166,6 +171,8 @@ impl KeyForm {
 
 /// A view that shows a [`KeyForm`].
 pub(crate) trait KeyFormHost: TextHost {
+    /// The form fills a window of its own, whose title bar names it.
+    const WINDOWED: bool = false;
     /// Names the form's key field.
     fn key_text() -> Self::Text;
     fn key_form(&mut self) -> Option<&mut KeyForm>;
@@ -259,18 +266,22 @@ pub(crate) fn dialog<V: KeyFormHost>(host: &V, form: &KeyForm, window: &Window, 
     // in landscape with the keyboard up. All rows keep their touch target height.
     let mut panel = div()
         .id("dictation-settings")
-        .w(px(460.))
-        .max_w((viewport.width - px(24.)).max(px(0.)))
-        .max_h((viewport.height - px(24.)).max(px(0.)))
+        .map(|d| if V::WINDOWED {
+            d.size_full()
+        } else {
+            d.w(px(460.))
+                .max_w((viewport.width - px(24.)).max(px(0.)))
+                .max_h((viewport.height - px(24.)).max(px(0.)))
+                .rounded(px(8.))
+        })
         .p(px(12.))
-        .rounded(px(8.))
         .bg(rgb(0x24252b))
         .overflow_y_scroll()
         .elastic_y(&form.list)
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(div().flex_none().text_size(px(18.)).child(label("Client-side dictation", cx)));
+        .when(!V::WINDOWED, |d| d.child(div().flex_none().text_size(px(18.)).child(label("Client-side dictation", cx))));
     if form.reason {
         panel = panel.child(div().flex_none().child(label(REASON, cx)));
     }
@@ -308,7 +319,7 @@ pub(crate) fn dialog<V: KeyFormHost>(host: &V, form: &KeyForm, window: &Window, 
         .pb(safe.bottom)
         .pl(safe.left)
         .occlude()
-        .bg(rgba(0x00000080))
+        .when(!V::WINDOWED, |d| d.bg(rgba(0x00000080)))
         .flex()
         .items_center()
         .justify_center()

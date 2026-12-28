@@ -17,7 +17,9 @@ pub(super) struct Settle {
     physics: PanePhysics,
     #[cfg(all(target_os = "macos", feature = "terminal-bench"))]
     pub(super) steps: u64,
-    positions: graffitty_workspace_core::tiling::SettledPositions,
+    /// Where panes settled, for every tab shown so far. A tab ID is unique
+    /// only within its session.
+    positions: BTreeMap<(String, u64), graffitty_workspace_core::tiling::SettledPositions>,
     /// The tab the physics state belongs to (WorkspaceView.physics_tab).
     tab: Option<u64>,
     awake: bool,
@@ -58,12 +60,27 @@ impl Settle {
     }
 
 
-    pub(super) fn reconcile(&mut self, state: &mut Snapshot) {
-        if let Some(layout) = self.tab.and_then(|tab| state.layout.tabs.get_mut(&tab)) {
-            self.positions.reconcile(layout);
-        } else {
-            *self = Self::default();
+    /// Put panes back where they settled in a new topology of `session`.
+    /// Other sessions keep their positions for when they show again.
+    pub(super) fn reconcile(&mut self, session: &str, state: &mut Snapshot) {
+        self.positions.retain(|(owner, tab), positions| {
+            if owner != session { return true; }
+            let Some(layout) = state.layout.tabs.get_mut(tab) else { return false };
+            positions.reconcile(layout);
+            true
+        });
+        if self.tab.is_some_and(|tab| !state.layout.tabs.contains_key(&tab)) {
+            self.leave_tab();
         }
+    }
+
+    /// Stop settling the shown tab. Settled positions stay.
+    pub(super) fn leave_tab(&mut self) {
+        *self = Self { positions: std::mem::take(&mut self.positions), ..Self::default() };
+    }
+
+    pub(super) fn forget_session(&mut self, session: &str) {
+        self.positions.retain(|(owner, _), _| owner != session);
     }
 
     /// WorkspaceView.wake_pane_physics.
@@ -90,7 +107,6 @@ impl Desktop {
         }
         let Some(tab) = self.tab else { return false };
         if self.settle.tab != Some(tab) {
-            self.settle.positions = Default::default();
             self.settle.tab = Some(tab);
             self.settle.physics.reset();
             self.settle.awake = true;
@@ -159,13 +175,14 @@ impl Desktop {
         }
         // Remember the server placement before applying local physics.
         let layout = self.state.layout.tabs.get_mut(&tab).expect("shown tab");
+        let positions = self.settle.positions.entry((self.workspace.clone(), tab)).or_default();
         for key in movable.keys() {
             let r = world[key.as_str()];
             let rect = [r.position.x, r.position.y, r.size.x, r.size.y];
             if self.pane_rects.get(key) != Some(&rect) {
                 self.pane_rects.insert(key.clone(), rect);
                 if let Some(window) = layout.windows.iter_mut().find(|w| w.key == *key) {
-                    self.settle.positions.move_to(window, rect);
+                    positions.move_to(window, rect);
                 }
             }
         }
@@ -204,6 +221,83 @@ mod tests {
         slide.set_hold(SlideHold::Off);
         assert!(!settle.held_by_docks(Some(&slide)));
         assert_eq!(settle.ticks(now + TICK * 32), 1);
+    }
+
+    #[test]
+    fn settled_panes_stay_put_across_tabs_and_sessions() {
+        use super::{Settle, Snapshot};
+        use graffitty_scene_core::pane_physics::{self, PanePhysics, Rect, Rectangles};
+        let area = Rect { position: [0., 0.].into(), size: [4000., 3000.].into() };
+        let server = |tabs: &[u64]| {
+            let mut state = Snapshot::default();
+            for tab in tabs {
+                state.layout.tabs.insert(*tab, TabLayout {
+                    enabled: false,
+                    physics: true,
+                    windows: vec![Window::new("t1", [200., 200., 360., 240.]), Window::new("t2", [300., 400., 360., 240.])],
+                    ..Default::default()
+                });
+            }
+            state
+        };
+        let shown = |state: &Snapshot| -> BTreeMap<String, [f32; 4]> {
+            state.layout.tabs[&1].windows.iter().map(|w| (w.key.clone(), w.rect)).collect()
+        };
+        let settled = |state: &Snapshot| -> BTreeMap<String, [f32; 4]> {
+            let start = shown(state);
+            let free = movable(&state.layout.tabs[&1], &start, &[]);
+            let mut world: Rectangles = start.iter()
+                .map(|(k, [x, y, w, h])| (k.clone(), Rect { position: [*x, *y].into(), size: [*w, *h].into() })).collect();
+            let mut physics = PanePhysics::default();
+            for _ in 0..600 {
+                world = physics.step(&world, &free, area, 1. / 60., |_, r| {
+                    pane_physics::constrain_floating(r, area, true, pane_physics::DEFAULT_CONTROLS)
+                });
+                if physics.sleeping() { break; }
+            }
+            assert!(physics.sleeping());
+            world.into_iter().map(|(k, r)| (k, [r.position.x, r.position.y, r.size.x, r.size.y])).collect()
+        };
+
+        let mut settle = Settle { tab: Some(1), ..Default::default() };
+        let mut state = server(&[1, 2]);
+        let placed = shown(&state);
+        let rests = settled(&state);
+        assert_ne!(rests, placed);
+        let positions = settle.positions.entry(("work".into(), 1)).or_default();
+        for window in &mut state.layout.tabs.get_mut(&1).unwrap().windows {
+            positions.move_to(window, rests[&window.key]);
+        }
+
+        // Another tab, then another session whose tab has the same ID.
+        settle.tab = Some(2);
+        let mut state = server(&[1, 2]);
+        settle.reconcile("work", &mut state);
+        assert_eq!(shown(&state), rests);
+        settle.leave_tab();
+        let mut other = server(&[1]);
+        settle.reconcile("home", &mut other);
+        assert_eq!(shown(&other), placed);
+
+        // Back again: nothing moves, and physics has nothing left to push.
+        settle.leave_tab();
+        let mut state = server(&[1, 2]);
+        settle.reconcile("work", &mut state);
+        assert_eq!(shown(&state), rests);
+        assert_eq!(settled(&state), rests);
+
+        // A pane somebody moved meanwhile takes its new place.
+        let mut state = server(&[1]);
+        state.layout.tabs.get_mut(&1).unwrap().windows[1].rect[0] = 900.;
+        settle.reconcile("work", &mut state);
+        assert_eq!(shown(&state)["t2"][0], 900.);
+
+        // Closed tabs and sessions leave nothing behind.
+        settle.reconcile("work", &mut server(&[2]));
+        assert!(settle.positions.is_empty());
+        settle.positions.entry(("work".into(), 1)).or_default();
+        settle.forget_session("work");
+        assert!(settle.positions.is_empty());
     }
 
     #[test]

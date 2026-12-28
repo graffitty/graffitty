@@ -20,7 +20,7 @@ alpha = 0.85
 ```
 
 - Colors accept hex RGB/RGBA; `"none"` means transparent.
-- To pick a color in **View → Appearance…**, click its swatch. The eyedropper takes one from anywhere on the screen; **Escape** cancels. Phones and tablets have no eyedropper.
+- To pick a color in **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Appearance…**, click its swatch. The eyedropper takes one from anywhere on the screen; **Escape** cancels. Phones and tablets have no eyedropper.
 - Set both selection colors to `"none"` for reverse-video selection.
 - Worlds can override appearance. See [world settings](world-settings.md#world-settings).
 

@@ -32,6 +32,59 @@ pub fn stream_demand([width, height]: [f32; 2], physical_height: f32) -> f32 {
     physical_height.min(if fits { 2160. } else { 1440. })
 }
 
+/// A page picture this much larger than its stream asks for the visible part.
+const PART_GAIN: f32 = 1.15;
+/// Ask only while this little of the page is visible, margin included.
+const PART_AREA: f32 = 0.7;
+/// Room around the visible part, so a small move stays inside it.
+const PART_MARGIN: f32 = 0.125;
+/// Ask again once this much more is drawn than is visible.
+const PART_EXCESS: f32 = 2.2;
+
+/// The part of a zoomed page to stream sharply: left, top, width and height as
+/// fractions of the page, and the device pixels its height covers on screen.
+pub type PagePart = [f32; 5];
+
+/// Keeps the requested part steady while the view moves within it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VisiblePart(Option<PagePart>);
+
+impl VisiblePart {
+    /// `page` and `view` are left, top, width and height in device pixels;
+    /// `stream_height` is what the whole page streams at.
+    pub fn step(&mut self, page: [f32; 4], view: [f32; 4], stream_height: f32) -> Option<PagePart> {
+        self.0 = self.next(page, view, stream_height);
+        self.0
+    }
+
+    fn next(&self, page: [f32; 4], view: [f32; 4], stream_height: f32) -> Option<PagePart> {
+        if page[2] <= 0. || page[3] <= 0. || page[3] <= stream_height * PART_GAIN { return None; }
+        // Start and end of the visible part along one axis, `margin` included.
+        let span = |axis: usize, margin: f32| {
+            let start = (view[axis] - page[axis]) / page[axis + 2];
+            let length = view[axis + 2] / page[axis + 2];
+            let (start, end) = (start.max(0.), (start + length).min(1.));
+            let room = (end - start) * margin;
+            ((start - room).max(0.), (end + room).min(1.))
+        };
+        let (x, y) = (span(0, 0.), span(1, 0.));
+        if x.1 <= x.0 || y.1 <= y.0 { return None; }
+        let (wide_x, wide_y) = (span(0, PART_MARGIN), span(1, PART_MARGIN));
+        let area = |x: (f32, f32), y: (f32, f32)| (x.1 - x.0) * (y.1 - y.0);
+        if area(wide_x, wide_y) > PART_AREA { return None; }
+        let near = 1e-4;
+        if let Some(part @ [left, top, width, height, lines]) = self.0
+            && left <= x.0 + near && top <= y.0 + near && left + width >= x.1 - near && top + height >= y.1 - near
+            && width * height <= area(x, y) * PART_EXCESS
+            && (0.8..1.25).contains(&(height * page[3] / lines))
+        {
+            return Some(part);
+        }
+        let (width, height) = (wide_x.1 - wide_x.0, wide_y.1 - wide_y.0);
+        Some([wide_x.0, wide_y.0, width, height, (height * page[3]).ceil()])
+    }
+}
+
 /// Per-pane layout zoom. Keep desktop breakpoints until the user chooses
 /// Fit to Pane or zooms in. Display density affects the stream separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -508,6 +561,27 @@ impl PresentationState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zoomed_page_streams_the_visible_part_with_room_to_move() {
+        let view = [0., 0., 1600., 1000.];
+        let mut part = VisiblePart::default();
+        assert_eq!(part.step([0., 0., 1600., 1000.], view, 1440.), None, "The whole page is sharp enough");
+        assert_eq!(part.step([-100., -100., 1900., 1200.], view, 720.), None, "Nearly all of it is visible");
+        // Four times the window, centred.
+        let first = part.step([-2400., -1500., 6400., 4000.], view, 1440.).unwrap();
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(first[0], 0.34375) && near(first[1], 0.34375) && near(first[2], 0.3125) && near(first[3], 0.3125));
+        assert_eq!(first[4], 1250.);
+        assert_eq!(part.step([-2250., -1420., 6400., 4000.], view, 1440.), Some(first), "Small moves keep the part");
+        let moved = part.step([-3200., -1500., 6400., 4000.], view, 1440.).unwrap();
+        assert!(moved[0] > first[0] && moved[0] <= 0.5 && moved[0] + moved[2] >= 0.75);
+        let edge = part.step([-4800., -3000., 6400., 4000.], view, 1440.).unwrap();
+        assert!(near(edge[0] + edge[2], 1.) && near(edge[1] + edge[3], 1.) && edge[0] <= 0.75);
+        let closer = part.step([-11200., -7000., 12800., 8000.], view, 1440.).unwrap();
+        assert!(closer[2] < edge[2], "Zooming in narrows the part");
+        assert_eq!(part.step([2000., 0., 6400., 4000.], view, 1440.), None, "Off screen");
+    }
 
     #[test]
     fn stream_detail_follows_camera_zoom_within_the_pixel_budget() {

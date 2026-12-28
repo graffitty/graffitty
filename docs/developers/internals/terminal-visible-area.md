@@ -42,7 +42,7 @@ conservative framing; tracking changes no protocol schema.
 
 ## Adaptive zoom
 
-Choose **Effects → Zoom mode → Adaptive zoom**, or configure:
+Choose **View (<img class="menu-icon" src="../../images/menu/eye.svg" alt="" width="18" height="18">) → Effects… → Zoom mode → Adaptive zoom**, or configure:
 
 ```toml
 [effects.camera]

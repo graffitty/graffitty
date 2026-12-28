@@ -1,4 +1,5 @@
 """The packaged app starts, survives Home and an update, and keeps its data."""
+import re
 import time
 
 from phone import APK, FOLDER, PACKAGE, adb, shell
@@ -29,6 +30,20 @@ def play(t):
     t.wait(t.keyboard, "The keyboard opens for the first field")
     t.key("BACK")
     t.wait(lambda: not t.keyboard(), "Back hides the keyboard")
+
+    t.say("Close the app and open it again at once")
+    closed = pid()
+    task = re.search(r"#(\d+)", next(line for line in shell("dumpsys", "activity", "activities").splitlines()
+                                     if "Task{" in line and PACKAGE in line))[1]
+    shell("am", "stack", "remove", task)
+    time.sleep(.4)
+    t.start_app()
+    t.link = t.wait(t._connect, "The app opens again", 40)
+    t.check(pid() != closed, "It is a new process")
+    ended = shell("dumpsys", "activity", "exit-info", PACKAGE).split("timestamp=")[1]
+    t.check(f"pid={closed} " in ended and "status=0" in ended, "The closed one ended by itself, and no start failed")
+    t.tap("add-server")
+    t.wait(lambda: t.has("server-form"), "It takes a tap")
 
     t.say("A saved server outlives a restart and an update")
     t.tap("server-back")

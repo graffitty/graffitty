@@ -17,12 +17,19 @@ struct AlloyPaintState {
 };
 static std::map<int, AlloyPaintState> alloyPaintStates;
 
-static std::string overrideParams(const WindowView &state, double scale) {
+static bool emulated(const WindowView &state) { return state.renderScale != 1 || state.region; }
+
+static std::string overrideParams(const WindowView &state, double nudge = 1) {
     // dontSetVisibleSize: GPU capture and fitWindow own the view size;
     // otherwise Chromium itself resizes the view to the CSS size.
-    NSDictionary *params = @{@"width" : @(state.cssWidth), @"height" : @(state.cssHeight),
-                             @"deviceScaleFactor" : @0, @"mobile" : @NO, @"scale" : @(scale),
-                             @"dontSetVisibleSize" : @YES};
+    NSMutableDictionary *params = [@{@"width" : @(state.cssWidth), @"height" : @(state.cssHeight),
+                                     @"deviceScaleFactor" : @0, @"mobile" : @NO,
+                                     @"dontSetVisibleSize" : @YES} mutableCopy];
+    if (state.region) {
+        NSMutableDictionary *viewport = [state.region mutableCopy];
+        viewport[@"scale"] = @([viewport[@"scale"] doubleValue] * nudge);
+        params[@"viewport"] = viewport;
+    } else params[@"scale"] = @(state.renderScale * nudge);
     NSData *json = [NSJSONSerialization dataWithJSONObject:params options:NSJSONWritingSortedKeys error:nil];
     return std::string((const char *)json.bytes, json.length);
 }
@@ -39,11 +46,29 @@ static void emulate(CefRefPtr<CefBrowser> page, const WindowView &state, bool na
     // Alloy's OSR view is the raster size, not the CSS viewport. Keep metrics
     // pinned even at scale 1: clearing them before the asynchronous resize
     // finishes exposes the old, smaller raster dimensions to page layout.
-    std::string desired = !native && (alloy() || state.renderScale != 1)
-        ? overrideParams(state, state.renderScale) : std::string();
+    std::string desired = !native && (alloy() || emulated(state))
+        ? overrideParams(state) : std::string();
     auto found = pageEmulation.find(page->GetIdentifier());
     if ((found == pageEmulation.end() ? std::string() : found->second.params) != desired)
         sendOverride(page, desired, state.renderScale);
+}
+
+// Send the page's override, or its removal, again on the next tick. Input keeps
+// using its scale.
+static void forgetOverride(CefRefPtr<CefBrowser> page) {
+    auto found = page ? pageEmulation.find(page->GetIdentifier()) : pageEmulation.end();
+    if (found != pageEmulation.end()) found->second.params = "forgotten"; // Equals no request, not even for none.
+}
+
+// A new page accepts an override before it can apply it, then ignores the same
+// one as a repeat. The server resizes each page it attaches, which is late
+// enough: send a 0.01% different scale once, then the exact one.
+static std::set<int> confirmedPages;
+static void confirmOverride(CefRefPtr<CefBrowser> page, const WindowView &state) {
+    auto found = page ? pageEmulation.find(page->GetIdentifier()) : pageEmulation.end();
+    if (found == pageEmulation.end() || !confirmedPages.insert(page->GetIdentifier()).second) return;
+    sendOverride(page, overrideParams(state, 1 + 1e-4), state.renderScale);
+    forgetOverride(page);
 }
 
 // Input is CSS pixels; convert by what the target page actually renders at.
@@ -79,9 +104,12 @@ static void scaleNewPage(CefRefPtr<CefBrowser> page) {
     emulate(page, *state, state->nativePresented);
 }
 
-static bool renderScaleReply(NSDictionary *message) {
+static bool renderScaleReply(CefRefPtr<CefBrowser> page, NSDictionary *message) {
     if ([message[@"id"] intValue] != renderScaleMessage) return false;
-    if (message[@"error"]) ++renderScaleErrors;
+    if (message[@"error"]) {
+        ++renderScaleErrors;
+        forgetOverride(page); // Chromium refuses one until a new page has its view.
+    }
     return true;
 }
 
@@ -104,6 +132,13 @@ static void fitWindow(NSWindow *window, int width, int height) {
     }
 }
 
+// A page magnified past its CSS size keeps a CSS-sized window. A window larger
+// than its page shows in window.outerWidth, and some sites treat that as an
+// open developer-tools panel. Only the hidden page view is larger.
+static NSSize windowPage(const WindowView &state) {
+    return NSMakeSize(std::min(state.previewWidth, state.cssWidth), std::min(state.previewHeight, state.cssHeight));
+}
+
 static NSSize pageView(NSWindow *window, NSSize *container) {
     NSView *page = scrollView(window.contentView);
     *container = page.superview ? page.superview.frame.size : NSZeroSize;
@@ -122,20 +157,20 @@ static NSSize pageView(NSWindow *window, NSSize *container) {
 static void settleView(const std::shared_ptr<WindowView> &state) {
     NSWindow *window = windowFor(state->active);
     if (!window || window.visible || state->nativePresented || viewFor(state->active) != state) return;
-    if (state->renderScale != 1) emulate(state->active, *state, false);
-    NSSize preview = NSMakeSize(state->previewWidth, state->previewHeight), container;
+    if (emulated(*state)) emulate(state->active, *state, false);
+    NSSize preview = NSMakeSize(state->previewWidth, state->previewHeight), frame = windowPage(*state), container;
     NSSize page = pageView(window, &container);
     bool led = !state->captureEnabled || NSEqualSizes(page, preview);
     // Retry an unreachable window size only after the window or request changes.
     bool tried = NSEqualSizes(state->fittedPreview, preview) && NSEqualSizes(state->fittedContent, window.contentView.bounds.size);
-    if (led && !NSEqualSizes(container, preview) && !tried) {
-        fitWindow(window, state->previewWidth, state->previewHeight);
+    if (led && !NSEqualSizes(container, frame) && !tried) {
+        fitWindow(window, frame.width, frame.height);
         page = pageView(window, &container);
-        bool reached = NSEqualSizes(container, preview);
+        bool reached = NSEqualSizes(container, frame);
         state->fittedPreview = reached ? NSZeroSize : preview;
         state->fittedContent = reached ? NSZeroSize : window.contentView.bounds.size;
     }
-    if (state->renderScale == 1 && NSEqualSizes(container, preview) && (NSEqualSizes(page, preview) || !state->captureEnabled))
+    if (!emulated(*state) && NSEqualSizes(container, preview) && (NSEqualSizes(page, preview) || !state->captureEnabled))
         emulate(state->active, *state, false);
     // A static page renders one frame after a resize, and Chromium can hand
     // it to the capturer of the previous size; the new capturer then waits
@@ -143,7 +178,7 @@ static void settleView(const std::shared_ptr<WindowView> &state) {
     //
     // A 0.01% scale change forces one more frame without changing layout; the
     // exact scale is restored on the next tick.
-    bool settled = state->captureEnabled && NSEqualSizes(page, preview) && NSEqualSizes(container, preview);
+    bool settled = state->captureEnabled && NSEqualSizes(page, preview) && NSEqualSizes(container, frame);
     NSSize pixels = [window.contentView convertSizeToBacking:preview];
     bool current = state->frameWidth == std::ceil(pixels.width) && state->frameHeight == std::ceil(pixels.height);
     double now = NSProcessInfo.processInfo.systemUptime;
@@ -154,7 +189,7 @@ static void settleView(const std::shared_ptr<WindowView> &state) {
         state->settledAt = now;
     } else if (now - state->settledAt > 0.08 && state->nudges < 6) {
         double jitter = 1 + (state->nudges % 2 ? 1e-4 : -1e-4);
-        sendOverride(state->active, overrideParams(*state, state->renderScale * jitter), state->renderScale);
+        sendOverride(state->active, overrideParams(*state, jitter), state->renderScale);
         state->settledAt = now;
         ++state->nudges;
     }

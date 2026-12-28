@@ -42,6 +42,10 @@ struct WindowView {
     // and captures at renderScale times it (the preview size).
     int capturedPageId = -1, cssWidth = 1280, cssHeight = 720, previewWidth = 1280, previewHeight = 720;
     double renderScale = 1;
+    // The magnified part of the page drawn instead of all of it (CDP's
+    // Page.Viewport), or nil. The preview size is then the part's, and the
+    // render scale is 1: input stays in CSS pixels.
+    NSDictionary *region = nil;
     NSSize fittedPreview = NSZeroSize, fittedContent = NSZeroSize; // Last automatic re-fit.
     uint32_t frameWidth = 0, frameHeight = 0; // Last captured frame.
     double settledAt = 0; int nudges = 0;      // Forcing a frame at a new size.
@@ -365,7 +369,8 @@ static NSDictionary *presentationDiagnostics() {
         @"unresponsivePages": unresponsive,
         @"recaptures": @(recaptures),
         @"frameSize": @[@(view().frameWidth), @(view().frameHeight)],
-        @"previewSize": @[@(view().previewWidth), @(view().previewHeight)],
+        @"previewSize": view().region ? @[@(view().cssWidth), @(view().cssHeight)]
+                                      : @[@(view().previewWidth), @(view().previewHeight)],
         @"unexpectedWindowOrders": @(unexpectedWindowOrders),
         @"unexpectedKeyEvents": @(unexpectedKeyEvents),
         @"unexpectedActivations": @(unexpectedActivations), @"errors": @(errors)};
@@ -614,7 +619,7 @@ class Observer final : public CefDevToolsMessageObserver {
                                                                                      length:size]
                                                               options:0
                                                                 error:nil];
-        if (value && (renderScaleReply(value) || tabProtocolMessage(chromium, value)))
+        if (value && (renderScaleReply(chromium, value) || tabProtocolMessage(chromium, value)))
             return true;
         return true;
     }
@@ -755,6 +760,13 @@ class Client final : public CefClient,
         callback->Continue(CEF_PERMISSION_RESULT_DENY);
         return true;
     }
+    // window.outerWidth of a windowless page. The rendered size would look like
+    // an open developer-tools panel to some sites.
+    bool GetRootScreenRect(CefRefPtr<CefBrowser> b, CefRect &rect) override {
+        ViewScope scope(viewFor(b));
+        if (alloy()) rect = CefRect(0, 0, view().cssWidth, view().cssHeight);
+        return alloy();
+    }
     void GetViewRect(CefRefPtr<CefBrowser> b, CefRect &rect) override {
         ViewScope scope(viewFor(b));
         if (alloy()) {
@@ -775,7 +787,7 @@ class Client final : public CefClient,
                             const CefAcceleratedPaintInfo &info) override {
         ViewScope scope(viewFor(b));
         if (view().captureEnabled && !windowFor(b).visible && view().active && view().active->IsSame(b) && type == PET_VIEW &&
-            info.shared_texture_io_surface) {
+            info.shared_texture_io_surface && !stretchedFrame(info)) {
             auto before = sentFrames;
             transfer((IOSurfaceRef)info.shared_texture_io_surface, info.format, b->GetIdentifier());
             if (sentFrames > before) {
@@ -785,6 +797,7 @@ class Client final : public CefClient,
         }
     }
     void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
+        registrations.push_back(b->GetHost()->AddDevToolsMessageObserver(new Observer)); // Sees refused overrides.
         scaleNewPage(b); // Before the new page becomes any view's active page.
         ViewScope scope(viewFor(b));
         pages.push_back(b);
@@ -798,7 +811,6 @@ class Client final : public CefClient,
                 @"action": @"tab-adopt", @"chromium_id": @(b->GetIdentifier()), @"opener_id": @(opener)});
         }
         tabTargetDiscoverAt = 0; // Identify the new page now, not on the next sweep.
-        registrations.push_back(b->GetHost()->AddDevToolsMessageObserver(new Observer));
         guardWindowClose(windowFor(b));
     }
     void OnGotFocus(CefRefPtr<CefBrowser> b) override {
@@ -827,6 +839,7 @@ class Client final : public CefClient,
         [selectRequests removeObjectForKey:@(b->GetIdentifier())];
         [pageTitles removeObjectForKey:@(b->GetIdentifier())];
         pageEmulation.erase(b->GetIdentifier());
+        confirmedPages.erase(b->GetIdentifier());
         alloyPaintStates.erase(b->GetIdentifier());
         crashedPages.erase(b->GetIdentifier());
         unresponsivePages.erase(b->GetIdentifier());

@@ -1,6 +1,7 @@
 //! Encode outside the session/input loop. Renditions are shared by codec;
 //! bounded reference-packet history allows slow/late clients to restart at a keyframe.
 use graffitty_chromium_video::{Codec, Encoded, Encoder};
+use graffitty_protocol::ChromiumRegion;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -58,7 +59,7 @@ impl Quality {
         Self { bitrate_kbps: ((self.bitrate_kbps as f32 * share) as u32).max(MIN_ADAPTED_KBPS.min(self.bitrate_kbps)), ..self }
     }
     fn size(self, width:u32, height:u32)->(u32,u32) {
-        let target=height.min(if self.max_height>0 {self.max_height} else {AUTO_MAX_HEIGHT});
+        let target=height.min(self.lines());
         (((width as u64*target as u64/height as u64) as u32 & !1).max(16), (target & !1).max(16))
     }
     #[cfg(any(not(target_os = "macos"), test))]
@@ -73,6 +74,8 @@ impl Quality {
         let w = ((u64::from(width) * h).div_ceil(u64::from(height)) + 1) & !1;
         (w <= 4096 && h <= 4096).then_some((w as u32, h as u32))
     }
+    /// Most lines this quality encodes.
+    pub fn lines(self) -> u32 { if self.max_height > 0 { self.max_height } else { AUTO_MAX_HEIGHT } }
     fn fps(self)->u32 {if self.fps==0 {60} else {self.fps}}
 }
 
@@ -204,6 +207,7 @@ pub struct Packet {
     pub height: u32,
     pub source_width: u32,
     pub source_height: u32,
+    pub region: Option<ChromiumRegion>,
     pub key: bool,
     pub bytes: Arc<Vec<u8>>,
 }
@@ -213,12 +217,14 @@ pub struct Rendition {
     pub failed: Option<Instant>,
     bytes: usize,
 }
+/// Revision, PNG or JPEG bytes, and the part of the page they show.
+pub type Preview = (u64, Arc<Vec<u8>>, Option<ChromiumRegion>);
 #[derive(Default)]
 struct Shared {
-    source: Option<(u64, Source)>,
-    preview_source: Option<(u64, Source)>,
+    source: Option<(u64, Source, Option<ChromiumRegion>)>,
+    preview_source: Option<(u64, Source, Option<ChromiumRegion>)>,
     png: bool,
-    png_preview: Option<(u64, Arc<Vec<u8>>)>,
+    png_preview: Option<Preview>,
     wanted: HashSet<Stream>,
     /// Renditions whose clients cannot take a frame yet; see `Flow::saturated`.
     paused: HashSet<Stream>,
@@ -241,8 +247,8 @@ impl Pipeline {
         let worker = thread::spawn(move || {
             // Opt-in: why a captured frame did or did not become a packet.
             let trace = std::env::var("RUST_LOG").is_ok_and(|v| v.contains("graffitty_video"));
-            // Encoder, size, epoch, sequence, last encode, revision, bitrate share.
-            let mut encoders: HashMap<Stream, (VideoEncoder, u32, u32, u64, u64, Instant, u64, f32)> = HashMap::new();
+            // Encoder, size, epoch, sequence, last encode, revision, bitrate share, part of the page.
+            let mut encoders: HashMap<Stream, (VideoEncoder, u32, u32, u64, u64, Instant, u64, f32, Option<ChromiumRegion>)> = HashMap::new();
             let mut last = None;
             // The newest revision already reported as held, so each is traced once.
             let mut held = None;
@@ -262,7 +268,7 @@ impl Pipeline {
                     last = source.clone();
                 }
                 if trace && wanted.is_empty() {
-                    if let Some((revision, _)) = &last {
+                    if let Some((revision, ..)) = &last {
                         if held != Some(*revision) {
                             held = Some(*revision);
                             eprintln!("video holds revision {revision}: no client wants a rendition");
@@ -285,13 +291,13 @@ impl Pipeline {
                     thread::sleep(Duration::from_millis(4));
                     continue;
                 }
-                let Some((revision, frame)) = &last else {
+                let Some((revision, frame, region)) = &last else {
                     thread::sleep(Duration::from_millis(4));
                     continue;
                 };
                 // A paused rendition encodes the newest page once its client
                 // can take it; its previous frame remains the reference.
-                let idle = |stream: &Stream, e: &(VideoEncoder, u32, u32, u64, u64, Instant, u64, f32)| {
+                let idle = |stream: &Stream, e: &(VideoEncoder, u32, u32, u64, u64, Instant, u64, f32, Option<ChromiumRegion>)| {
                     e.6 == *revision || paused.contains(stream)
                         || e.5.elapsed() < Duration::from_secs_f64(1.0 / stream.quality.fps() as f64)
                 };
@@ -410,7 +416,7 @@ impl Pipeline {
                     let share = shares.get(&codec).copied().unwrap_or(1.0);
                     let recreate = encoders
                         .get(&codec)
-                        .is_none_or(|e| (e.1, e.2) != (width, height));
+                        .is_none_or(|e| (e.1, e.2, e.8) != (width, height, *region));
                     // The viewer's link changed its bitrate tier: the live
                     // encoder takes the new rate. Reopening it would cost a
                     // keyframe, which a narrow link cannot carry.
@@ -430,7 +436,7 @@ impl Pipeline {
                         match VideoEncoder::new(codec.codec, width, height, frame, codec.quality.adapted(share)) {
                             Ok(encoder) => {
                                 let epoch = next_epoch();
-                                encoders.insert(codec, (encoder, width, height, epoch, 0, Instant::now(), u64::MAX, share));
+                                encoders.insert(codec, (encoder, width, height, epoch, 0, Instant::now(), u64::MAX, share, *region));
                                 state
                                     .lock()
                                     .unwrap()
@@ -463,7 +469,7 @@ impl Pipeline {
                                 epoch: e.3,
                                 width,
                                 height,
-                                source_width, source_height,
+                                source_width, source_height, region: *region,
                                 key: packet.key,
                                 bytes: Arc::new(packet.bytes),
                             };
@@ -512,12 +518,12 @@ impl Pipeline {
             while !stopping.load(Ordering::Relaxed) {
                 let pending = {
                     let shared = state.lock().unwrap();
-                    shared.preview_source.as_ref().filter(|(revision, _)| {
+                    shared.preview_source.as_ref().filter(|(revision, ..)| {
                         shared.png && Instant::now() >= next_preview &&
-                            shared.png_preview.as_ref().is_none_or(|(sent, _)| sent != revision)
+                            shared.png_preview.as_ref().is_none_or(|(sent, ..)| sent != revision)
                     }).cloned()
                 };
-                let Some((revision, frame)) = pending else {
+                let Some((revision, frame, region)) = pending else {
                     thread::sleep(Duration::from_millis(8));
                     continue;
                 };
@@ -542,7 +548,7 @@ impl Pipeline {
                 next_preview = next_preview.max(Instant::now() +
                     Duration::from_secs_f64((bytes.len() as f64 / 1048576.0).min(1.0)));
                 let mut shared = state.lock().unwrap();
-                if shared.png { shared.png_preview = Some((revision, bytes)); }
+                if shared.png { shared.png_preview = Some((revision, bytes, region)); }
             }
         });
         Self {
@@ -552,21 +558,25 @@ impl Pipeline {
             preview_worker: Some(preview_worker),
         }
     }
-    pub fn source(&self, revision: u64, bytes: Source) {
+    #[cfg(test)]
+    pub fn source(&self, revision: u64, bytes: Source) { self.source_part(revision, bytes, None); }
+    /// A captured page, or the `region` of it that this frame shows.
+    pub fn source_part(&self, revision: u64, bytes: Source, region: Option<ChromiumRegion>) {
         let mut s = self.shared.lock().unwrap();
-        s.source = Some((revision, bytes.clone()));
-        s.preview_source = Some((revision, bytes));
+        s.source = Some((revision, bytes.clone(), region));
+        s.preview_source = Some((revision, bytes, region));
     }
     // Local GPU sharing (chromium_gpu) has no Linux transport yet; video serves those clients.
     #[cfg(any(target_os = "macos", windows))]
     pub fn surface(&self) -> Option<(u64, Arc<graffitty_chromium_video::surface::Surface>)> {
         let s = self.shared.lock().unwrap();
         match &s.preview_source {
-            Some((revision, Source::Surface(surface))) => Some((*revision, surface.clone())),
+            // This transport has no place for a region; its viewers get whole pages.
+            Some((revision, Source::Surface(surface), None)) => Some((*revision, surface.clone())),
             _ => None,
         }
     }
-    pub fn preview(&self) -> Option<(u64, Arc<Vec<u8>>)> {
+    pub fn preview(&self) -> Option<Preview> {
         self.shared.lock().unwrap().png_preview.clone()
     }
     pub fn demand(&self, codecs: HashSet<Stream>, paused: HashSet<Stream>, shares: HashMap<Stream, f32>, png: bool) {
@@ -890,7 +900,7 @@ mod tests {
                 sequence,
                 epoch: 7,
                 width: 1000,
-                height: 700, source_width:1000, source_height:700,
+                height: 700, source_width:1000, source_height:700, region:None,
                 key: keys.contains(&sequence),
                 bytes: Arc::new(vec![1, 2, 3]),
             })

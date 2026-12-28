@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 spec = importlib.util.spec_from_file_location("build_gpui_mobile", ROOT / "tools/build_gpui_mobile.py")
 mobile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mobile)
@@ -101,6 +103,16 @@ class GpuiMobileBuildTests(unittest.TestCase):
             self.assertEqual(env["IPHONEOS_DEPLOYMENT_TARGET"], mobile.MIN_IOS)
             for key, value in xcode.items():
                 self.assertNotIn(key, env)
+
+    def test_release_hides_the_home_folder_and_keeps_other_flags(self):
+        env = mobile.release_environment(
+            {"RUSTFLAGS": "-C debuginfo=0", "CFLAGS_aarch64_apple_ios": "-O2", "OTHER": "1"}, "aarch64-apple-ios")
+        self.assertNotIn("RUSTFLAGS", env)
+        self.assertEqual(env["OTHER"], "1")
+        self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
+                         ["-C", "debuginfo=0", f"--remap-path-prefix={Path.home()}=~"])
+        self.assertEqual(env["CFLAGS_aarch64_apple_ios"], f"-O2 -ffile-prefix-map={Path.home()}=~")
+        self.assertEqual(env["CXXFLAGS_aarch64_apple_ios"], f"-ffile-prefix-map={Path.home()}=~")
 
     def test_device_build_is_unchanged(self):
         self.assertEqual(

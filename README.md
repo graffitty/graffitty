@@ -80,7 +80,7 @@ gft server --set-password
 gft server --listen 0.0.0.0:7183   # or its Tailscale IP
 ```
 
-then add it in Graffitty: **Sessions → Servers… → Add server**.
+then add it in Graffitty: **Sessions (<img src="docs/images/menu/panels-top-left-github.svg" alt="" width="16" height="16">) → Servers… → Add server**.
 
 Or set it up from your computer, using SSH to reach it:
 
@@ -88,7 +88,7 @@ Or set it up from your computer, using SSH to reach it:
 gft remote connect user@remote-host
 ```
 
-After login, the desktop app shows the remote session in the current window and saves the SSH destination under **Sessions → Servers…**. Graffitty reuses an existing remote installation. On a host without Graffitty, it installs the release for your client version and the remote OS and CPU. If the host cannot download the release, your computer uploads it over SSH. See [remote access](https://docs.graffitty.com/remote-access/).
+After login, the desktop app shows the remote session in the current window and saves the SSH destination under **Sessions (<img src="docs/images/menu/panels-top-left-github.svg" alt="" width="16" height="16">) → Servers…**. Graffitty reuses an existing remote installation. On a host without Graffitty, it installs the release for your client version and the remote OS and CPU. If the host cannot download the release, your computer uploads it over SSH. See [remote access](https://docs.graffitty.com/remote-access/).
 
 ### Plain `ssh` from a Graffitty terminal
 
@@ -131,3 +131,19 @@ to connect agents and route their messages.
   explains credentials, destinations and graph send nodes.
 - **Sessions and remote access:** Start with [sessions](https://docs.graffitty.com/everyday-use/sessions/) and
   [remote control](https://docs.graffitty.com/remote-access/).
+
+## Contributing
+
+### Building from source
+
+See the [developer documentation](https://github.com/graffitty/graffitty/blob/main/docs/developers/index.md) for each platform.
+
+#### DVC assets
+
+There is no public DVC server. Download `graffitty-build-assets.zip` from the
+[v0.0.21 release](https://github.com/graffitty/graffitty/releases/tag/v0.0.21)
+and unzip it at the repository root:
+
+```sh
+unzip graffitty-build-assets.zip
+```

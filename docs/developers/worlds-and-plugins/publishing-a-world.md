@@ -48,7 +48,7 @@ harbor-1.0.0/
 | Field | Rule |
 | --- | --- |
 | `id` | Install key. Use 1–48 lowercase ASCII letters, digits or interior hyphens. `bistro`, `flat-2d` and `flat-3d` are reserved. |
-| `name` | Display text in Settings and View → World. |
+| `name` | Display text in Settings and View (<img class="menu-icon" src="../../images/menu/eye.svg" alt="" width="18" height="18">) → World. |
 | `version` | The world's own version, such as `1.0.0`. |
 | `engines.graffitty` | An npm-style version range for Graffitty, such as `*`, `>=0.0.16` or `^0.0.16`. |
 | `thumbnail` | Optional. A JPG, PNG or WebP file beside `world.json`. Defaults to `thumbnail.jpg`. The app skips missing files and images over 4 MiB or 16,777,216 pixels. |
@@ -143,7 +143,7 @@ The ZIP still carries its own `world.json` and thumbnail filename.
 
 ## 4. Test every import
 
-Open **View → World → Install…** on desktop or **Settings → Install Worlds** on mobile and find **Personal worlds**.
+Open **View (<img class="menu-icon" src="../../images/menu/eye.svg" alt="" width="18" height="18">) → World → Install…** on desktop or **Settings (<img class="menu-icon" src="../../images/menu/settings.svg" alt="" width="18" height="18">) → Install Worlds** on mobile and find **Personal worlds**.
 
 1. **Offline ZIP:** choose **Import ZIP / tar.zst** and select the archive. Check that
    the list shows `name`, `version` and any thumbnail you included.

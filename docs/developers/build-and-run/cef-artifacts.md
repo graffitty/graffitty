@@ -4,7 +4,7 @@ Use cached binaries to build the host without rebuilding Chromium.
 
 | Platform directory | Contents | Recorded validation |
 | --- | --- | --- |
-| `macos-arm64/` | Framework, SDK/wrapper, packaging skeleton | Cached |
+| `macos-arm64/` | Framework, SDK/wrapper | Cached |
 | `windows-x64/` | Runtime, checksums, provenance | Cached; public SDK also required |
 | `linux-arm64/` | SDK and runtime | Build-verified only |
 | `linux-x64/` | SDK and runtime | X11 and native Wayland GPU regression tested |

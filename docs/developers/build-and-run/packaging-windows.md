@@ -9,6 +9,7 @@ Build the Chromium host and file tree runtime first. In a PowerShell session wit
 
 ```powershell
 $env:GRAFFITTY_BUILD_VERSION = '0.0.16'
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"  # keeps your home folder out of the app
 . ./tools/prepare-windows-video.ps1
 cargo build --locked --release -p graffitty-gpui --bin graffitty-gpui
 ./tools/build-cli.ps1

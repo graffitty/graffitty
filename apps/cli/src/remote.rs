@@ -387,7 +387,8 @@ fn launch_client(path: &Path) -> Result<Child, Error> {
         // A development build opens the app from its source checkout.
         None => {
             let mut dev = gui_command("mise");
-            dev.arg("--cd").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).args(["run", "dev", "--"]);
+            let checkout = graffitty_platform::checkout::checkout().ok_or("Cannot find the Graffitty app beside gft")?;
+            dev.arg("--cd").arg(checkout).args(["run", "dev", "--"]);
             dev
         }
     };

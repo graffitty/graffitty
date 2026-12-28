@@ -74,7 +74,7 @@ def lifecycle(t, route):
     finger.lift()
     time.sleep(11)
     back(t)
-    t.wait(lambda: "BG_OUTPUT" in t.text(lower), "Output printed meanwhile is there", 30)
+    t.wait(lambda: "BG_OUTPUT" in shown(t, lower), "Output printed meanwhile is there", 30)
     t.check(pid() == before, "It is the same process")
     calm(t)
     same(t, view, "after Home")
@@ -233,6 +233,16 @@ def green(t, index=0):
     """Whether a server's card has the green dot of a connected one."""
     card = t.pixels(t.capture(), t.find(f"server-card-{index}").bounds)
     return sum(g > 180 and r < 140 and b < 190 for r, g, b in card.get_flattened_data()) > 20
+
+
+def shown(t, pane):
+    """The terminal's text; none yet while the app connects again after a pause."""
+    try:
+        return t.text(pane)
+    except RuntimeError as error:
+        if "has no terminal" not in str(error):
+            raise
+        return ""
 
 
 def restart(t, old):
