@@ -64,6 +64,10 @@ pub enum Event {
     },
 }
 
+/// The feature a network client announces to have terminal output wait for
+/// its confirmations, which `Client::poll` sends.
+pub const SCENE_FLOW: &str = "scene-flow-v1";
+
 pub struct Client {
     transport: ClientTransport,
     input_target: crate::remote_state::InputTarget,
@@ -86,6 +90,9 @@ pub struct Client {
     after_scenes: VecDeque<Value>,
     read_error: Option<io::Error>,
     scene_worker: crate::scene_worker::Worker,
+    /// The newest terminal packet not yet confirmed to a server that waits
+    /// for it, so output cannot pile up on the way and delay everything else.
+    scene_flow: Option<u64>,
     wakeup: Option<std::sync::Arc<crate::wakeup::Wakeup>>,
     poll_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     revision: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -112,6 +119,7 @@ impl Client {
             after_scenes: Default::default(),
             read_error: None,
             scene_worker: Default::default(),
+            scene_flow: None,
             wakeup: None,
             poll_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             revision: Default::default(),
@@ -127,9 +135,16 @@ impl Client {
         Ok(self.transport.relay_reads()?)
     }
 
+    fn request_poll(&self) {
+        if !self.poll_pending.swap(true, std::sync::atomic::Ordering::Release)
+            && let Some(wake) = &self.wakeup {
+            wake.notify();
+        }
+    }
+
     pub(crate) fn queue(&mut self, events: Vec<Event>) {
         self.queued.extend(events);
-        self.poll_pending.store(true, std::sync::atomic::Ordering::Release);
+        self.request_poll();
     }
 
     pub fn wakeup(&mut self) -> Result<std::sync::Arc<crate::wakeup::Wakeup>> {
@@ -141,6 +156,8 @@ impl Client {
                 preparing: self.scene_worker.in_flight.clone(),
                 prepared: self.scene_worker.ready.clone(),
                 revision: self.revision.clone(),
+                #[cfg(unix)]
+                listeners: Default::default(),
                 probes: Default::default(),
             }));
         }
@@ -236,7 +253,7 @@ impl Client {
             "Session output limit reached"
         );
         self.transport.send(Packet::Text(bytes))?;
-        self.poll_pending.store(true, std::sync::atomic::Ordering::Release);
+        self.request_poll();
         Ok(())
     }
 
@@ -378,7 +395,7 @@ impl Client {
         let queue = self.ime_delivery.entry(session.0).or_default();
         ensure!(queue.can_queue(bytes.len()), "Terminal input queue is full");
         queue.push(bytes, commit);
-        self.poll_pending.store(true, std::sync::atomic::Ordering::Release);
+        self.request_poll();
         self.flush_ime_input(session)
     }
 
@@ -417,7 +434,7 @@ impl Client {
             "Session output limit reached"
         );
         self.transport.send(Packet::Binary(packet))?;
-        self.poll_pending.store(true, std::sync::atomic::Ordering::Release);
+        self.request_poll();
         Ok(())
     }
 
@@ -451,6 +468,7 @@ impl Client {
     /// Fair, bounded polling. Subsystem messages remain observable to adapters;
     /// canceled replies cannot grow the response table.
     pub fn poll(&mut self) -> Result<Vec<Event>> {
+        let before = self.revision();
         let result = self.poll_inner().and_then(|events| {
             // A successful switch clears the queue in poll_inner. A rejected
             // or same-session request lets the original pane resume delivery.
@@ -460,11 +478,14 @@ impl Client {
                     self.flush_ime_input(SessionId(pane))?;
                 }
                 if self.ime_delivery.values().any(|queue| queue.pending_bytes() != 0) {
-                    self.poll_pending.store(true, std::sync::atomic::Ordering::Release);
+                    self.request_poll();
                 }
             }
             Ok(events)
         });
+        if self.revision() != before && let Some(wake) = &self.wakeup {
+            wake.notify();
+        }
         if result.is_err() || self.read_error.is_some() { self.controller = None; }
         result
     }
@@ -521,6 +542,11 @@ impl Client {
             }
         }
         if !self.scene_worker.flush() { return Ok(events) }
+        // Confirm only what is prepared and handed over: a busy client then
+        // gets the newest state next, not every state it missed.
+        if self.read_error.is_none() && self.scene_worker.idle() && let Some(sequence) = self.scene_flow.take() {
+            self.send(&json!({"type":"scene_ack","sequence":sequence}))?;
+        }
         // The server sends `layout_applied` after the scenes its edit
         // resized; those come through the worker, so keep that order here:
         // nothing after it is read until they are out.
@@ -546,7 +572,8 @@ impl Client {
                     packet
                 },
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.poll_pending.store(flush_pending || self.transport.needs_poll(), std::sync::atomic::Ordering::Release);
+                    // A chunk without a result wakes nobody, so a confirmation still due asks for a poll.
+                    self.poll_pending.store(flush_pending || self.scene_flow.is_some() || self.transport.needs_poll(), std::sync::atomic::Ordering::Release);
                     break;
                 }
                 Err(e) if total > 0 || !events.is_empty() || !self.scene_worker.idle() => {
@@ -607,6 +634,7 @@ impl Client {
                 Packet::Binary(bytes) => {
                     total += bytes.len();
                     let (header, payload) = graffitty_protocol::unpack(&bytes, ipc::MAX_PACKET)?;
+                    self.scene_flow = header["flow"].as_u64().or(self.scene_flow);
                     if header["type"] == "terminal" {
                         let job = crate::scene_worker::Job::Terminal(SessionId(header["session"].as_u64().context("Missing terminal ID")?),
                             serde_json::from_value(header.clone())?, serde_json::from_value(header["scene"].clone())?, payload.to_vec(), Instant::now());
@@ -798,6 +826,45 @@ mod worker_failure_tests {
         assert!(matches!(next(&mut client), Event::Message(v) if v["type"] == "terminal_replica_error" && v["message"] == "Terminal revision gap"));
     }
 
+    /// The server holds terminal output back until it is confirmed: a part of
+    /// a scene yields no event, but the rest never comes unless it is confirmed.
+    #[test]
+    fn terminal_packets_are_confirmed_once_handed_over() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths::in_directory(directory.path().into()).unwrap();
+        let socket = paths.directory.join("scene-flow");
+        let listener = ipc::bind(&socket).unwrap();
+        let peer = ipc::Peer::new(ipc::connect(&format!("ipc://{}", socket.display())).unwrap());
+        let mut server = ipc::Peer::new(ipc::accept(&listener).unwrap());
+        let mut client = Client::new(ClientTransport::Local(peer));
+        let wakeup = client.wakeup().unwrap();
+        for (offset, flow) in [(0, 1), (1, 2)] {
+            server.send(Packet::Binary(graffitty_protocol::pack(&json!({
+                "type":"terminal", "session":7, "columns":20, "rows":5, "flow":flow,
+                "limits":graffitty_terminal_core::TerminalLimits::default(),
+                "scene":{"revision":1,"base":0,"snapshot":true,"replace":true,
+                         "offset":offset,"total":2,"graphics_bytes":0,"commit":offset == 1}
+            }), b"a").unwrap())).unwrap();
+            // A debug terminal engine takes seconds for the first scene.
+            let (deadline, mut scenes) = (Instant::now() + Duration::from_secs(60), 0);
+            let confirmed = loop {
+                assert!(wakeup.is_ready(), "A confirmation still due asks for a poll");
+                scenes += client.poll().unwrap().iter().filter(|event| matches!(event, Event::Scene { .. })).count();
+                match server.read() {
+                    Ok(Packet::Text(bytes)) => break serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    Ok(_) => panic!("Unexpected binary packet"),
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+                }
+                assert!(Instant::now() < deadline, "No confirmation");
+                std::thread::yield_now();
+            };
+            assert_eq!(confirmed, json!({"type":"scene_ack","sequence":flow}));
+            assert_eq!(scenes, offset, "Confirmed only after the finished scene is handed over");
+        }
+        client.poll().unwrap();
+        assert_eq!(server.read().unwrap_err().kind(), io::ErrorKind::WouldBlock, "Each packet is confirmed once");
+    }
+
     /// The server acknowledges a layout edit after the scenes it resized
     /// (`layout_applied`); terminal packets reach the caller through the
     /// scene worker, so the acknowledgement must wait for them, or a frontend
@@ -899,6 +966,27 @@ mod worker_failure_tests {
         }
         assert_eq!(replica_errors, 1);
         assert_eq!(server.read().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_subscription_observes_queued_events_and_socket_eof_after_rearm() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("notify");
+        let listener = ipc::bind(&socket).unwrap();
+        let peer = ipc::Peer::new(ipc::connect(&format!("ipc://{}", socket.display())).unwrap());
+        let server = ipc::accept(&listener).unwrap();
+        let mut client = Client::new(ClientTransport::Local(peer));
+        client.poll().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sub = client.wakeup().unwrap().subscribe(move || { let _ = tx.send(()); }).unwrap();
+        client.queue(vec![Event::Message(json!("local"))]);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(client.poll().unwrap().len(), 1);
+        sub.rearm();
+        drop(server);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(client.poll().is_err());
     }
 
     #[test]

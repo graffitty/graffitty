@@ -51,6 +51,17 @@ def play(t):
     t.check(not several, f"Never more than one word ({several or 'none'})")
     t.shot("word")
 
+    t.click(t.at, clicks=3)
+    t.keys("cmd+c")
+    t.check(clipboard() == everything, "The third nearby press selects the line")
+    t.press(clicks=4)
+    t.move(t.at[0] + 22, t.at[1], seconds=.1)
+    t.release(clicks=4)
+    clipboard(text="NOT_COPIED")
+    t.keys("cmd+c")
+    t.check(clipboard() not in ("NOT_COPIED", everything) and clipboard() in everything,
+            f"The fourth press drags by characters ({clipboard()!r})")
+
     t.say("Dismiss the messages, then copy")
     t.click("dismiss-messages")
     t.wait(lambda: not t.has("message-history"), "Dismiss closes the panel")

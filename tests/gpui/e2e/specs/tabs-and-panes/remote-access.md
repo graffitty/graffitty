@@ -10,3 +10,5 @@ Tailscale detection, loopback-only restriction or silent fallback to another
 interface is permitted. An invalid or unavailable address must fail explicitly
 and preserve any previously working listener and local PTYs. Default startup
 still leaves network sharing off unless explicitly enabled in configuration.
+
+Reveal the manual password, switch to temporary mode and return. Verify that the draft is masked and still works after saving.

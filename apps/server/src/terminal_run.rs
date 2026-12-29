@@ -120,7 +120,9 @@ fn resolve_pane(server: &Server, workspace: &str, tab: u64, caller: u64, target:
 }
 
 pub(crate) fn apply_layout(server: &mut Server, workspace: &str, tab: u64, layout: TabLayout) -> Result<(), Error> {
-    workspace::sync(server, workspace)?;
+    // Only the final layout may size terminals. A resize that is undone at once
+    // cuts off what a program drew, and the program never sees the change.
+    workspace::reconcile_membership(server, workspace, false)?;
     let revision = server.workspace_state.snapshot(workspace).revision;
     server.workspace_state.edit(workspace, revision, Edit::Tab { tab, layout, settings: None })?;
     workspace::sync_terminal_geometry(server, workspace)
@@ -185,7 +187,13 @@ pub fn run(server: &mut Server, caller: u64, params: &Value) -> Result<Value, Er
     if let Some(side) = placement.side {
         layout.add_beside(&anchor, &key, side, area)?;
     }
-    let created = server.create_with_spawn(&workspace, Some(tab), Some(caller), options)?;
+    // The program can draw at once, so it starts at its final size.
+    let rect = match placement.size {
+        Some([width, height]) => Some([0., 0., width, height]),
+        None if placement.side.is_some() => layout.clone().arrange(area).get(&key).copied(),
+        None => None,
+    };
+    let created = server.create_with_environment(&workspace, Some(tab), Some(caller), options, &[], Default::default(), rect)?;
     {
         let session = server.sessions.get_mut(&created).unwrap();
         session.spawned_by = Some(caller);
@@ -200,7 +208,7 @@ pub fn run(server: &mut Server, caller: u64, params: &Value) -> Result<Value, Er
     let applied = (|| -> Result<(), Error> {
         if placement.side.is_none() {
             // A free pane joins the layout before absolute geometry can apply.
-            workspace::sync(server, &workspace)?;
+            workspace::reconcile_membership(server, &workspace, false)?;
             layout = server.workspace_state.snapshot(&workspace).layout.tabs.get(&tab).cloned().ok_or("Unknown workspace tab")?;
         }
         if placement.position.is_some() || placement.size.is_some() {
@@ -209,10 +217,10 @@ pub fn run(server: &mut Server, caller: u64, params: &Value) -> Result<Value, Er
         if let Some(rect) = layout.window(&key).map(|w| w.rect) {
             server.sessions.get_mut(&created).unwrap().rect = rect.map(f64::from);
         }
-        if !placement.is_empty() {
-            apply_layout(server, &workspace, tab, layout.clone())?;
+        if placement.is_empty() {
+            return workspace::sync_terminal_geometry(server, &workspace);
         }
-        Ok(())
+        apply_layout(server, &workspace, tab, layout.clone())
     })();
     if let Err(error) = applied {
         server.close(created);

@@ -799,13 +799,13 @@ impl Desktop {
         if let Some(warning) = warning {
             self.messages.warn(warning);
         }
-        self.tab_effect = world.tab_switch;
+        self.tab_effect = self.launch_options.tab_effect(world.tab_switch);
         self.session_effect = world.session_switch;
         self.pane_radius = world.corner_radius;
         let was_translucent = self.backdrop.translucent();
         self.backdrop = crate::backdrop::Backdrop::merge(
             &world.backdrop_config(self.world.path()),
-            &self.cli_backdrop,
+            &self.launch_options.backdrop,
         );
         if self.backdrop.translucent() != was_translucent {
             self.sync_background = true;

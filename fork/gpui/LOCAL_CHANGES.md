@@ -14,6 +14,8 @@ The other GPUI crates are vendored next to it and patched in the root
 
 ## Core changes
 
+- `Window::is_control_click()` identifies macOS Control-left presses without changing mouse event structs. The macOS adapter reports a right button through motion and release, including drag replay and lost releases. Context menus still receive an ordinary right click.
+
 - **Magnified images** keep at least one source texel for a visible crop.
   The wgpu and Metal shaders clamp sampling to the outer texel centers of that crop
   so neighboring atlas images cannot bleed into stretched artwork.

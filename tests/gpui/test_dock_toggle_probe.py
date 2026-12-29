@@ -10,8 +10,8 @@ from dock_toggle_probe import (
     judge_slide_curve,
     judge_snap_leave,
     slide_clock_ms,
-    slide_seconds,
-    smoothstep_progress,
+    slide_keyframes,
+    slide_edges,
 )
 
 
@@ -141,10 +141,10 @@ class ReverseAndFoldChecks(unittest.TestCase):
 
 
 class SlideCurveAndDetentReplyChecks(unittest.TestCase):
-    def _smooth_hide_fixture(self, dt_ms=1000.0 / 60.0, count=16, hitch_at=None, hitch_ms=53.0):
+    def _hide_fixture(self, dt_ms=1000.0 / 60.0, count=16, hitch_at=None, hitch_ms=53.0):
         shown = [308., 0., 0., 0.]
         target = [0., 0., 0., 0.]
-        secs = slide_seconds(shown, target)
+        path = slide_keyframes(shown, target)
         walls = [0.0]
         for i in range(1, count):
             step = hitch_ms if hitch_at == i else dt_ms
@@ -154,9 +154,8 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
         hidden_area = [0., 42., 1280., 718.]
         frames, boxes = [], []
         for i, (wall, clock) in enumerate(zip(walls, clocks)):
-            p = smoothstep_progress(clock, secs)
-            sliding = i > 0 and clock < secs * 1000.0
-            left = 308. * (1.0 - p)
+            left = slide_edges(path, clock)[0]
+            sliding = i > 0 and left > 0
             frames.append(dict(
                 frame=i,
                 ms=wall,
@@ -173,8 +172,14 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
             boxes.append([left + 16., 80., 120., 60.])
         return frames, boxes
 
-    def test_smoothstep_curve_rejects_mid_slide_snap_that_old_step_bound_missed(self):
-        frames, boxes = self._smooth_hide_fixture()
+    def test_opening_samples_each_edge_independently(self):
+        path = slide_keyframes([0.] * 4, [308., 48., 3., 36.])
+        self.assertEqual(len(path), 20)
+        self.assertEqual(slide_edges(path, 10), [38.5, 6., 1.5, 4.5])
+        self.assertEqual(slide_edges(path, 40), [134., 21., 3., 15.])
+
+    def test_keyframe_curve_rejects_mid_slide_snap_that_old_step_bound_missed(self):
+        frames, boxes = self._hide_fixture()
         self.assertIsNone(judge_slide_curve(frames, boxes))
         # Inject a 50 px forward snap mid-slide: the legacy exponential
         # `judge_instant` allows >50% of 308 px in one 16.7 ms frame, whereas
@@ -185,10 +190,10 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
         problem = judge_slide_curve(frames, snapped)
         self.assertIsInstance(problem, dict)
         self.assertEqual(problem["frame"], 6)
-        self.assertIn("smoothstep curve", problem["reason"])
+        self.assertIn("keyframe curve", problem["reason"])
 
     def test_slide_clock_caps_120hz_hitch_to_twice_recent_median(self):
-        frames, boxes = self._smooth_hide_fixture(dt_ms=1000.0 / 120.0, count=36, hitch_at=8, hitch_ms=53.0)
+        frames, boxes = self._hide_fixture(dt_ms=1000.0 / 120.0, count=36, hitch_at=8, hitch_ms=53.0)
         walls = [f["ms"] for f in frames]
         clocks = slide_clock_ms(walls)
         # After 4 steady 120 Hz frames (8.33 ms median), the 53 ms hitch on frame 8
@@ -208,7 +213,7 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
         self.assertAlmostEqual(rebased[5] - rebased[4], 2.0 * (1000.0 / 120.0), delta=0.1)
 
     def test_explicit_slide_clock_allows_resting_tail_and_rejects_out_of_bounds_in_slide_clock(self):
-        frames, boxes = self._smooth_hide_fixture(dt_ms=1000.0 / 60.0, count=14)
+        frames, boxes = self._hide_fixture(dt_ms=1000.0 / 60.0, count=14)
         walls = [f["ms"] for f in frames]
         clocks = slide_clock_ms(walls)
         explicit_frames = []
@@ -254,7 +259,7 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
         self.assertIn("exceeded wall bounds", problem["reason"])
 
     def test_slide_curve_accepts_hold_frame_string_state_and_rejects_mismatched_shown_area(self):
-        frames, boxes = self._smooth_hide_fixture()
+        frames, boxes = self._hide_fixture()
         # Insert a pre-motion capture/hold frame (`slide="Shown"`) right after frame 0,
         # matching `dock_toggle.rs` (`SlideStart::Shown`) before the slide clock starts.
         hold_frame = dict(
@@ -284,7 +289,7 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
 
     def test_vertical_scale_stretch_during_main_slide_fails(self):
         meta = dict(name="main-hide", wide=True, zoomed=False, reverse=False, hidden=False, gesture=None)
-        frames, boxes = self._smooth_hide_fixture()
+        frames, boxes = self._hide_fixture()
         problem, _ = judge_phase(meta, frames, boxes, None)
         self.assertIsNone(problem)
 
@@ -297,7 +302,7 @@ class SlideCurveAndDetentReplyChecks(unittest.TestCase):
 
     def test_main_slide_rejects_post_slide_settle_drift_and_multiple_server_reflows(self):
         meta = dict(name="main-hide", wide=True, zoomed=False, reverse=False, hidden=False, gesture=None)
-        frames, boxes = self._smooth_hide_fixture(count=20)
+        frames, boxes = self._hide_fixture(count=20)
         self.assertIsNone(judge_phase(meta, frames, boxes, None)[0])
 
         drifted = [list(b) for b in boxes]

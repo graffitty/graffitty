@@ -1,6 +1,6 @@
 //! Presentation transform for the terminal that received typing input.
 use graffitty_client_config::config::Settings;
-use graffitty_scene_core::pane_zoom::PaneZoom;
+use graffitty_scene_core::pane_zoom::{PanePose, PaneZoom};
 use std::time::Instant;
 
 pub fn amount(settings: &Settings) -> f32 {
@@ -93,9 +93,8 @@ impl Animation {
         rect: [f32; 4],
         bounds: Option<[f32; 4]>,
         amount: f32,
-    ) -> ([f32; 4], f32) {
-        let pose = self.zoom.visual(&id, rect, bounds, amount);
-        (pose.rect, pose.scale)
+    ) -> PanePose {
+        self.zoom.visual(&id, rect, bounds, amount)
     }
 
     /// `typing_zoom_rect`: where `id` is drawn once its current
@@ -141,7 +140,7 @@ mod tests {
         zoom.zoom.pulse(2, 1.);
         for dt in [0., 0.05, 0.8, 0.25, 3.] {
             zoom.zoom.advance(dt, Some(&2), 0.5, 1., |_| {});
-            let visual = zoom.visual(2, LOWER, Some(BOUNDS), 1.1).0;
+            let visual = zoom.visual(2, LOWER, Some(BOUNDS), 1.1).rect;
             let moved = graffitty_workspace_core::status_strip::carry(strip, LOWER, visual, [160., 44.]).unwrap();
             assert_eq!(moved, [visual[0], visual[1] - 47., 160., 44.]);
         }
@@ -157,7 +156,7 @@ mod tests {
         let mut zoom = Animation::default();
         zoom.pulse(Some(1), 2, &settings);
         // The animation has not moved yet, but framing aims at where it lands.
-        assert_eq!(zoom.visual(2, LOWER, Some(BOUNDS), amount(&settings)).0, LOWER);
+        assert_eq!(zoom.visual(2, LOWER, Some(BOUNDS), amount(&settings)).rect, LOWER);
         let [x, y, w, h] = zoom.landing(2, Some(2), LOWER, Some(BOUNDS), amount(&settings)).unwrap();
         assert!((w - 1689.6).abs() < 0.01 && (h - 493.9).abs() < 0.01);
         assert!((x - -20.8).abs() < 0.01, "spans both side edges, so grows past both: {x}");
@@ -184,7 +183,7 @@ mod tests {
         animation.zoom.pulse(1, 1.0);
         animation.zoom.advance(0.5, Some(&1), 0.5, 1.0, |_| {});
 
-        let (shown_left, scale) = animation.visual(1, left, Some(area), 1.1);
+        let PanePose { rect: shown_left, scale, .. } = animation.visual(1, left, Some(area), 1.1);
         assert!(scale > 1.0);
         let overlap_left = shown_left[0].max(right[0]);
         let overlap_right = (shown_left[0] + shown_left[2]).min(right[0] + right[2]);
@@ -209,7 +208,7 @@ mod tests {
         .collect();
         assert_eq!(order, [2, 1], "shrinking typed pane stays painted above its neighbour");
 
-        let (shrinking_left, _) = animation.visual(1, left, Some(area), 1.1);
+        let shrinking_left = animation.visual(1, left, Some(area), 1.1).rect;
         let stack = PaneStack::new(vec![
             crate::framing::pane_layer(2u64, 0, right, right).unwrap(),
             crate::framing::pane_layer(1u64, 1, left, shrinking_left).unwrap(),
@@ -244,7 +243,7 @@ mod tests {
         assert_eq!(animation.raised(), Some(1));
         let start = animation.last.unwrap();
         animation.advance(Some(1), Some(1), &settings, start + std::time::Duration::from_secs(1));
-        let (_, scale) = animation.visual(1, [300., 200., 400., 300.], None, amount(&settings));
+        let scale = animation.visual(1, [300., 200., 400., 300.], None, amount(&settings)).scale;
         assert!(scale > 1.14 && scale <= 1.1501, "expected 1.15x pane zoom, got {scale}");
         assert!(!crate::effects::allowed(&settings, "camera.zoom"), "pane zoom must not enable camera.zoom");
         assert_eq!(crate::adaptive::Camera::default().zoom(), 1.0);

@@ -80,7 +80,15 @@ impl Agents {
         Ok(())
     }
     pub fn save(&self) -> String { serde_json::to_string(&self.saved).unwrap() }
+    fn pinned(&self, id: &str) -> bool {
+        match crate::agent_catalog::pin_key(id) {
+            Some(key) => self.saved.pins.contains(&key),
+            None => self.saved.pins.contains(id),
+        }
+    }
+
     pub fn pin(&mut self, id: String, pinned: bool) {
+        let id = crate::agent_catalog::pin_key(&id).unwrap_or(id);
         if pinned { self.saved.pins.insert(id); } else { self.saved.pins.remove(&id); }
     }
     /// Missing agents retain only local sound/group ordering history. Unread
@@ -141,6 +149,7 @@ impl Agents {
             self.agents.insert(item.id.clone(), Agent { word: next.into(), status: status.into(), event: event.map(str::to_owned), seq });
             let shown_rank = if status == "idle" && item.focused && self.held.as_ref().is_some_and(|h| h.0 == item.id && h.1 == 3) { 3 } else { rank(status) };
             // Looking isn't work: Done and Idle share one duration.
+            let pinned = self.pinned(&item.id);
             let stamp = self.saved.changed.entry(item.id.clone()).or_default();
             // The server observed the transition even if the phone was asleep.
             // Discovery time is not the time the server changed status.
@@ -153,7 +162,6 @@ impl Agents {
             } else if stamp.state != next {
                 *stamp = Stamp { state: next.into(), at: if observed_change { now } else { 0 } };
             }
-            let pinned = self.saved.pins.contains(&item.id);
             let sort_millis = recorded.unwrap_or_else(|| stamp.at.saturating_mul(1000));
             order.insert(item.id.clone(), (if pinned { rank(status) } else { shown_rank }, sort_millis, seq));
             rows.push(Row { id: item.id, key: item.key, title: item.title, provider: item.provider,
@@ -175,7 +183,7 @@ impl Agents {
         }
         for root in child_ranks.keys() {
             if let Some(leader) = leaders.remove(root) {
-                let pinned = self.saved.pins.contains(root);
+                let pinned = self.pinned(root);
                 rows.push(Row {
                     id: leader.id, key: leader.key, title: leader.title, provider: leader.provider,
                     status: leader.status, section: if pinned { "Pinned" } else { "Idle" }.into(),

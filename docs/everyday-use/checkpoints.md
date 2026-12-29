@@ -49,7 +49,7 @@ For an automatically named session, the checkpoint stores `session_name` as
 helps you identify the session in the file. Restore computes the title again
 from the restored working directories.
 
-The agent count shows how many Claude, Codex, Antigravity, Pi and OpenCode panes have a saved conversation. A pane with an unresolved conversation opens as a shell.
+The agent count shows how many Claude, Codex, Antigravity, OpenCode and Pi panes have a saved conversation. A pane with an unresolved conversation opens as a shell.
 
 On mobile, the dialog stacks the lists above the preview and lists only connected servers.
 
@@ -108,7 +108,7 @@ under `renumbered`. Imported checkpoint files always get new IDs.
 | Filetree roots and placement | Expanded folders and unsaved buffers |
 | Browser URLs and profile choice | Forms, scroll position, JavaScript state |
 
-Claude, Codex, Antigravity, Pi, and OpenCode can resume saved conversations. Pi and OpenCode
+Claude, Codex, Antigravity, OpenCode, and Pi can resume saved conversations. OpenCode and Pi
 need [agent integration](../agents/agent-setup.md). Unresolved programs reopen as shells.
 
 Antigravity resumes in the same profile, on the shared server if it used one. On

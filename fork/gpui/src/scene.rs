@@ -165,6 +165,17 @@ impl Scene {
         }
     }
 
+    /// Graffitty: gives the sprites drawn with `from` the transformation `to`.
+    /// False when this scene has none, as inside a captured layer.
+    pub(crate) fn turn_sprites(&mut self, from: TransformationMatrix, to: TransformationMatrix) -> bool {
+        let mut found = false;
+        for sprite in self.monochrome_sprites.iter_mut().filter(|sprite| sprite.transformation == from) {
+            sprite.transformation = to;
+            found = true;
+        }
+        found
+    }
+
     pub fn finish(&mut self) {
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);

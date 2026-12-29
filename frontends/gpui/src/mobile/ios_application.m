@@ -173,3 +173,35 @@ void graffitty_ios_main(void) {
         UIApplicationMain(1, arguments, nil, NSStringFromClass(GraffittyAppDelegate.class));
     }
 }
+
+// One retained layer per restore cover. Core Animation keeps ticking while
+// the main thread constructs the initial workspace.
+void *graffitty_restore_spinner(void *view, void *retained, float x, float y, float size) {
+    CAShapeLayer *ring = (__bridge_transfer CAShapeLayer *)retained;
+    if (!view) {
+        [ring removeFromSuperlayer];
+        return NULL;
+    }
+    UIView *host = (__bridge UIView *)view;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!ring) {
+        ring = CAShapeLayer.layer;
+        ring.fillColor = nil;
+        ring.strokeColor = [UIColor colorWithRed:0.85 green:0.87 blue:0.90 alpha:1].CGColor;
+        ring.lineWidth = 2;
+        ring.lineCap = kCALineCapRound;
+        ring.strokeEnd = 0.75;
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.byValue = @(2 * M_PI);
+        spin.duration = 2;
+        spin.repeatCount = HUGE_VALF;
+        [ring addAnimation:spin forKey:@"spin"];
+    }
+    if (ring.superlayer != host.layer) [host.layer addSublayer:ring];
+    ring.position = CGPointMake(x + size/2, y + size/2);
+    ring.bounds = CGRectMake(0, 0, size, size);
+    ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(ring.bounds, 2, 2)].CGPath;
+    [CATransaction commit];
+    return (__bridge_retained void *)ring;
+}

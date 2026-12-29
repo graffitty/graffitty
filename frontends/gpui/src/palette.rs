@@ -625,6 +625,15 @@ impl Desktop {
                 .chain(others.iter().map(|(_, other)| other.target_tabs())).collect();
             for row in graffitty_client_core::command_line::targets(&tabs, 0, &query) {
                 let (window, entity) = windows[row.window];
+                if let Some(slot) = row.empty_slot {
+                    let anchor = row.tab;
+                    candidates.push(Candidate {
+                        identity: format!("empty:{anchor}:{slot}"), label: row.label,
+                        title: row.title, action: json!({"empty": anchor, "slot": slot, "window": window, "entity": entity}),
+                        hidden: false, alias: false, detail: String::new(), checked: false, session: None,
+                    });
+                    continue;
+                }
                 let pane = row.pane.as_deref().and_then(pane_id::parse);
                 candidates.push(Candidate {
                     identity: row.pane.as_ref().map_or_else(|| format!("tab:{}", row.tab), |key| format!("pane:{key}")),
@@ -768,6 +777,9 @@ impl Desktop {
             self.configure_navigation(mode)?;
         } else if let Some(code) = target["language"].as_str() {
             dispatch(Box::new(language::SelectLanguage(code.to_owned())), cx);
+        } else if let (Some(anchor), Some(slot)) = (target["empty"].as_u64(), target["slot"].as_u64()) {
+            let empty = crate::tab_families::StripSlot::Empty(anchor, slot as usize);
+            if self.numbered_slots().contains(&empty) { self.show_slot(empty, cx)?; }
         } else if let Some(id) = target["tab"].as_u64() {
             // TerminalHost.reveal_pane: a stashed pane is shown, then its tab
             // selected and the pane focused and brought into view.
@@ -902,7 +914,13 @@ impl Desktop {
     /// CommandLineModel._targets' input: this window's visible tabs with
     /// their panes in Layout.numbered_keys order.
     fn target_tabs(&self) -> Vec<TargetTab> {
-        self.visible_tabs().iter().map(|&id| {
+        self.numbered_slots().into_iter().map(|slot| {
+            let id = match slot {
+                crate::tab_families::StripSlot::Tab(id) => id,
+                crate::tab_families::StripSlot::Empty(anchor, slot) => return TargetTab {
+                    id: anchor, empty_slot: Some(slot), title: "-".into(), panes: Vec::new(),
+                },
+            };
             let layout = self.state.layout.tabs.get(&id);
             let panes = layout.map(|l| l.numbered_keys()).unwrap_or_default().into_iter().map(|key| {
                 let title = pane_id::parse(&key).and_then(|p| self.metadata.get(&p))
@@ -910,7 +928,7 @@ impl Desktop {
                 let shown = layout.and_then(|l| l.window(&key)).is_none_or(|w| w.shown);
                 (key, title, shown)
             }).collect();
-            TargetTab { id, title: self.tab_caption(id), panes }
+            TargetTab { id, empty_slot: None, title: self.tab_caption(id), panes }
         }).collect()
     }
 

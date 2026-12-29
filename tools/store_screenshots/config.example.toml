@@ -1,0 +1,74 @@
+# Copy to config.toml, which Git ignores, and list your own devices.
+# `name` is the folder of its pictures. `store` is the size a store wants.
+
+[[device]]
+name = "iphone"
+kind = "simulator"
+simulator = "iPhone 17 Pro Max"
+store = [1206, 2622]  # App Store, 6.3-inch iPhone: the size it requires.
+large = [1320, 2868]  # App Store, 6.9-inch iPhone: optional, in a folder of its own.
+
+[[device]]
+name = "ipad"
+kind = "simulator"
+simulator = "iPad Pro 13-inch (M5)"
+sideways = true
+store = [2752, 2064]  # App Store, 13-inch iPad.
+
+[[device]]
+name = "iphone-duo"
+kind = "simulator"
+simulator = "iPhone Duo"  # Needs Xcode 27.1, or later, and its own iOS runtime.
+open = false
+scenes = ["computers", "terminals"]
+store = [1398, 2034]  # App Store, iPhone Duo's outer screen.
+frame = [0.07, 0.02]  # The drawn frame's corner and edge, as parts of its width.
+
+[[device]]
+name = "iphone-duo-open"
+kind = "simulator"
+simulator = "iPhone Duo"
+open = true
+sideways = true
+scenes = ["agents", "graph", "world"]
+set = "iphone-duo"    # One set for the store.
+store = [2853, 2007]  # App Store, iPhone Duo's inner screen.
+
+# [[device]]
+# name = "android-phone"
+# kind = "android"
+# serial = ""           # As `adb devices` lists it.
+# store = [1440, 2560]  # Google Play: no side longer than twice the other.
+
+# [[device]]
+# name = "android-tablet"
+# kind = "android"
+# serial = ""
+# sideways = true
+# store = [2560, 1440]
+
+# Google Play, foldable: three shapes of an emulator that is made for this.
+[[device]]
+name = "android-fold-square"
+kind = "android"
+screen = [2106, 2106]  # Open, 1:1.
+sideways = true
+scenes = ["computers"]
+set = "android-fold"   # One set for the store.
+store = [2106, 2106]
+
+[[device]]
+name = "android-fold"
+kind = "android"
+screen = [1260, 2016]  # Folded, 10:16.
+scenes = ["terminals"]
+store = [1260, 2016]
+
+[[device]]
+name = "android-fold-open"
+kind = "android"
+screen = [2688, 2016]  # Open, 4:3.
+sideways = true
+scenes = ["graph", "world"]
+set = "android-fold"
+store = [2688, 2016]

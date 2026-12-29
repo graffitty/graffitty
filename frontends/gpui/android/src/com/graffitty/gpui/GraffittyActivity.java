@@ -389,6 +389,81 @@ public final class GraffittyActivity extends NativeActivity {
             .build();
     }
 
+    private final LinkedHashMap<Long, SelectableReader> readers = new LinkedHashMap<>();
+
+    public void selectableReader(String data) {
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            try {
+                org.json.JSONObject state = new org.json.JSONObject(data);
+                android.widget.FrameLayout host = findViewById(android.R.id.content);
+                if (state.has("remove")) {
+                    SelectableReader old = readers.remove(state.getLong("remove"));
+                    if (old != null) host.removeView(old);
+                    return;
+                }
+                String kind = state.getString("kind");
+                if (state.has("copy")) {
+                    SelectableReader active = null;
+                    for (SelectableReader view : readers.values()) {
+                        if (kind.equals(view.kind)) active = view;
+                    }
+                    SelectableReader.action(this, active, state);
+                    return;
+                }
+                long owner = state.getLong("owner");
+                SelectableReader reader = readers.get(owner);
+                if (reader == null) {
+                    reader = new SelectableReader(this, kind);
+                    readers.put(owner, reader);
+                    host.addView(reader);
+                }
+                reader.update(host, state);
+            } catch (org.json.JSONException error) {
+                Log.e("graffitty", "Invalid reader state");
+            }
+        });
+    }
+
+    private android.widget.ProgressBar restoreProgress;
+    private long restoreOwner;
+
+    static android.widget.FrameLayout.LayoutParams surfaceLayout(
+            android.widget.FrameLayout host, int x, int y, int w, int h) {
+        int[] origin = new int[2], parent = new int[2];
+        host.getLocationInWindow(parent);
+        SurfaceView surface = FormField.surface(host);
+        if (surface != null) surface.getLocationInWindow(origin);
+        android.widget.FrameLayout.LayoutParams layout =
+            new android.widget.FrameLayout.LayoutParams(w, h, Gravity.TOP | Gravity.LEFT);
+        layout.leftMargin = x + origin[0] - parent[0];
+        layout.topMargin = y + origin[1] - parent[1];
+        return layout;
+    }
+
+    public void restoreSpinner(long owner, int x, int y, int size) {
+        runOnUiThread(() -> {
+            if (isDestroyed()) return;
+            android.widget.FrameLayout host = findViewById(android.R.id.content);
+            if (size <= 0) {
+                if (restoreProgress != null && restoreOwner == owner) {
+                    host.removeView(restoreProgress);
+                    restoreProgress = null;
+                }
+                return;
+            }
+            restoreOwner = owner;
+            if (restoreProgress == null) {
+                restoreProgress = new android.widget.ProgressBar(this, null,
+                    android.R.attr.progressBarStyleSmall);
+                restoreProgress.setIndeterminate(true);
+                restoreProgress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xffd8dde6));
+                host.addView(restoreProgress);
+            }
+            restoreProgress.setLayoutParams(surfaceLayout(host, x, y, size, size));
+        });
+    }
+
     public void gpuiForm(int fieldGeneration, int acknowledged, String data) {
         runOnUiThread(() -> {
             if (form != null && (data.isEmpty() || form.generation != fieldGeneration)) {

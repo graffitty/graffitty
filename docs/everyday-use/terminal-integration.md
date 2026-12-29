@@ -22,6 +22,10 @@ For more motions, see [Copy mode keys](copy-mode.md).
 
 With no selection, Shift+drag selects, even in programs that use the mouse.
 
+In Messages, About and log viewers, double-click a word and click again
+within 400 ms and six points to select the line. Drag on the fourth press
+to start a new character selection.
+
 ## Find something quickly
 
 | Task | Shortcut |

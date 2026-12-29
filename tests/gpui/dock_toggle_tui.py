@@ -3,8 +3,7 @@
 SIGWINCH, judged through Cmd+B (rule 13). The normal probe never loads it.
 
 Result first: each Main View toggle must show the app's content without a
-gap, cover every tile to its edges as it moves (the old content held and
-clipped while a tile shrinks, the repainted one while it grows), switch
+gap, cover every moving tile to its edges with its background, switch
 once from the old repaint to the new one, end on the app's last repaint,
 resize the PTY at most once, and never draw the content past the pane.
 Frames showing the old content, frames drawn from held content, the bare
@@ -23,8 +22,8 @@ writes the clear, waits, then draws, as a slow app does: the gap metric
 must then fail (the fixture's self-check).
 `--tui-split` adds a second pane to Beta's Main View before the app starts.
 `--tui-silent` (split) runs a silent program in that second pane instead
-(`SILENT`: primary screen, never writes after a resize): no slide may wait
-HOLD_LIMIT for its repaint, and rule 13 judges the first pane only.
+(`SILENT`: primary screen, never writes after a resize). Its reflow must
+show immediately. Only the first pane carries the colour markers.
 
 Rule 13, per pane and Main View phase (`PHASES`: rail-main-hide,
 rail-main-show, main-hide, main-show), from the PNGs. Each image is located
@@ -222,12 +221,10 @@ def judge(folder, record, launch):
     if len(all_keys) != len(launch["tui"]["panes"]):
         return f"invalid: the bench shows panes {all_keys}, the fixture ran in {launch['tui']['panes']}", {}
     silent = launch["tui"].get("silent_panes", [])
-    log = (folder / "app.log").read_text(errors="replace") if (folder / "app.log").exists() else ""
-    # A pane that never repaints (primary screen) must never hold a slide
-    # (`dock_slide::HeldPanes::ready`): the terminal's reflow is its content.
-    if silent and "no repaint from a resized terminal" in log:
-        return dict(frame=0, phase=phases[0], reason=f"a slide waited HOLD_LIMIT for a repaint with silent "
-                                                     f"{silent} in Main View"), {}
+    for row in record["frames"]:
+        for key in silent:
+            if key in row["drawn"]["held_panes"]:
+                return dict(frame=row["frame"], phase=row["phase"], reason=f"{key}: silent shell reflow held"), {}
     keys = [key for key in all_keys if key not in silent]
     logs = {key: read_log(folder / f"tui-{key}.log") for key in keys}
     # A live world (3D, glass) never holds the slide (`dock_slide::slide_hold`):
@@ -461,7 +458,7 @@ def check_rule13():
             f"{name}: {problem} {summary}"
 
     # Split-tile gap invariance and deterministic rest PTY grids across phases.
-    def split_case(gap_drift=0., mismatch_rest_grid=False, rest_jitter=0., separate=False, blank_rest=False):
+    def split_case(gap_drift=0., mismatch_rest_grid=False, rest_jitter=0., separate=False, blank_rest=False, silent_held=False):
         folder = Path(tempfile.mkdtemp())
         all_rows = []
         for phase_idx, phase_name in enumerate(("main-hide", "main-show")):
@@ -503,10 +500,13 @@ def check_rule13():
         (folder / "tui-t1.log").write_text(log_text)
         (folder / "tui-t2.log").write_text(log_text)
         record = dict(phases=[dict(name="main-hide"), dict(name="main-show")], frames=all_rows)
-        return judge(folder, record, dict(tui=dict(panes=["t1", "t2"])))
+        if silent_held:
+            all_rows[2]["drawn"]["held_panes"] = ["t2"]
+        return judge(folder, record, dict(tui=dict(panes=["t1", "t2"], silent_panes=["t2"] if silent_held else [])))
 
     split_cases = [
         ("split clean", dict(), None),
+        ("silent held", dict(silent_held=True), "silent shell reflow held"),
         ("split gap drift", dict(gap_drift=10.), "split tile gap drifted"),
         ("split lost overlap", dict(separate=True), "lost vertical overlap"),
         ("rest grid mismatch", dict(mismatch_rest_grid=True, rest_jitter=0.1), "different PTY grids"),

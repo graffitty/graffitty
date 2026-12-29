@@ -2,9 +2,9 @@
 use std::{
     collections::VecDeque,
     io::{Read, Write},
-    thread,
-    time::Duration,
 };
+#[cfg(any(test, not(target_os = "macos")))]
+use std::time::Duration;
 use tungstenite::Message;
 pub trait Duplex: Read + Write + Send {}
 impl<T: Read + Write + Send> Duplex for T {}
@@ -69,6 +69,9 @@ impl Control {
         }
         Ok(())
     }
+    #[cfg(target_os = "macos")]
+    pub fn wants_write(&self) -> bool { !self.output.is_empty() }
+
     pub fn read(&mut self) -> Result<Message, tungstenite::Error> {
         self.flush()?;
         loop {
@@ -91,7 +94,8 @@ impl Control {
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     // Preserve the old two-millisecond idle polling budget;
                     // an empty nonblocking socket must not spin the worker.
-                    thread::sleep(Duration::from_millis(2));
+                    #[cfg(not(target_os = "macos"))]
+                    std::thread::sleep(Duration::from_millis(2));
                     return Err(error.into());
                 }
                 result => result?,

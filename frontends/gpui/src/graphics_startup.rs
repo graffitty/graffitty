@@ -365,9 +365,9 @@ impl crate::Desktop {
                 let Some(renderer) = drew(window.gpu_specs()) else { return };
                 graffitty_client_config::rendering::apply_defaults(&mut ui.settings.settings, software());
                 let body = if software() {
-                    ui.label("Graffitty is rendering with the CPU, so effects are off by default.").to_string()
+                    crate::notifications::NoticeBody::key("Graffitty is rendering with the CPU, so effects are off by default.")
                 } else {
-                    ui.label("Using %s for graphics. Updating your GPU driver may restore all effects.").replace("%s", &renderer)
+                    crate::notifications::NoticeBody::Template("Using %s for graphics. Updating your GPU driver may restore all effects.", vec![renderer.to_string().into()])
                 };
                 ui.post_notice(crate::notifications::Level::Warning, "Graphics", body, 12., Some("graphics-renderer"), cx);
                 cx.notify();

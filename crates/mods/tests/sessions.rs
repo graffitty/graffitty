@@ -563,3 +563,43 @@ fn a_connected_servers_header_shows_its_system_usage_on_a_second_line_and_folds_
     drag(&mut mods, copy, at, at);
     assert!(!frame(&mut mods, copy).iter().any(|h| h.key == "session-laptop-$1"), "The second line folds the server too");
 }
+
+#[test]
+fn folds_update_an_already_painted_sessions_copy_in_both_directions() {
+    let (mut mods, a, _) = setup_sessions_mod();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontends/gpui/mods/sessions");
+    let b = mods.load(&folder, json!({})).unwrap();
+    mods.publish("sessions", json!([{
+        "id":"local", "local":true, "connected":true, "sessions":[{"id":"$1"}]
+    }]));
+    let header = point(&frame(&mut mods, a), "server-local");
+    assert_eq!(order(&frame(&mut mods, b)), ["session-local-$1"]);
+    click(&mut mods, a, header);
+    assert!(order(&frame(&mut mods, b)).is_empty());
+    click(&mut mods, b, header);
+    assert_eq!(order(&frame(&mut mods, a)), ["session-local-$1"]);
+}
+
+#[test]
+fn restoring_scroll_repositions_cached_rows_and_can_return_to_the_top() {
+    let (mut mods, a, _) = setup_sessions_mod();
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../frontends/gpui/mods/sessions");
+    let b = mods.load(&folder, json!({})).unwrap();
+    let rows: Vec<_> = (1..40).map(|n| json!({"id":format!("${n}")})).collect();
+    mods.publish("sessions", json!([{
+        "id":"local", "local":true, "connected":true, "sessions":rows
+    }]));
+    let key = "session-local-$10";
+    let (x, y) = point(&frame(&mut mods, a), key);
+    let top = mods.scroll_offsets(b).unwrap();
+    assert_eq!(point(&frame(&mut mods, b), key), (x, y));
+    mods.pointer(a, PointerEvent::Wheel { x, y, dx: 0., dy: 80., gesture: None });
+    let scrolled = point(&frame(&mut mods, a), key);
+    assert!(scrolled.1 < y);
+    mods.restore_scroll(b, mods.scroll_offsets(a).unwrap());
+    assert_eq!(point(&frame(&mut mods, b), key), scrolled);
+    mods.restore_scroll(b, top);
+    assert_eq!(point(&frame(&mut mods, b), key), (x, y));
+}

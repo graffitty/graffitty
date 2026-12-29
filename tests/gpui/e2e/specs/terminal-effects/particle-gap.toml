@@ -1,0 +1,14 @@
+name = "particle-gap"
+instructions = "particle-gap.md"
+goal = "Dots survive a long frame and expire after rendering resumes."
+verify = "visual_continuity"
+tool_budget = 60
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Pause the guarded test app during a burst"
+tools = []
+
+[[stages]]
+name = "Inspect the resumed frame and wait for expiry"
+tools = []

@@ -4,6 +4,10 @@ Open a disposable local workspace and use a trusted JSON file. The recorder
 can switch tabs, create panes and type into a focused terminal. Check what
 will be visible before sharing the images.
 
+The recorder opens without requesting keyboard focus. The selected pane's
+cursor looks active in the recording even when another app has focus.
+Terminal focus reports and text input still follow the actual window focus.
+
 Save this example as `demo.json`.
 
 ```json

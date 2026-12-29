@@ -107,7 +107,7 @@ integration connects that CLI to your workspace.
 For example, preview and apply Claude integration:
 
 ```sh
-# claude, codex, opencode, pi, agy
+# claude, codex, agy, opencode, pi
 gft integrate agent claude  # preview only
 gft integrate agent claude --apply
 gft integrate agent claude --status

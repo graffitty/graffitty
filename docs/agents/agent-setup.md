@@ -17,8 +17,8 @@ gft integrate agent claude --status
 Open the agent in a Graffitty terminal.
 
 - **Antigravity** also needs the [agy shell alias](antigravity.md#2-set-up-the-agy-alias) to connect to the shared server.
-- **Pi** can load the changes with `/reload`.
 - **OpenCode** requires version 2.0.32 or later. Restart its clients and server.
+- **Pi** can load the changes with `/reload`.
 
 ## Use another profile
 

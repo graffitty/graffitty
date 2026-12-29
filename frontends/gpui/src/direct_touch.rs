@@ -492,19 +492,19 @@ impl Desktop {
                             Pointer::Move { at, pressed } => PlatformInput::MouseMove(MouseMoveEvent {
                                 position: at,
                                 pressed_button: pressed,
-                                modifiers: self.touch.pointer_modifiers(modifiers, false),
+                                modifiers,
                             }),
                             Pointer::Down { button, at, click_count } => PlatformInput::MouseDown(MouseDownEvent {
                                 button,
                                 position: at,
-                                modifiers: self.touch.pointer_modifiers(modifiers, false),
+                                modifiers,
                                 click_count,
                                 first_mouse: false,
                             }),
                             Pointer::Up { button, at, click_count } => PlatformInput::MouseUp(MouseUpEvent {
                                 button,
                                 position: at,
-                                modifiers: self.touch.pointer_modifiers(modifiers, true),
+                                modifiers,
                                 click_count,
                             }),
                         };
@@ -523,7 +523,6 @@ impl Desktop {
                         self.direct_touch.moved_view = true;
                     }
                     let touch_phase = self.direct_touch.scroll_phase(stage);
-                    let modifiers = self.touch.pointer_modifiers(modifiers, matches!(stage, ScrollStage::Ended));
                     let event = ScrollEvent {
                         position: point_of(anchor),
                         delta: ScrollDelta::Pixels(point_of(delta)),

@@ -39,3 +39,4 @@ __pycache__/
 
 # Unpacked with graffitty-build-assets.zip.
 /build-assets-manifest.json
+/tools/store_screenshots/config.toml

@@ -81,6 +81,17 @@ fn held_by_program(capture: Option<Capture>) -> Option<(u64, MouseButton)> {
     capture.filter(|c| c.kind == CaptureKind::Tracked).map(|c| (c.surface.id, c.button))
 }
 
+fn content_bit(button: Option<MouseButton>) -> u8 {
+    match button {
+        Some(MouseButton::Left) => 1,
+        Some(MouseButton::Right) => 2,
+        Some(MouseButton::Middle) => 4,
+        Some(MouseButton::Navigate(_)) => 8,
+        None => 0,
+    }
+}
+
+
 fn vt_button(button: MouseButton) -> Option<input::MouseButton> {
     match button {
         MouseButton::Left => Some(input::MouseButton::Left),
@@ -250,14 +261,18 @@ pub(super) fn right_press_released(ui: &mut Desktop, e: &MouseUpEvent, window: &
     if press.dragging {
         return;
     }
+    // Only plain downs can be deferred for panning. Replay their empty
+    // strip chord even if another finger armed a modifier during the hold.
     match press.target {
         RightTarget::Terminal(surface) => {
+            ui.touch.deferred_right(surface.id);
             ui.click_pane(surface.id, cx);
             ui.focus.focus(window, cx);
             let r = surface.route(ui, input::MouseAction::Press, Some(MouseButton::Right), press.at, press.modifiers, 1, window, cx);
             ui.result(r, cx);
             let r = surface.route(ui, input::MouseAction::Release, Some(MouseButton::Right), e.position, e.modifiers, 1, window, cx);
             ui.result(r, cx);
+            ui.touch.content_packet(surface.id, e.modifiers, 0, 2);
             cx.notify();
         }
         RightTarget::PaneHeader { id } => {
@@ -270,8 +285,9 @@ pub(super) fn right_press_released(ui: &mut Desktop, e: &MouseUpEvent, window: &
             ui.pane = Some(id);
             ui.address = Default::default();
             ui.find.focused = None;
+            ui.touch.deferred_right(id);
             ui.browser_input.button(id, 2, true, (x, y));
-            let press_mods = browser_modifiers(ui.touch.pointer_modifiers(press.modifiers, false));
+            let press_mods = browser_modifiers(ui.touch.content_packet(id, press.modifiers, 2, 0));
             let event = json!({
                 "type": "mousePressed",
                 "x": x,
@@ -287,7 +303,7 @@ pub(super) fn right_press_released(ui: &mut Desktop, e: &MouseUpEvent, window: &
                 .and_then(|_| ui.browser_event(id, "Input.dispatchMouseEvent", event));
             ui.result(r, cx);
             ui.browser_input.button(id, 2, false, (x, y));
-            let release_mods = browser_modifiers(ui.touch.pointer_modifiers(e.modifiers, true));
+            let release_mods = browser_modifiers(ui.touch.content_packet(id, e.modifiers, 0, 2));
             let r = ui.flush_browser_motion(id).and_then(|_| {
                 ui.browser_event(
                     id,
@@ -331,7 +347,7 @@ impl Desktop {
 
     fn begin_right_press(&mut self, target: RightTarget, e: &MouseDownEvent) -> bool {
         if e.button == MouseButton::Right
-            && unmodified(e.modifiers)
+            && unmodified(if matches!(target, RightTarget::PaneHeader { .. }) { e.modifiers } else { self.touch.pointer_modifiers(e.modifiers, false) })
             && self.graph.drag.is_none()
             && self.geometry.is_none()
         {
@@ -384,7 +400,10 @@ pub(super) fn capture(cx: &Context<Desktop>) -> impl IntoElement {
                     let alive = ui.mirrors.contains_key(&capture.surface.id);
                     match capture_motion(capture, ui.local_mouse, alive, e.pressed_button, busy) {
                         CaptureStep::Ignore => {}
-                        CaptureStep::Forget => ui.pointer_capture = None,
+                        CaptureStep::Forget => {
+                            ui.pointer_capture = None;
+                            ui.touch.cancel_content(capture.surface.id);
+                        }
                         CaptureStep::Cancel => {
                             let r = ui.cancel_terminal_pointer();
                             ui.result(r, cx);
@@ -417,7 +436,10 @@ pub(super) fn capture(cx: &Context<Desktop>) -> impl IntoElement {
                     let alive = ui.mirrors.contains_key(&capture.surface.id);
                     match capture_release(capture, ui.local_mouse, alive, e.button, cx.has_active_drag()) {
                         CaptureStep::Ignore => {}
-                        CaptureStep::Forget => ui.pointer_capture = None,
+                        CaptureStep::Forget => {
+                            ui.pointer_capture = None;
+                            ui.touch.cancel_content(capture.surface.id);
+                        }
                         CaptureStep::Cancel => {
                             let r = ui.cancel_terminal_pointer();
                             ui.result(r, cx);
@@ -520,9 +542,10 @@ impl Surface {
                 return Ok(());
             }
         }
-        let mods = ui
-            .touch
-            .pointer_modifiers(mods, matches!(action, input::MouseAction::Release));
+        let bit = content_bit(button);
+        let mods = ui.touch.content_packet(self.id, mods,
+            if action == input::MouseAction::Press { bit } else { 0 },
+            if action == input::MouseAction::Release { bit } else { 0 });
         let config = ui.settings.settings.terminal.as_ref();
         // The masks match TerminalConfig.MouseBinding in the Graffitty
         // client.
@@ -921,7 +944,7 @@ impl Surface {
         use graffitty_terminal_core::vt::{screen::Screen, terminal::Mode};
         let release = matches!(event.delta, ScrollDelta::Lines(_))
             || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::MomentumEnded);
-        let mods = ui.touch.pointer_modifiers(event.modifiers, release);
+        let mods = ui.touch.wheel_modifiers(self.id, event.modifiers, release);
         let mask = modifier_mask(mods);
         let bypass = ui.settings.settings.terminal.as_ref()
             .and_then(|t| t.mouse_bypass_modifiers)
@@ -950,12 +973,11 @@ impl Surface {
         // Rows toward older output, as in the local scroll and
         // Graffitty.
         let (rows, cols, precise) = match event.delta {
-            ScrollDelta::Lines(d) if cfg!(target_os = "macos") => (
-                if d.y != 0. { d.y.signum() * d.y.abs().max(1.) * 3. } else { 0. },
-                if d.x != 0. { d.x.signum() * d.x.abs().max(1.) * 3. } else { 0. },
+            ScrollDelta::Lines(d) => (
+                crate::scroll_bar::wheel_rows(event, d.y, m.rows),
+                crate::scroll_bar::wheel_rows(event, d.x, m.columns),
                 false,
             ),
-            ScrollDelta::Lines(d) => (d.y, d.x, false),
             ScrollDelta::Pixels(d) => (
                 f32::from(d.y) / graffitty_scene_core::scroll::PIXELS_PER_ROW as f32,
                 f32::from(d.x) / graffitty_scene_core::scroll::PIXELS_PER_ROW as f32,
@@ -1015,7 +1037,7 @@ impl Surface {
                     shift: mods.shift,
                     meta: mods.platform,
                 })?;
-                for _ in 0..lines.abs() as usize {
+                for _ in 0..graffitty_scene_core::scroll::wheel_repeats(lines) {
                     bytes.extend_from_slice(&report);
                 }
             }
@@ -1030,7 +1052,7 @@ impl Surface {
                     shift: mods.shift,
                     meta: mods.platform,
                 })?;
-                for _ in 0..h_lines.abs() as usize {
+                for _ in 0..graffitty_scene_core::scroll::wheel_repeats(h_lines) {
                     bytes.extend_from_slice(&report);
                 }
             }
@@ -1041,7 +1063,7 @@ impl Surface {
                 (false, true) => b"\x1b[A",
                 (false, false) => b"\x1b[B",
             };
-            for _ in 0..lines.abs() as usize {
+            for _ in 0..graffitty_scene_core::scroll::wheel_repeats(lines) {
                 bytes.extend_from_slice(seq);
             }
         }
@@ -1119,6 +1141,9 @@ impl Surface {
                         .is_some_and(|(id, held, _)| id == self.id && held == button)
                     {
                         ui.local_mouse = None;
+                    }
+                    if !ui.pointer_capture.is_some_and(|capture| capture.surface.id == self.id) {
+                        ui.touch.content_packet(self.id, e.modifiers, 0, content_bit(Some(button)));
                     }
                     if ui
                         .link_press
@@ -1198,9 +1223,9 @@ impl Desktop {
     /// A turn of a wheel direction bound to an action. A trackpad acts once
     /// for each whole row of travel. A wheel notch acts once, and scrolls as
     /// far as an unbound notch.
-    pub(super) fn run_wheel_binding(&mut self, id: u64, name: &str, delta: ScrollDelta, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn run_wheel_binding(&mut self, id: u64, name: &str, event: &ScrollEvent, cx: &mut Context<Self>) -> Result<()> {
         let scrolls = matches!(name, "scroll_up" | "scroll_down");
-        let times = match delta {
+        let times = match event.delta {
             ScrollDelta::Pixels(d) => {
                 let vertical = d.y != px(0.);
                 let rows = f32::from(if vertical { d.y } else { d.x }) / graffitty_scene_core::scroll::PIXELS_PER_ROW as f32
@@ -1214,7 +1239,8 @@ impl Desktop {
             }
             ScrollDelta::Lines(d) if scrolls => {
                 let lines = if d.y != 0. { d.y.abs() } else { d.x.abs() };
-                let rows = if cfg!(target_os = "macos") { lines.max(1.) * 3. } else { lines };
+                let Some(m) = self.mirrors.get(&id) else { return Ok(()) };
+                let rows = crate::scroll_bar::wheel_rows(event, lines, m.rows);
                 rows * self.scroll_multiplier as f32
             }
             ScrollDelta::Lines(_) => 1.,
@@ -1320,6 +1346,7 @@ impl Desktop {
         self.local_mouse = None;
         self.link_press = None;
         let capture = self.pointer_capture.take();
+        let chord = capture.map(|c| self.touch.cancel_content(c.surface.id)).unwrap_or_default();
         let Some((id, button)) = held_by_program(capture) else { return Ok(()) };
         let capture = capture.unwrap();
         let unprojected = self.unproject_wall(capture.at);
@@ -1344,9 +1371,9 @@ impl Desktop {
                 padding_left: 0,
                 padding_right: 0,
             },
-            ctrl: false,
-            alt: false,
-            shift: false,
+            ctrl: chord.control,
+            alt: chord.alt,
+            shift: chord.shift,
             meta: false,
         })?;
         if bytes.is_empty() {

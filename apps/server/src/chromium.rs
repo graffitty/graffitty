@@ -26,6 +26,8 @@ use terminal_resource_monitor::windows::Process as ChromiumProcess;
 
 #[path = "chromium_playwright.rs"]
 mod playwright;
+#[path = "chromium_last_picture.rs"]
+mod last_picture;
 #[cfg(target_os = "macos")]
 #[path = "chromium_runtime.rs"]
 mod runtime;
@@ -515,6 +517,8 @@ impl Handover {
             id: self.id, owner: self.owner, session_id: self.id, main_window: true,
             #[cfg(target_os = "macos")]
             runtime: None,
+            #[cfg(target_os = "macos")]
+            wake: None,
             workspace: self.workspace, tab: self.tab, state, pinned_title: self.title,
             revision: 0, results: HashMap::new(), tx: mpsc::sync_channel(0).0,
             rx: mpsc::channel().1, input: mpsc::sync_channel(0).0,
@@ -614,6 +618,8 @@ pub struct Chromium {
     pub main_window: bool,
     #[cfg(target_os = "macos")]
     runtime: Option<Arc<runtime::Runtime>>,
+    #[cfg(target_os = "macos")]
+    wake: Option<Arc<graffitty_chromium_video::surface::SurfaceWait>>,
     pub workspace: String,
     pub tab: u64,
     pub state: Value,
@@ -798,6 +804,7 @@ impl Chromium {
                     #[cfg(not(target_os = "macos"))]
                     resizing: None,
                     density: 1.0,
+                    last_picture: Default::default(),
                     context_menu: Value::Null,
                     find_result: Value::Null,
                     finding: false,
@@ -858,6 +865,7 @@ impl Chromium {
                     #[cfg(not(target_os = "macos"))]
                     cdp.settle_resize()?;
                     cdp.set_streaming(capturing.load(Ordering::Relaxed))?;
+                    cdp.settle_picture()?;
                     cdp.receive()?;
                 }
                 let _ = cdp.call("Browser.close", json!({}), false);
@@ -925,6 +933,8 @@ impl Chromium {
         let latest_frame = Arc::new(Mutex::new(None));
         let capture = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = capture_receiver.receiver.waiter().map(Arc::new);
+        let wait = wake.clone();
         let mut cdp = Cdp {
             resources:crate::resources::ChromiumMonitor::new(resources,id,runtime.pid),
             playwright:playwright::Broker::default(),
@@ -932,8 +942,8 @@ impl Chromium {
             chromium_id:id, session_id, window_id, chromium_pid:runtime.pid,
             profile:runtime.profile.to_string_lossy().into_owned(), temporary_profile:runtime.temporary,
             runtime_directory:runtime.directory.to_string_lossy().into_owned(),
-            socket:Transport::Shared(runtime.connect()?), sequence:0,targets:vec![],selected:0,
-            session:String::new(),width:1000,height:700,render_demand:None,render_scale:1.0,parts:Default::default(),density:1.0,inputs,latest_frame:latest_frame.clone(),
+            socket:Transport::Shared(runtime.connect(wake.clone())?), sequence:0,targets:vec![],selected:0,
+            session:String::new(),width:1000,height:700,render_demand:None,render_scale:1.0,parts:Default::default(),density:1.0,last_picture:Default::default(),inputs,latest_frame:latest_frame.clone(),
             streaming:false,context_menu:Value::Null,find_result:Value::Null,finding:false,context_dirty:false,tab_ids:HashMap::new(),next_tab_id:1,page_crashed:false,heartbeat:None,heartbeat_at:Instant::now(),page_unresponsive:false,capture:Some(capture_receiver),
         };
         let main_window=window_id.is_none();
@@ -960,7 +970,9 @@ impl Chromium {
                 while !stopping.load(Ordering::Relaxed) {
                     cdp.resources.expire_idle();
                     cdp.flush_input()?;
+                    let mut batch = 0;
                     for (ticket,action,args) in commands.try_iter().take(4) {
+                        batch += 1;
                         let result = match cdp.command(&action,&args) {
                             Ok(value)=>json!({"result":value}), Err(error)=>json!({"error":command_error(&error)}),
                         };
@@ -974,6 +986,27 @@ impl Chromium {
                     cdp.heartbeat()?;
                     cdp.sync_render_scale()?;
                     cdp.set_streaming(capturing.load(Ordering::Relaxed))?;
+                    cdp.settle_picture()?;
+                    // The automation socket has its own short polling budget.
+                    // Otherwise frames, CDP replies, input and commands all signal
+                    // this wait. Never sleep on queued work after a full batch.
+                    if batch < 4 && !cdp.context_dirty && !cdp.playwright.is_active()
+                        && let Some(wait) = &wait
+                        && let Transport::Shared(peer) = &mut cdp.socket
+                    {
+                        let mut deadline = checked + Duration::from_millis(250);
+                        let heartbeat = cdp.heartbeat.map_or(cdp.heartbeat_at + PAGE_HEARTBEAT,
+                            |(_, sent)| sent + UNRESPONSIVE_PAGE);
+                        if heartbeat > Instant::now() { deadline = deadline.min(heartbeat); }
+                        if let Some(since) = cdp.parts.awaited
+                            && since.elapsed() < PART_DEADLINE {
+                            deadline = deadline.min(since + PART_DEADLINE);
+                        }
+                        if let Some(at) = cdp.last_picture.deadline() {
+                            deadline = deadline.min(at);
+                        }
+                        peer.idle = Some((wait.clone(), deadline));
+                    }
                     cdp.receive()?;
                 }
                 if cdp.window_id.is_some() { let _=cdp.call("Graffitty.closeWindow",json!({}),false); }
@@ -989,12 +1022,17 @@ impl Chromium {
                 let _=updates.try_send(Update::State(json!({"error":reason,"tabs":[],"chromiumId":-1,"sessionId":session_id,"windowId":cdp.window_id})));
             }
         });
-        Ok(Self{video:crate::chromium_video::Pipeline::new(),id,owner,session_id,main_window,runtime:Some(runtime),workspace,tab,state,
+        Ok(Self{video:crate::chromium_video::Pipeline::new(),id,owner,session_id,main_window,runtime:Some(runtime),wake,workspace,tab,state,
             pinned_title:String::new(),revision:0,results:HashMap::new(),tx,rx,input,latest_frame,capture,stop,worker:Some(worker),render_demand:None,restart_profile:None,adapter_luid:None,last_urls:Vec::new()})
+    }
+    fn wake_worker(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &self.wake { w.signal(); }
     }
     pub fn command(&self, ticket: u64, action: String, args: Value) -> Result<()> {
         self.tx
             .try_send((ticket, action, args))
+            .inspect(|_| self.wake_worker())
             .map_err(|_| "Chromium command queue unavailable".into())
     }
     pub fn input(&self, value: Value) -> Result<()> {
@@ -1010,10 +1048,13 @@ impl Chromium {
         }
         self.input
             .try_send(value)
+            .inspect(|_| self.wake_worker())
             .map_err(|_| "Chromium input queue full".into())
     }
     pub fn capture(&self, enabled: bool) {
-        self.capture.store(enabled, Ordering::Relaxed);
+        if self.capture.swap(enabled, Ordering::Relaxed) != enabled {
+            self.wake_worker();
+        }
     }
     /// Report the largest physical height at which clients display this
     /// pane, and the part of the page its only viewer sees. A full command
@@ -1024,6 +1065,7 @@ impl Chromium {
             && self.tx.try_send((0, "render-demand".into(), json!({"height": height,
                 "region": region.map(|region| json!({"part": region.part, "height": region.height}))}))).is_ok()
         {
+            self.wake_worker();
             self.render_demand = Some(demand);
         }
     }
@@ -1138,6 +1180,7 @@ impl Chromium {
             runtime.closing.lock().unwrap().insert(window);
         }
         self.stop.store(true, Ordering::Relaxed);
+        self.wake_worker();
     }
     pub fn finished(&self) -> bool {
         self.worker.as_ref().is_none_or(|w| w.is_finished())
@@ -1196,6 +1239,7 @@ mod shutdown_tests {
 impl Drop for Chromium {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake_worker();
         if let Some(worker) = self.worker.take() {
             while !worker.is_finished() {
                 while self.rx.try_recv().is_ok() {}
@@ -1311,6 +1355,7 @@ struct Cdp {
     frame_size: Option<(u32, u32)>,
     #[cfg(not(target_os = "macos"))]
     resizing: Option<(Instant, u32)>,
+    last_picture: last_picture::LastPicture,
     /// Captured pixels per rendered pixel: the display scale of Chrome's window.
     density: f64,
     context_menu: Value,
@@ -1369,13 +1414,19 @@ impl Cdp {
         }
         for _ in 0..128 {
             let Ok(input) = self.inputs.try_recv() else {
-                break;
+                return Ok(());
             };
+            self.last_picture.input(Instant::now(), input["params"]["type"] == "mouseMoved");
             self.send(
                 input["method"].as_str().unwrap(),
                 input["params"].clone(),
                 Some(self.session.clone()),
             )?;
+        }
+        // A coalesced signal can represent more than one batch.
+        #[cfg(target_os = "macos")]
+        if let Transport::Shared(peer) = &mut self.socket {
+            peer.idle = None;
         }
         Ok(())
     }
@@ -1411,6 +1462,7 @@ impl Cdp {
                     #[cfg(not(target_os = "macos"))]
                     { self.frame_size = Some((surface.width, surface.height)); }
                     if let Some(part) = self.shown_part((surface.width, surface.height)) {
+                        self.last_picture.frame(Instant::now());
                         *self.latest_frame.lock().unwrap() = Some((Source::Surface(Arc::new(surface)), part));
                     }
                 }
@@ -1749,6 +1801,40 @@ impl Cdp {
         self.page("Emulation.setDeviceMetricsOverride", nudged)?;
         Ok(())
     }
+    /// For another page or a fresh capture: its first picture can be withheld too.
+    fn expect_first_picture(&mut self) {
+        self.last_picture = Default::default();
+        self.last_picture.input(Instant::now(), false);
+    }
+    /// Draw a page that stopped changing once more. The scale changes by 0.01%
+    /// for one frame, which the page cannot notice.
+    fn settle_picture(&mut self) -> Result<()> {
+        let mut skip = !self.streaming || self.session.is_empty() || self.page_crashed
+            || self.page_unresponsive || self.playwright.is_active();
+        #[cfg(not(target_os = "macos"))]
+        { skip |= self.native_visible; }
+        // CDP screencasts resend by themselves.
+        #[cfg(any(windows, target_os = "linux"))]
+        { skip |= self.screencast_size.is_some(); }
+        if skip {
+            self.last_picture = Default::default();
+            return Ok(());
+        }
+        // Remember changes meanwhile: a resize settles on the size alone.
+        #[cfg(not(target_os = "macos"))]
+        if self.resizing.is_some() { return Ok(()); }
+        let Some(tries) = self.last_picture.due(Instant::now()) else { return Ok(()) };
+        let nudge = if tries % 2 == 0 { 1.0 - 1e-4 } else { 1.0 + 1e-4 };
+        // Never wait for a reply: input comes first.
+        #[cfg(target_os = "macos")]
+        self.send("Graffitty.redraw", json!({"nudge":nudge}), None)?;
+        #[cfg(not(target_os = "macos"))]
+        for nudge in [nudge, 1.0] {
+            let metrics = self.metrics(nudge);
+            self.send("Emulation.setDeviceMetricsOverride", metrics, Some(self.session.clone()))?;
+        }
+        Ok(())
+    }
     fn sync_render_scale(&mut self) -> Result<()> {
         if !self.session.is_empty() && self.choose_size() {
             self.context_dirty = true;
@@ -1811,6 +1897,7 @@ impl Cdp {
         }
         let _capture = self.call("Graffitty.capture", json!({"enabled":enabled}), false)?;
         self.streaming = enabled;
+        self.expect_first_picture();
         // Frames only arrive from now on.
         if self.parts.awaited.is_some() { self.parts.awaited = Some(Instant::now()); }
         #[cfg(any(windows, target_os = "linux"))]
@@ -1933,6 +2020,8 @@ impl Cdp {
             }
         };
         self.session = session;
+        // Capture goes on when Chromium itself closed the previous page.
+        self.expect_first_picture();
         // Reports this page's renderer crashes and reloads.
         self.page_crashed = false;
         self.heartbeat = None;
@@ -2538,6 +2627,7 @@ mod cdp_tests {
             #[cfg(not(target_os = "macos"))]
             resizing: None,
             density: 1.0,
+            last_picture: Default::default(),
             context_menu: Value::Null,
             find_result: Value::Null,
             finding: false,

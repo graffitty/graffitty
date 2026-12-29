@@ -1,0 +1,14 @@
+name = "dock-repaint"
+instructions = "dock-repaint.md"
+goal = "Cmd+B and sidebar folding show a quiet shell reflow and a slow synchronized redraw during motion, without a gap."
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Set up a quiet shell and a slow full-screen program"
+tools = []
+
+[[stages]]
+name = "Measure both repaints during toggles and folds"
+tools = []

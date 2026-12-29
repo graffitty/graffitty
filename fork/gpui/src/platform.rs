@@ -1256,6 +1256,9 @@ pub struct WindowInsets {
     /// Content inset from an edge by `d` lines up with the display by using a
     /// radius of `radius - d`. (iOS 26+: a concentric `UICornerConfiguration`.)
     pub corner_radii: Corners<Pixels>,
+    /// The width a camera takes from the right end of the window's top bar.
+    /// The window is full width below it. (iPhone Duo, folded.)
+    pub camera: Pixels,
 }
 
 impl WindowInsets {
@@ -1328,6 +1331,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
+
+    /// Whether this right press originated as a macOS Control-left press.
+    fn is_control_click(&self) -> bool { false }
+
+    #[cfg(feature = "e2e")]
+    fn map_test_pointer(&self, _event: &mut PlatformInput) {}
     fn capslock(&self) -> Capslock;
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
     /// Positions or removes the inline system form editor after painting.

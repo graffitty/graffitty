@@ -43,6 +43,12 @@ pub struct Readiness {
     #[cfg(windows)]
     handle: std::os::windows::io::OwnedHandle,
 }
+#[cfg(unix)]
+impl std::os::fd::AsFd for Readiness {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.handle.as_fd()
+    }
+}
 impl Readiness {
     pub fn is_ready(&self) -> bool {
         #[cfg(unix)] {

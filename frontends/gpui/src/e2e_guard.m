@@ -12,6 +12,11 @@ static NSMutableArray<NSWindow *> *shown;
 /// The person is in another app: windows stay shown and none has the keyboard.
 static BOOL away;
 static NSMutableArray<NSString *> *blocked;
+static BOOL chooseDetach;
+
+/// Accept only the next two-button detach sheet in this test process.
+void graffitty_e2e_choose_detach(void) { chooseDetach = YES; }
+
 static NSPasteboard *board;
 /// The scripted pointer, in screen points. The real mouse is never read.
 static NSPoint pointer = {-10000, -10000};
@@ -131,7 +136,7 @@ void graffitty_e2e_guard(void) {
     });
     replace(space, @selector(activateFileViewerSelectingURLs:), ^(id s, NSArray *urls) { note(@"reveal"); });
 
-    // Native panels, alerts and menus cannot be scripted: they answer Cancel.
+    // Native panels, alerts and menus default to Cancel.
     for (Class panel in @[NSSavePanel.class, NSOpenPanel.class]) {
         replace(panel, @selector(beginWithCompletionHandler:), ^(id s, void (^handler)(NSModalResponse)) {
             note(@"file panel");
@@ -149,6 +154,12 @@ void graffitty_e2e_guard(void) {
         // GPUI tags each button with its answer; Escape's button is Cancel.
         NSInteger answer = s.buttons.lastObject.tag;
         for (NSButton *button in s.buttons) if ([button.keyEquivalent isEqual:@"\x1b"]) answer = button.tag;
+        if (chooseDetach) {
+            chooseDetach = NO;
+            NSArray *labels = [s.buttons valueForKey:@"title"];
+            if ([labels isEqual:@[@"Detach", @"Cancel"]] || [labels isEqual:@[@"Detach and Quit", @"Cancel"]])
+                answer = s.buttons.firstObject.tag;
+        }
         void (^done)(NSModalResponse) = [handler copy];
         dispatch_async(dispatch_get_main_queue(), ^{ done(answer); });
     });

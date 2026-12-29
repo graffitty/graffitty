@@ -2,7 +2,7 @@
 
 Open **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Agents Panel**, or run `:Agents` from the prefix command line.
 
-See Claude, Codex, Pi, OpenCode and [Antigravity (`agy`)](antigravity.md)
+See Claude, Codex, [Antigravity (`agy`)](antigravity.md), OpenCode and Pi
 across connected servers and sessions. Other programs that report
 [OSC 7501](#status-from-other-programs), such as GitHub Copilot, also appear.
 
@@ -19,7 +19,9 @@ across connected servers and sessions. Other programs that report
 - Selecting an agent uses the same camera framing as prefix pane navigation: tiled panes return to Main View, and clipped or offscreen panes are brought into view without fitting a single pane.
 - When an agent reports OSC 7501 status, its row spins while the agent reports `working`. A blocked or error report shows **Needs you**. After work ends, an unread completion shows **Done**.
 - The highlight follows the selected agent pane in each window. Clicking the Agents panel leaves that row highlighted, including when the selected agent is a child. Switching servers in that window moves the highlight to the new server’s selected agent.
-- Hover an agent to pin it.
+- Hover an agent to pin it. A pin follows the pane between sessions until the server restarts.
+- Selecting an agent prefers the window already showing its session. The list uses the latest valid session update across windows.
+- A finished turn stays unread while other panes completely cover its pane. Revealing even a narrow strip counts as viewing it.
 - Connected browsers, terminals and agents stay grouped when you switch tabs or sessions. Select a child row to open its session and focus that pane. A leader with unknown or offline status stays at the top of its group while any connected agent has a listed status.
 - An idle leader appears under **Working** while a descendant is working, or **Needs you** if a descendant needs input. This also applies when the tree is folded. Each row keeps its own status icon. A finished child keeps its blue dot without moving the tree to **Done**.
 - `NextAgent` and `PreviousAgent` step through connected agents in panel order.

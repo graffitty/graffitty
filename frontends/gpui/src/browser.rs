@@ -7,7 +7,7 @@ mod key;
 mod stream_pause;
 pub(crate) use stream_pause::Stream;
 
-fn modifiers(m: Modifiers) -> u8 {
+pub(super) fn modifiers(m: Modifiers) -> u8 {
     u8::from(m.alt) + 2 * u8::from(m.control) + 4 * u8::from(m.platform) + 8 * u8::from(m.shift)
 }
 
@@ -355,7 +355,7 @@ impl Desktop {
                 };
                 ui.browser_input.pointer(id, (x, y));
                 let motion = json!({"type":"mouseMoved","x":x,"y":y,"button":button,
-                    "buttons":buttons,"modifiers":modifiers(ui.touch.pointer_modifiers(e.modifiers,false))});
+                    "buttons":buttons,"modifiers":modifiers(ui.touch.content_packet(id,e.modifiers,0,0))});
                 if ui.browser_motion.insert(id, motion).is_none() {
                     let entity = cx.weak_entity();
                     window.on_next_frame(move |_, cx| {
@@ -397,7 +397,7 @@ impl Desktop {
                         ui.find.focused = None;
                         ui.browser_input.button(id, bit, true, (x, y));
                         let mut event=json!({"type":"mousePressed","x":x,"y":y,"button":name,"buttons":bit,
-                                "modifiers":modifiers(ui.touch.pointer_modifiers(e.modifiers,false)),"clickCount":e.click_count});
+                                "modifiers":modifiers(ui.touch.content_packet(id,e.modifiers,bit,0)),"clickCount":e.click_count});
                         if matches!(button,MouseButton::Left|MouseButton::Right) {
                             event["contextMenuRequest"]=json!(ui.request_browser_menu(id,e.position,cx));
                         }
@@ -416,7 +416,7 @@ impl Desktop {
                         }
                         let (x, y) = coords(ui.unproject_wall(e.position));
                         ui.browser_input.button(id, bit, false, (x, y));
-                        let mods=modifiers(ui.touch.pointer_modifiers(e.modifiers,true));
+                        let mods=modifiers(ui.touch.content_packet(id,e.modifiers,0,bit));
                         let r =
                             ui.flush_browser_motion(id).and_then(|_| {
                                 ui.browser_event(id,"Input.dispatchMouseEvent",
@@ -442,7 +442,7 @@ impl Desktop {
                         }
                         let (x, y) = if canceled { OUTSIDE_PAGE } else { coords(ui.unproject_wall(e.position)) };
                         ui.browser_input.button(id, bit, false, (x, y));
-                        let mods=modifiers(ui.touch.pointer_modifiers(e.modifiers,true));
+                        let mods=modifiers(ui.touch.content_packet(id,e.modifiers,0,bit));
                         let r = ui.flush_browser_motion(id).and_then(|_| {
                             ui.browser_event(id,"Input.dispatchMouseEvent",
                                 json!({"type":"mouseReleased","x":x,"y":y,"button":name,"buttons":0,
@@ -455,7 +455,7 @@ impl Desktop {
         view.on_scroll(cx.listener(move|ui,e:&ScrollEvent,_,cx|{
             if framing::zoom_modifier(e) { return; }
             let (x,y)=coords(ui.unproject_wall(e.position));
-            let mods=modifiers(ui.touch.pointer_modifiers(e.modifiers,true));
+            let mods=modifiers(ui.touch.wheel_modifiers(id,e.modifiers,true));
             let mut args=json!({"type":"mouseWheel","x":x,"y":y,"modifiers":mods});
             let [dx,dy]=wheel_delta(e,[css_width/(width*fit),css_height/(height*fit)]);
             args["deltaX"]=json!(dx);
@@ -2370,7 +2370,8 @@ impl Desktop {
                 .tooltip(hint(self.label("Open all tabs in Chrome")))
                 .on_click(command("chrome-native"))))
             .child(button(cx, "menu", "more", true, shown[4])
-                .tooltip(hint(self.label("More options")))
+                .tooltip(hint(format!("{}\n{}", self.label("More options"),
+                    self.browser_failure_reason(id).map_or_else(|| self.browser_info_summary(id), str::to_owned))))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, window, cx| {
                     ui.click_pane(id, cx);
                     ui.focus.focus(window, cx);

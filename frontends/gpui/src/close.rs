@@ -48,12 +48,17 @@ pub(super) struct State {
     /// KillSessionDialog from a Sessions panel row menu shows only the row's
     /// name (or id when unnamed), not `"name  $id"`.
     kill_name_only: bool,
+    peer: Option<sessions_panel::RowPeer>,
+    /// The peer impact displayed by the most recent session confirmation.
+    peer_stop_shown: std::cell::Cell<Option<bool>>,
     /// KillSessionDialog's inline error.
     kill_error: Option<&'static str>,
     /// Kill Server in flight (RemoteClient.closing_window).
     closing_server: bool,
     /// Quitting drops an isolated server owned by one of the workspace windows.
     quit_owns_server: bool,
+    #[cfg(target_os = "macos")]
+    detach_sheet_open: bool,
     /// Close Window's keyboard selection is Kill Server.
     pub(super) server_selected: bool,
     /// An AcceptDialog: title (may be empty) and text.
@@ -183,6 +188,17 @@ impl Desktop {
     }
 
     pub(super) fn request_close_window(&mut self, cx: &mut Context<Self>) {
+        // A second close must still work when the window's last frame is frozen.
+        #[cfg(target_os = "macos")]
+        if let Some(target @ (Target::Window | Target::Application)) = self.pending_close
+            && !self.closes_owned_server(target)
+            && let Some(handle) = self.host_window.downcast::<Desktop>()
+        {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |ui, window, cx| ui.offer_native_detach(target, window, cx));
+            });
+            return;
+        }
         // RemoteClient.request_close_window: an offline server cannot be
         // stopped, but must not trap this window.
         if self.pending_close == Some(Target::Application) { return; }
@@ -207,6 +223,40 @@ impl Desktop {
             self.close_state.server_selected = false;
             cx.notify();
         }
+    }
+
+    /// AppKit can show this sheet independently of the workspace renderer.
+    #[cfg(target_os = "macos")]
+    fn offer_native_detach(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_state.detach_sheet_open || self.pending_close != Some(target) || self.closes_owned_server(target) {
+            return;
+        }
+        self.close_state.detach_sheet_open = true;
+        let (title, message, button, _) = self.close_labels(target, false, cx);
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            &title,
+            Some(&message),
+            &[gpui::PromptButton::ok(self.label(button)), gpui::PromptButton::cancel(self.label("Cancel"))],
+            cx,
+        );
+        cx.spawn(async move |ui, cx| {
+            let detach = matches!(answer.await, Ok(0));
+            let _ = ui.update(cx, |ui, cx| {
+                ui.close_state.detach_sheet_open = false;
+                // Quit can replace a window close while the sheet is open.
+                if ui.pending_close != Some(target) || ui.closes_owned_server(target) {
+                    return;
+                }
+                if detach {
+                    let result = ui.finish_close(target, cx);
+                    ui.result(result, cx);
+                } else {
+                    ui.pending_close = None;
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(super) fn request_conditional_close(&mut self, target: WorkspaceTarget) -> Result<()> {
@@ -238,14 +288,17 @@ impl Desktop {
         self.close_state.server_selected = false;
         self.close_state.kill_pending = false;
         self.close_state.kill_name_only = false;
+        self.close_state.peer = None;
+        self.close_state.peer_stop_shown.set(None);
         self.close_state.kill_error = None;
     }
 
     /// KillSessionDialog opened from a Sessions panel row's context menu
     /// (SessionContextMenu passes row.name, not SessionLabel.display).
-    pub fn prompt_close_session_row(&mut self, id: u64) {
+    pub fn prompt_close_session_row(&mut self, id: u64, peer: Option<sessions_panel::RowPeer>) {
         self.prompt_close(WorkspaceTarget::Session(id));
         self.close_state.kill_name_only = true;
+        self.close_state.peer = peer;
     }
 
     fn closes_owned_server(&self, target: Target) -> bool {
@@ -307,6 +360,30 @@ impl Desktop {
     /// the reply; a failure shows inline.
     fn kill_session(&mut self, id: u64, cx: &mut Context<Self>) -> Result<()> {
         if self.close_state.kill_pending {
+            return Ok(());
+        }
+        if let Some(peer) = &self.close_state.peer {
+            let Some(owner) = peer.read(cx) else {
+                self.close_state.kill_error = Some("Server is not connected");
+                return Ok(());
+            };
+            let key = format!("${id}");
+            let live = session_stops_server(&owner.sessions, &key, owner.stops_when_empty);
+            if !peer_kill_allowed(self.close_state.peer_stop_shown.get(), live) {
+                // Keep the question open until the new impact has been shown.
+                self.close_state.kill_error = live.is_none().then_some("Could not kill session");
+                cx.notify();
+                return Ok(());
+            }
+            let request = json!({"type":"session_kill","name":key});
+            let target = Target::Workspace(WorkspaceTarget::Session(id));
+            self.close_state.kill_error = None;
+            self.close_state.kill_pending = peer.request(request, cx, move |ui, source, ok| {
+                if ui.pending_close != Some(target) || !source.same_menu(ui.close_state.peer.as_ref()) { return; }
+                ui.close_state.kill_pending = false;
+                if ok { ui.pending_close = None; } else { ui.close_state.kill_error = Some("Could not kill session"); }
+            }).is_some();
+            if !self.close_state.kill_pending { self.close_state.kill_error = Some("Server is not connected"); }
             return Ok(());
         }
         if self.messages.server_lost() {
@@ -465,7 +542,7 @@ impl Desktop {
     }
     /// The close and kill confirmations: title, text, confirm button and the
     /// confirm button's DialogActionStyle colour (and trash icon).
-    fn close_labels(&self, target: Target) -> (String, String, &'static str, Option<(u32, bool)>) {
+    fn close_labels(&self, target: Target, offer_kill_server: bool, cx: &App) -> (String, String, &'static str, Option<(u32, bool)>) {
         let (title, message, button) = match target {
             Target::Application if self.close_state.quit_owns_server => (
                 "Quit Graffitty?",
@@ -474,7 +551,7 @@ impl Desktop {
             ),
             Target::Application => (
                 "Quit Graffitty?",
-                if self.can_close_local_server() {
+                if offer_kill_server {
                     "Detach and Quit keeps every session running for later. Kill Server ends every session on this computer, including detached sessions."
                 } else {
                     "Detach and Quit keeps every session running for later."
@@ -486,7 +563,7 @@ impl Desktop {
                 "Close all workspaces in this window? Running processes and unsaved chromium state will be lost.",
                 "Close Window",
             ),
-            Target::Window if self.can_close_local_server() => (
+            Target::Window if offer_kill_server => (
                 "Close window?",
                 "Detach keeps every session running for later. Kill Server ends every session on this computer, including detached sessions.",
                 "Detach",
@@ -513,6 +590,14 @@ impl Desktop {
             Target::Workspace(target) => self.affects_all_panes(target),
         };
         let mut message = self.label(message);
+        // Terminals this one started close too, in any tab: say how many in all.
+        if let Target::Workspace(target) = target {
+            let count = closing_terminals(&self.metadata, target).len();
+            if count > 1 {
+                message.push_str("\n\n");
+                message.push_str(&self.label("Terminals that will close: %d").replace("%d", &count.to_string()));
+            }
+        }
         // UIAccent.DANGER with a trash icon, Close Tab, Close Window and Close
         // Session alike.
         let danger = Some((DANGER, true));
@@ -527,7 +612,11 @@ impl Desktop {
             // KillSessionDialog: the session in the title, the server's fate
             // below, and the largest thing it ends on the button.
             let key = format!("${id}");
-            let sessions = self.sessions.as_array();
+            let owner = match &self.close_state.peer {
+                Some(peer) => peer.read(cx),
+                None => Some(self),
+            };
+            let sessions = owner.and_then(|ui| ui.sessions.as_array());
             let name = sessions.and_then(|sessions| {
                 let row = sessions.iter().find(|row| row["id"] == key)?;
                 ["name", "automatic_name"].iter()
@@ -543,9 +632,10 @@ impl Desktop {
                 // SessionLabel.display joins name and id with two spaces.
                 name.map_or_else(|| key.clone(), |name| format!("{name}  {key}"))
             };
-            let stops = sessions
-                .filter(|sessions| sessions.iter().any(|s| s["id"] == key))
-                .map(|sessions| self.stops_when_empty && sessions.len() == 1);
+            let stops = owner.and_then(|ui| session_stops_server(&ui.sessions, &key, ui.stops_when_empty));
+            if self.close_state.peer.is_some() {
+                self.close_state.peer_stop_shown.set(stops);
+            }
             if let Some(stops) = stops {
                 message.push_str("\n\n");
                 message.push_str(&self.label(if stops {
@@ -591,9 +681,9 @@ impl Desktop {
     /// Drawn above every deferred popup ([`super::context_menu::MODAL_LAYER`]):
     /// a menu left open under a native close request cannot take a click.
     pub fn close_dialog(&self, target: Target, cx: &mut Context<Self>) -> AnyElement {
-        let (title, message, button, danger) = self.close_labels(target);
-        let pending = self.close_state.kill_pending;
         let server = self.offers_kill_server(target);
+        let (title, message, button, danger) = self.close_labels(target, server, cx);
+        let pending = self.close_state.kill_pending;
         // Close Window is 640 pt with Kill Server, else 420; Close Tab is 480
         // (TerminalHost.request_close_tab); pane and session are 460.
         let width = match target {
@@ -760,12 +850,22 @@ impl Desktop {
     }
 }
 
+fn session_stops_server(sessions: &Value, key: &str, stops_when_empty: bool) -> Option<bool> {
+    let rows = sessions.as_array()?;
+    rows.iter().any(|row| row["id"] == key).then_some(stops_when_empty && rows.len() == 1)
+}
+
+fn peer_kill_allowed(shown: Option<bool>, live: Option<bool>) -> bool {
+    matches!((shown, live), (Some(_), Some(false)) | (Some(true), Some(true)))
+}
+
 /// RemoteSessionBackend.session_close_impact: every pane closes, counting
 /// a chromium whose owner terminal closes, in any tab. The server's
 /// `close_group` closes the tab's terminals, and each retires the chromiums
 /// it owns (`Server::close`).
 fn closes_every_pane(metadata: &BTreeMap<u64, Value>, target: WorkspaceTarget) -> bool {
-    let closing = |id: u64, meta: &Value| match target {
+    let terminals = closing_terminals(metadata, target);
+    let closing = |id: u64, meta: &Value| terminals.contains(&id) || match target {
         WorkspaceTarget::Session(_) => false,
         WorkspaceTarget::Tab(tab) => meta["tab"].as_u64() == Some(tab),
         WorkspaceTarget::Pane(pane) => id == pane,
@@ -775,6 +875,20 @@ fn closes_every_pane(metadata: &BTreeMap<u64, Value>, target: WorkspaceTarget) -
             closing(id, meta)
                 || meta["owner"].as_u64().is_some_and(|owner| metadata.get(&owner).is_some_and(|m| closing(owner, m)))
         })
+}
+
+/// Every terminal closing `target` ends, with those they started (the
+/// server's `Server::close`). Empty for a session: it may be another one.
+fn closing_terminals(metadata: &BTreeMap<u64, Value>, target: WorkspaceTarget) -> std::collections::BTreeSet<u64> {
+    let terminals = || metadata.iter().filter(|(id, _)| **id < pane_id::CHROMIUM_BASE);
+    let links: Vec<_> = terminals().filter(|(_, m)| m["dies_with_parent"] == true)
+        .filter_map(|(&id, m)| Some((id, m["spawned_by"].as_u64()?))).collect();
+    let roots = terminals().filter(|(id, m)| match target {
+        WorkspaceTarget::Session(_) => false,
+        WorkspaceTarget::Tab(tab) => m["tab"].as_u64() == Some(tab),
+        WorkspaceTarget::Pane(pane) => **id == pane,
+    }).map(|(&id, _)| id);
+    graffitty_workspace_core::closing::closing_with(roots, &links)
 }
 
 #[cfg(test)]
@@ -857,6 +971,22 @@ mod close_impact_tests {
     use super::{Target, closes_every_pane, pane_id, BTreeMap, WorkspaceTarget, json};
 
     #[test]
+    fn peer_kill_requires_a_new_warning_when_the_other_session_ends() {
+        use super::{peer_kill_allowed, session_stops_server};
+        let mut rows = json!([{"id":"$1"}, {"id":"$2"}]);
+        let shown = session_stops_server(&rows, "$1", true);
+        assert_eq!(shown, Some(false));
+        assert!(peer_kill_allowed(shown, shown));
+        rows.as_array_mut().unwrap().pop();
+        let live = session_stops_server(&rows, "$1", true);
+        assert_eq!(live, Some(true));
+        assert!(!peer_kill_allowed(shown, live));
+        assert!(peer_kill_allowed(live, live));
+        assert!(peer_kill_allowed(shown, session_stops_server(&rows, "$1", false)));
+        assert!(!peer_kill_allowed(shown, session_stops_server(&rows, "$2", true)));
+    }
+
+    #[test]
     fn a_session_switch_only_invalidates_workspace_close_requests() {
         assert!(Target::Window.survives_switch());
         assert!(Target::Application.survives_switch());
@@ -880,6 +1010,18 @@ mod close_impact_tests {
         let other = BTreeMap::from([(1, json!({"tab": 1})), (3, json!({"tab": 3})), (page, json!({"tab": 1, "owner": 3}))]);
         assert!(!closes_every_pane(&other, WorkspaceTarget::Tab(1)));
         assert!(!closes_every_pane(&other, WorkspaceTarget::Tab(3)), "t1 stays");
+    }
+
+    #[test]
+    fn closing_counts_the_terminals_that_were_started_from_it() {
+        let child = |tab: u64, parent: u64, dies: bool| json!({"tab": tab, "spawned_by": parent, "dies_with_parent": dies});
+        let metadata = BTreeMap::from([(1, json!({"tab": 1})), (2, child(2, 1, true)), (3, child(2, 2, true)), (4, child(1, 1, false))]);
+        assert_eq!(super::closing_terminals(&metadata, WorkspaceTarget::Pane(1)), [1, 2, 3].into());
+        assert_eq!(super::closing_terminals(&metadata, WorkspaceTarget::Pane(4)), [4].into());
+        assert_eq!(super::closing_terminals(&metadata, WorkspaceTarget::Tab(1)).len(), 4);
+        assert!(closes_every_pane(&metadata, WorkspaceTarget::Tab(1)), "the other tab's terminals close too");
+        assert!(!closes_every_pane(&metadata, WorkspaceTarget::Pane(1)), "t4 outlives its parent");
+        assert_ne!(graffitty_client_core::localization::text("ko", "Terminals that will close: %d"), "Terminals that will close: %d");
     }
 
     #[test]

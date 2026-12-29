@@ -77,7 +77,7 @@ class Typed:
 class Computer:
     """`ask`: an unknown host, a key with a passphrase and an account password,
     so SSH has three questions. Without it SSH has none, or only `password`."""
-    def __init__(self, t, ask=False, password=False):
+    def __init__(self, t, ask=False, password=False, log_lines=0):
         self.t, self.home = t, t.home / "far"
         top = self.top = t.home / "ssh"
         top.mkdir(mode=0o700)
@@ -112,8 +112,10 @@ class Computer:
         bin_ = top / "bin"
         bin_.mkdir()
         script(bin_ / "ssh", f"export APP_ASKPASS=\"$SSH_ASKPASS\" SSH_ASKPASS='{top}/ask'\n"
-               f"if [ \"$1\" = -N ] && [ -e '{self.password}' ]; then\n"
-               f"  reply=$(\"$SSH_ASKPASS\" 'fixture account password:') || exit 1\n  [ \"$reply\" = '{PASSWORD}' ] || exit 1\nfi\n"
+               f"if [ \"$1\" = -N ] || [ \"$3\" = -N ]; then\n"
+               f"  i=0; while [ $i -lt {log_lines} ]; do echo \"Log line $i\" >&2; i=$((i+1)); done\n"
+               f"  if [ -e '{self.password}' ]; then\n"
+               f"  reply=$(\"$SSH_ASKPASS\" 'fixture account password:') || exit 1\n  [ \"$reply\" = '{PASSWORD}' ] || exit 1\n  fi\nfi\n"
                f"exec /usr/bin/ssh -F '{top}/ssh_config' \"$@\"\n")
         if ask or password:
             self.password.touch()

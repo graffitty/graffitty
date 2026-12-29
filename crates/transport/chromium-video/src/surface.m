@@ -226,3 +226,39 @@ int gv_surface_rgba(void *value, uint8_t *out) {
     IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     return 0;
 }
+
+// Wake a surface receiver on either a Mach message or a command from Rust.
+// A port set lets kqueue observe readiness without consuming the message.
+#include <sys/event.h>
+#include <unistd.h>
+struct SurfaceWait { int fd; mach_port_t set; };
+void gv_wait_free(struct SurfaceWait *w) {
+    if (w->fd >= 0) close(w->fd);
+    if (w->set) mach_port_mod_refs(mach_task_self(), w->set, MACH_PORT_RIGHT_PORT_SET, -1);
+    free(w);
+}
+void *gv_wait_new(mach_port_t port) {
+    struct SurfaceWait *w = calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    w->fd = kqueue();
+    struct kevent changes[2];
+    if (w->fd < 0 ||
+        mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET, &w->set) != KERN_SUCCESS ||
+        mach_port_insert_member(mach_task_self(), port, w->set) != KERN_SUCCESS) goto fail;
+    EV_SET(&changes[0], w->set, EVFILT_MACHPORT, EV_ADD, 0, 0, NULL);
+    EV_SET(&changes[1], 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    if (kevent(w->fd, changes, 2, NULL, 0, NULL) == 0) return w;
+fail:
+    gv_wait_free(w);
+    return NULL;
+}
+void gv_wait_signal(struct SurfaceWait *w) {
+    struct kevent event;
+    EV_SET(&event, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+    while (kevent(w->fd, &event, 1, NULL, 0, NULL) < 0 && errno == EINTR) {}
+}
+void gv_wait(struct SurfaceWait *w, uint64_t nanos) {
+    struct kevent event;
+    struct timespec limit = { nanos / 1000000000, nanos % 1000000000 };
+    kevent(w->fd, NULL, 0, &event, 1, nanos == UINT64_MAX ? NULL : &limit);
+}

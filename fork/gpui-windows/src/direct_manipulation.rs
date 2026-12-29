@@ -1,3 +1,6 @@
+#[path = "trackpad_motion.rs"]
+mod trackpad_motion;
+use trackpad_motion::{Phase, Scroll as ScrollSequence};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -141,7 +144,9 @@ struct DirectManipulationEventHandler {
     last_scale: Cell<f32>,
     last_x_offset: Cell<f32>,
     last_y_offset: Cell<f32>,
-    scroll_phase: Cell<TouchPhase>,
+    scroll: Cell<ScrollSequence>,
+    inertia: Cell<bool>,
+    center: Cell<Point<Pixels>>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
 }
 
@@ -158,9 +163,29 @@ impl DirectManipulationEventHandler {
             last_scale: Cell::new(1.0),
             last_x_offset: Cell::new(0.0),
             last_y_offset: Cell::new(0.0),
-            scroll_phase: Cell::new(TouchPhase::Started),
+            scroll: Cell::default(),
+            inertia: Cell::default(),
+            center: Cell::default(),
             pending_events,
         }
+    }
+
+    fn send_scroll(&self, delta: Point<Pixels>, phase: Phase) {
+        let touch_phase = match phase {
+            Phase::Start => TouchPhase::Started,
+            Phase::Move => TouchPhase::Moved,
+            Phase::End => TouchPhase::Ended,
+            Phase::CoastStart => TouchPhase::MomentumStarted,
+            Phase::Coast => TouchPhase::MomentumMoved,
+            Phase::CoastEnd => TouchPhase::MomentumEnded,
+        };
+        self.pending_events.borrow_mut().push(PlatformInput::Scroll(ScrollEvent {
+            position: self.mouse_position(),
+            delta: ScrollDelta::Pixels(delta),
+            modifiers: current_modifiers(),
+            touch_phase,
+            source: ScrollSource::Pointer,
+        }));
     }
 
     fn end_gesture(&self) {
@@ -168,21 +193,14 @@ impl DirectManipulationEventHandler {
         let modifiers = current_modifiers();
         match self.gesture_kind.get() {
             GestureKind::Scroll => {
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Scroll(ScrollEvent {
-                        position,
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
-                        modifiers,
-                        touch_phase: TouchPhase::Ended,
-                        source: ScrollSource::Pointer,
-                    }));
+                self.send_scroll(Point::default(), self.scroll.take().finish());
             }
             GestureKind::Pinch => {
                 self.pending_events
                     .borrow_mut()
                     .push(PlatformInput::Pinch(PinchEvent {
                         position,
+                        travel: [0.; 2],
                         delta: 0.0,
                         modifiers,
                         phase: TouchPhase::Ended,
@@ -215,6 +233,16 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             return Ok(());
         }
 
+        self.inertia.set(current == DIRECTMANIPULATION_INERTIA);
+        if current == DIRECTMANIPULATION_INERTIA && self.gesture_kind.get() == GestureKind::Scroll {
+            let mut scroll = self.scroll.get();
+            if let Some(phases) = scroll.lift() {
+                self.scroll.set(scroll);
+                for phase in phases {
+                    self.send_scroll(Point::default(), phase);
+                }
+            }
+        }
         // A new gesture interrupted inertia, so end the old sequence.
         if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
             self.end_gesture();
@@ -261,7 +289,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
 
     fn OnContentUpdated(
         &self,
-        _viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
+        viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
         content: windows_core::Ref<'_, IDirectManipulationContent>,
     ) -> windows_core::Result<()> {
         let content = content.as_ref().ok_or(E_POINTER)?;
@@ -277,7 +305,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         let x_offset = xform[4] / scale_factor;
         let y_offset = xform[5] / scale_factor;
 
-        if scale == 0.0 {
+        if !scale.is_finite() || scale <= 0. || !x_offset.is_finite() || !y_offset.is_finite() {
             return Ok(());
         }
 
@@ -299,14 +327,16 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         // Translation values can shift during a pinch due to the zoom center shifting.
         // We classify each gesture as either scroll or pinch and only emit one type of event.
         // We allow Scroll -> Pinch (a pinch can start with a small pan) but not the reverse.
-        if !float_equals(scale, 1.0) {
+        if !self.inertia.get() && !float_equals(scale, 1.0) {
             if self.gesture_kind.get() != GestureKind::Pinch {
                 self.end_gesture();
                 self.gesture_kind.set(GestureKind::Pinch);
+                self.center.set(position);
                 self.pending_events
                     .borrow_mut()
                     .push(PlatformInput::Pinch(PinchEvent {
                         position,
+                        travel: [0.; 2],
                         delta: 0.0,
                         modifiers,
                         phase: TouchPhase::Started,
@@ -314,36 +344,40 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             }
         } else if self.gesture_kind.get() == GestureKind::None {
             self.gesture_kind.set(GestureKind::Scroll);
-            self.scroll_phase.set(TouchPhase::Started);
+            self.scroll.set(ScrollSequence::default());
         }
 
         match self.gesture_kind.get() {
             GestureKind::Scroll => {
                 let dx = x_offset - last_x;
                 let dy = y_offset - last_y;
-                let touch_phase = self.scroll_phase.get();
-                self.scroll_phase.set(TouchPhase::Moved);
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Scroll(ScrollEvent {
-                        position,
-                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-                        modifiers,
-                        touch_phase,
-                        source: ScrollSource::Pointer,
-                    }));
+                let mut scroll = self.scroll.get();
+                let phase = scroll.delta();
+                self.scroll.set(scroll);
+                self.send_scroll(point(px(dx), px(dy)), phase);
             }
-            GestureKind::Pinch => {
-                let scale_delta = scale / last_scale;
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Pinch(PinchEvent {
-                        position,
-                        delta: scale_delta - 1.0,
-                        modifiers,
-                        phase: TouchPhase::Moved,
-                    }));
+            GestureKind::Pinch if !self.inertia.get() => {
+                let pivot = viewport.as_ref().and_then(|viewport| unsafe {
+                    let content = viewport.GetPrimaryContent::<IDirectManipulationPrimaryContent>().ok()?;
+                    let (mut x, mut y) = (0., 0.);
+                    content.GetCenterPoint(&mut x, &mut y).ok()?;
+                    Some([x, y])
+                });
+                let travel = trackpad_motion::travel(
+                    [last_scale, last_x * scale_factor, last_y * scale_factor],
+                    [scale, xform[4], xform[5]], pivot, scale_factor,
+                );
+                let position = self.center.get();
+                self.center.set(position + point(px(travel[0]), px(travel[1])));
+                self.pending_events.borrow_mut().push(PlatformInput::Pinch(PinchEvent {
+                    position,
+                    travel,
+                    delta: scale / last_scale - 1.0,
+                    modifiers,
+                    phase: TouchPhase::Moved,
+                }));
             }
+            GestureKind::Pinch => {}
             GestureKind::None => {}
         }
 

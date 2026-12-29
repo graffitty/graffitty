@@ -534,8 +534,23 @@ impl Desktop {
         let at = win.mouse_position();
         let requested = session.clone();
         let row = mod_panel::session_row_key(&server, &session);
+        if name == "SessionContextMenu" {
+            let Some(id) = session.strip_prefix('$').and_then(|s| s.parse().ok()) else { return Some(Ok(())) };
+            let peer = if server == self.session_group() {
+                None
+            } else {
+                let Some(target) = crate::background_servers::find_behind(self.host_window, &server, cx)
+                    .or_else(|| crate::background_servers::find(&server, cx))
+                    .or_else(|| self.window_for_group(&server, cx).and_then(|h| h.entity(cx).ok())) else { return Some(Ok(())) };
+                Some(RowPeer::capture(target, server, cx))
+            };
+            self.title_context = Some((WorkspaceTarget::Session(id), at));
+            self.session_row_menu(id, row, peer, cx);
+            cx.notify();
+            return Some(Ok(()));
+        }
         let action = name.to_owned();
-        let run = move |ui: &mut Desktop, at: Point<Pixels>, cx: &mut Context<Desktop>| -> Result<()> {
+        let run = move |ui: &mut Desktop, cx: &mut Context<Desktop>| -> Result<()> {
             match action.as_str() {
                 "SelectSession" => {
                     if ui.selection_is_current(&session) {
@@ -552,31 +567,23 @@ impl Desktop {
                     }
                     Ok(())
                 }
-                _ => {
-                    if let Some(id) = session.strip_prefix('$').and_then(|s| s.parse().ok()) {
-                        ui.title_context = Some((WorkspaceTarget::Session(id), at));
-                        ui.session_row_menu(id, row.clone(), cx);
-                        cx.notify();
-                    }
-                    Ok(())
-                }
+                _ => unreachable!(),
             }
         };
         if server == self.session_group() {
-            return Some(run(self, at, cx));
+            return Some(run(self, cx));
         }
         if let Some(handle) = self.window_for_group(&server, cx) {
             // Graffitty presents the window that holds the server, then acts
             // there.
-            let desktop_at = placement::desktop_window_bounds(win, cx).origin + at;
             let result = handle.update(cx, |ui, window, cx| {
                 window.activate_window();
-                run(ui, desktop_at - placement::desktop_window_bounds(window, cx).origin, cx)
+                run(ui, cx)
             });
             return Some(result.and_then(|r| r));
         }
         if crate::background_servers::find(&server, cx).is_some() {
-            self.show_background_server(&server, move |ui, _, cx| run(ui, at, cx), cx);
+            self.show_background_server(&server, move |ui, _, cx| run(ui, cx), cx);
             return Some(Ok(()));
         }
         Some(match name {
@@ -1163,5 +1170,71 @@ mod step_session_tests {
         assert!(can_step_connected_session(&rows, "wss://remote.example", "$1", -1));
         // Unknown current session cannot step.
         assert!(!can_step_connected_session(&rows, "wss://remote.example", "$99", 1));
+    }
+}
+
+/// A row on another server. Keep the popup and its editor in the source
+/// window, but issue requests only on the connection that supplied the row.
+#[derive(Clone)]
+pub(super) struct RowPeer {
+    desktop: WeakEntity<Desktop>,
+    menu: std::rc::Rc<()>,
+    generation: u64,
+    server: String,
+}
+
+impl RowPeer {
+    fn capture(desktop: Entity<Desktop>, server: String, cx: &App) -> Self {
+        let ui = desktop.read(cx);
+        Self {
+            desktop: desktop.downgrade(), menu: std::rc::Rc::new(()), generation: ui.connection_generation, server,
+        }
+    }
+
+    fn live(&self, cx: &App) -> Option<Entity<Desktop>> {
+        let desktop = self.desktop.upgrade()?;
+        let ui = desktop.try_read(cx)?;
+        (ui.connection_generation == self.generation && ui.session_group() == self.server
+            && !ui.messages.server_lost()).then_some(desktop)
+    }
+
+    pub fn available(&self, cx: &App) -> bool { self.live(cx).is_some() }
+
+    /// The session list and stop policy can change while the menu or
+    /// confirmation is open. Always read them from the original connection.
+    pub fn read<'a>(&self, cx: &'a App) -> Option<&'a Desktop> {
+        self.live(cx)?.try_read(cx)
+    }
+
+    pub fn same_menu(&self, other: Option<&Self>) -> bool {
+        other.is_some_and(|p| std::rc::Rc::ptr_eq(&self.menu, &p.menu))
+    }
+
+    /// Poll on behalf of the source. The peer can disappear before replying.
+    pub fn request(&self, request: Value, cx: &mut Context<Desktop>,
+        done: impl FnOnce(&mut Desktop, &Self, bool) + 'static) -> Option<u64> {
+        let peer = self.live(cx)?;
+        let ticket = peer.update(cx, |ui, _| ui.connection.client.request_async(request)).ok()?;
+        let target = self.clone();
+        cx.spawn(async move |source, cx| {
+            let started = std::time::Instant::now();
+            let success = loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let result = cx.update(|cx| {
+                    let Some(peer) = target.live(cx) else { return Some(false) };
+                    peer.update(cx, |ui, _| {
+                        if let Some(reply) = ui.connection.client.take_reply(ticket) { return Some(reply.is_ok()); }
+                        if started.elapsed() > std::time::Duration::from_secs(10) {
+                            ui.connection.client.cancel_request(ticket);
+                            return Some(false);
+                        }
+                        None
+                    })
+                });
+                if let Some(ok) = result { break ok; }
+            };
+            let _ = source.update(cx, |ui, cx| { done(ui, &target, success); cx.notify(); });
+        }).detach();
+        Some(ticket)
     }
 }

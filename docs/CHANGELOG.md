@@ -4,6 +4,85 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.0.23] - 2026-12-29
+### :bug: Bug Fixes
+- **monitors**: a pane moved to another monitor's window leaves the window it came from ([#26](https://github.com/graffitty/graffitty/pull/26)). It was shown in both.
+- **monitors**: see the pane and where it will land while you drag it over an empty monitor window.
+- **monitors**: the Multi-Monitor dialog has a solid background and a normal title bar.
+- **sessions**: keep the world, its settings and your view when you switch to a session on another server, and finish the transition.
+- **sessions**: the Sessions panel keeps its scroll position and folded groups when you pick another server.
+- **sidebar**: **Cmd+B** and folding the sidebar move the way they did before the Rust rewrite.
+- **panes**: with adaptive zoom, closing the focused pane glides on to the next one instead of jumping.
+- **panes**: when you are close to Main View, moving to a pane inside it with the focus keys (**Cmd+Ctrl+H/J/K/L** on macOS) returns to Main View exactly. It stopped just short, with the blue border showing.
+- **graph**: on macOS, Control-drag cuts wires again, Control+Option-drag pauses or resumes them, and adding Shift reroutes them. Control-click still opens menus.
+- **macos**: clicking or dragging the tab bar brings Graffitty to the front, and you can type in the terminal right away. Hold Command to leave it in the background.
+- **macos**: while a window asks whether to close, closing it again shows the macOS dialog, so a window that stopped redrawing can still be closed.
+- **graph**: a single return wire enters its port level, also when another wire uses the port.
+- **chromium**: a page no longer stays on an old picture after you scroll or click.
+- **sidebar**: terminals show their resized content while the sidebar slides, instead of after it stops.
+- **monitors**: drop a pane on another window's tab bar to open it as a tab there, including in a gap between tabs. Shift-drag tears a pane out again.
+- **monitors**: turning Multi-Monitor off and on keeps swapped sessions.
+- **monitors**: each empty subtab keeps its own view when you turn Multi-Monitor off and on.
+- **monitors**: clicking a notification opens the window that shows its pane.
+- **panels**: a floating panel no longer folds after losing focus.
+- **panels**: a dragged panel docks into the window under the pointer.
+- **tabs**: hold an empty tab on a touch screen for its menu.
+- **tabs**: tap a selected empty tab on a touch screen to start the prefix.
+- **tabs**: in Show All Tabs, click or drag in the search text to edit it.
+- **tabs**: in Show All Tabs, drag the scrollbar.
+- **tabs**: in Show All Tabs, see the full title of a shortened result.
+- **tabs**: in Show All Tabs, search `-` to find empty tabs.
+- **tabs**: Show All Tabs closes when you resize the window or click outside with any button.
+- **notifications**: cards fade out instead of vanishing.
+- **notifications**: cards stay steady when you let go of a swipe.
+- **notifications**: cards change language with the app.
+- **sessions**: if closing a session on another server would now stop that server, Graffitty warns you before it closes.
+- **servers**: move through the server list with the keyboard again.
+- **servers**: scroll SSH logs again.
+- **servers**: use the server controls on phones again.
+- **sessions**: session menus act on the window you opened them in.
+- **sessions**: a failed workspace save is retried.
+- **agents**: a finished agent hidden behind other panes stays unread.
+- **agents**: pins stay with their agent.
+- **agents**: clicking an agent uses the window that already shows it.
+- **graph**: Shift-selecting or modified clicks no longer change a wire by accident.
+- **graph**: wire hints stay on screen, and close when the pointer leaves.
+- **touch**: on narrow phones, the microphone and keyboard buttons start at the bottom, beside the text size buttons. They sat one row higher.
+- **ios**: on iPhone Duo, Graffitty fills the whole screen and hides the clock.
+- **ios**: the area around the workspace is no longer black on any iPhone.
+- **touch**: a drag keeps the modifier keys it started with.
+- **touch**: touching a pane's title no longer uses up a one-time modifier.
+- **android**: select and copy text in Messages with the system controls.
+- **android**: the 3D world's distance blur no longer fails on devices without Vulkan.
+- **windows**: pinching follows sideways movement.
+- **windows**: scrolling settles naturally after you lift your fingers.
+- **linux**: on Wayland, finger scrolling stretches at the edges again.
+- **panes**: at the last pane, the pane navigation keys (**Ctrl+H/J/K/L**) no longer reach the shell.
+- **panes**: typing no longer gets stuck after a pane navigation key when the server is slow to answer.
+- **panes**: the camera frames an enlarged pane correctly.
+- **panes**: the camera moves smoothly between panes while you type.
+- **panes**: the camera returns when the keyboard closes.
+- **panes**: **Resize to Fit** waits for a layout change that is still in progress.
+- **terminal**: programs that ask for the color theme get the one on screen.
+- **terminal**: resetting the palette restores the right colors.
+- **terminal**: when you switch tabs, the cursor shows at once. In Codex and Claude it could stay hidden until you typed.
+- **remote**: a remote terminal that prints a lot no longer makes typing and other updates seconds late.
+- **servers**: a new server's card shows its Mac, Windows or Linux icon as soon as it connects.
+- **terminal**: a new tab or split starts at its final size, also right after you resize the sidebar. Programs could draw their first screen at the wrong width.
+- **skill**: `gft skill graph` explains how an agent answers a child that waits on a dialog, where graph messages only queue.
+- **panes**: closing a terminal that started others, such as agents, always asks first and shows how many terminals will close. An idle one closed them all without asking.
+- **panes**: `gft pane run --at` outside Main View no longer cuts off the text of the terminals already in it.
+- **power**: an idle window wakes the processor much less, above all with a browser pane open or a remote server connected.
+- **power**: in Bistro, typing no longer recalculates the scenery's glow for every frame.
+- **power**: the server list on phones redraws 15 times a second while idle instead of 60.
+- **power**: while an agent runs, its turning icon redraws the whole window about once a second instead of 20 times.
+- **ios**: with a hardware keyboard on iPad, the system's shortcut bar no longer covers the bottom of the window.
+- **terminal**: a triple-click selects the line again, and a fourth click starts over.
+- **effects**: typing particles no longer vanish after a short stall.
+- **windows**: with "one screen at a time" set for the mouse wheel, one notch scrolls one page.
+- **recording**: the focused pane keeps its active cursor while you record in the background.
+- **cli**: launch options for scenery and tab effects apply to their window again and stay when you switch servers.
+
 ## [v0.0.22] - 2026-12-28
 ### :sparkles: New Features
 - **dictation**: on a desktop, the client-side dictation settings open in their own window. Move and resize it, and keep using your terminals while you set it up.

@@ -31,8 +31,6 @@ pub fn caret_color(frame: &Frame) -> Rgba {
 
 thread_local! {
     static FOREGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// When the blink cycle last restarted: a key press shows the cursor at once.
-    static BLINK_EPOCH: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     /// The pending blink redraw per window entity.
     static BLINK_WAKE: std::cell::RefCell<std::collections::HashMap<EntityId, std::time::Instant>> = Default::default();
 }
@@ -131,13 +129,12 @@ fn paint_exited(
     let _ = line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx);
 }
 
-/// The cursor and text phases `elapsed` seconds into a blink cycle: The
-/// terminal turns text every 0.5 s and the cursor every `period`.
-pub fn blink_phases(elapsed: f32, period: f32) -> (bool, bool, f32) {
+/// Focus restarts only the cursor. Text keeps its half-second rhythm.
+pub fn blink_phases(elapsed: f32, text_elapsed: f32, period: f32) -> (bool, bool, f32) {
     let cursor_on = elapsed % (period * 2.) < period;
-    let text_on = elapsed % 1. < 0.5;
+    let text_on = text_elapsed % 1. < 0.5;
     let next_cursor = period - elapsed % period;
-    let next_text = 0.5 - elapsed % 0.5;
+    let next_text = 0.5 - text_elapsed % 0.5;
     (cursor_on, text_on, next_cursor.min(next_text))
 }
 
@@ -204,21 +201,6 @@ pub(crate) fn cursor_x_span(
     } else {
         Some((0., cell_width))
     }
-}
-
-/// A key press restarts the blink cycle with the cursor shown.
-pub fn restart_blink() {
-    BLINK_EPOCH.set(Some(std::time::Instant::now()));
-}
-
-/// Seconds into the current blink cycle.
-pub fn blink_elapsed() -> f32 {
-    let now = std::time::Instant::now();
-    let epoch = BLINK_EPOCH.get().unwrap_or_else(|| {
-        BLINK_EPOCH.set(Some(now));
-        now
-    });
-    now.duration_since(epoch).as_secs_f32()
 }
 
 /// Redraws `cx`'s view when the blink phase next turns, once per pending turn.
@@ -951,23 +933,26 @@ pub fn with_tools(
     mirror
 }
 
+pub(super) fn paint_focus(header: bool, selected: bool, active: bool, recording: bool) -> bool {
+    if recording { selected } else { header && active }
+}
+
 /// Resolve the same defaults used by the Flat world. Applications retain their OSC overrides.
 pub fn apply_theme(
     mirror: &mut graffitty_client_core::mirror::Mirror,
     config: &Option<graffitty_client_config::config::TerminalSection>,
 ) -> anyhow::Result<graffitty_protocol::terminal_theme::Theme> {
     use graffitty_terminal_core::theme;
-    let mut theme = theme::defaults(&mirror.vt).map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let config = serde_json::to_value(config)?;
     let parse = |v: &serde_json::Value| {
         v.as_str()
             .and_then(|s| Rgba::try_from(s).ok())
             .map(|c| [c.r, c.g, c.b].map(|n| (n * 255.).round() as u8))
     };
-    theme.foreground = parse(&config["foreground"]).unwrap_or([255; 3]);
-    theme.cursor = parse(&config["cursor_color"]).unwrap_or(theme.foreground);
-    theme.background = parse(&config["background"]["color"]).unwrap_or([40, 44, 52]);
-    theme.scheme = theme::scheme(theme.background);
+    let foreground = parse(&config["foreground"]).unwrap_or([255; 3]);
+    let cursor = parse(&config["cursor_color"]).unwrap_or(foreground);
+    let background = parse(&config["background"]["color"]).unwrap_or([40, 44, 52]);
+    let mut theme = theme::displayed_defaults(foreground, background, cursor);
     for (i, default) in [
         0x1d1f21u32,
         0xcc6666,
@@ -1091,7 +1076,38 @@ impl sprite::Canvas for SpriteCanvas<'_> {
 
 #[cfg(test)]
 mod look_tests {
-    use super::{blink_phases, outline_offsets, Look};
+    use super::{apply_theme, blink_phases, outline_offsets, paint_focus, Look};
+
+    #[test]
+    fn only_the_selected_live_cursor_fills_during_inactive_recording() {
+        for selected in [0, 1] {
+            for pane in [0, 1] {
+                let live = pane == selected;
+                assert_eq!(paint_focus(live, live, false, true), live);
+                assert!(!paint_focus(live, live, false, false));
+                assert_eq!(paint_focus(live, live, true, false), live);
+            }
+        }
+        assert!(!paint_focus(true, false, false, true));
+    }
+
+    #[test]
+    fn removing_sparse_colors_matches_a_fresh_mirror() {
+        use graffitty_client_core::mirror::Mirror;
+        let new = || Mirror::new(80, 24, (10, 20), Default::default()).unwrap();
+        let mut mirror = new();
+        let overrides = serde_json::from_value(serde_json::json!({
+            "palette_overrides": {"200": "#010203", "240": "#040506"}
+        })).unwrap();
+        let old = apply_theme(&mut mirror, &overrides).unwrap();
+        assert_eq!(old.palette[200], [1, 2, 3]);
+        assert_eq!(old.palette[240], [4, 5, 6]);
+        let reset = apply_theme(&mut mirror, &None).unwrap();
+        assert_eq!(reset, apply_theme(&mut new(), &None).unwrap());
+        assert_eq!(reset.palette[200], [255, 0, 215]);
+        assert_eq!(reset.palette[240], [88; 3]);
+    }
+
 
     #[test]
     fn only_full_tiles_take_their_cell_background_into_flight() {
@@ -1127,10 +1143,12 @@ mod look_tests {
 
     #[test]
     fn the_cursor_blinks_at_its_interval_and_text_every_half_second() {
-        assert_eq!(blink_phases(0.1, 0.5), (true, true, 0.4));
-        let (cursor, text, _) = blink_phases(0.6, 0.5);
+        assert_eq!(blink_phases(0.1, 0.1, 0.5), (true, true, 0.4));
+        let (cursor, text, _) = blink_phases(0.6, 0.6, 0.5);
         assert!(!cursor && !text);
-        let (cursor, text, next) = blink_phases(0.3, 0.2);
+        let (cursor, text, _) = blink_phases(0., 0.6, 0.5);
+        assert!(cursor && !text);
+        let (cursor, text, next) = blink_phases(0.3, 0.3, 0.2);
         assert!(!cursor && text);
         assert!((next - 0.1).abs() < 1e-5);
     }
@@ -1351,7 +1369,7 @@ mod look_tests {
         let samples = [0.01_f32, 0.07, 0.13, 0.19, 0.25];
         let mut phases = Vec::with_capacity(samples.len());
         for elapsed in samples {
-            let (cursor_on, _text_on, next) = blink_phases(elapsed, period);
+            let (cursor_on, _text_on, next) = blink_phases(elapsed, elapsed, period);
             assert!(next > 0. && next <= period + 1e-6, "wake delay {next} exceeded {period} at {elapsed}");
             phases.push(cursor_on);
         }

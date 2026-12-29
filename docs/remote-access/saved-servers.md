@@ -4,6 +4,11 @@ Manage connections after [setting up remote access](index.md).
 
 On iPhone and iPad, tap **‹** immediately to the left of the tab strip’s **⌄** menu to return to the server list. Your sessions keep running.
 
+Press Tab to move between a server and its action menu. Enter or Space opens
+the focused item. Use the arrow keys to move through available actions and
+Escape to return to the menu button. Opening a session menu on another server
+keeps your current session in front.
+
 ## Remember an SSH host
 
 On desktop, connect once with `gft remote connect user@computer` to save the SSH destination after login and show its session in the current window. You can also add or edit `ssh://user@computer` in **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" alt="" width="18" height="18">) → Servers…**. A bare hostname uses WebSocket on port 7183.

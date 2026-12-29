@@ -1,0 +1,22 @@
+name = "server-switch-scroll"
+instructions = "server-switch-scroll.md"
+goal = "Keep the Sessions list in place across servers."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Return before the first remote tab arrives"
+tools = []
+
+[[stages]]
+name = "Scroll to Bravo and collapse it"
+tools = []
+
+[[stages]]
+name = "Select the last local session"
+tools = []
+
+[[stages]]
+name = "Expand Bravo and return to it"
+tools = []

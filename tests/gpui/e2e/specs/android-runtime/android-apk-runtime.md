@@ -15,3 +15,8 @@ and must remain reachable when the panel is docked or floating.
 Start the test app with a private server. Its icons and dialogs must load. Deliver actual Android taps to Dismiss, Connections, OK, Fit pane and the Lucide keyboard icon. Assert every target is within the Android SurfaceView, including system-bar offsets. Use real Gboard keys to type, backspace, replace a character and commit to the authoritative terminal; the active client reflows rows above the keyboard, and Back hides the keyboard and restores the original grid. An unexpected dialog fails the case.
 
 Related cases cover Unicode/image rendering (`android-remote-state`, `android-images`), portrait menus/dialogs (`android-touch-ui`) and restart/update (`android-lifecycle`).
+
+While a server is ready, tap the blank left margin of the header in portrait and landscape. The list stays open. Tap the logo to enter the workspace.
+
+Inspect `font-cache-hint` before clearing anything. Settings explains that
+downloaded fonts are removed and installed and bundled fonts survive.

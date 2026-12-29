@@ -1,0 +1,22 @@
+name = "server-switch-world"
+instructions = "server-switch-world.md"
+goal = "Keep the world and transition choice when switching servers."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Choose Flat 3D on Bravo"
+tools = []
+
+[[stages]]
+name = "Switch home and interrupt a return flight"
+tools = []
+
+[[stages]]
+name = "Use Flat 2D with transitions disabled"
+tools = []
+
+[[stages]]
+name = "Verify another window retains its own world"
+tools = []

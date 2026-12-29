@@ -115,6 +115,7 @@ impl Input {
 impl Desktop {
     /// Releases any held mouse buttons and keys on a single Chromium page.
     pub(super) fn release_browser_pane_input(&mut self, id: u64) {
+        let chord = self.touch.cancel_content(id);
         if !self.can_target_pane(id) {
             self.browser_motion.remove(&id);
             self.browser_input.drop_pane(id);
@@ -122,7 +123,10 @@ impl Desktop {
         }
         let flushed = self.flush_browser_motion(id);
         let mut result = flushed.map(|_| ());
-        for (method, params) in self.browser_input.release(id) {
+        for (method, mut params) in self.browser_input.release(id) {
+            if method == "Input.dispatchMouseEvent" {
+                params["modifiers"] = json!(crate::browser::modifiers(chord));
+            }
             if self.can_target_pane(id) {
                 result = result.and_then(|_| self.browser_event(id, method, params));
             }

@@ -262,6 +262,7 @@ impl Settings {
         if !self.telegram || profile.is_empty() || profile == self.loaded_profile {
             return;
         }
+        self.revealed[2] = false;
         self.loaded_profile = profile.clone();
         self.fields[Input::Token as usize].set(String::new());
         match auth::telegram::saved(&profile) {
@@ -667,9 +668,31 @@ impl Settings {
     }
 }
 
+fn conceal_hidden(revealed: &mut [bool; 4], manual: bool, telegram: bool) {
+    for (shown, visible) in revealed.iter_mut().zip([manual, manual, telegram, !manual]) {
+        *shown &= visible;
+    }
+}
+
+#[cfg(test)]
+mod secrets_tests {
+    use super::conceal_hidden;
+
+    #[test]
+    fn hidden_secrets_are_masked_without_changing_visible_fields() {
+        let mut shown = [true; 4];
+        conceal_hidden(&mut shown, true, true);
+        assert_eq!(shown, [true, true, true, false]);
+        conceal_hidden(&mut shown, false, false);
+        assert_eq!(shown, [false; 4]);
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.ready && self.sharing;
+        if !enabled { self.revealed = [false; 4]; }
+        conceal_hidden(&mut self.revealed, self.manual, self.telegram);
         // RemoteAccessSettings._update_password_mode.
         let mut help = self.label("A new temporary password is generated when sharing restarts.", cx);
         if !self.manual && self.permanent {

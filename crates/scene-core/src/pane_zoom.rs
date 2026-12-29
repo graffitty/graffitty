@@ -13,6 +13,12 @@ pub struct PanePose {
 }
 
 impl PanePose {
+    /// Map pane-local cells or padding into the workspace before camera projection.
+    pub fn content(&self, [x, y, w, h]: Rect) -> Rect {
+        [self.rect[0] + x * self.scale, self.rect[1] + y * self.scale, w * self.scale, h * self.scale]
+    }
+
+
     pub fn new(rest: Rect, bounds: Option<Rect>, zoom: f32) -> Self {
         let bounds = bounds.filter(|b| b[2] > 0. && b[3] > 0.);
         let mut scale = zoom.max(1.);
@@ -144,6 +150,20 @@ impl<K: Ord + Clone> PaneZoom<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_tracks_the_drawn_pane_during_growth_and_at_rest() {
+        let mut zoom = PaneZoom::default();
+        let rest = [0., 0., 600., 400.];
+        zoom.pulse(1u64, 10.);
+        zoom.advance(0.1, Some(&1), 1., 1., |_| {});
+        let pose = zoom.visual(&1, rest, None, 2.);
+        assert_eq!(pose.content([12., 38., 10., 20.]), [-132., -43., 15., 30.]);
+        zoom.advance(2., Some(&1), 1., 1., |_| {});
+        let pose = zoom.visual(&1, rest, None, 2.);
+        assert_eq!(pose.content([12., 38., 10., 20.]), [-276., -124., 20., 40.]);
+        assert_eq!(pose.content([17., 48., 0., 0.])[..2], [-266., -104.]);
+    }
+
     #[test]
     fn typing_growth_pins_tile_edges_but_centers_floating_panes() {
         let area = [0., 0., 1200., 800.];

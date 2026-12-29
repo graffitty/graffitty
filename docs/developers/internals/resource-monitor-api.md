@@ -36,7 +36,7 @@ Missing/error measurements must not become zero.
 ## Configuration
 
 Terminal intervals accept numbers/seconds or strings such as `250ms`;
-range 0.1–3600 seconds, default 5 seconds. Browser collection uses 1 second.
+range 0.1–3600 seconds, default 5 seconds. Chromium defaults to 1 second. The `--resource-interval` flag overrides both terminal and Chromium intervals.
 Set CPU scaling in `server.toml`:
 
 ```toml

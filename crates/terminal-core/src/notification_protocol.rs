@@ -1,7 +1,7 @@
 //! Bounded OSC 99 assembly, independent of the window system and native helper.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 const TEXT_LIMIT: usize = 64 * 1024;
 const ICON_LIMIT: usize = 4 * 1024 * 1024;
@@ -62,7 +62,7 @@ struct Draft {
 #[derive(Default)]
 pub struct Assembler {
     drafts: BTreeMap<String, Draft>,
-    icons: BTreeMap<String, Vec<u8>>,
+    icons: VecDeque<(String, Vec<u8>)>,
 }
 pub fn identifier(value: &str) -> bool {
     !value.is_empty()
@@ -274,17 +274,18 @@ impl Assembler {
         draft.value.icon = draft.raw.remove("icon").unwrap_or_default();
         if !draft.icon_id.is_empty() {
             if !draft.value.icon.is_empty() {
-                if self.icons.len() >= 16
-                    || self.icons.values().map(Vec::len).sum::<usize>() + draft.value.icon.len()
-                        > 16 * ICON_LIMIT
-                {
-                    if let Some(old) = self.icons.keys().next().cloned() {
-                        self.icons.remove(&old);
-                    }
+                // Replacing an ID preserves its place in insertion order.
+                let replaced = self.icons.iter_mut().find(|(id, _)| id == &draft.icon_id);
+                if let Some((_, bytes)) = replaced {
+                    bytes.clone_from(&draft.value.icon);
+                } else {
+                    self.icons.push_back((draft.icon_id, draft.value.icon.clone()));
                 }
-                self.icons.insert(draft.icon_id, draft.value.icon.clone());
+                while self.icons.len() > 16 || self.icons.iter().map(|(_, data)| data.len()).sum::<usize>() > 16 * ICON_LIMIT {
+                    self.icons.pop_front();
+                }
             } else {
-                draft.value.icon = self.icons.get(&draft.icon_id).cloned().unwrap_or_default();
+                draft.value.icon = self.icons.iter().find(|(id, _)| id == &draft.icon_id).map(|(_, data)| data.clone()).unwrap_or_default();
             }
         }
         if draft.value.title.is_empty() {
@@ -330,6 +331,23 @@ mod tests {
         assert!(n.icon.is_empty());
         assert_eq!(reply("x", "close", ""), b"\x1b]99;i=x:p=close;\x1b\\");
     }
+    #[test]
+    fn refreshing_an_icon_preserves_capacity_and_insertion_order() {
+        let mut a = Assembler::default();
+        for id in (0..16).rev() {
+            a.receive(&format!("i=x:p=icon:e=1:g=id{id}:d=0;AQID"));
+            a.receive("i=x;Icon").unwrap();
+        }
+        a.receive("i=x:p=icon:e=1:g=id15:d=0;BAU=");
+        a.receive("i=x;Refresh").unwrap();
+        assert_eq!(a.icons.len(), 16);
+        assert_eq!(a.icons.front().unwrap().1, [4, 5]);
+        a.receive("i=x:p=icon:e=1:g=new:d=0;Bg==");
+        a.receive("i=x;New").unwrap();
+        assert_eq!(a.icons.front().unwrap().0, "id14");
+        assert!(a.icons.iter().any(|(id, _)| id == "id0"));
+    }
+
     #[test]
     fn malformed_packets_and_bounded_drafts_do_not_escape() {
         let mut a = Assembler::default();

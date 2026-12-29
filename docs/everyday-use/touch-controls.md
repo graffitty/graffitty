@@ -13,7 +13,7 @@ connected computer, or **Copy Link Address** to copy the URL.
 
 ## Keys and gestures
 
-- **Ctrl / Alt / Shift:** tap to cycle off → next key → locked.
+- **Ctrl / Alt / Shift:** tap to cycle off → next key → locked. A press inside terminal or browser content takes the modifier for the entire drag. Tapping a floating control preserves it. Hiding the strip clears it for future presses.
 - At the right end of the strip, **Del** deletes after the cursor and **⌫** deletes before it. Both deletion keys and the arrows wait 100 ms for a swipe and start repeating 250 ms after contact. A quicker tap acts on release. Once repeating starts, the strip stays still until you lift. Slide off the key to stop repeating. Start a swipe in the divider gap to scroll without deleting.
 - **Arrows** repeat while held. Each key lights up purple when pressed.
 - **Slide the strip sideways:** reach more keys or bring them closer to your thumb. Past either end it stretches and springs back.
@@ -64,3 +64,16 @@ keys = [
 
 Launch with `--touch-controls` or set `GRAFFITTY_TOUCH_CONTROLS=1`.
 
+
+
+## Read-only text on Android
+
+Hold a word in Messages, Open log, About or the SSH connection log. Drag the
+Android handles and use **Copy** in the system toolbar. Swipe before the hold
+to scroll. The keyboard stays closed.
+
+## Desktop trackpads
+
+On Windows you can move the workspace while pinching to zoom. A prompt jump
+stops the remaining glide. On Wayland a two-axis finger scroll ends when
+both axes stop, so a stretched edge can spring back.

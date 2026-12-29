@@ -97,6 +97,33 @@ workspace, the way a person would type: `gft rpc pane.send --params
 '{"target":"t7","text":"Focus on the first bug","enter":true}'`. Prefer the
 graph for agents: it queues behind their typing and respects pauses.
 
+### Answer a child that is waiting
+
+**A graph message cannot answer a dialog.** While a child shows a permission
+prompt, a question or a startup dialog, `gft graph send` only queues the text.
+The child reads it after the dialog closes, which can be too late. Read the
+screen and answer in the terminal instead:
+
+```sh
+gft terminal get-text --target t7        # what is it asking, and what is selected?
+gft terminal press --target t7 Enter     # accept the highlighted choice
+gft terminal press --target t7 Escape    # or cancel it
+gft terminal send-text --target t7 --text 'yes' --enter   # or type an answer
+```
+
+| It shows | Do |
+| --- | --- |
+| Folder trust for the checkout your user named | Accept it (next section) |
+| A question your task already answers | Answer it |
+| Sign-in, a usage limit, an update or a setup screen | Tell your user |
+
+- Look before you press: Enter accepts whatever is highlighted.
+- Read the screen again afterwards to check that the child went on.
+- `waiting` in `gft graph list` means a dialog is open, but some screens do not
+  report it. If a child stays `idle` without starting its task, read its screen.
+- To stop a child from doing something, cancel its dialog. A queued message
+  arrives after the action.
+
 ### Resume a child at startup
 
 If a child you just launched shows a folder-trust dialog for the checkout the
@@ -271,7 +298,7 @@ input or output. Custom node outputs are Send ports, so pass `--send`.
   `gft graph queue` shows delivery history without consuming anything. Preserve an incoming `--run-id` when replying so loops stay bounded.
 - Agent status (`busy`, `waiting`, `idle`, `error`) comes from provider hooks
   and OSC 7501 reports in `gft graph list`; do not guess it from screen text.
-  For a permission request or question during the task, relay it to the user.
+  For a dialog during the task, follow “Answer a child that is waiting” above.
   For the initial folder-trust dialog, follow “Resume a child at startup” above.
 - Closing your pane closes the children that depend on you. A child started
   with `--outlive-parent` stays and forgets its parent. Only clean up panes

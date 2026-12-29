@@ -5,14 +5,23 @@ use super::*;
 /// The Sessions panel row whose context menu is open, by window: (session
 /// id, row key `session-GROUP-ID`).
 #[derive(Default)]
-struct RowMenus(std::collections::HashMap<EntityId, (u64, String)>);
+struct RowMenus(std::collections::HashMap<EntityId, (u64, String, Option<sessions_panel::RowPeer>)>);
 impl Global for RowMenus {}
 
 impl Desktop {
     /// The Sessions panel opened the context menu of row `row` for session `id`.
-    pub(crate) fn session_row_menu(&mut self, id: u64, row: String, cx: &mut Context<Self>) {
+    pub(crate) fn session_row_menu(&mut self, id: u64, row: String, peer: Option<sessions_panel::RowPeer>, cx: &mut Context<Self>) {
         let me = cx.entity_id();
-        cx.default_global::<RowMenus>().0.insert(me, (id, row));
+        cx.default_global::<RowMenus>().0.insert(me, (id, row, peer));
+    }
+
+    pub(super) fn menu_peer(&self, cx: &Context<Self>) -> Option<sessions_panel::RowPeer> {
+        cx.try_global::<RowMenus>()?.0.get(&cx.entity_id())?.2.clone()
+    }
+
+    pub(super) fn clear_row_menu(&self, cx: &mut Context<Self>) {
+        let me = cx.entity_id();
+        cx.default_global::<RowMenus>().0.remove(&me);
     }
 
     /// SessionContextMenu Rename: in place when the menu came from that
@@ -21,8 +30,15 @@ impl Desktop {
     pub(super) fn rename_from_menu(&mut self, target: WorkspaceTarget, cx: &mut Context<Self>) {
         let me = cx.entity_id();
         let row = cx.default_global::<RowMenus>().0.remove(&me);
-        self.start_rename(target);
-        if let (WorkspaceTarget::Session(id), Some((menu, row)), Some(field)) = (target, row, &mut self.editor)
+        if let Some((id, _, Some(peer))) = &row {
+            let Some(owner) = peer.read(cx) else { return };
+            let Some(session) = owner.sessions.as_array().and_then(|rows| rows.iter().find(|s| s["id"] == format!("${id}"))) else { return };
+            self.open_editor(EditTarget::Title(target), session["name"].as_str().unwrap_or_default().to_owned());
+            if let Some(field) = &mut self.editor { field.peer = Some(peer.clone()); }
+        } else {
+            self.start_rename(target);
+        }
+        if let (WorkspaceTarget::Session(id), Some((menu, row, _)), Some(field)) = (target, row, &mut self.editor)
             && id == menu
             && self.docks.sessions_visible_in_window()
         {

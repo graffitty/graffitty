@@ -65,7 +65,6 @@ function mark(id) {
 
 export default class Sessions extends View {
   init() {
-    this.folded = new Set(JSON.parse(localStorage.getItem("folded") ?? "[]"));
     this.pressed = null;
     this.over = null;
     this.sessionPress = null;
@@ -139,7 +138,7 @@ export default class Sessions extends View {
 
   fold(id, cx) {
     this.folded.has(id) ? this.folded.delete(id) : this.folded.add(id);
-    localStorage.setItem("folded", JSON.stringify([...this.folded]));
+    setShared("sessions.folded", [...this.folded]);
     cx.notify();
   }
 
@@ -243,6 +242,7 @@ export default class Sessions extends View {
   render() {
     const t = theme();
     const p = props() ?? {};
+    this.folded = new Set(shared("sessions.folded") ?? []);
     const groups = this.ordered(sessions() ?? []);
     const pending = live("sessions_pending");
     if (pending) {

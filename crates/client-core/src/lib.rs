@@ -14,6 +14,7 @@ pub mod graph_inspector;
 pub mod graph_stop;
 pub mod images;
 pub mod input;
+pub mod pointer_chords;
 pub mod input_delivery;
 pub mod key_release;
 pub mod localization;
@@ -36,7 +37,9 @@ pub mod remote_state;
 
 pub mod graph_state;
 pub mod agent_attention;
+pub mod agent_catalog;
 pub mod attention_view;
+pub mod attention_visibility;
 pub mod sessions_list;
 pub mod agents;
 pub mod agent_badge;

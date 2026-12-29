@@ -72,7 +72,8 @@ pub(super) fn observe(ui: &Desktop, cx: &mut Context<Desktop>) {
         }
     }
     let mut inputs = Vec::new();
-    for session in ui.sessions.as_array().into_iter().flatten() {
+    let inventory = ui.attention.inventory.borrow().clone();
+    for session in inventory.sessions.as_array().into_iter().flatten() {
         let Some(ws) = session["id"].as_str() else {
             continue;
         };

@@ -131,6 +131,11 @@ fill the entire screen width. Maintain usable touch targets and readable armed/l
 states. If needed, scroll the strip horizontally rather than inflating it or clipping
 keys. Verify text/icons contrast in normal, pressed, armed, and locked states.
 
+Arm Ctrl and tap a floating control. It stays armed. Press in a terminal
+or browser, change the strip during the drag, then release. Check the
+original chord on every packet. Repeat from an empty chord. Hide and
+reopen the strip and verify both armed and locked modifiers are clear.
+
 Arm one-shot Shift and hold a strip arrow. Check that every repeat includes
 Shift and the next tap is unmodified. Repeat with Ctrl and with Ctrl+Shift.
 While holding the strip arrow, press a hardware arrow. It uses only the
@@ -385,6 +390,10 @@ the primary action last and preserve keyboard focus when rotating or changing la
 session-close action reads `세션만 종료` in Korean. Only local desktop window-close
 dialogs offer `서버 전체 종료`; remote/mobile connections never stop the remote
 server. Check portrait and landscape, all languages, and keyboard-safe bounds.
+
+On macOS, repeat Close Window while a detachable window is asking to close
+or quit. Verify the native sheet offers only **Detach** (or **Detach and Quit**)
+and **Cancel**. Cancel must dismiss both prompts and preserve each shell.
 
 Graffitty's main menus, pane-title, hyperlink and Chromium context menus, including
 late-created submenus, must use the same rounded popup chrome and opening fade.

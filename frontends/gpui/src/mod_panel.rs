@@ -71,7 +71,7 @@ struct StripFitMotion {
 
 /// How long a still finger rests on a mod panel before arming hold-to-drag
 /// or a long-press context menu (ModView.HOLD_MSEC).
-const MOD_HOLD: Duration = Duration::from_millis(500);
+const MOD_HOLD: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy)]
 struct ModFinger {
@@ -549,7 +549,40 @@ where
     SessionDropTarget { server: String::new(), session: String::new(), key: String::new() }
 }
 
+pub(super) struct DockViewport {
+    bounds: Bounds<Pixels>,
+    offsets: std::collections::HashMap<String, f32>,
+}
+
+impl DockViewport {
+    fn restore(self, host: &mut Mods, copy: u64, bounds: &Cell<Bounds<Pixels>>) {
+        // script_panel lays out against the last measurement. An old
+        // compact panel is taller and would clamp the offset too early.
+        bounds.set(self.bounds);
+        host.restore_scroll(copy, self.offsets);
+    }
+}
+
 impl Panels {
+    pub(super) fn dock_viewports(&self) -> BTreeMap<String, DockViewport> {
+        let Ok(host) = &self.host else { return BTreeMap::new() };
+        self.names.iter().zip(&self.copies).enumerate().filter_map(|(i, (name, copy))| {
+            dock_index(i)?;
+            let offsets = host.scroll_offsets(*copy.as_ref().ok()?)?;
+            Some((name.clone(), DockViewport { bounds: self.bounds[i].get(), offsets }))
+        }).collect()
+    }
+
+    pub(super) fn restore_dock_viewports(&mut self, mut views: BTreeMap<String, DockViewport>) {
+        let Ok(host) = &mut self.host else { return };
+        for (i, (name, copy)) in self.names.iter().zip(&self.copies).enumerate() {
+            if let (Ok(copy), Some(view)) = (copy, views.remove(name)) {
+                self.touches.remove(copy);
+                view.restore(host, *copy, &self.bounds[i]);
+            }
+        }
+    }
+
     /// Retain placement across tab switches, then release it when the owning
     /// topology removes the pane (or this desktop changes workspace).
     pub(super) fn retire_pane(&mut self, id: u64) {
@@ -742,8 +775,7 @@ impl Panels {
         }
     }
 }
-/// Separates another server's window group from a row's `session/pane`.
-pub(super) const SERVER_MARK: char = '\u{1f}';
+
 
 /// Agents._ready / _save: one app-wide agent list whose pins and
 /// status-change stamps persist in `<state>/agents.json`.
@@ -799,28 +831,9 @@ pub(super) fn with_agents<T>(f: impl FnOnce(&mut agents::Agents) -> T) -> T {
     result
 }
 
-/// Agents.refresh_body's hosts: this window, then one window for each other
-/// server, with the row-ID prefix that routes a click back to it. Each source
-/// says whether its window is the active one.
-pub(super) fn agent_sources<'a>(ui: &'a Desktop, cx: &'a App) -> Vec<(String, &'a Desktop, bool)> {
-    let active = cx.active_window().map(|w| w.window_id());
-    // Every row ID names its server's window group, so the one app-wide
-    // list (and its saved pins) sees the same agent alike from each window.
-    let mut sources = vec![(format!("{}{SERVER_MARK}", ui.session_group()), ui, active == Some(ui.host_window.window_id()))];
-    // Opening a peer can paint it while the source desktop is applying Monitor Arrange.
-    for (handle, other) in ui.other_desktops(cx) {
-        let prefix = format!("{}{SERVER_MARK}", other.session_group());
-        let looking = !other.background_server && active == Some(handle.window_id());
-        match sources.iter_mut().find(|(key, _, _)| *key == prefix) {
-            // All windows on a server publish the same row IDs. Focus and
-            // visibility must come from its active window on every redraw.
-            Some(source) if looking => *source = (prefix, other, true),
-            Some(_) => {}
-            None => sources.push((prefix, other, looking)),
-        }
-    }
-    sources
-}
+mod agent_windows;
+use agent_windows::{AgentSource, agent_sources};
+use graffitty_client_core::agent_catalog;
 
 /// The row one step from the focused one, in the order the panel lists them.
 fn agent_step(rows: &Value, forward: bool) -> Option<String> {
@@ -845,23 +858,21 @@ fn agent_step(rows: &Value, forward: bool) -> Option<String> {
     Some(order[target].0.to_owned())
 }
 
-fn agent_rows(model: &mut agents::Agents, sources: &[(String, &Desktop, bool)]) -> Value {
+fn agent_rows(model: &mut agents::Agents, sources: &[AgentSource<'_>]) -> Value {
     let mut inputs = vec![];
     let mut children = BTreeMap::new();
     let mut captions = BTreeMap::new();
     let mut remotes = BTreeMap::new();
-    for &(ref prefix, ui, looking) in sources {
+    for source in sources {
+        let ui = source.catalog;
         let remote = ui.remote_label();
-        for session in ui.sessions.as_array().into_iter().flatten() {
+        for session in source.sessions.as_array().into_iter().flatten() {
             let Some(ws) = session["id"].as_str() else {
                 continue;
             };
-            let identity = |key: &str| format!("{prefix}{ws}/{key}");
+            let identity = |key: &str| agent_catalog::route(ui.session_group(), ui.attention.epoch(), ws, key);
             let tree = &session["agent_tree"];
-            let nodes: Vec<agents_tree::Node> =
-                serde_json::from_value(tree["nodes"].clone()).unwrap_or_default();
-            let edges: Vec<agents_tree::Edge> =
-                serde_json::from_value(tree["edges"].clone()).unwrap_or_default();
+            let (nodes, edges) = agent_catalog::tree(tree);
             let mut parents = BTreeMap::new();
             for tree in agents_tree::trees(&nodes, &edges) {
                 let root = identity(&tree.root);
@@ -886,13 +897,14 @@ fn agent_rows(model: &mut agents::Agents, sources: &[(String, &Desktop, bool)]) 
                 let row = identity(&key);
                 // Agents.refresh_body: `looking` is visible on screen in a
                 // focused window; `focused` is the focused pane itself.
-                let shown = ws == ui.workspace && ui.panes_in_view().contains(&id);
-                let focused = looking && ws == ui.workspace && ui.pane == Some(id);
+                let active = source.active.filter(|view| view.workspace == ws);
+                let shown = active.is_some_and(|view| view.panes_in_view().contains(&id));
+                let focused = active.is_some_and(|view| view.pane == Some(id));
                 // Agents.refresh_body: a read this window sent shows at once,
                 // before the next session_list confirms it.
                 let mut agent = agent.clone();
                 if !agent["attention"].is_null() {
-                    agent["attention"] = ui.projected_attention(&agent["attention"]);
+                    agent["attention"] = active.unwrap_or(ui).projected_attention(&agent["attention"]);
                 }
                 let input = agent_sounds::catalog_input(&agent, ws, id, shown, focused, parents.get(&row)).map(|mut input| {
                     input.id = row.clone();
@@ -906,7 +918,7 @@ fn agent_rows(model: &mut agents::Agents, sources: &[(String, &Desktop, bool)]) 
                     .unwrap_or(ws.trim_start_matches('$'));
                 captions.insert(row, json!(caption));
                 if let Some(mut a) = input {
-                    if ws == ui.workspace && let Some(title) = ui.metadata.get(&id)
+                    if let Some(title) = active.or_else(|| (ws == ui.workspace).then_some(ui)).and_then(|view| view.metadata.get(&id))
                         .and_then(|pane| pane["title"].as_str()).filter(|title| !title.is_empty())
                     {
                         a.title = title.to_owned();
@@ -1482,8 +1494,18 @@ fn strip_icon_density(scale_factor: f32, draw_scale: f32) -> f32 {
     if resting && uneven && (1.0..=16.0).contains(&scale_factor) { scale_factor } else { bucket }
 }
 
-/// A decorative icon should not drive the whole workspace at display rate.
-/// Other redraws still sample its current angle from the monotonic clock.
+/// How long spinners turn within one frame before the whole window redraws.
+const SPIN_REDRAW: Duration = Duration::from_secs(1);
+
+/// The angle now of an icon turning once per `period` milliseconds.
+fn spin_angle(period: f32) -> gpui::Radians {
+    let turn = (anim_clock_ms() % f64::from(period)) / f64::from(period);
+    gpui::radians((turn * std::f64::consts::TAU) as f32)
+}
+
+/// A decorative icon should not redraw the whole workspace. Ticks turn the
+/// icons inside the last frame; the window redraws once per [`SPIN_REDRAW`],
+/// or when an icon is in a layer the frame holds as one picture.
 fn spinner_tick(window: &Window, cx: &App) {
     thread_local! {
         static PENDING: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> = Default::default();
@@ -1492,15 +1514,28 @@ fn spinner_tick(window: &Window, cx: &App) {
     if !window.is_visible() || !PENDING.with_borrow_mut(|pending| pending.insert(id)) {
         return;
     }
-    let delay = Duration::from_millis(if window.is_window_active() { 50 } else { 125 });
+    let delay = |window: &Window| Duration::from_millis(if window.is_window_active() { 50 } else { 125 });
+    let mut wait = delay(window);
     window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(delay).await;
-        PENDING.with_borrow_mut(|pending| pending.remove(&id));
-        let _ = cx.update(|window, _| {
-            if window.is_visible() {
+        let started = Instant::now();
+        loop {
+            cx.background_executor().timer(wait).await;
+            let next = cx.update(|window, _| {
+                if !window.is_visible() || !window.has_spins() {
+                    return None;
+                }
+                if started.elapsed() < SPIN_REDRAW && window.turn_spins(spin_angle) {
+                    return Some(delay(window));
+                }
                 window.refresh();
+                None
+            });
+            match next {
+                Ok(Some(next)) => wait = next,
+                _ => break,
             }
-        });
+        }
+        PENDING.with_borrow_mut(|pending| pending.remove(&id));
     }).detach();
 }
 
@@ -1515,9 +1550,10 @@ fn spinner_visible(icon: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
 /// Paints nothing; asks for the next spinner tick when the icon it overlays
 /// is painted and visible. Replayed or cached frames do not paint it, and the
 /// next live frame resumes the ticks.
-fn spinner_ticker() -> impl IntoElement {
-    canvas(|_, _, _| (), |bounds, _, window, cx| {
+fn spinner_ticker(angle: gpui::Radians, period: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, cx| {
         if spinner_visible(bounds, window.content_mask().bounds) {
+            window.track_spin(bounds, angle, period);
             spinner_tick(window, cx);
         }
     })
@@ -1705,11 +1741,9 @@ fn painted(
                         // `spin(ms)`: one turn per period on the frontend's clock.
                         match spin_ms.filter(|p| *p > 0.) {
                             Some(period) => {
-                                let turn = (anim_clock_ms() % period as f64) / period as f64;
-                                let icon = icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                    (turn * std::f64::consts::TAU) as f32,
-                                )));
-                                slot(rect).child(icon).child(spinner_ticker())
+                                let angle = spin_angle(period);
+                                let icon = icon.with_transformation(gpui::Transformation::rotate(angle));
+                                slot(rect).child(icon).child(spinner_ticker(angle, period))
                             }
                             None => slot(rect).child(icon),
                         }
@@ -1782,6 +1816,20 @@ mod touch_tests {
         let touch = resting(1);
         assert_eq!(clicks(&touch.finger.unwrap().lift(false)), ["Left down", "Left up 40,60", "leave"]);
         assert!(touch.finger.unwrap().lift(true).is_empty(), "a canceled tap does nothing");
+    }
+
+    #[test]
+    fn stationary_release_changes_at_450_ms() {
+        let start = std::time::Instant::now();
+        let release = |ms| {
+            let mut touch = resting(1);
+            if start + std::time::Duration::from_millis(ms) >= start + super::MOD_HOLD {
+                touch.hold(1).unwrap();
+            }
+            clicks(&touch.finger.unwrap().lift(false))
+        };
+        assert_eq!(release(449), ["Left down", "Left up 40,60", "leave"]);
+        assert_eq!(release(450), ["cancel", "Right down", "Right up 40,60", "leave"]);
     }
 
     #[test]
@@ -2187,7 +2235,7 @@ fn held_focus_should_activate(
 
 impl Desktop {
     pub(super) fn agent_row_id(&self, pane: u64) -> String {
-        format!("{}{SERVER_MARK}{}/{}", self.session_group(), self.workspace, pane_id::address(pane))
+        agent_catalog::route(self.session_group(), self.attention.epoch(), &self.workspace, &pane_id::address(pane))
     }
 
     pub(super) fn script_panel(
@@ -2288,6 +2336,8 @@ impl Desktop {
                 .subscribed
                 .iter()
                 .any(|id| id.0 >= pane_id::CHROMIUM_BASE);
+            #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+            let streaming = streaming && !crate::e2e::staged(self.remote_url.as_deref());
             let video = self
                 .connection
                 .client
@@ -2932,8 +2982,7 @@ impl Desktop {
                         args["server"].as_str().is_some_and(|server| server != self.session_group()),
                     "FocusPane" if args["host"].is_u64() && args["key"].is_string() =>
                         args["host"].as_u64() != Some(self.host_window.window_id().as_u64()),
-                    "FocusPane" | "FocusAgent" => args["id"].as_str().and_then(|id| id.split_once(SERVER_MARK))
-                        .is_some_and(|(server, _)| server != self.session_group()),
+                    "FocusPane" | "FocusAgent" => args["id"].as_str().is_some_and(|id| self.agent_elsewhere(id, cx)),
                     _ => false,
                 };
                 let result = self.session_action(&name, &args, win, cx).unwrap_or_else(|| match name.as_str() {
@@ -2947,12 +2996,13 @@ impl Desktop {
                         }
                     }
                     "TogglePrefix" => {
+                        self.prefix_trigger = None;
                         self.prefix = !self.prefix;
                         Ok(())
                     }
                     "ToggleEffect" => self.toggle_effect(args["effect"].as_str().unwrap_or_default(), cx),
                     "PinAgent" => {
-                        if let Some(id) = args["id"].as_str() {
+                        if let Some(id) = args["id"].as_str().filter(|id| agent_catalog::pin_key(id).is_some()) {
                             with_agents(|model| model.pin(id.into(), args["pinned"] == true));
                         }
                         Ok(())
@@ -3044,41 +3094,33 @@ impl Desktop {
         }
     }
 
-    /// An agent row's `group<MARK>session/pane`: this window's server focuses
-    /// it here; another server's window takes the focus.
     fn focus_agent_row(&mut self, id: &str, fit: bool, cx: &mut Context<Self>) -> Result<()> {
-        match id.split_once(SERVER_MARK) {
-            Some((group, address)) if group != self.session_group() => {
-                self.focus_agent_elsewhere(group.to_owned(), address.to_owned(), fit, cx);
-                Ok(())
-            }
-            Some((_, address)) => self.focus_agent(address, fit),
-            None => self.focus_agent(id, fit),
-        }
-    }
-
-    /// Brings the window on `group`'s server forward and focuses the agent there.
-    fn focus_agent_elsewhere(&mut self, group: String, address: String, fit: bool, cx: &mut Context<Self>) {
-        let Some((handle, target_owner, target_generation)) = cx
-            .windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Desktop>())
-            .find_map(|h| {
-                if h.window_id() == self.host_window.window_id() {
-                    return None;
-                }
-                let ui = h.try_read(cx)?;
-                (ui.session_group() == group).then_some((h, ui.strip_owner, ui.connection_generation))
-            })
-        else {
-            if let Some(desktop) = crate::background_servers::find(&group, cx) {
-                cx.defer(move |cx| crate::background_servers::present(desktop, move |ui, _, _| ui.focus_agent(&address, fit), cx));
-            }
-            return;
+        let Some((group, epoch, address)) = agent_catalog::split(id) else {
+            return self.focus_agent(id, fit);
         };
+        let Some(target) = self.agent_destination(id, cx) else { return Ok(()) };
+        if std::ptr::eq(target, self) {
+            return self.focus_agent(address, fit);
+        }
+        let (group, epoch, address) = (group.to_owned(), epoch.to_owned(), address.to_owned());
+        if target.background_server {
+            if let Some(desktop) = crate::background_servers::find(&group, cx)
+                && std::ptr::eq(desktop.read(cx), target)
+            {
+                cx.defer(move |cx| crate::background_servers::present(desktop, move |ui, _, _| {
+                    if ui.attention.epoch() == epoch && ui.session_group() == group {
+                        ui.focus_agent(&address, fit)?;
+                    }
+                    Ok(())
+                }, cx));
+            }
+            return Ok(());
+        }
+        let Some(handle) = target.host_window.downcast::<Desktop>() else { return Ok(()) };
+        let (target_owner, target_generation) = (target.strip_owner, target.connection_generation);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |ui, window, cx| {
-                if !elsewhere_handoff_still_valid(
+                if ui.attention.epoch() != epoch || ui.messages.server_lost() || !elsewhere_handoff_still_valid(
                     target_owner,
                     ui.strip_owner,
                     target_generation,
@@ -3098,6 +3140,7 @@ impl Desktop {
                 cx.notify();
             });
         });
+        Ok(())
     }
 
     fn focus_agent(&mut self, address: &str, fit: bool) -> Result<()> {
@@ -3254,7 +3297,7 @@ impl Desktop {
         let mut applied_local = false;
         match route {
             MonitorRoute::Window(index) => {
-                member.sync_family_for_tab(tab, self.state.subtabs.as_ref(), cx);
+                member.sync_family_for_tab(tab, self, cx);
                 let target = handles[index];
                 let target_identity = target
                     .try_read(cx)
@@ -3659,7 +3702,7 @@ impl Desktop {
     }
     /// Script-drawn buttons by name, for test scripts: each pane header's and
     /// each panel's, in that surface's own layout units.
-    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
     pub(super) fn test_hits(&self) -> Value {
         let panels = self.mod_panels.borrow();
         let Ok(host) = panels.host.as_ref() else { return Value::Null };
@@ -3965,6 +4008,8 @@ impl Desktop {
         host.publish("sessions_status", json!(self.session_status));
         host.publish("window", json!({"touch": self.touch.enabled, "platform": std::env::consts::OS, "active": active}));
         let streaming = self.subscribed.iter().any(|id| id.0 >= pane_id::CHROMIUM_BASE);
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+        let streaming = streaming && !crate::e2e::staged(self.remote_url.as_deref());
         let video = self.connection.client.video_transport(streaming).unwrap_or_else(|| json!({}));
         let session = self.sessions.as_array().into_iter().flatten().find(|s| s["id"] == self.workspace);
         host.publish(
@@ -4748,6 +4793,37 @@ mod monitor_route_tests {
 #[cfg(test)]
 mod panel_data_tests {
     use super::Reports;
+
+    #[test]
+    fn dock_viewport_keeps_the_last_row_visible_after_widening_a_compact_panel() {
+        use super::{Bounds, Cell, DockViewport, Mods, Options, px, size};
+        use graffitty_mods::{MonospaceMeasure, layout::axis_key};
+
+        let mut host = Mods::new(Options {
+            state_dir: None,
+            log: Box::new(|_, message| panic!("{message}")),
+            translate: Box::new(str::to_owned),
+        }).unwrap();
+        let source = r#"
+            import { View, div, v_flex } from "graffitty-ui";
+            export default class extends View {
+                render() {
+                    return v_flex().id("list").size_full().overflow_y_scrollbar()
+                        .child(div().h(500).flex_none());
+                }
+            }
+        "#;
+        let copy = host.load_source("list", source, serde_json::Value::Null).unwrap();
+        let bounds = Cell::new(Bounds::new(Default::default(), size(px(44.), px(322.))));
+        let key = axis_key("list", false);
+        DockViewport {
+            bounds: Bounds::new(Default::default(), size(px(280.), px(300.))),
+            offsets: [(key.clone(), 200.)].into(),
+        }.restore(&mut host, copy, &bounds);
+        let viewport = bounds.get().size;
+        host.frame(copy, (viewport.width.into(), viewport.height.into()), &mut MonospaceMeasure).unwrap();
+        assert_eq!(host.scroll_offsets(copy).unwrap()[&key], 200.);
+    }
     use crate::messages::HISTORY_LIMIT;
 
     /// Only files the user can have resolve to disk; the source checkout never does.

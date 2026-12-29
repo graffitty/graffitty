@@ -34,6 +34,8 @@ pub struct TypingCamera {
     pub follow_top_inset: f32,
     /// Unobstructed screen rectangle in full-viewport logical pixels.
     pub visible_rect: Option<[f32; 4]>,
+    owner: Option<u64>,
+    easing_owner: bool,
     viewport_size: Vec2,
 }
 
@@ -67,6 +69,8 @@ impl Default for TypingCamera {
             unbounded_pan: false,
             follow_top_inset: 0.0,
             visible_rect: None,
+            owner: None,
+            easing_owner: false,
             viewport_size: Vec2::ZERO,
         }
     }
@@ -98,6 +102,24 @@ impl TypingCamera {
         self.framing_returning = false;
         self.was_typing = false;
         self.initialized = true;
+    }
+
+    /// Fixed zoom eases containment across pane changes only. A navigated
+    /// view follows the live cursor and restores its manual pan on idle.
+    pub fn follow_owner(&mut self, pane: u64, navigated: bool) {
+        self.unbounded_pan = navigated;
+        let next = (!navigated).then_some(pane);
+        if self.owner != next {
+            self.easing_owner = self.owner.is_some() && next.is_some() && self.cursor_initialized;
+            self.owner = next;
+        }
+    }
+
+    /// A keyboard can pin the rendered pan away from center indefinitely.
+    /// Once the underlying pan rests, wait for a keyboard or viewport event.
+    pub fn resting_pan(&self, full: Vec2, keyboard: bool) -> bool {
+        let pan = if keyboard { self.pan } else { self.render_pan };
+        pan.distance(full * 0.5) < 0.01
     }
 
     pub fn typed(&mut self, amplitude: f32, seconds: f32) {
@@ -274,7 +296,11 @@ impl TypingCamera {
         } else {
             self.drift = Vec2::ZERO;
         }
-        let [low, high] = cell_bounds(cursor, viewport, visible_cell, self.zoom, self.visible_rect);
+        if self.animated_cursor.distance(cursor) < 0.5 {
+            self.easing_owner = false;
+        }
+        let anchor = if self.easing_owner { self.animated_cursor } else { cursor };
+        let [low, high] = cell_bounds(anchor, viewport, visible_cell, self.zoom, self.visible_rect);
         let decorated = Vec2::new(
             decorated_pan(self.pan.x, self.shake.x + self.drift.x, low.x, high.x),
             decorated_pan(self.pan.y, self.shake.y + self.drift.y, low.y, high.y),
@@ -1874,5 +1900,69 @@ mod tests {
             "off-center point should shift frustum origin"
         );
         assert_points_contained(shifted.frame, &single, visible, 0.05);
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_hold_can_sleep_and_release_an_offscreen_cursor() {
+        let mut camera = TypingCamera::default();
+        let viewport = Vec2::new(1000., 600.);
+        camera.visible_rect = Some([0., 0., 1000., 600.]);
+        camera.follow_owner(1, true);
+        let step = |camera: &mut TypingCamera, keyboard| {
+            camera.advance(0.25, Vec2::new(-100., 300.), viewport, Vec2::new(10., 20.),
+                1., 0., 0., 0., false, 0.01, keyboard);
+        };
+        step(&mut camera, true);
+        assert_eq!(camera.render_pan.x, 395.);
+        assert!(camera.resting_pan(viewport, true));
+        assert!(!camera.resting_pan(viewport, false));
+        step(&mut camera, false);
+        assert_eq!(camera.render_pan.x, 500.);
+        assert!(camera.resting_pan(viewport, false));
+    }
+
+    #[test]
+    fn navigation_reveals_a_clipped_pane_at_unity_and_restores_manual_pan() {
+        let mut camera = TypingCamera::default();
+        let viewport = Vec2::new(1000., 600.);
+        camera.follow_rect = Some([-100., 100., 400., 300.]);
+        let step = |camera: &mut TypingCamera, typing| {
+            camera.advance(0.25, Vec2::new(200., 300.), viewport, Vec2::new(10., 20.),
+                1., 0., 0., 0., typing, 0.01, typing);
+        };
+        camera.follow_owner(1, true);
+        step(&mut camera, true);
+        assert_eq!(camera.render_pan.x, 400.);
+        step(&mut camera, false);
+        assert_eq!(camera.render_pan.x, 500.);
+        camera.follow_owner(1, false);
+        step(&mut camera, true);
+        assert_eq!(camera.render_pan.x, 500.);
+    }
+
+    #[test]
+    fn pane_handoff_eases_but_a_same_pane_cursor_jump_is_constrained_immediately() {
+        let mut camera = TypingCamera::default();
+        let viewport = Vec2::new(1000., 600.);
+        camera.visible_rect = Some([80., 0., 920., 600.]);
+        let step = |camera: &mut TypingCamera, dt, x| {
+            camera.advance(dt, Vec2::new(x, 300.), viewport, Vec2::new(10., 20.),
+                1.8, 0., 0., 0., true, 0.5, true);
+        };
+        camera.follow_owner(1, false);
+        for _ in 0..120 { step(&mut camera, 0.05, 120.); }
+        let before = camera.render_pan;
+        camera.follow_owner(2, false);
+        step(&mut camera, 0.001, 920.);
+        assert!(camera.render_pan.distance(before) < 20., "first frame {:?}", camera.render_pan);
+        for _ in 0..120 { step(&mut camera, 0.05, 920.); }
+        assert!(camera.render_pan.x > 640.);
+        step(&mut camera, 0.001, 120.);
+        assert!(camera.render_pan.x < 360.);
     }
 }

@@ -33,8 +33,37 @@ use std::path::PathBuf;
 use std::ffi::{CStr, c_char, c_int, c_void};
 
 thread_local! {
+    // Hold real work in its queue until the case has switched away.
+    pub(crate) static HOLD_FIRST_TAB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static HOLD_TERRAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Slow motion: since when, the animation time then, and its speed.
     static CLOCK: std::cell::Cell<Option<(Instant, Instant, f32)>> = const { std::cell::Cell::new(None) };
+    /// What a server says about its computer, by its address.
+    static IDENTITIES: std::cell::RefCell<std::collections::BTreeMap<String, Value>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// A store screenshot shows a Mac, a Windows PC and a Linux computer, and never
+/// the name or user of the computer it is made on.
+pub(crate) fn staged_identity(mut ready: Value, url: Option<&str>) -> Value {
+    IDENTITIES.with_borrow(|all| {
+        for key in ["hostname", "platform", "username"] {
+            if let Some(value) = url.and_then(|url| all.get(url)).and_then(|identity| identity.get(key)) {
+                ready[key] = value.clone();
+            }
+        }
+    });
+    ready
+}
+
+/// Its battery, processor and memory: three computers on one Mac are equally busy.
+pub(crate) fn staged_usage(mut usage: Value, url: Option<&str>) -> Value {
+    IDENTITIES.with_borrow(|all| {
+        let staged = url.and_then(|url| all.get(url)).and_then(|identity| identity["usage"].as_object());
+        for (key, value) in staged.into_iter().flatten() {
+            usage[key] = value.clone();
+        }
+    });
+    usage
 }
 
 /// The time tab, session and camera animations read (`frame_instant`).
@@ -49,12 +78,24 @@ const FLAG: &str = "--e2e-socket=";
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn graffitty_e2e_guard();
+    fn graffitty_e2e_choose_detach();
     fn graffitty_e2e_blocked() -> *mut c_char;
     fn graffitty_e2e_onscreen() -> c_int;
     fn graffitty_e2e_set_active(active: c_int);
     fn graffitty_e2e_pointer(view: *mut c_void, x: f64, y: f64, button: c_int, down: c_int);
     fn graffitty_e2e_pinch(view: *mut c_void, x: f64, y: f64, amount: f64, phase: c_int);
     fn free(pointer: *mut c_void);
+}
+
+/// Whether this is a computer of a store screenshot. A phone reaches it over its
+/// cable, which carries no UDP: the video warning is about the cable.
+pub(crate) fn staged(url: Option<&str>) -> bool {
+    IDENTITIES.with_borrow(|all| url.is_some_and(|url| all.contains_key(url)))
+}
+
+/// The address on a server's card, instead of a loopback port.
+pub(crate) fn staged_address(url: &str) -> Option<String> {
+    IDENTITIES.with_borrow(|all| Some(all.get(url)?["address"].as_str()?.to_owned()))
 }
 
 type Reply = (Value, Vec<u8>);
@@ -112,8 +153,18 @@ fn listen() -> Listener {
     Listener::bind_addr(&address).expect("bind the test socket")
 }
 
+/// The Simulator shares the Mac's files; a script names the socket at launch.
+#[cfg(target_os = "ios")]
+fn listen() -> Option<Listener> {
+    let path = std::env::var_os("GRAFFITTY_E2E_SOCKET")?;
+    Some(Listener::bind(path).expect("bind the test socket"))
+}
+
 pub(crate) fn serve(cx: &mut App) {
+    #[cfg(not(target_os = "ios"))]
     let listener = listen();
+    #[cfg(target_os = "ios")]
+    let Some(listener) = listen() else { return };
     let (tx, rx) = async_channel::unbounded::<Request>();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -160,10 +211,25 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
     let plain = |value: Value| Ok((value, vec![]));
     match body["do"].as_str().unwrap_or_default() {
         "windows" => plain(windows(cx)),
+        "hold-load" => {
+            let hold = body["hold"].as_bool().context("hold-load needs hold")?;
+            match body["source"].as_str() {
+                Some("terrain") => HOLD_TERRAIN.set(hold),
+                Some("first-remote-tab") => HOLD_FIRST_TAB.set(hold),
+                _ => bail!("unknown load source"),
+            }
+            cx.refresh_windows();
+            plain(json!({}))
+        }
         "state" => {
             let window = desktop(body, cx)?;
             plain(window.update(cx, |ui, win, cx| {
-                let servers = ui.session_list_rows(cx);
+                let mut servers = ui.session_list_rows(cx);
+                for server in servers.as_array_mut().into_iter().flatten() {
+                    let ready = server["id"].as_str().is_none_or(|url|
+                        crate::server_fonts::progress(url, cx) == crate::server_fonts::Progress::Ready);
+                    server["fonts_ready"] = json!(ready);
+                }
                 state(ui, win, servers)
             })?)
         }
@@ -194,6 +260,12 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
         "action" => {
             let name = body["action"].as_str().unwrap_or_default();
             // Only the menu runs it: it has no bindable name.
+            if name == "MultiMonitor" {
+                // The touch simulator needs desktop setup before exercising
+                // a secondary's empty label with native touch contacts.
+                desktop(body, cx)?.update(cx, |ui, win, cx| ui.open_monitor_dialog(win, cx))??;
+                return plain(json!({}));
+            }
             if name == "InstallWorlds" {
                 desktop(body, cx)?.update(cx, |ui, _, cx| ui.install_worlds(cx))?;
                 return plain(json!({}));
@@ -221,6 +293,22 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
                 image::imageops::thumbnail(&image, image.width() / shrink, image.height() / shrink)
             };
             Ok((json!({ "width": image.width(), "height": image.height() }), image.into_raw()))
+        }
+        "notice" => {
+            let result = desktop(body, cx)?.update(cx, |ui, _, cx| {
+                if let Some(locale) = body["language"].as_str() {
+                    ui.settings.settings.language = Some(locale.to_owned());
+                }
+                if let Some(page) = body["page"].as_str() {
+                    ui.chromium_notices(&json!({}), &json!({
+                        "chromiumId": 1, "tabs": [{"id":1, "title":page}],
+                        "crashed":true, "error":"stopped"
+                    }), cx);
+                }
+                cx.notify();
+                ui.notice_snapshot(cx)
+            })?;
+            plain(result)
         }
         "resize" => {
             let window = target(body, cx)?;
@@ -265,6 +353,12 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
             plain(json!({ "text": cx.read_from_clipboard().and_then(|item| item.text()) }))
         }
         #[cfg(target_os = "macos")]
+        "choose-detach" => {
+            // SAFETY: the test handler and the sheet callback run on the AppKit thread.
+            unsafe { graffitty_e2e_choose_detach() };
+            plain(json!({}))
+        }
+        #[cfg(target_os = "macos")]
         "guard" => {
             // SAFETY: the guard returns a malloc'd C string and a plain count.
             let (blocked, onscreen) = unsafe {
@@ -288,6 +382,11 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
             let commit = body["commit"] == true;
             let candidates = cx.update_window(window, |_, win, cx| win.compose(&text, commit, cx))??;
             plain(json!({ "candidates": candidates.map(rect) }))
+        }
+        "identity" => {
+            let url = body["url"].as_str().context("identity needs a url")?.to_owned();
+            IDENTITIES.with_borrow_mut(|all| all.insert(url, body.clone()));
+            plain(json!({}))
         }
         "quit" => {
             cx.quit();
@@ -405,8 +504,10 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
     let pictures = crate::chromium_gpu::IMPORTED.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(not(windows))]
     let (imported, pictures) = (Value::Null, Value::Null);
-    json!({
+    let mut state = json!({
         "ready": ui.workspace_topology_ready && ui.pane.is_some_and(|id| ui.frames.contains_key(&id)),
+        "server": ui.session_group(),
+        "world_loading": ui.loading_world.is_some(),
         "workspace": ui.workspace,
         "world": ui.world.path(),
         "tab": ui.tab,
@@ -422,7 +523,13 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
         "framing": format!("{:?}", ui.framing),
         "navigation": format!("{:?}", ui.navigation),
         "zoom": ui.painted_navigation_zoom,
-        "view": ui.painted_tab.map(|(tab, (scale, x, y))| json!({ "tab": tab, "scale": scale, "x": x, "y": y })),
+        "indicators": ui.painted_indicators,
+        "view": ui.painted_tab.map(|(tab, (scale, x, y))| json!({ "tab": tab, "scale": scale, "x": x, "y": y }))
+            .or_else(|| {
+                ui.empty_slot?;
+                let (scale, x, y) = ui.sheet_projection(win, ui.canvas_area()?);
+                Some(json!({ "tab": null, "scale": scale, "x": x, "y": y }))
+            }),
         "area": ui.painted_area,
         "wall": wall,
         "camera": ui.preview.as_ref().and_then(|preview| preview.borrow().test_camera())
@@ -450,7 +557,12 @@ fn state(ui: &mut Desktop, win: &Window, servers: Value) -> Value {
         "imported": imported, // The last shared Chromium picture's number and size, by pane.
         "scale": win.scale_factor(),
         "size": [win.viewport_size().width.as_f32(), win.viewport_size().height.as_f32()],
-    })
+    });
+    let scenery = &ui.world_settings.scenery;
+    state["no_focus_skip"] = json!(ui.launch_options.no_focus_skip);
+    state["tab_effect"] = json!(ui.tab_effect.name());
+    state["scenery_scales"] = json!(ui.launch_options.scales(scenery.render_scale, scenery.motion_render_scale));
+    state
 }
 
 fn modifiers(event: &Value) -> Modifiers {
@@ -534,6 +646,7 @@ fn input(event: &Value, win: &mut Window, cx: &mut App) -> Result<()> {
         return Ok(());
     }
     let sent = match event["type"].as_str().unwrap_or_default() {
+        "exit" => PlatformInput::MouseExited(MouseExitEvent { position: at()?, pressed_button: button(event)?, modifiers }),
         "move" => PlatformInput::MouseMove(MouseMoveEvent { position: at()?, pressed_button: button(event)?, modifiers }),
         "down" => PlatformInput::MouseDown(MouseDownEvent {
             position: at()?, button: button(event)?.context("down needs a button")?, click_count: clicks, modifiers, ..Default::default()
@@ -544,9 +657,10 @@ fn input(event: &Value, win: &mut Window, cx: &mut App) -> Result<()> {
         "scroll" => {
             let (x, y) = (number(event, "dx")?, number(event, "dy")?);
             let delta = if event["lines"] == true { ScrollDelta::Lines(point(x, y)) } else { ScrollDelta::Pixels(point(px(x), px(y))) };
-            PlatformInput::Scroll(ScrollEvent { position: at()?, delta, modifiers, touch_phase: phase(event)?, ..Default::default() })
+            let source = if event["page"] == true { ScrollSource::PageWheel } else { ScrollSource::Pointer };
+            PlatformInput::Scroll(ScrollEvent { position: at()?, delta, modifiers, touch_phase: phase(event)?, source })
         }
-        "pinch" => PlatformInput::Pinch(PinchEvent { position: at()?, delta: number(event, "delta")?, modifiers, phase: phase(event)? }),
+        "pinch" => PlatformInput::Pinch(PinchEvent { #[cfg(target_os = "windows")] travel: [0.; 2], position: at()?, delta: number(event, "delta")?, modifiers, phase: phase(event)? }),
         // Files dragged in from another app: "enter" with paths, "over", "drop", "leave".
         "files" => PlatformInput::FileDrop(match event["phase"].as_str() {
             Some("enter") => FileDropEvent::Entered {
@@ -575,6 +689,11 @@ fn input(event: &Value, win: &mut Window, cx: &mut App) -> Result<()> {
         }
         other => bail!("no input named {other:?}"),
     };
-    win.dispatch_event(sent, cx);
+    // Most cases send logical GPUI buttons, including Ctrl-left on links.
+    if event["macos_control_click"] == true {
+        win.dispatch_test_input(sent, cx);
+    } else {
+        win.dispatch_event(sent, cx);
+    }
     Ok(())
 }

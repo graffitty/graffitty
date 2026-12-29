@@ -91,7 +91,7 @@ def open_apart(p):
     while place() + 48 > y + h:
         before = place()
         p.swipe((x + 40, y + h - 60), (x + 40, y + h - 220))
-        p.wait(lambda: place() < before - 50, "The form scrolls", quiet=True)
+        p.wait(lambda: place() < before - 50 or place() + 48 <= y + h, "The form scrolls", quiet=True)  # Less is left near its end.
         last = [None]
         def still():
             last.append(place())

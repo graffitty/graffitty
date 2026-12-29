@@ -96,7 +96,7 @@ pub(super) fn is_disconnect(error: &anyhow::Error) -> bool {
 
 impl Messages {
     /// Every recorded message, for test scripts: an unexpected one fails a run.
-    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
     pub(super) fn test_entries(&self) -> Vec<serde_json::Value> {
         self.entries
             .iter()
@@ -326,6 +326,10 @@ impl Desktop {
     /// Selects all visible messages in the Messages panel.
     pub(super) fn select_all_messages(&mut self, cx: &mut Context<Self>) {
         let text = self.messages_panel_text();
+        #[cfg(target_os = "android")]
+        if let Some(kind) = self.native_reader(crate::selectable::TextView::Messages) {
+            return crate::selectable::android::action(kind, false, &text);
+        }
         self.messages.view.select_all(&text);
         cx.notify();
     }

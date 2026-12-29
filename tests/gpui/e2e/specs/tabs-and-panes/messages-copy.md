@@ -5,3 +5,7 @@ On iPad, open enough text to scroll in Messages, Open log, and About. With a fin
 Hold a word in each iPad viewer, extend to an adjacent word, lift and tap Copy. Paste into a separate field and verify the selected Unicode text. Drag immediately on the same text and verify it scrolls.
 
 Repeat on a message body embedded in a scrolling history. Extend the held selection across lines and check that the list stays in place. A drag begun before the hold should move the list and leave the text unselected.
+
+After a double-click, press within 400 ms and six points to select the whole
+line. Drag on the fourth press and confirm that only the dragged characters
+are copied.

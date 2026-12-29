@@ -674,7 +674,7 @@ mod fit_tests {
             }
             now += dt;
             zoom.advance(Some(1), Some(2), &settings, now);
-            let (_, factor) = zoom.visual(2, pane_rect, Some(area), zoom_amount);
+            let factor = zoom.visual(2, pane_rect, Some(area), zoom_amount).scale;
             let scale = intentional_zoom * factor;
             max_scale = max_scale.max(scale);
             end_scale = scale;

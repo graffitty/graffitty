@@ -211,7 +211,14 @@ fn register_view_controller_class() -> &'static AnyClass {
             }
         }
 
+        extern "C" fn fills_screen(_: *mut AnyObject, _: Sel) -> objc2::runtime::Bool {
+            objc2::runtime::Bool::new(FILLS_SCREEN.load(std::sync::atomic::Ordering::Relaxed))
+        }
+
         unsafe {
+            for hidden in [sel!(prefersStatusBarHidden), sel!(prefersHomeIndicatorAutoHidden)] {
+                decl.add_method(hidden, fills_screen as extern "C" fn(*mut AnyObject, Sel) -> objc2::runtime::Bool);
+            }
             decl.add_method(
                 sel!(preferredStatusBarStyle),
                 preferred_status_bar_style as extern "C" fn(*mut AnyObject, Sel) -> isize,
@@ -921,6 +928,9 @@ pub(crate) struct IosWindow {
     /// Points between `view`'s bottom edge and the screen bottom (the
     /// container's bottom safe inset); a docked keyboard covers these first.
     bottom_gap: Cell<f32>,
+    /// The width the camera takes from the right end of the view's top bar
+    /// (iPhone Duo, folded).
+    camera: Cell<f32>,
     /// The hidden text input view for keyboard input
     text_input_view: *mut AnyObject,
     /// Full-screen logical bounds (before keyboard inset).
@@ -1360,6 +1370,7 @@ impl IosWindow {
                 view,
                 container,
                 bottom_gap: Cell::new(0.0),
+                camera: Cell::new(0.0),
                 text_input_view,
                 bounds: Cell::new(screen_bounds),
                 keyboard_height: Cell::new(crate::keyboard_height()),
@@ -2018,6 +2029,10 @@ impl IosWindow {
         let (top, bottom, left, right) = self.safe_area_insets();
         // content_size already excludes the docked keyboard; its top is inside the bottom safe area.
         let bottom = (bottom - self.keyboard_overlap.get()).max(0.);
+        if self.camera.get() > 0. || FILLS_SCREEN.load(std::sync::atomic::Ordering::Relaxed) {
+            // The layout already keeps clear of what the system covers.
+            return gpui::WindowInsets { camera: px(self.camera.get()), ..Default::default() };
+        }
         gpui::WindowInsets {
             safe_area: gpui::Edges { top: px(top), bottom: px(bottom), left: px(left), right: px(right) },
             ..Default::default()
@@ -2897,13 +2912,37 @@ impl IosWindow {
         unsafe {
             let bounds: ObjcCGRect = msg_send![self.container, bounds];
             let insets: UIEdgeInsets = msg_send![self.container, safeAreaInsets];
-            let frame = safe_frame(bounds, insets);
+            self.fill_screen_beside_clock(insets);
+            let (frame, camera) = if FILLS_SCREEN.load(std::sync::atomic::Ordering::Relaxed) {
+                full_screen_frame(bounds, camera_frame(self.container, bounds))
+            } else {
+                (safe_frame(bounds, insets), 0.0)
+            };
+            if (self.camera.replace(camera as f32) - camera as f32).abs() >= 0.5 {
+                self.schedule_resize();
+            }
             let _: () = msg_send![self.view, setFrame: frame];
             let gap = (bounds.y + bounds.height.max(0.0)) - (frame.y + frame.height);
             let gap = if gap.is_finite() { gap.max(0.0) as f32 } else { 0.0 };
             if (self.bottom_gap.replace(gap) - gap).abs() >= 0.5 {
                 // The keyboard's overlap with the view changed with the gap.
                 self.schedule_resize();
+            }
+        }
+    }
+
+    /// iPhone Duo puts its clock in a column beside the app, over the full
+    /// height. Hide the clock there, so that the app gets the width.
+    fn fill_screen_beside_clock(&self, insets: UIEdgeInsets) {
+        use std::sync::atomic::Ordering::Relaxed;
+        unsafe {
+            let responds: bool = msg_send![self.container, respondsToSelector: sel!(reservedRegionsOfKind:)];
+            if !responds || !has_side_column(insets) || FILLS_SCREEN.swap(true, Relaxed) {
+                return;
+            }
+            for window in super::ffi::windows() {
+                let _: () = msg_send![window.view_controller, setNeedsStatusBarAppearanceUpdate];
+                let _: () = msg_send![window.view_controller, setNeedsUpdateOfHomeIndicatorAutoHidden];
             }
         }
     }
@@ -3778,6 +3817,45 @@ fn safe_frame(bounds: ObjcCGRect, insets: UIEdgeInsets) -> ObjcCGRect {
     ObjcCGRect::new(bounds.x + left, bounds.y + top, width - left - right, height - top - bottom)
 }
 
+/// Whether iOS keeps a column on one side for the clock and the app's bars:
+/// iPhone Duo insets only that side, a phone on its side both.
+fn has_side_column(insets: UIEdgeInsets) -> bool {
+    insets.right - insets.left.max(0.0) >= 40.0
+}
+
+/// Set for the process once a window shows such a column: every window then
+/// hides the clock and the home indicator, and fills the screen.
+static FILLS_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A top bar of this height (the tab bar) ends beside the camera.
+const TOP_BAR: f64 = 42.0;
+
+/// The whole screen, down to a small margin for its round corners. A `camera`
+/// in the top right corner lowers the top just enough that a top bar beside
+/// it clears it. Returns the frame and the width the bar gives up.
+fn full_screen_frame(bounds: ObjcCGRect, camera: Option<ObjcCGRect>) -> (ObjcCGRect, f64) {
+    const MARGIN: f64 = 8.0;
+    let (top, beside) = camera.map_or((0.0, 0.0), |c| {
+        ((c.y + c.height + MARGIN / 2.0 - TOP_BAR).max(0.0), (bounds.width - c.x + MARGIN).max(0.0))
+    });
+    (safe_frame(bounds, UIEdgeInsets { top, left: 0.0, bottom: MARGIN, right: 0.0 }), beside)
+}
+
+/// The camera in the top right corner of `view`, if the screen has one there.
+/// The regions also list the clock's column, which touches the top edge.
+unsafe fn camera_frame(view: *mut AnyObject, bounds: ObjcCGRect) -> Option<ObjcCGRect> {
+    unsafe {
+        let kind: *mut AnyObject = msg_send![class!(UIViewReservedRegionKind), occlusionRegionKind];
+        let regions: *mut AnyObject = msg_send![view, reservedRegionsOfKind: kind];
+        let count: usize = msg_send![regions, count];
+        (0..count).find_map(|index| {
+            let region: *mut AnyObject = msg_send![regions, objectAtIndex: index];
+            let frame: ObjcCGRect = msg_send![region, frame];
+            (frame.y > 0.0 && frame.y < 100.0 && frame.x > bounds.width / 2.0).then_some(frame)
+        })
+    }
+}
+
 /// GPUI's usable height: the view's height minus the part of a docked
 /// keyboard (`keyboard` points tall, measured from the screen bottom) that
 /// reaches above the view's bottom edge, `bottom_gap` points above the screen
@@ -4136,6 +4214,25 @@ mod tests {
 
     fn rect(r: ObjcCGRect) -> [f64; 4] {
         [r.x, r.y, r.width, r.height]
+    }
+
+    #[test]
+    fn only_an_inset_on_one_side_is_a_column_for_the_clock() {
+        assert!(super::has_side_column(insets(0.0, 0.0, 34.0, 84.0)));
+        assert!(!super::has_side_column(insets(0.0, 59.0, 21.0, 59.0)));
+        assert!(!super::has_side_column(insets(59.0, 0.0, 34.0, 0.0)));
+    }
+
+    #[test]
+    fn the_screen_is_filled_beside_and_below_the_camera() {
+        // iPhone Duo, folded: a 37 pt camera in the corner. The 42 pt bar ends beside it.
+        let camera = ObjcCGRect::new(400.0, 29.0, 37.0, 37.0);
+        let (frame, beside) = super::full_screen_frame(ObjcCGRect::new(0.0, 0.0, 466.0, 678.0), Some(camera));
+        assert_eq!(rect(frame), [0.0, 28.0, 466.0, 642.0]);
+        assert!(frame.y + super::TOP_BAR > 66.0 && beside == 74.0);
+        // Open: no camera.
+        let (frame, beside) = super::full_screen_frame(ObjcCGRect::new(0.0, 0.0, 951.0, 669.0), None);
+        assert_eq!((rect(frame), beside), ([0.0, 0.0, 951.0, 661.0], 0.0));
     }
 
     #[test]

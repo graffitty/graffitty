@@ -31,6 +31,12 @@ pub fn clamp_zoom(zoom: f32) -> f32 {
     zoom.clamp(MIN_ZOOM, MAX_ZOOM)
 }
 
+/// Focus can move the sheet any distance. Only the magnet's entry zoom
+/// matters when the target pane fits inside Main View.
+pub fn near_main_zoom(zoom: f32, main_zoom: f32) -> bool {
+    (zoom - main_zoom).abs() <= DETENT_ZOOM_BAND[0]
+}
+
 /// Magnetic detent around Main View (`WorkspaceView._magnetize_navigation`).
 ///
 /// A pan, pinch, or landing wheel notch near Main View snaps onto Main while
@@ -75,9 +81,13 @@ impl MainDetent {
         viewport: Vec2,
     ) -> bool {
         let band = usize::from(self.held);
-        let zoom_range = DETENT_ZOOM_BAND[band];
+        let zoom_matches = if self.held {
+            (zoom - main_zoom).abs() <= DETENT_ZOOM_BAND[1]
+        } else {
+            near_main_zoom(zoom, main_zoom)
+        };
         let position_range = viewport.min_element().max(0.0) * DETENT_POSITION_BAND[band];
-        if (zoom - main_zoom).abs() > zoom_range || center.distance(main_center) > position_range {
+        if !zoom_matches || center.distance(main_center) > position_range {
             self.held = false;
             return false;
         }
@@ -508,6 +518,16 @@ mod tests {
         assert!(changes_zoom(1.01));
         assert!(!zoomed_out(1.9, 2.));
         assert!(zoomed_out(1.899, 2.));
+    }
+
+    #[test]
+    fn focus_uses_the_entry_band_even_for_non_unit_main_fits() {
+        for main in [0.72, 1., 1.5] {
+            for sign in [-1., 1.] {
+                assert!(near_main_zoom(main + sign * 0.049, main));
+                assert!(!near_main_zoom(main + sign * 0.051, main));
+            }
+        }
     }
 
     #[test]

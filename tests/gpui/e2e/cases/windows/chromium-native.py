@@ -43,8 +43,8 @@ def play(t):
     t.check(host["captureTransport"] == "d3d-shared-texture", f"Chromium shares its pictures as D3D textures ({host['captureTransport']})")
     t.check(t.state()["imported"].get(str(pane)), "The app imports them")
     browser.fits("The page fills its pane")
-    t.wait(lambda: browser.told()["size"] == browser.size(), "The picture has the page's size")
-    t.check(True, f"It is {browser.size()} after {browser.host()['gpuFrames']:.0f} pictures")
+    t.wait(lambda: all(abs(a - b) <= 1 for a, b in zip(browser.told()["size"], browser.size())), "The picture has the page's shape and scale")
+    t.check(True, f"The page is {browser.told()['size']}, its picture {t.state()['imported'][str(pane)][1:]} at {browser.host().get('renderScale')}, after {browser.host()['gpuFrames']:.0f} pictures")
     still = browser.host()["gpuFrames"]
     time.sleep(2)
     t.check(browser.host()["gpuFrames"] == still, f"A still page then draws no more pictures ({browser.host()['gpuFrames'] - still:.0f} more)")

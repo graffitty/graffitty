@@ -1098,7 +1098,8 @@ struct DofUniforms {
 @group(0) @binding(0) var<uniform> dof_u: DofUniforms;
 @group(0) @binding(1) var dof_src_tex: texture_2d<f32>;
 @group(0) @binding(2) var dof_smp: sampler;
-@group(0) @binding(3) var dof_depth_tex: texture_depth_2d;
+// Depth read as plain numbers: OpenGL cannot load from `texture_depth_2d`.
+@group(0) @binding(3) var dof_depth_tex: texture_2d<f32>;
 
 fn linearize_depth(z: f32) -> f32 {
     let n = dof_u.lens.z;
@@ -1110,7 +1111,7 @@ fn sample_linear_depth(uv: vec2<f32>) -> f32 {
     let dims = textureDimensions(dof_depth_tex);
     let max_coord = vec2<i32>(max(i32(dims.x) - 1, 0), max(i32(dims.y) - 1, 0));
     let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0, 0), max_coord);
-    return linearize_depth(textureLoad(dof_depth_tex, coord, 0));
+    return linearize_depth(textureLoad(dof_depth_tex, coord, 0).r);
 }
 
 fn coc_px(linear_depth: f32) -> f32 {
@@ -1505,7 +1506,7 @@ impl LandscapePost {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -1752,6 +1753,32 @@ impl LandscapePost {
             params,
         );
         queue.submit([encoder.finish()]);
+    }
+
+    /// Replay the lens pass while the raw scene and all grading inputs are unchanged.
+    /// Only a previous graded draw with depth of field leaves this image resident.
+    pub fn redraw_dof(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        depth: Option<&wgpu::TextureView>,
+        dst: &wgpu::Texture,
+        dof: DofParams,
+    ) -> bool {
+        let dof = dof.sanitized();
+        let size = [dst.width(), dst.height()];
+        let Some(graded) = &self.dof_scratch else { return false };
+        if !dof.is_active() || dst.format() != self.target_format || [graded.width, graded.height] != size {
+            return false;
+        }
+        let src = graded.view.clone();
+        let dst = dst.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("world post lens"),
+        });
+        self.encode_dof_pass(device, queue, &mut encoder, &src, self.target_format, size, depth, &dst, dof);
+        queue.submit([encoder.finish()]);
+        true
     }
 
     /// Snapshots `target` (requires `COPY_SRC | RENDER_ATTACHMENT`) and writes
@@ -2902,6 +2929,46 @@ mod tests {
         assert!(LandscapePostParams::from_json(&serde_json::json!({"glow": {"intensity": 99.0}})).is_err());
         assert!(LandscapePostParams::from_json(&serde_json::json!({"grading": {"tonemap": "sepia"}})).is_err());
         assert!(LandscapePostParams::from_json(&serde_json::json!({"preset": "none", "glow": {"enabled": true}})).is_err());
+    }
+
+    #[test]
+    fn headless_gpu_retained_grade_matches_full_bistro_draw_at_each_focus() {
+        let Some((device, queue)) = gles_limited_device() else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let format = TextureFormat::Rgba8Unorm;
+        let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            let x = i as u32 % SIZE;
+            let y = i as u32 / SIZE;
+            pixel.copy_from_slice(if (x + 3 * y) % 13 == 0 { &[255, 250, 220, 255] } else { &[28, 59, 93, 255] });
+        }
+        let texture = || make_rgba8_texture(&device, &queue, format, &pixels);
+        let (src, actual, expected) = (texture(), texture(), texture());
+        let mut post = LandscapePost::new(&device, format);
+        let mut reference = LandscapePost::new(&device, format);
+        let mut params = LandscapePostParams::bistro_ldr();
+        let still = params.dof;
+        post.draw(&device, &queue, &src, &actual, &params);
+        let sharp = read_rgba(&device, &queue, &actual);
+        for (index, radius) in [3., 8., 1.5, 12.].into_iter().enumerate() {
+            params.dof = DofParams {
+                enabled: true, focus_distance: 4., blur_radius: radius, near: 0.05, far: 200.,
+            };
+            let hit = post.redraw_dof(&device, &queue, None, &actual, params.dof);
+            assert_eq!(hit, index != 0);
+            if !hit {
+                post.draw(&device, &queue, &src, &actual, &params);
+            }
+            reference.draw(&device, &queue, &src, &expected, &params);
+            let result = read_rgba(&device, &queue, &actual);
+            assert_eq!(result, read_rgba(&device, &queue, &expected));
+            assert_ne!(result, sharp);
+        }
+        assert!(!post.redraw_dof(&device, &queue, None, &actual, still));
+        post.release_intermediates();
+        assert!(!post.redraw_dof(&device, &queue, None, &actual, params.dof));
     }
 
     #[test]

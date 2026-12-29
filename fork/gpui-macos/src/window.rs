@@ -6,10 +6,11 @@ use crate::{
 };
 use anyhow::Result;
 use block2::RcBlock;
+use crate::control_click::{ControlClick, map_control_click};
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
     SharedString, Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance,
@@ -700,6 +701,7 @@ struct MacWindowState {
     external_files_dragged: bool,
     // Whether the next left-mouse click is also the focusing click.
     first_mouse: bool,
+    control_click: ControlClick,
     // When true, the whole content view is reported as app-owned titlebar content via
     // `_opaqueRectForWindowMoveWhenInTitlebar`, so AppKit does not drag the window from
     // the titlebar or delay titlebar clicks (a delay first observed on macOS 27). Such
@@ -1255,6 +1257,7 @@ impl MacWindow {
                 do_command_handled: None,
                 external_files_dragged: false,
                 first_mouse: false,
+                control_click: ControlClick::default(),
                 app_owns_titlebar_drag,
                 fullscreen_restore_bounds: Bounds::default(),
                 is_exiting_fullscreen: false,
@@ -1837,6 +1840,15 @@ impl PlatformWindow for MacWindow {
             .native_window()
             .mouseLocationOutsideOfEventStream();
         convert_mouse_position(position, self.content_size().height)
+    }
+
+    #[cfg(feature = "e2e")]
+    fn map_test_pointer(&self, event: &mut PlatformInput) {
+        map_control_click(&mut self.0.lock().control_click, event);
+    }
+
+    fn is_control_click(&self) -> bool {
+        self.0.lock().control_click.mapped_press
     }
 
     fn modifiers(&self) -> Modifiers {
@@ -3081,63 +3093,12 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             lock.cursor_visible.store(true, Ordering::Relaxed);
         }
 
-        match &mut event {
-            PlatformInput::MouseDown(
-                event @ MouseDownEvent {
-                    button: MouseButton::Left,
-                    modifiers: Modifiers { control: true, .. },
-                    ..
-                },
-            ) => {
-                // On mac, a ctrl-left click should be handled as a right click.
-                *event = MouseDownEvent {
-                    button: MouseButton::Right,
-                    modifiers: Modifiers {
-                        control: false,
-                        ..event.modifiers
-                    },
-                    click_count: 1,
-                    ..*event
-                };
-            }
-
-            // Handles focusing click.
-            PlatformInput::MouseDown(
-                event @ MouseDownEvent {
-                    button: MouseButton::Left,
-                    ..
-                },
-            ) if (lock.first_mouse) => {
-                *event = MouseDownEvent {
-                    first_mouse: true,
-                    ..*event
-                };
-                lock.first_mouse = false;
-            }
-
-            // Because we map a ctrl-left_down to a right_down -> right_up let's ignore
-            // the ctrl-left_up to avoid having a mismatch in button down/up events if the
-            // user is still holding ctrl when releasing the left mouse button
-            PlatformInput::MouseUp(
-                event @ MouseUpEvent {
-                    button: MouseButton::Left,
-                    modifiers: Modifiers { control: true, .. },
-                    ..
-                },
-            ) => {
-                *event = MouseUpEvent {
-                    button: MouseButton::Right,
-                    modifiers: Modifiers {
-                        control: false,
-                        ..event.modifiers
-                    },
-                    click_count: 1,
-                    ..*event
-                };
-            }
-
-            _ => {}
-        };
+        if let PlatformInput::MouseDown(down) = &mut event
+            && down.button == MouseButton::Left && !down.modifiers.control && lock.first_mouse
+        {
+            down.first_mouse = true;
+            lock.first_mouse = false;
+        }
 
         match &event {
             PlatformInput::MouseDown(_) => {
@@ -3217,6 +3178,11 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
             _ => {}
         }
 
+        // Replay tracks the physical button. Map only as we dispatch.
+        if let Some(lost) = &mut lost {
+            map_control_click(&mut lock.control_click, lost);
+        }
+        map_control_click(&mut lock.control_click, &mut event);
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
             if let Some(lost) = lost {
@@ -4212,7 +4178,7 @@ async fn synthetic_drag(
         }
         // Native menu tracking, another view or the system can consume mouse-up,
         // leaving stale drag events replaying. Check the physical button state.
-        let input = match replay_step(event.pressed_button, pressed_mouse_buttons(), &mut released_ticks) {
+        let mut input = match replay_step(event.pressed_button, pressed_mouse_buttons(), &mut released_ticks) {
             ReplayStep::Wait => continue,
             ReplayStep::Move => {
                 event.position = pointer_in_window(&lock);
@@ -4227,6 +4193,7 @@ async fn synthetic_drag(
                 PlatformInput::MouseUp(lost_release(pointer_in_window(&lock), event.modifiers))
             }
         };
+        map_control_click(&mut lock.control_click, &mut input);
         let released = matches!(input, PlatformInput::MouseUp(_));
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);

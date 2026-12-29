@@ -192,6 +192,11 @@ static void pollServerControl() {
                 }
             }
             else if ([method isEqual:@"Graffitty.capture"]) view().captureEnabled = [params[@"enabled"] boolValue];
+            else if ([method isEqual:@"Graffitty.redraw"]) {
+                // The next tick restores the exact scale, or none.
+                if (view().active && !view().nativePresented && !windowFor(view().active).visible)
+                    sendOverride(view().active, overrideParams(view(), [params[@"nudge"] doubleValue]), view().renderScale);
+            }
             else if ([method isEqual:@"Graffitty.resize"]) {
                 view().cssWidth = std::clamp([params[@"width"] intValue], 64, 4096);
                 view().cssHeight = std::clamp([params[@"height"] intValue], 64, 4096);

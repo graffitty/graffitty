@@ -11,6 +11,9 @@
 //!
 //! The hold reads raw contacts beside GPUI's touch recognizer, which still
 //! taps and scrolls; a hold takes the finger from it (`Window::cancel_touch`).
+#[cfg(target_os = "android")]
+pub(crate) mod android;
+
 use super::*;
 use graffitty_terminal_core::text_words::{self, Position};
 use std::time::{Duration, Instant};
@@ -92,7 +95,10 @@ pub(crate) enum Contact {
 
 #[derive(Default)]
 pub(crate) struct Selectable {
+    #[cfg(target_os = "android")]
+    reader_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     selection: Option<TextSelection>,
+    line_click: text_words::LineClick,
     hold: Option<Hold>,
     handle: Option<(u64, Position, Point<Pixels>)>,
     /// Where a mouse drag rests past the list's top or bottom edge.
@@ -126,6 +132,7 @@ pub(super) struct Recent {
 impl Selectable {
     pub(crate) fn clear(&mut self) {
         self.cancel_contacts();
+        self.line_click = Default::default();
         self.selection = None;
     }
 
@@ -148,12 +155,19 @@ impl Selectable {
         self.word_boundaries = boundaries.map(Rc::from);
     }
 
+    pub(crate) fn mouse_press(&mut self, text: &str, index: usize, event: &MouseDownEvent) {
+        let p = event.position;
+        let double = event.click_count == 2;
+        let line = self.line_click.press(double, [p.x.into(), p.y.into()], Instant::now());
+        self.press(text, index, if line { 3 } else if double { 2 } else { 1 });
+    }
+
     /// Starts a selection at byte `index` of `text`.
     pub(crate) fn press(&mut self, text: &str, index: usize, clicks: usize) {
         let unit = match clicks {
-            0 | 1 => Unit::Character,
             2 => Unit::Word,
-            _ => Unit::Line,
+            3 => Unit::Line,
+            _ => Unit::Character,
         };
         let boundaries = self.word_boundaries.as_deref().unwrap_or(text_words::DEFAULT_WORD_BOUNDARIES);
         let anchor = span(text, position(text, index), unit, boundaries);
@@ -179,6 +193,19 @@ impl Selectable {
         if at != fixed && let Some(selection) = &mut self.selection {
             selection.span = (fixed.min(at), fixed.max(at));
         }
+    }
+
+    /// Extend a held selection with the latest layout, scrolling its own
+    /// viewport while the pointer rests beyond either edge.
+    pub(crate) fn drag_frame(&mut self, handle: &gpui::ScrollHandle, at: Point<Pixels>, text: &str, index: usize) -> bool {
+        if !self.drag(text, index) { return false; }
+        let bounds = handle.bounds();
+        let past = overshoot(f32::from(at.y), f32::from(bounds.top()), f32::from(bounds.bottom()));
+        let offset = handle.offset();
+        let y = (offset.y - px(past * EDGE_SCROLL)).clamp(-handle.max_offset().y, px(0.));
+        if offset.y == y { return false; }
+        handle.set_offset(gpui::point(offset.x, y));
+        true
     }
 
     /// A mouse drag extends a pressed selection.
@@ -501,6 +528,13 @@ impl Desktop {
         self.selectable(view).expect("owned")
     }
 
+    /// The keyboard is on read-only message or notification text.
+    #[cfg(target_os = "macos")]
+    pub(super) fn reading_messages(&self, window: &Window) -> bool {
+        self.message_focus.is_focused(window)
+            || self.messages.recent.focus.as_ref().is_some_and(|focus| focus.is_focused(window))
+    }
+
     fn text_focus(&self, view: TextView) -> Option<FocusHandle> {
         match view {
             TextView::Messages => Some(self.message_focus.clone()),
@@ -559,6 +593,24 @@ impl Desktop {
         .detach();
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn native_reader(&self, view: TextView) -> Option<&'static str> {
+        let bounds = self.selectable_ref(view)?.reader_bounds.get();
+        if self.touch.menu_over(bounds) || self.notice_over(bounds)
+            || self.popup_menus.borrow().covers_native_field(self.host_window.window_id())
+            || self.editor.is_some() || self.palette.open || self.pending_close.is_some()
+        {
+            return None;
+        }
+        match view {
+            TextView::Dialog => Some("dialog"),
+            TextView::Messages if !self.dialog_over_input() && self.menu_items().is_none()
+                && !self.history_open() && !self.tab_menu.open
+                && !self.mod_popup_over(bounds) => Some("messages"),
+            _ => None,
+        }
+    }
+
     /// `text` as a SelectableText with its Copy / Select All menu: the caller
     /// sizes and scrolls the returned element.
     pub(super) fn selectable_text(&self, view: TextView, id: impl Into<ElementId>, text: String, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -607,6 +659,10 @@ impl Desktop {
             (TextView::Notice(_), _) => "notification-history".into(),
             (TextView::Delivery(_), _) => "graph-history-rows".into(),
         };
+        #[cfg(target_os = "android")]
+        let native = self.native_reader(view).map(|kind| {
+            android::reader(kind, typed.to_string(), key.as_str() == "graffitty-log")
+        });
         let key_moved = key.clone();
         let touch_list = self.lists.get(&key, false);
         let owner = cx.weak_entity();
@@ -644,14 +700,14 @@ impl Desktop {
         )
         .absolute()
         .inset_0();
-        div()
+        let container = div()
             .id(id)
             .when_some(self.text_focus(view), |text, focus| text.track_focus(&focus))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, win, cx| {
                 // A touch arrives here as a tap or double tap (click count).
                 ui.messages.menu = None;
-                ui.own_selectable(view, cx).press(&down, index_down(e.position), e.click_count);
+                ui.own_selectable(view, cx).mouse_press(&down, index_down(e.position), e);
                 if let Some(focus) = ui.text_focus(view) {
                     win.focus(&focus, cx);
                 }
@@ -716,14 +772,29 @@ impl Desktop {
                     match shortcut {
                         TextShortcut::Copy => ui.copy_selectable(view, &typed, cx),
                         TextShortcut::SelectAll => {
+                            #[cfg(target_os = "android")]
+                            if let Some(kind) = ui.native_reader(view) {
+                                android::action(kind, false, &typed);
+                                cx.stop_propagation();
+                                return;
+                            }
                             ui.own_selectable(view, cx).select_all(&typed);
                             cx.notify();
                         }
                     }
                 }
                 cx.stop_propagation();
-            }))
-            .child(
+            }));
+        #[cfg(target_os = "android")]
+        let container = container.when_some(self.selectable_ref(view), |container, model| {
+            let last = model.reader_bounds.clone();
+            container.child(canvas(|_, _, _| (), move |bounds, _, _, _| last.set(bounds)).absolute().inset_0())
+        });
+        #[cfg(target_os = "android")]
+        if let Some(native) = native {
+            return container.child(native);
+        }
+        container.child(
                 div()
                     .relative()
                     .child(styled)
@@ -846,6 +917,10 @@ impl Desktop {
 
     /// Copies `view`'s selected text, or all of `text` when nothing is selected.
     pub(super) fn copy_selectable(&self, view: TextView, text: &str, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        if let Some(kind) = self.native_reader(view) {
+            return android::action(kind, true, text);
+        }
         let copied = self.selectable_ref(view).map_or_else(|| text.to_owned(), |s| s.copy_text(text));
         if !copied.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(copied));

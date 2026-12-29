@@ -183,6 +183,8 @@ fn cancel_pending_tickets<T>(
 const OFFER_RETRY: Duration = Duration::from_secs(5);
 
 struct Stream {
+    #[cfg(target_os = "macos")]
+    waiter: Option<Arc<graffitty_chromium_video::surface::SurfaceWait>>,
     mail: Arc<Mutex<Mail>>,
     stop: Arc<AtomicBool>,
     frame: Option<(u64, FrameData)>,
@@ -194,9 +196,16 @@ struct Stream {
     confirm_retry_at: Option<Instant>,
 }
 
+impl Stream {
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &self.waiter { w.signal(); }
+    }
+}
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop();
     }
 }
 
@@ -332,6 +341,7 @@ impl Gpu {
                 self.unavailable.insert(id);
                 return Ok(());
             };
+            let waiter = graffitty_chromium_video::surface::SurfaceWait::new(receiver.port()).map(Arc::new);
             let endpoint = receiver.endpoint().to_owned();
             let stop = Arc::new(AtomicBool::new(false));
             let mail = Arc::new(Mutex::new(Mail::default()));
@@ -339,6 +349,7 @@ impl Gpu {
                 mail: mail.clone(),
                 stop: stop.clone(),
                 frame: None,
+                waiter: waiter.clone(),
                 painted: Default::default(),
                 active: false,
                 rejected: false,
@@ -383,7 +394,10 @@ impl Gpu {
                             Ok(true)
                         });
                         match result {
-                            Ok(false) => std::thread::sleep(Duration::from_millis(8)),
+                            Ok(false) => match &waiter {
+                                Some(w) => w.wait((!proved).then(|| Duration::from_secs(10).saturating_sub(started.elapsed()))),
+                                None => std::thread::sleep(Duration::from_millis(8)),
+                            },
                             Ok(true) => {
                                 let _ = wake.try_send(());
                             }
@@ -540,7 +554,7 @@ impl Gpu {
             if let Some((_, frame)) = &s.frame {
                 self.retired.push(frame.image.clone());
             }
-            s.stop.store(true, Ordering::Release);
+            s.stop();
         }
     }
 
@@ -581,7 +595,7 @@ impl Gpu {
             s.rejected = true;
             s.confirm_deadline = None;
             s.confirm_retry_at = None;
-            s.stop.store(true, Ordering::Release);
+            s.stop();
         }
     }
 
@@ -722,7 +736,7 @@ impl Gpu {
                 }
                 s.confirm_deadline = None;
                 s.confirm_retry_at = None;
-                s.stop.store(true, Ordering::Release);
+                s.stop();
                 changed |= is_subscribed;
                 let r = client.request_async(json!({"type":"chromium_gpu_reject","session":id}))?;
                 self.pending.push((r, id, PendingKind::Reject, Arc::downgrade(&s.stop)));
@@ -937,6 +951,8 @@ mod tests {
             mail: Arc::new(Mutex::new(Mail::default())),
             stop,
             frame: None,
+            #[cfg(target_os = "macos")]
+            waiter: None,
             #[cfg(target_os = "macos")]
             painted: Default::default(),
             active: true,

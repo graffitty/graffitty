@@ -215,12 +215,12 @@ class GpuiMobileBuildTests(unittest.TestCase):
                     patch.object(mobile, "localize_permissions"), \
                     patch.object(mobile, "ios_artwork"), \
                     patch.object(mobile, "target_dir", return_value=target_root), \
-                    patch.object(mobile, "ios_app", side_effect=lambda dev: device_app_dir if dev else app_dir):
-                mobile.ios(SimpleNamespace(device=False, release=False))
+                    patch.object(mobile, "ios_app", side_effect=lambda dev, e2e=False: device_app_dir if dev else app_dir):
+                mobile.ios(SimpleNamespace(e2e=False, device=False, release=False))
                 self.assertEqual(signed_worlds, [False])
                 self.assertFalse((app_dir / "worlds").exists())
                 # Device builds stay unsigned and equally free of worlds.
-                mobile.ios(SimpleNamespace(device=True, release=True))
+                mobile.ios(SimpleNamespace(e2e=False, device=True, release=True))
                 self.assertFalse((device_app_dir / "worlds").exists())
                 privacy = plistlib.loads((device_app_dir / "PrivacyInfo.xcprivacy").read_bytes())
                 reasons = {item["NSPrivacyAccessedAPIType"]: item["NSPrivacyAccessedAPITypeReasons"]

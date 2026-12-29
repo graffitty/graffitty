@@ -58,6 +58,8 @@ pub(crate) struct TabStrip {
     pub(crate) window_drag: bool,
     /// The tab whose centred close is under the pointer: it replaces the caption.
     hovered_close: Option<u64>,
+    armed_close: Rc<std::cell::Cell<Option<u64>>>,
+    empty_press: Option<(u64, usize)>,
     /// An empty subtab slot being dragged (`(anchor_tab, slot)`): enters
     /// `SUBTAB` over another monitor-group window and is blocked elsewhere.
     pub(crate) empty_drag: Option<(u64, usize)>,
@@ -702,7 +704,7 @@ impl Desktop {
             } else {
                 (10., if reserved { 30. } else { 10. })
             };
-            let touch_target = self.touch.enabled.then(|| self.tab_touch_target(tab, shows_close, cx));
+            let touch_target = self.touch.enabled.then(|| self.tab_touch_target(tab, None, shows_close, cx));
             if away != Some(tab) {
                 labels.insert(tab, TabLabel { caption: caption.clone(), size: caption_size, margin: margin_left });
             }
@@ -772,7 +774,7 @@ impl Desktop {
                         if !was_selected {
                             let result = ui.select(Some(tab));
                             if let Some(member) = ui.monitor.clone() {
-                                member.sync_family_for_tab(tab, ui.state.subtabs.as_ref(), cx);
+                                member.sync_family_for_tab(tab, ui, cx);
                             }
                             ui.result(result, cx);
                             cx.notify();
@@ -861,9 +863,27 @@ impl Desktop {
                                     .active(|s| s.bg(gpui::white().opacity(PRESSED)).opacity(1.))
                                     .when_some(close_tip.clone(), |d, tip| d.tooltip(hint(tip)))
                                     .child(tab_menu::TabIcon::Close.element())
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                    .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, _, cx| {
+                                        ui.tab_strip.armed_close.set(Some(tab));
                                         cx.stop_propagation();
+                                    }))
+                                    .child({
+                                        let armed = self.tab_strip.armed_close.clone();
+                                        canvas(|_, _, _| (), move |bounds, _, window, _| {
+                                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, _| {
+                                                if phase == gpui::DispatchPhase::Capture && armed.get() == Some(tab)
+                                                    && (e.pressed_button != Some(MouseButton::Left) || !bounds.contains(&e.position))
+                                                {
+                                                    armed.set(None);
+                                                }
+                                            });
+                                        }).absolute().inset_0()
+                                    })
+                                    .on_click(cx.listener(move |ui, event, _, cx| {
+                                        cx.stop_propagation();
+                                        if matches!(event, ClickEvent::Mouse(_)) && ui.tab_strip.armed_close.take() != Some(tab) {
+                                            return;
+                                        }
                                         ui.close_tab_from_strip(tab, target_width, cx);
                                         cx.notify();
                                     })),
@@ -918,11 +938,12 @@ impl Desktop {
                             ClickEvent::Keyboard(_) => ui.tab == Some(tab),
                         };
                         if was_selected && ui.tab == Some(tab) {
+                            ui.prefix_trigger = None;
                             ui.prefix = !ui.prefix;
                         } else if ui.tab != Some(tab) && matches!(event, ClickEvent::Keyboard(_)) {
                             let result = ui.select(Some(tab));
                             if let Some(member) = ui.monitor.clone() {
-                                member.sync_family_for_tab(tab, ui.state.subtabs.as_ref(), cx);
+                                member.sync_family_for_tab(tab, ui, cx);
                             }
                             ui.result(result, cx);
                         }
@@ -985,9 +1006,19 @@ impl Desktop {
         );
         let compact = caption.as_ref() == ordinal && caption_width(&caption, caption_size, window) + 20. > width;
         let margin = if compact { 4. } else { 10. };
-        let tip = format!("{ordinal}  -");
-        let choose = cx.listener(move |ui, _: &ClickEvent, _, cx| {
-            if !ui.shows_empty_slot(anchor, slot) {
+        let mut tip = format!("{ordinal}  -");
+        if chosen && self.prefix {
+            tip.push('\n');
+            tip.push_str(&self.label("Prefix active · : or a number opens the command line · Esc to cancel"));
+        }
+        let touch = self.touch.enabled.then(|| self.tab_touch_target(anchor, Some(slot), false, cx));
+        let choose = cx.listener(move |ui, event: &ClickEvent, _, cx| {
+            let retap = ui.tab_strip.empty_press.take() == Some((anchor, slot)) || matches!(event, ClickEvent::Keyboard(_));
+            if retap && ui.shows_empty_slot(anchor, slot) {
+                ui.prefix_trigger = None;
+                ui.prefix = !ui.prefix;
+                cx.notify();
+            } else if !ui.shows_empty_slot(anchor, slot) {
                 ui.show_empty_slot(anchor, slot, cx);
             }
         });
@@ -1015,9 +1046,13 @@ impl Desktop {
                         .group_hover("empty-hover", |s| s.bg(gpui::white().opacity(0.07))),
                 )
             })
-            .child(title::tab_caption(caption.clone(), caption_size, rgb(if chosen { 0xffffff } else { 0xdfdfdf }).into(), window))
+            .child(title::tab_caption(caption.clone(), caption_size, rgb(if chosen && self.prefix { 0xffd078 } else if chosen { 0xffffff } else { 0xdfdfdf }).into(), window))
+            .children(touch)
             .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, _, cx| {
-                if !ui.touch.enabled { ui.show_empty_slot(anchor, slot, cx); }
+                if !ui.touch.enabled {
+                    ui.tab_strip.empty_press = ui.shows_empty_slot(anchor, slot).then_some((anchor, slot));
+                    if ui.tab_strip.empty_press.is_none() { ui.show_empty_slot(anchor, slot, cx); }
+                }
             }))
             // A tap or the keyboard; the mouse already chose it on the press.
             .on_click(choose)
@@ -1088,7 +1123,7 @@ impl Desktop {
             StripSlot::Tab(tab) => {
                 self.select(Some(tab))?;
                 if let Some(member) = self.monitor.clone() {
-                    member.sync_family_for_tab(tab, self.state.subtabs.as_ref(), cx);
+                    member.sync_family_for_tab(tab, self, cx);
                 }
             }
             StripSlot::Empty(anchor, slot) => self.show_empty_slot(anchor, slot, cx),
@@ -1182,7 +1217,15 @@ impl Desktop {
             width,
             self.tab_strip.incoming,
         );
-        Some((hint.index, self.pane_drag_title(&pane_id::address(pane))))
+        let key = pane_id::address(pane);
+        if self.monitor.is_some() && !pane_drag::window_drop::monitor_insertion(false, self.carries_whole_tab(&key), hint.hover_index) {
+            return None;
+        }
+        Some((hint.index, self.pane_drag_title(&key)))
+    }
+
+    pub(crate) fn local_pane_hint(&self, position: Point<Pixels>) -> ExternalDropHint {
+        self.strip_drop_hint(position, self.tab_strip.incoming)
     }
 
     /// TabStrip.incoming_placement for another window's drag at window-local
@@ -1235,7 +1278,7 @@ impl Desktop {
         self.place_tab_before(tab, before)?;
         self.select(Some(tab))?;
         if let Some(member) = self.monitor.clone() {
-            member.sync_family_for_tab(tab, self.state.subtabs.as_ref(), cx);
+            member.sync_family_for_tab(tab, self, cx);
         }
         self.reveal_tab = Some(tab);
         cx.notify();
@@ -2038,8 +2081,68 @@ fn shows_close(tab_width: f32, text_width: Option<f32>, touch: bool, selected: b
     }
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The desktops waiting for tab bar presses, by their window's view.
+    static BAR_PRESSES: std::cell::RefCell<Vec<(usize, async_channel::Sender<()>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+extern "C" fn gft_tab_bar_pressed(view: *mut std::ffi::c_void) {
+    BAR_PRESSES.with_borrow_mut(|desktops| {
+        desktops.retain(|(_, press)| !press.is_closed());
+        for (_, press) in desktops.iter().filter(|(owner, _)| *owner == view as usize) {
+            let _ = press.try_send(());
+        }
+    });
+}
+
+/// Types into the terminal after a press on the tab bar, as after a press on a
+/// pane. Menus, dialogs and text fields keep the keyboard.
+#[cfg(target_os = "macos")]
+pub(super) fn listen_for_bar_presses(window: &Window, cx: &mut Context<Desktop>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(RawWindowHandle::AppKit(view)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else {
+        return;
+    };
+    let (press, presses) = async_channel::unbounded();
+    let closing = press.clone();
+    BAR_PRESSES.with_borrow_mut(|desktops| desktops.push((view.ns_view.as_ptr() as usize, press)));
+    cx.on_release(move |_, _| { closing.close(); }).detach();
+    cx.spawn_in(window, async move |ui, cx| {
+        while presses.recv().await.is_ok() {
+            // Each desktop of the window listens; only the one shown acts.
+            let pressed = ui.update_in(cx, |ui, window, cx| {
+                if !ui.background_server && (window.focused(cx).is_none() || ui.reading_messages(window)) {
+                    ui.focus.focus(window, cx);
+                    cx.notify();
+                }
+            });
+            if pressed.is_err() { break; }
+        }
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tab_strip_press_respects_command_drag() {
+        unsafe extern "C" {
+            fn gft_tab_strip_activates(in_bar: bool, flags: usize) -> bool;
+        }
+        const COMMAND: usize = 1 << 20;
+        const SHIFT: usize = 1 << 17;
+        unsafe {
+            assert!(gft_tab_strip_activates(true, 0));
+            assert!(gft_tab_strip_activates(true, SHIFT));
+            assert!(!gft_tab_strip_activates(true, COMMAND | SHIFT));
+            assert!(!gft_tab_strip_activates(false, 0));
+        }
+    }
+
     #[test]
     fn a_compact_touch_tab_shows_close_only_when_selected_with_room() {
         use super::{TOUCH_CLOSE_ROOM, shows_close};

@@ -28,3 +28,7 @@ Allow the default context menu on the input. Right-click it and check that the G
 menu opens at the clicked point. Use actual keyboard navigation to select Chromium's
 Select All command and verify the input selection. A page handler that prevents the
 default menu must continue to suppress it.
+
+Hover over More before opening the menu. The tooltip must cover the top of the page and moving away must restore it. Inspect `session-hover` for the session
+and tab IDs, presentation mode and transport. The menu still toggles the
+session information line.

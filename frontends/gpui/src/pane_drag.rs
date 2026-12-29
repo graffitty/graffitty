@@ -254,6 +254,8 @@ pub struct Drag {
     edge_clock: Instant,
     /// Shift was held on the title: the pane leaves as a window wherever it drops.
     detach: bool,
+    /// A plain monitor drag over bare desktop has no local landing.
+    blocked: bool,
     /// Lifetime token shared weakly with cross-window `Hint`s; dropped as soon
     /// as this drag ends or is cancelled (even via `cancel_geometry` without `cx`).
     token: std::sync::Arc<()>,
@@ -287,7 +289,7 @@ fn header_moved(origin: Point<Pixels>, pos: Point<Pixels>, scale: f32) -> bool {
 }
 
 fn pane_window_target(outside: bool, shift_on_canvas: bool, touch: bool, monitor: bool) -> bool {
-    (outside || shift_on_canvas) && !touch && !monitor
+    !touch && (shift_on_canvas || outside && !monitor)
 }
 
 pub(super) fn rect_has_point(area: Rect, point: [f32; 2]) -> bool {
@@ -1465,6 +1467,7 @@ impl Desktop {
             edge: EdgePan::default(),
             edge_clock: Instant::now(),
             detach: false,
+            blocked: false,
         });
     }
 
@@ -1776,12 +1779,17 @@ impl Desktop {
         Ok(())
     }
 
-    fn track_tab_hover(&mut self, position: Point<Pixels>, win: &mut Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.geometry.as_mut() else { return };
-        if drag.moving_pane().is_none() { return }
-        let hit = self.tab_hit_bounds.borrow().iter()
-            .find(|(_, bounds)| bounds.contains(&position)).map(|(tab, _)| *tab)
-            .filter(|tab| Some(*tab) != self.tab);
+    fn track_tab_hover(&mut self, position: Point<Pixels>, outside: bool, win: &mut Window, cx: &mut Context<Self>) {
+        if !self.geometry.as_ref().is_some_and(|d| d.moving_pane().is_some() && !d.detach) { return; }
+        let hit = if outside {
+            window_drop::monitor_hover(position, win, self, cx)
+        } else if self.monitor.is_some() {
+            self.local_pane_hint(position).hover_index
+                .and_then(|index| self.numbered_slots().get(index).map(|s| s.anchor()))
+        } else {
+            self.tab_hit_bounds.borrow().iter().find(|(_, bounds)| bounds.contains(&position)).map(|(tab, _)| *tab)
+        }.filter(|tab| Some(*tab) != self.tab);
+        let drag = self.geometry.as_mut().unwrap();
         if hit == drag.hover.map(|(tab, _)| tab) { return }
         drag.hover = hit.map(|tab| (tab, Instant::now()));
         let Some(hover) = drag.hover else { return };
@@ -1789,7 +1797,8 @@ impl Desktop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
             let _ = view.update_in(cx, |ui, win, cx| {
                 if ui.geometry.as_ref().and_then(|d| d.hover) != Some(hover)
-                    || !ui.visible_tabs().contains(&hover.0) { return }
+                    || !ui.state.tabs.contains_key(&hover.0)
+                    || ui.monitor.as_ref().is_some_and(|m| m.switching()) { return }
                 // select resets ordinary geometry gestures. Keep the original grab across this switch.
                 ui.hold_carried_pane();
                 let mut drag = ui.geometry.take().unwrap();
@@ -1800,7 +1809,13 @@ impl Desktop {
                 drag.dirty = false;
                 // A hover is a local preview. Publishing activation here changes
                 // the revision against which the original drag must commit.
-                let result = ui.select(Some(hover.0));
+                let result = if let Some(member) = ui.monitor.clone() {
+                    member.sync_family_for_tab(hover.0, ui, cx);
+                    ui.show_monitor_family(cx);
+                    Ok(())
+                } else {
+                    ui.select(Some(hover.0))
+                };
                 ui.geometry = Some(drag);
                 ui.result(result, cx);
                 Desktop::request_redraw(win);
@@ -2052,7 +2067,12 @@ impl Desktop {
             if let Some(home) = home { self.pane_rects = home; }
             return Ok(());
         }
-        if drag.carried_pane(self.tab).is_some() { return self.drag_into_tab(pos, commit, win) }
+        if drag.carried_pane(self.tab).is_some() {
+            if self.empty_slot.is_some() {
+                return if commit { self.escape_geometry() } else { Ok(()) };
+            }
+            return self.drag_into_tab(pos, commit, win);
+        }
         if self.tab != Some(drag.tab) {
             self.cancel_geometry();
             return Ok(());
@@ -2519,9 +2539,12 @@ pub fn capture(cx: &Context<Desktop>) -> impl IntoElement {
                             if !ui.update_pane_sessions_drop(e.position, win, cx) {
                                 let taken = ui.cross_window_motion(e.position, outside, win, cx);
                                 let floating = ui.follow_pane_preview(e.position, taken, win, cx);
-                                if taken || floating {
+                                let blocked = outside && ui.monitor.is_some() && moves_pane && !taken && !floating;
+                                if let Some(drag) = ui.geometry.as_mut() {
+                                    drag.blocked = blocked;
+                                }
+                                if taken || floating || blocked {
                                     if let Some(drag) = &mut ui.geometry {
-                                        drag.hover = None;
                                         drag.pointer = None;
                                         drag.target = None;
                                         drag.rearranged.clear();
@@ -2530,8 +2553,8 @@ pub fn capture(cx: &Context<Desktop>) -> impl IntoElement {
                                 } else {
                                     let result = ui.drag_geometry(e.position, false, win);
                                     ui.result(result, cx);
-                                    ui.track_tab_hover(e.position, win, cx);
                                 }
+                                ui.track_tab_hover(e.position, outside, win, cx);
                             }
                             Desktop::request_redraw(win);
                         } else if step == TrackingMove::Abandon {
@@ -2576,9 +2599,15 @@ pub fn capture(cx: &Context<Desktop>) -> impl IntoElement {
                         ui.begin_external_pane_drag(e.position, outside, win);
                         let handled = ui.finish_pane_sessions_drop(e.position, win, cx)
                             || ui.cross_window_drop(e.position, outside, win, cx)
-                            || ui.detach_pane_drop(e.position, win, cx);
+                            || ui.detach_pane_drop(e.position, win, cx)
+                            || (!outside && ui.drop_into_empty_preview(e.position, win, cx));
                         // A detach takes ownership of its preview before cleanup.
                         tab_preview::hide(cx);
+                        if !handled && outside && ui.monitor.is_some() && ui.geometry.as_ref().is_some_and(Drag::moves_pane) {
+                            ui.abandon_geometry(cx);
+                            cx.notify();
+                            return;
+                        }
                         if handled {
                             cx.notify();
                             return;
@@ -2716,8 +2745,7 @@ impl Desktop {
     /// (`window_drop::hint`).
     pub(super) fn live_carried_panes(
         &self,
-        area: [f32; 4],
-        projection: (f32, f32, f32),
+        live: Option<(Rect, (f32, f32, f32))>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -2733,9 +2761,16 @@ impl Desktop {
             window.defer(cx, |_, cx| window_drop::clear_stale(cx));
             return None;
         }
-        if self.tab != Some(carry.target_tab) {
+        if window_drop::DropTarget::shown(self.tab, self.empty_slot) != Some(carry.target) {
             return None;
         }
+        let (area, projection) = match live {
+            Some(view) => view,
+            None => {
+                let area = self.canvas_area()?;
+                (area, self.sheet_projection(window, area))
+            }
+        };
         let mut panes: Vec<_> = carry.placements.into_iter().collect();
         panes.sort_by_key(|(key, _)| *key == carry.anchor);
         let carried = pane_carry::Carried {
@@ -2756,7 +2791,10 @@ impl Desktop {
     /// which this window then leaves out.
     pub(super) fn carried_away(&self, window: &Window, cx: &App) -> Vec<String> {
         window_drop::is_carried_out(window, cx)
-            .or_else(|| self.geometry.as_ref()?.carried_out().filter(|_| tab_preview::floating(cx)).cloned())
+            .or_else(|| {
+                let drag = self.geometry.as_ref()?;
+                drag.carried_out().filter(|_| drag.blocked || tab_preview::floating(cx)).cloned()
+            })
             .unwrap_or_else(|| self.leaving_panes.clone())
     }
 
@@ -2766,7 +2804,7 @@ impl Desktop {
         let outside = !Bounds::new(Point::default(), win.viewport_size()).contains(&position);
         let key = self.geometry.as_ref().and_then(|d| match &d.handle {
             Handle::Position(key) if d.changed && d.origin_session == self.workspace
-                && pane_window_target(outside, d.detach && self.tab == Some(d.tab) && self.on_canvas(position, win),
+                && pane_window_target(outside, d.detach && self.tab == Some(d.tab) && (outside || self.on_canvas(position, win)),
                     self.touch.enabled, self.monitor.is_some()) => Some(key.clone()),
             _ => None,
         });
@@ -3890,7 +3928,9 @@ mod pane_window_tests {
         assert!(pane_window_target(false, true, false, false));
         assert!(!pane_window_target(false, false, false, false));
         assert!(!pane_window_target(true, true, true, false));
-        assert!(!pane_window_target(true, true, false, true));
+        assert!(pane_window_target(true, true, false, true));
+        assert!(pane_window_target(false, true, false, true));
+        assert!(!pane_window_target(true, false, false, true));
     }
 }
 

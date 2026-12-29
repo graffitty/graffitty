@@ -36,19 +36,41 @@ pub fn defaults(vt: &Terminal<'_, '_>) -> Result<Theme, Error> {
     })
 }
 
-pub fn scheme(background: [u8; 3]) -> ColorScheme {
-    let linear = background.map(|v| {
+fn linear_rgb(background: [u8; 3]) -> [f64; 3] {
+    background.map(|v| {
         let v = f64::from(v) / 255.;
         if v <= 0.04045 {
             v / 12.92
         } else {
             ((v + 0.055) / 1.055).powf(2.4)
         }
-    });
+    })
+}
+
+/// The server fallback before a client supplies the displayed theme.
+pub fn scheme(background: [u8; 3]) -> ColorScheme {
+    let linear = linear_rgb(background);
     if linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722 < 0.179 {
         ColorScheme::Dark
     } else {
         ColorScheme::Light
+    }
+}
+
+/// Rebuild all host defaults independently of the previous window or world.
+/// Applications choose their scheme from the displayed background's OKLab L.
+pub fn displayed_defaults(foreground: [u8; 3], background: [u8; 3], cursor: [u8; 3]) -> Theme {
+    let [r, g, b] = linear_rgb(background);
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    let lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    Theme {
+        foreground,
+        background,
+        cursor,
+        scheme: if lightness < 0.5 { ColorScheme::Dark } else { ColorScheme::Light },
+        palette: Palette::default().0.into_iter().map(bytes).collect(),
     }
 }
 
@@ -143,6 +165,28 @@ mod tests {
         theme.palette[2] = [181, 189, 104];
         theme.palette[200] = [18, 52, 86];
         theme
+    }
+
+    #[test]
+    fn displayed_scheme_and_removed_overrides_reach_the_same_pty() {
+        let base = |gray| displayed_defaults([255; 3], [gray; 3], [255; 3]);
+        assert_eq!(base(99).scheme, ColorScheme::Dark);
+        assert_eq!(base(100).scheme, ColorScheme::Light);
+        assert_eq!(scheme([104; 3]), ColorScheme::Dark);
+        let (mut vt, replies) = terminal();
+        let mut owner = Queries::new(&mut vt).unwrap();
+        let mut old = base(99);
+        old.palette[200] = [1, 2, 3];
+        old.palette[240] = [4, 5, 6];
+        owner.update(&mut vt, old).unwrap();
+        vt.vt_write(b"\x1b[?2031h\x1b]4;240;#abcdef\x07");
+        assert_eq!(owner.update(&mut vt, base(104)).unwrap(), Some(b"\x1b[?997;2n".as_slice()));
+        let request = b"\x1b]4;200;?;240;?\x07";
+        let cube = osc("4;200", "ffff/0000/d7d7");
+        assert_eq!(query(&mut vt, &replies, request), cube.clone() + &osc("4;240", "abab/cdcd/efef"));
+        vt.vt_write(b"\x1b]104;240\x07");
+        assert_eq!(query(&mut vt, &replies, request), cube + &osc("4;240", "5858/5858/5858"));
+        assert_eq!(query(&mut vt, &replies, b"\x1b[?996n"), "\x1b[?997;2n");
     }
 
     #[test]

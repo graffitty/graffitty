@@ -230,12 +230,12 @@ impl Desktop {
         let elapsed = now.saturating_duration_since(m.start).as_secs_f32();
         let mut waiting = false;
         update_held(&mut m.held, &m.sheets, reflowed, elapsed, |id, (frame, _), elapsed| {
-            use graffitty_workspace_core::slide_content::{content, Content, Grid};
+            use graffitty_workspace_core::slide_content::{expansion_content, Content, Grid};
             let Some(mirror) = self.mirrors.get(&id) else { return false };
             let before = Grid { columns: frame.columns, rows: frame.rows };
             let now = Grid { columns: mirror.columns, rows: mirror.rows };
-            // Like a dock slide, clip the wider grid until the narrowing sheet lands.
-            if content(before, now) == Content::Held {
+            // Clip the wider grid until the narrowing sheet lands.
+            if expansion_content(before, now) == Content::Held {
                 return true;
             }
             // A program may move its cursor before it draws any cells.

@@ -101,6 +101,21 @@ def sharing(t, enabled):
         t.wait(lambda: t.has("remote-field-3"), "The password fields show", quiet=True)
         dialog.field(2, password)
         dialog.field(3, password)
+
+        def draft():
+            x, y, w, h = t.find("remote-field-2").bounds
+            picture = t.capture(draw=True)
+            scale = picture.width / next(win["bounds"][2] for win in t.windows() if win["id"] == t.window)
+            area = (x + 8, y + 4, x + min(148, w - 8), y + h - 4)
+            return picture.crop([round(n * scale) for n in area]).convert("RGB").tobytes()
+
+        masked = draft()
+        t.click("remote-eye-2")
+        t.wait(lambda: draft() != masked, "The eye reveals the test draft")
+        t.click("remote-mode-0")
+        t.wait(lambda: not t.has("remote-field-2"), "Temporary mode hides the manual draft")
+        t.click("remote-mode-1")
+        t.wait(lambda: t.has("remote-field-2") and draft() == masked, "The same password returns masked")
     toggle(t)
     toggle(t, permanent)
     for turn in (1, 2):

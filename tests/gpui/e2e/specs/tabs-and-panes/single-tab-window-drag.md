@@ -122,3 +122,14 @@ It also checks live shell input/output after each transfer and final rendered pa
 after merging the original primary window into a later window. Physical pointer
 behavior, native title-bar parity, and the complete recorded procedure still need
 review.
+
+## Native activation check on macOS
+
+This check requires real windows. Windowless input cannot prove activation.
+
+1. Put another app in front. Drag exposed empty tab strip space. Graffitty
+   becomes active and the dragged window becomes key.
+2. Repeat on a tab and on a tab strip control. Verify the first press works.
+3. Double-click empty space. The window comes forward before the configured
+   title bar action runs.
+4. Hold Command and drag empty space. The other app keeps focus.

@@ -150,6 +150,35 @@ fn resize_regions(mode: Mode, w: f32, h: f32) -> Option<[(ResizeEdge, CursorStyl
     ])
 }
 
+fn input_rows(size: Size<Pixels>, radius: Pixels) -> Option<Vec<Bounds<Pixels>>> {
+    let w = f32::from(size.width).ceil() as i32;
+    let h = f32::from(size.height).ceil() as i32;
+    let r = (f32::from(radius).round() as i32).min(w.min(h) / 2);
+    if r <= 0 { return None; }
+    let mut rows = Vec::new();
+    let mut add = |x, y, height| rows.push(Bounds::new(
+        point(px(x as f32), px(y as f32)), gpui::size(px((w - 2 * x) as f32), px(height as f32)),
+    ));
+    for y in 0..r {
+        let dy = (r - y) as f32 - 0.5;
+        let x = (r as f32 - ((r * r) as f32 - dy * dy).sqrt()).round() as i32;
+        add(x, y, 1);
+        add(x, h - 1 - y, 1);
+    }
+    if h > 2 * r { add(0, r, h - 2 * r); }
+    Some(rows)
+}
+
+#[core::prelude::v1::test]
+fn input_shape_leaves_corners_clear_and_keeps_edges() {
+    let area = gpui::size(px(640.), px(480.));
+    let rows = input_rows(area, px(12.)).unwrap();
+    let hit = |x, y| rows.iter().any(|row| row.contains(&point(px(x), px(y))));
+    assert!(!hit(0., 0.) && !hit(639., 479.));
+    assert!(hit(0., 240.) && hit(320., 0.) && hit(639., 240.));
+    assert!(input_rows(area, px(0.)).is_none());
+}
+
 fn button_width() -> f32 {
     if cfg!(windows) { WINDOWS_BUTTON } else { LINUX_BUTTON }
 }
@@ -175,7 +204,8 @@ impl Desktop {
     /// (WindowFrameLinux.margins).
     pub(crate) fn frame_margins(&self, window: &Window) -> [f32; 2] {
         if mode(window) == Mode::System {
-            return [0., 0.];
+            // The folded iPhone Duo has its camera beside the tabs.
+            return [0., f32::from(window.insets().camera)];
         }
         layout_for_platform().each_ref().map(|group| group.len() as f32 * button_width())
     }
@@ -277,11 +307,20 @@ impl Desktop {
 
     /// Linux client frame: the renderer cuts the windowed frame's corners.
     /// A maximized, tiled or system-drawn window stays square.
-    pub(crate) fn round_frame(&self, window: &mut Window) {
+    pub(crate) fn round_frame(&mut self, window: &mut Window) {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             let radius = if mode(window) == Mode::Windowed { CORNER } else { 0. };
             // The platform counts in points, the outline in layout pixels.
-            window.set_client_corner_radii(gpui::Corners::all(px(radius / window.logical_units_per_point())));
+            let units = window.logical_units_per_point();
+            let radius = px(radius / units);
+            window.set_client_corner_radii(gpui::Corners::all(radius));
+            let area = window.viewport_size().map(|v| v / units);
+            let shape = (radius > px(0.)).then_some((area, radius, window.scale_factor()));
+            if shape != self.frame_input {
+                self.frame_input = shape;
+                let rows = shape.and_then(|(size, r, _)| input_rows(size, r));
+                window.set_input_region(rows.as_deref());
+            }
         }
     }
 

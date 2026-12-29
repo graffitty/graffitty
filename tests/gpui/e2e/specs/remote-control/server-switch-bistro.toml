@@ -1,0 +1,22 @@
+name = "server-switch-bistro"
+instructions = "server-switch-bistro.md"
+goal = "Give sessions on different servers distinct places in Bistro."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Switch twice while Bistro loads"
+tools = []
+
+[[stages]]
+name = "Open Bistro on Bravo"
+tools = []
+
+[[stages]]
+name = "Fly to the local session"
+tools = []
+
+[[stages]]
+name = "Return to the original view on Bravo"
+tools = []

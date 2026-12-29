@@ -21,6 +21,7 @@ const LABEL_WIDTH: f32 = 280.;
 pub(crate) struct TabTouch {
     contact: u64,
     tab: u64,
+    empty: Option<usize>,
     start: Point<Pixels>,
     pub(crate) point: Point<Pixels>,
     /// Present only for a contact that began on the close button.
@@ -126,7 +127,7 @@ fn hold_outcome(
 impl Desktop {
     /// TabStrip._tab_input / _touch_input: claims a finger landing on strip
     /// tab `tab`, or on its × (right, 24 pt, inset 4) where it `shows_close`.
-    pub(crate) fn tab_touch_target(&self, tab: u64, shows_close: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn tab_touch_target(&self, tab: u64, empty: Option<usize>, shows_close: bool, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
         let pressed = self.tab_strip.touch.as_ref().filter(|t| t.tab == tab)
             .and_then(|t| Some((t.close.clone()?, t.point)));
@@ -144,7 +145,7 @@ impl Desktop {
                     if phase != DispatchPhase::Capture || e.phase != TouchPhase::Started || !hitbox.is_hovered(window) {
                         return;
                     }
-                    let claimed = owner.update(cx, |ui, cx| ui.tab_touch_began(tab, close, e, window, cx)).unwrap_or(false);
+                    let claimed = owner.update(cx, |ui, cx| ui.tab_touch_began(tab, empty, close, e, window, cx)).unwrap_or(false);
                     if claimed {
                         cx.stop_propagation();
                     }
@@ -178,16 +179,17 @@ impl Desktop {
         .into_any_element()
     }
 
-    fn tab_touch_began(&mut self, tab: u64, close: Option<Bounds<Pixels>>, e: &TouchEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn tab_touch_began(&mut self, tab: u64, empty: Option<usize>, close: Option<Bounds<Pixels>>, e: &TouchEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.touch.enabled || self.tab_strip.touch.is_some() {
             return false;
         }
         let on_close = close.is_some_and(|b| b.contains(&e.position));
-        let was_selected = self.tab == Some(tab);
+        let was_selected = empty.map_or(self.tab == Some(tab), |slot| self.empty_slot == Some((tab, slot)));
         let scroll = self.lists.get("tab-strip", true).handle().offset().x;
         self.tab_press = Some(tab_bar::TabPress { id: tab, x: e.position.x, detached_grab: e.position, was_selected, scroll });
         self.tab_strip.touch = Some(TabTouch {
             contact: e.id.0,
+            empty,
             tab,
             start: e.position,
             point: e.position,
@@ -195,13 +197,15 @@ impl Desktop {
             was_selected,
             held: false,
             dragging: false,
-            caption: self.tab_caption(tab).into(),
+            caption: if empty.is_some() { "-".into() } else { self.tab_caption(tab).into() },
             began: Instant::now(),
         });
         // As a mouse press does, take the shared size back from another client.
         self.note_main_activity(true, cx);
         // The emulated press selects the tab; a × press does not.
-        if !on_close && !was_selected {
+        if let Some(slot) = empty {
+            if !was_selected { self.show_empty_slot(tab, slot, cx); }
+        } else if !on_close && !was_selected {
             let result = self.select(Some(tab));
             self.result(result, cx);
         }
@@ -216,14 +220,21 @@ impl Desktop {
         cx.spawn_in(window, async move |ui, cx| {
             cx.background_executor().timer(HOLD).await;
             let _ = ui.update_in(cx, |ui, window, cx| {
-                let tab_exists = ui.tab_strip.touch.as_ref().is_some_and(|t| ui.state.tabs.contains_key(&t.tab));
+                let tab_exists = ui.tab_strip.touch.as_ref().is_some_and(|t| match t.empty {
+                    Some(slot) => ui.empty_slot == Some((t.tab, slot)) && ui.empty_slots().contains(&(t.tab, slot)),
+                    None => ui.state.tabs.contains_key(&t.tab),
+                });
                 match hold_outcome(ui.tab_strip.touch.as_ref(), contact, window.is_window_active(), tab_exists) {
                     HoldOutcome::Ignore => {}
                     HoldOutcome::Cancel => ui.finish_tab_touch(true, window, cx),
                     HoldOutcome::Open => {
                         if let Some(touch) = ui.tab_strip.touch.as_mut() {
                             touch.held = true;
-                            ui.title_context = Some((WorkspaceTarget::Tab(touch.tab), touch.start));
+                            if let Some(slot) = touch.empty {
+                                ui.empty_context = Some((touch.tab, slot, touch.start));
+                            } else {
+                                ui.title_context = Some((WorkspaceTarget::Tab(touch.tab), touch.start));
+                            }
                             cx.notify();
                         }
                     }
@@ -247,27 +258,27 @@ impl Desktop {
                     let tab = touch.tab;
                     self.dragging_tab = Some(tab);
                     self.tab_strip.dropped = None;
-                    self.tab_strip.empty_drag = None;
+                    self.tab_strip.empty_drag = touch.empty.map(|slot| (tab, slot));
                     self.tab_strip.spring_hover = None;
                     self.tab_strip.spring_origin = None;
                     self.tab_drag = Default::default();
-                    self.tab_strip.carried = self.snapshot_tab(tab);
+                    self.tab_strip.carried = self.tab_strip.empty_drag.is_none().then(|| self.snapshot_tab(tab)).flatten();
                 }
                 if self.tab_strip.touch.as_ref().is_some_and(|t| t.dragging) {
                     let id = self.tab_strip.touch.as_ref().map(|t| t.tab).unwrap_or_default();
-                    if self.update_tab_sessions_drop(id, e.position, window, cx) {
+                    if self.tab_strip.empty_drag.is_none() && self.update_tab_sessions_drop(id, e.position, window, cx) {
                         self.tab_drag = Default::default();
                         cx.notify();
                         return true;
                     }
                     // As the mouse does: a pause over another tab opens it,
                     // and the workspace then previews joining it.
-                    if e.position.y < px(self.tab_bar_height()) {
+                    if self.tab_strip.empty_drag.is_none() && e.position.y < px(self.tab_bar_height()) {
                         self.track_tab_drag_spring(id, e.position, window, cx);
                     } else {
                         self.tab_strip.spring_hover = None;
                     }
-                    if self.touch_tab_joins(id, e.position, window) {
+                    if self.tab_strip.empty_drag.is_none() && self.touch_tab_joins(id, e.position, window) {
                         self.cross_window_tab_motion(id, None, "", e.position, false, window, cx);
                     } else {
                         pane_drag::window_drop::clear(cx);
@@ -344,8 +355,8 @@ impl Desktop {
             let lifted = self.tab_lift_at(touch.point);
             self.dragging_tab = None;
             pane_drag::window_drop::clear(cx);
-            let mut handled = !cancelled && self.finish_tab_sessions_drop(touch.tab, touch.point, window, cx);
-            if !handled && !cancelled && self.touch_tab_joins(touch.tab, touch.point, window)
+            let mut handled = touch.empty.is_none() && !cancelled && self.finish_tab_sessions_drop(touch.tab, touch.point, window, cx);
+            if touch.empty.is_none() && !handled && !cancelled && self.touch_tab_joins(touch.tab, touch.point, window)
                 && self.merge_tab_into_own_canvas(touch.tab, touch.point, window, cx)
             {
                 self.keep_tab_drag_destination(cx);
@@ -378,11 +389,13 @@ impl Desktop {
                     let width = f32::from(bounds.size.width);
                     self.close_tab_from_strip(touch.tab, width, cx);
                 }
-            } else if touch.was_selected && self.tab == Some(touch.tab) {
+            } else if touch.was_selected && touch.empty.map_or(self.tab == Some(touch.tab), |slot| self.empty_slot == Some((touch.tab, slot))) {
                 // TerminalTabBar: tapping the selected tab arms the prefix.
+                self.prefix_trigger = None;
                 self.prefix = !self.prefix;
             }
         }
+        self.tab_strip.empty_drag = None;
         self.tab_press = None;
         window.request_animation_frame();
         cx.notify();
@@ -432,6 +445,7 @@ mod tests {
         let start = point(px(40.), px(16.));
         let mut touch = TabTouch {
             contact: 3,
+            empty: None,
             tab: 11,
             start,
             point: start,
@@ -448,6 +462,9 @@ mod tests {
         assert_eq!(hold_outcome(Some(&touch), contact, true, false), HoldOutcome::Cancel);
         assert_eq!(hold_outcome(Some(&touch), Some((4, began)), false, true), HoldOutcome::Ignore);
         assert_eq!(hold_outcome(None, contact, false, true), HoldOutcome::Ignore);
+        touch.empty = Some(1);
+        assert_eq!(hold_outcome(Some(&touch), contact, true, true), HoldOutcome::Open);
+        assert_eq!(hold_outcome(Some(&touch), contact, true, false), HoldOutcome::Cancel);
         touch.dragging = true;
         assert_eq!(hold_outcome(Some(&touch), contact, true, true), HoldOutcome::Ignore);
         assert_eq!(hold_outcome(Some(&touch), contact, false, true), HoldOutcome::Cancel);

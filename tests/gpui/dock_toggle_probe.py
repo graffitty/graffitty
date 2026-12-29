@@ -1045,9 +1045,7 @@ def judge_instant(frames, boxes, hiding, end=None, insets=None):
 
 
 # Shared workspace-core::motion (`DockSlide` + `SlideClock`) constants.
-SLIDE_BASE_S = 0.120
-SLIDE_PER_PX_S = 0.0004
-SLIDE_MAX_S = 0.200
+SLIDE_STEP_MS = 20.0
 SLIDE_MAX_FRAME_MS = 40.0
 SLIDE_MAX_LAG_MS = 120.0
 SLIDE_PACE_MIN_FRAMES = 4
@@ -1061,18 +1059,32 @@ AREA_TOLERANCE = 1.0
 LAYOUT_TOLERANCE = 0.5
 
 
-def slide_seconds(start_insets, target_insets):
-    """Duration of `motion::DockSlide` in seconds from start/target insets."""
-    travel = max((abs(b - a) for a, b in zip(start_insets, target_insets)), default=0.0)
-    return min(SLIDE_BASE_S + travel * SLIDE_PER_PX_S, SLIDE_MAX_S) if travel > 0.0 else 0.0
+def slide_keyframes(start, target):
+    """Expected reservations for a toggle or fold, including both endpoints."""
+    frames = [list(start)]
+    hiding = sum(target) < sum(start)
+    outward = 1
+    while frames[-1] != list(target):
+        edges = []
+        for a, b in zip(frames[-1], target):
+            distance = abs(b - a)
+            if not math.isfinite(distance):
+                return [list(target)]
+            step = outward if hiding else (distance if distance <= 3 else max(1, distance // 4))
+            edges.append(b if distance <= step else a + math.copysign(step, b - a))
+        if edges == frames[-1]:
+            return [list(target)]
+        frames.append(edges)
+        outward *= 2
+    return frames
 
 
-def smoothstep_progress(clock_ms, secs):
-    """Cubic smoothstep progress in [0, 1] at `clock_ms` into a slide of `secs` s."""
-    if secs <= 0.0:
-        return 1.0
-    t = min(max(clock_ms / 1000.0 / secs, 0.0), 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def slide_edges(path, clock_ms):
+    i, fraction = divmod(max(0., clock_ms), SLIDE_STEP_MS)
+    i = int(i)
+    if i >= len(path) - 1:
+        return path[-1]
+    return [a + (b - a) * fraction / SLIDE_STEP_MS for a, b in zip(path[i], path[i + 1])]
 
 
 def slide_clock_ms(walls):
@@ -1128,7 +1140,7 @@ def slide_clock_error(walls, clocks, tolerance_ms=1.0):
 
 def judge_slide_curve(frames, boxes, start_insets=None, target_insets=None):
     """Analytic `DockSlide` + `SlideClock` check for a straight Main View Cmd+B
-    slide: verifies smoothstep curve residual (<= 1 logical px), clock bounds,
+    slide: verifies keyframe curve residual (<= 1 logical px), clock bounds,
     vertical/horizontal block scale invariance, post-slide settle drift, single
     server_area reflow, and optional frame-by-frame shown_area sync."""
     if len(frames) < 2 or len(boxes) != len(frames):
@@ -1140,8 +1152,8 @@ def judge_slide_curve(frames, boxes, start_insets=None, target_insets=None):
         start_insets = frames[0].get("slide_from") or (shown if hiding else [0., 0., 0., 0.])
     if target_insets is None:
         target_insets = frames[0].get("slide_to") or ([0., 0., 0., 0.] if hiding else shown)
-    secs = slide_seconds(start_insets, target_insets)
-    if secs <= 0.0:
+    path = slide_keyframes(start_insets, target_insets)
+    if len(path) == 1:
         return None
 
     has_explicit_clock = any(f.get("slide_clock_ms") is not None for f in frames)
@@ -1159,7 +1171,7 @@ def judge_slide_curve(frames, boxes, start_insets=None, target_insets=None):
                 started = True
                 clocks.append(rc)
             elif f.get("slide") is None:
-                clocks.append(secs * 1000.0 if started else 0.0)
+                clocks.append((len(path) - 1) * SLIDE_STEP_MS if started else 0.0)
             else:
                 clocks.append(-1.0)
         excess, bad_frame = slide_clock_error(raw_walls, raw_clocks)
@@ -1174,12 +1186,12 @@ def judge_slide_curve(frames, boxes, start_insets=None, target_insets=None):
     for index, (frame, box, clock_ms) in enumerate(zip(frames, boxes, clocks)):
         if clock_ms < 0.0:
             continue
-        p = smoothstep_progress(clock_ms, secs)
-        ex = start[0] + (end[0] - start[0]) * p
-        ey = start[1] + (end[1] - start[1]) * p
+        edges = slide_edges(path, clock_ms)
+        ex = start[0] + (edges[0] - start_insets[0]) * device
+        ey = start[1] + (edges[2] - start_insets[2]) * device
         err = math.hypot(box[0] - ex, box[1] - ey)
         if err > curve_tol:
-            return jump(index, f"corner off DockSlide smoothstep curve by {err / device:.2f} logical px "
+            return jump(index, f"corner off DockSlide keyframe curve by {err / device:.2f} logical px "
                                f"(at {clock_ms:.1f} ms, expected ({ex:.1f}, {ey:.1f}), got ({box[0]:.1f}, {box[1]:.1f}))",
                         box, frame)
         if len(box) >= 4 and len(start) >= 4:
@@ -4077,11 +4089,8 @@ def check_rule16():
 def verify(folder, renderer=None, *, require_linked=False, require_tiled=False, require_ownership=False):
     record = json.loads((folder / "dock-toggle.json").read_text())
     log = (folder / "app.log").read_text(errors="replace") if (folder / "app.log").exists() else ""
-    # Holds that slid on HOLD_LIMIT: no layout_applied, or no repaint from
-    # a terminal the slide grows (`dock_slide::HeldPanes::ready`).
-    timeouts = log.count("Dock slide: no layout_applied within ") + log.count(
-        "Dock slide: no repaint from a resized terminal within "
-    )
+    # Only the layout reply can hold the slide.
+    timeouts = log.count("Dock slide: no layout_applied within ")
     launch = json.loads((folder / "launch.json").read_text()) if (folder / "launch.json").exists() else {}
     if ((require_tiled and not launch.get("tiled")) or (require_linked and not launch.get("linked"))
             or (require_ownership and not launch.get("ownership"))):

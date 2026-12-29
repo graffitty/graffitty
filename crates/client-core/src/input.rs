@@ -817,6 +817,33 @@ mod tests {
     }
 
     #[test]
+    fn modified_enter_switches_between_native_and_kitty_event_reports() {
+        for (ctrl, alt, shift, kitty, _native) in [
+            (false, false, true, 2, 16),
+            (false, true, false, 3, 2),
+            (true, false, false, 5, 8),
+        ] {
+            let mut vt = terminal();
+            for flags in [0, 11, 0] {
+                if flags == 11 {
+                    vt.vt_write(b"\x1b[>11u");
+                } else {
+                    vt.vt_write(b"\x1b[<u");
+                }
+                for (action, suffix) in [(KeyAction::Press, ""), (KeyAction::Repeat, ":2"), (KeyAction::Release, ":3")] {
+                    let bytes = encode_action(&vt, "Enter", ctrl, alt, shift, false, action).unwrap();
+                    if flags == 11 {
+                        assert_eq!(bytes, format!("\x1b[13;{kitty}{suffix}u").as_bytes());
+                    } else {
+                        #[cfg(windows)]
+                        assert_eq!(bytes, format!("\x1b[13;28;13;{};{_native};1_", u8::from(action != KeyAction::Release)).as_bytes());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn windows_conpty_modified_enter_encodes_win32_input_record() {
         assert_eq!(
             win32_modified_enter(key::Key::Enter, false, false, true, false, KeyAction::Press),

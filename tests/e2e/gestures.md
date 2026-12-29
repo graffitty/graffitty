@@ -485,3 +485,13 @@ Use a tiled tab with two or more panes and one floating pane.
   Verify that inertial ticks stop and the new scroll starts normally.
   Cancel a browser presentation touch and begin a one-finger drag. Check
   that no old contact contributes to a pinch.
+
+### Desktop trackpad boundaries
+
+1. On Wayland, pull past a terminal edge on both axes. Stop one axis,
+   then the other. Expect a single spring-back after the final stop.
+   A wheel step still scrolls normally.
+2. On Windows, move both fingers while pinching. A stationary midpoint
+   keeps its anchor. Changing the midpoint also pans the workspace.
+3. Fling into a scroll boundary and jump to a prompt during the glide.
+   Momentum must leave the prompt in place until a fresh gesture.

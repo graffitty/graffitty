@@ -27,5 +27,7 @@ follow_changes = false
 ```
 
 An explicit `--plugin` selection or restored session takes precedence at startup.
-Unknown power state leaves the world unchanged. Manual world selections last
+Unknown power state leaves the world unchanged.
+If the initial power check or watcher fails, new windows use the configured
+world until a power source is known. Manual world selections last
 until the next power-source change (or recovery from an unknown state).

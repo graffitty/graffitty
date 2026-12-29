@@ -337,7 +337,7 @@ pub fn dispatch(server: &mut Server, request: &Value) -> Result<Value, Error> {
             serde_json::from_value(params.get("spawn").cloned().unwrap_or(json!({})))?;
         let key = fresh_key();
         let saved = crate::SavedIdentity::parse(params.get("saved").unwrap_or(&Value::Null))?;
-        let pane = server.create_with_environment(&key, None, None, Some(options), &[], saved)?;
+        let pane = server.create_with_environment(&key, None, None, Some(options), &[], saved, None)?;
         server.workspaces.rename(&key, name)?;
         let mut result = description(server, &key);
         result["pane"] = json!(pane);

@@ -174,8 +174,8 @@ impl Mirror {
         }
         if let Some(graphics) = commit.graphics { self.images.scene = Some(graphics); }
         self.progress.feed(&commit.text);
-        self.events.feed(&mut self.images, &mut self.vt, &commit.text);
-        self.repaint.note_output(!commit.text.is_empty(), &self.vt, self.columns, self.rows);
+        let painted = self.events.feed(&mut self.images, &mut self.vt, &commit.text);
+        self.repaint.note_output(painted, &self.vt, self.columns, self.rows);
         // Returning from a full-screen app must reveal the restored shell,
         // rather than a previously scrolled primary viewport.
         if before == Some(Screen::Alternate) && self.vt.active_screen().ok() == Some(Screen::Primary) {
@@ -326,7 +326,7 @@ impl Mirror {
                 .resize(update.columns, update.rows, self.cell.0, self.cell.1)?;
         }
         self.progress.feed(bytes);
-        self.events.feed(&mut self.images, &mut self.vt, bytes);
+        let painted = self.events.feed(&mut self.images, &mut self.vt, bytes);
         if before == Some(Screen::Alternate) && self.vt.active_screen().ok() == Some(Screen::Primary) {
             self.scroll = 0.;
             self.vt.scroll_viewport(ScrollViewport::Bottom);
@@ -334,7 +334,7 @@ impl Mirror {
         self.columns = update.columns;
         self.rows = update.rows;
         self.exited = update.exited;
-        self.repaint.note_output(!bytes.is_empty(), &self.vt, self.columns, self.rows);
+        self.repaint.note_output(painted, &self.vt, self.columns, self.rows);
         self.revision = self.revision.wrapping_add(1);
         Ok(update.reset)
     }
@@ -519,6 +519,22 @@ mod tests {
         // Output that arrives with the resize is already at the new size.
         mirror.apply(&at(24, 6), b"repaint").unwrap();
         assert_eq!((mirror.resizes(), mirror.drawn_since_resize()), (2, true));
+    }
+
+    #[test]
+    fn cursor_output_over_old_cells_does_not_release_a_resized_program() {
+        let mut mirror = Mirror::new(24, 8, (10, 22), Default::default()).unwrap();
+        let at = |columns| Update { columns, rows: 8, reset: false, exited: false, limits: Default::default() };
+        mirror.apply(&at(24), b"\x1b[?1049hold frame").unwrap();
+        for columns in [30, 16] {
+            for part in [b"\x1b[?25".as_slice(), b"l\x1b[H\x1b(", b"B\x1b[m", b"\x1b[3J", b"\x1b[03J", b"\x1b]2;title\x07\x1b[31m",
+                         b"\x1b[?2026h\x1b[2J", b"first", b"second"] {
+                mirror.apply(&at(columns), part).unwrap();
+                assert!(!mirror.drawn_since_resize(), "still waiting after {part:?}");
+            }
+            mirror.apply(&at(columns), b"\x1b[?2026l").unwrap();
+            assert!(mirror.drawn_since_resize());
+        }
     }
 
     #[test]

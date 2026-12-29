@@ -1327,9 +1327,9 @@ pub(crate) fn frame_instant() -> Instant {
     if let Some((now, _)) = bench::SIM_NOW.get() {
         return now;
     }
-    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
     return crate::e2e::animation_now();
-    #[cfg(not(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e")))]
+    #[cfg(not(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e")))]
     Instant::now()
 }
 
@@ -1415,7 +1415,6 @@ pub(super) struct Flight {
 /// A departing server's frame on its way to the next server's desktop.
 pub(super) struct ServerFlight {
     flight: Flight,
-    world: framing::World,
     snapshot: Option<gpui::FrameSnapshot>,
 }
 
@@ -1648,19 +1647,21 @@ impl Desktop {
     /// This window is about to show another server: the flight its
     /// desktop takes over with [`Self::arrive_from_server`].
     pub(super) fn leave_for_server(&mut self) -> Option<ServerFlight> {
+        // A kept server must never supply an old projected frame on return.
+        let snapshot = self.flat_snapshot.take();
         self.painted_tab?;
         self.begin_flight(1., false);
         let mut flight = self.session_flight.take()?;
         flight.server = true;
         self.flat_lens.cancel_session_bind();
-        Some(ServerFlight { flight, world: self.world, snapshot: self.flat_snapshot.take() })
+        Some(ServerFlight { flight, snapshot })
     }
 
     /// The other half, before this desktop's first frame. A server listed
     /// `earlier` in the Sessions panel blows the pieces right.
     pub(super) fn arrive_from_server(&mut self, leaving: ServerFlight, earlier: bool) {
-        let ServerFlight { mut flight, world, snapshot } = leaving;
-        if self.world != world || self.session_effect == Mode::None || !self.effect_allows("session_switch") {
+        let ServerFlight { mut flight, snapshot } = leaving;
+        if self.session_effect == Mode::None || !self.effect_allows("session_switch") {
             return;
         }
         flight.mode = self.session_effect;
@@ -1668,7 +1669,7 @@ impl Desktop {
             flight.side = -1.;
             if let Some(departure) = flight.departure.as_mut() { departure.side = -1.; }
         }
-        if let Some(snapshot) = snapshot { self.flat_snapshot.keep(Some(snapshot)); }
+        self.flat_snapshot.keep(snapshot);
         if self.terminal_world().has_3d_wall() { self.flat_lens.begin_session_bind(); }
         self.session_flight = Some(flight);
     }

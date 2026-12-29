@@ -10,6 +10,7 @@ pub mod pane_id;
 pub mod checkpoint;
 pub mod checkpoint_choice;
 pub mod checkpoint_preview;
+pub mod closing;
 pub mod state;
 pub mod session;
 pub mod slide_content;

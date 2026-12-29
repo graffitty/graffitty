@@ -1,0 +1,10 @@
+name = "typing-pane-fit"
+instructions = "typing-pane-fit.md"
+goal = "Typing follows a magnified floating terminal and returns to manual framing."
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 180
+
+[[stages]]
+name = "Adaptive and fixed typing zoom"
+tools = []

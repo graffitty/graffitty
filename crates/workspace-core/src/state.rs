@@ -38,6 +38,12 @@ pub struct Subtabs {
     pub families: Vec<Vec<Option<u64>>>,
 }
 impl Subtabs {
+    /// Resolve a family across independently delivered snapshots using any surviving tab.
+    pub fn family_from(&self, previous: &Self, family: usize) -> Option<usize> {
+        previous.families.get(family)?.iter().flatten()
+            .find_map(|&id| self.address(id).map(|(index, _)| index))
+    }
+
     pub fn address(&self, tab: u64) -> Option<(usize, usize)> {
         self.families.iter().enumerate().find_map(|(f, row)| {
             row.iter().position(|member| *member == Some(tab)).map(|slot| (f, slot))
@@ -240,8 +246,7 @@ impl Authority {
             moved.push(window);
         }
         let moved_visual = extract_routes(&mut from.graph_visual, keys);
-        let enabled = next.layout.default_enabled;
-        let to = next.layout.tabs.entry(destination).or_insert_with(|| TabLayout { enabled, ..Default::default() });
+        let to = next.layout.ensure_tab(destination);
         let reroute_offset = if let Some((drop, anchor)) = drop {
             // An anchor-only drop retains the connected panes' relative offsets.
             let mut placements = drop.rectangles.clone();
@@ -1182,6 +1187,29 @@ mod tests {
             assert!(settings.get("world").is_none());
             assert!(settings.get("plugin").is_none());
         }
+    }
+
+    #[test]
+    fn monitor_drop_keeps_the_preview_gap_after_reconcile() {
+        let mut owner = Authority::default();
+        let area = crate::tiling::AREA;
+        let pane = Window::new("t1", [50., 80., 400., 300.]);
+        owner.reconcile(&[(1, pane.clone())]).unwrap();
+        owner.state.layout.default_gap = Some(17.);
+        owner.state.subtabs = Some(Subtabs {
+            positions: vec![[0, 0, 1, 1], [1, 0, 1, 1]],
+            families: vec![vec![Some(1)]],
+        });
+        let drop = DropPlacement {
+            area, point: [100., 100.], restore_main: false,
+            rectangles: BTreeMap::from([("t1".into(), pane.rect)]),
+        };
+        let preview = owner.snapshot().layout.new_tab_layout()
+            .preview_pane_drop(1, "t1", vec![pane], area, drop.point, &drop.rectangles, false).unwrap();
+        owner.regroup(&BTreeSet::from(["t1".into()]), 1, 2, false, Some((0, 1)), Some((&drop, "t1"))).unwrap();
+        let mut landed = owner.snapshot().layout.tabs[&2].clone();
+        assert_eq!(landed.gap, Some(17.));
+        assert_eq!(preview.rectangles, landed.arrange(area));
     }
 
     /// A new tab takes the owner's tiling default; an existing tab keeps its own mode.

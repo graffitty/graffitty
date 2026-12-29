@@ -47,6 +47,11 @@ def play(t):
 
 A case that needs more than four minutes sets its own limit, such as `TIMEOUT = 400`.
 
+Pointer helpers send logical GPUI buttons by default. To test physical
+Control-left presses on Mac, set `"macos_control_click": True` in `SETUP`.
+This maps the press, motion and release through the macOS adapter. It still
+bypasses AppKit.
+
 ## Rules
 
 - **Wait, then check.** Use `wait` for a result. Never sleep to give the app time.

@@ -343,13 +343,12 @@ fn typing_tilt_limit(
     typing: bool,
     allowed: bool,
     camera: Option<&graffitty_client_config::config::EffectCamera>,
-    intensity: f64,
 ) -> f32 {
     // `TypingCamera` leans toward an off-center cursor even when idle, so rest needs a zero limit.
     if !typing || !allowed {
         return 0.;
     }
-    (camera.and_then(|c| c.tilt_limit_deg).unwrap_or(TYPING_TILT_DEG) * intensity).to_radians() as f32
+    (camera.and_then(|c| c.tilt_limit_deg).unwrap_or(TYPING_TILT_DEG)).to_radians() as f32
 }
 
 /// Resolve `[effects.camera] decay`, falling back to `fallback` when unset.
@@ -362,6 +361,19 @@ fn resolve_camera_decay(camera:Option<&graffitty_client_config::config::EffectCa
 }
 impl Camera {
     pub fn typed(&mut self, id: u64) {
+        self.retarget(id);
+        self.shake = true;
+        self.keys = self.keys.wrapping_add(1);
+    }
+
+    /// Give the survivor a full idle interval without synthesizing a key.
+    pub(super) fn after_close(&mut self, id: u64) {
+        self.retarget(id);
+        self.shake = false;
+        self.frame_hold.clear();
+    }
+
+    fn retarget(&mut self, id: u64) {
         if self.pane != Some(id) {
             // Retarget from the displayed camera. Only the old terminal's grid
             // measurements and cursor anchor belong to the previous pane.
@@ -376,8 +388,6 @@ impl Camera {
         self.projection.resume();
         self.pane = Some(id);
         self.since_input = 0.;
-        self.shake = true;
-        self.keys = self.keys.wrapping_add(1);
         self.held_docks.release_camera();
         self.last.get_or_insert(now);
     }
@@ -718,6 +728,14 @@ impl Desktop {
         self.adaptive.frame_hold.rebase_navigation((scale.max(0.01), offset));
     }
 
+    pub(super) fn follow_close(&self) -> bool {
+        // A manual takeover remains in charge until the next real input.
+        !self.adaptive.projection.is_interrupted()
+            && self.effect_allows("camera.zoom")
+            && self.settings.settings.effects.as_ref().and_then(|e| e.camera.as_ref()?.zoom_mode)
+                != Some(EffectZoomMode::Typing)
+    }
+
     pub fn advance_typing(&mut self, window: &Window) -> bool {
         let Some(last) = self.adaptive.last else {
             return false;
@@ -817,22 +835,28 @@ impl Desktop {
             self.adaptive.dock_insets(current_insets, frames_main, tab, (scale, ox, oy));
         let visible_rect = adaptive_visible_rect(full, tab_bar, self.chrome_height(), [left, right, top, bottom]);
         let sheet_origin = Vec2::new(ox, oy + tab_bar);
-        let cell = Vec2::from_array(self.cell(id)) * scale;
-        let pane = self.pane_rects.get(&pane_id::address(id)).map(|rect| {
-            let origin = sheet_origin + Vec2::new(rect[0] - area[0], rect[1] - area[1]) * scale;
-            [origin.x, origin.y, rect[2] * scale, rect[3] * scale]
+        // Individual cells follow the pane as drawn. Grouped Main instead
+        // reserves the landing footprint so the group stays steady on entry.
+        let key = pane_id::address(id);
+        let pose = self.pane_rects.get(&key).map(|rect| self.sample_pane(id, &key, *rect, area));
+        let pane_scale = pose.map_or(1., |p| p.scale);
+        let grid = Vec2::from_array(self.cell(id));
+        let cell = grid * (pane_scale * scale);
+        let project = |x, y| sheet_origin + Vec2::new(x - area[0], y - area[1]) * scale;
+        let pane = pose.map(|p| {
+            let [x, y, w, h] = p.rect;
+            let origin = project(x, y);
+            [origin.x, origin.y, w * scale, h * scale]
         });
-        let cursor = pane
-            .and_then(|[x, y, _, _]| {
-                let mirror = self.mirrors.get(&id)?;
-                let [col, row] = mirror.logical_cursor.filter(|_| !mirror.exited)?;
-                Some(
-                    Vec2::new(x, y)
-                        + Vec2::new(pad(0, 12.), pad(1, 38.)) * scale
-                        + (Vec2::new(col as f32, row as f32) + Vec2::splat(0.5)) * cell,
-                )
-            })
-            .unwrap_or(full * 0.5);
+        let cursor = pose.and_then(|p| {
+            let mirror = self.mirrors.get(&id)?;
+            let [col, row] = mirror.logical_cursor.filter(|_| !mirror.exited)?;
+            let [x, y, _, _] = p.content([
+                pad(0, 12.) + (col as f32 + 0.5) * grid.x,
+                pad(1, 38.) + (row as f32 + 0.5) * grid.y, 0., 0.,
+            ]);
+            Some(project(x, y))
+        }).unwrap_or(full * 0.5);
         let nav_scale = self.navigation.scale().max(0.01);
         let nav_offset = Vec2::from(self.navigation.offset());
         // A dock toggle while typing keeps the camera's last typing frame
@@ -879,7 +903,6 @@ impl Desktop {
             typing,
             self.terminal_world().has_3d_wall() && self.effect_allows("camera.tilt"),
             camera,
-            self.typing_camera_intensity,
         );
         let follow_threshold = Vec2::new(
             camera
@@ -920,6 +943,8 @@ impl Desktop {
                     camera.and_then(|c| c.shake_seconds).unwrap_or(TYPING_SHAKE_SECONDS) as f32,
                 );
             }
+            let keyboard = window.is_soft_keyboard_visible();
+            controller.follow_owner(id, !frames_main);
             controller.configure(follow_threshold, overscroll);
             controller.follow_rect = pane;
             controller.follow_top_inset = 4.;
@@ -935,15 +960,19 @@ impl Desktop {
                 drift_speed,
                 typing,
                 transition_decay,
-                true,
+                frames_main || typing || keyboard,
             );
             self.adaptive.extra_zoom = controller.zoom - 1.;
             self.adaptive.offset = full * 0.5 - controller.render_pan * controller.zoom
                 + Vec2::Y * tab_bar * self.adaptive.extra_zoom;
             self.adaptive.tilt = controller.tilt;
             self.adaptive.focus = controller.animated_cursor;
-            if !typing && self.adaptive.extra_zoom.abs() < 0.0001 && controller.tilt.length_squared() < 1e-10 && lens_settled {
-                self.adaptive = Default::default();
+            if !typing && self.adaptive.extra_zoom.abs() < 0.0001
+                && (frames_main || controller.resting_pan(full, keyboard))
+                && controller.tilt.length_squared() < 1e-10 && lens_settled {
+                if frames_main || !keyboard || controller.resting_pan(full, false) {
+                    self.adaptive = Default::default();
+                }
                 return false;
             }
             if self.terminal_world().has_3d_wall() {
@@ -969,11 +998,10 @@ impl Desktop {
         // `flat_goal_frame`'s destination below.
         let mut fit_goal: Option<(Vec2, f32, [f32; 4])> = None;
         let mut tilt_zoom = nav_scale;
-        let key = pane_id::address(id);
         if !held
             && typing
             && zoom_on
-            && let (Some(rect), Some(frame)) = (self.pane_rects.get(&key), self.frames.get(&id))
+            && let (Some(pose), Some(frame)) = (pose, self.frames.get(&id))
         {
             let limits = camera.and_then(|c| c.adaptive_group.as_ref());
             let limit = |name: &str, default: f32| match limits.and_then(|l| l.get(name)) {
@@ -1012,14 +1040,15 @@ impl Desktop {
                     self.mirrors.get(&id).and_then(|mirror| mirror.logical_cursor),
                     self.started.elapsed().as_millis() as u64,
                 );
-                cell = Vec2::from_array(self.cell(id));
-                [
-                    rect[0] + pad(0, 12.) + b[0] as f32 * cell.x,
-                    rect[1] + pad(1, 38.) + b[1] as f32 * cell.y,
-                    b[2] as f32 * cell.x,
-                    b[3] as f32 * cell.y,
-                ]
+                cell = grid * pose.scale;
+                pose.content([
+                    pad(0, 12.) + b[0] as f32 * grid.x,
+                    pad(1, 38.) + b[1] as f32 * grid.y,
+                    b[2] as f32 * grid.x,
+                    b[3] as f32 * grid.y,
+                ])
             };
+            let cap = 3. / (fit_scale * if main { 1. } else { pose.scale }).max(0.001);
             let seed = |k: &str| {
                 if main {
                     layout.windows.iter().any(|w| w.key == k && w.in_main())
@@ -1104,7 +1133,7 @@ impl Desktop {
                     visible,
                     screen,
                     cell * fit_scale,
-                    3. / fit_scale.max(0.001),
+                    cap,
                     zoom_scale as f32,
                     (nav_scale, nav_offset),
                 );
@@ -1134,7 +1163,7 @@ impl Desktop {
                     visible,
                     screen,
                     cell * fit_scale,
-                    3. / fit_scale.max(0.001),
+                    cap,
                     zoom_scale as f32,
                 );
                 let abs_off = full * 0.5 - center * z;
@@ -1314,6 +1343,14 @@ mod tests {
     use graffitty_client_config::config::EffectCamera;
 
     #[test]
+    fn tilt_uses_its_own_limit_and_effect_switches() {
+        let camera = serde_json::from_value(serde_json::json!({"tilt_limit_deg": 6.})).unwrap();
+        assert_eq!(super::typing_tilt_limit(true, true, Some(&camera)), 6f32.to_radians());
+        assert_eq!(super::typing_tilt_limit(true, false, Some(&camera)), 0.);
+        assert_eq!(super::typing_tilt_limit(false, true, Some(&camera)), 0.);
+    }
+
+    #[test]
     fn typing_in_another_pane_retargets_without_resetting_the_camera() {
         let mut camera = super::Camera::default();
         camera.typed(1);
@@ -1334,6 +1371,48 @@ mod tests {
         assert_eq!(camera.offset(), Vec2::new(20., 40.));
         assert_eq!(camera.tilt(), Vec2::new(0.03, 0.02));
         assert_eq!(camera.typing_weight(), 0.8);
+    }
+
+    #[test]
+    fn close_retargets_from_rest_and_both_directions_without_a_key_or_a_cut() {
+        let size = Vec2::new(1280., 800.);
+        let step = |camera: &mut super::Camera, zoom, offset| {
+            let pose = camera.projection.project_2d(size, zoom, offset, 1. / 120., 1., 1.);
+            camera.extra_zoom = pose.zoom - 1.;
+            camera.offset = pose.offset;
+            camera.project(1., 0., 0.)
+        };
+        for (enter, leave) in [(0, 0), (24, 0), (120, 24)] {
+            let mut camera = super::Camera::default();
+            if enter > 0 { camera.typed(1); }
+            for _ in 0..enter {
+                step(&mut camera, 2., Vec2::new(-840., -400.));
+            }
+            for _ in 0..leave {
+                step(&mut camera, 1., Vec2::ZERO);
+            }
+            camera.grid = [100, 48];
+            camera.typing_camera.cursor_anchor_set = true;
+            camera.cancel_typing();
+            let keys = camera.keys;
+            let mut prev = camera.project(1., 0., 0.);
+            if enter > 0 { assert!(prev.0 > 1.1); }
+            camera.after_close(2);
+            assert_eq!(camera.project(1., 0., 0.), prev);
+            assert_eq!(camera.pane, Some(2));
+            assert_eq!(camera.grid, [0; 2]);
+            assert!(!camera.typing_camera.cursor_anchor_set && camera.typing_camera.cursor_anchor_pending);
+            assert!(!camera.shake && camera.keys == keys);
+            assert_eq!(camera.since_input(), 0.);
+            for _ in 0..600 {
+                let view = step(&mut camera, 1.5, Vec2::new(-180., -120.));
+                assert!((view.0 - prev.0).abs() < 0.05, "{prev:?} -> {view:?}");
+                assert!((view.1 - prev.1).hypot(view.2 - prev.2) < 50., "{prev:?} -> {view:?}");
+                prev = view;
+            }
+            assert!((prev.0 - 1.5).abs() < 0.001);
+            assert!((prev.1 + 180.).hypot(prev.2 + 120.) < 1.);
+        }
     }
 
     #[test]
@@ -2534,7 +2613,7 @@ mod tests {
         camera.typing_camera.follow_rect = Some([0., 0., viewport.x, viewport.y]);
         let step = |camera: &mut super::Camera| {
             for (seconds, typing) in super::typing_steps(camera.since_input, 1. / 60., 1.5) {
-                let limit = super::typing_tilt_limit(typing, true, None, 1.);
+                let limit = super::typing_tilt_limit(typing, true, None);
                 camera.typing_camera.advance(
                     seconds as f32, cursor, viewport, Vec2::new(10., 20.),
                     if typing { 1.15 } else { 1. }, limit, 0., 0., typing, 0.8, true,
@@ -3069,7 +3148,7 @@ mod tests {
         for _ in 0..24 {
             step(&mut camera, &mut pane_zoom, &mut now, Some(2), dt);
         }
-        let before_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).1;
+        let before_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).scale;
         let before_typing = camera.typing_weight();
         let before_camera = camera.typing_camera.zoom;
         assert!(
@@ -3080,7 +3159,7 @@ mod tests {
         // 2. Focus moves to pane 1: cancelling produces zero synchronous snap.
         camera.cancel_typing();
         pane_zoom.cancel();
-        assert_eq!(pane_zoom.visual(2, second, Some(area), zoom_amount).1, before_scale);
+        assert_eq!(pane_zoom.visual(2, second, Some(area), zoom_amount).scale, before_scale);
         assert_eq!(camera.typing_weight(), before_typing);
         assert_eq!(camera.typing_camera.zoom, before_camera);
 
@@ -3092,12 +3171,12 @@ mod tests {
         assert!(camera.typing_weight() > 0. && camera.typing_weight() < before_typing);
 
         // 4. Returning to pane 2 without new typing decays strictly monotonically across 90 frames.
-        let mut prev_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).1;
+        let mut prev_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).scale;
         let mut prev_typing = camera.typing_weight();
         let mut prev_camera = camera.typing_camera.zoom;
         for frame in 0..90 {
             step(&mut camera, &mut pane_zoom, &mut now, Some(2), dt);
-            let cur_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).1;
+            let cur_scale = pane_zoom.visual(2, second, Some(area), zoom_amount).scale;
             let cur_typing = camera.typing_weight();
             let cur_camera = camera.typing_camera.zoom;
             assert!(
@@ -3116,7 +3195,7 @@ mod tests {
         for _ in 0..90 {
             step(&mut camera, &mut pane_zoom, &mut now, Some(2), dt);
         }
-        assert_eq!(pane_zoom.visual(2, second, Some(area), zoom_amount).1, 1.0);
+        assert_eq!(pane_zoom.visual(2, second, Some(area), zoom_amount).scale, 1.0);
         assert_eq!(pane_zoom.depth(), 0.0);
         assert!(camera.typing_weight() < 0.001, "typing weight settled: {}", camera.typing_weight());
         assert_eq!(camera.typing_camera.zoom, 1.0);
@@ -3129,7 +3208,7 @@ mod tests {
         for _ in 0..18 {
             step(&mut camera, &mut pane_zoom, &mut now, Some(2), frame_dur.as_secs_f64());
         }
-        assert!(pane_zoom.visual(2, second, Some(area), zoom_amount).1 > 1.05);
+        assert!(pane_zoom.visual(2, second, Some(area), zoom_amount).scale > 1.05);
         assert!(camera.typing_weight() > 0.9);
         assert!(camera.typing_camera.zoom > 1.05);
     }
@@ -3175,7 +3254,7 @@ mod tests {
         camera.typing_camera.follow_rect = Some(second);
 
         // Resting baseline before any composition arrives.
-        assert_eq!(pane_zoom.visual(2, second, Some(area), amount(&settings)).1, 1.0);
+        assert_eq!(pane_zoom.visual(2, second, Some(area), amount(&settings)).scale, 1.0);
         assert!(camera.typing_weight() < 0.001);
         assert!(fx.frame(2, &frame, cell, sheet, &settings, 1.).take_world_light(None).is_none());
 
@@ -3243,7 +3322,7 @@ mod tests {
             now += Duration::from_secs_f64(dt);
             pane_zoom.advance(Some(1), Some(2), &settings, now);
         }
-        assert!(pane_zoom.visual(2, second, Some(area), amount(&settings)).1 > 1.05);
+        assert!(pane_zoom.visual(2, second, Some(area), amount(&settings)).scale > 1.05);
         assert!(camera.typing_weight() > 0.9);
         assert!(camera.typing_camera.zoom > 1.05);
 

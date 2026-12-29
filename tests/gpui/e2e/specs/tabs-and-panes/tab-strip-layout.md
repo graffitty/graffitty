@@ -54,3 +54,6 @@ initial layout do not animate.
 
 Record per-frame bounds during actual plus/close clicks against a private
 session server. Capture both compact label widths and the selected hover state.
+
+Press the close button, drag left out of the button and return to it before
+releasing. The tab stays open. A fresh click closes it.

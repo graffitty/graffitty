@@ -1,0 +1,14 @@
+name = "dock-motion"
+instructions = "dock-motion.md"
+goal = "Cmd+B reflows the terminal and moves its glyphs at their original size through the slower sidebar opening."
+verify = "visual_continuity"
+tool_budget = 80
+turn_timeout_seconds = 240
+
+[[stages]]
+name = "Paint terminal glyphs beside a wide sidebar"
+tools = []
+
+[[stages]]
+name = "Measure the glyphs throughout hiding and showing"
+tools = []

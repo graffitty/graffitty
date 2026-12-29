@@ -19,6 +19,7 @@ mod keyboard;
 mod platform;
 mod system_notifications;
 mod system_settings;
+mod wheel;
 mod util;
 mod vsync;
 mod window;

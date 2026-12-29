@@ -115,12 +115,12 @@ impl ImageMirror {
         vt: &mut Terminal<'_, '_>,
         bytes: &[u8],
         mut effect: impl FnMut(&Terminal<'_, '_>, &Event),
-    ) {
+    ) -> bool {
         let mut offset = 0;
         let inline = &mut self.inline;
         let cell = self.cell;
         let limits = self.limits;
-        self.observer.feed_each(bytes, |end, event| {
+        let painted = self.observer.feed_each(bytes, |end, event| {
             vt.vt_write(&bytes[offset..end]);
             offset = end;
             effect(vt, &event);
@@ -141,6 +141,7 @@ impl ImageMirror {
             }
         });
         vt.vt_write(&bytes[offset..]);
+        painted
     }
 }
 

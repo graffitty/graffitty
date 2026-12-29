@@ -75,6 +75,9 @@ impl Desktop {
             self.composition = Default::default();
         }
         self.pane = Some(nearest);
+        if self.follow_close() {
+            self.adaptive.after_close(nearest);
+        }
         self.close_reveal = Some((nearest, origin));
         self.request_pane_focus(nearest)
     }
@@ -91,6 +94,7 @@ impl Desktop {
             return;
         };
         self.magnet.release();
+        let continuous = self.follow_close();
         if !origin.overview {
             let grown = [area[0] - 1., area[1] - 1., area[2] + 2., area[3] + 2.];
             // Staying in Main View keeps its camera, typing zoom included.
@@ -101,9 +105,17 @@ impl Desktop {
             }
         } else if let Some(view) = origin.view {
             // The excursion keeps its place, even when it was fitted to the closed pane.
-            self.keep_view(win, area, view);
+            if continuous {
+                self.keep_base_view(win, area, view);
+            } else {
+                self.keep_view(win, area, view);
+            }
         }
-        self.reveal_navigation_target(id, win);
+        if continuous {
+            self.reveal_navigation_target_with(id, win, false, true);
+        } else {
+            self.reveal_navigation_target(id, win);
+        }
     }
 }
 

@@ -457,6 +457,7 @@ pub fn toggle(server: &mut Server, caller: u64, params: &Value) -> Result<Value,
             ],
             // A restore reopens the filetree under its saved pane ID.
             crate::SavedIdentity { pane: params["pane_id"].as_u64(), ..Default::default() },
+            None,
         ).map_err(|error| command_error(error, &executable))?;
         let placed = (|| -> Result<(), Error> {
             place(

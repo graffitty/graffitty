@@ -12,6 +12,7 @@ def play(t):
     t.settle(40)
     t.drag(t.find(f"tab-{delta}").at(.3), t.find(f"tab-{alpha}").at(.05))
     t.wait(lambda: t.order() == [delta, alpha, charlie], "DELTA is first")
+    t.settle(40)  # Aim at the tab once it stops sliding.
     t.select_tab(1) if t.state()["tab"] != alpha else None
     t.click(t.find(f"pane-header-{moved}").at(.3))
     t.wait(lambda: t.state()["pane"] == moved, "BRAVO has the keyboard")

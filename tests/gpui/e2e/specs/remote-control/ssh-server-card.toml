@@ -1,0 +1,6 @@
+name = "ssh-server-card"
+instructions = "ssh-server-card.md"
+goal = "SSH prompts keep answers private and the log scrolls independently of the server list."
+verify = "state"
+tool_budget = 80
+turn_timeout_seconds = 240

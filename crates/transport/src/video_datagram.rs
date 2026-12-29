@@ -77,6 +77,8 @@ pub(crate) struct Status {
 
 pub(crate) struct VideoDatagramLink {
     shared: Arc<Shared>,
+    #[cfg(unix)]
+    interrupt: Option<std::os::unix::net::UnixStream>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -86,7 +88,7 @@ impl VideoDatagramLink {
         let shared = Arc::new(Shared::default());
         shared.record_abandoned(frames);
         shared.status_changed.store(true, Ordering::Release);
-        Self { shared, worker: None }
+        Self { shared, #[cfg(unix)] interrupt: None, worker: None }
     }
 
     #[cfg(test)]
@@ -94,7 +96,7 @@ impl VideoDatagramLink {
         let shared = Arc::new(Shared::default());
         shared.queue.lock().unwrap().messages.extend(messages.into_iter().map(|message| (Instant::now(), message)));
         shared.pending.store(true, Ordering::Release);
-        Self { shared, worker: None }
+        Self { shared, #[cfg(unix)] interrupt: None, worker: None }
     }
 
     pub fn start(cipher: auth::Datagram, host: IpAddr, port: u16, ssrc: u32) -> io::Result<Self> {
@@ -103,6 +105,13 @@ impl VideoDatagramLink {
             .unwrap();
         let socket = UdpSocket::bind(local)?;
         socket.connect(SocketAddr::new(host, port))?;
+        #[cfg(unix)]
+        let (interrupt, shutdown) = std::os::unix::net::UnixStream::pair()?;
+        // `readable` does the waiting. A packet the kernel drops after reporting
+        // it must not block the worker, which also has to notice stop().
+        #[cfg(unix)]
+        socket.set_nonblocking(true)?;
+        #[cfg(not(unix))]
         socket.set_read_timeout(Some(Duration::from_millis(4)))?;
         enlarge_receive_buffer(&socket);
         let shared = Arc::new(Shared::default());
@@ -110,10 +119,12 @@ impl VideoDatagramLink {
             let shared = shared.clone();
             thread::Builder::new()
                 .name("video-datagrams".into())
-                .spawn(move || run(socket, wire::Receiver::new(cipher, ssrc), &shared))?
+                .spawn(move || run(socket, wire::Receiver::new(cipher, ssrc), &shared, #[cfg(unix)] shutdown))?
         };
         Ok(Self {
             shared,
+            #[cfg(unix)]
+            interrupt: Some(interrupt),
             worker: Some(worker),
         })
     }
@@ -168,6 +179,8 @@ impl VideoDatagramLink {
 
     pub fn stop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        drop(self.interrupt.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -261,7 +274,21 @@ impl Bottleneck {
     }
 }
 
-fn run(socket: UdpSocket, mut receiver: wire::Receiver, shared: &Shared) {
+#[cfg(unix)]
+fn readable(socket: &UdpSocket, shutdown: &std::os::unix::net::UnixStream, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fds = [socket.as_raw_fd(), shutdown.as_raw_fd()].map(|fd| libc::pollfd {
+        fd, events: libc::POLLIN, revents: 0,
+    });
+    // Both descriptors stay owned by this thread. Closing the other end wakes stop().
+    unsafe { libc::poll(fds.as_mut_ptr(), 2, wait.as_nanos().div_ceil(1_000_000) as i32) };
+    // Linux reports a refused port as POLLERR alone. Only a read clears it, so
+    // ignoring it would spin.
+    fds[0].revents != 0
+}
+
+fn run(socket: UdpSocket, mut receiver: wire::Receiver, shared: &Shared,
+       #[cfg(unix)] shutdown: std::os::unix::net::UnixStream) {
     let mut buffer = [0u8; 2048];
     let loss = emulated_loss();
     let mut bottleneck = Bottleneck::from_environment();
@@ -279,19 +306,32 @@ fn run(socket: UdpSocket, mut receiver: wire::Receiver, shared: &Shared) {
             hello_at = Some(now);
         }
         let mut arrived = Vec::new();
-        match socket.recv(&mut buffer) {
-            Ok(_)
+        // Keep the existing recovery cadence only while loss or simulated delay is pending.
+        #[cfg(unix)]
+        let ready = {
+            let next = hello_at.unwrap() + interval;
+            let deadline = replied.filter(|_| confirmed).map_or(next, |at| next.min(at + SILENT));
+            let mut wait = deadline.saturating_duration_since(Instant::now());
+            if receiver.needs_recovery() || bottleneck.as_ref().is_some_and(|b| !b.queue.is_empty()) {
+                wait = wait.min(Duration::from_millis(4));
+            }
+            readable(&socket, &shutdown, wait)
+        };
+        #[cfg(not(unix))]
+        let ready = true;
+        match ready.then(|| socket.recv(&mut buffer)).transpose() {
+            Ok(Some(_))
                 if loss > 0 && {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
                     seed % 100 < loss
                 } => {}
-            Ok(len) => match &mut bottleneck {
+            Ok(Some(len)) => match &mut bottleneck {
                 Some(bottleneck) => bottleneck.admit(&buffer[..len]),
                 None => arrived.push(buffer[..len].to_vec()),
             },
-            Err(_) => {}
+            Ok(None) | Err(_) => {}
         }
         if let Some(bottleneck) = &mut bottleneck {
             arrived.extend(bottleneck.release(Instant::now()));
@@ -413,6 +453,17 @@ mod tests {
             }
             drop(start);
         });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_interrupts_a_quiet_socket() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let (stop, listener) = std::os::unix::net::UnixStream::pair().unwrap();
+        let until = Instant::now() + Duration::from_secs(1);
+        drop(stop);
+        assert!(!readable(&socket, &listener, Duration::from_secs(2)));
+        assert!(Instant::now() < until);
     }
 
     #[test]

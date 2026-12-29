@@ -183,7 +183,7 @@ pub(crate) fn run() -> Result<()> {
         #[cfg(target_os = "android")]
         gpui_mobile::android::window::set_frame_intervals(Some(frame_interval), Some(inactive_frame_interval));
         cx.activate(true);
-        #[cfg(all(target_os = "android", feature = "e2e"))]
+        #[cfg(feature = "e2e")]
         crate::e2e::serve(cx);
     };
     #[cfg(target_os = "android")]

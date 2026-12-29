@@ -1,0 +1,10 @@
+name = "navigator-edge"
+instructions = "navigator-edge.md"
+goal = "Navigation stops at the outer edge without passing keys to the shell."
+verify = "state_continuity"
+tool_budget = 40
+turn_timeout_seconds = 120
+
+[[stages]]
+name = "Navigate at an edge and between adjacent panes"
+tools = []

@@ -3,19 +3,109 @@
 #import <objc/runtime.h>
 #import <Carbon/Carbon.h>
 
+// Command-drag leaves the window in the background.
+bool gft_tab_strip_activates(bool inBar, NSEventModifierFlags flags) {
+    return inBar && !(flags & NSEventModifierFlagCommand);
+}
+
+// Tells the desktop in `view` that its tab bar was pressed. GPUI does not see
+// the presses AppKit keeps, so it could not move the keyboard to the terminal.
+extern void gft_tab_bar_pressed(NSView *view);
+
+// A press on a background window's tab bar that AppKit handles first.
+//
+// It leaves "mouse activation in progress" set until the window handles it, and
+// AppKit refuses every new key window meanwhile. Consuming the press leaves the
+// window without the keyboard, and activating the app separately only confuses
+// AppKit's count. So the monitor returns the event, and `action` runs when
+// AppKit delivers it to the surface.
+@interface GFTFocusingPress : NSObject
+@property(strong) NSEvent *event;
+@property(copy) dispatch_block_t action;
+// Drags and the release that came before the press was delivered.
+@property(strong) NSMutableArray<NSEvent *> *later;
+@property BOOL done;
+- (void)cancel;
+@end
+@implementation GFTFocusingPress
+- (void)cancel {
+    _done = YES;
+    _action = nil;
+    [_later removeAllObjects];
+}
+@end
+
 @interface GFTTabStripInput : NSObject
 @property(copy) NSData *controls;
 @property CGFloat barHeight;
 @property BOOL pressed;
 @property BOOL suspendedMove;
 @property(strong) id monitor;
+// The newest is last. Old ones stay a while: AppKit can deliver a press late.
+@property(strong) NSMutableArray<GFTFocusingPress *> *presses;
 @property(weak) NSWindow *suspendedWindow;
 @property(weak) NSView *view;
 @property(strong) NSTrackingArea *area;
 - (void)restoreMovement;
+- (void)suspendMovement:(NSWindow *)window;
+- (BOOL)focusFirst:(NSEvent *)event then:(dispatch_block_t)action;
+- (BOOL)deliver:(NSEvent *)event;
 @end
 
+static char inputKey;
+static void (*surfaceMouseDown)(id, SEL, NSEvent *);
+static void gft_mouse_down(NSView *view, SEL selector, NSEvent *event) {
+    GFTTabStripInput *input = objc_getAssociatedObject(view, &inputKey);
+    if (![input deliver:event]) surfaceMouseDown(view, selector, event);
+}
+
 @implementation GFTTabStripInput
+// Otherwise the title bar keeps the press and moves the window by itself.
+- (void)suspendMovement:(NSWindow *)window {
+    if (!window.movable) return;
+    window.movable = NO;
+    _suspendedWindow = window;
+    _suspendedMove = YES;
+}
+// Whether AppKit must handle this press before `action`.
+- (BOOL)focusFirst:(NSEvent *)event then:(dispatch_block_t)action {
+    NSWindow *window = _view.window;
+    if (NSApp.isActive && window.isKeyWindow) return NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method method = class_getInstanceMethod(self.view.class, @selector(mouseDown:));
+        surfaceMouseDown = (void (*)(id, SEL, NSEvent *))method_setImplementation(method, (IMP)gft_mouse_down);
+    });
+    [self suspendMovement:window];
+    GFTFocusingPress *press = [GFTFocusingPress new];
+    press.event = event;
+    press.action = action;
+    press.later = [NSMutableArray new];
+    if (!_presses) _presses = [NSMutableArray new];
+    if (_presses.count == 8) [_presses removeObjectAtIndex:0];
+    [_presses addObject:press];
+    return YES;
+}
+// The surface got a press: run what it waited for. A second copy, or one that
+// was cancelled, is dropped.
+- (BOOL)deliver:(NSEvent *)event {
+    GFTFocusingPress *press = nil;
+    for (GFTFocusingPress *known in _presses)
+        if (event.eventNumber == known.event.eventNumber && event.timestamp == known.event.timestamp) press = known;
+    if (!press) return NO;
+    if (press.done) return YES;
+    // Either can move the key window, which cancels the press and empties it.
+    dispatch_block_t action = press.action;
+    NSArray<NSEvent *> *later = [press.later copy];
+    [press cancel];
+    action();
+    NSView *surface = _view;
+    for (NSEvent *next in later) {
+        if (next.type == NSEventTypeLeftMouseUp) [surface mouseUp:next];
+        else [surface mouseDragged:next];
+    }
+    return YES;
+}
 - (void)restoreMovement {
     if (_suspendedMove) _suspendedWindow.movable = YES;
     _suspendedMove = NO;
@@ -25,12 +115,16 @@
     if (notification.object == _view.window || notification.object == _suspendedWindow) {
         // A preview or drop target can become key mid-drag. The original
         // view must continue forwarding the captured release.
-        if (_pressed && [notification.name isEqualToString:NSWindowDidResignKeyNotification]
+        BOOL waiting = _presses.lastObject && !_presses.lastObject.done;
+        if (_pressed && !waiting && [notification.name isEqualToString:NSWindowDidResignKeyNotification]
             && (NSEvent.pressedMouseButtons & 1)) return;
         _pressed = NO;
+        [_presses.lastObject cancel];
         [self restoreMovement];
     }
 }
+// The tracking area reports both; AppKit throws without this one.
+- (void)mouseEntered:(NSEvent *)event {}
 - (void)mouseExited:(NSEvent *)event {
     if (!_pressed) [self restoreMovement];
 }
@@ -43,11 +137,10 @@
 @end
 
 void gft_set_tab_strip_controls(NSView *view, const double (*rects)[4], size_t count, double height) {
-    static char association;
-    GFTTabStripInput *input = objc_getAssociatedObject(view, &association);
+    GFTTabStripInput *input = objc_getAssociatedObject(view, &inputKey);
     if (!input) {
         input = [GFTTabStripInput new];
-        objc_setAssociatedObject(view, &association, input, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &inputKey, input, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         input.view = view;
         input.area = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:input userInfo:nil];
         [view addTrackingArea:input.area];
@@ -62,6 +155,7 @@ void gft_set_tab_strip_controls(NSView *view, const double (*rects)[4], size_t c
             GFTTabStripInput *state = weakInput;
             NSWindow *window = surface.window;
             if (!window || event.window != window || !state) return event;
+            BOOL focuses = NO;
             if (event.type != NSEventTypeLeftMouseDragged) {
                 NSPoint p = [surface convertPoint:event.locationInWindow fromView:nil];
                 if (!surface.isFlipped) p.y = NSMaxY(surface.bounds) - p.y;
@@ -82,14 +176,17 @@ void gft_set_tab_strip_controls(NSView *view, const double (*rects)[4], size_t c
                 BOOL overControls = control && event.locationInWindow.y >= NSMaxY(window.contentLayoutRect);
                 // WindowServer can start moving the title bar before the drag reaches GPUI.
                 if (overControls && window.movable) {
-                    window.movable = NO;
-                    state.suspendedWindow = window;
-                    state.suspendedMove = YES;
+                    [state suspendMovement:window];
                 } else if (!overControls && state.suspendedMove && (!state.pressed || event.type == NSEventTypeLeftMouseUp)) {
                     [state restoreMovement];
                 }
                 if (event.type == NSEventTypeMouseMoved) return event;
-                if (event.type == NSEventTypeLeftMouseDown) state.pressed = overControls;
+                if (event.type == NSEventTypeLeftMouseDown) {
+                    [state.presses.lastObject cancel]; // A press AppKit never delivered, as below a sheet.
+                    state.pressed = overControls;
+                    focuses = gft_tab_strip_activates(inBar, event.modifierFlags);
+                    if (focuses) gft_tab_bar_pressed(surface);
+                }
                 if (event.type == NSEventTypeLeftMouseDown && inBar && !control
                     && window.movable && !(window.styleMask & NSWindowStyleMaskFullScreen)
                     && !(event.modifierFlags & NSEventModifierFlagControl)) {
@@ -100,27 +197,41 @@ void gft_set_tab_strip_controls(NSView *view, const double (*rects)[4], size_t c
                             NSPointInRect([button convertPoint:event.locationInWindow fromView:nil], button.bounds))
                             return event;
                     }
-                    if (event.clickCount == 2) {
-                        NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
-                        if ([action isEqualToString:@"Minimize"]) [window performMiniaturize:nil];
-                        else if (![action isEqualToString:@"None"]) [window performZoom:nil];
-                    } else {
-                        [window performWindowDragWithEvent:event];
-                    }
+                    dispatch_block_t press = ^{
+                        if (event.clickCount == 2) {
+                            NSString *action = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+                            if ([action isEqualToString:@"Minimize"]) [window performMiniaturize:nil];
+                            else if (![action isEqualToString:@"None"]) [window performZoom:nil];
+                        } else if (NSEvent.pressedMouseButtons & 1) { // Not if AppKit delivered it after the release.
+                            [window performWindowDragWithEvent:event];
+                        }
+                    };
+                    if (focuses && [state focusFirst:event then:^{
+                        [weakInput restoreMovement];
+                        press();
+                    }]) return event;
+                    press();
                     return nil;
                 }
             }
             if (!state.pressed) return event;
             switch (event.type) {
                 case NSEventTypeLeftMouseDown:
-                    if (!window.isKeyWindow) [window makeKeyAndOrderFront:nil];
+                    if (focuses && [state focusFirst:event then:^{
+                        surfaceMouseDown(surface, @selector(mouseDown:), event);
+                    }]) return event;
                     [surface mouseDown:event];
                     break;
-                case NSEventTypeLeftMouseDragged: [surface mouseDragged:event]; break;
-                case NSEventTypeLeftMouseUp:
-                    state.pressed = NO;
-                    [surface mouseUp:event];
+                case NSEventTypeLeftMouseDragged:
+                case NSEventTypeLeftMouseUp: {
+                    BOOL up = event.type == NSEventTypeLeftMouseUp;
+                    if (up) state.pressed = NO;
+                    GFTFocusingPress *waiting = state.presses.lastObject;
+                    if (waiting && !waiting.done) [waiting.later addObject:event];
+                    else if (up) [surface mouseUp:event];
+                    else [surface mouseDragged:event];
                     break;
+                }
                 default: return event;
             }
             return nil;

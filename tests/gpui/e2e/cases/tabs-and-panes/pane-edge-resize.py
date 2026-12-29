@@ -47,6 +47,7 @@ def play(t):
     t.press()
     t.move(x - 70, y - 50, seconds=.5)
     t.wait(lambda: rect(alpha)[2] < before[f"t{alpha}"][2] - 40, "ALPHA shrinks while the button is held")
+    t.action("ResizePaneToFitMainView")
     t.keys("escape")
     t.release()
     t.settle()

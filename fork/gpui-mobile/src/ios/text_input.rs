@@ -167,6 +167,15 @@ pub(super) unsafe fn configure_keyboard_traits(view: *mut AnyObject, traits: Key
         set_int_if_supported(sel!(setSmartInsertDeleteType:), traits.smart_insert_delete);
         set_int_if_supported(sel!(setInlinePredictionType:), traits.inline_prediction);
         set_int_if_supported(sel!(setWritingToolsBehavior:), traits.writing_tools);
+
+        // With a hardware keyboard, an iPad draws a bar of undo and paste buttons
+        // over the bottom of the window. The app has its own controls there.
+        let assistant: *mut AnyObject = msg_send![view, inputAssistantItem];
+        if !assistant.is_null() {
+            let none: *mut AnyObject = msg_send![objc2::class!(NSArray), array];
+            let _: () = msg_send![assistant, setLeadingBarButtonGroups: none];
+            let _: () = msg_send![assistant, setTrailingBarButtonGroups: none];
+        }
     }
 }
 

@@ -40,6 +40,8 @@ pub(super) mod home;
 mod worlds;
 #[cfg(any(target_os = "ios", target_os = "android", test))]
 mod launch_cover;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod restore_spinner;
 pub(crate) mod key_form;
 mod empty_session;
 mod link;
@@ -80,12 +82,19 @@ enum Attempt {
     Connecting,
     Authenticating,
     Verification,
+    VerificationFailed,
     Error,
     /// No remembered password for an automatic sign-in; tapping the card asks.
     Password,
     /// The phone home screen's explicit Disconnect.
     #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
     Disconnected,
+}
+
+impl Attempt {
+    fn pending(self) -> bool {
+        matches!(self, Self::Connecting | Self::Authenticating | Self::Verification)
+    }
 }
 
 /// The card states the phone's Disconnect ends: all but a server at rest.
@@ -123,7 +132,7 @@ fn sign_in_failure(error: &anyhow::Error) -> (Attempt, Status) {
 
 fn failure_guidance(rejected: bool, interrupted: bool, message: String) -> (Attempt, Status) {
     if rejected && message.contains("Telegram") {
-        (Attempt::Verification, Status::with("Verification failed · %s\nTry signing in again to request a new code.", [message]))
+        (Attempt::VerificationFailed, Status::with("Verification failed · %s\nTry signing in again to request a new code.", [message]))
     } else if rejected {
         (Attempt::Password, Status::with("Sign-in failed · %s\nThe temporary password may have changed. Enter the current password shown on the computer.", [message]))
     } else if interrupted {
@@ -494,7 +503,15 @@ pub(super) fn open_verified_server(
         }
         None => {
             let saved = pending.as_ref().and_then(crate::sessions_panel::PendingAction::placement);
-            (open_desktop(connection, settings, display, saved, false, cx)?, None)
+            let peer = matches!(&pending, Some(crate::sessions_panel::PendingAction::OpenOnDisplay {
+                plan: crate::placement::RemoteWindow::Monitor(_), ..
+            }));
+            let window = if peer {
+                crate::open_monitor_peer(connection, settings, display, cx)?
+            } else {
+                open_desktop(connection, settings, display, saved, false, cx)?
+            };
+            (window, None)
         }
     };
     handle.update(cx, |desktop, _, cx| -> Result<()> {
@@ -781,7 +798,10 @@ pub(super) fn connections_path() -> Result<PathBuf> {
 fn sign_in_capabilities() -> serde_json::Map<String, Value> {
     let mut options = AttachOptions::default();
     video::configure(&mut options);
-    options.capabilities.insert("features".into(), json!(crate::osc_clipboard::FEATURES));
+    // Over a network, terminal output waits for the app: a fast program must
+    // not fill the connection and hold up typing, addresses and layout.
+    let features: Vec<_> = crate::osc_clipboard::FEATURES.into_iter().chain([graffitty_client_core::client::SCENE_FLOW]).collect();
+    options.capabilities.insert("features".into(), json!(features));
     options.capabilities
 }
 
@@ -811,7 +831,7 @@ fn recent_connections(document: &str) -> Vec<String> {
 
 /// RemoteViewState._save with new `recent_connections`; the views and
 /// sessions another client saved stay as they were.
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+#[cfg(test)]
 fn with_recent_connections(document: Option<&str>, recent: &[String]) -> String {
     let previous = document
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -897,26 +917,27 @@ fn resolve_home_settings(
 
 /// RemoteViewState.remember_connection (`remember`) or forget_connection.
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
-fn update_recent_servers(url: &str, remember: bool) {
-    let saved = views_path().and_then(|path| {
-        let document = std::fs::read_to_string(&path).ok();
-        let before = document.as_deref().map_or_else(Vec::new, recent_connections);
-        let recent = server_directory::update_recent_connections(&before, url, remember);
-        if recent == before {
-            return Ok(());
+fn update_recent_servers(url: &str, remember: bool, cx: &mut App) {
+    crate::view_state::save(cx, |pending| pending.recent(url, remember));
+}
+
+pub(super) fn show_save_failure(error: anyhow::Error, cx: &mut App) {
+    cx.defer(move |cx| {
+        let windows = cx.windows();
+        if let Some(window) = windows.iter().find_map(|w| w.downcast::<Desktop>())
+            && window.update(cx, |ui, _, cx| ui.view_save_failed(&error, cx)).is_ok()
+        {
+            return;
         }
-        let document = with_recent_connections(document.as_deref(), &recent);
-        if let Some(directory) = path.parent() {
-            std::fs::create_dir_all(directory)?;
+        // Mobile can be on the landing page with no workspace yet.
+        if let Some(chooser) = windows.iter().find_map(|w| w.downcast::<Chooser>()) {
+            let _ = chooser.update(cx, |ui, _, cx| {
+                ui.error = Some(ui.label("Could not save the workspace view on this device: %s", cx)
+                    .replacen("%s", &error.to_string(), 1));
+                cx.notify();
+            });
         }
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, document)?;
-        std::fs::rename(&temporary, &path)?;
-        Ok(())
     });
-    if let Err(error) = saved {
-        eprintln!("Could not remember recent servers: {error:#}");
-    }
 }
 
 /// RemoteManager._restore_recent_connections (UI-09, UI-12): the saved
@@ -1332,6 +1353,7 @@ struct Ssh {
 /// SshConnectionLog: hidden until a line arrives, folded until opened.
 #[derive(Default)]
 struct SshLog {
+    drag_at: Option<Point<Pixels>>,
     text: String,
     open: bool,
     scroll: crate::elastic::ElasticList,
@@ -1360,6 +1382,9 @@ pub(super) struct Chooser {
     /// DesktopServers._attempted_passwords.
     passwords: BTreeMap<String, ServerPassword>,
     menu: Option<usize>,
+    card_focus: Option<(String, bool)>,
+    card_followed: Rc<Cell<Option<(usize, Pixels)>>>,
+    menu_focus: Option<&'static str>,
     more: Vec<Rc<Cell<Bounds<Pixels>>>>,
     editor: Option<Editor>,
     removing: Option<SavedConnection>,
@@ -1504,6 +1529,7 @@ impl Desktop {
                         session_actions: BTreeMap::new(),
                         passwords: BTreeMap::new(),
                         menu: None,
+                        card_focus: None, card_followed: Default::default(), menu_focus: None,
                         more: Vec::new(),
                         editor: None,
                         removing: None,
@@ -1549,7 +1575,7 @@ impl Desktop {
 
     /// ClientAuthentication.bind: an authenticated server's hostname,
     /// platform and username are saved with its profile.
-    pub(super) fn learn_server_identity(&self, ready: &Value) {
+    pub(super) fn learn_server_identity(&self, ready: &Value, cx: &mut Context<Self>) {
         let Some(url) = self.remote_url.as_deref().filter(|_| self.connection.client.is_remote()) else { return };
         let Ok(path) = connections_path() else { return };
         let [hostname, platform, username] = ["hostname", "platform", "username"]
@@ -1557,6 +1583,20 @@ impl Desktop {
         if let Err(error) = transport::update_server_identity(&path, url, hostname, platform, username) {
             eprintln!("Could not save server details: {error}");
         }
+        // An open list has read the profile already: its card would keep the icon of an unknown computer.
+        let (url, [hostname, platform, username]) = (url.to_owned(), [hostname, platform, username].map(str::to_owned));
+        cx.defer(move |cx| {
+            for list in cx.windows().into_iter().filter_map(|window| window.downcast::<Chooser>()) {
+                let _ = list.update(cx, |list, _, cx| {
+                    if let Some(entry) = list.entries.iter_mut().find(|entry| entry.url == url) {
+                        entry.hostname.clone_from(&hostname);
+                        entry.platform.clone_from(&platform);
+                        entry.username.clone_from(&username);
+                        cx.notify();
+                    }
+                });
+            }
+        });
     }
 
     /// Lets `gft -t <alias>/…` reach this server through the app while it is
@@ -1682,6 +1722,7 @@ impl Desktop {
                                 chooser.session_actions.insert(url.clone(), action);
                             }
                             if !ssh.prompt.is_empty() {
+                                chooser.card_focus = None;
                                 chooser.ssh_focus = Some(url.clone());
                                 window.activate_window();
                             }
@@ -2183,7 +2224,7 @@ impl Chooser {
                 match attempt {
                     Attempt::Connecting => "connecting",
                     Attempt::Authenticating => "authenticating",
-                    Attempt::Verification => "verification",
+                    Attempt::Verification | Attempt::VerificationFailed => "verification",
                     Attempt::Error => "error",
                     Attempt::Password => "password",
                     Attempt::Disconnected => "disconnected",
@@ -2252,7 +2293,7 @@ impl Chooser {
     /// open while no sign-in is busy starts the automatic retries over (UI-12).
     fn open(&mut self, index: usize, in_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(url) = self.entries.get(index).map(|e| e.url.clone())
-            && !matches!(self.attempts.get(&url), Some((Attempt::Connecting | Attempt::Authenticating | Attempt::Verification, _)))
+            && !self.attempts.get(&url).is_some_and(|(a, _)| a.pending())
         {
             cx.default_global::<SignInRetries>().0.remove(&url);
             // Chosen by itself, it takes the window.
@@ -2265,7 +2306,7 @@ impl Chooser {
     fn dial(&mut self, index: usize, in_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(profile) = self.entries.get(index).cloned() else { return };
         self.menu = None;
-        if matches!(self.attempts.get(&profile.url), Some((Attempt::Connecting | Attempt::Authenticating | Attempt::Verification, _)))
+        if self.attempts.get(&profile.url).is_some_and(|(a, _)| a.pending())
             || cx.try_global::<BackgroundSsh>().is_some_and(|bg| bg.contains(&profile.url))
         {
             return;
@@ -2481,6 +2522,7 @@ impl Chooser {
         if asking {
             self.editor = None;
             self.menu = None;
+            self.card_focus = None;
             self.ssh_focus = Some(url.to_owned());
             self.attempts.insert(url.to_owned(), (Attempt::Connecting, "Signing in…".into()));
             if let Some(index) = self.entries.iter().position(|e| e.url == url) {
@@ -3150,7 +3192,7 @@ impl Chooser {
             #[cfg(any(target_os = "ios", target_os = "android"))]
             if let Some(home) = self.home.as_mut() {
                 home.cancel_start(Some(&entry.url));
-                update_recent_servers(&entry.url, false);
+                update_recent_servers(&entry.url, false, cx);
                 // RemoteManager._remove_server: its workspaces close too.
                 Self::close_home_workspaces(&entry.url, None, cx);
             }
@@ -3293,7 +3335,10 @@ impl Chooser {
         {
             return;
         }
-        match chooser_escape_op(&k.key, event.is_held) {
+        let composing = self.typing_target().and_then(|target| self.typed_field(&target))
+            .is_some_and(|field| field.marked.is_some());
+        match chooser_escape_op(&k.key, event.is_held, composing) {
+            ChooserEscapeOp::Compose => return,
             ChooserEscapeOp::NotEscape => {}
             ChooserEscapeOp::IgnoreRepeat => {
                 cx.stop_propagation();
@@ -3336,7 +3381,12 @@ impl Chooser {
             cx.stop_propagation();
             return;
         }
-        if self.editor.is_none()
+        if (self.menu.is_some() || (k.key == "tab" && self.list_shown() && !composing))
+            && self.card_key(k, event.is_held, window, cx)
+        {
+            return;
+        }
+        if self.list_shown()
             && let Some(url) = self.ssh_focus.clone()
             && let Some(ssh) = self.ssh.get_mut(&url).filter(|s| !s.prompt.is_empty())
         {
@@ -3400,6 +3450,9 @@ impl Chooser {
                 }
                 _ => {}
             }
+        }
+        if self.list_shown() && self.card_key(k, event.is_held, window, cx) {
+            return;
         }
         let shortcut = Shortcut { prefix: false, chord: commands::key_chord(k) };
         if let Some(owner) = self.owner.upgrade()
@@ -3670,7 +3723,10 @@ impl Chooser {
             div().size(px(8.)).rounded(px(4.)).bg(rgb(color)).into_any_element()
         };
         // ServerCard.select's accessible name: name, address and status.
-        let name = format!("{heading}\n{}\n{status}", display_address(&entry.url));
+        let address = display_address(&entry.url);
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+        let address = crate::e2e::staged_address(&entry.url).unwrap_or(address);
+        let name = format!("{heading}\n{address}\n{status}");
         let more = self.more[index].clone();
         let bounds = self.cards[index].clone();
         let row = div()
@@ -3680,6 +3736,7 @@ impl Chooser {
             .gap(px(12.))
             .child(
                 card_action(("server-select", index), busy)
+                    .when(!floating && self.focused_card(&entry.url, false), |d| d.border_2().border_color(rgb(0xc6a0f6)))
                     .role(Role::Button)
                     .aria_label(name)
                     .flex_1()
@@ -3716,7 +3773,7 @@ impl Chooser {
                                     .child(div().flex_none().child(marker))
                                     .child(div().flex_1().min_w_0().text_size(px(14.)).text_color(rgb(color)).child(status)),
                             )
-                            .child(div().text_size(px(16.)).text_color(rgb(0xc4c5cc)).child(display_address(&entry.url))),
+                            .child(div().text_size(px(16.)).text_color(rgb(0xc4c5cc)).child(address)),
                     )
                     .when(!floating, |d| {
                         d.on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, _, cx| ui.arm(index, e.position, cx)))
@@ -3734,6 +3791,7 @@ impl Chooser {
             )
             .child(
                 card_action(("server-more", index), false)
+                    .when(!floating && self.focused_card(&entry.url, true), |d| d.border_2().border_color(rgb(0xc6a0f6)))
                     .when(!floating && self.menu == Some(index), |button| {
                         button.bg(rgba(0xc6a0f64d)).hover(|s| s.bg(rgba(0xc6a0f661)))
                     })
@@ -3756,7 +3814,7 @@ impl Chooser {
                     })
                     .when(!floating, |d| {
                         d.on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.menu = (ui.menu != Some(index)).then_some(index);
+                            ui.toggle_actions(index, cx);
                             cx.notify();
                         }))
                     }),
@@ -3844,6 +3902,7 @@ impl Chooser {
                                 .role(if ssh.revealed { Role::TextInput } else { Role::PasswordInput })
                                 .aria_label(question.clone())
                                 .on_mouse_down(MouseButton::Left, cx.listener(move |ui, _, _, cx| {
+                                    ui.card_focus = None;
                                     ui.ssh_focus = Some(field_url.clone());
                                     cx.notify();
                                 }))
@@ -3904,12 +3963,23 @@ impl Chooser {
                     if !log.open {
                         log.menu = None;
                         log.focused = false;
+                        log.drag_at = None;
+                        log.selectable.release();
                     }
                     log.scroll.handle().scroll_to_bottom();
                 }
                 cx.notify();
             }));
         let body = open.then(|| {
+            #[cfg(target_os = "android")]
+            if self.menu.is_none() && self.editor.is_none() && self.removing.is_none()
+                && self.codes.is_empty() && self.reorder.is_none()
+                && !self.home.as_ref().is_some_and(home::Home::list_obscured)
+            {
+                return div().id(("server-ssh-log-body", index))
+                    .h(px(180.)).p(px(10.)).rounded_b(px(6.)).bg(rgb(0x19191e))
+                    .child(crate::selectable::android::reader("ssh", log.text.clone(), true));
+            }
             let mut styled = StyledText::new(log.text.clone());
             if let Some(range) = log.selectable.selected(&log.text) {
                 styled = styled.with_highlights([(
@@ -3932,9 +4002,30 @@ impl Chooser {
                 url.to_owned(),
             );
             let owner = cx.weak_entity();
+            let drag_at = log.drag_at;
             let drag_outside = canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
+                    if let Some(at) = drag_at {
+                        let owner = owner.clone();
+                        let url = outside_url.clone();
+                        let index = index_outside.clone();
+                        window.on_next_frame(move |window, cx| {
+                            let _ = owner.update(cx, |ui, cx| {
+                                let visible = window.is_window_active() && ui.list_shown();
+                                let Some(log) = ui.ssh_logs.get_mut(&url).filter(|l| l.drag_at == Some(at)) else { return };
+                                if !visible || !log.open || !log.focused {
+                                    log.selectable.release();
+                                    log.drag_at = None;
+                                    return;
+                                }
+                                if !log.selectable.drag_frame(log.scroll.handle(), at, &log.text, index(at)) {
+                                    log.drag_at = None;
+                                }
+                                cx.notify();
+                            });
+                        });
+                    }
                     let dragger = owner.clone();
                     let url = outside_url.clone();
                     let text = outside_text.clone();
@@ -3947,7 +4038,11 @@ impl Chooser {
                             if ui
                                 .ssh_logs
                                 .get_mut(&url)
-                                .is_some_and(|log| log.selectable.drag(&text, index_for(e.position)))
+                                .is_some_and(|log| {
+                                        let dragging = log.selectable.drag(&text, index_for(e.position));
+                                        log.drag_at = dragging.then_some(e.position);
+                                        dragging
+                                    })
                             {
                                 cx.notify();
                             }
@@ -3986,7 +4081,7 @@ impl Chooser {
                                 ui.ssh_focus = None;
                                 if let Some(log) = ui.ssh_logs.get_mut(&down_url) {
                                     log.focused = true;
-                                    log.selectable.press(&down_text, index_down(e.position), e.click_count);
+                                    log.selectable.mouse_press(&down_text, index_down(e.position), e);
                                 }
                                 cx.stop_propagation();
                                 cx.notify();
@@ -3997,7 +4092,11 @@ impl Chooser {
                                 && ui
                                     .ssh_logs
                                     .get_mut(&moved_url)
-                                    .is_some_and(|log| log.selectable.drag(&moved_text, index_moved(e.position)))
+                                    .is_some_and(|log| {
+                                        let dragging = log.selectable.drag(&moved_text, index_moved(e.position));
+                                        log.drag_at = dragging.then_some(e.position);
+                                        dragging
+                                    })
                             {
                                 cx.stop_propagation();
                                 cx.notify();
@@ -4008,6 +4107,7 @@ impl Chooser {
                             cx.listener(move |ui, _, _, cx| {
                                 if let Some(log) = ui.ssh_logs.get_mut(&up_url) {
                                     log.selectable.release();
+                                    log.drag_at = None;
                                 }
                                 cx.stop_propagation();
                             }),
@@ -4017,6 +4117,7 @@ impl Chooser {
                             cx.listener(move |ui, _, _, _| {
                                 if let Some(log) = ui.ssh_logs.get_mut(&up_out_url) {
                                     log.selectable.release();
+                                    log.drag_at = None;
                                 }
                             }),
                         )
@@ -4059,6 +4160,7 @@ impl Chooser {
                         .child(styled)
                         .child(drag_outside),
                 )
+                .child(crate::elastic::bar(log.scroll.clone()))
         });
         Some(div().flex().flex_col().child(header).children(body).into_any_element())
     }
@@ -4162,9 +4264,88 @@ impl Chooser {
         self.current(url, cx) || crate::background_servers::find(url, cx).is_some() || self.is_home() && ends_on_phone(state)
     }
 
-    /// ServerCard.show_actions: a popup under ⋯, right-aligned to it, at most
-    /// 300 wide: the state's action, Open in new window, Edit, Disconnect and
-    /// Remove (danger).
+    fn focused_card(&self, url: &str, more: bool) -> bool {
+        self.menu.is_none() && self.card_focus.as_ref().is_some_and(|(u, m)| u == url && *m == more)
+    }
+
+    fn enabled_actions(&self, index: usize, cx: &App) -> Vec<&'static str> {
+        let Some(entry) = self.entries.get(index) else { return vec![] };
+        let (state, _) = self.state(entry, cx);
+        let mut actions = Vec::new();
+        if !matches!(state, "connecting" | "authenticating") {
+            actions.push("server-action");
+            if !self.is_home() { actions.push("server-new-window"); }
+        }
+        actions.push("server-edit");
+        if self.can_disconnect(&entry.url, state, cx) { actions.push("server-disconnect"); }
+        if self.saved.contains(&entry.url) { actions.push("server-remove"); }
+        actions
+    }
+
+    fn toggle_actions(&mut self, index: usize, cx: &App) {
+        self.menu = (self.menu != Some(index)).then_some(index);
+        self.ssh_focus = None;
+        self.card_focus = self.entries.get(index).map(|e| (e.url.clone(), true));
+        self.menu_focus = self.enabled_actions(index, cx).first().copied();
+    }
+
+    fn card_key(&mut self, k: &Keystroke, held: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if k.modifiers.control || k.modifiers.platform || k.modifiers.alt { return false; }
+        let key = k.key.as_str();
+        let activate = matches!(key, "enter" | "space");
+        let back = key == "up" || (key == "tab" && k.modifiers.shift);
+        if let Some(index) = self.menu {
+            let actions = self.enabled_actions(index, cx);
+            let selected = self.menu_focus.filter(|id| actions.contains(id));
+            if matches!(key, "up" | "down" | "tab") {
+                self.menu_focus = cycle_focus(&actions, selected.as_ref(), back);
+            } else if activate && !held {
+                match selected {
+                    Some("server-action") => self.open(index, false, window, cx),
+                    Some("server-new-window") => self.open(index, true, window, cx),
+                    Some("server-edit") => self.edit(self.entries.get(index).cloned(), true, cx),
+                    Some("server-disconnect") => self.disconnect(index, window, cx),
+                    Some("server-remove") => {
+                        self.menu = None;
+                        self.removing = self.entries.get(index).cloned();
+                        self.remove_selected = false;
+                    }
+                    _ => {}
+                }
+            }
+        } else if key == "tab" {
+            #[derive(Clone, PartialEq)]
+            enum Stop { Card(String, bool), Answer(String) }
+            let mut stops = vec![];
+            for entry in &self.entries {
+                if !matches!(self.state(entry, cx).0, "connecting" | "authenticating") {
+                    stops.push(Stop::Card(entry.url.clone(), false));
+                }
+                if self.ssh.get(&entry.url).is_some_and(|ssh| !ssh.prompt.is_empty()) {
+                    stops.push(Stop::Answer(entry.url.clone()));
+                }
+                stops.push(Stop::Card(entry.url.clone(), true));
+            }
+            let current = self.ssh_focus.take().map(Stop::Answer)
+                .or_else(|| self.card_focus.take().map(|(url, more)| Stop::Card(url, more)));
+            self.card_focus = None;
+            match cycle_focus(&stops, current.as_ref(), back) {
+                Some(Stop::Answer(url)) => self.ssh_focus = Some(url),
+                Some(Stop::Card(url, more)) => self.card_focus = Some((url, more)),
+                None => {}
+            }
+        } else if activate && let Some((url, more)) = &self.card_focus
+            && let Some(index) = self.entries.iter().position(|e| e.url == *url) {
+            if !held {
+                if *more { self.toggle_actions(index, cx); } else { self.open(index, false, window, cx); }
+            }
+        } else { return false; }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
+    /// ServerCard.show_actions: the popup under the More button.
     fn actions(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.entries.get(index)?;
         let (state, _) = self.state(entry, cx);
@@ -4177,6 +4358,7 @@ impl Chooser {
         let removable = self.saved.contains(&entry.url);
         let row = |id: &'static str, label: String, disabled: bool| {
             card_action(id, disabled)
+                .when(!disabled && self.menu_focus == Some(id), |d| d.border_2().border_color(rgb(0xc6a0f6)))
                 .h(px(48.))
                 .px(px(10.))
                 .flex()
@@ -4604,6 +4786,8 @@ impl Chooser {
                         .when(self.entries.is_empty(), |d| d.child(self.label("No saved servers yet.", cx)))
                         .child(cards)
                         // After the cards, so it sees where the SSH answer is this frame.
+                        .child(reveal_focus(self.rows.clone(), self.card_focus.as_ref().and_then(|(url, _)|
+                            self.entries.iter().position(|e| &e.url == url).map(|i| (i, self.more[i].clone()))), self.card_followed.clone()))
                         .child(reveal_focus(self.rows.clone(), self.ssh_answer_box(), self.ssh_followed.clone()))
                         .child(crate::elastic::bar(self.lists.get("server-rows", false))),
                 )
@@ -4865,6 +5049,17 @@ fn safe_viewport_size(viewport: Size<Pixels>, safe: &gpui::Edges<Pixels>) -> Siz
 
 impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.list_shown() || self.worlds.is_some() || self.ssh_logs.values().any(|log| log.menu.is_some()) {
+            for prompt in self.ssh.values_mut() {
+                prompt.revealed = false;
+            }
+        }
+        if !self.list_shown() || !window.is_window_active() {
+            for log in self.ssh_logs.values_mut() {
+                log.drag_at = None;
+                log.selectable.release();
+            }
+        }
         // The Sessions panels redraw as starting connections change.
         let progress: Vec<(String, Status)> = self.attempts.iter()
             .filter(|(url, (attempt, _))| self.ssh.contains_key(*url) || matches!(attempt, Attempt::Connecting | Attempt::Authenticating))
@@ -4966,6 +5161,7 @@ impl Chooser {
         if self.world_url_open() {
             return Some(if self.world_password_open() { Typing::WorldPassword } else { Typing::WorldUrl });
         }
+        if !self.list_shown() || self.ssh_logs.values().any(|log| log.menu.is_some()) { return None; }
         let url = self.ssh_focus.clone()?;
         self.ssh
             .get(&url)
@@ -5045,7 +5241,10 @@ impl TextHost for Chooser {
                 editor.focus = Some(*index);
                 editor.choosing = None;
             }
-            Typing::SshAnswer(url) => self.ssh_focus = Some(url.clone()),
+            Typing::SshAnswer(url) => {
+                self.card_focus = None;
+                self.ssh_focus = Some(url.clone());
+            }
             _ => {}
         }
         true
@@ -5340,7 +5539,9 @@ mod tests {
         for key in ["workspace", "new_session", "workspace_fallback", "require_workspace", "spawn", "saved"] {
             assert!(!capabilities.contains_key(key), "remote sign-in sent {key}");
         }
-        assert_eq!(capabilities["features"], serde_json::json!(crate::osc_clipboard::FEATURES));
+        let features = capabilities["features"].as_array().unwrap();
+        assert!(crate::osc_clipboard::FEATURES.iter().all(|feature| features.contains(&serde_json::json!(feature))));
+        assert!(features.contains(&serde_json::json!("scene-flow-v1")), "Terminal output waits for a remote client");
     }
 
     #[test]
@@ -5507,7 +5708,10 @@ mod tests {
         let (attempt, status) = failure_guidance(true, false, "Authentication failed".into());
         assert_eq!(attempt, Attempt::Password);
         assert!(status.text("en-US").starts_with("Sign-in failed · Authentication failed\nThe temporary password may have changed."));
-        assert_eq!(failure_guidance(true, false, "Invalid Telegram code".into()).0, Attempt::Verification);
+        let failed = failure_guidance(true, false, "Invalid Telegram code".into()).0;
+        assert_eq!(failed, Attempt::VerificationFailed);
+        assert!(!failed.pending());
+        assert!(Attempt::Verification.pending());
         let refused = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused));
         assert!(sign_in_failure(&refused).1.text("en-US").starts_with("Offline — "));
         assert_eq!(sign_in_failure(&anyhow::anyhow!("Bad reply")).1.text("en-US"), "Connection error · Bad reply");
@@ -6088,10 +6292,11 @@ mod tests {
     fn chooser_escape_op_ignores_held_repeats_to_prevent_dismiss_and_close_cascade() {
         use super::{ChooserEscapeOp, chooser_escape_op};
 
-        assert_eq!(chooser_escape_op("escape", false), ChooserEscapeOp::DismissOrClose);
-        assert_eq!(chooser_escape_op("escape", true), ChooserEscapeOp::IgnoreRepeat);
-        assert_eq!(chooser_escape_op("enter", false), ChooserEscapeOp::NotEscape);
-        assert_eq!(chooser_escape_op("enter", true), ChooserEscapeOp::NotEscape);
+        assert_eq!(chooser_escape_op("escape", false, true), ChooserEscapeOp::Compose);
+        assert_eq!(chooser_escape_op("escape", false, false), ChooserEscapeOp::DismissOrClose);
+        assert_eq!(chooser_escape_op("escape", true, false), ChooserEscapeOp::IgnoreRepeat);
+        assert_eq!(chooser_escape_op("enter", false, false), ChooserEscapeOp::NotEscape);
+        assert_eq!(chooser_escape_op("enter", true, false), ChooserEscapeOp::NotEscape);
     }
 
     #[test]
@@ -6126,7 +6331,8 @@ mod tests {
         use std::collections::HashSet;
 
         let mut owner_held = HashSet::new();
-        assert_eq!(chooser_escape_op("escape", false), ChooserEscapeOp::DismissOrClose);
+        assert_eq!(chooser_escape_op("escape", false, true), ChooserEscapeOp::Compose);
+        assert_eq!(chooser_escape_op("escape", false, false), ChooserEscapeOp::DismissOrClose);
         assert!(crate::palette::track_palette_close_key(&mut owner_held, "escape", false));
         assert!(owner_held.contains("escape"));
         assert!(!crate::palette::modal_handles_key(&owner_held, "escape", KeyAction::Repeat));
@@ -6257,14 +6463,17 @@ fn chooser_modal_allows_action(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChooserEscapeOp {
+    Compose,
     NotEscape,
     IgnoreRepeat,
     DismissOrClose,
 }
 
-fn chooser_escape_op(key: &str, is_held: bool) -> ChooserEscapeOp {
+fn chooser_escape_op(key: &str, is_held: bool, composing: bool) -> ChooserEscapeOp {
     if key != "escape" {
         ChooserEscapeOp::NotEscape
+    } else if composing {
+        ChooserEscapeOp::Compose
     } else if is_held {
         ChooserEscapeOp::IgnoreRepeat
     } else {
@@ -6347,4 +6556,30 @@ pub(super) fn return_home(
         });
     })
     .detach();
+}
+
+fn cycle_focus<T: Clone + PartialEq>(items: &[T], selected: Option<&T>, back: bool) -> Option<T> {
+    let len = items.len();
+    if len == 0 { return None; }
+    let current = selected.and_then(|id| items.iter().position(|item| item == id));
+    let next = match (current, back) {
+        (None, false) => 0,
+        (None, true) => len - 1,
+        (Some(i), false) => (i + 1) % len,
+        (Some(i), true) => (i + len - 1) % len,
+    };
+    Some(items[next].clone())
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::cycle_focus;
+
+    #[test]
+    fn server_keyboard_wraps_only_among_enabled_items() {
+        let enabled = ["edit", "remove"];
+        assert_eq!(cycle_focus(&enabled, None, false), Some("edit"));
+        assert_eq!(cycle_focus(&enabled, Some(&"edit"), true), Some("remove"));
+        assert_eq!(cycle_focus(&enabled, Some(&"remove"), false), Some("edit"));
+    }
 }

@@ -9,7 +9,6 @@ pub(super) type Slot = [i32; 2];
 const SIDES: [Slot; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /// The dialog: 490 × 360 asked, grown to fit its content.
 const SIZE: (f32, f32) = (490., 368.);
-const TITLE_BAR: f32 = 28.;
 const ACCENT: u32 = 0xc6a0f6;
 const PANEL: u32 = 0x242830;
 
@@ -131,12 +130,11 @@ enum DialogKeyOp {
     Apply,
     IgnoreRepeat,
     StepCount(bool),
-    BackspaceCount,
-    TypeCount,
+    EditCount,
     Unhandled,
 }
 
-fn dialog_key_op(key: &str, is_held: bool, focused: Focus, has_command_modifier: bool) -> DialogKeyOp {
+fn dialog_key_op(key: &str, is_held: bool, focused: Focus) -> DialogKeyOp {
     match key {
         "escape" if is_held => DialogKeyOp::IgnoreRepeat,
         "escape" => DialogKeyOp::Close,
@@ -144,8 +142,7 @@ fn dialog_key_op(key: &str, is_held: bool, focused: Focus, has_command_modifier:
         "enter" if focused == Focus::Count => DialogKeyOp::CommitCount,
         "enter" => DialogKeyOp::Apply,
         "up" | "down" if focused == Focus::Count => DialogKeyOp::StepCount(key == "up"),
-        "backspace" if focused == Focus::Count => DialogKeyOp::BackspaceCount,
-        _ if focused == Focus::Count && !has_command_modifier => DialogKeyOp::TypeCount,
+        _ if focused == Focus::Count => DialogKeyOp::EditCount,
         _ => DialogKeyOp::Unhandled,
     }
 }
@@ -201,7 +198,10 @@ pub(super) struct Dialog {
     enabled: bool,
     count: usize,
     /// The number being typed while the count field has focus.
-    typed: String,
+    typed: address_field::Field,
+    history: address_field::History,
+    digit_centres: Rc<std::cell::RefCell<Vec<Pixels>>>,
+    selecting_count: bool,
     cells: Vec<Slot>,
     previous: Vec<[i32; 4]>,
     held: Option<usize>,
@@ -221,6 +221,19 @@ pub(super) struct Apply {
     pub enabled: bool,
     pub positions: Vec<[i32; 4]>,
     pub previous: Vec<[i32; 4]>,
+}
+
+fn dialog_options(title: String) -> WindowOptions {
+    WindowOptions {
+        #[cfg(target_os = "linux")]
+        app_id: Some(crate::DESKTOP_APP_ID.into()),
+        #[cfg(target_os = "macos")]
+        srgb_window: true,
+        titlebar: Some(TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Opaque,
+        ..Default::default()
+    }
 }
 
 impl Desktop {
@@ -264,20 +277,9 @@ impl Desktop {
         let bounds = Bounds::centered(display, size, cx);
         self.monitor_dialog = Some(cx.open_window(
             WindowOptions {
-                #[cfg(target_os = "linux")]
-                app_id: Some(crate::DESKTOP_APP_ID.into()),
-                #[cfg(target_os = "macos")]
-                srgb_window: true,
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id: display,
-                titlebar: Some(TitlebarOptions {
-                    title: Some(self.label("Multi-Monitor").into()),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                is_minimizable: false,
-                window_background: WindowBackgroundAppearance::Transparent,
-                ..Default::default()
+                ..dialog_options(self.label("Multi-Monitor"))
             },
             move |window, cx| {
                 cx.new(|cx| {
@@ -290,7 +292,10 @@ impl Desktop {
                         focused: Focus::Apply,
                         enabled,
                         count,
-                        typed: String::new(),
+                        typed: Default::default(),
+                        history: Default::default(),
+                        digit_centres: Default::default(),
+                        selecting_count: false,
                         cells: resized(&saved, count),
                         previous,
                         held: None,
@@ -465,17 +470,22 @@ impl Dialog {
             self.cells = resized(&self.cells, count);
             self.held = None;
         }
-        self.typed = count.to_string();
+        self.typed = address_field::Field::new(count.to_string());
+        self.history.wipe();
     }
 
     /// The typed number takes effect when the field loses focus or on Enter.
     fn commit_typed(&mut self) {
         if self.focused == Focus::Count {
-            match self.typed.trim().parse::<usize>() {
+            match self.typed.text.trim().parse::<usize>() {
                 Ok(n) => self.set_count(n),
-                Err(_) => self.typed = self.count.to_string(),
+                Err(_) => self.set_count(self.count),
             }
         }
+    }
+
+    fn count_index(&self, x: Pixels) -> usize {
+        self.digit_centres.borrow().partition_point(|&middle| middle <= x)
     }
 
     fn focus_on(&mut self, focus: Focus) {
@@ -483,7 +493,8 @@ impl Dialog {
             self.commit_typed();
             self.focused = focus;
             if focus == Focus::Count {
-                self.typed = self.count.to_string();
+                self.set_count(self.count);
+                self.typed.select_all();
             }
         }
     }
@@ -510,7 +521,7 @@ impl Dialog {
         cx.defer(move |cx| {
             owner.update(cx, |ui, cx| {
                 let families = ui.state.subtabs.as_ref().map(|s| s.families.clone()).unwrap_or_default();
-                let active_slots = ui.monitor.as_ref().map(|m| m.active_slots()).unwrap_or_default();
+                let active_slots = ui.monitor.as_ref().map(|m| m.active_slots()).unwrap_or_else(|| ui.monitor_assignments.clone());
                 let positions = applied(&cells, &previous, wanted, &families, &active_slots);
                 let result = ui.apply_monitor_dialog(Apply { wanted, enabled, positions, previous }, cx);
                 if let Some(handle) = ui.monitor_dialog {
@@ -545,7 +556,6 @@ impl Dialog {
             &k.key,
             event.is_held,
             self.focused,
-            k.modifiers.platform || k.modifiers.control,
         ) {
             DialogKeyOp::IgnoreRepeat => {
                 cx.stop_propagation();
@@ -567,12 +577,23 @@ impl Dialog {
                 let next = if up { self.count + 1 } else { self.count.saturating_sub(1) };
                 self.set_count(next);
             }
-            DialogKeyOp::BackspaceCount => {
-                self.typed.pop();
-            }
-            DialogKeyOp::TypeCount => {
-                if let Some(text) = k.key_char.as_deref().filter(|t| t.chars().all(|c| c.is_ascii_digit())) {
-                    self.typed.push_str(text);
+            DialogKeyOp::EditCount => {
+                use address_field::KeyEdit;
+                let mut field = self.typed.clone();
+                let mut history = self.history.clone();
+                match address_field::edit_key(&mut field, &mut history, k, cfg!(target_os = "macos")) {
+                    KeyEdit::Unhandled => return,
+                    KeyEdit::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    KeyEdit::Paste => {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            address_field::paste(&mut field, &mut history, text.trim());
+                        }
+                    }
+                    KeyEdit::Done => {}
+                }
+                if field.text.len() <= 5 && field.text.bytes().all(|b| b.is_ascii_digit()) {
+                    self.typed = field;
+                    self.history = history;
                 }
             }
             DialogKeyOp::Unhandled => return,
@@ -630,14 +651,10 @@ impl Dialog {
                         let origin = bounds.origin + point(px(offset.x), px(offset.y));
                         for (i, [x, y]) in cells.iter().enumerate() {
                             let tile = Bounds::new(origin + point(px(*x as f32 * unit), px(*y as f32 * unit)), size(px(unit), px(unit)));
-                            win.paint_quad(fill(tile, rgb(if held == Some(i) { 0x44546b } else { 0x38404c })));
-                            // Graffitty strokes a 1-point outline centered on the tile's
-                            // edge.
-                            win.paint_quad(outline(
-                                Bounds::new(tile.origin - point(px(0.5), px(0.5)), tile.size + size(px(1.), px(1.))),
-                                rgb(0xadc7e3),
-                                BorderStyle::Solid,
-                            ));
+                            // Cells touch; the drawn tiles leave a small gap.
+                            let gap = px((unit * 0.04).min(3.));
+                            let (color, border) = if held == Some(i) { (0x44546b, ACCENT) } else { (0x343b46, 0x4a5464) };
+                            win.paint_quad(quad(tile.inset(gap), px((unit * 0.14).min(8.)), rgb(color), px(1.), rgb(border), BorderStyle::Solid));
                             let text: SharedString = (i + 1).to_string().into();
                             let run = TextRun {
                                 len: text.len(),
@@ -744,9 +761,11 @@ impl Render for Dialog {
                 })
         };
         let count_focused = self.focused == Focus::Count;
-        let shown = if count_focused { self.typed.clone() } else { self.count.to_string() };
+        let shown = if count_focused { self.typed.text.clone() } else { self.count.to_string() };
+        let selection = if count_focused { self.typed.selection() } else { 0..0 };
+        let caret = self.typed.caret;
+        let centres = self.digit_centres.clone();
         let field = div()
-            .id("monitor-count")
             .relative()
             .w(px(84.))
             .h(px(36.))
@@ -759,14 +778,33 @@ impl Render for Dialog {
             // LineEdit: 60 % black and 60 % dark gray over the panel.
             .border_color(rgb(0x0e1013))
             .bg(rgb(0x1e1f22))
-            .child(text(0xdfdfdf).child(shown))
-            .when(count_focused, |f| {
-                f.child(div().w(px(1.)).h(px(28.)).bg(rgb(ACCENT)))
-                    // Over the whole field, its bottom line included.
-                    .child(div().absolute().top_0().left_0().right_0().bottom(px(-2.)).rounded(px(6.)).border_2().border_color(rgb(ACCENT)))
+            .cursor(CursorStyle::IBeam)
+            .children(shown.chars().enumerate().map(|(index, digit)| {
+                text(0xdfdfdf).relative()
+                    .when(selection.contains(&index), |d| d.bg(rgb(0x365a80)))
+                    .child(digit.to_string())
+                    .when(count_focused && caret == index, |d| d.child(
+                        div().absolute().left_0().w(px(1.)).h(px(28.)).bg(rgb(ACCENT))
+                    ))
+            }))
+            .on_children_prepainted({
+                let count = shown.len();
+                move |children, _, _| {
+                    let mut x = centres.borrow_mut();
+                    x.clear();
+                    x.extend(children.iter().take(count).map(|b| b.origin.x + b.size.width * 0.5));
+                }
             })
-            .on_mouse_down(MouseButton::Left, cx.listener(|dialog, _, _, cx| {
+            .id("monitor-count")
+            .when(count_focused && caret == shown.len(), |d| d.child(div().w(px(1.)).h(px(28.)).bg(rgb(ACCENT))))
+            .when(count_focused, |f| f.child(
+                div().absolute().top_0().left_0().right_0().bottom(px(-2.)).rounded(px(6.)).border_2().border_color(rgb(ACCENT))
+            ))
+            .on_mouse_down(MouseButton::Left, cx.listener(|dialog, e: &MouseDownEvent, _, cx| {
                 dialog.focus_on(Focus::Count);
+                let index = dialog.count_index(e.position.x);
+                dialog.typed.press(index, e.click_count, e.modifiers.shift);
+                dialog.selecting_count = e.click_count == 1;
                 cx.notify();
             }))
             .on_scroll(cx.listener(|dialog, e: &ScrollEvent, _, cx| {
@@ -798,7 +836,6 @@ impl Render for Dialog {
             .relative()
             .font_family(mod_panel::STRIP_FONT)
             .bg(rgb(PANEL))
-            .rounded_b(px(16.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|dialog, e: &KeyDownEvent, win, cx| dialog.key(e, win, cx)))
             .on_key_up(cx.listener(|dialog, e: &KeyUpEvent, _, _| {
@@ -806,12 +843,17 @@ impl Render for Dialog {
             }))
             // A held number follows the pointer anywhere in the dialog.
             .on_mouse_move(cx.listener(|dialog, e: &MouseMoveEvent, _, cx| {
-                if dialog.held.is_some() {
+                if dialog.selecting_count && e.pressed_button == Some(MouseButton::Left) {
+                    let index = dialog.count_index(e.position.x);
+                    dialog.typed.drag_to(index);
+                    cx.notify();
+                } else if dialog.held.is_some() {
                     dialog.drag(e.position);
                     cx.notify();
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|dialog, _, _, cx| {
+                dialog.selecting_count = false;
                 if dialog.held.take().is_some() {
                     cx.notify();
                 }
@@ -819,23 +861,7 @@ impl Render for Dialog {
             .child(
                 div()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(TITLE_BAR))
-                    .pt(px(1.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(WindowControlArea::Drag)
-                    .text_size(px(13.))
-                    .text_color(rgb(0xedf0f5))
-                    .child(title.clone()),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(TITLE_BAR + 12.))
+                    .top(px(12.))
                     .left(px(12.))
                     .right(px(12.))
                     .bottom(px(12.))
@@ -904,19 +930,26 @@ mod tests {
     use std::collections::{BTreeMap, HashSet};
 
     #[test]
+    fn monitor_dialog_has_an_opaque_native_frame() {
+        let options = super::dialog_options("Multi-Monitor".into());
+        assert!(matches!(options.window_background, gpui::WindowBackgroundAppearance::Opaque));
+        assert!(!options.titlebar.unwrap().appears_transparent);
+    }
+
+    #[test]
     fn monitor_dialog_ignores_held_escape_or_enter_and_tracks_escape_close() {
-        assert_eq!(dialog_key_op("escape", true, Focus::Apply, false), DialogKeyOp::IgnoreRepeat);
-        assert_eq!(dialog_key_op("enter", true, Focus::Apply, false), DialogKeyOp::IgnoreRepeat);
-        assert_eq!(dialog_key_op("enter", true, Focus::Count, false), DialogKeyOp::IgnoreRepeat);
-        assert_eq!(dialog_key_op("escape", false, Focus::Apply, false), DialogKeyOp::Close);
-        assert_eq!(dialog_key_op("enter", false, Focus::Apply, false), DialogKeyOp::Apply);
-        assert_eq!(dialog_key_op("enter", false, Focus::Count, false), DialogKeyOp::CommitCount);
-        assert_eq!(dialog_key_op("up", true, Focus::Count, false), DialogKeyOp::StepCount(true));
-        assert_eq!(dialog_key_op("down", true, Focus::Count, false), DialogKeyOp::StepCount(false));
-        assert_eq!(dialog_key_op("backspace", true, Focus::Count, false), DialogKeyOp::BackspaceCount);
-        assert_eq!(dialog_key_op("3", false, Focus::Count, false), DialogKeyOp::TypeCount);
-        assert_eq!(dialog_key_op("3", false, Focus::Count, true), DialogKeyOp::Unhandled);
-        assert_eq!(dialog_key_op("3", false, Focus::Apply, false), DialogKeyOp::Unhandled);
+        assert_eq!(dialog_key_op("escape", true, Focus::Apply), DialogKeyOp::IgnoreRepeat);
+        assert_eq!(dialog_key_op("enter", true, Focus::Apply), DialogKeyOp::IgnoreRepeat);
+        assert_eq!(dialog_key_op("enter", true, Focus::Count), DialogKeyOp::IgnoreRepeat);
+        assert_eq!(dialog_key_op("escape", false, Focus::Apply), DialogKeyOp::Close);
+        assert_eq!(dialog_key_op("enter", false, Focus::Apply), DialogKeyOp::Apply);
+        assert_eq!(dialog_key_op("enter", false, Focus::Count), DialogKeyOp::CommitCount);
+        assert_eq!(dialog_key_op("up", true, Focus::Count), DialogKeyOp::StepCount(true));
+        assert_eq!(dialog_key_op("down", true, Focus::Count), DialogKeyOp::StepCount(false));
+        assert_eq!(dialog_key_op("backspace", true, Focus::Count), DialogKeyOp::EditCount);
+        assert_eq!(dialog_key_op("3", false, Focus::Count), DialogKeyOp::EditCount);
+        assert_eq!(dialog_key_op("a", false, Focus::Count), DialogKeyOp::EditCount);
+        assert_eq!(dialog_key_op("3", false, Focus::Apply), DialogKeyOp::Unhandled);
 
         let mut owner_held = HashSet::new();
         assert!(crate::palette::track_palette_close_key(&mut owner_held, "escape", false));

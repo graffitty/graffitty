@@ -4,6 +4,38 @@
 //! a Ghostty word, dragging extends word by word, and a triple click takes
 //! the line without its surrounding blanks.
 
+/// A double press arms exactly one nearby line selection. Platform click
+/// counts can keep increasing, or restart before the third press arrives.
+#[derive(Default)]
+pub struct LineClick(Option<(std::time::Instant, [f32; 2])>);
+
+impl LineClick {
+    pub fn press(&mut self, double: bool, at: [f32; 2], now: std::time::Instant) -> bool {
+        let previous = self.0.take();
+        if double {
+            self.0 = Some((now, at));
+            return false;
+        }
+        previous.is_some_and(|(then, [x, y])| {
+            now.duration_since(then) <= std::time::Duration::from_millis(400)
+                && (at[0] - x).hypot(at[1] - y) <= 6.
+        })
+    }
+}
+
+#[test]
+fn line_selection_consumes_one_press_within_both_limits() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    for (ms, distance, line) in [(400, 6., true), (401, 6., false), (400, 6.01, false)] {
+        let mut clicks = LineClick::default();
+        assert!(!clicks.press(true, [0., 0.], now));
+        let next = now + Duration::from_millis(ms);
+        assert_eq!(clicks.press(false, [0., distance], next), line);
+        assert!(!clicks.press(false, [0., distance], next));
+    }
+}
+
 /// Ghostty's default word boundaries: `` \t'"│`|:;,()[]{}<>$`` and NUL.
 pub const DEFAULT_WORD_BOUNDARIES: &[char] = &[
     '\0', ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<', '>', '$',

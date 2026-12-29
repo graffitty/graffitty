@@ -5,6 +5,8 @@ mod backdrop;
 mod background_servers;
 mod elastic;
 mod app_log;
+#[cfg(any(target_os = "android", test))]
+mod native_placement;
 mod selectable;
 mod address_field;
 use elastic::Elastic;
@@ -105,7 +107,7 @@ mod resize_bands;
 mod resources;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod record_script;
-#[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
 mod e2e;
 mod status;
 mod tab_bar;
@@ -276,6 +278,7 @@ struct Desktop {
     expansion: expansion::Expansion,
     filetree: Option<filetree::Toggle>,
     prefix: bool,
+    prefix_trigger: Option<Keystroke>,
     key_bindings: graffitty_client_core::key_bindings::KeyBindings,
     held: std::collections::HashSet<String>,
     sessions: Value,
@@ -366,6 +369,8 @@ struct Desktop {
     session_status: String,
     /// RemoteClient.chosen_empty: the subtab slot whose empty Main View is
     /// shown (family anchor tab, slot); `tab` is then `None`.
+    monitor_assignments: Vec<usize>,
+    empty_views: BTreeMap<(u64, usize), (framing::FrameMode, framing::Navigation)>,
     empty_slot: Option<(u64, usize)>,
     resource_revision: u64,
     resource_cache: std::cell::RefCell<resources::Cache>,
@@ -380,7 +385,7 @@ struct Desktop {
     created_tab: Option<CreatedTab>,
     /// Tabs and panes being created: the request, and whether another tab
     /// was picked since. Such a creation leaves the selection alone.
-    creations: Vec<(u64, bool)>,
+    creations: Vec<Creation>,
     /// What the font size keys resize during the key being handled.
     key_zoom: Option<dock::ZoomTarget>,
     tab_hit_bounds: Rc<std::cell::RefCell<Vec<(u64, Bounds<Pixels>)>>>,
@@ -418,12 +423,16 @@ struct Desktop {
     selection_generation: u64,
     /// Wheel rows not yet sent to a program that owns its screen, per pane.
     wheel_pending: BTreeMap<u64, (f32, std::time::Instant)>,
+    frame_input: Option<(Size<Pixels>, Pixels, f32)>,
     editor: Option<rename::Editor>,
     checkpoints: checkpoints::State,
     close_request: Option<(u64, WorkspaceTarget)>,
     pending_close: Option<close::Target>,
     /// The terminal last told that it has the keyboard.
     reported_focus: Option<u64>,
+    /// A newly focused terminal starts with a visible cursor, independent of other windows.
+    cursor_epoch: std::time::Instant,
+    text_epoch: std::time::Instant,
     close_state: close::State,
     confirm_selected: bool,
     cancel_close_focus: FocusHandle,
@@ -571,7 +580,7 @@ struct Desktop {
     /// The terminal font set (`server_fonts`).
     fonts: Rc<terminal_fonts::FontSet>,
     background: graffitty_client_config::config::BackgroundSection,
-    cli_backdrop: backdrop::Backdrop,
+    launch_options: launch::Launch,
     backdrop: backdrop::Backdrop,
     sync_background: bool,
     sync_window: bool,
@@ -742,6 +751,10 @@ impl Desktop {
         }
     }
     fn poll(&mut self, cx: &mut Context<Self>) -> Result<bool> {
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+        if e2e::HOLD_FIRST_TAB.get() && self.connection.client.is_remote() && self.workspace.is_empty() {
+            return Ok(false);
+        }
         #[cfg(target_os = "windows")]
         self.gpu.release_retired(cx);
         let mut changed = false;
@@ -759,6 +772,8 @@ impl Desktop {
         for event in self.connection.client.poll()? {
             match event {
                 Event::Ready(v) => {
+                    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+                    let v = e2e::staged_identity(v, self.remote_url.as_deref());
                     // RemoteConnection: a new connection starts with no faults.
                     self.storage_notice(None, cx);
                     self.check_remote_access();
@@ -785,7 +800,7 @@ impl Desktop {
                     self.resource_server = v["hostname"].as_str().unwrap_or_default().into();
                     self.server_platform = v["platform"].as_str().unwrap_or_default().trim().into();
                     self.system_usage_offered = v["system_usage_subscription"] == true;
-                    self.learn_server_identity(&v);
+                    self.learn_server_identity(&v, cx);
                     #[cfg(not(any(target_os = "ios", target_os = "android")))]
                     self.publish_alias();
                     self.remember_ssh_session();
@@ -802,6 +817,8 @@ impl Desktop {
                     }
                 }
                 Event::Message(v) if v["type"] == "system_usage" => {
+                    #[cfg(feature = "e2e")]
+                    let v = e2e::staged_usage(v, self.remote_url.as_deref());
                     self.system_usage = v;
                     resources::notify_system_usage_readers(cx);
                 }
@@ -811,6 +828,7 @@ impl Desktop {
                     self.stops_when_empty = v["stops_when_empty"] == true;
                     session_list_changed |= self.sessions != v["sessions"];
                     self.sessions = v["sessions"].clone();
+                    self.remember_agent_catalog(cx);
                     self.sessions_changed_for_empty()?;
                     agent_sounds::observe(self, cx);
                 }
@@ -963,6 +981,7 @@ impl Desktop {
                     self.reset_workspace_edits();
                     self.transferred_panes.clear();
                     self.browser_input.clear();
+                    self.touch.reset_content();
                     self.upload_input = Default::default();
                     dirty.clear();
                     for id in std::mem::take(&mut self.metadata).into_keys() {
@@ -976,6 +995,8 @@ impl Desktop {
                     self.strip_drop = None;
                     self.regroup_focus = None;
                     self.last_pane_by_tab.clear();
+                    self.monitor_assignments.clear();
+                    self.empty_views.clear();
                     self.empty_slot = None;
                     self.select(None)?;
                     if v["type"] == "session_switched" { self.register_frontend()?; }
@@ -1046,6 +1067,7 @@ impl Desktop {
                     self.closed_tab = self.tab
                         .filter(|tab| same_workspace && !next.tabs.contains_key(tab))
                         .and_then(|tab| self.closing_tab(tab));
+                    if same_workspace { self.retain_monitor_view(&next); }
                     self.state = next;
                     self.workspace_topology_ready = v["workspace"].as_str() == Some(self.workspace.as_str());
                     self.prune_tab_caches();
@@ -1055,7 +1077,7 @@ impl Desktop {
                             self.load_saved_views(epoch);
                         }
                     }
-                    self.observe_attention_epoch(v["epoch"].as_str());
+                    self.observe_attention_epoch(v["epoch"].as_str(), cx);
                     self.main_size.topology_received(self.state.revision);
                     self.main_size.other_owners.clear();
                     self.main_size.self_owners.clear();
@@ -1128,7 +1150,7 @@ impl Desktop {
                         .or_else(|| self.view_state.active.take())
                         .or(self.state.active);
                     if self.detach_transfer.is_none() {
-                        if !self.apply_monitor_workspace_sync(cx)? {
+                        if !self.apply_monitor_workspace_sync(created.map(|c| c.tab))? {
                             // An empty slot stays shown until a tab fills it.
                             match self.settle_empty_slot() {
                                 Some(filled) => self.select_for_app(filled)?,
@@ -1572,10 +1594,25 @@ impl Desktop {
                     changed = true;
                     continue;
                 }
-                let superseded = self.creations.iter().position(|(ticket, _)| *ticket == id)
-                    .is_some_and(|at| self.creations.swap_remove(at).1);
+                let creation = self.creations.iter().position(|c| c.ticket == id)
+                    .map(|at| self.creations.swap_remove(at));
+                let superseded = creation.is_some_and(|c| c.superseded);
                 match reply {
                     Ok(value) => {
+                        let created = match Creation::reply(creation, value["created"].as_u64()) {
+                            CreationReply::Regroup { slot, pane } => {
+                                // The regroup reply carries the final tab ID in this slot.
+                                let request = json!({
+                                    "type": "regroup", "pane": pane_id::address(pane), "subtab": slot + 1,
+                                });
+                                let ticket = self.connection.client.request_async(request)?;
+                                self.creations.push(Creation { ticket, superseded, stage: CreationStage::Regroup(pane) });
+                                self.requests.push((ticket, None));
+                                changed = true;
+                                continue;
+                            }
+                            CreationReply::Ready(pane) => pane,
+                        };
                         self.graph.pending_edits.retain(|&ticket| ticket != id);
                         let drop_applied = self.pending_drop.as_ref().is_some_and(|drop| drop.waits_for(id));
                         // The reply can precede the workspace broadcast. Apply it
@@ -1607,19 +1644,18 @@ impl Desktop {
                             }
                         }
                         if let Some(tab) = value["tab"].as_u64() {
-                            if value["created"].is_u64() {
+                            if created.is_some() {
                                 self.claim_created_tab(tab, cx);
                                 self.apply_new_tab_tiling(tab)?;
                             }
                             if !superseded {
-                                let pane = value["created"].as_u64();
-                                self.created_tab = CreatedTab::awaiting(tab, pane, self.state.tabs.contains_key(&tab));
+                                self.created_tab = CreatedTab::awaiting(tab, created, self.state.tabs.contains_key(&tab));
                                 if self.created_tab.is_none() {
                                     self.select_for_app(Some(tab))?;
                                 }
                             }
                         }
-                        if let Some(id) = value["created"].as_u64()
+                        if let Some(id) = created
                             && !superseded
                             && self.created_tab.is_none_or(|created| created.pane != Some(id))
                         {
@@ -1721,7 +1757,7 @@ impl Desktop {
         if let Some(tab) = self.pending_monitor_family_tab.take()
             && let Some(member) = self.monitor.clone()
         {
-            member.sync_family_for_tab(tab, self.state.subtabs.as_ref(), cx);
+            member.sync_family_for_tab(tab, self, cx);
         }
         if self.resource_revision != initial_resource_revision {
             resources::notify_monitors(cx);
@@ -2107,6 +2143,7 @@ impl Desktop {
             if let Some(old) = self.frames.get(&id) {
                 terminal_runs::replace(old, &frame, &cell_decorations);
             }
+            self.held_panes.remember_reflow(id, &frame, &cell_decorations, || dock_slide::live_grid(Some(mirror)));
             self.frames.insert(id, frame.clone());
             self.terminal_decorations.insert(id, cell_decorations);
             // An older frame still kept (a held pane) keeps its images.
@@ -2324,6 +2361,11 @@ impl Desktop {
     }
 
     fn select(&mut self, tab: Option<u64>) -> Result<()> {
+        self.select_view(tab, self.empty_slot)
+    }
+
+    fn select_view(&mut self, tab: Option<u64>, empty: Option<(u64, usize)>) -> Result<()> {
+        let empty = empty.filter(|_| tab.is_none());
         let closed = self.closed_tab.take().filter(|closed| self.tab == Some(closed.tab));
         if let Some(n) = SMOKE_TAB_SELECT_CALLS.get() {
             SMOKE_TAB_SELECT_CALLS.set(Some(n + 1));
@@ -2336,13 +2378,13 @@ impl Desktop {
                 .or_else(|| visible.first().copied())
         });
         let close_origin = self.pane_close_origin(tab);
-        if self.tab != tab {
+        if self.tab != tab || self.empty_slot != empty {
             self.retain_navigation_focus(None);
             // Another tab chosen first supersedes a created tab still awaited.
             if self.created_tab.is_some_and(|created| Some(created.tab) != tab) {
                 self.created_tab = None;
             }
-            for (_, superseded) in &mut self.creations { *superseded = true; }
+            for creation in &mut self.creations { creation.superseded = true; }
             if self.monitor.is_some() {
                 self.pending_monitor_family_tab = tab;
             }
@@ -2406,6 +2448,11 @@ impl Desktop {
             }
             if let Some(old) = self.tab {
                 self.tab_views.insert(old, (self.framing, self.navigation));
+            } else if let Some(key) = self.empty_slot
+                && self.state.subtabs.as_ref().is_some_and(|layout| layout.address(key.0)
+                    .is_some_and(|(family, _)| key.1 < layout.positions.len() && layout.families[family].get(key.1).copied().flatten().is_none()))
+            {
+                self.empty_views.insert(key, (self.framing, self.navigation));
             }
             if self.tab.is_some_and(|id| !self.state.tabs.contains_key(&id)) {
                 self.tab_menu.open = false;
@@ -2434,6 +2481,9 @@ impl Desktop {
             self.previous_navigation = Default::default();
             self.pan = None;
             self.navigation = Default::default();
+            if let Some(&view) = empty.as_ref().and_then(|key| self.empty_views.get(key)) {
+                (self.framing, self.navigation) = view;
+            }
             // RemoteViewState.restore_tab: the tab returns to the view it was left in.
             let saved = tab.and_then(|id| Some((self.tab_views.get(&id).copied()?, self.state.layout.tabs.get(&id)?)));
             if let Some(((framing, navigation), layout)) = saved
@@ -2475,9 +2525,7 @@ impl Desktop {
             self.cancel_browser_presentation_focus();
         }
         self.tab = tab;
-        if tab.is_some() {
-            self.empty_slot = None;
-        }
+        self.empty_slot = empty;
         // A newer revision ends a drop only once it carries it; an unrelated
         // edit leaves the drop to its reply (or retry) instead of snapping back.
         if self.pending_drop.as_ref().is_some_and(|drop| Some(drop.tab) != tab
@@ -2558,6 +2606,11 @@ impl Desktop {
     /// the tabs Push/Pull still draws) and forgets what the rest kept.
     fn subscribe_panes(&mut self, ids: Vec<SessionId>, stream: Vec<SessionId>, tab: Option<u64>) -> Result<()> {
         self.hold_carried_pane();
+        // Without Push/Pull the outgoing mirror disappears before the next render.
+        // Check its focus mode while we still have the live terminal.
+        if self.reported_focus.is_some_and(|id| !stream.contains(&SessionId(id))) {
+            self.report_terminal_focus(false);
+        }
         self.connection.client.subscribe(&stream)?;
         self.subscribed = ids;
         self.forget_unstreamed(stream, tab);
@@ -2751,6 +2804,7 @@ impl Desktop {
             self.browser_resolution.remove(&id);
             self.browser_scale.remove(&id);
             self.browser_input.drop_pane(id);
+            self.touch.cancel_content(id);
             self.browser_motion.remove(&id);
             self.connection.client.drop_ime_input(SessionId(id));
             self.upload_input.drop_pane(id);
@@ -2820,6 +2874,12 @@ impl Desktop {
         {
             return Ok(());
         }
+        if value["type"] == "create" && matches!(value["kind"].as_str(), Some("tab" | "pane"))
+            && self.creation_waits_for_resize()
+        {
+            self.main_size.pending_creates.push(value);
+            return Ok(());
+        }
         self.apply_spawn_defaults(&mut value);
         let notice = match value["method"].as_str() {
             Some("window.set_title" | "chromium.set_title") => Some("Rename Pane"),
@@ -2832,8 +2892,12 @@ impl Desktop {
             ticket
         } else {
             let creates = value["type"] == "create";
+            let slot = self.monitor.as_ref().map(|member| member.slot)
+                .filter(|&slot| creates && slot > 0 && value["kind"] == "tab");
             let ticket = self.connection.client.request_async(value)?;
-            if creates { self.creations.push((ticket, false)); }
+            if creates {
+                self.creations.push(Creation { ticket, superseded: false, stage: CreationStage::Create(slot) });
+            }
             ticket
         };
         self.requests.push((ticket, notice));
@@ -2847,6 +2911,9 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if action == input::KeyAction::Press {
+            self.cancel_history_click();
+        }
         if k.key == gpui::MOBILE_BACK_KEY {
             return self.back_key(action, window, cx);
         }
@@ -3124,7 +3191,8 @@ impl Desktop {
         }
         let Some(id) = self.pane else { return Ok(()) };
         if action == input::KeyAction::Press {
-            terminal::restart_blink();
+            self.cursor_epoch = std::time::Instant::now();
+            self.text_epoch = self.cursor_epoch;
         }
         if id >= pane_id::CHROMIUM_BASE {
             // Let the native input method own printable presses while an IME is
@@ -3880,7 +3948,7 @@ impl Render for Desktop {
         if let Some(tab) = self.pending_monitor_family_tab.take()
             && let Some(member) = self.monitor.clone()
         {
-            member.sync_family_for_tab(tab, self.state.subtabs.as_ref(), cx);
+            member.sync_family_for_tab(tab, self, cx);
         }
         if std::mem::take(&mut self.sync_background) {
             let config = self.settings.settings.window.as_ref();
@@ -3916,6 +3984,12 @@ impl Render for Desktop {
                 self.sync_driven_layout();
             } else if let Err(e) = self.sync_main_size(window, cx) {
                 self.result(Err(e), cx);
+            }
+            if !self.main_size.pending_creates.is_empty() && !self.creation_waits_for_resize() {
+                for request in std::mem::take(&mut self.main_size.pending_creates) {
+                    let result = self.request(request);
+                    self.result(result, cx);
+                }
             }
             self.settle_resize_anchor(window);
         }
@@ -3994,9 +4068,7 @@ impl Render for Desktop {
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height) - self.chrome_height(),
         );
-        // Cmd+B slides the docks and status bar over the stretched final
-        // workspace, holding the frame on screen until the workspace has
-        // reflowed.
+        // Cmd+B slides over the reflowed workspace at normal glyph scale.
         let shown = self.docks.shown_insets(
             f32::from(window.viewport_size().width),
             f32::from(window.viewport_size().height) - self.chrome_height(),
@@ -4102,6 +4174,7 @@ impl Render for Desktop {
         {
             if let (Some(scene), Some(space)) = (&self.preview, world_space) {
                 let scenery = &self.world_settings.scenery;
+                let (still, motion) = self.launch_options.scales(scenery.render_scale, scenery.motion_render_scale);
                 let lens = world_preview::scenery_lens(
                     self.preview_flat_lens(window, dock_shift),
                     self.effect_allows("camera.dof"),
@@ -4114,7 +4187,7 @@ impl Render for Desktop {
                 let layer = world_preview::canvas_layer(
                     scene.clone(), active_flight.map(|f| f.arrive), self.world_settings.landscape.clone(), self.world_settings.declared.clone(),
                     self.settings.settings.effects.as_ref().and_then(|e| e.profile.as_deref()),
-                    lens, space, scenery.render_scale, scenery.motion_render_scale, scenery.backdrop_dof,
+                    lens, space, still, motion, scenery.backdrop_dof, self.launch_options.no_focus_skip,
                 );
                 scenery_layer = Some(layer.into_any_element());
             }
@@ -4287,6 +4360,17 @@ impl Render for Desktop {
         let tabs = retired.iter().map(|(old, ratio, opacity, blur)| Some((old.tab, Some(&**old), *ratio, Some(*opacity), *blur)))
             .chain(ordered)
             .collect::<Vec<_>>();
+        if self.graph.cut.as_ref().is_some_and(|cut| !graph_editable || live_diagram.is_none() || Some(cut.tab) != self.tab) {
+            self.graph.cut = None;
+            self.graph.drag = None;
+        }
+        // Capture before pane controls, hit-test at the graph overlay above them.
+        let graph_hit = self.graph.hit.clone();
+        self.graph.resize_regions.clear();
+        self.graph_input_tab(self.tab.filter(|_| graph_editable && live_diagram.is_some()));
+        if graph_editable && let Some(diagram) = &live_diagram {
+            world = world.child(self.graph_paths(diagram.clone(), graph_hit.clone(), cx));
+        }
         // The departing panes' backings fade beneath the arriving sheet.
         if let Some(backings) = flight.as_ref().and_then(|frame| frame.backings()) {
             world = world.child(backings);
@@ -4853,12 +4937,12 @@ impl Render for Desktop {
                             return;
                         };
                         let bypass=ui.settings.settings.terminal.as_ref().and_then(|t|t.mouse_bypass_modifiers).unwrap_or(mouse_bindings::SHIFT);
-                        let action=mouse_bindings::lookup(&ui.mouse_bindings,button,pointer::modifier_mask(ui.touch.pointer_modifiers(event.modifiers, false)),bypass);
+                        let action=mouse_bindings::lookup(&ui.mouse_bindings,button,pointer::modifier_mask(ui.touch.wheel_modifiers(id, event.modifiers, false)),bypass);
                         let Some(action)=action else {return};
                         if !matches!((button,action),(4,"scroll_up")|(5,"scroll_down")) {
                             let action=action.to_owned();
                             ui.pane=Some(id);
-                            let result=ui.run_wheel_binding(id,&action,event.delta,cx);
+                            let result=ui.run_wheel_binding(id,&action,event,cx);
                             ui.result(result,cx);
                             cx.stop_propagation();
                             cx.notify();
@@ -4868,9 +4952,8 @@ impl Render for Desktop {
                         ui.result(result, cx);
                         cx.notify();
                     }));
-                // A Cmd+B or fold slide that shrinks this grid, or grows it
-                // before its program repaints, keeps the content shown as it
-                // began (`dock_slide::HeldPanes`), clipped by the tile.
+                // Cmd+B and folding keep this pane's last complete content
+                // until its own reflow or repaint is ready.
                 // A moving sheet can likewise keep the content from
                 // before its server reflow (`expansion::Reflows`).
                 let held = old.is_none()
@@ -4971,10 +5054,17 @@ impl Render for Desktop {
                     look.linear_dim = !self.terminal_world().has_3d_wall();
                     let cursor_blinks = focused && look.cursor_blinks(&frame);
                     let text_blinks = terminal_runs::blinking(&frame);
-                    let (cursor_on, text_on, next) = terminal::blink_phases(terminal::blink_elapsed(), period);
-                    look.cursor_on = !cursor_blinks || cursor_on;
+                    let (cursor_on, text_on, next) = terminal::blink_phases(
+                        frame_time.saturating_duration_since(self.cursor_epoch).as_secs_f32(),
+                        frame_time.saturating_duration_since(self.text_epoch).as_secs_f32(),
+                        period,
+                    );
+                    // Show the preview cursor until the first live scene starts its blink.
+                    look.cursor_on = !cursor_blinks || cursor_on || !self.mirrors.contains_key(&id);
                     look.text_on = !text_blinks || text_on;
-                    let ink_focused = header_focused && window.is_window_active();
+                    // Scripted frames show only the selected live cursor as active.
+                    // Input, IME and PTY focus still follow the native window.
+                    let ink_focused = terminal::paint_focus(header_focused, focused, window.is_window_active(), self.launch_options.recording);
                     let ink_lens = self.ink_lens(window, dock_shift);
                     if old.is_none() {
                         // Keep the same title overlap when this grid becomes flight ink.
@@ -4982,7 +5072,7 @@ impl Render for Desktop {
                         self.painted_ink.insert(id, (ink_focused, look, overlap, ink_lens));
                     }
                     let touch_scroll = self.touch_scroll_surface();
-                    if (cursor_blinks && window.is_window_active()) || text_blinks {
+                    if (cursor_blinks && ink_focused) || text_blinks {
                         terminal::wake_for_blink(next, cx);
                     }
                     // A hovered link is found on the live grid: kept content shows none.
@@ -5061,6 +5151,14 @@ impl Render for Desktop {
                             .right(layout_inset(2))
                             .bottom(layout_inset(3))
                             .when(!cfg!(retained_ink) || terminal::bench_direct_text(), |d| d.overflow_hidden())
+                            .when(tiled && old.is_none() && self.held_panes.fill_edges(id, self.tile_slide.is_some()), |surface| {
+                                // A delayed repaint can still show the previous grid.
+                                // Measure the moving edges against the target one.
+                                let live = self.frames.get(&id).unwrap_or(&frame);
+                                let grid = graffitty_workspace_core::slide_content::Grid { columns: live.columns, rows: live.rows };
+                                let extent = grid.background_extent(cell, [shown_w - w, shown_h - h]);
+                                surface.child(dock_slide::edge_fill(frame.clone(), cell, scale, shift_rows, extent))
+                            })
                             .child(if landing.is_some() && landing_sheet && !covered {
                                 div().size_full().overflow_hidden()
                                     .children(active_flight.and_then(|f| f.cell_backing(id))).into_any_element()
@@ -5305,6 +5403,9 @@ impl Render for Desktop {
                     if presenting {
                         pane_drag::reserve_presentation_top(&mut pieces, top, h * scale, self.touch.enabled);
                     }
+                    if graph_editable && !self.graph.open {
+                        self.graph.resize_regions.extend(pieces.iter().map(|(rect, _)| *rect));
+                    }
                     // Touch gives every band its own touch surface.
                     if self.touch.enabled {
                         for ([bx, by, bw, bh], edges) in pieces {
@@ -5479,11 +5580,26 @@ impl Render for Desktop {
             }
         }
         drop(layers_trace);
+        if self.empty_slot.is_some() && let Some(area) = self.canvas_area() {
+            let (scale, x, y) = self.sheet_projection(window, area);
+            let main = self.fit_projection(window, area, framing::FrameMode::Main);
+            self.painted_area = area;
+            self.painted_navigation_zoom = self.deliberate_scale(window, area);
+            self.zoomed_out.set(graffitty_scene_core::main_detent::zoomed_out(scale, main.0));
+            self.painted_indicators = graffitty_workspace_core::navigation::main_boundary_visible(
+                [x, y, area[2] * scale, area[3] * scale],
+                [main.1, main.2, area[2] * main.0, area[3] * main.0],
+            );
+            if self.painted_indicators && !layered_transition {
+                world = world.child(framing::main_view_outline(
+                    Bounds::new(point(px(x), px(y)), size(px(area[2] * scale), px(area[3] * scale))),
+                    scale, !self.terminal_world().has_3d_wall(),
+                ));
+            }
+        }
         // Live carried panes from another window, clipped to this canvas and
         // drawn beneath `window_drop::hint` tiling outlines.
-        if let (Some(area), Some(proj)) = (live_area, live_projection)
-            && let Some(carried) = self.live_carried_panes(area, proj, window, cx)
-        {
+        if let Some(carried) = self.live_carried_panes(live_area.zip(live_projection), window, cx) {
             world = world.child(carried);
         }
         if let Some(shade) = self.sheet_shade() { world = world.child(shade); }
@@ -5515,7 +5631,7 @@ impl Render for Desktop {
             world = world.child(self.graph_handles(diagram, handle_alpha));
         }
         if graph_editable && let Some(diagram) = live_diagram {
-            world = world.child(self.graph_diagram(window, diagram, cx));
+            world = world.child(self.graph_diagram(window, diagram, graph_hit, cx));
         }
         let wall_3d = self.terminal_world().has_3d_wall();
         let flat_wave = if wall_3d {
@@ -5693,6 +5809,7 @@ impl Render for Desktop {
         if self.graph.open && !inline_history {
             body = body.child(self.graph_panel(cx));
         }
+        self.check_tab_menu_viewport(window);
         self.sync_queue_window(window, cx);
         self.sync_checkpoint_window(window, cx);
         self.sync_key_window(window, cx);
@@ -5867,15 +5984,7 @@ impl Render for Desktop {
                 .when_some(self.menu_overlay(window, cx), |root, menu| root.child(menu))
                 .when_some(self.browser_toolbar_menu_overlay(window, cx), |root, menu| root.child(menu))
                 .when(self.tab_menu.open, |root| {
-                    // The backdrop also covers the opening chevron. Dismiss either press here.
-                    root.child(div().absolute().inset_0().occlude().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|ui, _: &MouseDownEvent, _, cx| {
-                            ui.tab_menu.open = false;
-                            cx.notify();
-                            cx.stop_propagation();
-                        }),
-                    ))
+                    root.child(self.tab_menu_backdrop(cx))
                     .child(self.tab_menu_panel(window, cx).occlude())
                 })
                 .when_some(self.wire_overlay(window, cx), |root, menu| root.child(menu))
@@ -6010,7 +6119,8 @@ fn main() -> Result<()> {
         }
     };
     // This launch's `--no-fx` and `--plugin=` apply to its own window only.
-    let settings = launch::Launch::parse(&args).window_settings(&configured);
+    let mut launch_options = launch::Launch::parse(&args);
+    let settings = launch_options.window_settings(&configured);
     #[cfg(all(feature = "world-preview", wgpu_renderer))]
     framing::configure_world_folders(&settings)?;
     if args.iter().any(|arg| arg == "--check-config") {
@@ -6029,6 +6139,7 @@ fn main() -> Result<()> {
     let recording = record_plan.is_some();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let recording = false;
+    launch_options.recording = recording;
     let isolated = recording || std::env::args().skip(1).any(|arg| arg == "--isolated");
     launch::validate_attach(&args)?;
     let handover_failure = match if isolated { app_socket::Handover::Run } else { app_socket::hand_over(&args) } {
@@ -6041,7 +6152,7 @@ fn main() -> Result<()> {
         graphics_startup::choose();
     }
     #[cfg(not(target_os = "windows"))]
-    let startup = connect_startup_session(&args, isolated)?;
+    let startup = connect_startup_session(&args, isolated, settings.settings.language.as_deref().unwrap_or("auto"))?;
     // Later windows start from the configuration and apply their own flags.
     let app_settings = configured;
     #[cfg(target_os = "windows")]
@@ -6071,7 +6182,7 @@ fn main() -> Result<()> {
             return;
         }
         #[cfg(target_os = "windows")]
-        let startup = match connect_startup_session(&args, isolated) {
+        let startup = match connect_startup_session(&args, isolated, settings.settings.language.as_deref().unwrap_or("auto")) {
             Ok(connection) => connection,
             Err(error) => {
                 fail_launch(&format!("Cannot connect to Graffitty session server: {error:#}"), cx);
@@ -6145,7 +6256,7 @@ fn main() -> Result<()> {
         app_socket::set_primary_server(startup.connection.descriptor.clone());
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         let opening = graphics_startup::opening(&args);
-        let handle = match startup.with_backdrop(backdrop::parse(&args)).open(settings, true, cx) {
+        let handle = match startup.with_launch(launch_options).open(settings, true, cx) {
             Ok(handle) => handle,
             Err(error) => {
                 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -6235,7 +6346,6 @@ fn main() -> Result<()> {
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if let Some(plan) = record_plan {
-            cx.activate(true);
             record_script::run(plan, handle, cx);
             return;
         }
@@ -6249,14 +6359,6 @@ fn main() -> Result<()> {
 }
 
 impl Desktop {
-    fn new_window(
-        &self,
-        display: Option<DisplayId>,
-        cx: &mut App,
-    ) -> Result<WindowHandle<Desktop>> {
-        self.new_window_at(display, None, cx)
-    }
-
     fn new_window_at(
         &self,
         display: Option<DisplayId>,
@@ -6389,6 +6491,35 @@ fn android_world_fill(mut fill: Rgba) -> Rgba {
         fill.a = 1.;
     }
     fill
+}
+
+#[derive(Clone, Copy)]
+struct Creation {
+    ticket: u64,
+    superseded: bool,
+    stage: CreationStage,
+}
+
+#[derive(Clone, Copy)]
+enum CreationStage {
+    Create(Option<usize>),
+    Regroup(u64),
+}
+
+#[derive(Debug, PartialEq)]
+enum CreationReply {
+    Regroup { slot: usize, pane: u64 },
+    Ready(Option<u64>),
+}
+
+impl Creation {
+    fn reply(request: Option<Self>, created: Option<u64>) -> CreationReply {
+        match (request.map(|c| c.stage), created) {
+            (Some(CreationStage::Create(Some(slot))), Some(pane)) => CreationReply::Regroup { slot, pane },
+            (Some(CreationStage::Regroup(pane)), _) => CreationReply::Ready(Some(pane)),
+            _ => CreationReply::Ready(created),
+        }
+    }
 }
 
 /// The server acknowledges a tab it created before the topology that adds
@@ -6719,6 +6850,17 @@ mod created_tab_tests {
     use super::CreatedTab;
 
     #[test]
+    fn monitor_creation_waits_for_regroup_and_keeps_the_new_terminal() {
+        use super::{Creation, CreationReply, CreationStage};
+        let request = |stage| Some(Creation { ticket: 1, superseded: false, stage });
+        assert_eq!(Creation::reply(request(CreationStage::Create(None)), Some(70)), CreationReply::Ready(Some(70)));
+        assert_eq!(Creation::reply(request(CreationStage::Create(Some(1))), Some(70)),
+            CreationReply::Regroup { slot: 1, pane: 70 });
+        assert_eq!(Creation::reply(request(CreationStage::Regroup(70)), None), CreationReply::Ready(Some(70)));
+        assert_eq!(Creation::reply(None, None), CreationReply::Ready(None));
+    }
+
+    #[test]
     fn a_created_tab_acknowledged_before_its_topology_is_selected_when_it_arrives() {
         // Topology first (same poll): selected at once, nothing awaited.
         assert_eq!(CreatedTab::awaiting(7, Some(70), true), None);
@@ -6875,6 +7017,15 @@ fn background_appearance(
     }
 }
 
+fn open_monitor_peer(
+    connection: Connection,
+    settings: graffitty_client_config::config::Resolved,
+    display: Option<DisplayId>,
+    cx: &mut App,
+) -> Result<WindowHandle<Desktop>> {
+    desktop_window(connection, settings, launch::Launch::default(), display, None, false, None, false, None, true, cx)
+}
+
 fn open_desktop(
     connection: Connection,
     settings: graffitty_client_config::config::Resolved,
@@ -6883,33 +7034,33 @@ fn open_desktop(
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, backdrop::Backdrop::default(), display, saved, main_work_window, None, false, None, cx)
+    desktop_window(connection, settings, launch::Launch::default(), display, saved, main_work_window, None, false, None, false, cx)
 }
 
-fn open_desktop_with_backdrop(
+fn open_desktop_with_launch(
     connection: Connection,
     settings: graffitty_client_config::config::Resolved,
-    cli_backdrop: backdrop::Backdrop,
+    launch_options: launch::Launch,
     display: Option<DisplayId>,
     saved: Option<placement::Saved>,
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, cli_backdrop, display, saved, main_work_window, None, false, None, cx)
+    desktop_window(connection, settings, launch_options, display, saved, main_work_window, None, false, None, false, cx)
 }
 
 /// Checkpoints._present_window's frame: a restored session's window opens
 /// at `saved_window`'s position, size and mode (`placement::checkpoint_frame`),
 /// clamped onto a connected display. Otherwise as [`open_desktop`].
-fn open_restored_desktop_with_backdrop(
+fn open_restored_desktop_with_launch(
     connection: Connection,
     settings: graffitty_client_config::config::Resolved,
-    cli_backdrop: backdrop::Backdrop,
+    launch_options: launch::Launch,
     saved_window: &Value,
     main_work_window: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, cli_backdrop, None, None, main_work_window, None, false, Some(saved_window), cx)
+    desktop_window(connection, settings, launch_options, None, None, main_work_window, None, false, Some(saved_window), false, cx)
 }
 
 /// TerminalApplication.open_remote_server in place: `window` now presents
@@ -6920,7 +7071,7 @@ fn swap_desktop(
     settings: graffitty_client_config::config::Resolved,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
-    desktop_window(connection, settings, backdrop::Backdrop::default(), None, None, false, Some(window), false, None, cx)
+    desktop_window(connection, settings, launch::Launch::default(), None, None, false, Some(window), false, None, false, cx)
 }
 
 /// `connection` behind `window`, which keeps what it shows (`background_servers`).
@@ -6930,7 +7081,7 @@ fn background_desktop(
     settings: graffitty_client_config::config::Resolved,
     cx: &mut App,
 ) -> Result<Entity<Desktop>> {
-    desktop_window(connection, settings, backdrop::Backdrop::default(), None, None, false, Some(window), true, None, cx)?;
+    desktop_window(connection, settings, launch::Launch::default(), None, None, false, Some(window), true, None, false, cx)?;
     background_servers::entities(cx).pop().ok_or_else(|| anyhow::anyhow!("The server was not kept"))
 }
 
@@ -7028,13 +7179,14 @@ fn leave_dictation(ui: &mut Desktop, win: &mut Window, cx: &mut Context<Desktop>
 fn desktop_window(
     mut connection: Connection,
     mut settings: graffitty_client_config::config::Resolved,
-    cli_backdrop: backdrop::Backdrop,
+    launch_options: launch::Launch,
     display: Option<DisplayId>,
     saved: Option<placement::Saved>,
     main_work_window: bool,
     into: Option<WindowHandle<Desktop>>,
     behind: bool,
     restored: Option<&Value>,
+    monitor_peer: bool,
     cx: &mut App,
 ) -> Result<WindowHandle<Desktop>> {
     let restored_frame = restored.filter(|_| into.is_none()).and_then(|saved| {
@@ -7080,13 +7232,13 @@ fn desktop_window(
         settings.settings.world.get_or_insert_default().path = Some(world.selection_path());
     }
     let (world_settings, _) = world_settings::configure(&mut settings.settings, &Default::default(), world);
-    let effective_backdrop = backdrop::Backdrop::merge(&world_settings.backdrop_config(world.path()), &cli_backdrop);
+    let effective_backdrop = backdrop::Backdrop::merge(&world_settings.backdrop_config(world.path()), &launch_options.backdrop);
     let link_patterns = link_menu::patterns(&settings.settings.terminal)?;
     let background = settings.settings.terminal.as_ref().and_then(|t| t.background.clone()).unwrap_or_default();
     let pane_fill = terminal_background(&background);
     let pane_radius = world_settings.corner_radius;
     let session_effect = world_settings.session_switch;
-    let tab_effect = world_settings.tab_switch;
+    let tab_effect = launch_options.tab_effect(world_settings.tab_switch);
     let blur = window_blur(settings.settings.window.as_ref());
     let (sender, receiver) = async_channel::bounded(1);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -7106,7 +7258,7 @@ fn desktop_window(
     // TerminalApplication._session_window: a new desktop window (when no saved
     // placement was given) takes the active/last desktop window's display and
     // size, offset by (40, 40).
-    let sibling = if display.is_none() && saved.is_none() && into.is_none() {
+    let sibling = if !monitor_peer && display.is_none() && saved.is_none() && into.is_none() {
         let source = cx
             .active_window()
             .and_then(|w| w.downcast::<Desktop>())
@@ -7147,15 +7299,16 @@ fn desktop_window(
     // A detached tab carries its own geometry and docks. Otherwise take
     // the window and app-wide docks from the same remembered snapshot.
     let use_saved_bounds = saved.is_some() || (into.is_none() && sibling.is_none());
-    let layout = saved.is_none()
+    let layout = (saved.is_none() && !monitor_peer)
         .then(|| placement::layout_path(app))
         .flatten()
         .map(graffitty_client_config::remembered::Layout::read)
         .unwrap_or_default();
     let saved = saved.or_else(|| placement::Saved::load(&layout, &connection, &**screen.as_ref()?));
     let saved_docks: Option<dock::Preferences> = layout.docks.and_then(|docks| docks.try_into().ok());
-    let bounds = sibling
-        .map(|(_, b)| b)
+    let bounds = screen.as_ref().filter(|_| monitor_peer)
+        .map(|d| placement::peer_bounds(d.visible_bounds()))
+        .or_else(|| sibling.map(|(_, b)| b))
         .or_else(|| {
             use_saved_bounds
                 .then(|| screen.as_ref().zip(saved.as_ref()).map(|(d, p)| p.bounds(d.bounds())))
@@ -7175,7 +7328,7 @@ fn desktop_window(
             app_id: Some(crate::DESKTOP_APP_ID.into()),
             #[cfg(target_os = "macos")]
             show,
-            focus: show,
+            focus: show && !launch_options.recording,
             #[cfg(target_os = "macos")]
             srgb_window: true,
             frame_interval: Some(frame_interval),
@@ -7199,6 +7352,10 @@ fn desktop_window(
         != window_ui_scale(world_settings.user_window(&settings.settings));
     let build = move |window: &mut Window, cx: &mut Context<Desktop>| {
                 close::watch_close(window, cx);
+                // The tab bar's colour around the workspace: iOS shows black otherwise,
+                // under the status bar or, on iPhone Duo, down the whole side.
+                #[cfg(target_os = "ios")]
+                window.set_safe_area_color(rgb(0x20242c));
                 // iOS reports a resigned or backgrounded app as an inactive window.
                 // Release its retained terminal ink; it repaints directly until active.
                 #[cfg(target_os = "ios")]
@@ -7255,7 +7412,10 @@ fn desktop_window(
                     server_fonts::window_closed(monitor_id, cx);
                     notifications::window_closed(monitor_id, &ui.connection.descriptor, cx);
                     resources::window_closed(monitor_id, cx);
-                    if let Some(member) = ui.monitor.take() { member.close_view(ui.host_window, cx); }
+                    if let Some(member) = ui.monitor.take() {
+                        if !member.is_primary(ui.host_window) { ui.placement = None; }
+                        member.close_view(ui.host_window, cx);
+                    }
                     if let Some(handle) = ui.monitor_dialog.take() {
                         let _ = handle.update(cx, |_, w, _| w.remove_window());
                     }
@@ -7397,6 +7557,8 @@ fn desktop_window(
                         ui.cancel_remote_swipe(cx);
                         ui.pan = None;
                         ui.right_press = None;
+                        ui.cancel_history_click();
+                        ui.clear_wire_hover(cx);
                         ui.page_drag = None;
                         let r = ui.cancel_in_app_browser_menu(cx);
                         ui.result(r, cx);
@@ -7553,6 +7715,8 @@ fn desktop_window(
                 #[cfg(target_os = "macos")]
                 framing::listen_for_sidecar(window, cx);
                 #[cfg(target_os = "macos")]
+                tab_bar::listen_for_bar_presses(window, cx);
+                #[cfg(target_os = "macos")]
                 // One per window: the server in front keeps it.
                 let pinch_monitor = (!behind).then(|| framing::listen_for_pinch(window, cx)).flatten();
                 #[cfg(not(target_os = "macos"))]
@@ -7582,7 +7746,7 @@ fn desktop_window(
                 })
                 .detach();
                 let touch = touch::Controls::default();
-                let docks = dock::DockLayout::new(&settings, touch.enabled);
+                let docks = dock::DockLayout::for_window(&settings, touch.enabled, monitor_peer);
                 let mut desktop = Desktop {
                     #[cfg(target_os = "android")]
                     dictation_blur: None,
@@ -7670,6 +7834,8 @@ fn desktop_window(
                     parked_server: None,
                     session_switching: None,
                     session_status: String::new(),
+                    monitor_assignments: Vec::new(),
+                    empty_views: BTreeMap::new(),
                     empty_slot: None,
                     resource_revision: 0,
                     resource_cache: Default::default(),
@@ -7714,11 +7880,12 @@ fn desktop_window(
                     title_state: None,
                     placement: None,
                     restore_placement: None,
-                    remote_peer_pending: false,
+                    remote_peer_pending: monitor_peer,
                     graph: Default::default(),
                     expansion: Default::default(),
                     filetree: None,
                     prefix: false,
+                    prefix_trigger: None,
                     held: Default::default(),
                     sessions: Value::Null,
                     stops_when_empty: false,
@@ -7745,11 +7912,14 @@ fn desktop_window(
                     hovered_tab: None,
                     detach_transfer: None,
                     presentation: None,
+                    frame_input: None,
                     editor: None,
                     checkpoints: Default::default(),
                     close_request: None,
                     pending_close: None,
                     reported_focus: None,
+                    cursor_epoch: std::time::Instant::now(),
+                    text_epoch: std::time::Instant::now(),
                     close_state: Default::default(),
                     confirm_selected: false,
                     cancel_close_focus: cx.focus_handle(),
@@ -7866,7 +8036,7 @@ fn desktop_window(
                     requests: vec![],
                     fonts: Default::default(),
                     background,
-                    cli_backdrop: cli_backdrop.clone(),
+                    launch_options: launch_options.clone(),
                     backdrop: effective_backdrop.clone(),
                     sync_background: swapped,
                     sync_window: swapped || sync_ui_scale,
@@ -7922,7 +8092,7 @@ fn desktop_window(
                 } else if let Some(docks) = saved_docks {
                     desktop.restore_docks(&docks, window, cx);
                 }
-                desktop.open_user_panels(cx);
+                if !monitor_peer { desktop.open_user_panels(cx); }
                 // Poll after construction so session observers can read every other window.
                 let ready = cx.weak_entity();
                 cx.defer(move |cx| {
@@ -8096,6 +8266,7 @@ impl Desktop {
         self.staged_drops.clear();
         self.requests.clear();
         self.creations.clear();
+        self.main_size.pending_creates.clear();
         self.workspace_requests.clear();
         self.session_switching = None;
         self.session_status.clear();
@@ -8616,7 +8787,7 @@ fn motion_needs_animation_frame_fallback(
 
 /// Connects or starts the local session server for a GUI launch. Deferred on
 /// Windows until GPUI confirms the process has a visible interactive desktop.
-fn connect_startup_session(args: &[String], isolated: bool) -> Result<checkpoints::LocalWindow> {
+fn connect_startup_session(args: &[String], isolated: bool, language: &str) -> Result<checkpoints::LocalWindow> {
     let mut launch = local_launch()?;
     let mut options = AttachOptions::default();
     video::configure(&mut options);
@@ -8634,6 +8805,30 @@ fn connect_startup_session(args: &[String], isolated: bool) -> Result<checkpoint
         })
     };
     checkpoints::LocalWindow::connect(descriptor.as_deref(), &launch, options, launch::restore_checkpoint(args).as_deref())
+        .map_err(|error| {
+            let full = descriptor.as_deref().and_then(graffitty_client_core::server::exhausted_local_directory);
+            local_startup_error(error, full, language)
+        })
+}
+
+fn local_startup_error(error: anyhow::Error, full: Option<PathBuf>, language: &str) -> anyhow::Error {
+    use graffitty_client_core::localization::{effective, text};
+    let Some(path) = full else { return error };
+    let diagnosis = text(effective(None, language), "Storage full");
+    anyhow::anyhow!("{error:#}\n{diagnosis} · {}", path.display())
+}
+
+#[cfg(test)]
+mod startup_diagnosis_tests {
+    use super::local_startup_error;
+
+    #[test]
+    fn failed_startup_only_adds_confirmed_storage_diagnosis() {
+        let failed = || anyhow::anyhow!("connection failed").context("launch");
+        assert_eq!(format!("{:#}", local_startup_error(failed(), None, "en")), "launch: connection failed");
+        assert_eq!(local_startup_error(failed(), Some("runtime".into()), "en").to_string(),
+            "launch: connection failed\nStorage full · runtime");
+    }
 }
 
 const WINDOWS_NONINTERACTIVE_MESSAGE: &str =
