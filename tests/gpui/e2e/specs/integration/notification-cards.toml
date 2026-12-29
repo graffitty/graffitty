@@ -1,0 +1,6 @@
+name = "notification-cards"
+instructions = "notification-cards.md"
+goal = "Notifications follow language, capacity and swipe gestures."
+verify = "state"
+tool_budget = 70
+turn_timeout_seconds = 240

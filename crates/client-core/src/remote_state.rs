@@ -629,3 +629,112 @@ mod tests {
         assert_eq!(graph["edges"][0]["from"], "t1");
     }
 }
+
+/// Changes to one remote-views file, shared by all its windows. Only
+/// discard them after replacement succeeds. Recent operations must retain
+/// their order because the list is capped even between two forgets.
+#[derive(Default)]
+pub struct PendingViews {
+    connections: BTreeMap<String, serde_json::Value>,
+    sessions: BTreeMap<String, String>,
+    recent: Vec<(String, bool)>,
+    warned: std::collections::BTreeSet<&'static str>,
+}
+
+impl PendingViews {
+    pub fn view(&mut self, key: String, view: serde_json::Value, server: String, workspace: String) {
+        let view = Self::merged(self.connections.get(&key), view);
+        self.connections.insert(key, view);
+        self.sessions.insert(server, workspace);
+    }
+
+    fn merged(previous: Option<&serde_json::Value>, mut view: serde_json::Value) -> serde_json::Value {
+        if let Some(previous) = previous.filter(|v| v["epoch"] == view["epoch"])
+            && let Some(tabs) = previous["tabs"].as_object()
+            && let Some(next) = view["tabs"].as_object_mut()
+        {
+            for (id, tab) in tabs {
+                next.entry(id.clone()).or_insert_with(|| tab.clone());
+            }
+        }
+        view
+    }
+
+    pub fn recent(&mut self, url: &str, remember: bool) {
+        self.recent.push((url.to_owned(), remember));
+    }
+
+    pub fn dirty(&self) -> bool {
+        !self.connections.is_empty() || !self.recent.is_empty()
+    }
+
+    pub fn warn_once(&mut self, cause: &'static str) -> bool {
+        self.warned.insert(cause)
+    }
+
+    pub fn flush(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::{fs, io::ErrorKind};
+        use serde_json::{Value, json};
+        if !self.dirty() { return Ok(()); }
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let mut doc = serde_json::from_slice::<Value>(&bytes).ok()
+            .filter(|v| v["version"].as_f64() == Some(1.) && v["connections"].is_object())
+            .unwrap_or_else(|| json!({"version":1,"connections":{},"sessions":{},"recent_connections":[]}));
+        if !doc["sessions"].is_object() { doc["sessions"] = json!({}); }
+        for (key, view) in &self.connections {
+            doc["connections"][key] = Self::merged(doc["connections"].get(key), view.clone());
+        }
+        for (server, workspace) in &self.sessions {
+            doc["sessions"][server] = json!(workspace);
+        }
+        if !self.recent.is_empty() {
+            let raw: Vec<_> = doc["recent_connections"].as_array().into_iter().flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned)).collect();
+            let mut recent = crate::server_directory::normalize_recent_connections(&raw);
+            for (url, remember) in &self.recent {
+                recent = crate::server_directory::update_recent_connections(&recent, url, *remember);
+            }
+            doc["recent_connections"] = json!(recent);
+        }
+        if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, doc.to_string())?;
+        fs::rename(tmp, path)?;
+        *self = Self::default();
+        Ok(())
+    }
+}
+
+#[test]
+fn failed_views_retry_unchanged_and_merge_ordered_recents_across_windows() {
+    use serde_json::json;
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("gft-views-{}", std::process::id()));
+    let path = dir.join("remote-views.json");
+    fs::create_dir_all(&path).unwrap();
+    let mut pending = PendingViews::default();
+    pending.view("a".into(), json!({"epoch":"e","tabs":{"1":1}}), "server".into(), "session".into());
+    assert!(pending.flush(&path).is_err());
+    assert!(pending.warn_once("full"));
+    pending.recent("a", true);
+    pending.recent("b", true);
+    pending.recent("a", false);
+    assert!(pending.flush(&path).is_err());
+    assert!(!pending.warn_once("full"));
+    assert!(pending.warn_once("quota"));
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, json!({"version":1,"connections":{"a":{"epoch":"e","tabs":{"2":2}}},"recent_connections":["a","c"]}).to_string()).unwrap();
+    pending.flush(&path).unwrap();
+    assert!(!pending.dirty());
+    assert!(pending.warn_once("full"));
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(doc["connections"]["a"]["tabs"], json!({"1":1,"2":2}));
+    assert_eq!(doc["sessions"]["server"], "session");
+    assert_eq!(doc["recent_connections"], json!(["b","c"]));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

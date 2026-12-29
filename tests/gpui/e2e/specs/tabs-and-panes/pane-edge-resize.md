@@ -21,3 +21,5 @@ At an outside edge of the main area with no neighboring tile, resizing must not 
 ## Cancel and floating corner
 
 Turn Tile off. Drag ALPHA's bottom-right grip diagonally from within the visible grip (about ten pixels inside the corner). Its width and height must both grow; neighboring floating windows must keep their positions. Turn Tile back on: the earlier tile proportions return. Verify all three shell PIDs remain unchanged throughout.
+
+While holding a resized corner, invoke Resize Pane to Fit Main View. Press Escape and release. The original sizes and split proportions must return exactly.

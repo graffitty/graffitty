@@ -3871,6 +3871,18 @@ impl Window {
         self.long_press_capture == Some(entity.entity_id())
     }
 
+    /// Send a physical test button through the platform's click mapping.
+    #[cfg(feature = "e2e")]
+    pub fn dispatch_test_input(&mut self, mut event: PlatformInput, cx: &mut App) {
+        self.platform_window.map_test_pointer(&mut event);
+        self.dispatch_event(event, cx);
+    }
+
+    /// Whether this right press originated as a macOS Control-left press.
+    pub fn is_control_click(&self) -> bool {
+        self.platform_window.is_control_click()
+    }
+
     /// The current state of the keyboard's modifiers
     pub fn modifiers(&self) -> Modifiers {
         self.modifiers

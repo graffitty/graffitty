@@ -5,6 +5,64 @@
 //! Selecting the server again brings the same workspace back without signing
 //! in. Phones keep a window per server instead.
 use super::*;
+use graffitty_client_config::config::{EffectProfilesSection, Settings, WorldSection};
+
+/// Settings that travel with the scene. Each server keeps its underlying
+/// terminal and window preferences for the world's overrides.
+struct WindowWorld {
+    world: framing::World,
+    selection: Option<WorldSection>,
+    worlds: Option<BTreeMap<String, toml::Value>>,
+    effects: Option<EffectProfilesSection>,
+}
+
+impl WindowWorld {
+    fn capture(world: framing::World, settings: &Settings) -> Self {
+        Self {
+            world,
+            selection: settings.world.clone(),
+            worlds: settings.worlds.clone(),
+            effects: settings.effects.clone(),
+        }
+    }
+
+    fn install(self, settings: &mut Settings) -> framing::World {
+        settings.world = self.selection;
+        settings.worlds = self.worlds;
+        settings.effects = self.effects;
+        self.world
+    }
+}
+
+/// Move the live renderer before background cleanup, even when no tab
+/// has painted a departure frame. Never share it across windows.
+fn take_window_view(ui: &mut Desktop) -> impl FnOnce(&mut Desktop) + use<> {
+    let world = WindowWorld::capture(ui.world, &ui.settings.settings);
+    let launch = ui.launch_options.clone();
+    let profile = ui.profile_overlay.clone();
+    let trail_delay = ui.cursor_trail_delay;
+    // Freeze the pose that was actually on screen when the flight binds.
+    let lens = std::mem::take(&mut ui.flat_lens);
+    let views = ui.mod_panels.get_mut().dock_viewports();
+    #[cfg(all(feature = "world-preview", wgpu_renderer))]
+    let scene = (ui.preview.take(), ui.preview_selection.take(), ui.loading_world.take(), ui.flat_terminal.take());
+
+    move |next| {
+        next.clear_session_flight();
+        next.flat_lens = lens;
+        next.world = world.install(&mut next.settings.settings);
+        next.launch_options = launch;
+        next.profile_overlay = profile;
+        next.cursor_trail_delay = trail_delay;
+        next.sync_effect_profile();
+        #[cfg(all(feature = "world-preview", wgpu_renderer))]
+        {
+            (next.preview, next.preview_selection, next.loading_world, next.flat_terminal) = scene;
+        }
+        next.apply_world_settings();
+        next.mod_panels.get_mut().restore_dock_viewports(views);
+    }
+}
 
 /// The desktops kept, oldest first. Each returns to its own `host_window`.
 #[derive(Default)]
@@ -89,8 +147,9 @@ pub(super) fn window_closed(cx: &mut App) {
 /// stays connected, and hands over what belongs to the window: the owned
 /// local server and the view of this computer.
 pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Window, &mut App), cx: &mut App) -> Result<()> {
-    let (home_view, owner, kept, left, flight) = window.update(cx, |previous, window, cx| {
+    let (home_view, owner, kept, left, flight, install_view) = window.update(cx, |previous, window, cx| {
         let flight = previous.leave_for_server();
+        let install_view = take_window_view(previous);
         let left = previous.session_group().to_owned();
         let home_view = previous.leave_home(window);
         previous.prepare_monitor_close(cx);
@@ -104,7 +163,7 @@ pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Wi
         }
         show(window, cx);
         window.refresh();
-        (home_view, owner, kept, left, flight)
+        (home_view, owner, kept, left, flight, install_view)
     })?;
     // The window has one desktop per server: a new one replaces the kept one.
     let shown = window.read(cx).map(|ui| ui.session_group().to_owned())?;
@@ -115,6 +174,7 @@ pub(super) fn swap_root(window: WindowHandle<Desktop>, show: impl FnOnce(&mut Wi
         cx.default_global::<Servers>().0.push(kept);
     }
     let _ = window.update(cx, |next, _, cx| {
+        install_view(next);
         next.arrive(home_view);
         // Signing in to the same server again keeps the same content.
         if let Some(flight) = flight.filter(|_| left != shown) {
@@ -267,5 +327,36 @@ impl Desktop {
     /// Whether this desktop is on the screen, in the active window.
     pub(super) fn looked_at(&self, cx: &App) -> bool {
         !self.background_server && cx.active_window() == Some(self.host_window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, WindowWorld, framing, session_transition, world_settings};
+
+    #[test]
+    fn window_world_overrides_a_kept_servers_transition_without_changing_its_language() {
+        let mut from = Settings::default();
+        from.world.get_or_insert_default().path = Some("flat-3d".into());
+        from.effects.get_or_insert_default().profile = Some("off".into());
+        from.worlds.get_or_insert_default().insert(
+            "flat-3d".into(),
+            toml::from_str("[session_switch]\neffect = 'none'").unwrap(),
+        );
+        let mut to = Settings::default();
+        to.language = Some("fr".into());
+        to.world.get_or_insert_default().path = Some("flat-2d".into());
+        let world = WindowWorld::capture(framing::World::Flat3D, &from).install(&mut to);
+        assert_eq!(world, framing::World::Flat3D);
+        assert_eq!(to.world, from.world);
+        assert_eq!(to.effects, from.effects);
+        assert_eq!(to.language.as_deref(), Some("fr"));
+        let (applied, warning) = world_settings::configure(&mut to, &Default::default(), world);
+        assert!(warning.is_none());
+        assert_eq!(applied.session_switch, session_transition::Mode::None);
+
+        // A return to defaults must clear the other server's saved overrides.
+        WindowWorld::capture(framing::World::Flat2D, &Settings::default()).install(&mut to);
+        assert!(to.world.is_none() && to.worlds.is_none() && to.effects.is_none());
     }
 }

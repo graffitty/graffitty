@@ -11,18 +11,21 @@ pub(crate) fn window_closed(id: EntityId, descriptor: &std::path::Path, cx: &mut
 
 
 /// RemoteAccessControl.unavailable_text: why the configured remote access is off.
-fn unavailable_text(failure: &Value, label: impl Fn(&str) -> String) -> String {
-    let address = failure["address"].as_str().unwrap_or_default();
-    let pid = failure["pid"].as_i64().unwrap_or(0).to_string();
+fn unavailable_body(failure: &Value) -> NoticeBody {
+    let address = failure["address"].as_str().unwrap_or_default().into();
+    let pid = failure["pid"].as_i64().unwrap_or(0).to_string().into();
     match failure["holder"].as_str().unwrap_or_default() {
-        "graffitty" => label("%s is in use by another Graffitty server (process %d).").replacen("%s", address, 1).replacen("%d", &pid, 1),
-        "program" => label("%s is in use by %s (process %d).")
-            .replacen("%s", address, 1)
-            .replacen("%s", failure["name"].as_str().unwrap_or_default(), 1)
-            .replacen("%d", &pid, 1),
-        "unknown" => label("%s is in use by another program.").replacen("%s", address, 1),
-        _ => failure["message"].as_str().unwrap_or_default().to_owned(),
+        "graffitty" => NoticeBody::Template("%s is in use by another Graffitty server (process %d).", vec![address, pid]),
+        "program" => NoticeBody::Template("%s is in use by %s (process %d).",
+            vec![address, failure["name"].as_str().unwrap_or_default().into(), pid]),
+        "unknown" => NoticeBody::Template("%s is in use by another program.", vec![address]),
+        _ => failure["message"].as_str().unwrap_or_default().into(),
     }
+}
+
+#[cfg(test)]
+fn unavailable_text(failure: &Value, label: impl Fn(&str) -> String) -> String {
+    unavailable_body(failure).render(label)
 }
 
 /// A Chromium pane's name in its notices: the shown page's title, or "Chromium".
@@ -49,24 +52,30 @@ fn chromium_changes(before: &Value, after: &Value) -> (bool, bool) {
 
 /// RemoteViewState._save_failed: the notice's (title, body) for a failed
 /// workspace-view save; storage faults say to free space.
-fn view_save_text(error: &anyhow::Error, label: impl Fn(&str) -> String) -> (&'static str, String) {
+fn view_save_body(error: &anyhow::Error) -> (&'static str, NoticeBody) {
     use graffitty_protocol::storage::StorageFault;
-    let free = || label("Free space on this device so Graffitty can save your workspace view.");
+    let free = || NoticeBody::key("Free space on this device so Graffitty can save your workspace view.");
     match StorageFault::from_error(error.as_ref()) {
         Some(StorageFault::Full) => ("Storage full", free()),
         Some(StorageFault::Quota) => ("Storage quota exceeded", free()),
         None => (
             "Workspace layout",
-            label("Could not save the workspace view on this device: %s").replacen("%s", &error.to_string(), 1),
+            NoticeBody::Template("Could not save the workspace view on this device: %s", vec![error.to_string().into()]),
         ),
     }
+}
+
+#[cfg(test)]
+fn view_save_text(error: &anyhow::Error, label: impl Fn(&str) -> String) -> (&'static str, String) {
+    let (title, body) = view_save_body(error);
+    (title, body.render(label))
 }
 
 impl Desktop {
     /// RemoteViewState._save_failed: an 8 s warning in the focused open
     /// window (else any other one), since this closing window cannot show it.
     pub fn view_save_failed(&mut self, error: &anyhow::Error, cx: &mut App) {
-        let (title, body) = view_save_text(error, |s| self.label(s));
+        let (title, body) = view_save_body(error);
         let windows: Vec<_> = cx.windows().iter().filter_map(|w| w.downcast::<Desktop>()).collect();
         let owner = windows
             .iter()
@@ -106,8 +115,8 @@ impl Desktop {
         if !failure.is_object() {
             return;
         }
-        let reason = unavailable_text(failure, |s| self.label(s));
-        if !reason.is_empty() {
+        let reason = unavailable_body(failure);
+        if !reason.render(str::to_owned).is_empty() {
             self.post_notice(Level::Warning, "Remote access is off", reason, 20., Some("remote-access-off"), cx);
         }
     }
@@ -123,20 +132,20 @@ impl Desktop {
         if !stopped && !crashed {
             return;
         }
-        let name = chromium_name(after).unwrap_or_else(|| self.label("Chromium"));
+        let name = chromium_name(after).map(NoticeBody::from).unwrap_or_else(|| NoticeBody::key("Chromium"));
         if stopped {
             let reason = after["error"].as_str().unwrap_or_default();
-            let body = self.label("%s stopped unexpectedly: %s").replacen("%s", &name, 1).replacen("%s", reason, 1);
+            let body = NoticeBody::Template("%s stopped unexpectedly: %s", vec![name, reason.into()]);
             self.post_notice(Level::Error, "Chromium stopped", body, 20., None, cx);
         } else {
-            let body = self.label("%s crashed. Reload the page to continue.").replacen("%s", &name, 1);
+            let body = NoticeBody::Template("%s crashed. Reload the page to continue.", vec![name]);
             self.post_notice(Level::Error, "Page crashed", body, 12., None, cx);
         }
     }
 
     /// RemoteChromiumSession.restart: the server refused to relaunch it.
     pub fn chromium_restart_failed(&mut self, message: &str, cx: &mut App) {
-        let message = if message.is_empty() { self.label("Chromium restart failed") } else { message.to_owned() };
+        let message = if message.is_empty() { NoticeBody::key("Chromium restart failed") } else { message.into() };
         self.post_notice(Level::Error, "Chromium restart failed", message, 12., None, cx);
     }
 }

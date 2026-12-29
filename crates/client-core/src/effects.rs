@@ -75,7 +75,7 @@ impl Events {
         images: &mut ImageMirror,
         vt: &mut Terminal<'static, 'static>,
         bytes: &[u8],
-    ) {
+    ) -> bool {
         // ImageMirror already observes the same ordered stream for inline
         // images. Sharing it avoids buffering/decoding each protocol packet twice.
         let pointers = &mut self.pointers;
@@ -108,7 +108,7 @@ impl Events {
                     queue.push_back(next);
                 }
             }
-        });
+        })
     }
 
     /// The application's OSC 22 pointer for the active screen; "" is the default.

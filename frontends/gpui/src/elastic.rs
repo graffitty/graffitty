@@ -422,7 +422,7 @@ pub(super) fn cancel_bar_drag(window: gpui::WindowId) {
 }
 
 /// The thumb's (start, length) along a track of `page` points.
-fn thumb(page: f32, offset: f32, max: f32, stretch: f32) -> (f32, f32) {
+pub(super) fn thumb(page: f32, offset: f32, max: f32, stretch: f32) -> (f32, f32) {
     let (start, length) = graffitty_scene_core::scroll::scroll_thumb(
         f64::from(page), f64::from(offset), f64::from(max), f64::from(page), f64::from(stretch), MIN_THUMB,
     );
@@ -431,7 +431,7 @@ fn thumb(page: f32, offset: f32, max: f32, stretch: f32) -> (f32, f32) {
 
 /// ScrollBar's drag: the offset moves by the pointer's travel over the track
 /// left beside the thumb, in proportion to the range.
-fn dragged(at: f32, travel: f32, page: f32, thumb: f32, max: f32) -> f32 {
+pub(super) fn dragged(at: f32, travel: f32, page: f32, thumb: f32, max: f32) -> f32 {
     let free = (page - thumb).max(1.);
     (at + travel * max / free).clamp(0., max)
 }

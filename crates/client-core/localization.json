@@ -7605,6 +7605,19 @@
       "sv": "Byt namn på flik",
       "da": "Omdøb fane"
     },
+    "Terminals that will close: %d": {
+      "en-US": "Terminals that will close: %d",
+      "fr": "Terminaux qui seront fermés : %d",
+      "pt-BR": "Terminais que serão fechados: %d",
+      "es": "Terminales que se cerrarán: %d",
+      "it": "Terminali che verranno chiusi: %d",
+      "ko": "닫히는 터미널: %d개",
+      "ja": "閉じるターミナル: %d",
+      "de": "Terminals, die geschlossen werden: %d",
+      "nb": "Terminaler som lukkes: %d",
+      "sv": "Terminaler som stängs: %d",
+      "da": "Terminaler, der lukkes: %d"
+    },
     "Close tab?": {
       "en-US": "Close tab?",
       "fr": "Fermer l’onglet ?",

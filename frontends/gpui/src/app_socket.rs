@@ -71,7 +71,9 @@ fn restore_args(params: &Value) -> Vec<String> {
     params["args"].as_array().into_iter().flatten()
         .filter_map(Value::as_str)
         .filter(|arg| arg.starts_with("--session-connection=")
-            || arg.starts_with("--plugin=") || matches!(*arg, "--no-plugin" | "--no-fx"))
+            || arg.starts_with("--plugin=") || arg.starts_with("--render-scale=")
+            || arg.starts_with("--motion-render-scale=")
+            || matches!(*arg, "--no-plugin" | "--no-fx" | "--no-tabfx" | "--no-focus-skip"))
         .map(str::to_owned)
         .collect()
 }
@@ -554,8 +556,8 @@ fn open_local_window_inner(
     let restoring = checkpoint.is_some();
     // SharedWorkspace._ready: this window's own `--no-fx`, `--plugin=`, and
     // backdrop flags on the configuration rather than the first window's flags.
-    let settings = launch::Launch::parse(&args).window_settings(&settings);
-    let cli_backdrop = backdrop::parse(&args);
+    let launch = launch::Launch::parse(&args);
+    let settings = launch.window_settings(&settings);
     let primary = PRIMARY_SERVER.lock().unwrap().clone();
     let task = cx.background_spawn(async move {
         let descriptor = match window_server(&args, primary) {
@@ -576,7 +578,7 @@ fn open_local_window_inner(
             checkpoints::finish();
         }
         let _ = cx.update(|cx| {
-            match connection.and_then(|window| window.with_backdrop(cli_backdrop).open(settings, resume_last, cx)) {
+            match connection.and_then(|window| window.with_launch(launch).open(settings, resume_last, cx)) {
                 Ok(handle) => {
                     let _ = handle.update(cx, |_, win, _| win.activate_window());
                     cx.activate(true);
@@ -604,7 +606,7 @@ impl Desktop {
     /// TerminalApplication._post_handover_failure: the first window says the
     /// running app did not answer (a 20 s warning).
     pub(crate) fn post_handover_failure(&mut self, reason: String, cx: &mut Context<Self>) {
-        let body = format!("{}\n{reason}", self.label("The running Graffitty did not answer, so this window runs separately."));
+        let body = notifications::NoticeBody::WithDetail("The running Graffitty did not answer, so this window runs separately.", reason.chars().take(16384).collect());
         self.post_notice(notifications::Level::Warning, "Started another Graffitty", body, 20., Some("handover-failed"), cx);
     }
 }
@@ -695,6 +697,8 @@ mod tests {
         assert_eq!(params["path"], "/tmp/p.json");
         assert_eq!(restore_args(&params), args(&["--session-connection=/custom/server.json",
             "--no-plugin", "--plugin=flat-3d", "--no-fx"]));
+        let options = args(&["--no-focus-skip", "--no-tabfx", "--render-scale=1", "--motion-render-scale=0.5"]);
+        assert_eq!(restore_args(&json!({"args": options})), options);
         assert!(restore_args(&json!({"path": "/tmp/p.json"})).is_empty(), "none: this app's server");
         assert!(restore_args(&json!({"args": "--session-connection=/x"})).is_empty(), "not a list");
         let (method, params) = handover_request(&args(&["--workspace=w"]), Path::new("/home"));

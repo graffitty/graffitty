@@ -14,6 +14,12 @@ SETUP = {"client": '[effects]\nprofile = "off"\n'}
 FIELD = "server-ssh-answer-0"
 
 
+def shell(state):
+    # A switch can replace the pane between two state queries.
+    if state["ready"]:
+        return state["metadata"].get(str(state["pane"]), {}).get("pid")
+
+
 def play(t):
     with Computer(t) as far:
         far.save("Development server")
@@ -28,7 +34,7 @@ def play(t):
             now = t.state()
             shown.add(str(listed(t, URL).get("progress") or ""))
             pages += any(not w["desktop"] for w in t.windows())
-            return now["ready"] and t.pid(now["pane"]) != here
+            return shell(now) not in (None, here)
         t.wait(arrives, "The window shows the far computer's terminal", 45)
         t.check(shown - {""}, f"The panel showed the progress {sorted(shown - {''})}")
         t.check(not pages and not far.asked(), "The Servers page never opened, and SSH asked nothing")
@@ -40,7 +46,7 @@ def play(t):
 
         t.say("Start the app again, now with a password")
         choose(t, LOCAL)
-        t.wait(lambda: t.state()["ready"] and t.pid(t.state()["pane"]) == here, "This computer's terminal is shown", 15, quiet=True)
+        t.wait(lambda: shell(t.state()) == here, "This computer's terminal is shown", 15, quiet=True)
         t.settle()
         far.password.touch()
         time.sleep(11)  # SSH keeps a finished connection for 10 s, and would not ask again.

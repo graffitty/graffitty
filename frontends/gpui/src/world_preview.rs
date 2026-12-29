@@ -1301,6 +1301,11 @@ struct WeatherClock {
 }
 
 impl WeatherClock {
+    fn update_activity(&mut self, animate: bool, focused: bool, flying: bool, keep_awake: bool, now: Instant) {
+        let age = self.pointer.map(|at| now.saturating_duration_since(at));
+        self.set_awake(animate && graffitty_world_core::weather::weather_awake(focused || keep_awake, flying, age));
+    }
+
     fn set_awake(&mut self, awake: bool) {
         if !awake {
             self.last = None;
@@ -1340,6 +1345,7 @@ fn weather_scale(texture_height: u32, displayed_height: f32) -> f32 {
 struct SceneryClock {
     motion: graffitty_world_core::scenery_motion::SceneryMotion,
     epoch: Option<Instant>,
+    wake: Option<gpui::Task<()>>,
 }
 
 impl SceneryClock {
@@ -1356,11 +1362,25 @@ impl SceneryClock {
     /// Advance one rendered frame; whether this frame uses the motion scale.
     fn step(&mut self, camera_moved: bool, now: Instant) -> bool {
         let seconds = self.seconds(now);
-        self.motion.step(camera_moved, seconds)
+        let reduced = self.motion.step(camera_moved, seconds);
+        if camera_moved || !reduced {
+            // Dropping the task cancels the previous deadline.
+            self.wake = None;
+        }
+        reduced
     }
 
-    /// Only the hold keeps the motion scale. Keep drawing until the resting
-    /// frame returns to `still_scale`, even with an idle terminal.
+    fn restore_at(&self, rendered: f32, still: f32) -> Option<Instant> {
+        if rendered >= still {
+            return None;
+        }
+        let end = self.motion.hold_until()?;
+        let offset = std::time::Duration::from_secs_f64(end.abs());
+        let epoch = self.epoch?;
+        Some(if end < 0. { epoch - offset } else { epoch + offset })
+    }
+
+    #[cfg(test)]
     fn holding(&mut self, now: Instant) -> bool {
         let seconds = self.seconds(now);
         self.motion.holding(seconds)
@@ -3425,7 +3445,10 @@ impl Preview {
             let mut dirty = retained_redraw(
                 self.camera.materials, gpu.painted, changed || moved || resized, gpu.camera, pose,
             );
-            if let Some(rx) = &self.stream {
+            let stream = self.stream.as_ref();
+            #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+            let stream = stream.filter(|_| !crate::e2e::HOLD_TERRAIN.get());
+            if let Some(rx) = stream {
                 match rx.try_recv() {
                     Ok(Completion::Snow(result)) => {
                         self.snow.record(result);
@@ -3535,14 +3558,12 @@ impl Preview {
                         .is_active()
                         .then(|| renderer.depth_view(device, commands.queue(), target, view_proj))
                         .flatten();
-                    post.draw_with_depth(
-                        device,
-                        commands.queue(),
-                        target,
-                        depth,
-                        &gpu.output,
-                        &params,
-                    );
+                    // The raw target can change in place. Reuse its grade only
+                    // across consecutive lens updates on the same painted scene.
+                    let lens_only = !dirty && gpu.last_post == effective_post && gpu.last_dof.is_active();
+                    if !lens_only || !post.redraw_dof(device, commands.queue(), depth, &gpu.output, dof) {
+                        post.draw_with_depth(device, commands.queue(), target, depth, &gpu.output, &params);
+                    }
                 } else {
                     if let Some(post) = gpu.post.as_mut() {
                         post.release_intermediates();
@@ -3659,6 +3680,7 @@ pub(super) fn canvas_layer(
     still_scale: f32,
     motion_scale: f32,
     backdrop_dof: bool,
+    no_focus_skip: bool,
 ) -> impl IntoElement + use<> {
     // Incremental mobile streams keep the camera fixed for every batch.
     let mobile = state.borrow().camera.materials == Materials::Streamed;
@@ -3683,13 +3705,10 @@ pub(super) fn canvas_layer(
             }
             preview.sync_weather_gpu(animate);
             let focused = win.is_window_active();
-            let awake = graffitty_world_core::weather::weather_awake(
-                focused,
-                preview.travelling() || arrival.is_some_and(|t| t < 1.),
-                preview.weather_clock.pointer.map(|at| frame_time.saturating_duration_since(at)),
-            );
-            preview.weather_clock.set_awake(animate && awake);
-            if animate && !focused {
+            let flying = preview.travelling() || arrival.is_some_and(|t| t < 1.);
+            preview.weather_clock.update_activity(animate, focused, flying, no_focus_skip, frame_time);
+            let awake = !preview.weather_clock.paused;
+            if animate && !focused && !no_focus_skip {
                 let weak = Rc::downgrade(&state);
                 let wake = move |phase, window: &mut gpui::Window| {
                     if phase == gpui::DispatchPhase::Capture && let Some(scene) = weak.upgrade() {
@@ -3770,15 +3789,22 @@ pub(super) fn canvas_layer(
                 || preview.recheck_zones
                 // One more frame after the follow settles: back to still_scale.
                 || preview.following()
-                // The motion hold ends 200 ms after the last move: draw on
-                // until the resting frame is back at still_scale.
-                // A slow paint can cross expiry. Schedule the full-resolution
-                // frame whenever this frame was drawn during the hold.
-                || preview.scenery_motion.holding(frame_time)
                 || (animate && awake)
                 || (preview.props.is_some() && focused)
             {
                 win.request_animation_frame();
+            } else if preview.scenery_motion.wake.is_none()
+                && let Some(end) = preview.scenery_motion.restore_at(render_scale, still_scale)
+            {
+                // A quiet scene needs just the return to full resolution. Use the
+                // animation clock here too, including slow motion and a slow paint.
+                preview.scenery_motion.wake = Some(win.spawn(cx, async move |cx| {
+                    let deadline = end + std::time::Duration::from_millis(1);
+                    while let Some(delay) = deadline.checked_duration_since(crate::session_transition::frame_instant()) {
+                        cx.background_executor().timer(delay).await;
+                    }
+                    let _ = cx.update(|win, _| win.refresh());
+                }));
             }
         },
     )
@@ -3789,6 +3815,40 @@ pub(super) fn canvas_layer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_scales_reach_the_scenery_texture_size() {
+        let size = |args: &[&str], moving| {
+            let options = crate::launch::Launch::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            let (still, motion) = options.scales(0.8, 0.5);
+            let scale = graffitty_world_core::landscape::render_scale(still, motion, moving);
+            crate::layer_pass_wgpu::bounded_extent([800., 600.], scale, 4096).unwrap()
+        };
+        for moving in [false, true] {
+            assert_eq!(size(&["--render-scale=1", "--motion-render-scale=1"], moving), [800, 600]);
+            assert_eq!(size(&["--render-scale=0.5", "--motion-render-scale=1"], moving), [400, 300]);
+        }
+        assert_eq!(size(&["--motion-render-scale=1"], true), [640, 480]);
+        assert_eq!(size(&[], true), [400, 300]);
+        assert_eq!(size(&[], false), [640, 480]);
+    }
+
+    #[test]
+    fn launch_can_keep_background_weather_awake_after_pointer_grace() {
+        for (args, keep) in [(vec![], false), (vec!["--no-focus-skip".to_string()], true)] {
+            let launch = crate::launch::Launch::parse(&args);
+            for ms in [749, 750] {
+                let start = Instant::now();
+                let now = start + std::time::Duration::from_millis(ms);
+                let mut clock = WeatherClock { pointer: Some(start), ..Default::default() };
+                clock.advance(start);
+                clock.update_activity(true, false, false, launch.no_focus_skip, now);
+                assert_eq!(clock.advance(now) > 0., keep || ms < 750);
+                clock.update_activity(false, false, false, launch.no_focus_skip, now);
+                assert!(clock.paused);
+            }
+        }
+    }
 
     #[test]
     fn skipped_landing_paint_redraws_the_retained_camera_once() {
@@ -6167,8 +6227,9 @@ mod tests {
         assert_eq!(scale(clock.step(true, frame(2))), still);
         assert_eq!(scale(clock.step(true, frame(3))), still);
         assert_eq!(scale(clock.step(true, frame(4))), motion);
-        // Idle after the motion: the hold requests frames until 200 ms pass,
-        // then the resting frame is back at full resolution.
+        assert_eq!(clock.restore_at(still, still), None);
+        assert_eq!(clock.restore_at(motion, still), Some(frame(16)));
+        // Other paints during the hold keep the reduced scale.
         let mut n = 5;
         while clock.holding(frame(n)) {
             assert_eq!(scale(clock.step(false, frame(n))), motion);
@@ -6193,7 +6254,9 @@ mod tests {
             assert_eq!(clock.step(true, at(ms)), ms == 32);
         }
         assert!(clock.step(false, at(120)));
+        assert_eq!(clock.restore_at(0.5, 1.), Some(at(232)));
         assert!(clock.step(true, at(200)));
+        assert_eq!(clock.restore_at(0.5, 1.), Some(at(400)));
         // Past the first deadline (232 ms), the resumed motion still owns the hold.
         for ms in [233, 300, 399] {
             assert!(clock.holding(at(ms)));

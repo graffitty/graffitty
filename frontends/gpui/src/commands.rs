@@ -12,19 +12,75 @@ use graffitty_terminal_core::vt::screen::Screen;
 pub(super) enum NavigationRoute {
     Literal,
     NoGeometry,
-    Query(u64),
+    Waiting,
+    Rejected,
+    Query(u64, std::time::Instant),
 }
 
 impl NavigationRoute {
-    fn resolve(literal: bool, has_origin: bool, request: impl FnOnce() -> Result<u64>) -> Result<Self> {
-        if literal { return Ok(Self::Literal); }
-        if !has_origin { return Ok(Self::NoGeometry); }
-        request().map(Self::Query)
+    fn resolve(literal: bool, has_origin: bool) -> Self {
+        if literal { Self::Literal } else if has_origin { Self::Waiting } else { Self::NoGeometry }
+    }
+
+    fn submitted(ticket: Result<u64>, deadline: std::time::Instant) -> Self {
+        match ticket {
+            Ok(ticket) => Self::Query(ticket, deadline),
+            Err(_) => Self::Rejected,
+        }
     }
 
     fn effects(self, result: Option<&serde_json::Value>) -> bool {
         self == Self::Literal || result.is_some_and(|v| v["effects"] == true)
     }
+}
+
+const NAVIGATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_NAVIGATION_WAITERS: usize = 16;
+
+fn navigation_key(stroke: &Keystroke) -> String {
+    let m = stroke.modifiers;
+    let mut key = String::new();
+    for (pressed, modifier) in [(m.control, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+"), (m.platform, "meta+")] {
+        if pressed { key.push_str(modifier); }
+    }
+    key.push_str(&stroke.key.to_ascii_lowercase());
+    key
+}
+
+/// Only the head can issue an RPC. Keep ordinary text attached to its
+/// preceding stroke even when a burst exceeds the navigator queue limit.
+fn enqueue_navigation(queue: &mut std::collections::VecDeque<NavigationInput>, input: NavigationInput) -> bool {
+    if queue.len() > MAX_NAVIGATION_WAITERS { return false; }
+    queue.push_back(input);
+    queue.len() == 1
+}
+
+// Pop before replay. Neither a late reply nor a stale timer can consume
+// the same stroke twice. Only a timeout, literal or explicit pass forwards.
+fn take_navigation(
+    queue: &mut std::collections::VecDeque<NavigationInput>,
+    now: std::time::Instant,
+    poll: impl FnOnce(u64) -> Option<Result<Value>>,
+) -> Option<(NavigationInput, Option<Value>, Option<u64>)> {
+    let mut cancel = None;
+    let mut consume = false;
+    let result = match queue.front()?.route {
+        NavigationRoute::Waiting => return None,
+        NavigationRoute::Query(ticket, deadline) => match poll(ticket) {
+            Some(Ok(reply)) => {
+                consume = reply["result"]["outcome"] != "pass";
+                Some(reply)
+            }
+            Some(Err(_)) => { consume = true; None }
+            None if now < deadline => return None,
+            None => { cancel = Some(ticket); None }
+        },
+        NavigationRoute::Rejected => { consume = true; None }
+        NavigationRoute::Literal | NavigationRoute::NoGeometry => None,
+    };
+    let mut input = queue.pop_front()?;
+    if consume { input.bytes.clear(); }
+    Some((input, result, cancel))
 }
 
 // Only a navigator-directed focus change carries ordinary typing with it.
@@ -35,7 +91,7 @@ fn retire_navigation(
     mut replay: Option<((u64, u64), &mut Vec<FollowingInput>)>,
 ) {
     for mut pending in queue.drain(..) {
-        if let NavigationRoute::Query(ticket) = pending.route {
+        if let NavigationRoute::Query(ticket, _) = pending.route {
             cancel(ticket);
         }
         if let Some((origin, events)) = &mut replay
@@ -51,9 +107,22 @@ mod navigation_tests {
     use super::{FollowingInput, Keystroke, NavigationInput, NavigationRoute, retire_navigation};
 
     #[test]
+    fn a_pending_tab_edit_blocks_a_second_resize_until_acknowledged() {
+        use super::submit_tab_layout;
+        use super::Action::{BalanceTileSizes, ResizePaneToFitMainView, ToggleTiling};
+        for first in [ResizePaneToFitMainView, ToggleTiling, BalanceTileSizes] {
+            let mut pending = Default::default();
+            assert_eq!(submit_tab_layout(first, &mut pending, || Ok(7)).unwrap(), Some(7));
+            assert_eq!(submit_tab_layout(ResizePaneToFitMainView, &mut pending, || panic!("second edit")).unwrap(), None);
+            assert!(pending.remove(&7));
+            assert_eq!(submit_tab_layout(ResizePaneToFitMainView, &mut pending, || Ok(8)).unwrap(), Some(8));
+        }
+    }
+
+    #[test]
     fn navigation_moves_keep_typing_in_order_but_manual_focus_discards_it() {
         let make = |ticket, target, text: &str| NavigationInput {
-            route: NavigationRoute::Query(ticket), target, bytes: vec![12],
+            route: NavigationRoute::Query(ticket, std::time::Instant::now()), target, bytes: vec![12],
             stroke: Keystroke::parse("ctrl-l").unwrap(), name: "l".into(),
             following: vec![FollowingInput::Text { text: text.into(), commit: true, spark: false }],
         };
@@ -77,20 +146,113 @@ mod navigation_tests {
 
     use serde_json::json;
 
+    fn stroke(route: NavigationRoute, bytes: &[u8]) -> NavigationInput {
+        NavigationInput {
+            route, target: Some((7, 10)), bytes: bytes.to_vec(),
+            stroke: Keystroke::parse("ctrl-j").unwrap(), name: "j".into(),
+            following: vec![FollowingInput::Text { text: "한".into(), commit: true, spark: false }],
+        }
+    }
+
+    #[test]
+    fn edge_consumes_press_repeat_and_release_bytes() {
+        let now = std::time::Instant::now();
+        for bytes in [b"\n".as_slice(), b"\x08", b"\x1b[106;5:2u", b"\x1b[106;5:3u"] {
+            for decision in ["edge", "moved", "pass"] {
+                let mut queue = [stroke(NavigationRoute::Query(1, now), bytes)].into();
+                let (input, _, _) = super::take_navigation(&mut queue, now, |_| Some(Ok(json!({
+                    "result": {"outcome":decision}
+                })))).unwrap();
+                assert_eq!(input.bytes, if decision == "pass" { bytes } else { &[] });
+                assert_eq!(input.following.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rejected_lookup_does_not_submit_the_shell_line() {
+        let now = std::time::Instant::now();
+        let route = NavigationRoute::submitted(Err(anyhow::anyhow!("capacity")), now);
+        let mut queue = [stroke(route, b"\n"), stroke(NavigationRoute::Query(2, now), b"\n")].into();
+        for _ in 0..2 {
+            let (input, _, _) = super::take_navigation(&mut queue, now, |id| {
+                assert_eq!(id, 2);
+                Some(Err(anyhow::anyhow!("busy")))
+            }).unwrap();
+            assert!(input.bytes.is_empty());
+            assert_eq!(input.following.len(), 1);
+        }
+    }
+
+    #[test]
+    fn only_the_first_of_forty_repeats_starts_a_lookup() {
+        let mut queue = std::collections::VecDeque::new();
+        for index in 0..40 {
+            let start = super::enqueue_navigation(&mut queue, NavigationInput {
+                route: NavigationRoute::Waiting, target: Some((7, 10)), bytes: vec![10],
+                stroke: Keystroke::parse("ctrl-j").unwrap(), name: "j".into(), following: vec![],
+            });
+            assert_eq!(start, index == 0);
+            if start {
+                queue.front_mut().unwrap().route = NavigationRoute::Query(1, std::time::Instant::now());
+            }
+        }
+        assert_eq!(queue.len(), 17);
+        queue.back_mut().unwrap().following.push(FollowingInput::Text { text: "x".into(), commit: true, spark: false });
+        let mut replay = Vec::new();
+        let mut canceled = Vec::new();
+        retire_navigation(&mut queue, |t| canceled.push(t), Some(((7, 10), &mut replay)));
+        assert_eq!(canceled, [1]);
+        assert_eq!(replay.len(), 1);
+    }
+
+    #[test]
+    fn an_unanswered_decision_expires_only_after_ten_seconds() {
+        let now = std::time::Instant::now();
+        let deadline = now + super::NAVIGATION_TIMEOUT;
+        let mut first = stroke(NavigationRoute::Query(1, deadline), b"\n");
+        first.following.push(FollowingInput::Key(first.stroke.clone(), "j".into(), super::input::KeyAction::Release));
+        let mut queue = [first, stroke(NavigationRoute::Waiting, b"b")].into();
+        assert!(super::take_navigation(&mut queue, now + std::time::Duration::from_millis(9999), |_| None).is_none());
+        let (input, _, cancel) = super::take_navigation(&mut queue, deadline, |_| None).unwrap();
+        assert_eq!(cancel, Some(1));
+        assert_eq!(input.bytes, b"\n");
+        assert!(matches!(input.following.as_slice(), [
+            FollowingInput::Text { text, commit: true, .. }, FollowingInput::Key(_, _, super::input::KeyAction::Release)
+        ] if text == "한"));
+        assert!(super::take_navigation(&mut queue, deadline, |_| panic!("late reply consumed")).is_none());
+        assert_eq!(queue.len(), 1);
+    }
+
     #[test]
     fn literal_navigation_bypasses_rpc_and_preserves_typing_effects() {
         for origin in [false, true] {
-            let route = NavigationRoute::resolve(true, origin, || panic!("literal queried navigator")).unwrap();
+            let route = NavigationRoute::resolve(true, origin);
             assert!(route.effects(None));
         }
-        let direct = NavigationRoute::resolve(false, false, || panic!("missing origin")).unwrap();
+        let direct = NavigationRoute::resolve(false, false);
         assert!(!direct.effects(None));
-        let query = NavigationRoute::resolve(false, true, || Ok(42)).unwrap();
-        assert_eq!(query, NavigationRoute::Query(42));
+        let query = NavigationRoute::resolve(false, true);
+        assert_eq!(query, NavigationRoute::Waiting);
         assert!(!query.effects(None));
         assert!(!query.effects(Some(&json!({"outcome":"edge"}))));
         assert!(query.effects(Some(&json!({"outcome":"pass", "effects":true}))));
     }
+}
+
+/// Tab edits share the workspace revision. Keep the ticket until the
+/// request loop acknowledges it, independently of unrelated RPCs.
+fn submit_tab_layout(
+    action: Action,
+    pending: &mut std::collections::BTreeSet<u64>,
+    submit: impl FnOnce() -> Result<u64>,
+) -> Result<Option<u64>> {
+    if action == Action::ResizePaneToFitMainView && !pending.is_empty() {
+        return Ok(None);
+    }
+    let ticket = submit()?;
+    pending.insert(ticket);
+    Ok(Some(ticket))
 }
 
 pub(super) struct RememberedFile(pub Option<PathBuf>);
@@ -1103,6 +1265,7 @@ impl Desktop {
             return Ok(true);
         }
         if trigger {
+            self.prefix_trigger = Some(k.clone());
             self.prefix = true;
             self.key_bindings.reset();
             self.held.insert(k.key.clone());
@@ -1247,34 +1410,23 @@ impl Desktop {
             return Ok(false);
         }
         let m = stroke.modifiers;
-        let mut key = String::new();
-        for (pressed, modifier) in [(m.control, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+"), (m.platform, "meta+")] {
-            if pressed { key.push_str(modifier); }
-        }
-        key.push_str(&stroke.key.to_ascii_lowercase());
+        let key = navigation_key(stroke);
         if self.navigator_bindings.get(&key).is_none() {
             return Ok(false);
         }
+        self.navigation_held.insert(stroke.key.clone());
+        let literal = std::mem::take(&mut self.literal_navigation_key);
         let chord = key_chord(stroke);
         let name = if stroke.key.len() == 1 { stroke.key.as_str() } else { terminal_chord_key(&chord.key) };
         let mut bytes = input::encode_action(&mirror.vt, name, m.control, m.alt, m.shift, m.platform, event)?;
         bytes.extend(input::encode_action(&mirror.vt, name, m.control, m.alt, m.shift, m.platform, input::KeyAction::Release)?);
         let origin = pane_id::address(pane);
-        let route = NavigationRoute::resolve(
-            std::mem::take(&mut self.literal_navigation_key),
-            self.pane_rects.contains_key(&origin),
-            || Ok(self.connection.client.request_async(json!({
-                "type":"rpc", "session":pane, "method":"navigator.input",
-                "params":{"key":key,"context":{"origin":origin,"rects":self.navigation_rects()}}
-            }))?),
-        )?;
-        self.navigation_held.insert(stroke.key.clone());
-        self.navigation_inputs.push_back(NavigationInput {
+        let route = NavigationRoute::resolve(literal, self.pane_rects.contains_key(&origin));
+        let start = enqueue_navigation(&mut self.navigation_inputs, NavigationInput {
             route, stroke: stroke.clone(), name: name.to_owned(),
             target: Some((tab, pane)), bytes, following: Vec::new(),
         });
-        // A literal key has no server reply to wake the input queue.
-        if !matches!(route, NavigationRoute::Query(_)) && self.finish_navigation_inputs(cx)? {
+        if start && self.finish_navigation_inputs(cx)? {
             cx.notify();
         }
         Ok(true)
@@ -1294,22 +1446,49 @@ impl Desktop {
     pub(super) fn finish_navigation_inputs(&mut self, cx: &mut Context<Self>) -> Result<bool> {
         let mut changed = false;
         while let Some(input) = self.navigation_inputs.front() {
-            let result = if let NavigationRoute::Query(ticket) = input.route {
-                let Some(reply) = self.connection.client.take_reply(ticket) else { break };
-                reply.ok()
-            } else {
-                None
+            let Some((tab, pane)) = input.target.filter(|&(tab, pane)| {
+                self.tab == Some(tab) && self.pane == Some(pane)
+                    && !self.mirrors.get(&pane).is_some_and(|m| m.tools.active())
+            }) else {
+                retire_navigation(&mut self.navigation_inputs, |t| self.connection.client.cancel_request(t), None);
+                break;
             };
-            let mut input = self.navigation_inputs.pop_front().unwrap();
-            let Some((tab, pane)) = input.target else { continue };
-            if self.tab != Some(tab) || self.pane != Some(pane)
-                || self.mirrors.get(&pane).is_some_and(|m| m.tools.active())
-            {
-                continue;
+            if input.route == NavigationRoute::Waiting {
+                let origin = pane_id::address(pane);
+                let key = navigation_key(&input.stroke);
+                let route = if self.pane_rects.contains_key(&origin) {
+                    let ticket = self.connection.client.request_async(json!({
+                        "type":"rpc", "session":pane, "method":"navigator.input",
+                        "params":{"key":key,"context":{"origin":origin,"rects":self.navigation_rects()}}
+                    }));
+                    NavigationRoute::submitted(ticket, std::time::Instant::now() + NAVIGATION_TIMEOUT)
+                } else {
+                    NavigationRoute::NoGeometry
+                };
+                self.navigation_inputs.front_mut().unwrap().route = route;
+                if let NavigationRoute::Query(..) = route {
+                    // A silent connection cannot wake the ordinary reply loop.
+                    cx.spawn(async move |ui, cx| {
+                        cx.background_executor().timer(NAVIGATION_TIMEOUT).await;
+                        let _ = ui.update(cx, |ui, cx| {
+                            if ui.navigation_inputs.front().is_some_and(|i| i.route == route) {
+                                let result = ui.finish_navigation_inputs(cx);
+                                ui.result(result.map(|_| ()), cx);
+                                cx.notify();
+                            }
+                        });
+                    }).detach();
+                    break;
+                }
             }
+            let Some((mut input, result, cancel)) = take_navigation(
+                &mut self.navigation_inputs, std::time::Instant::now(), |ticket| self.connection.client.take_reply(ticket),
+            ) else { break };
+            if let Some(ticket) = cancel { self.connection.client.cancel_request(ticket); }
             let outcome = result.as_ref().map(|v| &v["result"]);
-            match outcome.and_then(|v| v["outcome"].as_str()).unwrap_or("pass") {
-                "pass" | "edge" if !input.bytes.is_empty() && self.can_target_pane(pane) => {
+            let decision = outcome.and_then(|v| v["outcome"].as_str()).unwrap_or("pass");
+            match decision {
+                "pass" if !input.bytes.is_empty() && self.can_target_pane(pane) => {
                     self.send_pane_input(pane, &input.bytes)?;
                     if input.route.effects(outcome) {
                         self.after_terminal_key(pane, &input.stroke, &input.name, input::KeyAction::Press, cx)?;
@@ -1374,10 +1553,11 @@ impl Desktop {
     fn send_prefix(&mut self) -> Result<()> {
         let Some(id) = self.pane else { return Ok(()) };
         let chord = &self.settings.bindings.prefix;
+        let trigger = self.prefix_trigger.take().filter(|k| &key_chord(k) == chord);
         let key = key_symbol(&chord.key).to_ascii_lowercase();
         let mods = chord.modifiers;
         if id >= pane_id::CHROMIUM_BASE {
-            let stroke = Keystroke {
+            let stroke = trigger.unwrap_or(Keystroke {
                 key,
                 key_char: None,
                 modifiers: Modifiers {
@@ -1387,13 +1567,19 @@ impl Desktop {
                     platform: mods.meta,
                     ..Default::default()
                 },
-            };
+            });
             self.browser_key(id, &stroke, input::KeyAction::Press)?;
             self.browser_key(id, &stroke, input::KeyAction::Release)?;
         } else if let Some(m) = self.mirrors.get(&id) {
             let name = terminal_chord_key(&chord.key);
             let name = if name.len() == 1 && !mods.shift { name.to_ascii_lowercase() } else { name.to_owned() };
-            let bytes = input::encode(&m.vt, &name, mods.ctrl, mods.alt, mods.shift, mods.meta)?;
+            let name = trigger.as_ref().and_then(|k| k.key_char.as_deref())
+                .filter(|text| text.chars().count() == 1 && !text.chars().any(char::is_control))
+                .unwrap_or(&name);
+            let mut bytes = Vec::new();
+            for action in [input::KeyAction::Press, input::KeyAction::Release] {
+                bytes.extend(input::encode_action(&m.vt, name, mods.ctrl, mods.alt, mods.shift, mods.meta, action)?);
+            }
             self.send_pane_input(id, &bytes)?;
         }
         Ok(())
@@ -1451,44 +1637,8 @@ impl Desktop {
                 TilingEdit::Expansion { tab, pane, expand: false })?;
         }
         match action {
-            NewTab => {
-                let mut create = json!({"type":"create","kind":"tab","session":id.filter(|id|*id<pane_id::CHROMIUM_BASE)});
-                if let Some(slot) = self.monitor.as_ref().map(|m| m.slot).filter(|&slot| slot > 0) {
-                    // MonitorSubtabs.created_tab: regroup into this window's subtab slot.
-                    self.apply_spawn_defaults(&mut create);
-                    let generation = self.connection_generation;
-                    let ticket = self.connection.client.request_async(create)?;
-                    cx.spawn(async move |ui, cx| {
-                        let created = Self::await_client_reply(&ui, generation, ticket, cx).await;
-                        let _ = ui.update(cx, |ui, cx| {
-                            if ui.connection_generation != generation { return; }
-                            match created {
-                                Some(Ok(reply)) => {
-                                    if let Some(tab) = reply["tab"].as_u64() {
-                                        ui.claim_created_tab(tab, cx);
-                                        let applied = ui.apply_new_tab_tiling(tab);
-                                        ui.result(applied, cx);
-                                    }
-                                    if let Some(pane) = reply["created"].as_u64() {
-                                        let regroup = ui.request(json!({
-                                            "type": "regroup",
-                                            "pane": pane_id::address(pane),
-                                            "subtab": slot + 1,
-                                        }));
-                                        ui.result(regroup, cx);
-                                    }
-                                }
-                                Some(Err(error)) => ui.result(Err(error), cx),
-                                None => {}
-                            }
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                } else {
-                    self.request(create)?;
-                }
-            }
+            NewTab => self.request(json!({"type":"create","kind":"tab",
+                "session":id.filter(|id| *id < pane_id::CHROMIUM_BASE)}))?,
             NewPaneLeft|NewPaneRight|NewPaneAbove|NewPaneBelow=>self.request(json!({"type":"create","kind":"pane","session":id,
                 "before":matches!(action,NewPaneLeft|NewPaneAbove),"axis":if matches!(action,NewPaneAbove|NewPaneBelow){"v"}else{"h"}}))?,
             NextTab|PreviousTab=>if let Some(slot)=tab_families::step(&self.numbered_slots(),self.shown_slot(),action==NextTab){self.show_slot(slot,cx)?;},
@@ -1498,7 +1648,7 @@ impl Desktop {
             ClosePane=>if let Some(id)=id {self.request_conditional_close(WorkspaceTarget::Pane(id))?;cx.notify();},
             SendPrefix=>self.send_prefix()?,
             SendLiteral=>self.literal_navigation_key=true,
-            TogglePrefix=>self.prefix=!self.prefix,
+            TogglePrefix=>{self.prefix_trigger=None;self.prefix=!self.prefix;},
             ToggleDictation=>self.toggle_dictation(cx)?,
             SettleEffects=>{self.settle_typing_effects();cx.notify();},
             // Every effect hold of the focused terminal, whatever its scope.
@@ -1655,6 +1805,12 @@ impl Desktop {
                 }
             }
             BalanceTileSizes | ResizePaneToFitMainView | ToggleTiling => {
+                if action == ResizePaneToFitMainView && (self.geometry.is_some()
+                    || self.pending_drop.is_some() || self.strip_drop.is_some() || self.session_drop.is_some()
+                    || self.workspace_edit_pending() || self.pending_pane_focus.is_some() || id.is_none())
+                {
+                    return Ok(());
+                }
                 if let Some(tab) = self.tab {
                     let mut layout = self.state.layout.tabs[&tab].clone();
                     let area = self.state.tabs[&tab].area;
@@ -1673,10 +1829,16 @@ impl Desktop {
                             layout.tiles = layout.normalized_tiles();
                         }
                     } else if let Some(id) = id {
-                        layout.resize_to_fit_main(&pane_id::address(id), area)?;
+                        let key = pane_id::address(id);
+                        if !layout.window(&key).is_some_and(|w| w.shown) { return Ok(()) }
+                        layout.resize_to_fit_main(&key, area)?;
                     }
-                    self.request(json!({"type":"workspace_edit","expected_revision":self.state.revision,
-                        "edit":{"op":"tab","tab":tab,"layout":layout,"settings":null}}))?;
+                    if let Some(ticket) = submit_tab_layout(action, &mut self.workspace_requests, || {
+                        self.connection.client.request_async(json!({"type":"workspace_edit","expected_revision":self.state.revision,
+                            "edit":{"op":"tab","tab":tab,"layout":layout,"settings":null}}))
+                    })? {
+                        self.requests.push((ticket, None));
+                    }
                 }
             }
             RenameSession | CloseSession => {

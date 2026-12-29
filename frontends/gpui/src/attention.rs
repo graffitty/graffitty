@@ -27,6 +27,7 @@ pub(super) struct Attention {
     connection_epoch: Option<String>,
     /// The last `session_list` revision.
     pub catalog_revision: u64,
+    pub inventory: std::cell::RefCell<graffitty_client_core::agent_catalog::Inventory>,
     /// Bumped by each graph snapshot.
     pub graph_revision: u64,
     /// The inputs of the last refresh; a refresh repeats each `RETRY` anyway.
@@ -43,8 +44,13 @@ fn normalize_epoch(epoch: Option<&str>) -> Option<&str> {
 }
 
 impl Attention {
+    pub(super) fn epoch(&self) -> &str {
+        self.connection_epoch.as_deref().unwrap_or_default()
+    }
+
     fn reset_scope(&mut self, descriptor: &Path, remote_url: Option<&str>, server_epoch: Option<&str>) {
         self.view = AttentionView::default();
+        self.inventory.take();
         self.tickets.clear();
         self.inputs = None;
         self.refreshed = None;
@@ -101,6 +107,9 @@ impl Attention {
     /// Drops in-flight receipt tracking for a lost or replaced connection while
     /// preserving pending reads and server scope for a same-epoch reconnect.
     fn disconnect(&mut self) {
+        // A connection may send its first list before it identifies its epoch.
+        // Start its inventory independently of the previous revision floor.
+        self.inventory.take();
         self.view.disconnected();
         self.tickets.clear();
         self.inputs = None;
@@ -134,21 +143,25 @@ impl Attention {
         server_epoch: Option<&str>,
         topology_ready: bool,
     ) -> bool {
-        if let Some(epoch) = normalize_epoch(server_epoch) {
+        let resolving = self.connection_epoch.is_none();
+        let current = resolving.then(|| self.inventory.borrow().clone());
+        let changed = if let Some(epoch) = normalize_epoch(server_epoch) {
             self.connection_epoch = Some(epoch.to_owned());
-            return self.sync_scope(descriptor, remote_url, Some(epoch));
-        }
-        if self.sync_current_scope(descriptor, remote_url) {
-            return true;
-        }
-        if topology_ready
-            && self.connection_epoch.is_none()
-            && self.scope.as_ref().is_some_and(|scope| scope.server_epoch.is_some())
-        {
+            self.sync_scope(descriptor, remote_url, Some(epoch))
+        } else if self.sync_current_scope(descriptor, remote_url) {
+            true
+        } else if topology_ready && resolving && self.scope.as_ref().is_some_and(|scope| scope.server_epoch.is_some()) {
             self.reset_scope(descriptor, remote_url, None);
-            return true;
+            true
+        } else {
+            false
+        };
+        // reset_scope drops the previous epoch's receipts. A validated list
+        // received on this connection already belongs to the resolved epoch.
+        if changed && let Some(current) = current {
+            current.share(self.inventory.get_mut());
         }
-        false
+        changed
     }
 
     /// Whether a refresh must run now rather than short-circuiting on unchanged inputs.
@@ -190,16 +203,15 @@ impl Desktop {
             return Vec::new();
         };
         let shown = self.visible_canvas(win, area, self.sheet_projection(win, area));
-        layout
-            .windows
-            .iter()
-            .filter(|w| {
-                self.pane_rects.get(&w.key).is_some_and(|r| {
-                    r[0] < shown[0] + shown[2] && shown[0] < r[0] + r[2] && r[1] < shown[1] + shown[3] && shown[1] < r[1] + r[3]
-                })
-            })
-            .filter_map(|w| pane_id::parse(&w.key))
-            .collect()
+        let panes = self.displayed_pane_order().rev().filter_map(|SessionId(id)| {
+            let key = pane_id::address(id);
+            if self.covered_tile(&key) || layout.window(&key).is_none() {
+                return None;
+            }
+            let rect = *self.pane_rects.get(&key)?;
+            Some((id, self.displayed_pane_rect(&key, rect, area)))
+        });
+        graffitty_client_core::attention_visibility::visible(shown, panes)
     }
 
     /// `AgentAttention.refresh`: on any input change, else every second.
@@ -224,11 +236,13 @@ impl Desktop {
             .flat_map(|layout| layout.windows.iter().filter_map(|w| pane_id::parse(&w.key)))
             .collect();
         let visible = self.attention_visible(win);
+        let inventory = self.attention.inventory.borrow().clone();
+        let sessions = if inventory.sessions.is_null() { &self.sessions } else { inventory.sessions.as_ref() };
         let ready = attention_ready(
             self.messages.server_lost(),
             &self.workspace,
             self.workspace_topology_ready,
-            &self.sessions,
+            sessions,
         );
         let inputs = (self.resource_revision, self.attention.graph_revision, self.workspace.clone(), live, visible, ready);
         if !self.attention.should_refresh(&inputs, now) {
@@ -239,8 +253,8 @@ impl Desktop {
         let observation = Observation {
             workspace: &self.workspace,
             graph: attention_graph(self.workspace_topology_ready, &self.graph.live.raw, &empty_graph),
-            sessions: &self.sessions,
-            catalog_revision: self.attention.catalog_revision,
+            sessions,
+            catalog_revision: inventory.revision,
             ready,
             live: &inputs.3,
             visible: &inputs.4,
@@ -301,13 +315,17 @@ impl Desktop {
     }
 
     /// Syncs attention scope to `Event::Topology`'s reported epoch.
-    pub(super) fn observe_attention_epoch(&mut self, epoch: Option<&str>) {
+    pub(super) fn observe_attention_epoch(&mut self, epoch: Option<&str>, cx: &App) {
+        let pending = self.attention.epoch().is_empty();
         self.attention.observe_topology_epoch(
             &self.connection.descriptor,
             self.remote_url.as_deref(),
             epoch,
             self.workspace_topology_ready,
         );
+        if pending && !self.attention.epoch().is_empty() {
+            self.share_agent_catalog(cx);
+        }
     }
 
     /// The panes on screen in a focused window at the last refresh
@@ -832,14 +850,20 @@ mod reconnect_scope_tests {
             json!(false),
         );
 
+        attention.inventory.get_mut().receive(25, &old_s);
         // Remote restart: `Event::Ready` omits epoch, `session_list` sets catalog_revision = 5,
         // and then `Event::Topology` reports `epoch-3`.
         attention.disconnect();
         assert!(!attention.adopt(desc, None));
         assert!(!attention.ready(desc, None, None));
         attention.catalog_revision = 5;
+        let fresh = session_catalog("main", 2, FIRST, false, 5);
+        assert!(attention.inventory.get_mut().receive(5, &fresh));
         assert!(attention.observe_topology_epoch(desc, None, Some("epoch-3"), true));
         assert_eq!(attention.catalog_revision, 5);
+        let inventory = attention.inventory.borrow();
+        assert_eq!(inventory.revision, 5);
+        assert_eq!(inventory.sessions.as_ref(), &fresh);
     }
 
     #[test]

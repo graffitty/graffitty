@@ -36,7 +36,9 @@ pub struct SessionName {
 
 /// One window's tabs for CommandLineModel._targets.
 pub struct TargetTab {
+    /// A populated tab's ID, or the family anchor of an empty slot.
     pub id: u64,
+    pub empty_slot: Option<usize>,
     pub title: String,
     /// Layout.numbered_keys order: (key, title, shown).
     pub panes: Vec<(String, String, bool)>,
@@ -46,6 +48,7 @@ pub struct TargetTab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TargetRow {
     pub window: usize,
+    pub empty_slot: Option<usize>,
     pub tab: u64,
     pub pane: Option<String>,
     pub label: String,
@@ -67,10 +70,20 @@ pub fn targets(windows: &[Vec<TargetTab>], this: usize, query: &str) -> Vec<Targ
         let elsewhere = || "other window".to_owned();
         for (index, tab) in tabs.iter().enumerate() {
             let position = index + 1;
+            // Empty slots count for positions but have no explicit @ address.
+            if let Some(slot) = tab.empty_slot {
+                if sigil.is_empty() {
+                    rows.push(TargetRow {
+                        window, tab: tab.id, empty_slot: Some(slot), pane: None, title: tab.title.clone(),
+                        hidden: false, label: position.to_string(), detail: String::new(),
+                    });
+                }
+                continue;
+            }
             let tab_id = format!("@{}", tab.id);
             if sigil != "t" && sigil != "c" {
                 rows.push(TargetRow {
-                    window, tab: tab.id, pane: None, title: tab.title.clone(), hidden: false,
+                    window, tab: tab.id, empty_slot: None, pane: None, title: tab.title.clone(), hidden: false,
                     label: if sigil == "@" { tab_id.clone() } else { position.to_string() },
                     detail: if sigil != "@" { tab_id.clone() } else if window == this { position.to_string() } else { elsewhere() },
                 });
@@ -84,7 +97,7 @@ pub fn targets(windows: &[Vec<TargetTab>], this: usize, query: &str) -> Vec<Targ
                     _ => (number, key.clone()),
                 };
                 rows.push(TargetRow {
-                    window, tab: tab.id, pane: Some(key.clone()), label, detail,
+                    window, tab: tab.id, empty_slot: None, pane: Some(key.clone()), label, detail,
                     title: title.clone(), hidden: !shown,
                 });
             }
@@ -339,8 +352,22 @@ mod tests {
         assert_eq!(model.rows[0].tier, Tier::Prefix as usize);
     }
     #[test]
+    fn empty_subtabs_count_for_numbers_but_do_not_alias_the_anchor() {
+        let tabs = vec![vec![
+            TargetTab { id: 8, empty_slot: Some(1), title: "-".into(), panes: vec![] },
+            TargetTab { id: 9, empty_slot: None, title: "live".into(), panes: vec![("t1".into(), String::new(), true)] },
+        ]];
+        let rows = targets(&tabs, 0, "1");
+        assert_eq!((rows[0].tab, rows[0].empty_slot), (8, Some(1)));
+        assert!(rows[0].detail.is_empty());
+        assert_eq!(rows[2].label, "2.1");
+        assert_eq!(targets(&tabs, 0, "t")[0].detail, "2.1");
+        assert_eq!(targets(&tabs, 0, "@").into_iter().map(|row| row.label).collect::<Vec<_>>(), ["@9", "@9.1"]);
+    }
+
+    #[test]
     fn targets_follow_reference_numbering_and_sigils() {
-        let tab = |id, panes: &[&str]| TargetTab { id, title: format!("tab {id}"),
+        let tab = |id, panes: &[&str]| TargetTab { id, empty_slot: None, title: format!("tab {id}"),
             panes: panes.iter().map(|k| (k.to_string(), String::new(), *k != "c1")).collect() };
         let windows = vec![vec![tab(8, &["t1", "c1"]), tab(9, &["t2"])], vec![tab(4, &["t3"])]];
         let plain = targets(&windows, 0, "2");
@@ -356,6 +383,7 @@ mod tests {
     fn number_mode_ranks_exact_prefix_preserves_titles_and_reports_no_matches() {
         let mut tabs = vec![
             TargetTab {
+                empty_slot: None,
                 id: 9,
                 title: "tab 9".into(),
                 panes: vec![
@@ -364,6 +392,7 @@ mod tests {
                 ],
             },
             TargetTab {
+                empty_slot: None,
                 id: 31,
                 title: "tab 31".into(),
                 panes: vec![("t31".into(), "t31".into(), true)],
@@ -371,7 +400,7 @@ mod tests {
         ];
         for id in 40..48 {
             let key = format!("t{id}");
-            tabs.push(TargetTab { id, title: format!("tab {id}"), panes: vec![(key.clone(), key, true)] });
+            tabs.push(TargetTab { id, empty_slot: None, title: format!("tab {id}"), panes: vec![(key.clone(), key, true)] });
         }
         let windows = vec![tabs];
         let to_candidates = |query: &str| -> Vec<Candidate> {

@@ -590,6 +590,10 @@ fn focus_candidates<T: Copy + PartialEq>(
     same_owner
 }
 
+fn presents_target(tab: u64, visible: &[u64], switching: bool) -> bool {
+    !switching && visible.contains(&tab)
+}
+
 /// _focus_notification: the first target pane shown in the notifying window
 /// (or a peer window on the same server and workspace) gets focus.
 fn focus(owner: &Entity<Desktop>, targets: &[String], cx: &mut App) {
@@ -619,12 +623,19 @@ fn focus(owner: &Entity<Desktop>, targets: &[String], cx: &mut App) {
         for &handle in &candidates {
             let shown = handle
                 .update(cx, |ui, window, cx| {
-                    let id = pane_id::parse(target).filter(|_| ui.tab_of(target).is_some())?;
-                    let _ = ui.reveal(id);
+                    let id = pane_id::parse(target)?;
+                    let tab = ui.tab_of(target)?;
+                    if !presents_target(tab, &ui.visible_tabs(), ui.monitor.as_ref().is_some_and(|m| m.switching())) {
+                        return None;
+                    }
+                    ui.reveal(id).ok()?;
+                    if ui.tab != Some(tab) || ui.pane != Some(id) {
+                        return None;
+                    }
                     // Asking for the fit already shown would switch back from it.
                     let fit = crate::framing::FrameMode::Pane(id);
                     if ui.framing != fit || ui.navigation != Default::default() {
-                        let _ = ui.fit_view(fit);
+                        ui.fit_view(fit).ok()?;
                         ui.fit_requested = true;
                     }
                     window.activate_window();
@@ -962,6 +973,13 @@ mod tests {
         // Rejects path traversal and falls back to transmitted bytes.
         let fallback = super::resolve_icon(&["../error".into(), "a/b".into()], "", b"GIF89a");
         assert_eq!(fallback, b"GIF89a");
+    }
+
+    #[test]
+    fn notification_focus_skips_replicas_and_switching_peers() {
+        assert!(!super::presents_target(2, &[1, 3], false));
+        assert!(!super::presents_target(2, &[2, 4], true));
+        assert!(super::presents_target(2, &[2, 4], false));
     }
 
     #[test]

@@ -4,16 +4,16 @@
 //! The Cmd+B model (`dock_slide`): the fit's first frame still shows the
 //! view on screen and keeps an image of it. The claim goes out that frame;
 //! the image stays until the server's `layout_applied` for that edit (or
-//! `HOLD_LIMIT`). Then the camera animates over the live, reflowed workspace.
+//! `FIT_LIMIT`). Then the camera animates over the live, reflowed workspace.
 //! It starts with the focused pane's top-left where the image shows it. The
 //! image follows the pane at one scale and fades out (`scene-core`'s
 //! `fit_reflow`), so text never stretches.
-use super::dock_slide::{Freeze, HOLD_LIMIT, Image, Scaling, Shown, Step};
+use super::dock_slide::{Freeze, FIT_LIMIT, Image, Scaling, Shown, Step};
 use super::*;
 use graffitty_scene_core::fit_reflow as motion;
 use std::time::Instant;
 
-/// Holds that ended on `HOLD_LIMIT` rather than on `layout_applied`.
+/// Holds that ended on `FIT_LIMIT` rather than on `layout_applied`.
 static HOLD_TIMEOUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A fit waiting for its main-area claim to reflow.
@@ -213,7 +213,7 @@ impl Desktop {
                 }
                 Step::TimedOut => {
                     let count = HOLD_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    eprintln!("Fit: no layout_applied within {} ms; animating anyway ({count} so far)", HOLD_LIMIT.as_millis());
+                    eprintln!("Fit: no layout_applied within {} ms; animating anyway ({count} so far)", FIT_LIMIT.as_millis());
                 }
                 // Applied, or the capture failed: animate now.
                 Step::Held(_) | Step::Applied => {}
@@ -258,7 +258,7 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Hold, motion as scene};
-    use crate::dock_slide::{HOLD_LIMIT, Scaling, Step};
+    use crate::dock_slide::{FIT_LIMIT, Scaling, Step};
     use crate::framing::FitMotion;
     use std::time::{Duration, Instant};
 
@@ -322,10 +322,10 @@ mod tests {
         let first = t + STEP;
         let resized = [0., 32., 1000., 720.];
         assert!(matches!(hold.step(resized, Some(7), false, first), Step::Capture(_)));
-        assert_eq!(hold.step(FRAME, Some(7), false, first + HOLD_LIMIT), Step::TimedOut);
+        assert_eq!(hold.step(FRAME, Some(7), false, first + FIT_LIMIT), Step::TimedOut);
     }
 
-    /// A silent server holds the frame for at most HOLD_LIMIT.
+    /// A silent server holds the frame for at most FIT_LIMIT.
     #[test]
     fn an_unresponsive_server_holds_briefly() {
         let t = Instant::now();
@@ -333,8 +333,8 @@ mod tests {
         hold.step(FRAME, Some(3), false, t);
         let first = t + STEP;
         assert!(matches!(hold.step(FRAME, Some(3), false, first), Step::Held(_)));
-        assert!(matches!(hold.step(FRAME, Some(3), false, first + HOLD_LIMIT - STEP), Step::Held(_)));
-        assert_eq!(hold.step(FRAME, Some(3), false, first + HOLD_LIMIT), Step::TimedOut);
+        assert!(matches!(hold.step(FRAME, Some(3), false, first + FIT_LIMIT - STEP), Step::Held(_)));
+        assert_eq!(hold.step(FRAME, Some(3), false, first + FIT_LIMIT), Step::TimedOut);
     }
 
     /// No claim went out and none is due: nothing to wait for, and a later

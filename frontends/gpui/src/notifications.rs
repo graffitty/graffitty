@@ -1,4 +1,5 @@
 //! Shared in-app history. Desktop OSC notifications have a separate protocol.
+pub(crate) use graffitty_client_core::localization::NoticeBody;
 mod app;
 pub(crate) use app::window_closed;
 mod system;
@@ -36,6 +37,7 @@ impl Level {
 }
 impl Global for History {}
 
+#[derive(Clone)]
 struct Entry {
     id: u64,
     key: Key,
@@ -50,7 +52,7 @@ struct Entry {
     /// How long its toast stays: AppNotifications.post's timeout, 1–60 s.
     timeout: Duration,
 }
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Key {
     Upload(PathBuf, String, u64, String),
     Disconnect,
@@ -60,11 +62,11 @@ enum Key {
     /// AppNotifications.update_storage: the server cannot save its state.
     Storage(PathBuf),
     /// AppNotifications.post: a catalog-key title, a body translated when
-    /// posted, at a level.
-    Notice(Level, &'static str, String),
-    /// Sessions restored in the background: a translated body and the first
+    /// displayed, at a level.
+    Notice(Level, &'static str, NoticeBody),
+    /// Sessions restored in the background, with the count and the first
     /// one's server and ID, for Open session.
-    Restored(String, String, String),
+    Restored(usize, String, String),
     /// Agents whose hooks an older Graffitty installed.
     OldHooks(Vec<&'static str>),
     /// A mod's `notify(spec)`: its own title and body, shown as written.
@@ -378,7 +380,7 @@ impl Desktop {
         match update {
             StorageUpdate::Unchanged => {}
             StorageUpdate::Cleared(id) => {
-                self.toasts.cards.retain(|card| card.id != id);
+                self.toasts.withdraw(id);
             }
             StorageUpdate::Updated(id) => {
                 self.toasts.show(id);
@@ -397,7 +399,7 @@ impl Desktop {
     /// if no other connected window still targets that server.
     pub fn storage_left_server(&mut self, descriptor: &std::path::Path, cx: &mut Context<Self>) {
         if let Some(id) = resolve_storage_if_unconnected(descriptor, Some(self.strip_owner), cx) {
-            self.toasts.cards.retain(|card| card.id != id);
+            self.toasts.withdraw(id);
         }
     }
 
@@ -408,16 +410,16 @@ impl Desktop {
     }
 
     /// AppNotifications.post(title, body, owner, level, timeout, event_id):
-    /// `title` is a catalog key; `body` is already translated. A notice with
-    /// an `event` posts once until the history is cleared.
-    pub fn post_notice(&mut self, level: Level, title: &'static str, body: String, seconds: f32, event: Option<&'static str>, cx: &mut App) {
+    /// Translate the title and any body template at display time. Named
+    /// events post once until the history is cleared.
+    pub fn post_notice(&mut self, level: Level, title: &'static str, body: impl Into<NoticeBody>, seconds: f32, event: Option<&'static str>, cx: &mut App) {
         let history = cx.default_global::<History>();
         if let Some(event) = event
             && !history.seen.insert(event)
         {
             return;
         }
-        let entry = history.push_entry(Key::Notice(level, title, body.chars().take(16384).collect()));
+        let entry = history.push_entry(Key::Notice(level, title, body.into()));
         entry.timeout = clamp_timeout(seconds);
         let id = entry.id;
         self.deliver_notice(id, cx);
@@ -427,8 +429,7 @@ impl Desktop {
     pub(super) fn restored_notice(&mut self, server: &str, sessions: &Value, cx: &mut App) {
         let sessions: Vec<_> = sessions.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
         let Some(first) = sessions.first() else { return };
-        let body = self.label("Sessions restored: %d").replace("%d", &sessions.len().to_string());
-        let entry = cx.default_global::<History>().push_entry(Key::Restored(body, server.to_owned(), (*first).to_owned()));
+        let entry = cx.default_global::<History>().push_entry(Key::Restored(sessions.len(), server.to_owned(), (*first).to_owned()));
         entry.timeout = clamp_timeout(30.);
         let id = entry.id;
         self.deliver_notice(id, cx);
@@ -549,7 +550,7 @@ impl Desktop {
         let mut menu = None;
         if let Some(history) = cx.try_global::<History>().filter(|h| !h.entries.is_empty()) {
             for entry in history.entries.iter().rev() {
-                list = list.child(self.notice_card(entry, Some(&*cx), owner.clone()));
+                list = list.child(self.notice_card(entry, Some(&*cx), owner.clone(), true));
             }
             // The selected card's Copy / Select All, placed once the history is read.
             if let Some((view @ crate::selectable::TextView::Notice(id), _)) = self.messages.menu {
@@ -598,6 +599,16 @@ impl Desktop {
         lines.join("\n")
     }
 
+    #[cfg(feature = "e2e")]
+    pub(crate) fn notice_snapshot(&self, cx: &App) -> Value {
+        let entries: Vec<_> = cx.try_global::<History>().into_iter().flat_map(|h| h.entries.iter())
+            .map(|entry| (entry.id, self.notice_text(entry))).collect();
+        let cards: Vec<_> = self.toasts.cards.iter().map(|card| json!({
+            "id":card.id, "shown":card.shown.is_some(), "leaving":card.leaving.is_some()
+        })).collect();
+        json!({"entries":entries, "cards":cards})
+    }
+
     /// NotificationCard's title, body and level colour.
     fn notice_text(&self, entry: &Entry) -> (String, String, u32) {
         if let Some(p) = &entry.progress {
@@ -610,13 +621,13 @@ impl Desktop {
         } else if let Key::Message(title, body) = &entry.key {
             (self.label(title), body.clone(), 0x7aa2f7)
         } else if let Key::Notice(level, title, body) = &entry.key {
-            (self.label(title), body.clone(), level.accent())
+            (self.label(title), body.render(|s| self.label(s)), level.accent())
         } else if let Key::Error(title, body) = &entry.key {
             (self.label(title), self.label(body), 0xf7768e)
         } else if let Key::Plain(title, body) = &entry.key {
             (title.clone(), body.clone(), 0x7aa2f7)
         } else if let Key::Restored(body, ..) = &entry.key {
-            (self.label("Checkpoint restored"), body.clone(), 0x9ece6a)
+            (self.label("Checkpoint restored"), self.label("Sessions restored: %d").replace("%d", &body.to_string()), 0x9ece6a)
         } else if let Key::OldHooks(agents) = &entry.key {
             (self.label("Agent setup is outdated"),
                 self.label("Update it so that agents report their status: %s").replace("%s", &agents.join(", ")), 0xe0af68)
@@ -630,7 +641,7 @@ impl Desktop {
 
     /// One card. `history`: the history list's context, whose card body
     /// selects and copies (GE-13); `None` draws a toast.
-    fn notice_card(&self, entry: &Entry, history: Option<&Context<Self>>, owner: WeakEntity<Self>) -> Div {
+    fn notice_card(&self, entry: &Entry, history: Option<&Context<Self>>, owner: WeakEntity<Self>, interactive: bool) -> Div {
         let (title, body, accent) = self.notice_text(entry);
         let body = match history {
             Some(cx) => self
@@ -741,6 +752,7 @@ impl Desktop {
                     .on_click(move |_, _, cx| {
                         // NotificationCard: Retry asks the server to save again.
                         cx.stop_propagation();
+                        if !interactive { return; }
                         let still_open = cx
                             .try_global::<History>()
                             .is_some_and(|h| h.entries.iter().any(|e| e.id == entry_id && !e.resolved));
@@ -782,8 +794,9 @@ impl Desktop {
                 let (server, session) = (server.clone(), session.clone());
                 card = card.child(div().flex().child(notice_button("open-restored", id, self.label("Open session")).on_click(move |_, _, cx| {
                     cx.stop_propagation();
+                    if !interactive { return; }
                     let _ = owner.update(cx, |ui, cx| {
-                        ui.toasts.cards.retain(|card| card.id != id);
+                        ui.toasts.withdraw(id);
                         ui.open_session_here(server.clone(), session.clone(), cx);
                         cx.notify();
                     });
@@ -793,11 +806,12 @@ impl Desktop {
                 let agents = agents.clone();
                 card = card.child(div().flex().child(notice_button("update-hooks", id, self.label("Update")).on_click(move |_, _, cx| {
                     cx.stop_propagation();
+                    if !interactive { return; }
                     if let Some(entry) = cx.global_mut::<History>().entries.iter_mut().find(|e| e.id == id) {
                         entry.resolved = true;
                     }
                     let _ = owner.update(cx, |ui, cx| {
-                        ui.toasts.cards.retain(|card| card.id != id);
+                        ui.toasts.withdraw(id);
                         ui.update_agent_hooks(agents.clone(), cx);
                         cx.notify();
                     });
@@ -962,7 +976,12 @@ fn clamp_timeout(seconds: f32) -> Duration {
     Duration::from_secs_f32(seconds.clamp(1., 60.))
 }
 
+#[derive(Default)]
 struct Toast {
+    visual: Option<Entry>,
+    // Last painted opacity and horizontal offset. Freeze these on dismissal.
+    exit_from: Option<(f32, f32)>,
+    release_alpha: Option<f32>,
     id: u64,
     /// When the card first showed, for its entry slide.
     shown: Option<Instant>,
@@ -1040,6 +1059,40 @@ impl Swipe {
 }
 
 impl Toast {
+    // Only a card already painted gets an exit. Its actions are disabled.
+    fn fade(&mut self, now: Instant) -> bool {
+        if self.visual.is_none() { return false; }
+        self.leaving.get_or_insert(now);
+        self.finger = None;
+        self.swipe = None;
+        self.deadline = None;
+        true
+    }
+
+    fn motion(&self, now: Instant, width: f32) -> (f32, f32, bool) {
+        if let Some(at) = self.leaving {
+            let (alpha, offset, moving) = toast_motion(Duration::ZERO, Some(now - at));
+            let (start_alpha, start_x) = self.exit_from.unwrap_or((1., 0.));
+            let travel = if self.flung > 0. {
+                (width + 32. - start_x).max(0.) * (1. - alpha.powi(3))
+            } else {
+                offset
+            };
+            return (start_alpha * alpha, start_x + travel, moving);
+        }
+        // A drag takes over from the entrance tween as soon as it crosses slop.
+        if let Some(swipe) = self.swipe.filter(|s| s.dragging) {
+            return (swipe.opacity(width), swipe.offset, false);
+        }
+        if let Some((at, from)) = self.settle {
+            let elapsed = now - at;
+            let t = (elapsed.as_secs_f32() / SETTLE.as_secs_f32()).min(1.);
+            let start = self.release_alpha.unwrap_or_else(|| 1. - 0.6 * (from / width.max(1.)).clamp(0., 1.));
+            return (start + (1. - start) * t, settle_offset(elapsed, from), t < 1.);
+        }
+        toast_motion(now - self.shown.unwrap(), None)
+    }
+
     /// When a resting card leaves. The countdown waits while its upload runs
     /// and while a pointer holds the card.
     fn count_down(&mut self, entry: &Entry, now: Instant) -> Option<Instant> {
@@ -1062,9 +1115,11 @@ impl Toast {
     fn release(&mut self, width: f32, now: Instant) {
         self.finger = None;
         let Some(swipe) = self.swipe.take() else { return };
+        self.release_alpha = Some(swipe.opacity(width));
         if swipe.swiped(width, now) {
             self.leaving = Some(now);
             self.flung = swipe.offset;
+            self.exit_from = Some((swipe.opacity(width), swipe.offset));
         } else if swipe.dragging {
             self.settle = Some((now, swipe.offset));
         }
@@ -1075,6 +1130,7 @@ impl Toast {
         self.finger = None;
         self.hovered = false;
         if let Some(swipe) = self.swipe.take().filter(|s| s.dragging) {
+            self.release_alpha = None;
             self.settle = Some((now, swipe.offset));
         }
     }
@@ -1090,6 +1146,7 @@ fn settle_offset(since: Duration, from: f32) -> f32 {
 pub struct Toasts {
     disconnect_pending: bool,
     disconnect_card: Option<u64>,
+    limit: Option<usize>,
     cards: VecDeque<Toast>,
     /// Each shown card's laid-out height, for restacking.
     heights: Rc<std::cell::RefCell<BTreeMap<u64, f32>>>,
@@ -1105,7 +1162,7 @@ impl Toasts {
     pub(super) fn clear_disconnect(&mut self) {
         self.disconnect_pending = false;
         if let Some(id) = self.disconnect_card.take() {
-            self.cards.retain(|card| card.id != id);
+            self.withdraw(id);
         }
     }
 
@@ -1142,23 +1199,35 @@ impl Toasts {
         }
     }
     pub fn push(&mut self, id: u64) {
-        // Retain visible cards when the backlog reaches the 100 queued notices.
-        if self.cards.len() >= 103 {
-            self.cards.remove(3);
+        self.cards.push_back(Toast { id, ..Default::default() });
+        self.trim_waiting();
+    }
+
+    fn trim_waiting(&mut self) {
+        let visible = self.limit.unwrap_or(3);
+        while self.cards.len() > visible + 100 {
+            self.cards.remove(visible);
         }
-        self.cards.push_back(Toast {
-            id,
-            remaining: None,
-            deadline: None,
-            hovered: false,
-            swipe: None,
-            finger: None,
-            settle: None,
-            flung: 0.,
-            shown: None,
-            leaving: None,
-            lift: None,
+    }
+
+    fn set_limit(&mut self, limit: usize) {
+        if self.limit.replace(limit) == Some(limit) { return; }
+        let mut index = 0;
+        self.cards.retain_mut(|card| {
+            index += 1;
+            if index <= limit { return true; }
+            if card.leaving.is_some() { return false; }
+            if card.shown.is_some() {
+                *card = Toast { id: card.id, ..Default::default() };
+            }
+            true
         });
+        self.trim_waiting();
+    }
+
+    fn withdraw(&mut self, id: u64) {
+        let now = Instant::now();
+        self.cards.retain_mut(|card| card.id != id || card.fade(now));
     }
 }
 
@@ -1171,7 +1240,7 @@ fn toast_motion(shown: Duration, leaving: Option<Duration>) -> (f32, f32, bool) 
     if let Some(gone) = leaving {
         let t = (gone.as_secs_f32() / LEAVE.as_secs_f32()).clamp(0., 1.);
         let eased = t.powi(3);
-        return (1. - eased, 36. * eased, t < 1.);
+        return (1. - t, 36. * eased, t < 1.);
     }
     let s = shown.as_secs_f32();
     (out(s / 0.22), 32. * (1. - out(s / 0.28)), s < 0.28)
@@ -1208,19 +1277,22 @@ impl Toasts {
     /// Drops toasts whose history entry was cleared, evicted, or resolved
     /// (for instance when another window received an empty `storage_status`).
     fn retain_active_entries(&mut self, history: &History) {
-        self.cards.retain(|card| {
+        let now = Instant::now();
+        self.cards.retain_mut(|card| {
             history
                 .entries
                 .iter()
                 .rev()
                 .find(|entry| entry.id == card.id)
-                .is_some_and(|entry| !entry.resolved)
+                .is_some_and(|entry| !entry.resolved) || card.fade(now)
         });
     }
 }
 
 impl Desktop {
     pub fn notice_overlay(&mut self, win: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let limit = (((f32::from(win.viewport_size().height) - 40.) / 200.) as usize).clamp(1, 3);
+        self.toasts.set_limit(limit);
         if self.toasts.cards.is_empty() {
             self.toasts.wake = None;
             self.toasts.extent.set(None);
@@ -1242,7 +1314,6 @@ impl Desktop {
             self.toasts.extent.set(None);
             return None;
         }
-        let limit = (((f32::from(win.viewport_size().height) - 40.) / 200.) as usize).clamp(1, 3);
         let card_width = f32::from((win.viewport_size().width - px(32.)).max(px(1.)).min(px(440.)));
         let mut shown_ids = Vec::new();
         let mut layer = div()
@@ -1260,30 +1331,24 @@ impl Desktop {
         while index < self.toasts.cards.len() {
             let toast = &mut self.toasts.cards[index];
             let id = toast.id;
-            if index >= limit {
-                if let Some(deadline) = toast.deadline.take() {
-                    toast.remaining = Some(deadline.saturating_duration_since(now));
-                }
-                index += 1;
-                continue;
+            if index >= limit { break; }
+            let leaving = toast.leaving.is_some();
+            if !leaving || toast.visual.is_none() {
+                toast.visual = history.entries.iter().rev().find(|e| e.id == id && !e.resolved).cloned();
             }
-            let Some(entry) = history.entries.iter().rev().find(|e| e.id == id) else {
+            let Some(entry) = toast.visual.take() else {
                 self.toasts.cards.remove(index);
                 continue;
             };
-            let shown = *toast.shown.get_or_insert(now);
-            let (opacity, offset, moving) = toast_motion(now - shown, toast.leaving.map(|l| now - l));
+            toast.shown.get_or_insert(now);
+            let (opacity, offset, moving) = toast.motion(now, card_width);
+            if !leaving { toast.exit_from = Some((opacity, offset)); }
             let lift = toast.lift.map_or(0., |(at, distance)| lift_offset(now - at, distance));
-            // A dragged card follows the pointer; a released one springs back.
-            let held = toast.swipe.filter(|s| s.dragging).map_or(0., |s| s.offset);
-            let back = toast.settle.map_or(0., |(at, from)| settle_offset(now - at, from));
-            if toast.settle.is_some_and(|(at, _)| now - at >= SETTLE) {
+            // Do not resume an entrance interrupted by a quick gesture.
+            if toast.settle.is_some_and(|(at, _)| now - at >= SETTLE)
+                && toast.shown.is_some_and(|at| now - at >= Duration::from_millis(280))
+            {
                 toast.settle = None;
-            }
-            let offset = offset + held + back + toast.flung;
-            let opacity = opacity * toast.swipe.map_or(1., |s| s.opacity(card_width));
-            if back != 0. {
-                win.request_animation_frame();
             }
             if toast.lift.is_some_and(|(at, _)| now - at >= RESTACK) {
                 toast.lift = None;
@@ -1293,11 +1358,12 @@ impl Desktop {
             if moving || toast.leaving.is_some() {
                 win.request_animation_frame();
             }
-            if let Some(deadline) = toast.count_down(entry, now) {
+            if let Some(deadline) = toast.count_down(&entry, now) {
                 next = Some(next.map_or(deadline, |d: Instant| d.min(deadline)));
             }
-            let card = self
-                .notice_card(entry, None, owner.clone())
+            let card = self.notice_card(&entry, None, owner.clone(), !leaving);
+            self.toasts.cards[index].visual = Some(entry);
+            let card = card
                 .relative()
                 .left(px(offset))
                 .top(px(lift))
@@ -1507,6 +1573,61 @@ mod toast_tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn resize_requeues_with_full_timeout_and_preserves_the_hovered_card() {
+        let mut cards = Toasts::default();
+        let now = Instant::now();
+        for id in 1..=3 {
+            cards.push(id);
+            let card = cards.cards.back_mut().unwrap();
+            card.shown = Some(now);
+            card.hovered = true;
+            card.remaining = Some(Duration::from_secs(1));
+        }
+        cards.set_limit(1);
+        assert!(cards.cards[0].hovered && cards.cards[0].remaining.is_some());
+        cards.set_limit(3);
+        for card in cards.cards.iter().skip(1) {
+            assert!(!card.hovered && card.remaining.is_none() && card.shown.is_none());
+        }
+        cards.cards[1].leaving = Some(now);
+        cards.set_limit(1);
+        cards.set_limit(3);
+        assert_eq!(cards.cards.iter().map(|card| card.id).collect::<Vec<_>>(), [1, 3]);
+        for limit in 1..=3 {
+            let mut cards = Toasts::default();
+            cards.set_limit(limit);
+            for id in 1..=104 { cards.push(id); }
+            assert_eq!(cards.cards.len(), limit + 100);
+            assert_eq!(cards.cards[limit - 1].id, limit as u64);
+            assert_eq!(cards.cards[limit].id, 5);
+        }
+    }
+
+    #[test]
+    fn clearing_and_resolving_fade_only_the_visible_copy() {
+        let mut history = super::History::default();
+        let mut cards = Toasts::default();
+        for id in 1..=3 {
+            history.post("Notice", id.to_string());
+            cards.push(id);
+        }
+        for (card, entry) in cards.cards.iter_mut().zip(&history.entries).take(2) {
+            card.shown = Some(Instant::now());
+            card.visual = Some(entry.clone());
+        }
+        history.entries[0].resolved = true;
+        cards.retain_active_entries(&history);
+        let started = cards.cards[0].leaving.unwrap();
+        history.clear();
+        cards.retain_active_entries(&history);
+        assert_eq!(cards.cards.len(), 2);
+        assert_eq!(cards.cards[0].leaving, Some(started));
+        assert!(cards.cards.iter().all(|c| c.leaving.is_some() && c.visual.is_some()));
+        cards.drop_left(Instant::now() + super::LEAVE);
+        assert!(!cards.active());
+    }
+
+    #[test]
     fn clearing_the_history_removes_every_card_in_a_five_notice_burst() {
         use super::{History, Key};
         let mut history = History::default();
@@ -1553,7 +1674,7 @@ mod toast_tests {
         let post = |history: &mut History, cards: &mut Toasts, level, body: &str| {
             let id = history.push_entry(Key::Notice(level, "Storage full", body.into())).id;
             history.deliver(id, cards, |e| match &e.key {
-                Key::Notice(level, title, body) => (title.to_string(), body.clone(), level.accent()),
+                Key::Notice(level, title, body) => (title.to_string(), body.render(str::to_owned), level.accent()),
                 _ => unreachable!(),
             });
         };
@@ -1608,6 +1729,37 @@ mod toast_tests {
     }
 
     #[test]
+    fn early_swipes_and_mid_drag_clear_leave_from_the_current_pose() {
+        let start = Instant::now();
+        let at = start + Duration::from_millis(55);
+        let mut history = super::History::default();
+        history.post("Notice", "page".into());
+        let mut card = super::Toast { shown: Some(start), visual: history.entries.pop_back(), ..Default::default() };
+        let mut drag = super::Swipe::new(0., start);
+        drag.follow(200., at);
+        card.swipe = Some(drag);
+        let (alpha, x, _) = card.motion(at, 440.);
+        card.exit_from = Some((alpha, x));
+        card.fade(at);
+        let pose = card.motion(at, 440.);
+        assert_eq!((pose.0, pose.1), (alpha, x));
+        card.leaving = None;
+        card.swipe = Some(drag);
+        card.release(440., at);
+        let pose = card.motion(at, 440.);
+        assert_eq!((pose.0, pose.1), (alpha, x));
+        let mid = card.motion(at + super::LEAVE / 2, 440.);
+        assert!((mid.0 - alpha / 2.).abs() < 1e-5 && (mid.1 - 438.).abs() < 1e-5);
+        let mut drag = super::Swipe::new(0., start);
+        drag.follow(132., at);
+        let mut card = super::Toast { shown: Some(start), swipe: Some(drag), ..Default::default() };
+        let release = at + Duration::from_millis(150);
+        card.release(440., release);
+        let mid = card.motion(release + super::SETTLE / 2, 440.);
+        assert!((mid.0 - 0.91).abs() < 1e-5 && (mid.1 - 16.5).abs() < 1e-5);
+    }
+
+    #[test]
     fn a_released_finger_tosses_the_card_or_puts_it_back() {
         let mut toasts = Toasts::default();
         toasts.push(1);
@@ -1621,8 +1773,16 @@ mod toast_tests {
         short.follow(130., t + Duration::from_millis(200));
         toasts.cards[1].swipe = Some(short);
         let later = t + Duration::from_millis(400);
+        for card in &mut toasts.cards { card.shown = Some(t); }
+        let held = [toasts.cards[0].motion(later, 440.), toasts.cards[1].motion(later, 440.)];
         toasts.cards[0].release(440., later);
         toasts.cards[1].release(440., later);
+        for (card, (alpha, offset, _)) in toasts.cards.iter().zip(held) {
+            let (released, start, _) = card.motion(later, 440.);
+            assert!((alpha - released).abs() < 1e-5);
+            assert_eq!(offset, start);
+        }
+        assert!(toasts.cards[0].motion(later + super::LEAVE, 440.).1 > 440.);
         let tossed = &toasts.cards[0];
         assert!(tossed.leaving == Some(later) && tossed.flung == 200. && tossed.finger.is_none() && tossed.swipe.is_none());
         let kept = &toasts.cards[1];
@@ -1636,7 +1796,7 @@ mod toast_tests {
         let (opacity, offset, moving) = super::toast_motion(Duration::from_millis(300), None);
         assert_eq!((opacity, offset, moving), (1., 0., false));
         let (opacity, offset, _) = super::toast_motion(Duration::from_secs(5), Some(Duration::from_millis(100)));
-        assert!((opacity - 0.875).abs() < 1e-4 && (offset - 4.5).abs() < 1e-4);
+        assert!((opacity - 0.5).abs() < 1e-4 && (offset - 4.5).abs() < 1e-4);
         assert!(!super::toast_motion(Duration::from_secs(5), Some(Duration::from_millis(200))).2);
     }
 
@@ -1772,7 +1932,7 @@ mod toast_tests {
             .id;
         assert!(matches!(
             &history.entries.back().unwrap().key,
-            Key::Notice(Level::Warning, "Rename Pane", body) if body == literal
+            Key::Notice(Level::Warning, "Rename Pane", body) if body.render(str::to_owned) == literal
         ));
         let mod_id = history
             .post_mod(&json!({"title": "Mod", "body": literal}))
@@ -1791,11 +1951,13 @@ mod toast_tests {
 
         // Bounded history retains the latest 1000 entries with monotonically increasing IDs.
         let mut bounded = History::default();
+        bounded.seen.insert("startup");
         for index in 0..1002u64 {
             let posted = bounded.post("Notice", index.to_string());
             assert_eq!(posted, index + 1);
         }
         assert_eq!(bounded.entries.len(), 1000);
+        assert!(!bounded.seen.insert("startup"));
         assert!(!bounded.contains(1) && !bounded.contains(2));
         assert!(bounded.contains(3) && bounded.contains(1002));
         assert_eq!(bounded.entries.front().unwrap().id, 3);

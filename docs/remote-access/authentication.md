@@ -16,6 +16,9 @@ In **Sessions (<img class="menu-icon" src="../images/menu/panels-top-left.svg" a
 Select **Save** to apply your password immediately. Changing the password or listening address disconnects remote clients so they can reconnect with the new settings. Local terminals keep running.
 Removing the permanent password returns to temporary-password mode.
 
+Hiding a password field masks its contents when you return. This also applies
+to Telegram bot tokens and SSH answers.
+
 ## Add Telegram login codes
 
 1. Create a bot with Telegram's **@BotFather**.

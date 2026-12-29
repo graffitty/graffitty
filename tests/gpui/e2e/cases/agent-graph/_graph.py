@@ -119,7 +119,8 @@ class Carry:
         left, top, width, height = x + rect[0] * zoom, y + rect[1] * zoom, rect[2] * zoom, rect[3] * zoom
         points = [(left + width * i / 40, edge) for i in range(4, 37) for edge in (top, top + height)] + \
                  [(edge, top + height * i / 40) for i in range(4, 37) for edge in (left, left + width)]
-        blue = lambda px, py: any(sum(abs(a - b) for a, b in zip(self.picture.getpixel((int(px * scale) + i, int(py * scale) + j)), (0x80, 0xbd, 0xff))) < 60
+        blue = lambda px, py: any(sum(abs(a - b) for a, b in zip(self.picture.getpixel((int(px * scale) + i, int(py * scale) + j)), line)) < 60
+                                  for line in ((0x80, 0xbd, 0xff), (73, 108, 145))  # the second is seen through a resource label
                                   for i in range(-4, 5) for j in range(-4, 5))
         # A resource label, here over the canvas and over a drop place, hides what is under it.
         label = lambda px, py: any(sum(abs(a - b) for a, b in zip(self.picture.getpixel((int(px * scale), int(py * scale))), shade)) < 10

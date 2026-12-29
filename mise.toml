@@ -116,6 +116,25 @@ description = "Build the Android test app that GPUI end-to-end cases run on a pr
 dir = "{{ config_root }}"
 run = "uv run --no-project tools/build_gpui_mobile.py android --e2e"
 
+[tasks."store:build"]
+description = "Build the test apps that store screenshots are taken with (iOS Simulator and Android)"
+dir = "{{ config_root }}"
+run = [
+  "uv run --no-project tests/gpui/e2e/build.py",
+  "uv run --no-project tools/build_gpui_mobile.py ios --e2e",
+  "uv run --no-project tools/build_gpui_mobile.py android --e2e",
+]
+
+[tasks."store:capture"]
+description = "Take the store screenshots on the devices of tools/store_screenshots/config.toml"
+dir = "{{ config_root }}"
+run = "uv run tools/store_screenshots/capture.py"
+
+[tasks."store:compose"]
+description = "Put the store screenshots in device frames with backgrounds and captions"
+dir = "{{ config_root }}"
+run = "uv run tools/store_screenshots/compose.py"
+
 [tasks."gpui:e2e"]
 description = "Run GPUI end-to-end cases without showing a window (macOS)"
 dir = "{{ config_root }}"

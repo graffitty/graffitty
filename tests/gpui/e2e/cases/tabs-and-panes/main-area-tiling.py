@@ -79,7 +79,7 @@ def play(t):
         t.settle()
 
     t.say("Make the window tall, then wide again")
-    resize(900., 1100.)
+    resize(800., 960.)
     t.check_tiles(*panes)
     t.check(kept(), "The columns and rows keep their proportions")
     t.shot("tall")

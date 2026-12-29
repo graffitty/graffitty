@@ -1,6 +1,6 @@
 //! DialogTheme and DialogActionLayout for in-window dialogs: one panel,
 //! title, button and action row for every dialog.
-use gpui::{BoxShadow, Div, ElementId, InteractiveElement, ParentElement, Pixels, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, div, hsla, point, px, rgb};
+use gpui::{BoxShadow, Div, ElementId, InteractiveElement, ParentElement, Pixels, Point, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, div, hsla, point, px, rgb};
 
 /// UIAccent.ACCENT: the focus ring.
 const ACCENT: u32 = 0xc6a0f6;
@@ -299,4 +299,29 @@ mod tests {
             assert_eq!(style.box_shadow.as_ref().map(Vec::len), Some(1));
         }
     }
+}
+
+
+#[derive(Default, Clone, Debug)]
+pub(super) struct DialogPlacement {
+    pub offset: Point<Pixels>,
+    pub grab: Option<Point<Pixels>>,
+    pub measured: std::rc::Rc<std::cell::Cell<Size<Pixels>>>,
+}
+
+impl DialogPlacement {
+    pub fn bounded(&self, viewport: Size<Pixels>) -> Point<Pixels> {
+        let panel = self.measured.get();
+        let x = ((viewport.width - panel.width) * 0.5 - px(12.)).max(px(0.));
+        let y = ((viewport.height - panel.height) * 0.5 - px(22.)).max(px(0.));
+        point(self.offset.x.clamp(-x, x), self.offset.y.clamp(-y, y))
+    }
+}
+
+#[core::prelude::v1::test]
+fn moved_dialog_stays_reachable_on_resize() {
+    let placement = DialogPlacement { offset: point(px(800.), px(-200.)), ..Default::default() };
+    placement.measured.set(gpui::size(px(600.), px(300.)));
+    assert_eq!(placement.bounded(gpui::size(px(800.), px(500.))), point(px(88.), px(-78.)));
+    assert_eq!(placement.bounded(gpui::size(px(400.), px(300.))), Point::default());
 }

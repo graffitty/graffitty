@@ -195,8 +195,8 @@ pub(super) fn scroll_gesture(phase: TouchPhase, now: f64) -> Option<ScrollGestur
 }
 
 /// Rows a wheel turn moves toward older output. macOS counts notches.
-fn wheel_rows(lines: f32) -> f32 {
-    if cfg!(target_os = "macos") && lines != 0. { lines.signum() * lines.abs().max(1.) * 3. } else { lines }
+pub(super) fn wheel_rows(event: &ScrollEvent, lines: f32, extent: u16) -> f32 {
+    graffitty_scene_core::scroll::wheel_distance(lines, event.source == gpui::ScrollSource::PageWheel, extent, cfg!(target_os = "macos"))
 }
 
 fn smooth(mirror: &Mirror) -> bool {
@@ -292,7 +292,7 @@ impl Desktop {
             ScrollDelta::Lines(d) => {
                 self.scroll_gestures.remove(&id);
                 let Some(mirror) = self.mirrors.get_mut(&id) else { return Ok(()) };
-                mirror.scroll += wheel_rows(d.y) * self.scroll_multiplier as f32;
+                mirror.scroll += wheel_rows(event, d.y, mirror.rows) * self.scroll_multiplier as f32;
                 self.refresh(id)
             }
         }
@@ -311,7 +311,7 @@ impl Desktop {
         let result = if mirror.tools.copy_active() {
             let (rows, precise) = match event.delta {
                 ScrollDelta::Pixels(d) => (f32::from(d.y) / PIXELS_PER_ROW as f32, true),
-                ScrollDelta::Lines(d) => (wheel_rows(d.y), false),
+                ScrollDelta::Lines(d) => (wheel_rows(event, d.y, mirror.rows), false),
             };
             let rows = pointer::accumulate_wheel(&mut self.wheel_pending, id, rows * self.scroll_multiplier as f32, precise, Instant::now());
             match self.scroll_range() {
@@ -616,6 +616,22 @@ mod tests {
     use gpui::{TouchEvent, TouchId, TouchPhase, point, px};
     use graffitty_client_core::mirror::Mirror;
     use graffitty_scene_core::scroll::PIXELS_PER_ROW;
+
+    #[test]
+    fn finger_lift_ends_the_elastic_pull_before_a_cut_coast() {
+        let mut cut = MomentumCut::default();
+        let phases = [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended,
+            TouchPhase::MomentumStarted, TouchPhase::MomentumMoved, TouchPhase::MomentumEnded];
+        for (index, phase) in phases.into_iter().enumerate() {
+            let gesture = super::scroll_gesture(phase, 1.).unwrap();
+            assert_eq!(gesture.began, index == 0 || index == 3);
+            assert_eq!(gesture.ended, index == 2 || index == 5);
+            assert_eq!(gesture.momentum, index >= 3);
+            assert_eq!(cut.takes(1, phase), index < 3);
+            if index == 2 { cut.cut(1); }
+        }
+        assert!(cut.takes(1, TouchPhase::Started));
+    }
 
     #[test]
     fn a_prompt_jump_cuts_the_coasting_fling_until_the_next_gesture() {

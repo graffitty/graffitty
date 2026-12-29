@@ -89,7 +89,10 @@ class Browser:
 
     def size(self):
         """The size of the picture that the app draws, in the page's points."""
-        return self.t.state()["imported"][str(self.pane)][1:] if WINDOWS else self.host()["previewSize"]
+        if not WINDOWS:
+            return self.host()["previewSize"]
+        # The shared picture has the size that the pane has on screen.
+        return [round(side / (self.host().get("renderScale") or 1)) for side in self.t.state()["imported"][str(self.pane)][1:]]
 
     def content(self):
         """Where the page is drawn: left, top, width, height. It fills the

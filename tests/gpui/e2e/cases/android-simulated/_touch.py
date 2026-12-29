@@ -75,7 +75,7 @@ def zoom(t, factor, centre=None):
 
 
 def still(t):
-    """Wait until the last movement is drawn: a real screen reports each finger alone."""
+    """Wait until the last movement is drawn."""
     last, since, deadline = None, time.monotonic(), time.monotonic() + 4
     quiet = 1. if hasattr(t, "fingers") else .35  # A busy emulator can hold touches back.
     while time.monotonic() - since < quiet and time.monotonic() < deadline:
@@ -429,8 +429,16 @@ def servers_page(p):
     p.window = None
     home = next(w["id"] for w in p.windows() if w["desktop"])
     p.action("Servers")
-    p.window = p.wait(lambda: next((w["id"] for w in p.windows() if not w["desktop"]), None), "The Servers page opens")
-    p.wait(lambda: p.has("server-card-0"), "It lists the server", quiet=True)
+
+    def lists_servers():
+        """A panel with a window of its own can come first in the list."""
+        for window in p.windows():
+            if not window["desktop"]:
+                p.window = window["id"]
+                if p.has("server-card-0"):
+                    return True
+
+    p.wait(lists_servers, "The Servers page lists the server")
     return home
 
 

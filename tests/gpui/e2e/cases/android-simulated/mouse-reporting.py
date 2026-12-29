@@ -1,6 +1,6 @@
 import time
 
-from _touch import KEYBOARD, TOUCH, Finger, calm, double_tap, key, key_look, python, released
+from _touch import KEYBOARD, TEXT_SIZE, TOUCH, Finger, calm, double_tap, key, key_look, python, released
 
 SETUP = TOUCH
 # Prints every mouse report it gets, as MOUSE_<button>_<M or m>.
@@ -73,14 +73,21 @@ def play(t):
     ctrl, alt = key_look(t, "ctrl"), key_look(t, "alt")
     new()
     key(t, "ctrl")
+    t.check(key_look(t, "ctrl") != ctrl, "Ctrl is armed before touching chrome")
+    t.tap(TEXT_SIZE)
+    t.check(key_look(t, "ctrl") != ctrl, "The text-size control leaves Ctrl armed")
+    t.tap(TEXT_SIZE)
+    t.tap(t.find(f"pane-header-{pane}").at(.3))
+    t.check(key_look(t, "ctrl") != ctrl, "A pane header tap leaves the content modifier armed")
     t.move(at)
     t.press()
+    t.check(key_look(t, "ctrl") == ctrl, "The content press claims Ctrl immediately")
     t.move((at[0] + 24, at[1]))
     t.release()
     t.soon(lambda: {"MOUSE_16_M", "MOUSE_48_M", "MOUSE_16_m"} <= set(reports()[seen:]), "The armed Ctrl lasts through press, drag and release")
     got = new()
     t.check(not {"MOUSE_0_M", "MOUSE_32_M", "MOUSE_0_m"} & set(got), f"No part of the drag arrives without Ctrl ({got})")
-    t.check(key_look(t, "ctrl") == ctrl, "The release uses Ctrl up")
+    t.check(key_look(t, "ctrl") == ctrl, "The release leaves Ctrl idle")
     t.say("Lock Alt, click twice, unlock it")
     key(t, "alt")
     key(t, "alt")
@@ -92,5 +99,12 @@ def play(t):
     t.check(key_look(t, "alt") != alt, "Alt is still locked")
     key(t, "alt")
     t.check(key_look(t, "alt") == alt, "A third tap unlocks it")
+    key(t, "ctrl")
+    t.tap(KEYBOARD)
+    t.wait(lambda: not t.has("touch-keys"), "The strip closes")
+    t.settle()
+    new()
+    t.click(centre())
+    t.soon(lambda: {"MOUSE_0_M", "MOUSE_0_m"} <= set(reports()[seen:]), "A hidden strip contributes no Ctrl")
     t.keys("ctrl+c")
     released(t, pane)

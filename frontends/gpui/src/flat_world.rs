@@ -2239,7 +2239,7 @@ mod tests {
                 let path = DockSlide::new(start, target);
                 let mut prev_left: Option<f32> = None;
 
-                for step in 0..=12 {
+                for step in 0..=24 {
                     let edges = path.sample(step as f32 / 60.);
                     let (projection, _) =
                         sliding_main_projection(fit, area, viewport, [start, target, edges], from);
@@ -2285,13 +2285,13 @@ mod tests {
                         shown_pane[0] + shown_pane[2] * 0.5,
                         shown_pane[1] + shown_pane[3] * 0.5,
                     ];
-                    if step == 6 {
+                    if step == 3 {
                         assert!(
                             (shown_center[0] - laid_center[0]).abs() > 50.0,
                             "{phase} mid-slide must exercise non-identity TileSlide: {shown_center:?} vs {laid_center:?}"
                         );
                     }
-                    if step == 12 {
+                    if step == 24 {
                         assert!(slide.is_identity(), "{phase}: slide must finish at identity");
                         assert_eq!(shown_pane, pane, "{phase}: final pane must match laid-out pane");
                     }
@@ -2416,7 +2416,7 @@ mod tests {
                 let path = DockSlide::new(start, target);
                 let mut prev_left: Option<f32> = None;
 
-                for step in 0..=12 {
+                for step in 0..=24 {
                     let edges = path.sample(step as f32 / 60.);
                     let (projection, _) =
                         sliding_main_projection(fit, area, viewport, [start, target, edges], from);
@@ -2448,7 +2448,7 @@ mod tests {
                     }
                     prev_left = Some(shown_left);
 
-                    if step == 12 {
+                    if step == 24 {
                         assert!(slide.is_identity(), "{label} {phase}: slide must finish at identity");
                         assert_eq!(shown_pane, pane, "{label} {phase}: final pane must match laid-out pane");
                     }

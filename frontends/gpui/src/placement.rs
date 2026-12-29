@@ -159,9 +159,28 @@ impl Saved {
     }
 }
 
+pub(super) fn peer_bounds(area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let extent = size(
+        (area.size.width * 0.8).max(px(480.)).min(area.size.width),
+        (area.size.height * 0.8).max(px(300.)).min(area.size.height),
+    );
+    Bounds::new(area.origin + point((area.size.width - extent.width) * 0.5, (area.size.height - extent.height) * 0.5), extent)
+}
+
+#[core::prelude::v1::test]
+fn peer_centers_inside_usable_display() {
+    let area = Bounds::new(point(px(-1000.), px(20.)), size(px(1000.), px(800.)));
+    assert_eq!(peer_bounds(area), Bounds::new(point(px(-900.), px(100.)), size(px(800.), px(640.))));
+    let small = Bounds::new(area.origin, size(px(320.), px(200.)));
+    assert_eq!(peer_bounds(small), small);
+}
+
 /// A dock edit updates both snapshots together. Closing a different window
 /// must not replace the app-wide docks with that window's older layout.
 pub(super) fn store(ui: &mut Desktop, cx: &App, docks_changed: bool) -> Result<()> {
+    if ui.remote_peer_pending || ui.monitor.as_ref().is_some_and(|m| !m.is_primary(ui.host_window)) {
+        return Ok(());
+    }
     let Some(path) = layout_path(cx) else {
         return Ok(());
     };
@@ -258,7 +277,7 @@ impl Desktop {
         let grab = detach_grab_points(preview.as_ref().map(|handoff| handoff.grab), press, units);
         // TerminalApplication.detach_workspace: the only tab already has its
         // own window, so that window comes forward instead.
-        if self.visible_tabs().len() < 2 {
+        if self.monitor.is_none() && self.visible_tabs().len() < 2 {
             match position {
                 // Dropped elsewhere: the window moves so the grabbed point of
                 // its tab lands under the pointer.

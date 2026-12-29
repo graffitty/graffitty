@@ -131,6 +131,11 @@ fill the entire screen width. Maintain usable touch targets and readable armed/l
 states. If needed, scroll the strip horizontally rather than inflating it or clipping
 keys. Verify text/icons contrast in normal, pressed, armed, and locked states.
 
+Arm Ctrl and tap a floating control. It stays armed. Press in a terminal
+or browser, change the strip during the drag, then release. Check the
+original chord on every packet. Repeat from an empty chord. Hide and
+reopen the strip and verify both armed and locked modifiers are clear.
+
 Arm one-shot Shift and hold a strip arrow. Check that every repeat includes
 Shift and the next tap is unmodified. Repeat with Ctrl and with Ctrl+Shift.
 While holding the strip arrow, press a hardware arrow. It uses only the

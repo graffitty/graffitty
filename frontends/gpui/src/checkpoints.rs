@@ -858,7 +858,7 @@ pub(crate) struct SavedNavigation(Vec<(u64, Value)>);
 pub(crate) struct LocalWindow {
     pub connection: Connection,
     restored: Option<(Value, SavedNavigation)>,
-    backdrop: backdrop::Backdrop,
+    launch: launch::Launch,
 }
 
 impl LocalWindow {
@@ -894,22 +894,22 @@ impl LocalWindow {
             Some(path) => attach(path)?,
             None => Connection::isolated_with(launch, attach)?,
         };
-        Ok(Self { connection, restored, backdrop: backdrop::Backdrop::default() })
+        Ok(Self { connection, restored, launch: launch::Launch::default() })
     }
 
-    /// Applies this launch's own CLI backdrop overrides to this window only.
-    pub(crate) fn with_backdrop(mut self, backdrop: backdrop::Backdrop) -> Self {
-        self.backdrop = backdrop;
+    /// Applies this launch's CLI overrides to this window only.
+    pub(crate) fn with_launch(mut self, launch: launch::Launch) -> Self {
+        self.launch = launch;
         self
     }
 
     pub(crate) fn open(self, mut settings: graffitty_client_config::config::Resolved,
         main: bool, cx: &mut App) -> Result<WindowHandle<Desktop>> {
         let Some((document, navigation)) = self.restored else {
-            return open_desktop_with_backdrop(self.connection, settings, self.backdrop, None, None, main, cx);
+            return open_desktop_with_launch(self.connection, settings, self.launch, None, None, main, cx);
         };
         present_saved_world(&mut settings.settings, &document);
-        let handle = open_restored_desktop_with_backdrop(self.connection, settings, self.backdrop, &document["windows"][0], main, cx)?;
+        let handle = open_restored_desktop_with_launch(self.connection, settings, self.launch, &document["windows"][0], main, cx)?;
         handle.update(cx, |ui, _, cx| {
             ui.adopt_checkpoint_navigation(&navigation);
             cx.notify();

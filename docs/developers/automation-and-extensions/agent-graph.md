@@ -20,7 +20,14 @@ window coordinates and the workspace's visible clip before testing projected wir
 so pan, zoom and overview cannot put a wire's hit area above a Sessions panel.
 Releasing a wire-inspection click or a new connection over a panel cancels that action.
 
+[Wire gestures](../../agents/connect-agents.md#edit-several-wires-at-once)
+take priority over pane controls inside the editable canvas. A macOS
+Control-left drag keeps the right button through release. On an output it
+moves the connected wires. A stationary Control-click opens the usual menu.
+
 Return wires entering one input spread out before meeting at the socket.
+A single return wire enters level, even when a forward wire shares the input,
+unless a neighbouring output faces it.
 The shared router tries up to 16 lanes per straight run, spaced 18 sheet
 units apart. If all are busy, it uses the lane with the least overlap.
 Wires leaving the same output can share their initial segment.
@@ -153,7 +160,8 @@ gft pane run --agent codex --name implementation --wire send,turn-completed,wait
 - `read`: caller may read the child.
 - `turn-completed`, `waiting`, `error`: child notifies the caller.
 - Wiring waits for the child's ports to register; launch success does not mean the agent is ready.
-- Closing the parent closes the child unless launched with `--outlive-parent`.
+- Closing the parent closes the child, and any it started, unless launched with `--outlive-parent`.
+  Graffitty asks first and shows how many terminals will close.
 
 For a batch that must keep running after you close the launching pane,
 pass `--outlive-parent` to each worker and to its watcher.

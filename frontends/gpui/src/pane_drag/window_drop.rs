@@ -4,13 +4,25 @@ use super::*;
 use super::tab_join;
 use graffitty_workspace_core::tiling::Proposal;
 
-#[derive(Clone, Copy)]
-enum DropTarget {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DropTarget {
     Tab(u64),
     Slot { family_member: u64, slot: usize },
 }
 
 impl DropTarget {
+    pub(super) fn shown(tab: Option<u64>, empty: Option<(u64, usize)>) -> Option<Self> {
+        tab.map(Self::Tab).or_else(|| empty.map(|(family_member, slot)| Self::Slot { family_member, slot }))
+    }
+
+    fn preview(self, state: &Snapshot) -> Option<(u64, TabLayout)> {
+        match self {
+            Self::Tab(id) => Some((id, state.layout.tabs.get(&id)?.clone())),
+            // The server assigns the ID on regroup. Only the proposed geometry is used.
+            Self::Slot { family_member, .. } => Some((family_member, state.layout.new_tab_layout())),
+        }
+    }
+
     fn received(self, state: &Snapshot, selected: Option<u64>, acknowledged: u64, key: &str) -> bool {
         if selected != Some(acknowledged)
             || !state.layout.tabs.get(&acknowledged).is_some_and(|layout| layout.window(key).is_some())
@@ -26,6 +38,11 @@ impl DropTarget {
             }),
         }
     }
+}
+
+fn drop_rect(plan: Option<&Proposal>, key: &str, point: [f32; 2], size: [f32; 2]) -> Rect {
+    plan.and_then(|plan| plan.rectangles.get(key).copied())
+        .unwrap_or([point[0] - size[0] * 0.5, point[1] - size[1] * 0.5, size[0], size[1]])
 }
 
 /// The source tab as it was before a Sessions hover replaced its topology.
@@ -71,8 +88,7 @@ pub(crate) struct LiveCarry {
     pub tab: u64,
     pub graph: Rc<graph::diagram::CarriedGraph>,
     pub shift: [f32; 2],
-    /// Target tab ID the preview was computed for.
-    pub target_tab: u64,
+    pub(super) target: DropTarget,
     /// Proposed tiling/floating layout (with `physics_anchor = Some(anchor)`).
     pub plan: Option<Rc<Proposal>>,
     pub restore_main: bool,
@@ -385,7 +401,9 @@ fn target_at(position: Point<Pixels>, win: &Window, source: &Desktop, strips: bo
             let local = (desktop - bounds.origin) * w.logical_units_per_point();
             let ready = source.shares_drag_server(ui) && ui.workspace_topology_ready && ui.pending_close.is_none();
             let bar = ui.tab_bar_height();
-            let strip = strips && ready && ui.monitor.is_none() && bar > 0. && local.y < px(bar + margin);
+            let peer = ui.monitor.is_some() && source.workspace == ui.workspace
+                && source.monitor.as_ref().is_some_and(|m| !m.switching() && m.handles().contains(&window));
+            let strip = strips && ready && (ui.monitor.is_none() || peer) && bar > 0. && local.y < px(if peer { bar } else { bar + margin });
             Some((ready && (strip || ui.tab.is_some() && ui.on_canvas(local, w))).then_some((local, strip)))
         }).ok().flatten();
         match found {
@@ -464,7 +482,52 @@ fn strip_gap(target: &Target, source_window: AnyWindowHandle, cx: &App) -> Optio
         .and_then(|h| h.strip.as_ref()).map(|(index, _)| *index)
 }
 
-/// The tab of `target`'s strip the drag rests on, wherever its open slot moved it.
+/// A departing tab may have siblings that still mark the same gap.
+fn surviving_anchor(layout: &graffitty_workspace_core::state::Subtabs, anchor: u64, retiring: Option<u64>) -> Option<u64> {
+    if retiring != Some(anchor) {
+        return Some(anchor);
+    }
+    let (family, _) = layout.address(anchor)?;
+    layout.families[family].iter().flatten().copied().find(|&tab| tab != anchor)
+}
+
+#[core::prelude::v1::test]
+fn monitor_gap_stays_before_surviving_sibling() {
+    let layout = graffitty_workspace_core::state::Subtabs {
+        families: vec![vec![Some(1), Some(2), None], vec![Some(3), None, None]],
+        ..Default::default()
+    };
+    let before = |retiring| [1, 3].into_iter().find_map(|id| surviving_anchor(&layout, id, retiring));
+    assert_eq!(before(Some(1)), Some(2));
+    assert_eq!(before(None), Some(1));
+    assert_eq!(surviving_anchor(&layout, 3, Some(3)), None);
+}
+
+/// Only a local move of an entire tab would leave the pane where it started.
+pub(crate) fn monitor_insertion(cross_window: bool, whole: bool, label: Option<usize>) -> bool {
+    label.is_none() && (cross_window || !whole)
+}
+
+#[core::prelude::v1::test]
+fn monitor_strip_accepts_whole_groups_only_across_windows() {
+    assert!(monitor_insertion(true, true, None));
+    assert!(!monitor_insertion(false, true, None));
+    assert!(monitor_insertion(false, false, None));
+    assert!(!monitor_insertion(true, false, Some(0)));
+    assert!(!monitor_insertion(true, true, Some(1)));
+}
+
+/// Resolve a label to its family, including empty labels on the receiving strip.
+pub(super) fn monitor_hover(position: Point<Pixels>, win: &Window, source: &Desktop, cx: &mut App) -> Option<u64> {
+    let member = source.monitor.as_ref()?;
+    if member.switching() { return None; }
+    let target = target_at(position, win, source, true, cx).filter(|t| t.strip && member.handles().contains(&t.window))?;
+    let gap = strip_gap(&target, win.window_handle(), cx);
+    let ui = target.window.read(cx).ok()?;
+    let index = ui.strip_drop_hint(target.local, gap).hover_index?;
+    Some(ui.numbered_slots().get(index)?.anchor())
+}
+
 fn strip_hover(target: &Target, source_window: AnyWindowHandle, cx: &mut App) -> Option<u64> {
     let gap = strip_gap(target, source_window, cx);
     target.window.update(cx, |ui, _, _| ui.strip_hovered(target.local, gap)).ok().flatten()
@@ -480,6 +543,9 @@ fn strip_target(
 ) -> Option<Hint> {
     let gap = strip_gap(target, source_window, cx);
     let hint = target.window.update(cx, |ui, _, _| ui.strip_drop_hint(target.local, gap)).ok()?;
+    if !monitor_insertion(true, false, hint.hover_index) && target.window.read(cx).is_ok_and(|ui| ui.monitor.is_some()) {
+        return None;
+    }
     Some(Hint { window: target.window.into(), source, source_window, drag, zone: None, layout: Vec::new(), edges: Vec::new(), clip: Bounds::default(), scale: 1.,
         strip: Some((hint.index, title)), live: None })
 }
@@ -577,8 +643,8 @@ fn build_live_pane_hint(
     target
         .update(cx, |ui, w, _| {
             let clip = ui.canvas_bounds(w);
-            let Some(target_tab) = ui.tab else { return None };
-            let Some(area) = ui.state.tabs.get(&target_tab).map(|t| t.area) else { return None };
+            let destination = DropTarget::shown(ui.tab, ui.empty_slot)?;
+            let area = ui.canvas_area()?;
             // Laid out among the target's tiles, also while its docks slide.
             let Some(point) = ui.laid_canvas_point(local, w) else { return None };
             let (scale, ..) = ui.sheet_projection(w, area);
@@ -612,8 +678,7 @@ fn build_live_pane_hint(
                 && point[1] >= area[1]
                 && point[1] < area[1] + area[3];
             let restore_main = started_outside_main && inside_main;
-            let plan = ui.state.layout.tabs.get(&target_tab).and_then(|tab_layout| {
-                let mut dest = tab_layout.clone();
+            let plan = destination.preview(&ui.state).and_then(|(target_tab, mut dest)| {
                 if dest.enabled {
                     dest.tiles = dest.normalized_tiles();
                 }
@@ -667,7 +732,7 @@ fn build_live_pane_hint(
                     tab,
                     graph,
                     shift: delta,
-                    target_tab,
+                    target: destination,
                     plan,
                     restore_main,
                 }),
@@ -800,6 +865,10 @@ impl Desktop {
     /// outlines on the window under the pointer, or its new tab in that window's strip.
     /// Returns whether another window takes the drag.
     pub(super) fn cross_window_motion(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
+        if self.monitor.is_some() && self.geometry.as_ref().is_some_and(|d| d.detach) {
+            set_hint(None, cx);
+            return false;
+        }
         let strips = self.strip_pane().is_some();
         let target = self.moving_key().filter(|_| outside).and_then(|(key, extent, scale)| {
             let target = target_at(position, win, self, strips, cx).or_else(|| {
@@ -874,6 +943,22 @@ impl Desktop {
     /// into that window's shown tab using the live-previewed layout plan, or
     /// into a new tab where its strip showed one. Returns whether it did.
     pub(super) fn cross_window_drop(&mut self, position: Point<Pixels>, outside: bool, win: &Window, cx: &mut Context<Self>) -> bool {
+        if self.monitor.is_some() && self.geometry.as_ref().is_some_and(|d| d.detach) {
+            set_hint(None, cx);
+            return false;
+        }
+        if !outside && self.monitor.is_some()
+            && position.y >= px(0.) && position.y < px(self.tab_bar_height())
+            && let Some((key, tab, whole)) = self.strip_pane()
+        {
+            let hint = self.local_pane_hint(position);
+            if !monitor_insertion(false, whole, hint.hover_index) {
+                self.abandon_geometry(cx);
+            } else {
+                self.insert_monitor_pane(key, tab, self.host_window.downcast::<Desktop>().unwrap(), hint.index, win, cx);
+            }
+            return true;
+        }
         let strips = self.strip_pane().is_some();
         let target = outside
             .then(|| {
@@ -910,6 +995,10 @@ impl Desktop {
         let Some(target) = target else { return false };
         if target.strip {
             let (Some((index, _)), Some((key, tab, whole))) = (slot, self.strip_pane()) else { return false };
+            if target.window.read(cx).is_ok_and(|ui| ui.monitor.is_some()) {
+                self.insert_monitor_pane(key, tab, target.window, index, win, cx);
+                return true;
+            }
             let carried = self.transfer_keys(&key);
             self.cancel_geometry();
             self.move_pane_to_strip(key, tab, whole, carried, target.window, index, win, cx);
@@ -919,8 +1008,6 @@ impl Desktop {
         let keys = self.transfer_keys(&key);
         let drag = self.geometry.as_ref().unwrap();
         let (origin, origin_tab) = (drag.origin_session.clone(), drag.tab);
-        let plan = active_live.as_ref().and_then(|l| l.plan.clone());
-        let restore_main = active_live.as_ref().is_some_and(|l| l.restore_main);
         self.cancel_geometry();
         let cross_session = target
             .window
@@ -959,6 +1046,9 @@ impl Desktop {
         });
         let result = target.window.update(cx, |ui, w, cx| {
             w.activate_window();
+            let live = active_live.filter(|carry| DropTarget::shown(ui.tab, ui.empty_slot) == Some(carry.target));
+            let restore_main = live.as_ref().is_some_and(|carry| carry.restore_main);
+            let plan = live.and_then(|carry| carry.plan);
             ui.receive_panes(keys, &origin, origin_tab, target.local, size, plan, restore_main, rollback, arriving_components, ReceiveStep::Pane, w, cx)
         });
         let restore = match &result {
@@ -979,6 +1069,102 @@ impl Desktop {
         let drag = self.geometry.as_ref().filter(|d| d.changed && d.origin_session == self.workspace)?;
         let Handle::Position(key) = &drag.handle else { return None };
         Some((key.clone(), drag.tab, self.carries_whole_tab(key)))
+    }
+
+    pub(super) fn drop_into_empty_preview(&mut self, position: Point<Pixels>, win: &Window, cx: &mut Context<Self>) -> bool {
+        if self.empty_slot.is_none() || self.monitor.is_none() || !self.on_canvas(position, win) {
+            return false;
+        }
+        let Some((key, size, _)) = self.moving_key() else { return false };
+        let Some(drag) = self.geometry.as_ref().filter(|d| d.origin_session == self.workspace) else { return false };
+        let (source, origin) = (drag.tab, drag.origin_session.clone());
+        let keys = self.transfer_keys(&key);
+        self.cancel_geometry();
+        let result = self.receive_panes(keys, &origin, source, position, size, None, false, None,
+            Vec::new(), ReceiveStep::Pane, win, cx);
+        self.result(result.map(|_| ()), cx);
+        true
+    }
+
+    /// A split creates a fresh family in slot zero. Move only that new
+    /// component to the receiver's slot, then reorder its whole family.
+    fn insert_monitor_pane(&mut self, key: String, tab: u64, target: WindowHandle<Desktop>,
+        index: usize, win: &Window, cx: &mut Context<Self>) {
+        let carried = self.transfer_keys(&key);
+        self.cancel_geometry();
+        let peer = if target.window_id() == self.host_window.window_id() {
+            &*self
+        } else {
+            let Ok(peer) = target.read(cx) else { return };
+            peer
+        };
+        let Some(slot) = peer.monitor.as_ref().filter(|m| !m.switching()).map(|m| m.slot) else { return };
+        // Moving a whole group can remove its original family. Anchor the
+        // gap to the first surviving family after it.
+        let Some(layout) = peer.state.subtabs.as_ref() else { return };
+        let retiring = self.state.layout.tabs.get(&tab).is_some_and(|l| carries_only(l, &carried)).then_some(tab);
+        let before = peer.numbered_slots().into_iter().skip(index)
+            .find_map(|s| surviving_anchor(layout, s.anchor(), retiring));
+        let generation = self.connection_generation;
+        let workspace = self.workspace.clone();
+        let mut request = split_request(&key, tab, &carried);
+        cx.spawn_in(win, async move |source, cx| {
+            for phase in 0..2 {
+                let (tx, rx) = async_channel::bounded(1);
+                let Ok(Some(ticket)) = source.update(cx, |ui, cx| {
+                    if ui.connection_generation != generation || ui.workspace != workspace
+                        || !ui.monitor.as_ref().is_some_and(|m| !m.switching() && m.handles().contains(&target))
+                    { return None; }
+                    match ui.connection.client.request_async(request.clone()) {
+                        Ok(ticket) => {
+                            ui.requests.push((ticket, None));
+                            ui.pane_drop_replies.insert(ticket, tx);
+                            Some(ticket)
+                        }
+                        Err(e) => { ui.result(Err(e), cx); None }
+                    }
+                }) else { return };
+                let started = Instant::now();
+                let mut acknowledged = None;
+                let mut next = None;
+                while started.elapsed() < Duration::from_secs(10) {
+                    cx.background_executor().timer(Duration::from_millis(25)).await;
+                    match poll_drop_ack(&mut acknowledged, &rx) {
+                        AckPoll::Pending => continue,
+                        AckPoll::Closed => break,
+                        AckPoll::Acknowledged => {}
+                    }
+                    let moved = acknowledged.unwrap();
+                    let done = target.update(cx, |ui, w, cx| {
+                        if ui.workspace != workspace || !ui.monitor.as_ref().is_some_and(|m| m.slot == slot && !m.switching()) {
+                            return true;
+                        }
+                        let Some(layout) = ui.state.subtabs.as_ref() else { return true };
+                        let Some((family, current)) = layout.address(moved) else { return false };
+                        if !ui.state.layout.tabs.get(&moved).is_some_and(|l| carries_only(l, &carried)) { return true; }
+                        if current != slot {
+                            if phase == 0 && layout.families[family].get(slot).copied().flatten().is_none() {
+                                next = Some(guarded_move(json!({"type":"regroup","pane":key,"subtab":slot+1,"expected_revision":ui.state.revision}), moved, Some(&carried)));
+                            }
+                            return true;
+                        }
+                        let result = ui.select(Some(moved)).and_then(|_| {
+                            if let Some(anchor) = before { ui.reorder_tab(moved, anchor)?; }
+                            Ok(())
+                        });
+                        ui.result(result, cx);
+                        if let Some(member) = ui.monitor.clone() { member.sync_family_for_tab(moved, ui, cx); }
+                        w.activate_window();
+                        cx.notify();
+                        true
+                    });
+                    if !matches!(done, Ok(false)) { break; }
+                }
+                let _ = source.update(cx, |ui, _| ui.pane_drop_replies.remove(&ticket));
+                let Some(regroup) = next else { return };
+                request = regroup;
+            }
+        }).detach();
     }
 
     /// TerminalApplication._dock_pane: a pane sharing its tab first splits
@@ -1511,17 +1697,9 @@ impl Desktop {
             }
             let anchor = self.empty_slot.map(|(a, _)| a).unwrap_or(origin_tab);
             let (key, expected) = take_drop_anchor(&mut keys, step);
-            let area = self
-                .main_size
-                .area()
-                .filter(|r| r[2] >= 1. && r[3] >= 1.)
-                .unwrap_or(graffitty_workspace_core::tiling::AREA);
-            let (scale, ox, oy) = self.sheet_projection(win, area);
-            let point = [
-                area[0] + (f32::from(at.x) - ox) / scale,
-                area[1] + (f32::from(at.y) - self.tab_bar_height() - oy) / scale,
-            ];
-            let rect = [point[0] - size[0] * 0.5, point[1] - size[1] * 0.5, size[0], size[1]];
+            let Some(area) = self.canvas_area() else { return Ok(ReceiveOutcome::NotTransferred) };
+            let Some(point) = self.laid_canvas_point(at, win) else { return Ok(ReceiveOutcome::NotTransferred) };
+            let rect = drop_rect(plan.as_deref(), &key, point, size);
             let placement = json!({
                 "point": point,
                 "area": area,
@@ -1582,8 +1760,7 @@ impl Desktop {
         }
         let (key, expected) = take_drop_anchor(&mut keys, step);
         let area = self.state.tabs[&tab].area;
-        let rect = plan.as_ref().and_then(|plan| plan.rectangles.get(&key).copied())
-            .unwrap_or([point[0] - size[0] * 0.5, point[1] - size[1] * 0.5, size[0], size[1]]);
+        let rect = drop_rect(plan.as_deref(), &key, point, size);
         // The authority moves the anchor's connected component in this request.
         // Other components follow after their topology acknowledgement.
         let placement = json!({"point": point, "area": area, "rectangles": { &key: rect }, "restore_main": restore_main});
@@ -1799,7 +1976,7 @@ impl Desktop {
         let Handle::Position(key) = &drag.handle else { return false };
         let outside = !Bounds::new(Point::default(), win.viewport_size()).contains(&position);
         // The same policy as the floating preview: what it showed is what lands.
-        let shift_on_canvas = drag.detach && self.tab == Some(drag.tab) && self.on_canvas(position, win);
+        let shift_on_canvas = drag.detach && self.tab == Some(drag.tab) && (outside || self.on_canvas(position, win));
         if !drag.changed
             || !super::pane_window_target(outside, shift_on_canvas, self.touch.enabled, self.monitor.is_some())
             || drag.origin_session != self.workspace || self.tab != Some(drag.tab)
@@ -1851,7 +2028,9 @@ impl Desktop {
                             Err(async_channel::TryRecvError::Closed) => return true,
                         },
                     };
-                    if !detached_tab_ready(&ui.state, &ui.visible_tabs(), tab, &key)
+                    let visible = ui.visible_tabs();
+                    let eligible = if ui.monitor.is_some() { ui.state.order.as_slice() } else { &visible };
+                    if !detached_tab_ready(&ui.state, eligible, tab, &key)
                         || ui.tab_pane_ids(tab).len() != carried.len()
                         || !ui.state.layout.tabs.get(&tab).is_some_and(|layout| carries_only(layout, &carried))
                     {
@@ -2143,6 +2322,25 @@ mod continuation_tests {
     use graffitty_workspace_core::{state::Subtabs, tiling};
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn monitor_empty_slot_previews_and_lands_with_the_workspace_tiling_default() {
+        let target = DropTarget::shown(None, Some((7, 1))).unwrap();
+        assert_ne!(Some(target), DropTarget::shown(None, Some((8, 1))));
+        assert_ne!(Some(target), DropTarget::shown(Some(7), None));
+        let held = [140., 200., 300., 250.];
+        let point = [160., 205.];
+        for enabled in [true, false] {
+            let mut state = Snapshot::default();
+            state.layout.default_enabled = enabled;
+            let (id, layout) = target.preview(&state).unwrap();
+            let plan = layout.preview_pane_drop(id, "t1", vec![tiling::Window::new("t1", held)],
+                tiling::AREA, point, &BTreeMap::from([("t1".into(), held)]), false).unwrap();
+            let rect = super::drop_rect(Some(&plan), "t1", point, [300., 250.]);
+            assert_eq!(rect, plan.rectangles["t1"]);
+            assert_eq!(rect, if enabled { layout.inner_area(tiling::AREA) } else { held });
+        }
+    }
 
     /// Over another window's strip after a Sessions preview,
     /// the slot keeps the dragged tab's caption instead of going blank.

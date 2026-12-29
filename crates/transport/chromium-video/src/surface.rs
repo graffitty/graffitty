@@ -294,3 +294,55 @@ impl Surface {
         Ok(bytes)
     }
 }
+
+/// One receiver waits for either a frame or a coalesced control notification.
+pub struct SurfaceWait(std::ptr::NonNull<c_void>);
+unsafe extern "C" {
+    fn gv_wait_new(port: u32) -> *mut c_void;
+    fn gv_wait_signal(w: *mut c_void);
+    fn gv_wait(w: *mut c_void, nanos: u64);
+    fn gv_wait_free(w: *mut c_void);
+}
+// The wrapper owns a kernel queue. Only the kernel mutates its events.
+unsafe impl Send for SurfaceWait {}
+unsafe impl Sync for SurfaceWait {}
+impl SurfaceWait {
+    pub fn new(port: u32) -> Option<Self> {
+        std::ptr::NonNull::new(unsafe { gv_wait_new(port) }).map(Self)
+    }
+    pub fn signal(&self) {
+        unsafe { gv_wait_signal(self.0.as_ptr()) }
+    }
+    pub fn wait(&self, timeout: Option<std::time::Duration>) {
+        let nanos = timeout.map_or(u64::MAX, |t| t.as_nanos().min(u64::MAX as u128) as u64);
+        unsafe { gv_wait(self.0.as_ptr(), nanos) }
+    }
+}
+impl Drop for SurfaceWait {
+    fn drop(&mut self) {
+        unsafe { gv_wait_free(self.0.as_ptr()) }
+    }
+}
+impl Receiver {
+    pub fn waiter(&self) -> Option<SurfaceWait> {
+        SurfaceWait::new(self.0 as usize as u32)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn receiver_waits_for_a_command_or_a_frame_without_consuming_it() {
+    use crate::shared_gpu::{Channel, Receiver};
+    use std::time::{Duration, Instant};
+
+    let mut receiver = Receiver::new().unwrap();
+    let wait = SurfaceWait::new(receiver.port()).unwrap();
+    let start = Instant::now();
+    wait.signal();
+    wait.wait(Some(Duration::from_secs(2)));
+    let pid = std::process::id();
+    let _channel = Channel::new(receiver.endpoint(), pid).unwrap();
+    wait.wait(Some(Duration::from_secs(2)));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(receiver.receive(pid).unwrap().is_some());
+}

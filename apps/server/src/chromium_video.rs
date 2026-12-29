@@ -234,6 +234,8 @@ struct Shared {
     streams: HashMap<Stream, Rendition>,
 }
 pub struct Pipeline {
+    encode: std::sync::mpsc::SyncSender<()>,
+    preview: std::sync::mpsc::SyncSender<()>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
@@ -244,6 +246,10 @@ impl Pipeline {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (state, stopping) = (shared.clone(), stop.clone());
+        // A pending token covers all writes until the next snapshot. A change
+        // between taking the snapshot and waiting must also wake the worker.
+        let (encode, changes) = std::sync::mpsc::sync_channel(1);
+        let (preview, previews) = std::sync::mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
             // Opt-in: why a captured frame did or did not become a packet.
             let trace = std::env::var("RUST_LOG").is_ok_and(|v| v.contains("graffitty_video"));
@@ -288,11 +294,11 @@ impl Pipeline {
                                     .is_some_and(|s| s.failed.is_some())
                         }))
                 {
-                    thread::sleep(Duration::from_millis(4));
+                    let _ = changes.recv();
                     continue;
                 }
                 let Some((revision, frame, region)) = &last else {
-                    thread::sleep(Duration::from_millis(4));
+                    let _ = changes.recv();
                     continue;
                 };
                 // A paused rendition encodes the newest page once its client
@@ -312,7 +318,19 @@ impl Pipeline {
                         eprintln!("video holds revision {revision}: {} of {} renditions paused",
                             wanted.iter().filter(|stream| paused.contains(stream)).count(), wanted.len());
                     }
-                    thread::sleep(Duration::from_millis(4));
+                    let next = wanted.iter().filter_map(|stream| {
+                        let e = encoders.get(stream)?;
+                        if state.lock().unwrap().streams.get(stream).is_some_and(|s| s.failed.is_some()) {
+                            return None;
+                        }
+                        (e.6 != *revision && !paused.contains(stream)).then(||
+                            e.5 + Duration::from_secs_f64(1.0 / stream.quality.fps() as f64))
+                    }).min();
+                    if let Some(next) = next {
+                        let _ = changes.recv_timeout(next.saturating_duration_since(Instant::now()));
+                    } else {
+                        let _ = changes.recv();
+                    }
                     continue;
                 }
                 #[cfg(target_os = "macos")]
@@ -509,7 +527,8 @@ impl Pipeline {
                         }
                     }
                 }
-                thread::sleep(Duration::from_millis(2));
+                // Let a new frame or keyframe request preempt the batch yield.
+                let _ = changes.recv_timeout(Duration::from_millis(2));
             }
         });
         let (state, stopping) = (shared.clone(), stop.clone());
@@ -519,14 +538,18 @@ impl Pipeline {
                 let pending = {
                     let shared = state.lock().unwrap();
                     shared.preview_source.as_ref().filter(|(revision, ..)| {
-                        shared.png && Instant::now() >= next_preview &&
+                        shared.png &&
                             shared.png_preview.as_ref().is_none_or(|(sent, ..)| sent != revision)
                     }).cloned()
                 };
                 let Some((revision, frame, region)) = pending else {
-                    thread::sleep(Duration::from_millis(8));
+                    let _ = previews.recv();
                     continue;
                 };
+                if next_preview > Instant::now() {
+                    let _ = previews.recv_timeout(next_preview.saturating_duration_since(Instant::now()));
+                    continue;
+                }
                 next_preview = Instant::now() + Duration::from_millis(100);
                 let bytes = match frame {
                     Source::Image(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => bytes,
@@ -556,6 +579,8 @@ impl Pipeline {
             stop,
             worker: Some(worker),
             preview_worker: Some(preview_worker),
+            encode,
+            preview,
         }
     }
     #[cfg(test)]
@@ -565,6 +590,8 @@ impl Pipeline {
         let mut s = self.shared.lock().unwrap();
         s.source = Some((revision, bytes.clone(), region));
         s.preview_source = Some((revision, bytes, region));
+        if s.png { let _ = self.preview.try_send(()); }
+        if !s.wanted.is_empty() { let _ = self.encode.try_send(()); }
     }
     // Local GPU sharing (chromium_gpu) has no Linux transport yet; video serves those clients.
     #[cfg(any(target_os = "macos", windows))]
@@ -581,9 +608,13 @@ impl Pipeline {
     }
     pub fn demand(&self, codecs: HashSet<Stream>, paused: HashSet<Stream>, shares: HashMap<Stream, f32>, png: bool) {
         let mut s = self.shared.lock().unwrap();
+        if s.wanted != codecs || s.paused != paused {
+            let _ = self.encode.try_send(());
+        }
         s.paused = paused;
         s.shares = shares;
         if s.png != png {
+            let _ = self.preview.try_send(());
             s.png_preview = None;
         }
         s.png = png;
@@ -617,6 +648,7 @@ impl Pipeline {
             if let Some(failed) = s.streams.get(&stream).and_then(|r| r.failed) {
                 if working || now.saturating_duration_since(failed) < Duration::from_secs(5) { continue; }
                 s.streams.remove(&stream);
+                let _ = self.encode.try_send(());
             }
             return Some(stream);
         }
@@ -661,13 +693,15 @@ impl Pipeline {
         }) {
             return Some(packet.clone());
         }
-        s.keyframes.insert(codec);
+        if s.keyframes.insert(codec) { let _ = self.encode.try_send(()); }
         None
     }
 }
 impl Drop for Pipeline {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _ = self.encode.try_send(());
+        let _ = self.preview.try_send(());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -679,6 +713,25 @@ impl Drop for Pipeline {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_wakes_on_subscription_and_on_a_later_capture() {
+        let p = Pipeline::new();
+        let page = || Source::Image(Arc::new(b"\x89PNG\r\n\x1a\n".to_vec()));
+        let wait = |wanted| {
+            let until = Instant::now() + Duration::from_secs(2);
+            while p.preview().map(|(revision, ..)| revision) != Some(wanted) {
+                assert!(Instant::now() < until, "missing preview {wanted}");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        p.source(1, page());
+        p.demand(Default::default(), Default::default(), Default::default(), true);
+        wait(1);
+        p.source(2, page());
+        p.source(3, page());
+        wait(3);
+    }
+
     use super::*;
     #[test]
     fn viewport_buckets_validate_and_filter_visible_sessions() {

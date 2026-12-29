@@ -12,6 +12,11 @@ Select a row to highlight it immediately; the panel shows a message only if the
 switch fails. The transition starts from the session you were viewing, and the
 other sessions keep running.
 
+When you switch servers in the same window, the world and transition settings
+stay the same. In Bistro, each session gets a place in the scene, even when
+two servers use the same session ID. The Sessions panel keeps its scroll
+position and remembers which servers you collapsed.
+
 ## Leave and return
 
 Clicking × in a connected window offers **Detach**, which closes the window

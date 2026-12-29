@@ -53,9 +53,15 @@ def play(t):
     t.wait(lambda: len(browser.told()["picked"]) > 5 and browser.told()["picked"] in "Select these words in Chromium.", "Dragging selects the page's text")
     t.shot("selected")
 
-    t.say("Show the session information over the page")
     line = lambda: t.pixels(t.capture(draw=True), (*browser.at(300, 2), 200, 12)).tobytes()
     page = line()
+    t.say("Hover over More for session details")
+    t.move(t.find(f"{pane}-menu"))
+    t.wait(lambda: line() != page, "Hover shows details over the page")
+    t.shot("session-hover")
+    t.move(browser.at(300, 160))
+    t.wait(lambda: line() == page, "Moving away dismisses the information tooltip")
+    t.say("Show the session information over the page")
     for shown in (True, False):
         t.click(f"{pane}-menu")
         t.wait(lambda: t.has("browser-toolbar-menu-9"), "The browser's menu opens", quiet=True)

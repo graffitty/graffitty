@@ -422,18 +422,22 @@ impl Desktop {
         }
     }
 
-    pub(super) fn cancel_history_click(&mut self) {
+    pub(crate) fn cancel_history_click(&mut self) {
+        if matches!(self.graph.drag, Some(super::Drag::Inspect { .. })) {
+            self.graph.drag = None;
+        }
         self.graph.history.pending = None;
     }
 
-    pub(super) fn schedule_history(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn schedule_history(&mut self, key: String, win: &Window, cx: &mut Context<Self>) {
         let token = std::time::Instant::now();
+        let tab = self.tab;
         self.graph.history.pending = Some((key.clone(), token));
-        cx.spawn(async move |ui, cx| {
+        cx.spawn_in(win, async move |ui, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
                 .await;
-            let _ = ui.update(cx, |ui, cx| {
+            let _ = ui.update_in(cx, |ui, win, cx| {
                 if ui
                         .graph
                         .history
@@ -444,6 +448,9 @@ impl Desktop {
                     return;
                 }
                 ui.cancel_history_click();
+                if ui.tab != tab || !ui.graph_editable(win) || !win.is_window_active() {
+                    return;
+                }
                 ui.inspect_wire(key);
                 cx.notify();
             });

@@ -56,6 +56,10 @@ scale = 1.1 # 10% larger while typing; 1.0 disables.
 While you type, the focused pane grows and the other panes dim and blur.
 Their status strips stay readable. You can still click another pane to focus it.
 The terminal grid and graph connections stay in place.
+The camera follows the enlarged text. In Typing zoom, switching panes eases
+the view toward the new cursor. Even at 1×, typing can bring a partly hidden
+pane into view. For a pane extending outside Main View, the camera returns
+to your manual pan when typing stops.
 
 To get more rows and columns at the same font size, [expand the pane to Main View](../everyday-use/workspaces.md#expand-a-tile).
 
@@ -111,6 +115,7 @@ ripple = 0.2
 - Custom profiles use the same settings as `[effects]`, under `[effects.profiles.NAME]`.
 - Names use lowercase letters, digits, `-` and `_`; built-in names are reserved.
 - Profile camera zoom applies in **Typing zoom** mode. Adaptive zoom keeps its own fit.
+- Typing camera intensity controls the zoom change. Tilt has its own limit in both modes.
 
 ### Remembered choices
 

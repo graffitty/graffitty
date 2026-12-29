@@ -959,6 +959,11 @@ impl Receiver {
             .max(Duration::from_millis(15))
     }
 
+    /// A partial frame or gap still needs periodic loss reports without new packets.
+    pub fn needs_recovery(&self) -> bool {
+        !self.partial.is_empty() || !self.gaps.is_empty()
+    }
+
     /// Reports losses that are due and abandons frames that cannot complete.
     /// Returns sealed feedback datagrams to send.
     pub fn poll(&mut self, now: Instant) -> Result<Vec<Vec<u8>>> {

@@ -60,6 +60,7 @@ pub struct Controls {
     last_tap: Option<(usize, Instant, bool)>,
     /// The touch on a strip key (TouchKeyBar's own touch tracking).
     key_touch: Option<KeyTouch>,
+    chords: graffitty_client_core::pointer_chords::PointerChords,
     modifiers: [u8; 3],
     hovered: Option<usize>,
     pressed_key: Option<usize>,
@@ -619,6 +620,7 @@ impl Default for Controls {
             serial: 0,
             last_tap: None,
             key_touch: None,
+            chords: Default::default(),
             modifiers: [0; 3],
             hovered: None,
             pressed_key: None,
@@ -642,6 +644,10 @@ impl Default for Controls {
 }
 
 impl Controls {
+    pub(super) fn floating_pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
     pub(super) fn mic_pressed(&self) -> bool {
         self.press.as_ref().is_some_and(|p| p.button == MIC && !p.mic_refused)
     }
@@ -678,7 +684,32 @@ impl Controls {
         MAIN_MENU
     }
 
+    pub(super) fn content_packet(&mut self, id: u64, mut mods: Modifiers, down: u8, up: u8) -> Modifiers {
+        apply(&mut mods, self.chords.packet(id, down, up, self.strip, &mut self.modifiers));
+        mods
+    }
+
+    pub(super) fn wheel_modifiers(&mut self, id: u64, mut mods: Modifiers, spend: bool) -> Modifiers {
+        apply(&mut mods, self.chords.wheel(id, self.strip, &mut self.modifiers, spend));
+        mods
+    }
+
+    pub(super) fn reset_content(&mut self) {
+        self.chords = Default::default();
+    }
+
+    pub(super) fn deferred_right(&mut self, id: u64) {
+        self.chords.packet(id, 2, 0, false, &mut self.modifiers);
+    }
+
+    pub(super) fn cancel_content(&mut self, id: u64) -> Modifiers {
+        let mut mods = Modifiers::default();
+        apply(&mut mods, self.chords.cancel(id));
+        mods
+    }
+
     pub fn pointer_modifiers(&mut self, mut mods: Modifiers, release: bool) -> Modifiers {
+        if !self.strip { return mods; }
         apply(&mut mods, self.modifiers);
         if release {
             self.consume();
@@ -699,7 +730,7 @@ impl Controls {
     /// TouchKeyBar.shift_drag_selects: Shift on the strip makes the next
     /// terminal drag a Shift+drag, which selects text.
     pub fn shift_drag_selects(&self) -> bool {
-        self.modifiers[2] > 0
+        self.strip && self.modifiers[2] > 0
     }
 
     pub fn sync_pane(&mut self, pane: Option<u64>) {
@@ -1461,6 +1492,7 @@ impl Desktop {
         // draft or an error) stops and delivers.
         let stop_mic = mic == Some(MicPress::Stop);
         let increase = f32::from(at.x) >= origin[0] + 52.;
+        self.clear_wire_hover(cx);
         let serial = self.touch.begin(index, contact, at, origin, Instant::now(), can_move, increase, stop_mic);
         if mic == Some(MicPress::Record) {
             let result = self.start_dictation(cx);
@@ -1600,7 +1632,7 @@ impl Desktop {
                     self.touch.strip = !self.touch.strip;
                     // Hiding the strip lets go of its held arrow and chord.
                     if !self.touch.strip {
-                        self.touch.stop_arrow();
+                        self.touch.clear_strip_state();
                     }
                 }
             }
@@ -1830,14 +1862,7 @@ impl Desktop {
         let mic_disabled = self.dictation.mic_disabled();
         let mut specs = Vec::new();
         for &(index, kind) in &visible {
-            let size = [
-                if kind == TouchButton::TextSize {
-                    104.
-                } else {
-                    52.
-                },
-                52.,
-            ];
+            let size = button_size(index, 0.);
             let pressed = self.touch.press.as_ref().is_some_and(|p| p.button == index);
             let scale = self.touch.button_scale(index, now);
             let size = size.map(|v| v * scale);
@@ -3054,6 +3079,21 @@ mod shared_tests {
         let stroke = bar.stroke(&left(), action).unwrap_or_else(left);
         bar.shared_key = false;
         stroke
+    }
+
+    #[test]
+    fn deferred_click_and_strip_hide_keep_the_original_chord() {
+        let mut bar = Controls { strip: true, ..Controls::default() };
+        let plain = Modifiers::default();
+        bar.cycle(0);
+        bar.deferred_right(7);
+        assert_eq!(bar.content_packet(7, plain, 2, 0), plain);
+        assert_eq!(bar.content_packet(7, plain, 0, 2), plain);
+        assert!(bar.content_packet(7, plain, 1, 0).control);
+        bar.clear_strip_state();
+        bar.strip = false;
+        assert!(bar.content_packet(7, plain, 0, 1).control);
+        assert_eq!(bar.content_packet(7, plain, 0, 0), plain);
     }
 
     #[test]
@@ -4915,8 +4955,7 @@ mod profile_tests {
 }
 
 /// The touch bar during the long-press right click that opens a terminal
-/// link menu (tests/e2e/controls.md). `direct_touch` applies the bar to the
-/// synthesized press and release, the release spends a one-shot, and no
+/// link menu (tests/e2e/controls.md). Content owns the click, and no
 /// default right-button binding takes the click away from the link menu.
 #[cfg(test)]
 mod link_press_tests {
@@ -4928,16 +4967,17 @@ mod link_press_tests {
     fn touch_bar_modifiers_carry_a_long_press_right_click_to_the_link_menu() {
         let bindings = mouse_bindings::initial(None);
         // Ctrl tapped once (one-shot), Shift locked.
-        let mut bar = Controls { modifiers: [1, 0, 2], ..Controls::default() };
+        let mut bar = Controls { strip: true, modifiers: [1, 0, 2], ..Controls::default() };
         let plain = Modifiers::default();
-        let down = bar.pointer_modifiers(plain, false);
+        let down = bar.content_packet(1, plain, 2, 0);
         assert!(down.control && down.shift && !down.alt);
-        let up = bar.pointer_modifiers(plain, true);
+        let up = bar.content_packet(1, plain, 0, 2);
         assert!(up.control && up.shift, "the release still carries the one-shot");
-        assert_eq!(bar.modifiers, [0, 0, 2], "the release spends only the one-shot");
-        // Surface::route applies the bar again; the event's own Ctrl remains.
-        let routed = bar.pointer_modifiers(up, true);
-        assert!(routed.control && routed.shift);
+        assert_eq!(bar.modifiers, [0, 0, 2], "the click spends only the one-shot");
+        bar.strip = false;
+        assert!(!bar.shift_drag_selects());
+        assert_eq!(bar.pointer_modifiers(plain, false), plain);
+        bar.strip = true;
         // No default binding owns a right click under these modifiers, so the
         // press reaches the link branch (`binding.is_none()`), not a binding.
         let bypass = mouse_bindings::SHIFT;

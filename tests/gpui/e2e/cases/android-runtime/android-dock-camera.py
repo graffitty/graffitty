@@ -186,6 +186,8 @@ def check(t, pane, zoom, left, right, band):
         _, px, py, pw, ph = place(t, "pane-status")
         t.check(not (x < px + pw / 2 < x + w and y < py + ph / 2 < y + h), "The band is outside the main area")
     for edge in ("l", "r"):
+        t.keys(edge)  # The cursor is there before the zoom: the camera cannot know where a program will move it.
+        time.sleep(.6)
         saved = calm(t)
         corner = under(t, t.find(f"terminal-surface-{pane}").bounds[:2])
         t.keys(edge)

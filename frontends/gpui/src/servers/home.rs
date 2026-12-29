@@ -31,7 +31,15 @@ const TAIL_EDGE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='15' heig
 /// RemoteManager._select_section: an unselected tab's text.
 const TAB_TEXT: u32 = 0xe4e4e7;
 
+// Schedule from the original clock so waiting for the next display tick
+// does not progressively slow the pulse.
+fn next_pulse(elapsed: std::time::Duration) -> std::time::Duration {
+    let period = std::time::Duration::from_nanos(66_666_667);
+    period - std::time::Duration::from_nanos((elapsed.as_nanos() % period.as_nanos()) as u64)
+}
+
 pub(in crate::servers) struct Home {
+    pulse_pending: std::cell::Cell<bool>,
     pub(in crate::servers) settings: graffitty_client_config::config::Resolved,
     pub(in crate::servers) settings_tab: bool,
     pub(in crate::servers) choosing_language: bool,
@@ -294,7 +302,7 @@ pub(crate) fn note_viewed(window: &Window, cx: &mut Context<Desktop>) {
             let front = cx.window_stack().and_then(|stack| stack.first().copied()) == Some(window);
             let Some(url) = desktop.remote_url.as_deref().filter(|_| front) else { return };
             if crate::sessions_panel::saved_servers().iter().any(|saved| saved.url == url) {
-                update_recent_servers(url, true);
+                update_recent_servers(url, true, cx);
             }
         });
     })
@@ -371,6 +379,7 @@ impl Chooser {
             session_actions: BTreeMap::new(),
             passwords: BTreeMap::new(),
             menu: None,
+            card_focus: None, card_followed: Default::default(), menu_focus: None,
             more: Vec::new(),
             editor: None,
             removing: None,
@@ -392,6 +401,7 @@ impl Chooser {
             typed: None,
             worlds: None,
             home: Some(Home {
+                pulse_pending: Default::default(),
                 settings,
                 settings_tab: false,
                 choosing_language: false,
@@ -698,7 +708,7 @@ impl Chooser {
     /// the list, and becomes the one to reopen at launch.
     fn enter(&mut self, url: &str, target: WindowHandle<Desktop>, cx: &mut Context<Self>) {
         if self.saved.iter().any(|saved| saved == url) {
-            update_recent_servers(url, true);
+            update_recent_servers(url, true, cx);
         }
         if let Some(home) = self.home.as_mut() {
             // A workspace opened: the launch's restore is over.
@@ -740,8 +750,15 @@ impl Chooser {
             .filter(|progress| matches!(progress, crate::server_fonts::Progress::Loading(_)))
             .and_then(|progress| progress.status());
         let caption = loading.map_or_else(|| self.label("Connecting…", cx), |status| self.status_text(&status, cx));
-        static SPIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let turn = SPIN.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() % 2. / 2.;
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let spinner = super::restore_spinner::element();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let spinner = {
+            static SPIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let turn = SPIN.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() % 2. / 2.;
+            svg().path("loader-circle.svg").size(px(20.)).text_color(rgb(0xd8dde6))
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU)))
+        };
         Some(
             div().absolute().inset_0().flex().items_center().justify_center().child(
                 div()
@@ -754,13 +771,7 @@ impl Chooser {
                     .bg(rgba(BACKGROUND << 8 | 0xf0))
                     .border_1()
                     .border_color(rgb(0x384151))
-                    .child(
-                        svg()
-                            .path("loader-circle.svg")
-                            .size(px(20.))
-                            .text_color(rgb(0xd8dde6))
-                            .with_transformation(gpui::Transformation::rotate(gpui::radians(turn * std::f32::consts::TAU))),
-                    )
+                    .child(spinner)
                     .child(caption),
             ),
         )
@@ -799,7 +810,7 @@ impl Chooser {
         }
         Self::close_home_workspaces(&url, None, cx);
         // Explicit Disconnect: the launch no longer reopens this server.
-        update_recent_servers(&url, false);
+        update_recent_servers(&url, false, cx);
         if let Some(home) = self.home.as_mut() {
             home.cancel_start(Some(&url));
         }
@@ -1007,29 +1018,73 @@ impl Chooser {
     fn touch_start(&self, home: &Home, safe: &gpui::Edges<Pixels>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let target = self.start_target(home, cx);
         let available = target.is_some();
-        let width = f32::from(safe_viewport_size(window.viewport_size(), safe).width);
+        // Centered in the room beside the camera, if there is one.
+        let width = f32::from(safe_viewport_size(window.viewport_size(), safe).width - window.insets().camera);
         let logo_width = if available && width < 480. { 96. } else { 144. };
         // ServerStart.accessibility_name.
         let name = if available { format!("Graffitty · {}", self.label("Touch to start", cx)) } else { "Graffitty".into() };
         if target.is_none() && self.start_pending(cx) {
             window.request_animation_frame();
         }
-        let mut row = div()
+        // Only the padded logo and bubble accept taps. Their enclosing row
+        // spans the safe area, including empty space on either side.
+        let start = |ui: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            // Chosen at the tap, not from the frame drawn before it.
+            let Some((url, target, kind)) = ui.home.as_ref().and_then(|home| ui.start_target(home, cx)) else { return };
+            if let Some(home) = ui.home.as_mut() {
+                home.cancel_start(None);
+            }
+            // RemoteManager._start_empty_when_ready: an empty server
+            // opens once its first session is laid out.
+            if kind == StartCandidate::Empty {
+                if let Some(home) = ui.home.as_mut() {
+                    home.start = Some(Start::explicit(url));
+                }
+                ui.watch_start(window, cx);
+                return;
+            }
+            ui.enter(&url, target, cx);
+        };
+        let logo_button = div()
             .id("home-start")
             .role(if available { Role::Button } else { Role::Image })
-            .aria_label(name)
+            .aria_label(name.clone())
+            .p(px(6.))
+            .rounded(px(8.))
+            .when(available, |d| d.cursor_pointer()
+                .hover(|s| s.bg(rgba(0xffffff18))).active(|s| s.bg(rgba(0xffffff30)))
+                .on_click(cx.listener(start)))
+            .child(logo().w(px(logo_width)).h(px(logo_width * 58. / 144.)).object_fit(ObjectFit::Contain));
+        let mut row = div()
+            .id("home-header")
+            .pr(window.insets().camera)
             .h(px(88.))
             .flex_none()
             .relative()
             .flex()
             .items_center()
             .justify_center()
-            .child(logo().w(px(logo_width)).h(px(logo_width * 58. / 144.)).object_fit(ObjectFit::Contain));
+            .child(logo_button);
         if target.is_some() {
-            window.request_animation_frame();
-            // ServerStart._update_pulse: alpha 1 → 0.2 → 1 over 2.8 s, sine.
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-            let phase = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32() % 2.8 / 2.8;
+            let elapsed = START.get_or_init(std::time::Instant::now).elapsed();
+            // Sample the original sine on a 15 Hz clock. Other repaints can
+            // still sample it between ticks without starting another timer.
+            if window.is_visible() && !home.pulse_pending.replace(true) {
+                cx.spawn_in(window, async move |chooser, cx| {
+                    cx.background_executor().timer(next_pulse(elapsed)).await;
+                    let _ = chooser.update_in(cx, |ui, window, cx| {
+                        if let Some(home) = &ui.home {
+                            home.pulse_pending.set(false);
+                            if window.is_visible() {
+                                cx.notify();
+                            }
+                        }
+                    });
+                }).detach();
+            }
+            // ServerStart._update_pulse: alpha 1 → 0.2 → 1 over 2.8 s, sine.
+            let phase = elapsed.as_secs_f32() % 2.8 / 2.8;
             let alpha = 0.6 + 0.4 * (phase * std::f32::consts::TAU).cos();
             let left = (width + logo_width) / 2. + 16.;
             let bubble_width = (width - left - 8.).clamp(48., 200.);
@@ -1037,13 +1092,21 @@ impl Chooser {
                 .child(
                     div()
                         .absolute()
-                        .left(px(left))
+                        .left(px(left - 8.))
                         .top_0()
                         .bottom_0()
                         .flex()
                         .items_center()
                         .child(
                             div()
+                                .id("home-start-bubble")
+                                .role(Role::Button)
+                                .aria_label(name)
+                                .p(px(8.))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .active(|s| s.opacity(0.75))
+                                .on_click(cx.listener(start))
                                 .relative()
                                 .child(
                                     div()
@@ -1074,7 +1137,7 @@ impl Chooser {
                                 .child(
                                     div()
                                         .absolute()
-                                        .left(px(-13.))
+                                        .left(px(-5.))
                                         .top(relative(0.5))
                                         .mt(px(-9.))
                                         .w(px(15.))
@@ -1083,25 +1146,7 @@ impl Chooser {
                                         .child(svg().path(TAIL_EDGE).absolute().size_full().text_color(rgb(0x58697d))),
                                 ),
                         ),
-                )
-                .cursor_pointer()
-                .on_click(cx.listener(|ui, _, window, cx| {
-                    // Chosen at the tap, not from the frame drawn before it.
-                    let Some((url, target, kind)) = ui.home.as_ref().and_then(|home| ui.start_target(home, cx)) else { return };
-                    if let Some(home) = ui.home.as_mut() {
-                        home.cancel_start(None);
-                    }
-                    // RemoteManager._start_empty_when_ready: an empty server
-                    // opens once its first session is laid out.
-                    if kind == StartCandidate::Empty {
-                        if let Some(home) = ui.home.as_mut() {
-                            home.start = Some(Start::explicit(url));
-                        }
-                        ui.watch_start(window, cx);
-                        return;
-                    }
-                    ui.enter(&url, target, cx);
-                }));
+                );
         }
         row
     }
@@ -1233,7 +1278,10 @@ impl Chooser {
         }
         home.font_refresh.update(status.downloading, cx);
         let disabled = status.files == 0 || status.downloading;
-        let mut clear = page_button("home-font-cache", self.label("Clear font cache", cx), false, disabled);
+        let hint = self.label("Remove downloaded fonts. Installed and bundled fonts are kept.", cx);
+        let title = self.label("Clear font cache", cx);
+        let mut clear = page_button("home-font-cache", title.clone(), false, disabled)
+            .aria_label(format!("{title}. {hint}"));
         if !disabled {
             clear = clear.on_click(cx.listener(|ui, _, _, cx| {
                 let note = match crate::server_fonts::clear(cx) {
@@ -1251,6 +1299,7 @@ impl Chooser {
         section
             .child(div().flex().flex_col().child(line).children(home.font_note.clone()))
             .child(clear)
+            .child(div().w_full().whitespace_normal().text_size(px(14.)).child(hint))
     }
 
     /// AboutDialog.present: the narrow, scrolling selectable build report;
@@ -1413,7 +1462,7 @@ impl Chooser {
             .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
                 if let Some(home) = ui.home.as_mut() {
                     home.about_menu = None;
-                    home.about_selectable.press(&down, index_down(e.position), e.click_count);
+                    home.about_selectable.mouse_press(&down, index_down(e.position), e);
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1453,6 +1502,11 @@ impl Chooser {
             .child(contacts)
             .when(handles.is_some(), |d| d.pb(px(crate::touch_selection::TARGET)))
             .children(handles);
+        #[cfg(target_os = "android")]
+        let report_body = {
+            let _ = report_body;
+            crate::selectable::android::reader("home-about", report.to_owned(), false)
+        };
         let copy_report = report.to_owned();
         crate::rename::chrome::backdrop()
             .occlude()
@@ -1484,10 +1538,17 @@ impl Chooser {
                         crate::rename::chrome::actions()
                             .child(crate::rename::chrome::button_scaled("home-about-copy", self.label("Copy", cx), true, false, scale).on_click(cx.listener(
                                 move |ui, _, _, cx| {
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        let _ = (ui, cx);
+                                        crate::selectable::android::action("home-about", true, &copy_report);
+                                    }
+                                    #[cfg(not(target_os = "android"))]
                                     let copied = ui
                                         .home
                                         .as_ref()
                                         .map_or_else(|| copy_report.clone(), |h| h.about_selectable.copy_text(&copy_report));
+                                    #[cfg(not(target_os = "android"))]
                                     cx.write_to_clipboard(ClipboardItem::new_string(copied));
                                 },
                             )))
@@ -1520,14 +1581,19 @@ impl Chooser {
         if let Some(home) = self.home.as_mut().filter(|h| h.about.is_some()) {
             if command && k.key == "c" {
                 if let Some(report) = &home.about {
-                    let copied = home.about_selectable.copy_text(report);
-                    cx.write_to_clipboard(ClipboardItem::new_string(copied));
+                    #[cfg(target_os = "android")]
+                    crate::selectable::android::action("home-about", true, report);
+                    #[cfg(not(target_os = "android"))]
+                    cx.write_to_clipboard(ClipboardItem::new_string(home.about_selectable.copy_text(report)));
                 }
                 cx.stop_propagation();
                 return true;
             }
             if command && k.key == "a" {
                 if let Some(report) = &home.about {
+                    #[cfg(target_os = "android")]
+                    crate::selectable::android::action("home-about", false, report);
+                    #[cfg(not(target_os = "android"))]
                     home.about_selectable.select_all(report);
                 }
                 cx.stop_propagation();
@@ -1614,7 +1680,7 @@ fn about_dismiss_key(key: &str, action: graffitty_client_core::input::KeyAction)
 
 #[cfg(test)]
 mod tests {
-    use super::{ABOUT_DIALOG_TRACE, ABOUT_PAGE_TRACE, AboutDismissKey, AboutTrace, Start, about_dismiss_key, activation_ends_cover, close_about_state, drop_launch_server};
+    use super::{ABOUT_DIALOG_TRACE, ABOUT_PAGE_TRACE, AboutDismissKey, AboutTrace, Start, about_dismiss_key, activation_ends_cover, close_about_state, drop_launch_server, next_pulse};
     use gpui::{Point, point, px};
     use graffitty_client_core::input::KeyAction;
 
@@ -1679,6 +1745,16 @@ mod tests {
         let page_closed = at("drop(page_trace);");
         assert!(opened < dialog && dialog < built && built < closed && closed < page_closed);
         assert_eq!(body.matches("about_dialog(").count(), 1);
+    }
+
+    #[test]
+    fn pulse_deadlines_stay_aligned_after_a_late_frame() {
+        use std::time::Duration;
+        let tick = next_pulse(Duration::ZERO);
+        assert_eq!(tick.as_millis(), 66);
+        let late = Duration::from_millis(17);
+        assert_eq!(next_pulse(tick * 3 + late), tick - late);
+        assert_eq!(next_pulse(tick * 4), tick);
     }
 
     #[test]

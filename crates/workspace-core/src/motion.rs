@@ -2,55 +2,58 @@
 const STEP: f32 = 0.020;
 const REMAINING: f32 = 0.75;
 
-/// A dock slide takes this long for a long edge travel (a full sidebar)...
-const SLIDE_SECONDS: f32 = 0.200;
-/// ...and a short one (a fold to the rail) less: this plus [`SLIDE_PER_PX`].
-const SLIDE_BASE: f32 = 0.120;
-const SLIDE_PER_PX: f32 = 0.0004;
-
-/// Dock reservations in the client’s four-edge order, showing or hiding.
-///
-/// Eases in and out (cubic smoothstep) over at most [`SLIDE_SECONDS`]. Every
-/// edge moves by the same fraction, so they leave and arrive together, and
-/// the fastest step is 1.5× the average. Hiding used to double its step every frame (1, 2, 4…
-/// 128 px) and showing to start with a quarter of the travel (117 px in one
-/// 30 fps frame).
+/// Each edge follows its own linear segments, 20 ms apart. Shrinking the
+/// total reservation (including a fold) doubles the travel each step.
+/// Showing advances a quarter of the remaining distance, rounded down.
 pub struct DockSlide {
-    start: [f32; 4],
-    target: [f32; 4],
-    seconds: f32,
+    frames: Vec<[f32; 4]>,
 }
 
 impl DockSlide {
-    pub fn new(start: [f32; 4], target: [f32; 4]) -> Self {
-        let travel = (0..4)
-            .map(|i| (target[i] - start[i]).abs())
-            .fold(0.0_f32, f32::max);
-        // Malformed or out-of-range geometry lands at once.
-        let finite = start.iter().chain(&target).all(|v| v.is_finite());
-        let seconds = if finite && travel.is_finite() && travel > 0.0 {
-            (SLIDE_BASE + travel * SLIDE_PER_PX).min(SLIDE_SECONDS)
-        } else {
-            0.0
-        };
-        Self {
-            start,
-            target,
-            seconds,
+    pub fn new(mut start: [f32; 4], target: [f32; 4]) -> Self {
+        let mut frames = vec![start];
+        let change: [f32; 4] = std::array::from_fn(|i| target[i] - start[i]);
+        if !change.iter().all(|v| v.is_finite()) {
+            return Self { frames: vec![target] };
         }
+        let hiding = change.map(f64::from).iter().sum::<f64>() < 0.;
+        let mut outward = 1.;
+        while start != target {
+            let next = std::array::from_fn(|i| {
+                let delta = target[i] - start[i];
+                let distance = delta.abs();
+                let step = if hiding {
+                    outward
+                } else if distance <= 3. {
+                    distance
+                } else {
+                    (distance / 4.).floor().max(1.)
+                };
+                if distance <= step { target[i] } else { start[i] + step.copysign(delta) }
+            });
+            // A pixel can be smaller than the precision of an extreme inset.
+            if next == start {
+                return Self { frames: vec![target] };
+            }
+            frames.push(next);
+            start = next;
+            outward *= 2.;
+        }
+        Self { frames }
     }
 
     pub fn sample(&self, seconds: f32) -> [f32; 4] {
-        if self.finished(seconds) {
-            return self.target;
+        let at = seconds.max(0.) / STEP;
+        let i = at as usize;
+        if i >= self.frames.len() - 1 {
+            return *self.frames.last().unwrap();
         }
-        let t = (seconds / self.seconds).clamp(0.0, 1.0);
-        let eased = t * t * (3.0 - 2.0 * t);
-        std::array::from_fn(|i| self.start[i] + (self.target[i] - self.start[i]) * eased)
+        let (a, b) = (self.frames[i], self.frames[i + 1]);
+        std::array::from_fn(|j| a[j] + (b[j] - a[j]) * at.fract())
     }
 
     pub fn finished(&self, seconds: f32) -> bool {
-        self.seconds <= 0.0 || seconds >= self.seconds
+        self.frames.len() == 1 || seconds >= (self.frames.len() - 1) as f32 * STEP
     }
 }
 
@@ -83,8 +86,7 @@ const SLIDE_PACE_FASTEST: f64 = 1.0 / 240.0;
 /// further.
 ///
 /// Steady frames (30 to 240 Hz) and a missed vsync sample exactly the wall
-/// time. At 120 Hz a 53 ms hitch advances 17 ms instead of 40 (a 37 px edge
-/// step instead of 90 on a full sidebar); at 240 Hz a 15 ms frame advances
+/// time. At 120 Hz a 53 ms hitch advances 17 ms instead of 40; at 240 Hz a 15 ms frame advances
 /// 9.3 ms, not 15. At 30 Hz and below the cap stays 40 ms.
 /// Wall times are seconds from any monotonic origin.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -438,7 +440,7 @@ mod tests {
                     let after = project(*frames.last().unwrap());
                     corners.push(before);
                     let first = corners.len();
-                    for frame in 0..=12 {
+                    for frame in 0..=24 {
                         corners.push(project(frames[1 + (frame * 1000 + 30) / 60]));
                     }
                     assert!(step(&before, &corners[first]) <= 0.25, "slide start {a:?} at {scale}");
@@ -589,79 +591,22 @@ mod tests {
         assert!(DockSlide::new(wide, wide).finished(0.));
     }
 
-    /// The largest edge step between frames `hz` apart, and when it ends.
-    fn largest_step(path: &DockSlide, hz: f32) -> (f32, f32) {
-        let mut largest = (0.0_f32, 0.0);
-        let mut frame = 1;
-        loop {
-            let (a, b) = ((frame - 1) as f32 / hz, frame as f32 / hz);
-            let step = (0..4)
-                .map(|i| (path.sample(b)[i] - path.sample(a)[i]).abs())
-                .fold(0.0_f32, f32::max);
-            if step > largest.0 {
-                largest = (step, b);
-            }
-            if path.finished(a) {
-                return largest;
-            }
-            frame += 1;
-        }
-    }
-
     #[test]
-    fn showing_and_hiding_ease_in_and_out_with_bounded_frame_steps() {
+    fn dock_edges_follow_independent_twenty_ms_keyframes() {
         let docks = [308., 48., 0., 36.];
-        for (start, target) in [(docks, [0.; 4]), ([0.; 4], docks)] {
-            let path = DockSlide::new(start, target);
-            assert!(
-                !path.finished(0.199) && path.finished(0.200),
-                "a full sidebar takes 200 ms"
-            );
-            assert_eq!(path.sample(0.), start);
-            assert_eq!(path.sample(0.200), target);
-            // 1.5× the average speed at most: 308 px in 200 ms is 1.54 px/ms.
-            for (hz, bound) in [(30., 77.1), (60., 38.6), (120., 19.3)] {
-                let (step, _) = largest_step(&path, hz);
-                assert!(step <= bound, "{start:?}: {step} px per frame at {hz} Hz");
-            }
-            // Gentle at both ends: the first and last 60 Hz frames move less
-            // than a quarter of the largest one.
-            let (peak, _) = largest_step(&path, 60.);
-            let first = (path.sample(1. / 60.)[0] - start[0]).abs();
-            let last = (target[0] - path.sample(0.2 - 1. / 60.)[0]).abs();
-            assert!(
-                first < peak / 4. && last < peak / 4.,
-                "{first} {last} {peak}"
-            );
-            // Every edge moves by the same fraction: they leave and land
-            // together, and never turn back.
-            for ms in 0..=200 {
-                let (now, later) = (
-                    path.sample(ms as f32 / 1000.),
-                    path.sample((ms + 1) as f32 / 1000.),
-                );
-                let fraction = (now[0] - start[0]) / (target[0] - start[0]);
-                for i in [1, 3] {
-                    assert!(((now[i] - start[i]) / (target[i] - start[i]) - fraction).abs() < 1e-5);
-                }
-                assert!(
-                    (0..4).all(|i| (later[i] - now[i]) * (target[i] - start[i]) >= 0.),
-                    "monotonic"
-                );
-            }
+        let hide = DockSlide::new(docks, [0.; 4]);
+        assert_eq!(hide.sample(0.01), [307.5, 47.5, 0., 35.5]);
+        assert_eq!(hide.sample(0.12), [245., 0., 0., 0.]);
+        assert!(!hide.finished(0.179) && hide.finished(0.180));
+        let show = DockSlide::new([0.; 4], docks);
+        assert_eq!(show.sample(0.02), [77., 12., 0., 9.]);
+        for (i, x) in [0.,77.,134.,177.,209.,233.,251.,265.,275.,283.,289.,293.,296.,299.,301.,302.,303.,304.,305.,308.].into_iter().enumerate() {
+            assert!((show.sample(i as f32 * STEP)[0] - x).abs() < 0.001);
         }
-        // Opening mirrors closing over the same travel.
-        let (open, close) = (
-            DockSlide::new([0.; 4], docks),
-            DockSlide::new(docks, [0.; 4]),
-        );
-        for ms in 0..=220 {
-            let s = ms as f32 / 1000.;
-            assert!((open.sample(s)[0] - (docks[0] - close.sample(s)[0])).abs() < 1e-3);
-        }
-        // A short fold (to a rail) is quicker; malformed geometry lands at once.
-        let fold = DockSlide::new([228., 0., 0., 36.], [60., 0., 0., 36.]);
-        assert!(fold.finished(0.188) && !fold.finished(0.186));
+        assert!(!show.finished(0.379) && show.finished(0.380));
+        let fold = DockSlide::new([228., 0., 0., 36.], [60., 6., 0., 36.]);
+        assert_eq!(fold.sample(0.04), [225., 3., 0., 36.]);
+        assert!(fold.finished(0.160) && !fold.finished(0.159));
         let broken = DockSlide::new([f32::NAN, 0., 0., 0.], [0.; 4]);
         assert!(broken.finished(-1.) && broken.finished(0.));
         assert_eq!(broken.sample(-1.), [0.; 4]);
@@ -698,17 +643,10 @@ mod tests {
         let late = 1. / 60. + 0.061;
         assert!((clock.tick(late) - (late - 0.021) as f32).abs() < 1e-6);
         assert!((clock.tick(late + 1. / 60.) - (late + 1. / 60. - 0.021) as f32).abs() < 1e-6);
-        // The largest edge step a hitch makes on a full sidebar: 40 ms of the
-        // steepest part, not 61.
         let path = DockSlide::new([308., 48., 0., 36.], [0.; 4]);
         let mut clock = SlideClock::new(0.);
-        let mut previous = path.sample(clock.tick(0.07));
-        let next = path.sample(clock.tick(0.131));
-        assert!(
-            previous[0] - next[0] <= 2.31 * 40. + 0.5,
-            "{}",
-            previous[0] - next[0]
-        );
+        assert_eq!(path.sample(clock.tick(0.07))[0], 305.);
+        assert_eq!(path.sample(clock.tick(0.131))[0], 293.);
         // Sustained 15 fps, then a 500 ms stall: never more than 120 ms behind,
         // and time never runs backwards.
         let mut clock = SlideClock::new(0.);
@@ -723,7 +661,7 @@ mod tests {
             );
             last = elapsed;
         }
-        previous = path.sample(last);
+        let previous = path.sample(last);
         assert_eq!(previous, [0.; 4], "a stalled slide still lands");
     }
 
@@ -737,8 +675,8 @@ mod tests {
     #[test]
     fn a_hitch_at_120_hz_advances_twice_the_recent_frame_time() {
         let path = DockSlide::new([308., 48., 0., 36.], [0.; 4]);
-        // A 40 ms cap moved the full sidebar's edge 90 px in that frame.
-        assert!(path.sample(0.0712)[0] - path.sample(0.1112)[0] > 90.);
+        // A 40 ms cap would cross two doubling steps.
+        assert!(path.sample(0.0712)[0] - path.sample(0.1112)[0] > 35.);
         let mut clock = SlideClock::new(0.);
         let mut edge = path.sample(0.)[0];
         let mut worst = 0_f32;
@@ -766,7 +704,7 @@ mod tests {
             worst = worst.max(edge - next);
             edge = next;
         }
-        assert!(worst <= 38.4, "largest edge step {worst} px");
+        assert!(worst <= 128. * 0.0096 / STEP + 0.001, "largest edge step {worst} px");
     }
 
     #[test]
@@ -921,10 +859,11 @@ mod tests {
         // 0.25 px of drift, is a jump.
         let (spike, drift) = (2.5_f32, 0.25_f32);
         let path = DockSlide::new([0.; 4], [48., 0., 0., 36.]);
-        // The 60 Hz floor let the late frame through: 5.73 px between 1.85
-        // and 1.53, the failure.
-        let late = path.sample(0.11358)[0] - path.sample(0.09827)[0];
-        assert!(late > spike * 1.85 + drift, "{late}");
+        // Without the cap the 15 ms gap spikes above both neighbours.
+        let edge = |ms: f32| path.sample(ms / 1000.)[0];
+        let late = edge(113.58) - edge(98.27);
+        let neighbour = (edge(98.27) - edge(94.08)).max(edge(118.97) - edge(113.58));
+        assert!(late > spike * neighbour + drift, "{late}");
         let mut clock = SlideClock::new(0.);
         let mut edges = vec![path.sample(0.)[0]];
         let mut before = 0.;

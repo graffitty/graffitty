@@ -1,0 +1,6 @@
+name = "ssh-from-sessions"
+instructions = "ssh-from-sessions.md"
+goal = "Sessions connects directly over SSH and opens Servers only when a prompt requires input."
+verify = "state"
+tool_budget = 60
+turn_timeout_seconds = 240

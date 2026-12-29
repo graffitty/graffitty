@@ -295,6 +295,7 @@ enum EditTarget {
 }
 
 pub(crate) struct Editor {
+    placement: chrome::DialogPlacement,
     target: EditTarget,
     /// The world active when this dialog opened, so world-scoped settings
     /// dialogs reject stale edits after a world switch.
@@ -308,6 +309,7 @@ pub(crate) struct Editor {
     renaming: Option<u64>,
     /// SessionNameEdit: the Sessions panel row it edits in place.
     row: Option<String>,
+    peer: Option<sessions_panel::RowPeer>,
     /// The open colour picker (ColorPickerButton's popup).
     color: Option<color_picker::Picker>,
 }
@@ -590,7 +592,7 @@ impl Desktop {
     /// session, or keeps the name and says it could not.
     pub(super) fn session_rename_reply(&mut self, id: u64, failed: bool) -> bool {
         let Some(field) = &mut self.editor else { return false };
-        if field.renaming != Some(id) { return false }
+        if field.peer.is_some() || field.renaming != Some(id) { return false }
         field.renaming = None;
         if failed {
             field.message = Some("Could not rename session");
@@ -651,12 +653,14 @@ impl Desktop {
         input.swap(text);
         self.lists.get("editor-panel", false).rest_at_start();
         self.editor = Some(Editor {
+            placement: Default::default(),
             world: self.world,
             bindings: matches!(target, EditTarget::ScrollSpeed).then(|| mouse_bindings::Draft::new(self.mouse_bindings.clone())),
             target,
             message: None,
             renaming: None,
             row: None,
+            peer: None,
             input,
             color: None,
         });
@@ -989,7 +993,18 @@ impl Desktop {
         let (owner, method, params) = match target {
             WorkspaceTarget::Session(id) => {
                 if field.renaming.is_none() {
-                    if self.messages.server_lost() {
+                    if let Some(peer) = &field.peer {
+                        let request = json!({"type":"session_rename","name":format!("${id}"),"new_name":field.text});
+                        if let Some(ticket) = peer.request(request, cx, |ui, target, ok| {
+                            let Some(field) = ui.editor.as_mut().filter(|f| target.same_menu(f.peer.as_ref()) && f.renaming.is_some()) else { return };
+                            field.renaming = None;
+                            if ok { ui.dismiss_editor(); } else { field.message = Some("Could not rename session"); }
+                        }) {
+                            field.renaming = Some(ticket);
+                        } else {
+                            field.message = Some("Server is not connected");
+                        }
+                    } else if self.messages.server_lost() {
                         field.message = Some("Server is not connected");
                     } else {
                         let ticket = self.connection.client.request_async(
@@ -1168,7 +1183,7 @@ impl Desktop {
         match target {
             // SessionContextMenu: Rename, then the destructive Kill.
             WorkspaceTarget::Session(_) => {
-                let available = !self.messages.server_lost();
+                let available = self.menu_peer(cx).map_or_else(|| !self.messages.server_lost(), |peer| peer.available(cx));
                 items.extend([
                     Some(Item::new(self.label("Rename Session…"), None).disabled(!available)),
                     None,
@@ -1248,7 +1263,10 @@ impl Desktop {
                 None => None,
             };
             match target {
-                WorkspaceTarget::Session(id) if action == Some(CloseSession) => ui.prompt_close_session_row(id),
+                WorkspaceTarget::Session(id) if action == Some(CloseSession) => {
+                    ui.prompt_close_session_row(id, ui.menu_peer(cx));
+                    ui.clear_row_menu(cx);
+                }
                 WorkspaceTarget::Session(_) => ui.rename_from_menu(target, cx),
                 WorkspaceTarget::Tab(tab) => match action {
                     // TerminalTabBar → request_close_tab: asks only when
@@ -1426,12 +1444,34 @@ impl Desktop {
         } else {
             1.
         };
+        let movable = !self.touch.enabled && !titled;
+        let offset = if movable { field.placement.bounded(window.viewport_size()) } else { Point::default() };
+        let measured = field.placement.measured.clone();
         chrome::backdrop()
             .occlude()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(panel) = children.last() { measured.set(panel.size); }
+            })
+            .when(movable, |d| d
+                .on_mouse_move(cx.listener(|ui, e: &MouseMoveEvent, win, cx| {
+                    let Some(editor) = ui.editor.as_mut() else { return };
+                    let Some(grab) = editor.placement.grab else { return };
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        editor.placement.grab = None;
+                        return;
+                    }
+                    editor.placement.offset = e.position - grab;
+                    editor.placement.offset = editor.placement.bounded(win.viewport_size());
+                    cx.notify();
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|ui, _, _, _| {
+                    if let Some(editor) = ui.editor.as_mut() { editor.placement.grab = None; }
+                })))
             .children(self.color_picker_popup(window, cx))
             .when(!matches!(&field.target, EditTarget::Form(form) if matches!(form.purpose, settings_form::Purpose::Appearance)), |d| d.bg(rgba(0x00000060)))
             .child(
                 chrome::panel_scaled(scale)
+                    .relative().left(offset.x).top(offset.y)
                     .w(px(preferred_w * scale))
                     .max_w_full()
                     .max_h_full()
@@ -1449,7 +1489,14 @@ impl Desktop {
                         EditTarget::Title(WorkspaceTarget::Session(_)) => "Rename Session",
                         EditTarget::Title(WorkspaceTarget::Tab(_)) => "Rename Tab",
                         EditTarget::Title(WorkspaceTarget::Pane(_)) => "Rename Pane",
-                    })))
+                    })).id("editor-title").when(movable, |title| title
+                        .cursor(CursorStyle::OpenHand)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                            if let Some(editor) = ui.editor.as_mut() {
+                                editor.placement.grab = Some(e.position - offset);
+                                cx.stop_propagation();
+                            }
+                        }))))
                     .when(!titled, |panel| panel.children(message_label.clone()))
                     // Keep the title, validation message and actions visible
                     // while the user scrolls a long settings form.
@@ -1725,6 +1772,7 @@ mod selection_preferences_tests {
     #[test]
     fn default_word_boundaries_make_the_field_read_only() {
         let mut editor = Editor {
+            placement: Default::default(),
             world: crate::framing::World::default(),
             target: EditTarget::Selection { policy: crate::selection::POLICIES[0].0, default_boundaries: true, editing_bypass: false, other: String::new() },
             bindings: None,
@@ -1732,6 +1780,7 @@ mod selection_preferences_tests {
             input: Default::default(),
             renaming: None,
             row: None,
+            peer: None,
             color: None,
         };
         editor.insert("x");
@@ -2009,6 +2058,7 @@ mod editor_key_guard_tests {
 
     fn editor_with(target: EditTarget, renaming: Option<u64>) -> Editor {
         Editor {
+            placement: Default::default(),
             target,
             world: crate::framing::World::default(),
             bindings: None,
@@ -2016,6 +2066,7 @@ mod editor_key_guard_tests {
             input: Default::default(),
             renaming,
             row: None,
+            peer: None,
             color: None,
         }
     }

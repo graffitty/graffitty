@@ -1551,3 +1551,28 @@ mod form_tests {
         assert!(image_allowed(incoming_epoch, incoming_epoch, true, 2, None));
     }
 }
+
+/// Offset of the app content below the system bars, in logical points.
+pub fn content_origin() -> gpui::Point<gpui::Pixels> {
+    screen::content_origin()
+}
+
+/// Place the restore indicator in surface pixels. Size zero retires its owner.
+pub fn restore_spinner(owner: i64, [x, y, size]: [i32; 3]) {
+    if let Err(error) = with_activity(|env, activity| {
+        env.call_method(activity, "restoreSpinner", "(JIII)V", &[
+            jni::objects::JValue::Long(owner),
+            jni::objects::JValue::Int(x),
+            jni::objects::JValue::Int(y),
+            jni::objects::JValue::Int(size),
+        ])?;
+        Ok(())
+    }) {
+        log::error!("Could not update the restore spinner: {error}");
+    }
+}
+
+/// Update a non-editable reader on Android's UI thread.
+pub fn selectable_reader(data: &str) {
+    call_activity_string("selectableReader", data);
+}

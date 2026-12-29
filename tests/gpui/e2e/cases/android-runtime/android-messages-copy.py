@@ -1,16 +1,33 @@
 """Hold a message, Select All and Copy it; do the same in the log; then dismiss both.
 
-GPUI draws its own Copy / Select All menu and its own log viewer, in place of Android's.
+Android draws the text and selection toolbar. The app owns the dialog.
 Not covered: translated titles, and the shared spec's focus error on a footer button, which GPUI
 does not have."""
 import runpy
+import re
+import xml.etree.ElementTree as xml
+from phone import adb, shell
 from pathlib import Path
 
 from _touch import clipboard, released
 
 SHARED = runpy.run_path(str(Path(__file__).parents[1] / "android-simulated/messages-copy.py"))
 SETUP = {"client": SHARED["SETUP"]["client"]}
-COPY, SELECT_ALL = "text-menu-0", "text-menu-1"
+
+
+def toolbar():
+    """Android's floating action mode is a separate system window."""
+    path = "/data/local/tmp/reader-toolbar.xml"
+    shell("uiautomator", "dump", "--windows", path, timeout=30)
+    buttons = {}
+    for node in xml.fromstring(adb("exec-out", "cat", path)).iter("node"):
+        label = (node.get("text") or node.get("content-desc") or "").casefold()
+        if label in ("copy", "select all", "복사", "모두 선택", "전체 선택"):
+            x, y, r, b = map(int, re.findall(r"-?\d+", node.get("bounds")))
+            if r > x and b > y:
+                action = "copy" if label in ("copy", "복사") else "all"
+                buttons[action] = ((x+r)//2, (y+b)//2)
+    return buttons
 
 
 def copy_all(t, view, what):
@@ -18,12 +35,15 @@ def copy_all(t, view, what):
     clipboard(t, "BEFORE")
     x, y, w, h = t.find(view).visible
     t.tap((x + 40, y + min(h / 2, 12)), hold=.8)
-    t.wait(lambda: t.has(COPY) and t.has(SELECT_ALL), f"Holding a word in {what} opens Copy and Select All")
+    actions = t.wait(lambda: (a if {"copy", "all"} <= (a := toolbar()).keys() else None),
+                     f"Holding a word in {what} opens Android Copy and Select All", 30)
+    t.check(not t.keyboard(), "Read-only selection keeps the keyboard closed")
     t.shot(f"{what.split()[-1]}-menu")
-    t.tap(SELECT_ALL)
-    t.wait(lambda: not t.has(SELECT_ALL), "Select All selects everything, so only Copy stays")
-    t.tap(COPY)
-    t.wait(lambda: clipboard(t) != "BEFORE" and not t.has(COPY), "Copy takes it and closes the menu")
+    shell("input", "tap", *actions["all"])
+    copy = t.wait(lambda: (a.get("copy") if "all" not in (a := toolbar()) else None),
+                  "Select All selects everything, so only Copy stays", 30)
+    shell("input", "tap", *copy)
+    t.wait(lambda: clipboard(t) != "BEFORE" and "copy" not in toolbar(), "Copy closes the toolbar", 30)
     return clipboard(t).strip()
 
 

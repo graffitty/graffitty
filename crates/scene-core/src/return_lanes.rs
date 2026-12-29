@@ -8,7 +8,8 @@
 //!
 //! Wires into one input also **arrive** at their own heights: one level with
 //! the socket, half of the others above it and half below. The wire that rises
-//! farthest out arrives highest, so they never cross on the way in.
+//! farthest out arrives highest, so they never cross on the way in. A single
+//! return wire arrives level, even beside a forward wire.
 //!
 //! - Bounded: at most [`LANE_TRIES`] offsets per run, each reading at most
 //!   [`PROBE_BUDGET`] bucket entries. A lane that hits the budget counts as
@@ -187,7 +188,8 @@ struct Fan {
     members: Vec<usize>,
     step: f32,
     /// Another wire already runs level with the socket: a forward wire into
-    /// it, or one leaving a neighbour's output right in front of it.
+    /// it, which a single return wire may join, or one leaving a neighbour's
+    /// output right in front of it.
     taken: bool,
 }
 
@@ -250,7 +252,8 @@ impl Arrivals {
             let gap = [at.checked_sub(1).map(|i| y - column[i]), column.get(at + 1).map(|next| next - y)]
                 .into_iter().flatten().fold(f32::INFINITY, f32::min);
             of.extend(members.iter().map(|&i| (i, index)));
-            let mut fan = Fan { members, step: 1., taken: forward.contains(&key) || faced(target) };
+            let taken = members.len() > 1 && forward.contains(&key) || faced(target);
+            let mut fan = Fan { members, step: 1., taken };
             let slots = fan.offset(0).abs().max(fan.offset(fan.members.len() - 1).abs());
             fan.step = ARRIVAL_STEP.min(ARRIVAL_SPREAD / slots.max(1.)).min(gap / (2. * slots + 1.));
             fan
@@ -712,6 +715,15 @@ mod tests {
         let mut arrivals: Vec<i8> = lanes.iter().flatten().map(|l| l.arrival).collect();
         arrivals.sort();
         assert_eq!(arrivals, [-12, 12, 24]);
+        // A single return wire is level, also beside a forward wire.
+        let wires = [returning(0, input), wire("forward", [0., 200.], input, 680.)];
+        let (lanes, _) = plan(&wires);
+        assert_eq!(lanes[0].unwrap().arrival, 0);
+        let end: Vec<_> = draw(&wires)[0].points.iter().rev().take_while(|p| p.x > 175.).map(|p| p.y).collect();
+        assert!(end.len() > 1 && end.iter().all(|y| (y - input[1]).abs() < 0.01), "{end:?}");
+        // In front of a neighbour's output it steps aside: both would read as one line.
+        let (lanes, _) = plan(&[returning(0, input), wire("facing", [160., 30.], [-700., 20.], 680.)]);
+        assert_ne!(lanes[0].unwrap().arrival, 0);
         // Two inputs 28 units apart: neither fan reaches into the other's half.
         let below = [200., 48.];
         let wires: Vec<_> = (0..3).map(|i| returning(i, input)).chain((3..6).map(|i| returning(i, below))).collect();

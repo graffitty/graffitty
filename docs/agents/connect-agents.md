@@ -63,5 +63,29 @@ To edit the wiring:
 - Drop it in empty space to disconnect.
 - Use **Undo / Redo** for graph edits. Undo does not restore cancelled messages.
 
+Click an exposed wire without modifiers to inspect it. Moving away during
+the press or starting another action cancels the click. Pane resize borders
+take priority over wire segments. Shift-drag inside a terminal selects text,
+even where a port overlaps the terminal.
+
+## Edit several wires at once
+
+Open **Overview**, zoom out below 95% of Main View, or open the graph panel.
+Hold the keys **before pressing** and drag across the wires. The red line shows
+your path. You can start over a terminal or a pane title.
+
+| Action | Right mouse button | Mac trackpad or left button |
+| --- | --- | --- |
+| Cut | Ctrl-drag or Alt-drag | Control-drag |
+| Pause or resume | Ctrl-Alt-drag | Control-Option-drag |
+| Insert reroute dots | Shift-drag | Control-Shift-drag |
+
+Press **Escape** before releasing to cancel. **Undo** reverses the whole stroke
+in one step. A Control-click without dragging still opens the menu on Mac.
+
+To move all wires from an output, **Ctrl-drag** or **Alt-drag** it with the
+left button to another output. On Mac, use Control or Option. To pan, drag
+with the right or middle button without holding a key.
+
 For more workflows, see [chat integrations](chat-integrations.md) and
 [desktop notifications](system-notification.md).

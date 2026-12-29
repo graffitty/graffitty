@@ -892,6 +892,10 @@ pub(crate) fn run(plan: Plan, handle: WindowHandle<Desktop>, cx: &mut App) {
         )
         .await;
 
+        let _ = handle.update(cx, |ui, _, cx| {
+            ui.launch_options.recording = false;
+            cx.notify();
+        });
         let manifest = json!({
             "version": SCHEMA_VERSION,
             "status": if outcome.is_ok() { "ok" } else { "error" },

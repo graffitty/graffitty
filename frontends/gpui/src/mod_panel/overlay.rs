@@ -1091,7 +1091,7 @@ impl Desktop {
         host.publish("agents", live.agents);
         host.publish(
             "agent_selection",
-            json!(self.pane.map(|p| format!("{}{SERVER_MARK}{}/{}", self.session_group(), self.workspace, pane_id::address(p)))),
+            json!(self.pane.map(|p| self.agent_row_id(p))),
         );
         host.publish("sessions", live.sessions);
         host.publish(
@@ -1102,6 +1102,8 @@ impl Desktop {
         host.publish("sessions_drop", live.drop_hint);
         host.publish("window", json!({"touch": self.touch.enabled, "platform": std::env::consts::OS, "active": live.active}));
         let streaming = self.subscribed.iter().any(|id| id.0 >= pane_id::CHROMIUM_BASE);
+        #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
+        let streaming = streaming && !crate::e2e::staged(self.remote_url.as_deref());
         let video = self.connection.client.video_transport(streaming).unwrap_or_else(|| json!({}));
         let session = self.sessions.as_array().into_iter().flatten().find(|s| s["id"] == self.workspace);
         host.publish(

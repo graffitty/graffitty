@@ -32,6 +32,9 @@ pub(crate) use diagram::Drag;
 #[derive(Default)]
 pub struct Editor {
     pub open: bool,
+    pub(crate) resize_regions: Vec<[f32; 4]>,
+    pub(crate) hit: Rc<std::cell::Cell<Option<gpui::HitboxId>>>,
+    pub(crate) input_tab: Option<u64>,
     inspector: bool,
     pub(super) wire_press: Option<(String, Point<Pixels>)>,
     pub(super) wire_menu: Option<(String, Point<Pixels>)>,

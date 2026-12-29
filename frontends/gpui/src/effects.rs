@@ -50,6 +50,14 @@ impl Desktop {
         }
     }
 
+    pub(super) fn sync_effect_profile(&mut self) {
+        // Mirror EffectProfiles.apply: `profile = "off"` holds every effect in the
+        // gate so weights ease out over `leave_duration` instead of snapping.
+        let profile_off = self.settings.settings.effects.as_ref().and_then(|e| e.profile.as_deref()) == Some("off");
+        let profile_expire = self.decorations.sync_profile_off_hold(profile_off);
+        self.expire_effect_triggers(profile_expire);
+    }
+
     /// refresh_app_context and EffectControl.advance, each frame: the focused
     /// pane's effect holds and `[[rules]]` reach the gate, and every effect's
     /// weight eases toward it.
@@ -62,11 +70,7 @@ impl Desktop {
         let holds = meta.map_or(&Value::Null, |m| &m["effect_holds"]);
         let expire = self.decorations.gate.update(self.settings.rules.as_deref().unwrap_or_default(), context, holds);
         self.expire_effect_triggers(expire);
-        // Mirror EffectProfiles.apply: `profile = "off"` holds every effect in the
-        // gate so weights ease out over `leave_duration` instead of snapping.
-        let profile_off = self.settings.settings.effects.as_ref().and_then(|e| e.profile.as_deref()) == Some("off");
-        let profile_expire = self.decorations.sync_profile_off_hold(profile_off);
-        self.expire_effect_triggers(profile_expire);
+        self.sync_effect_profile();
         let settings = &self.settings.settings;
         let behavior = settings.effects.as_ref().and_then(|e| e.behavior.as_ref());
         let enter = behavior.and_then(|b| b.enter_duration).unwrap_or(0.8) as f32;
@@ -720,10 +724,8 @@ impl TerminalFx {
     ) -> Paint {
         self.select(id);
         let now = Instant::now();
-        let dt = self
-            .last
-            .replace(now)
-            .map_or(0., |t| now.duration_since(t).as_secs_f32());
+        let previous = self.last.replace(now);
+        let dt = previous.map_or(0., |t| now.duration_since(t).as_secs_f32());
         let mut paint = Paint::default();
         {
             let emit_trail = self.allows(settings, "cursor_trail");
@@ -825,10 +827,14 @@ impl TerminalFx {
         }
         self.refresh_tints(now, frame);
         self.paint_fireworks(now, &mut paint);
-        self.burst
-            .retain(|p| p.start.elapsed().as_secs_f32() < p.life);
+        self.burst.retain_mut(|p| {
+            // Bound age as well as motion, even on the first draw after emission.
+            let from = previous.unwrap_or(p.start).max(p.start);
+            p.start += now.duration_since(from).saturating_sub(std::time::Duration::from_millis(250));
+            now.duration_since(p.start).as_secs_f32() < p.life
+        });
         for p in &mut self.burst {
-            let t = p.start.elapsed().as_secs_f32();
+            let t = now.duration_since(p.start).as_secs_f32();
             if p.preset == ParticlePreset::Glitter {
                 // Integrate velocity after drag, as in the 120 Hz Graffitty particle
                 // steps.
@@ -2150,6 +2156,17 @@ mod tests {
                     "{preset} emits visible dots before expiring"
                 );
             }
+            // A frame stall advances even a newly emitted particle by at most 250 ms.
+            let past = std::time::Instant::now() - Duration::from_secs(1);
+            fx.last = None;
+            for spark in &mut fx.burst {
+                spark.start = past;
+                spark.life = 0.5;
+            }
+            let stalled = fx.frame(1, &frame, cell, sheet, &cfg, 1.);
+            assert_eq!(stalled.particle_dots.len() + stalled.glitter.len(), 2048, "{preset}");
+            let now = fx.last.unwrap();
+            assert_eq!(now.duration_since(fx.burst[0].start), Duration::from_millis(250));
             for spark in &mut fx.burst {
                 if let Some(past) = spark.start.checked_sub(Duration::from_secs(2)) {
                     spark.start = past;

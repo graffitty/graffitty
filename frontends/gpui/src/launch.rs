@@ -207,9 +207,14 @@ pub(crate) enum PluginOverride {
 
 /// Startup CLI options parsed from `args` (`TerminalWorld._ready` and
 /// `SharedWorkspace._ready`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Launch {
+    pub backdrop: crate::backdrop::Backdrop,
+    pub recording: bool,
+    pub no_focus_skip: bool,
+    no_tabfx: bool,
+    render_scale: Option<f32>,
+    motion_render_scale: Option<f32>,
     /// `--no-fx`: disable decorative effects for this launch.
     pub no_fx: bool,
     /// `--plugin=<world>` / `--no-plugin`: startup world override.
@@ -217,12 +222,20 @@ pub(crate) struct Launch {
 }
 
 impl Launch {
-    /// Parse `--no-fx`, `--plugin=<world>`, and `--no-plugin` from `args`.
-    #[allow(dead_code)]
+    /// Parse the overrides for one window. Only finite scales are meaningful.
     pub(crate) fn parse(args: &[String]) -> Self {
-        let mut options = Self::default();
+        let mut options = Self { backdrop: crate::backdrop::parse(args), ..Self::default() };
+        let scale = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.25, 1.));
         for arg in args {
-            if arg == "--no-fx" {
+            if arg == "--no-tabfx" {
+                options.no_tabfx = true;
+            } else if arg == "--no-focus-skip" {
+                options.no_focus_skip = true;
+            } else if let Some(value) = arg.strip_prefix("--render-scale=") {
+                options.render_scale = scale(value).or(options.render_scale);
+            } else if let Some(value) = arg.strip_prefix("--motion-render-scale=") {
+                options.motion_render_scale = scale(value).or(options.motion_render_scale);
+            } else if arg == "--no-fx" {
                 options.no_fx = true;
             } else if let Some(world) = arg.strip_prefix("--plugin=") {
                 let expanded = expand_home(world).to_string_lossy().into_owned();
@@ -232,6 +245,15 @@ impl Launch {
             }
         }
         options
+    }
+
+    pub(super) fn tab_effect(&self, configured: crate::tab_transition::Mode) -> crate::tab_transition::Mode {
+        if self.no_tabfx { crate::tab_transition::Mode::None } else { configured }
+    }
+
+    pub(super) fn scales(&self, still: f32, motion: f32) -> (f32, f32) {
+        let still = self.render_scale.unwrap_or(still);
+        (still, self.motion_render_scale.unwrap_or(motion).min(still))
     }
 
     /// This window's settings: `base` with `--no-fx` and `--plugin=` /
@@ -577,8 +599,25 @@ mod tests {
     }
 
     #[test]
+    fn scenery_and_tab_overrides_belong_only_to_the_launching_window() {
+        use crate::tab_transition::Mode;
+        let first = Launch::parse(&strings(&["--render-scale=2", "--motion-render-scale=1", "--no-tabfx", "--no-focus-skip"]));
+        assert_eq!(first.scales(0.8, 0.5), (1., 1.));
+        assert_eq!(first.tab_effect(Mode::PushPull), Mode::None);
+        assert!(first.no_focus_skip && !first.no_fx);
+        let motion = Launch::parse(&strings(&["--motion-render-scale=1"]));
+        assert_eq!(motion.scales(0.8, 0.5), (0.8, 0.8));
+        let low = Launch::parse(&strings(&["--render-scale=0.5", "--motion-render-scale=-1", "--render-scale=NaN"]));
+        assert_eq!(low.scales(1., 1.), (0.5, 0.25));
+        let second = Launch::parse(&[]);
+        assert_eq!(second.scales(0.8, 0.5), (0.8, 0.5));
+        assert_eq!(second.tab_effect(Mode::PushPull), Mode::PushPull);
+        assert!(!second.no_focus_skip);
+    }
+
+    #[test]
     fn launch_flags_parse_no_fx_and_plugin_overrides() {
-        assert_eq!(Launch::parse(&[]), Launch { no_fx: false, plugin: None });
+        assert_eq!(Launch::parse(&[]), Launch::default());
         let parsed = Launch::parse(&strings(&["--no-fx", "--plugin=flat-3d"]));
         assert!(parsed.no_fx);
         assert_eq!(parsed.plugin, Some(PluginOverride::World("flat-3d".into())));

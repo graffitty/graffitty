@@ -35,6 +35,11 @@ impl SceneryMotion {
         moving
     }
 
+    /// When the host should restore full resolution if motion stops.
+    pub fn hold_until(&self) -> Option<f64> {
+        self.moved_at.map(|at| at + MOTION_HOLD_SECONDS)
+    }
+
     /// The hold alone keeps the motion scale. The host must draw again
     /// after the hold ends so the resting scale returns.
     pub fn holding(&self, now: f64) -> bool {

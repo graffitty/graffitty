@@ -109,8 +109,9 @@ For example, a later `[world] runtime_dirs` list replaces the earlier list.
 ## Notifications
 
 - **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Notifications Panel:** open notification history.
-- Hover a notification to pause dismissal.
-- Drag or swipe a notification to the right to dismiss it.
+- Hover a notification to pause dismissal. If resizing hides it, the timer restarts when it returns.
+- Drag or swipe a notification to the right to dismiss it. Clearing history fades out visible cards and drops waiting notices.
+- Changing the interface language also updates Graffitty notices in history. Page titles and error details stay as received.
 - History keeps the last 1,000 notices until cleared or the app exits.
 
 ## Desktop file locations

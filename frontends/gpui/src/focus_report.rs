@@ -19,7 +19,14 @@ impl Desktop {
             self.reported_focus = None;
             return;
         }
-        let now = self.pane.filter(|&id| active && !self.background_server && id < pane_id::CHROMIUM_BASE);
+        // A tab preview has no live DECSET state. Wait for the first scene
+        // before recording the gain, or the program can miss it permanently.
+        let now = self.pane.filter(|&id| {
+            active && !self.background_server && id < pane_id::CHROMIUM_BASE && self.mirrors.contains_key(&id)
+        });
+        if now.is_some() && now != self.reported_focus {
+            self.cursor_epoch = std::time::Instant::now();
+        }
         for (pane, bytes) in changes(std::mem::replace(&mut self.reported_focus, now), now) {
             let asked = self.mirrors.get(&pane)
                 .is_some_and(|m| !m.exited && m.vt.mode(Mode::FOCUS_EVENT).unwrap_or(false));

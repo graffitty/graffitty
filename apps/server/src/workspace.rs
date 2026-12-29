@@ -220,6 +220,13 @@ pub fn sync(server: &mut Server, name: &str) -> Result<(), Error> {
     reconcile(server, name, false)
 }
 pub fn reconcile(server: &mut Server, name: &str, background: bool) -> Result<(), Error> {
+    reconcile_membership(server, name, background)?;
+    sync_terminal_geometry(server, name)
+}
+
+/// A new pane must belong to the workspace before editing its layout. Do
+/// not resize any terminal to the temporary layout between those steps.
+pub(super) fn reconcile_membership(server: &mut Server, name: &str, background: bool) -> Result<(), Error> {
     let snapshot = server.workspace_state.snapshot(name);
     let live: Vec<_> = server
         .sessions
@@ -250,8 +257,7 @@ pub fn reconcile(server: &mut Server, name: &str, background: bool) -> Result<()
                 }),
         )
         .collect();
-    server.workspace_state.reconcile(name, &live, background)?;
-    sync_terminal_geometry(server, name)
+    server.workspace_state.reconcile(name, &live, background)
 }
 
 /// A Chromium opened from a terminal outside the Main View (floating, stashed,
@@ -283,6 +289,10 @@ fn beside_owner(layout: &mut TabLayout, owner: &str, pane: &str, area: [f32; 4])
     Ok(true)
 }
 
+pub(super) fn content_size(rect: [f32; 4], inset: [f64; 4]) -> (f64, f64) {
+    ((f64::from(rect[2]) - inset[0] - inset[2]).max(1.), (f64::from(rect[3]) - inset[1] - inset[3]).max(1.))
+}
+
 pub fn sync_terminal_geometry(server: &mut Server, name: &str) -> Result<(), Error> {
     let state = server.workspace_state.snapshot(name);
     let inset = server.settings.terminal.content_insets;
@@ -294,7 +304,8 @@ pub fn sync_terminal_geometry(server: &mut Server, name: &str) -> Result<(), Err
         if let Some(rect) = rectangles.get(&pane_address(session.id)) {
             let extent = (f64::from(rect[2]), f64::from(rect[3]));
             if session.layout_extent != Some(extent) {
-                session.resize_pixels((extent.0-inset[0]-inset[2]).max(1.), (extent.1-inset[1]-inset[3]).max(1.))?;
+                let (width, height) = content_size(*rect, inset);
+                session.resize_pixels(width, height)?;
                 session.layout_extent = Some(extent);
             }
         }
@@ -333,7 +344,7 @@ pub fn create_pane(
     let saved = crate::SavedIdentity { tab: None, ..crate::SavedIdentity::parse(value)? };
     // An omitted axis creates a free-positioned pane in the source tab.
     let Some(axis) = value.get("axis") else {
-        return server.create_with_environment(workspace, Some(tab), spawn_source, options, &[], saved);
+        return server.create_with_environment(workspace, Some(tab), spawn_source, options, &[], saved, None);
     };
     let axis = serde_json::from_value::<graffitty_workspace_core::tiling::Axis>(axis.clone())?;
     let before = value
@@ -357,11 +368,12 @@ pub fn create_pane(
         before,
         old.tabs[&tab].area,
     )?;
-    let created = server.create_with_environment(workspace, Some(tab), spawn_source, options, &[], saved)?;
+    let rect = layout.clone().arrange(old.tabs[&tab].area).get(&key).copied();
+    let created = server.create_with_environment(workspace, Some(tab), spawn_source, options, &[], saved, rect)?;
     server.sessions.get_mut(&created).unwrap().rect =
         layout.window(&key).unwrap().rect.map(f64::from);
     let applied = (|| -> Result<(), Error> {
-        sync(server, workspace)?;
+        reconcile_membership(server, workspace, false)?;
         let revision = server.workspace_state.snapshot(workspace).revision;
         server.workspace_state.edit(
             workspace,
@@ -372,7 +384,7 @@ pub fn create_pane(
                 settings: None,
             },
         )?;
-        Ok(())
+        sync_terminal_geometry(server, workspace)
     })();
     if let Err(error) = applied {
         server.close(created);

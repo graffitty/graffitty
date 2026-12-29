@@ -2,6 +2,7 @@
 //! from their old place over 0.15 s (cubic ease-out); wires and links
 //! follow them.
 use super::*;
+use graffitty_scene_core::pane_zoom::PanePose;
 use graffitty_workspace_core::tiling::TabLayout;
 use std::time::Instant;
 use graffitty_scene_core::{glam::{Affine2, Vec2}, pane_frame::{PaneFrame, PaneSample}};
@@ -125,7 +126,7 @@ impl Desktop {
         if scene.frame.update(self.displayed_pane_order().filter_map(|SessionId(id)| {
             let key = pane_id::address(id);
             let rest = *self.pane_rects.get(&key)?;
-            let (shown, scale) = self.sample_pane(id, &key, rest, area);
+            let PanePose { rect: shown, scale, .. } = self.sample_pane(id, &key, rest, area);
             if self.covered_tile(&key) {
                 covered.insert(id, [shown[0], shown[1], rest[2] * scale, rest[3] * scale]);
                 return None;
@@ -141,11 +142,11 @@ impl Desktop {
         self.pane_scene = scene;
     }
 
-    fn sample_pane(&self, id: u64, key: &str, rect: [f32; 4], area: [f32; 4]) -> ([f32; 4], f32) {
+    pub(super) fn sample_pane(&self, id: u64, key: &str, rect: [f32; 4], area: [f32; 4]) -> PanePose {
         // A held pane follows the pointer alone, at its own size.
-        if self.geometry.as_ref().is_some_and(|drag| drag.has_moved() && drag.moving_pane() == Some(id)) { return (rect, 1.); }
+        if self.geometry.as_ref().is_some_and(|drag| drag.has_moved() && drag.moving_pane() == Some(id)) { return PanePose::new(rect, None, 1.); }
         let rect = self.shared_move_rect(key, rect);
-        if self.expansion.raised() == Some(id) || !self.typing_pane.animating(id) { return (rect, 1.); }
+        if self.expansion.raised() == Some(id) || !self.typing_pane.animating(id) { return PanePose::new(rect, None, 1.); }
         let bounds = self.tab.and_then(|tab| self.state.layout.tabs.get(&tab))
             .filter(|layout| layout.enabled && layout.window(key).is_some_and(|w| w.in_main()))
             .map(|layout| layout.inner_area(area));
@@ -184,7 +185,8 @@ impl Desktop {
         {
             return (sample.bounds(), sample.transform.matrix2.x_axis.x);
         }
-        self.sample_pane(id, key, rect, area)
+        let pose = self.sample_pane(id, key, rect, area);
+        (pose.rect, pose.scale)
     }
 
     /// This frame's map of Main View's tiles while the docks slide, when it

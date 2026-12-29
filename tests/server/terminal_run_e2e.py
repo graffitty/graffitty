@@ -94,6 +94,26 @@ def main():
             for worker in (free, watch):
                 client.text(worker, 'saved_pid=$$; echo SHELL_""READY\r')
                 client.has_output(worker, "SHELL_READY")
+            # Closing the parent asks first, even when it and its child are idle.
+            assert pane(client, child)["dies_with_parent"] is True and pane(client, watch)["dies_with_parent"] is False
+
+            def close_status(target, request):
+                client.messages.clear()
+                client.action("close_status", root, request=request, tabs=[], panes=[target])
+                client.until(lambda: any(m.get("request") == request for m in client.messages))
+                return next(m for m in client.messages if m.get("request") == request)
+
+            status = close_status(root, 2)
+            assert status["confirmation_required"] is True and status["programs"] == [], status
+            assert close_status(watch, 3)["confirmation_required"] is False, "an idle terminal without children closes at once"
+            # A program in the child counts as the parent's.
+            client.text(child, 'echo CHILD_""BUSY; sleep 60\r')
+            client.has_output(child, "CHILD_BUSY")
+            deadline = time.monotonic() + 5
+            while (status := close_status(root, 4))["programs"] != [child] and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert status["programs"] == [child], status
+            checks.append("closing a parent asks first and checks the children that end with it")
             client.action("close", root)
             client.until(lambda: all(p["id"] != child for p in client.topology["panes"]))
             for worker in (free, watch):

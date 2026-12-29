@@ -27,6 +27,21 @@ corner_radius = 12    # 0–64; 0 for square corners.
 
 Use `worlds.flat-2d` for Flat 2D.
 
+## Override one window at launch
+
+Pass these flags to Graffitty when opening a window. They leave saved settings unchanged.
+
+| Flag | Behavior |
+| --- | --- |
+| `--render-scale=1` | Draw still 3D scenery at full resolution. |
+| `--motion-render-scale=0.5` | Draw moving scenery at half resolution. |
+| `--no-tabfx` | Skip the tab transition. Camera travel and other effects keep their settings. |
+| `--no-focus-skip` | Keep enabled weather moving while another app has focus. |
+
+Both scales are limited to 0.25 through 1. The still scale caps the moving
+scale. Use `--render-scale=1 --motion-render-scale=1` for full resolution
+during movement.
+
 ## Change a world setting from the menu
 
 A `SetWorldSetting` menu entry sets one key of a world's `[worlds.<id>]` table.

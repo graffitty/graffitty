@@ -66,6 +66,9 @@ Without TPM, use the [manual tmux bindings](tmux-manual-navigation.md).
 ## Behavior
 
 - Ctrl-H/J/K/L selects left/down/up/right respectively.
+- At the outer edge, the key leaves pending shell text intact. Further typing
+  waits for the decision. If no reply arrives within ten seconds, the key
+  passes through to the same shell, followed by your queued text.
 - Foreground applications retain their keys; Neovim handles its mappings.
 - Copy mode keeps its keys, and a zoomed tmux pane stays zoomed.
 - One tmux layer is supported. Plain SSH passes keys through without handing

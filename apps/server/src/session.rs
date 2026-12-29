@@ -537,7 +537,7 @@ impl Session {
         cwd: Option<&std::path::Path>,
         options: Option<&crate::spawn::Prepared>,
     ) -> Result<Self, Error> {
-        Self::new_with_font(id, tab, workspace, shell, endpoint, token, cli, cwd, options, None, None, &[], None)
+        Self::new_with_font(id, tab, workspace, shell, endpoint, token, cli, cwd, options, None, None, None, &[], None)
     }
     pub fn new_with_font(
         id: u64,
@@ -551,13 +551,18 @@ impl Session {
         options: Option<&crate::spawn::Prepared>,
         recorded_shell: Option<&str>,
         font: Option<(u16, crate::fonts::Metrics, [f64; 4])>,
+        content_size: Option<(f64, f64)>,
         managed_environment: &[(&str, String)],
         holders: Option<&mut Holders>,
     ) -> Result<Self, Error> {
         let (font_size, cell) = font.map(|(size, m, _)| (size, (m.width, m.height))).unwrap_or((18, crate::images::CELL));
         let insets = font.map(|(_, _, insets)| insets).unwrap_or([4., 34., 4., 4.]);
-        let columns = (960 / cell.0).clamp(u32::from(MIN_COLUMNS), 500) as u16;
-        let rows = (552 / cell.1).clamp(5, 300) as u16;
+        // A child can draw before the first resize. Start the PTY and VT on
+        // the same grid that the committed layout will use.
+        let (columns, rows) = match content_size {
+            Some((width, height)) => Self::grid_size(cell, width, height),
+            None => ((960 / cell.0).clamp(u32::from(MIN_COLUMNS), 500) as u16, (552 / cell.1).clamp(5, 300) as u16),
+        };
         let limits = options.map(|v| v.limits).unwrap_or_default();
         limits.validate().map_err(std::io::Error::other)?;
         let shell_hooks = options
@@ -1533,18 +1538,22 @@ impl Session {
         self.cell = (metrics.width, metrics.height);
         self.cell_geometry.set(self.cell);
         let (width, height) = self.logical_extent;
-        self.resize((width / self.cell.0 as f64).floor().clamp(f64::from(MIN_COLUMNS), 500.) as u16,
-            (height / self.cell.1 as f64).floor().clamp(1., 300.) as u16)?;
+        let (cols, rows) = Self::grid_size(self.cell, width, height);
+        self.resize(cols, rows)?;
         self.logical_extent = (width, height);
         Ok(())
     }
-    pub fn resize_pixels(&mut self, width: f64, height: f64) -> Result<(), Error> {
+    fn grid_size(cell: (u32, u32), width: f64, height: f64) -> (u16, u16) {
         // A phone pane between docks can be narrower than a typical grid. The grid
         // must fit the pane, as rows do, or its right columns are clipped.
-        let cols = (width / self.cell.0 as f64).floor().clamp(f64::from(MIN_COLUMNS), 500.) as u16;
+        let cols = (width / cell.0 as f64).floor().clamp(f64::from(MIN_COLUMNS), 500.) as u16;
         // A landscape soft keyboard can leave only one or two terminal rows.
         // The grid must fit the actual pane instead of extending under the IME.
-        let rows = (height / self.cell.1 as f64).floor().clamp(1., 300.) as u16;
+        let rows = (height / cell.1 as f64).floor().clamp(1., 300.) as u16;
+        (cols, rows)
+    }
+    pub fn resize_pixels(&mut self, width: f64, height: f64) -> Result<(), Error> {
+        let (cols, rows) = Self::grid_size(self.cell, width, height);
         // Preserve sub-cell space across font changes, rather than accumulating rounding.
         if (cols, rows) != (self.columns, self.rows) {
             self.resize(cols, rows)?;
@@ -2701,6 +2710,7 @@ mod tests {
             None,
             Some(&prepared),
             Some(&stable),
+            None,
             None,
             &[],
             None,

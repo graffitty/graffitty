@@ -1,4 +1,7 @@
 //! Shared translations using the client preference or its system locale.
+mod notice;
+pub use notice::NoticeBody;
+
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, sync::OnceLock};
 

@@ -143,9 +143,45 @@ impl PathAction {
 const CUT_POINTS: usize = 256;
 
 pub(crate) struct CutGesture {
-    pub(crate) action: PathAction,
-    pub(crate) points: Vec<Point<f32>>,
+    pub(crate) tab: u64,
+    action: PathAction,
+    points: Vec<Pos>,
+    /// A Mac Control-click still belongs to the underlying menu until it moves.
+    click: Option<MouseDownEvent>,
 }
+
+impl CutGesture {
+    fn begin(tab: u64, e: &MouseDownEvent, control_click: bool, at: Pos) -> Option<Self> {
+        if e.button != MouseButton::Right { return None; }
+        let mut modifiers = e.modifiers;
+        modifiers.control |= control_click;
+        Some(Self {
+            tab,
+            action: PathAction::of(&modifiers)?,
+            points: vec![at],
+            click: (control_click && e.modifiers == Modifiers::default()).then(|| e.clone()),
+        })
+    }
+
+    fn output<'a>(&self, diagram: &'a Diagram) -> Option<&'a Socket> {
+        // A Control-left press can start a reconnect. A hardware right
+        // button always draws a path, including over a socket.
+        self.click.as_ref()?;
+        diagram.pressed_socket(self.points[0]).filter(|s| s.output)
+    }
+
+    fn extend(&mut self, at: Point<Pixels>, p: Pos) {
+        if self.click.as_ref().is_some_and(|down| !pointer::moved(down.position, at)) {
+            return;
+        }
+        self.click = None;
+        if self.points.len() < CUT_POINTS && self.points.last() != Some(&p) {
+            self.points.push(p);
+        }
+    }
+}
+
+type GraphHit = Rc<std::cell::Cell<Option<gpui::HitboxId>>>;
 
 use graffitty_scene_core::graph_geometry::WirePattern as Pattern;
 
@@ -804,6 +840,14 @@ impl Diagram {
             p.y / self.scale.y + self.origin.y,
         ]
     }
+    /// Enlarged touch targets can overlap. Pick the closest visible socket.
+    fn pressed_socket(&self, p: Pos) -> Option<&Socket> {
+        self.sockets.iter()
+            .filter(|s| s.shown && !s.covered && s.contains(p))
+            .min_by(|a, b| distance(a.center, p).total_cmp(&distance(b.center, p)))
+            .map(|s| s.pressed_port(&self.sockets, p.y))
+    }
+
     /// The nearest socket of one direction within reach of `p`.
     fn socket(&self, p: Pos, output: bool, exclude_node: Option<&str>) -> Option<&Socket> {
         let candidates = self.sockets.iter()
@@ -929,6 +973,12 @@ impl Diagram {
 /// and Shift selects.
 fn opens_queue_indicator(m: &Modifiers) -> bool {
     !(m.shift || m.control || m.alt || m.platform)
+}
+
+fn segment_available(p: Pos, mods: Modifiers, touch: bool, bands: &[[f32; 4]]) -> bool {
+    mods == Modifiers::default() && (touch || !bands.iter().any(|&[x, y, w, h]| {
+        p.x >= x && p.x < x + w && p.y >= y && p.y < y + h
+    }))
 }
 
 fn distance(a: Pos, b: Pos) -> f32 {
@@ -2940,7 +2990,233 @@ impl Desktop {
         view
     }
 
-    pub(crate) fn graph_diagram(&self, win: &Window, d: Rc<Diagram>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn socket_drag(&self, start: &Diagram, s: &Socket, p: Pos, move_output: bool) -> Drag {
+        let mut wires = Vec::new();
+        if (!s.output || move_output)
+            && let Some(graph) = self.connection.client.graph()
+        {
+            wires = graph.edges.iter().filter(|edge| s.matches(edge)).cloned().collect();
+        }
+        if wires.is_empty() {
+            Drag::Wire { node: s.node.clone(), port: s.port.clone(), output: s.output, tip: p }
+        } else {
+            let mut picked = None;
+            if !s.output && wires.len() > 1 {
+                picked = start.pick_candidate(&wires, p);
+                if let Some(key) = picked.clone()
+                    && distance(s.center, p) >= 12.
+                {
+                    wires.retain(|e| e.key() == key);
+                    picked = None;
+                }
+            }
+            Drag::Reconnect {
+                wires,
+                output: s.output,
+                pressed: p,
+                start: s.center,
+                tip: p,
+                revision: self.state.revision,
+                picked,
+            }
+        }
+    }
+
+    fn drop_graph_drag(&mut self, d: &Diagram, tab: u64, p: Pos, e: &MouseUpEvent, win: &Window, cx: &mut Context<Self>) {
+        let drag = self.graph.drag.take();
+        if !self.on_canvas(e.position, win) || self.tab != Some(tab) {
+            if drag.is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let result = match drag {
+            Some(Drag::Wire { node, port, output, .. }) => {
+                if let Some(target) = d.socket(p, !output, Some(&node)) {
+                    let (from, from_port, to, to_port) = if output {
+                        (&node, &port, &target.node, &target.port)
+                    } else {
+                        (&target.node, &target.port, &node, &port)
+                    };
+                    let (source, target) = ((from.clone(), from_port.clone()), (to.clone(), to_port.clone()));
+                    self.connect_compact(super::wire_menu::PortChoice::new(source, target, &d.compact, e.position));
+                    Ok(())
+                } else {
+                    Ok(())
+                }
+            }
+            Some(Drag::Reconnect { wires, output, start, pressed, revision, .. }) => {
+                if let Some(target) = d.socket(p, output, None) {
+                    let compact = d.compact.contains(&target.node);
+                    if (output || wires.len() == 1)
+                        && distance(pressed, p) >= 1.
+                        && let Some(choice) = super::wire_menu::PortChoice::reconnect(
+                            wires,
+                            output,
+                            (target.node.clone(), target.port.clone()),
+                            compact,
+                            tab,
+                            revision,
+                            e.position,
+                        )
+                    {
+                        self.connect_compact(choice);
+                    }
+                    Ok(())
+                } else if distance(start, p) >= 12. && (output || wires.len() == 1) {
+                    // Blender's rule: dropping dragged wires on empty space
+                    // disconnects them. Several wires on an input wait until the
+                    // pointer picks one (pick_input).
+                    self.graph_step(cx, |ui| ui.remove_wires(&wires))
+                } else {
+                    Ok(())
+                }
+            }
+            Some(Drag::Inspect { key, start }) => {
+                if distance(start, p) < 6. {
+                    self.schedule_history(key, win, cx);
+                }
+                Ok(())
+            }
+            Some(Drag::Waypoint { id, start, grab_offset, .. }) => match waypoint_drop(start, p, grab_offset) {
+                Some(center) => self.graph_step(cx, |ui| {
+                    let at = ui.laid_tile_point(d.workspace(center));
+                    ui.waypoint_edit(&id, at)
+                }),
+                None => Ok(()),
+            },
+            None => Ok(()),
+        };
+        self.result(result, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_wire_hover(&mut self, cx: &mut Context<Self>) {
+        if self.graph.hovered.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn graph_input_tab(&mut self, tab: Option<u64>) {
+        if self.graph.input_tab != tab {
+            self.graph.input_tab = tab;
+            self.cancel_history_click();
+            self.graph.hovered = None;
+        }
+    }
+
+    pub(crate) fn graph_paths(&self, diagram: Rc<Diagram>, hit: GraphHit, cx: &Context<Self>) -> impl IntoElement {
+        let ui = cx.weak_entity();
+        let tab = self.tab.unwrap();
+        let local = |ui: &Desktop, at| {
+            let v = ui.unproject_wall(at) - ui.graph.diagram_origin.get();
+            point(f32::from(v.x), f32::from(v.y))
+        };
+        canvas(|_, _, _| (), move |_, _, win, _| {
+            let wheel = ui.clone();
+            win.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = wheel.update(cx, |ui, cx| {
+                        ui.cancel_history_click();
+                        ui.clear_wire_hover(cx);
+                    });
+                }
+            });
+            let exit = ui.clone();
+            win.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = exit.update(cx, |ui, cx| ui.clear_wire_hover(cx));
+                }
+            });
+            let press = ui.clone();
+            let paths = diagram.clone();
+            win.on_mouse_event(move |e: &MouseDownEvent, phase, win, cx| {
+                if phase != DispatchPhase::Capture { return; }
+                let _ = press.update(cx, |ui, cx| {
+                    ui.cancel_history_click();
+                    ui.clear_wire_hover(cx);
+                });
+                if e.button != MouseButton::Right
+                    || !hit.get().is_some_and(|id| id.is_hovered(win)) { return; }
+                let _ = press.update(cx, |ui, cx| {
+                    if ui.tab != Some(tab) || !ui.on_canvas(e.position, win) || ui.graph.drag.is_some() { return; }
+                    let p = local(ui, e.position);
+                    let native = win.is_control_click();
+                    let Some(cut) = CutGesture::begin(tab, e, native, p) else { return };
+                    // Control-left on an output moves its wires just like Alt-left.
+                    if let Some(s) = cut.output(&paths)
+                        && let drag @ Drag::Reconnect { .. } = ui.socket_drag(&paths, s, p, true)
+                    {
+                        ui.graph.drag = Some(drag);
+                    }
+                    ui.cancel_history_click();
+                    ui.graph.wire_press = None;
+                    ui.graph.hovered = None;
+                    ui.graph.cut = Some(cut);
+                    cx.stop_propagation();
+                    cx.notify();
+                });
+            });
+            let motion = ui.clone();
+            win.on_mouse_event(move |e: &MouseMoveEvent, phase, win, cx| {
+                if phase != DispatchPhase::Capture { return; }
+                let _ = motion.update(cx, |ui, cx| {
+                    if matches!(&ui.graph.drag, Some(Drag::Inspect { start, .. })
+                        if distance(*start, local(ui, e.position)) >= 6. || e.pressed_button != Some(MouseButton::Left))
+                    {
+                        ui.cancel_history_click();
+                        cx.notify();
+                    }
+                    if !ui.graph.hit.get().is_some_and(|id| id.is_hovered(win)) {
+                        ui.clear_wire_hover(cx);
+                    }
+                    let Some(cut) = &ui.graph.cut else { return };
+                    if e.pressed_button != Some(MouseButton::Right) || ui.tab != Some(cut.tab) {
+                        ui.graph.cut = None;
+                        ui.graph.drag = None;
+                    } else {
+                        let p = local(ui, e.position);
+                        ui.graph.cut.as_mut().unwrap().extend(e.position, p);
+                        if let Some(Drag::Reconnect { tip, .. }) = &mut ui.graph.drag { *tip = p; }
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                });
+            });
+            win.on_mouse_event(move |e: &MouseUpEvent, phase, win, cx| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Right { return; }
+                let _ = ui.update(cx, |ui, cx| {
+                    let Some(mut cut) = ui.graph.cut.take() else { return };
+                    cx.stop_propagation();
+                    cx.notify();
+                    if e.click_count == 0 || ui.tab != Some(cut.tab) {
+                        ui.graph.drag = None;
+                        return;
+                    }
+                    let p = local(ui, e.position);
+                    cut.extend(e.position, p);
+                    if let Some(down) = cut.click {
+                        // Replay after GPUI restores its listeners, with the physical
+                        // Control-left release already accounted for.
+                        ui.graph.drag = None;
+                        let mut up = e.clone();
+                        up.modifiers = down.modifiers;
+                        win.defer(cx, move |win, cx| {
+                            win.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            win.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        });
+                    } else if ui.graph.drag.is_some() {
+                        ui.drop_graph_drag(&diagram, tab, p, e, win, cx);
+                    } else {
+                        let result = ui.cut_links(&diagram, &cut.points, cut.action, win, cx);
+                        ui.result(result, cx);
+                    }
+                });
+            });
+        }).absolute().size_full()
+    }
+
+    pub(crate) fn graph_diagram(&self, win: &Window, d: Rc<Diagram>, hit: GraphHit, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.tab.unwrap();
         let editable = self.graph_editable(win);
         let bounds = self.graph.diagram_origin.clone();
@@ -2949,6 +3225,10 @@ impl Desktop {
             .absolute()
             .inset_0()
             .when(self.graph.open, |view| view.occlude())
+            .child(canvas(move |bounds, win, _| {
+                hit.set(Some(win.insert_hitbox(bounds, gpui::HitboxBehavior::Normal).id));
+            }, |_, _, _, _| {}).absolute().size_full())
+            .when(self.graph.cut.is_some(), |v| v.cursor(CursorStyle::Crosshair))
             .overflow_hidden();
         for s in d.sockets.iter().filter(|s| s.shown && !s.covered) {
             let tip = s.label.clone();
@@ -2990,7 +3270,7 @@ impl Desktop {
                 .size_full(),
             );
         }
-        if let Some(cut) = self.graph.cut.as_ref().filter(|c| c.points.len() > 1) {
+        if let Some(cut) = self.graph.cut.as_ref().filter(|c| c.points.len() > 1 && self.graph.drag.is_none()) {
             // Graffitty draws the gesture path in its overlay, over the
             // panes.
             let points = cut.points.clone();
@@ -3034,15 +3314,6 @@ impl Desktop {
                     cx.notify();
                     return;
                 }
-                if button == MouseButton::Right && ui.graph.drag.is_none() && ui.graph.cut.is_none()
-                    && ui.on_canvas(e.position, win)
-                    && let Some(action) = PathAction::of(&e.modifiers)
-                {
-                    ui.graph.cut = Some(CutGesture { action, points: vec![local(ui, e.position)] });
-                    cx.stop_propagation();
-                    cx.notify();
-                    return;
-                }
                 if button == MouseButton::Right && e.modifiers == Modifiers::default()
                     && ui.on_canvas(e.position, win) && ui.pane_at(e.position, win, cx).is_none()
                     // A touch hold (delivered as right-click) reaches 24 points.
@@ -3062,22 +3333,7 @@ impl Desktop {
         }
         let paths = d.clone();
         let up = local.clone();
-        let crossed = d.clone();
-        let finish_cut = move |ui: &mut Self, win: &Window, cx: &mut Context<Self>| {
-            if let Some(cut) = ui.graph.cut.take() {
-                let result = ui.cut_links(&crossed, &cut.points, cut.action, win, cx);
-                ui.result(result, cx);
-                cx.notify();
-                return true;
-            }
-            false
-        };
-        let finish_out = finish_cut.clone();
         view = view.on_mouse_up(MouseButton::Right, cx.listener(move |ui, e: &MouseUpEvent, win, cx| {
-            if finish_cut(ui, win, cx) {
-                cx.stop_propagation();
-                return;
-            }
             if let Some((key, _)) = ui.graph.wire_press.take()
                 && ui.on_canvas(e.position, win) && ui.pane_at(e.position, win, cx).is_none()
                 && paths.menu_segment(up(ui, e.position), ui.touch.enabled).is_some_and(|(hit, _)| hit == key)
@@ -3086,9 +3342,8 @@ impl Desktop {
                 cx.stop_propagation();
                 cx.notify();
             }
-        })).on_mouse_up_out(MouseButton::Right, cx.listener(move |ui, _, win, cx| {
+        })).on_mouse_up_out(MouseButton::Right, cx.listener(move |ui, _, _, _| {
             ui.graph.wire_press = None;
-            finish_out(ui, win, cx);
         }));
         let view = view.on_mouse_down(
             MouseButton::Left,
@@ -3098,6 +3353,16 @@ impl Desktop {
                 ui.cancel_history_click();
                 ui.graph.hovered = None;
                 let over_pane = ui.pane_at(e.position, win, cx);
+                // Shift selects text even where a socket overlaps the terminal.
+                if (e.modifiers.shift || (crate::direct_touch::is_synthesizing() && ui.touch.shift_drag_selects())) && !ui.graph.open
+                    && let Some(key) = over_pane.as_deref()
+                    && pane_id::parse(key).is_some_and(|id| id < pane_id::CHROMIUM_BASE)
+                    && let Some((area, rect)) = ui.tab_area(tab).zip(ui.pane_rects.get(key))
+                    && let Some([_, y]) = ui.canvas_point(e.position, win)
+                    && y >= ui.displayed_pane_rect(key, *rect, area)[1] + pane_header::HEIGHT
+                {
+                    return;
+                }
                 // Graffitty keeps the selection on empty canvas; a plain click
                 // on a reroute or a pane replaces it, Shift adds to it.
                 let on_handle = start.handles.iter().any(|(_, v)| distance(*v, p) < 10.);
@@ -3123,55 +3388,10 @@ impl Desktop {
                         grab_offset: *center - p,
                         tip: p,
                     });
-                } else if let Some(s) = start
-                    .sockets
-                    .iter()
-                    // GraphWorkspaceTools: enlarged touch targets can overlap;
-                    // the nearest visible socket under the press wins.
-                    .filter(|s| s.shown && !s.covered && s.contains(p))
-                    .min_by(|a, b| distance(a.center, p).total_cmp(&distance(b.center, p)))
-                {
-                    let s = s.pressed_port(&start.sockets, p.y);
-                    let mut wires = Vec::new();
-                    if (!s.output || e.modifiers.control || e.modifiers.alt)
-                        && let Some(graph) = ui.connection.client.graph()
-                    {
-                        wires = graph
-                            .edges
-                            .iter()
-                            .filter(|edge| s.matches(edge))
-                            .cloned()
-                            .collect();
-                    }
-                    ui.graph.drag = Some(if wires.is_empty() {
-                        Drag::Wire {
-                            node: s.node.clone(),
-                            port: s.port.clone(),
-                            output: s.output,
-                            tip: p,
-                        }
-                    } else {
-                        let mut picked = None;
-                        if !s.output && wires.len() > 1 {
-                            picked = start.pick_candidate(&wires, p);
-                            if let Some(key) = picked.clone()
-                                && distance(s.center, p) >= 12.
-                            {
-                                wires.retain(|e| e.key() == key);
-                                picked = None;
-                            }
-                        }
-                        Drag::Reconnect {
-                            wires,
-                            output: s.output,
-                            pressed: p,
-                            start: s.center,
-                            tip: p,
-                            revision: ui.state.revision,
-                            picked,
-                        }
-                    });
+                } else if let Some(s) = start.pressed_socket(p) {
+                    ui.graph.drag = Some(ui.socket_drag(&start, s, p, e.modifiers.control || e.modifiers.alt));
                 } else if over_pane.is_none()
+                    && segment_available(p, e.modifiers, direct_touch::is_synthesizing(), &ui.graph.resize_regions)
                     && let Some(segment) = start.nearest_segment(p)
                 {
                     // Wires pass behind panes; a click on a pane is the pane's.
@@ -3244,14 +3464,6 @@ impl Desktop {
         let paths = d.clone();
         let view = view.on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, win, cx| {
             let p = motion(ui, e.position);
-            if let Some(cut) = &mut ui.graph.cut {
-                if cut.points.len() < CUT_POINTS {
-                    cut.points.push(p);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             // `pick_input`: track the last candidate wire touched while inside
             // the socket, remember it across gaps, and detach it once the
             // pointer leaves the 12-point hit radius.
@@ -3290,50 +3502,7 @@ impl Desktop {
         }));
         let view=view.on_mouse_up(MouseButton::Left,cx.listener(move|ui,e:&MouseUpEvent,win,cx|{
             let p=local(ui, e.position);
-            let drag = ui.graph.drag.take();
-            if !ui.on_canvas(e.position, win) || ui.tab != Some(tab) {
-                if drag.is_some() { cx.notify(); }
-                return;
-            }
-            let result=match drag{
-                Some(Drag::Wire{node,port,output,..})=>if let Some(target)=d.socket(p, !output, Some(&node)) {
-                    let (from,from_port,to,to_port)=if output{(&node,&port,&target.node,&target.port)}else{(&target.node,&target.port,&node,&port)};
-                    let (source,target)=((from.clone(),from_port.clone()),(to.clone(),to_port.clone()));
-                    ui.connect_compact(super::wire_menu::PortChoice::new(source,target,&d.compact,e.position));
-                    Ok(())
-                }else{Ok(())},
-                Some(Drag::Reconnect{wires,output,start,pressed,revision,..})=> {
-                    if let Some(target)=d.socket(p, output, None) {
-                        let compact = d.compact.contains(&target.node);
-                        if (output || wires.len() == 1)
-                            && distance(pressed, p) >= 1.
-                            && let Some(choice) = super::wire_menu::PortChoice::reconnect(
-                                wires, output, (target.node.clone(), target.port.clone()), compact,
-                                tab, revision, e.position,
-                            )
-                        {
-                            ui.connect_compact(choice);
-                        }
-                        Ok(())
-                    } else if distance(start,p)>=12. && (output || wires.len()==1) {
-                        // Blender's rule: dropping dragged wires on empty space
-                        // disconnects them. Several wires on an input wait until the
-                        // pointer picks one (pick_input).
-                        ui.graph_step(cx, |ui| ui.remove_wires(&wires))
-                    } else {Ok(())}
-                },
-                Some(Drag::Inspect{key,start})=>{if distance(start,p)<6.{ui.schedule_history(key,cx);} Ok(())},
-                Some(Drag::Waypoint{id,start,grab_offset,..})=>match waypoint_drop(start, p, grab_offset) {
-                    Some(center) => ui.graph_step(cx, |ui| {
-                        let at = ui.laid_tile_point(d.workspace(center));
-                        ui.waypoint_edit(&id, at)
-                    }),
-                    None => Ok(()),
-                },
-                None=>Ok(()),
-            };
-            ui.result(result,cx);
-            cx.notify();
+            ui.drop_graph_drag(&d, tab, p, e, win, cx);
         }));
         view.on_mouse_up_out(
             MouseButton::Left,
@@ -3348,6 +3517,7 @@ impl Desktop {
     /// Track the wire (or queue indicator) under the pointer. Its hint shows
     /// after 0.5 s; sockets, panes and drags suppress it.
     fn hover_wire(&mut self, d: &Diagram, p: Pos, at: Point<Pixels>, pressed: bool, win: &Window, cx: &mut Context<Self>) {
+        let pressed = pressed || self.touch.floating_pressed() || self.graph.cut.is_some();
         let over_pane = !pressed && self.pane_at(at, win, cx).is_some();
         let key = d.hovered_wire(p, pressed, over_pane).map(str::to_owned);
         match (&mut self.graph.hovered, key) {
@@ -3355,10 +3525,14 @@ impl Desktop {
             (hovered, Some(key)) => {
                 let since = std::time::Instant::now();
                 *hovered = Some((key, at, since));
-                cx.spawn(async move |ui, cx| {
+                cx.spawn_in(win, async move |ui, cx| {
                     cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                    let _ = ui.update(cx, |ui, cx| {
+                    let _ = ui.update_in(cx, |ui, win, cx| {
                         if ui.graph.hovered.as_ref().is_some_and(|(_, _, t)| *t == since) {
+                            if ui.touch.floating_pressed() || !ui.graph.hit.get().is_some_and(|id| id.is_hovered(win))
+                                || !ui.graph_editable(win) || ui.graph.drag.is_some() {
+                                ui.graph.hovered = None;
+                            }
                             cx.notify();
                         }
                     });
@@ -3375,7 +3549,7 @@ impl Desktop {
     }
 
     /// The edge hint panel, beside the pointer and kept on screen.
-    fn edge_hint_view(&self, win: &Window) -> Option<Div> {
+    fn edge_hint_view(&self, win: &Window) -> Option<impl IntoElement + use<>> {
         let (key, at, since) = self.graph.hovered.as_ref()?;
         if since.elapsed() < std::time::Duration::from_millis(500) || self.graph.drag.is_some() {
             return None;
@@ -3390,18 +3564,17 @@ impl Desktop {
         if text.is_empty() {
             return None;
         }
-        let local = *at - self.graph.diagram_origin.get();
         let size = win.viewport_size();
-        let corner = self.graph.diagram_origin.get();
-        let viewport = point(f32::from(size.width - corner.x), f32::from(size.height - corner.y));
-        let (x, y) = (f32::from(local.x) + 16., f32::from(local.y) + 20.);
-        let lines = text.lines().count() as f32;
-        Some(
+        let origin = self.graph.diagram_origin.get();
+        let width = (size.width - origin.x - px(8.)).clamp(px(1.), px(380.));
+        let height = (size.height - origin.y - px(8.)).max(px(1.));
+        let margin = Edges { left: origin.x + px(4.), top: origin.y + px(4.), right: px(4.), bottom: px(4.) };
+        Some(anchored().position(*at + point(px(16.), px(20.))).snap_to_window_with_margin(margin).child(
             div()
-                .absolute()
-                .left(px(x.min(viewport.x - 380.).max(0.)))
-                .top(px(y.min(viewport.y - lines * 20. - 20.).max(0.)))
-                .max_w(px(380.))
+                .id("graph-edge-hint")
+                .w(width)
+                .max_h(height)
+                .overflow_hidden()
                 .px(px(10.))
                 .py(px(8.))
                 .rounded(px(8.))
@@ -3411,7 +3584,7 @@ impl Desktop {
                 .text_color(rgb(0xd7e3ea))
                 .text_size(px(13.))
                 .children(text.lines().map(|line| div().child(line.to_owned()))),
-        )
+        ))
     }
 }
 
@@ -4051,6 +4224,26 @@ mod tests {
     use graffitty_protocol::graph::{builtin_ports, Edge, Manifest};
 
     #[test]
+    fn a_bare_wire_yields_only_to_enabled_mouse_bands_and_modifiers() {
+        use gpui::{Modifiers, point};
+        let plain = Modifiers::default();
+        let bands = [[1., 2., 3., 4.], [6., 2., 3., 4.]];
+        let p = point(2., 3.);
+        assert!(!super::segment_available(p, plain, false, &bands));
+        assert!(super::segment_available(p, plain, false, &[]));
+        assert!(super::segment_available(p, plain, true, &bands));
+        assert!(super::segment_available(point(5., 3.), plain, false, &bands));
+        for mods in [
+            Modifiers { control: true, ..plain },
+            Modifiers { alt: true, ..plain },
+            Modifiers { platform: true, ..plain },
+            Modifiers { shift: true, ..plain },
+        ] {
+            assert!(!super::segment_available(p, mods, false, &[]));
+        }
+    }
+
+    #[test]
     fn only_a_plain_press_opens_a_queue_indicator() {
         use gpui::Modifiers;
         assert!(super::opens_queue_indicator(&Modifiers::default()));
@@ -4628,6 +4821,30 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn control_click_preserves_menus_until_a_real_drag_and_latches_the_action() {
+        use super::CutGesture;
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, px};
+        let down = MouseDownEvent { button: MouseButton::Right, ..Default::default() };
+        let start = point(0., 0.);
+        assert!(CutGesture::begin(1, &down, false, start).is_none());
+        let mut cut = CutGesture::begin(1, &down, true, start).unwrap();
+        cut.extend(point(px(2.), px(1.)), point(2., 1.));
+        assert!(cut.click.is_some());
+        assert_eq!(cut.points, [start]);
+        cut.extend(point(px(5.), px(0.)), point(5., 0.));
+        cut.extend(point(px(5.), px(0.)), point(5., 0.));
+        cut.extend(down.position, start);
+        assert!(cut.click.is_none());
+        assert_eq!(cut.points, [start, point(5., 0.), start]);
+        assert_eq!(cut.action, PathAction::Cut);
+        let option = MouseDownEvent { modifiers: Modifiers { alt: true, ..Default::default() }, ..down };
+        assert_eq!(CutGesture::begin(1, &option, true, start).unwrap().action, PathAction::Mute);
+        assert_eq!(CutGesture::begin(1, &option, false, start).unwrap().action, PathAction::Cut);
+        let shift = MouseDownEvent { modifiers: Modifiers { shift: true, ..Default::default() }, ..option };
+        assert_eq!(CutGesture::begin(1, &shift, true, start).unwrap().action, PathAction::Reroute);
+    }
+
+    #[test]
     fn right_drag_modifiers_follow_blenders_keymap() {
         let m = |control, alt, shift| Modifiers { control, alt, shift, ..Default::default() };
         assert_eq!(PathAction::of(&m(true, false, false)), Some(PathAction::Cut));
@@ -4793,6 +5010,12 @@ mod tests {
         };
         assert_eq!(d.socket(point(0., 0.), false, Some("self")).unwrap().node, "eligible");
         assert_eq!(d.socket(point(0., 0.), false, None).unwrap().node, "self");
+        let mut e = gpui::MouseDownEvent { button: gpui::MouseButton::Right, ..Default::default() };
+        let press = |e: &gpui::MouseDownEvent, native, x| super::CutGesture::begin(1, e, native, point(x, 0.)).unwrap();
+        assert_eq!(press(&e, true, 2.).output(&d).unwrap().node, "output");
+        assert!(press(&e, true, 0.).output(&d).is_none());
+        e.modifiers.control = true;
+        assert!(press(&e, false, 3.).output(&d).is_none());
     }
 
     #[test]

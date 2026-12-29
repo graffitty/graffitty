@@ -24,7 +24,7 @@ use libghostty_vt::{
     Terminal,
     screen::{CellContentTag, Screen},
     style::{RgbColor, StyleColor, Underline},
-    terminal::{Point, PointCoordinate},
+    terminal::{Mode, ModeKind, Point, PointCoordinate},
 };
 
 /// Grid size changes a replica has applied, and the last of them the
@@ -35,9 +35,10 @@ pub struct ResizeRepaint {
     drawn: u64,
     /// The screen showed content before the latest resize.
     showed: bool,
-    /// Since the latest resize, the screen has been empty after showing
-    /// content, and no output has shown content again.
+    /// A clear or synchronized redraw has not yet produced a full frame.
     emptied: bool,
+    /// A synchronized update can end in a separate, control-only read.
+    batch_painted: bool,
 }
 
 impl ResizeRepaint {
@@ -68,15 +69,24 @@ impl ResizeRepaint {
             // Keep that pending redraw under the original caller deadline.
             self.showed = self.emptied || shows_content(vt, before.0, before.1);
             self.emptied = false;
+            self.batch_painted = false;
         }
     }
 
-    /// After output (`wrote`, or none) is applied to `vt`. Reads the screen
+    /// After output is applied, count only cell edits. Reads the screen
     /// only while a repaint is pending.
-    pub fn note_output(&mut self, wrote: bool, vt: &Terminal<'_, '_>, columns: u16, rows: u16) {
+    pub fn note_output(&mut self, painted: bool, vt: &Terminal<'_, '_>, columns: u16, rows: u16) {
         if self.drawn_since_resize() {
             return;
         }
+        // DEC synchronized output can span several reads. Visible cells
+        // inside the batch are still part of an unfinished repaint.
+        if vt.mode(Mode::new(2026, ModeKind::Dec)).unwrap_or(false) {
+            self.batch_painted |= painted;
+            self.emptied = true;
+            return;
+        }
+        let wrote = std::mem::take(&mut self.batch_painted) || painted;
         let full = full_screen(vt);
         if !wrote && (full || !self.showed || self.emptied) {
             return;
@@ -142,7 +152,8 @@ mod tests {
         *grid = size;
         vt.resize(size.0, size.1, 10, 22).unwrap();
         vt.vt_write(bytes);
-        repaint.note_output(!bytes.is_empty(), vt, size.0, size.1);
+        let painted = crate::protocol::Observer::default().feed_each(bytes, |_, _| {});
+        repaint.note_output(painted, vt, size.0, size.1);
     }
 
     /// As the slide's hand-off reads it (workspace-core `Drawn::at_new_size`).
@@ -276,6 +287,17 @@ mod tests {
         vt.vt_write(b"\x1b[5;1Hlate");
         repaint.note_size(grid, (20, 8), &vt);
         assert!(dirty_rows(&mut render, &vt).contains(&4), "reading before a resize keeps the row dirty");
+    }
+
+    #[test]
+    fn synchronized_resize_waits_for_the_end_of_the_program_frame() {
+        let (mut vt, mut repaint, mut size) = shell();
+        write(&mut repaint, &mut vt, &mut size, (24, 8), b"\x1b[?1049hold");
+        write(&mut repaint, &mut vt, &mut size, (16, 8), b"\x1b[2J");
+        write(&mut repaint, &mut vt, &mut size, (16, 8), b"\x1b[?2026hfirst");
+        assert!(!repaint.drawn_since_resize());
+        write(&mut repaint, &mut vt, &mut size, (16, 8), b"second\x1b[?2026l");
+        assert!(repaint.drawn_since_resize());
     }
 
     #[test]

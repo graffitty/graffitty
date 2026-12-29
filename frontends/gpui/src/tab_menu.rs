@@ -21,9 +21,17 @@ struct Row {
     item: Value,
 }
 
+#[derive(Clone, Copy)]
+enum MenuDrag {
+    Search,
+    Thumb { press: Pixels, offset: f32, length: f32, max: f32, anchor: f32 },
+}
+
 #[derive(Default)]
 pub struct TabMenu {
     pub open: bool,
+    viewport: Option<Size<Pixels>>,
+    drag: Option<MenuDrag>,
     /// The search field, a LineEdit (TabMenu.search): caret, selection,
     /// clipboard and undo.
     field: crate::address_field::Field,
@@ -146,7 +154,62 @@ impl TabIcon {
     }
 }
 
+fn rank_rows(mut entries: Vec<Row>, headers: BTreeMap<(u64, Option<usize>), usize>, query: &str) -> (Vec<Row>, Option<Target>) {
+    let titles: Vec<_> = entries.iter().map(|r| r.title.as_str()).collect();
+    let matches = rank(query, &titles, true);
+    let preferred = matches.first().map(|m| entries[m.index].target);
+    for found in &matches {
+        entries[found.index].item["match_indices"] = json!(found.indices);
+    }
+    let mut order = Vec::new();
+    let mut children = BTreeMap::<(u64, Option<usize>), Vec<usize>>::new();
+    for found in matches {
+        let target = entries[found.index].target;
+        let key = (target.tab, target.empty);
+        let group = children.entry(key).or_insert_with(|| {
+            order.push(key);
+            Vec::new()
+        });
+        if target.pane.is_some() {
+            group.push(found.index);
+        }
+    }
+    let mut entries: Vec<_> = entries.into_iter().map(Some).collect();
+    let rows = order
+        .into_iter()
+        .flat_map(|id| {
+            std::iter::once(headers[&id]).chain(children.remove(&id).unwrap_or_default())
+        })
+        .filter_map(|i| entries[i].take())
+        .collect();
+    (rows, preferred)
+}
+
 impl Desktop {
+    pub(super) fn check_tab_menu_viewport(&mut self, window: &Window) {
+        let menu = &mut self.tab_menu;
+        if !window.is_window_active() { menu.drag = None; }
+        // Mobile keyboard appearance can resize the viewport during search.
+        if menu.open && !cfg!(any(target_os = "ios", target_os = "android"))
+            && menu.viewport.replace(window.viewport_size()).is_some_and(|old| old != window.viewport_size())
+        {
+            menu.open = false;
+            menu.drag = None;
+        }
+    }
+
+    pub(super) fn tab_menu_backdrop(&self, cx: &mut Context<Self>) -> Div {
+        div().absolute().inset_0().occlude().on_any_mouse_down(cx.listener(|ui, event: &MouseDownEvent, _, cx| {
+            // A left press on the opener toggles the menu closed. Other
+            // opener presses are consumed without passing through the popup.
+            if event.button == MouseButton::Left || !ui.tab_menu_anchor().contains(&event.position) {
+                ui.tab_menu.open = false;
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }))
+    }
+
     pub fn toggle_tab_menu(&mut self) {
         let open = !self.tab_menu.open;
         self.tab_menu = TabMenu {
@@ -238,7 +301,7 @@ impl Desktop {
             let (rows, selected) = self.page_rows(pane);
             active = selected;
             for row in rows {
-                headers.insert(row.target.tab, entries.len());
+                headers.insert((row.target.tab, None), entries.len());
                 entries.push(row);
             }
         }
@@ -248,17 +311,16 @@ impl Desktop {
                 StripSlot::Tab(tab) => tab,
                 StripSlot::Empty(tab, slot) => {
                     // An untitled row for the family's empty Main View.
-                    if query.is_empty() {
-                        entries.push(Row {
-                            target: Target { tab, pane: None, empty: Some(slot) },
-                            item: json!({"kind": "tab", "id": tab, "ordinal": ordinal + 1, "title": "-", "show_details": false}),
-                            title: "-".to_owned(),
-                        });
-                    }
+                    headers.insert((tab, Some(slot)), entries.len());
+                    entries.push(Row {
+                        target: Target { tab, pane: None, empty: Some(slot) },
+                        item: json!({"kind": "tab", "id": tab, "ordinal": ordinal + 1, "title": "-", "show_details": false}),
+                        title: "-".to_owned(),
+                    });
                     continue;
                 }
             };
-            headers.insert(tab, entries.len());
+            headers.insert((tab, None), entries.len());
             let title = self.tab_caption(tab);
             let keys = self.state.layout.tabs[&tab].numbered_keys();
             entries.push(Row {
@@ -287,32 +349,8 @@ impl Desktop {
                 _ => active.map(|tab| Target { tab, pane: None, empty: None }),
             }
         } else {
-            let titles: Vec<_> = entries.iter().map(|r| r.title.as_str()).collect();
-            let matches = rank(query, &titles, true);
-            let preferred = matches.first().map(|m| entries[m.index].target);
-            for found in &matches {
-                entries[found.index].item["match_indices"] = json!(found.indices);
-            }
-            let mut order = Vec::new();
-            let mut children = BTreeMap::<u64, Vec<usize>>::new();
-            for found in matches {
-                let target = entries[found.index].target;
-                let group = children.entry(target.tab).or_insert_with(|| {
-                    order.push(target.tab);
-                    Vec::new()
-                });
-                if target.pane.is_some() {
-                    group.push(found.index);
-                }
-            }
-            let mut entries: Vec<_> = entries.into_iter().map(Some).collect();
-            self.tab_menu.rows = order
-                .into_iter()
-                .flat_map(|id| {
-                    std::iter::once(headers[&id]).chain(children.remove(&id).unwrap_or_default())
-                })
-                .filter_map(|i| entries[i].take())
-                .collect();
+            let (rows, preferred) = rank_rows(entries, headers, query);
+            self.tab_menu.rows = rows;
             preferred
         };
         let rows = &self.tab_menu.rows;
@@ -613,7 +651,17 @@ impl Desktop {
         let search_bounds = menu.field_bounds.clone();
         let empty_bounds = menu.field.text.is_empty().then(|| menu.field_bounds.clone());
         let search = div()
+            .id("tab-menu-search")
             .relative()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(|ui, e: &MouseDownEvent, window, cx| {
+                let menu = &mut ui.tab_menu;
+                let index = menu.index_at(e.position.x, window);
+                menu.field.press(index, e.click_count, e.modifiers.shift);
+                menu.drag = Some(MenuDrag::Search);
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .flex_none()
             .h(px(36.))
             .px(px(6.))
@@ -640,6 +688,7 @@ impl Desktop {
                 d.child(
                     div()
                         .id("tab-menu-clear")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .role(gpui::Role::Button)
                         .aria_label(self.label("Clear"))
                         .absolute()
@@ -661,7 +710,8 @@ impl Desktop {
         let mut rows = div().absolute().left_0().right_0().top(px(-scroll)).flex().flex_col().gap(px(2.));
         for (i, (row, element)) in menu.rows.iter().zip(elements).enumerate() {
             let target = row.target;
-            let tooltip = props[i].0["item"]["pane_tooltip"].as_str().map(|tip| format!("{}\n{tip}", row.title));
+            let tooltip = props[i].0["item"]["pane_tooltip"].as_str()
+                .map_or_else(|| row.title.clone(), |tip| format!("{}\n{tip}", row.title));
             rows = rows.child(
                 div()
                     .id(("tab-result", i))
@@ -669,9 +719,7 @@ impl Desktop {
                     .w(px(row_width))
                     .h(px(heights[i]))
                     .children(element)
-                    .when_some(tooltip, |d, tip| {
-                        d.tooltip(move |_, cx| cx.new(|_| status::Hint(tip.clone().into())).into())
-                    })
+                    .tooltip(move |_, cx| cx.new(|_| status::Hint(tooltip.clone())).into())
                     .on_hover(cx.listener(move |ui, hovered: &bool, _, cx| {
                         let hover = &mut ui.tab_menu.hover;
                         if *hovered {
@@ -698,8 +746,56 @@ impl Desktop {
                 .text_color(rgb(0xdfdfdf))
                 .child(self.label("No matching tabs or panes"))
         } else {
-            div().relative().flex_1().min_h_0().overflow_hidden().child(rows).child(crate::elastic::indicator(menu.scroll.get(), max, pull))
+            let (top, length) = crate::elastic::thumb(list, menu.scroll.get(), max, pull);
+            div().relative().flex_1().min_h_0().overflow_hidden().child(rows)
+                .child(crate::elastic::indicator(menu.scroll.get(), max, pull))
+                .when(max > 0., |d| d.child(
+                    div().id("tab-menu-thumb").absolute().right_0().top(px(top)).w(px(10.)).h(px(length)).occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                            let menu = &mut ui.tab_menu;
+                            let offset = menu.scroll.get();
+                            let layout = menu.layout.borrow();
+                            let anchor = menu.selected.and_then(|i| layout.0.get(i))
+                                .map_or(0., |(y, height)| (y + height * 0.5 - offset).clamp(0., list));
+                            menu.drag = Some(MenuDrag::Thumb { press: e.position.y, offset, length, max, anchor });
+                            menu.band.get_mut().take();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                ))
         };
+        let owner = cx.weak_entity();
+        let drag = canvas(|_, _, _| (), move |_, _, win, _| {
+            let motion = owner.clone();
+            win.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture { return; }
+                let _ = motion.update(cx, |ui, cx| {
+                    let menu = &mut ui.tab_menu;
+                    if e.pressed_button != Some(MouseButton::Left) { menu.drag = None; }
+                    match menu.drag {
+                        None => return,
+                        Some(MenuDrag::Search) => {
+                            let index = menu.index_at(e.position.x, window);
+                            menu.field.drag_to(index);
+                        }
+                        Some(MenuDrag::Thumb { press, offset, length, max, anchor }) => {
+                            let list = menu.layout.borrow().1;
+                            let position = crate::elastic::dragged(offset, f32::from(e.position.y - press), list, length, max);
+                            menu.scroll.set(position);
+                            menu.selected = nearest_row(&menu.layout.borrow().0, position + anchor);
+                            menu.revealed.set(menu.selected);
+                        }
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                });
+            });
+            win.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                    let _ = owner.update(cx, |ui, _| ui.tab_menu.drag = None);
+                }
+            });
+        }).absolute().size_full();
         div()
             .absolute()
             .left(panel.origin.x)
@@ -714,6 +810,7 @@ impl Desktop {
             .gap(px(6.))
             .child(search)
             .child(body)
+            .child(drag)
             .on_scroll(cx.listener(|ui, event: &ScrollEvent, window, cx| {
                 if event.source == ScrollSource::Touch {
                     ui.tab_menu.finger_scroll(event);
@@ -793,6 +890,13 @@ fn search_text(
 }
 
 impl TabMenu {
+    fn index_at(&self, x: Pixels, window: &Window) -> usize {
+        let text: SharedString = self.field.text.clone().into();
+        let run = TextRun { len: text.len(), font: font(STRIP_FONT), color: rgb(0xdfdfdf).into(), background_color: None, underline: None, strikethrough: None };
+        let line = window.text_system().shape_line(text, px(FONT_SIZE), &[run], None);
+        line.closest_index_for_x(x - self.field_bounds.get().left() + px(self.field_scroll.get()))
+    }
+
     pub(super) fn cancel_activation(&mut self) { self.activation = None; }
 
     /// TabListRows.touch_navigation: a finger (and the fling after it)
@@ -900,6 +1004,11 @@ fn tab_menu_key_op(
             TabMenuKeyOp::Ignore
         };
     }
+    if (k.modifiers.control || k.modifiers.alt || k.modifiers.platform)
+        && matches!(k.key.as_str(), "up" | "down" | "tab" | "pageup" | "pagedown" | "enter")
+    {
+        return TabMenuKeyOp::Ignore;
+    }
     match k.key.as_str() {
         "escape" => {
             if action == input::KeyAction::Press {
@@ -936,6 +1045,18 @@ fn finish_search_composition(field: &mut crate::address_field::Field, key: &str)
 
 #[cfg(test)]
 mod search_composition_tests {
+    #[test]
+    fn dash_preserves_each_empty_slot_in_one_family() {
+        let entries = [None, Some(1), Some(2)].into_iter().map(|empty| super::Row {
+            target: super::Target { tab: 1, pane: None, empty },
+            title: if empty.is_some() { "-" } else { "Other" }.into(),
+            item: serde_json::json!({}),
+        }).collect();
+        let (rows, preferred) = super::rank_rows(entries, [((1,None),0), ((1,Some(1)),1), ((1,Some(2)),2)].into(), "-");
+        assert_eq!(rows.iter().map(|row| row.target.empty).collect::<Vec<_>>(), [Some(1), Some(2)]);
+        assert_eq!(preferred.unwrap().empty, Some(1));
+    }
+
     use super::{TabMenuKeyOp, finish_search_composition, input_method_inserts, tab_menu_key_op};
     use crate::address_field::Field;
     use gpui::{Keystroke, Modifiers};
@@ -962,6 +1083,19 @@ mod search_composition_tests {
         assert_eq!(finish_search_composition(&mut field.clone(), "down"), None);
         assert_eq!(finish_search_composition(&mut entered, "enter"), None);
         assert_eq!(finish_search_composition(&mut escaped, "escape"), None);
+    }
+
+    #[test]
+    fn shortcuts_do_not_navigate_or_choose() {
+        for m in [Modifiers { control: true, ..Default::default() }, Modifiers { alt: true, ..Default::default() },
+                  Modifiers { platform: true, ..Default::default() }] {
+            for name in ["up", "down", "tab", "pageup", "pagedown", "enter"] {
+                assert_eq!(tab_menu_key_op(&key(name, None, m), KeyAction::Press, false, true), TabMenuKeyOp::Ignore);
+            }
+            assert_eq!(tab_menu_key_op(&key("a", None, m), KeyAction::Press, false, true), TabMenuKeyOp::Edit);
+        }
+        let shift = Modifiers { shift: true, ..Default::default() };
+        assert_eq!(tab_menu_key_op(&key("tab", None, shift), KeyAction::Press, false, true), TabMenuKeyOp::Navigate);
     }
 
     #[test]

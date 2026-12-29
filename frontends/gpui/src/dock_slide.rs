@@ -9,12 +9,9 @@
 //! frame still lays out what the screen shows and keeps an image of it. The
 //! new reservation then applies and that image stays, docks included, until
 //! the server's `layout_applied` for this window's area edit arrives: the
-//! stream is ordered, so the reflowed terminals are already here. A
-//! terminal whose grid grows also holds it until its program has drawn at
-//! the new size; one whose grid shrinks keeps showing its old content,
-//! clipped by its shrinking tile, until the tile lands (`HeldPanes`,
-//! workspace-core `slide_content`). Then the slide starts. `HOLD_LIMIT` only
-//! guards against an unresponsive server or program.
+//! stream is ordered, so the reflowed terminals are already here. Each
+//! tile independently keeps its last complete frame until its program
+//! repaints. A quiet shell shows its reflow immediately.
 use super::*;
 use graffitty_workspace_core::motion::{self, Framing, Placement};
 use graffitty_workspace_core::slide_content::{self, Content, Drawn, Grid};
@@ -24,7 +21,10 @@ use std::{cell::RefCell, panic::Location, time::{Duration, Instant}};
 
 /// Longest hold for the server's `layout_applied` before the docks move
 /// anyway. Each expiry is counted and logged.
-pub(super) const HOLD_LIMIT: Duration = Duration::from_millis(300);
+const HOLD_LIMIT: Duration = Duration::from_millis(100);
+/// Keep the separate fit and after-landing repaint deadlines unchanged.
+pub(super) const FIT_LIMIT: Duration = Duration::from_millis(300);
+const REPAINT_LIMIT: Duration = Duration::from_millis(300);
 /// The longest a sidebar drag's reflow step keeps a pane's content: the
 /// server's resize and the program's repaint for it (`HeldPanes::capture_step`).
 pub(super) const STEP_LIMIT: Duration = Duration::from_millis(300);
@@ -354,18 +354,23 @@ impl Freeze {
     }
 
     /// The reservation changed again: wait for its reflow from now.
-    pub fn restart(&mut self) {
-        self.since = None;
+    fn restart(&mut self, now: Instant) {
+        self.since = Some(now);
     }
 
     /// A keyboard resize invalidates the captured texture while a fit is
     /// waiting. Redraw the held geometry without extending its deadline.
     pub(super) fn step_fit(&mut self, frame: [f32; 4], capture: bool, now: Instant, applied: bool) -> Step {
         let identity = Scaling { frame, source: frame, dest: frame };
-        let Some((previous, _)) = self.taken.filter(|(old, _)| !capture && *old != frame) else {
-            return self.step(frame, capture, identity, now, || applied);
+        if capture {
+            self.taken = Some((frame, identity));
+            self.since = None;
+            return Step::Capture(identity);
+        }
+        let Some((previous, _)) = self.taken.filter(|(old, _)| *old != frame) else {
+            return self.wait(frame, now, FIT_LIMIT, || applied);
         };
-        match self.step(previous, false, identity, now, || applied) {
+        match self.wait(previous, now, FIT_LIMIT, || applied) {
             Step::Held(_) => {
                 self.taken = Some((frame, identity));
                 self.image.borrow_mut().take();
@@ -382,16 +387,20 @@ impl Freeze {
     pub fn step(&mut self, frame: [f32; 4], capture: bool, on_screen: Scaling, now: Instant, applied: impl FnOnce() -> bool) -> Step {
         if capture {
             self.taken = Some((frame, on_screen));
-            self.since = None;
+            self.restart(now);
             return Step::Capture(on_screen);
         }
+        self.wait(frame, now, HOLD_LIMIT, applied)
+    }
+
+    fn wait(&mut self, frame: [f32; 4], now: Instant, limit: Duration, applied: impl FnOnce() -> bool) -> Step {
         // A resize invalidates the image.
         let Some((_, scaling)) = self.taken.filter(|(taken, _)| *taken == frame) else { return Step::TimedOut };
         if applied() {
             return Step::Applied;
         }
         let since = *self.since.get_or_insert(now);
-        if now.duration_since(since) >= HOLD_LIMIT {
+        if now.duration_since(since) >= limit {
             return Step::TimedOut;
         }
         Step::Held(scaling)
@@ -699,7 +708,7 @@ pub(super) fn slide_hold(resting: bool, freeze: &mut Option<Freeze>) -> dock::Sl
         return SlideHold::Off;
     }
     if let Some(shown) = freeze.as_mut().filter(|shown| shown.taken()) {
-        shown.restart();
+        shown.restart(Instant::now());
         return SlideHold::Wait;
     }
     *freeze = Some(Freeze::default());
@@ -778,6 +787,42 @@ pub(super) fn should_fallback_rebase_dock_toggle(
         && !has_resize_anchor
 }
 
+/// Continue edge backgrounds into the temporary gap between the grid and
+/// its tile. Draw only the gutter, never stretch text or repeat stale cells.
+pub(super) fn edge_fill(frame: Rc<Frame>, cell: [f32; 2], scale: f32, shift: f32, extent: [f32; 2]) -> impl IntoElement {
+    gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let [cw, ch] = cell.map(|v| v * scale);
+        let right = f32::from(frame.columns) * cw;
+        let bottom = (f32::from(frame.rows) + shift) * ch;
+        let width = f32::from(bounds.size.width).min(right.max(extent[0] * scale));
+        let height = f32::from(bounds.size.height).min(bottom.max(extent[1] * scale));
+        if right >= width && bottom >= height { return; }
+        let mut paint = |x: f32, y: f32, end: f32, base: f32, bg: &str| {
+            let (x, y) = (x.max(0.), y.max(0.));
+            let (w, h) = (end.min(width) - x, base.min(height) - y);
+            if w > 0. && h > 0. && bg != frame.background {
+                let rect = gpui::Bounds::new(bounds.origin + gpui::point(px(x), px(y)), gpui::size(px(w), px(h)));
+                window.paint_quad(gpui::fill(rect, terminal::color(bg)));
+            }
+        };
+        if right < width {
+            for (row, cells) in frame.lines.iter().take(frame.rows as usize).enumerate() {
+                if let Some(edge) = cells.last().filter(|c| c.0 + c.1 == frame.columns) {
+                    let y = (row as f32 + shift) * ch;
+                    paint(right, y, width, y + ch, &edge.4);
+                }
+            }
+        }
+        if bottom < height && let Some(last) = frame.lines.get(usize::from(frame.rows).saturating_sub(1)) {
+            for c in last {
+                let end = c.0 + c.1;
+                let x = if end == frame.columns { width } else { f32::from(end) * cw };
+                paint(f32::from(c.0) * cw, bottom, x, height, &c.4);
+            }
+        }
+    }).absolute().size_full()
+}
+
 /// A pane's live grid and output, from its mirror (`slide_content`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LiveGrid {
@@ -814,19 +859,13 @@ struct HeldPane {
 
 impl HeldPane {
     fn drawn(&self, live: LiveGrid) -> Drawn {
-        Drawn { resized: live.resizes > self.resizes, since_resize: live.drawn_since_resize, redraws: live.needs_repaint }
+        Drawn { resized: live.resizes > self.resizes || live.grid != self.grid, since_resize: live.drawn_since_resize, redraws: live.needs_repaint }
     }
 }
 
-/// Each terminal's content as a Cmd+B or sidebar-fold slide of its tab
-/// began (`Desktop::capture_held_panes`), kept while
-/// the slide resizes its grid (`slide_content`): a shrinking tile shows
-/// it at 1x, clipped, instead of the smaller live grid, until the tile
-/// lands and the program has drawn at the new size; a growing tile keeps it
-/// until its program has drawn at the new size (`slide_content::shown`), and
-/// a flat world holds the slide's start for that (`ready`). Both waits end
-/// at `HOLD_LIMIT`. A live world (3D, glass) never holds: its panes keep
-/// this content instead.
+/// Keep a fallback for each pane independently. A shell can clear its
+/// prompt after its reflow showed. Keep covering that clear until the
+/// prompt returns or the after-landing repaint deadline expires.
 #[derive(Default)]
 pub(super) struct HeldPanes {
     tab: Option<u64>,
@@ -858,8 +897,7 @@ impl HeldPanes {
         self.capture_at(tab, panes, now, true);
     }
 
-    /// A slide counts resizes from its start. A step keeps the count a
-    /// still-showing pane was kept at: its program has not yet repainted.
+    /// Carry a pending repaint across reversal, even at the same grid size.
     fn capture_at(&mut self, tab: u64, panes: impl IntoIterator<Item = (u64, Rc<Frame>, Option<Decorations>, LiveGrid)>, now: Instant, step: bool) {
         let mut kept = std::mem::take(&mut self.panes);
         let showing = std::mem::take(&mut self.showing);
@@ -868,7 +906,7 @@ impl HeldPanes {
             .into_iter()
             .map(|(id, frame, decorations, live)| {
                 let held = match kept.remove(&id) {
-                    Some(held) if same_tab && showing.contains(&id) => HeldPane { resizes: if step { held.resizes } else { live.resizes }, ..held },
+                    Some(held) if same_tab && showing.contains(&id) => held,
                     _ => HeldPane { frame, decorations, grid: live.grid, resizes: live.resizes, since: now },
                 };
                 (id, held)
@@ -879,11 +917,17 @@ impl HeldPanes {
         self.step = step;
     }
 
-    /// Every growing grid has drawn at its new size: its tile may move.
-    pub fn ready(&self, live: impl Fn(u64) -> Option<LiveGrid>) -> bool {
-        self.panes.iter().all(|(&id, held)| {
-            live(id).is_none_or(|live| slide_content::ready_to_move(held.grid, live.grid, held.drawn(live)))
-        })
+    /// If a shell clears after reflow, fall back to the already wrapped
+    /// prompt at this size. Keep counting resizes from the original capture.
+    pub fn remember_reflow(&mut self, id: u64, frame: &Rc<Frame>, decorations: &Decorations, live: impl FnOnce() -> Option<LiveGrid>) {
+        if let Some(held) = self.panes.get_mut(&id)
+            && let Some(live) = live()
+            && held.drawn(live).at_new_size()
+        {
+            held.frame = frame.clone();
+            held.decorations = Some(decorations.clone());
+            held.grid = live.grid;
+        }
     }
 
     /// Decides this frame's content. `sliding`: the docks still move (or
@@ -898,7 +942,7 @@ impl HeldPanes {
             return self.advance_step(now, live);
         }
         let landed = if sliding { self.landed = None; None } else { Some(*self.landed.get_or_insert(now)) };
-        let expired = landed.is_some_and(|at| now.duration_since(at) >= HOLD_LIMIT);
+        let expired = landed.is_some_and(|at| now.duration_since(at) >= REPAINT_LIMIT);
         let mut waiting = false;
         self.showing.clear();
         self.panes.retain(|&id, held| {
@@ -909,11 +953,9 @@ impl HeldPanes {
             }
             // A quiet shell's next output wakes the window. Retaining its
             // fallback alone must not request another animation frame.
-            if !slide_content::hands_off(landed.is_some(), drawn, expired) {
-                waiting |= landed.is_some();
-                if slide_content::shown(held.grid, live.grid, drawn) == Content::Held {
-                    self.showing.insert(id);
-                }
+            waiting |= landed.is_some() && !drawn.at_new_size();
+            if slide_content::shown(drawn) == Content::Held {
+                self.showing.insert(id);
             }
             true
         });
@@ -945,7 +987,7 @@ impl HeldPanes {
         self.showing = self.panes.iter()
             .filter(|&(&id, held)| live(id).is_some_and(|live| {
                 let drawn = held.drawn(live);
-                drawn.resized && !drawn.at_new_size()
+                slide_content::shown(drawn) == Content::Held
             }))
             .map(|(&id, _)| id)
             .collect();
@@ -956,6 +998,11 @@ impl HeldPanes {
         // A reflowed shell only waits for a clear that may not come: its
         // output redraws the frame anyway.
         self.panes.iter().any(|(&id, held)| live(id).is_some_and(|live| !held.drawn(live).at_new_size()))
+    }
+
+    /// A late program can still show a smaller grid after the tile lands.
+    pub fn fill_edges(&self, id: u64, sliding: bool) -> bool {
+        sliding || (!self.step && self.showing.contains(&id))
     }
 
     /// The kept content `id` shows this frame instead of its live one.
@@ -1274,22 +1321,15 @@ impl Desktop {
                 // they are (`dock_slide_projection`), also mid-slide.
                 let on_screen = Scaling::new(frame, start, start);
                 let capture = hold == dock::SlideHold::Capture;
-                // The reflow is in, and every growing terminal has drawn at
-                // its new size (`HeldPanes::ready`): the first moving frame
-                // shows the program's repaint, not its old grid.
-                let applied = || self.main_size.settled(self.main_area(window))
-                    && self.held_panes.ready(|id| live_grid(self.mirrors.get(&id)));
+                // A slow program keeps only its own tile. Ready panes and
+                // the dock may move as soon as the server reflows the layout.
+                let applied = || self.main_size.settled(self.main_area(window));
                 match freeze.step(frame, capture, on_screen, now, applied) {
                     Step::Capture(scaling) => held = Some(Shown::Capture(scaling, freeze.image.clone())),
                     Step::Held(scaling) if freeze.image.borrow().is_some() => held = Some(Shown::Held(scaling, freeze.image.clone())),
                     Step::TimedOut => {
                         let count = HOLD_TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        let missing = if self.main_size.settled(self.main_area(window)) {
-                            "repaint from a resized terminal"
-                        } else {
-                            "layout_applied"
-                        };
-                        eprintln!("Dock slide: no {missing} within {} ms; sliding anyway ({count} so far)", HOLD_LIMIT.as_millis());
+                        eprintln!("Dock slide: no layout_applied within {} ms; sliding anyway ({count} so far)", HOLD_LIMIT.as_millis());
                     }
                     // Applied, or the capture failed: move now.
                     Step::Held(_) | Step::Applied => {}
@@ -1466,7 +1506,7 @@ mod replay_trace {
 
 #[cfg(test)]
 mod tests {
-    use super::{leave_workspace, main_rect, premultiplied, sliding_area, Freeze, HeldPanes, LiveGrid, Scaling, Step, HOLD_LIMIT, STEP_LIMIT};
+    use super::{leave_workspace, main_rect, premultiplied, sliding_area, Freeze, HeldPanes, LiveGrid, Scaling, Step, HOLD_LIMIT, REPAINT_LIMIT, STEP_LIMIT};
     use graffitty_protocol::Frame;
     use graffitty_workspace_core::slide_content::Grid;
     use std::rc::Rc;
@@ -1534,37 +1574,30 @@ mod tests {
         let mut held = HeldPanes::default();
         held.capture(7, [(1, grid_frame(93, 29), None, silent(93, 29, 2)), (2, grid_frame(124, 31), None, silent(124, 31, 4))]);
         let resized = |id: u64| Some(if id == 1 { silent(124, 31, 3) } else { silent(93, 29, 5) });
-        assert!(held.ready(resized), "resized: the slide starts at once, no HOLD_LIMIT wait");
         let now = Instant::now();
         held.advance(Some(7), true, now, resized);
-        assert!(held.shown(2).is_some(), "the shrinking one is held while it moves");
+        assert!(held.shown(1).is_none() && held.shown(2).is_none(), "both live during motion");
         assert!(!held.advance(Some(7), false, now + Duration::from_millis(16), resized), "landed: nothing waits");
         assert!(held.shown(2).is_none());
     }
 
-    /// tui4 main-show: Cmd+B shows the docks, the pane's grid shrinks from
-    /// 124x31 to 93x29. The tile keeps the 124-column content, clipped,
-    /// while it moves and after it lands until the program's repaint for
-    /// 93 columns is in: never the new grid in the wider tile.
     #[test]
-    fn a_shrinking_grid_keeps_its_content_until_landed_and_repainted() {
+    fn a_shrinking_grid_shows_its_first_complete_repaint_mid_slide() {
         let mut held = HeldPanes::default();
         let shown = grid_frame(124, 31);
         held.capture(7, [(1, shown.clone(), None, live(124, 31, 3, true))]);
         let now = Instant::now();
         let step = Duration::from_millis(16);
         // The hold: the server's resize has not arrived.
-        assert!(held.ready(|_| Some(live(124, 31, 3, true))));
         assert!(!held.advance(Some(7), true, now, |_| Some(live(124, 31, 3, true))));
         assert!(held.shown(1).is_none(), "nothing shrank yet: the live grid is the one shown");
         // The resize is in; the repaint follows mid-slide.
         let resized = live(93, 29, 4, false);
-        assert!(held.ready(|_| Some(resized)), "a shrinking grid does not hold the slide's start");
         held.advance(Some(7), true, now + step, |_| Some(resized));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &shown)));
         let repainted = live(93, 29, 4, true);
         held.advance(Some(7), true, now + step * 2, |_| Some(repainted));
-        assert!(held.shown(1).is_some(), "still moving: the 93-column grid would leave the tile's far side bare");
+        assert!(held.shown(1).is_none(), "the 93-column repaint is ready before landing");
         // Landed and repainted: the live grid from this frame.
         assert!(!held.advance(Some(7), false, now + step * 3, |_| Some(repainted)));
         assert!(held.shown(1).is_none());
@@ -1675,29 +1708,32 @@ mod tests {
         let resized = live(93, 29, 1, false);
         assert!(held.advance(Some(7), false, now, |_| Some(resized)), "landed, waiting: keep drawing");
         assert!(held.shown(1).is_some());
-        assert!(held.advance(Some(7), false, now + HOLD_LIMIT / 2, |_| Some(resized)));
-        assert!(!held.advance(Some(7), false, now + HOLD_LIMIT, |_| Some(resized)));
+        assert!(held.advance(Some(7), false, now + REPAINT_LIMIT / 2, |_| Some(resized)));
+        assert!(!held.advance(Some(7), false, now + REPAINT_LIMIT, |_| Some(resized)));
         assert!(held.shown(1).is_none(), "a program that never repaints shows the reflowed grid");
     }
 
-    /// tui4 main-hide: the grid grows from 93 to 124 columns. Its live
-    /// content shows, clipped by the growing tile, so the slide's first
-    /// moving frame waits for the program's repaint, not just the resize.
     #[test]
-    fn a_growing_grid_holds_the_start_until_its_program_draws() {
+    fn a_slow_growing_terminal_does_not_delay_another_pane() {
         let mut held = HeldPanes::default();
         held.capture(7, [(1, grid_frame(93, 29), None, live(93, 29, 5, true)), (2, grid_frame(40, 29), None, live(40, 29, 2, true))]);
-        let grids = |a: LiveGrid, b: LiveGrid| move |id: u64| Some(if id == 1 { a } else { b });
-        assert!(!held.ready(grids(live(124, 31, 6, false), live(40, 29, 2, true))), "resized, not repainted");
-        assert!(held.ready(grids(live(124, 31, 6, true), live(40, 29, 2, false))), "an unchanged grid never waits");
-        held.advance(Some(7), true, Instant::now(), grids(live(124, 31, 6, true), live(40, 29, 2, true)));
-        assert!(held.shown(1).is_none() && held.shown(2).is_none(), "growing and unchanged grids show live");
+        held.advance(Some(7), true, Instant::now(), |id| Some(if id == 1 {
+            live(124, 31, 6, false)
+        } else {
+            live(60, 31, 3, true)
+        }));
+        assert!(held.shown(1).is_some() && held.shown(2).is_none());
+        let now = Instant::now();
+        held.advance(Some(7), false, now, |_| Some(live(124, 31, 6, false)));
+        assert!(held.fill_edges(1, false), "fill the wider tile through the landed hold");
+        held.advance(Some(7), false, now + STEP, |_| Some(live(124, 31, 6, true)));
+        assert!(!held.fill_edges(1, false));
     }
 
     /// Cmd+B twice quickly: the grid goes 124 -> 93 -> 124 columns. Back at
     /// its captured size, the live grid is the 93-column repaint until the
     /// program repaints again, so the pane keeps the 124-column content. An
-    /// idle program never repaints: landed, the wait still ends at HOLD_LIMIT
+    /// idle program never repaints: landed, the wait still ends at REPAINT_LIMIT
     /// with frames requested until then.
     #[test]
     fn a_grid_resized_away_and_back_keeps_its_content_until_repainted() {
@@ -1706,16 +1742,16 @@ mod tests {
         let now = Instant::now();
         let step = Duration::from_millis(16);
         held.capture(7, [(1, wide.clone(), None, live(124, 31, 3, true))]);
-        held.advance(Some(7), true, now, |_| Some(live(93, 29, 4, true)));
+        held.advance(Some(7), true, now, |_| Some(live(93, 29, 4, false)));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &wide)));
         // Reversed: the screen shows the kept 124-column content.
-        held.capture(7, [(1, grid_frame(93, 29), None, live(93, 29, 4, true))]);
+        held.capture(7, [(1, grid_frame(93, 29), None, live(93, 29, 4, false))]);
         let back = live(124, 31, 5, false);
         held.advance(Some(7), true, now + step, |_| Some(back));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &wide)), "never the 93-column repaint");
         assert!(held.advance(Some(7), false, now + step * 2, |_| Some(back)), "landed, waiting: keep drawing");
         assert!(held.shown(1).is_some());
-        assert!(!held.advance(Some(7), false, now + step * 2 + HOLD_LIMIT, |_| Some(back)), "no frame requested after");
+        assert!(!held.advance(Some(7), false, now + step * 2 + REPAINT_LIMIT, |_| Some(back)), "no frame requested after");
         assert!(held.shown(1).is_none(), "the idle program's grid shows once the wait ends");
         // A repaint ends it at once, also before landing.
         let mut held = HeldPanes::default();
@@ -1760,12 +1796,12 @@ mod tests {
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &narrow)), "resized, not repainted");
         held.advance(Some(7), true, now + step * 2, |_| Some(live(124, 31, 6, true)));
         assert!(held.shown(1).is_none(), "the repaint shows while the tile still grows");
-        // Landing before the repaint keeps the content at most HOLD_LIMIT.
+        // Landing before the repaint keeps the content at most REPAINT_LIMIT.
         let mut held = HeldPanes::default();
         held.capture(7, [(1, narrow.clone(), None, live(93, 29, 5, true))]);
         assert!(held.advance(Some(7), false, now, |_| Some(live(124, 31, 6, false))));
         assert!(held.shown(1).is_some());
-        assert!(!held.advance(Some(7), false, now + HOLD_LIMIT, |_| Some(live(124, 31, 6, false))));
+        assert!(!held.advance(Some(7), false, now + REPAINT_LIMIT, |_| Some(live(124, 31, 6, false))));
         assert!(held.shown(1).is_none(), "a program that never repaints shows its resized grid");
     }
 
@@ -1778,17 +1814,20 @@ mod tests {
         assert!(held.shown(1).is_none(), "another tab presented: the kept content is gone");
     }
 
-    /// Reversed mid-slide: the screen shows the kept 124-column content, so
-    /// the new slide keeps that, not the 93-column grid behind it.
     #[test]
-    fn a_reversal_keeps_the_content_on_screen() {
-        let mut held = HeldPanes::default();
-        let wide = grid_frame(124, 31);
-        held.capture(7, [(1, wide.clone(), None, live(124, 31, 0, true))]);
-        held.advance(Some(7), true, Instant::now(), |_| Some(live(93, 29, 1, true)));
-        held.capture(7, [(1, grid_frame(93, 29), None, live(93, 29, 1, true))]);
-        held.advance(Some(7), true, Instant::now(), |_| Some(live(93, 29, 1, true)));
-        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &wide)));
+    fn a_reversal_keeps_the_last_complete_repaint() {
+        for painted in [false, true] {
+            let mut held = HeldPanes::default();
+            let wide = grid_frame(124, 31);
+            let narrow = grid_frame(93, 29);
+            held.capture(7, [(1, wide.clone(), None, live(124, 31, 0, true))]);
+            let between = live(93, 29, 1, painted);
+            held.advance(Some(7), true, Instant::now(), |_| Some(between));
+            held.capture(7, [(1, narrow.clone(), None, between)]);
+            held.advance(Some(7), true, Instant::now(), |_| Some(live(124, 31, 2, false)));
+            let expected = if painted { &narrow } else { &wide };
+            assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, expected)));
+        }
     }
 
     #[test]
@@ -2286,22 +2325,29 @@ mod tests {
         freeze.step(FRAME, true, on_screen, t, never);
         let first = t + STEP;
         assert_eq!(freeze.step(FRAME, false, on_screen, first, || false), Step::Held(on_screen));
-        assert_eq!(freeze.step(FRAME, false, on_screen, first + HOLD_LIMIT - STEP, || false), Step::Held(on_screen));
-        assert_eq!(freeze.step(FRAME, false, on_screen, first + HOLD_LIMIT, || false), Step::TimedOut);
-        assert_eq!(HOLD_LIMIT, Duration::from_millis(300));
+        assert_eq!(freeze.step(FRAME, false, on_screen, t + HOLD_LIMIT - STEP, || false), Step::Held(on_screen));
+        assert_eq!(freeze.step(FRAME, false, on_screen, t + HOLD_LIMIT, || false), Step::TimedOut);
+        assert_eq!(HOLD_LIMIT, Duration::from_millis(100));
     }
 
     #[test]
-    fn measured_layout_replies_release_the_hold_on_the_first_ready_frame() {
+    fn measured_layout_replies_release_the_hold_on_readiness_or_timeout() {
         let shown = Scaling::new(FRAME, SHOWN, SHOWN);
         let start = Instant::now();
         for answer in [0_u64, 62, 83, 88, 93, 99, 105, 149, 151, 161, 166, 171, 181, 199, 215, 219, 227] {
             let mut freeze = Freeze::default();
             assert_eq!(freeze.step(FRAME, true, shown, start, never), Step::Capture(shown));
             let first_ready = answer.div_ceil(16).max(1) * 16;
-            for ms in (16..=first_ready).step_by(16) {
+            // The first 16 ms tick past the deadline is at 112 ms.
+            for ms in (16..=first_ready.min(112)).step_by(16) {
                 let step = freeze.step(FRAME, false, shown, start + Duration::from_millis(ms), || ms >= answer);
-                let expected = if ms == first_ready { Step::Applied } else { Step::Held(shown) };
+                let expected = if ms == first_ready {
+                    Step::Applied
+                } else if ms == 112 {
+                    Step::TimedOut
+                } else {
+                    Step::Held(shown)
+                };
                 assert_eq!(step, expected, "answer at {answer} ms, frame at {ms} ms");
             }
         }
@@ -2313,12 +2359,12 @@ mod tests {
         let shown = Scaling::new(FRAME, SHOWN, SHOWN);
         let mut freeze = Freeze::default();
         freeze.step(FRAME, true, shown, t, never);
-        let first = t + STEP;
-        for ms in [0, 100, 200, 226] {
+        let first = t;
+        for ms in [16, 50, 90, 98] {
             let now = first + Duration::from_millis(ms);
             assert_eq!(freeze.step(FRAME, false, shown, now, || false), Step::Held(shown));
         }
-        let ack = first + Duration::from_millis(227);
+        let ack = first + Duration::from_millis(99);
         assert_eq!(freeze.step(FRAME, false, shown, ack, || true), Step::Applied);
     }
 
@@ -2331,8 +2377,8 @@ mod tests {
         let mut freeze = Freeze::default();
         freeze.step(FRAME, true, on_screen, t, never);
         freeze.step(FRAME, false, on_screen, t + STEP, || false);
-        freeze.restart();
-        let later = t + STEP + HOLD_LIMIT;
+        let later = t + HOLD_LIMIT;
+        freeze.restart(later - STEP);
         assert_eq!(freeze.step(FRAME, false, Scaling::new(FRAME, [0.; 4], SHOWN), later, || false), Step::Held(on_screen));
         assert_eq!(freeze.step(FRAME, false, on_screen, later + STEP, || true), Step::Applied);
     }
@@ -2560,6 +2606,46 @@ mod tests {
         let left = docks.shown_insets(FRAME[2], FRAME[3])[0];
         assert!(left >= 200., "a full left sidebar: {left}");
         docks
+    }
+
+    #[test]
+    fn flat_main_fold_waits_for_reflow_and_reversal_keeps_the_capture() {
+        use crate::dock::SlideHold;
+        let mut layout = docks();
+        let (w, h) = (FRAME[2], FRAME[3]);
+        let wide = layout.shown_insets(w, h);
+        layout.start_fold(0, wide, true, false);
+        let rail = layout.shown_insets(w, h);
+        let now = Instant::now();
+        assert!(wide[0] > rail[0]);
+        assert_eq!(layout.insets(w, h), wide);
+        let slide = layout.slide.as_mut().unwrap();
+        assert_eq!(slide.hold(), SlideHold::Capture);
+        assert_eq!(slide.visual(rail, now), Some(wide));
+        let image = Scaling::new(FRAME, wide, wide);
+        let freeze = layout.freeze.as_mut().unwrap();
+        assert_eq!(freeze.step(FRAME, true, image, now, never), Step::Capture(image));
+        slide.set_hold(SlideHold::Wait);
+        assert_eq!(freeze.step(FRAME, false, image, now + STEP * 4, || false), Step::Held(image));
+        assert_eq!(slide.visual(rail, now + STEP * 4), Some(wide));
+        assert_eq!(layout.insets(w, h), rail);
+
+        layout.start_fold(0, rail, true, false);
+        let slide = layout.slide.as_mut().unwrap();
+        assert_eq!(slide.hold(), SlideHold::Wait);
+        let freeze = layout.freeze.as_mut().unwrap();
+        assert_eq!(freeze.step(FRAME, false, image, now + STEP * 5, || false), Step::Held(image));
+        assert_eq!(slide.visual(wide, now + STEP * 5), Some(wide));
+        assert_eq!(freeze.step(FRAME, false, image, now + STEP * 6, || true), Step::Applied);
+        slide.set_hold(SlideHold::Off);
+        assert_eq!(slide.visual(wide, now + STEP * 6), None);
+
+        for (moves, live) in [(true, true), (false, false)] {
+            let mut layout = docks();
+            layout.start_fold(0, wide, moves, live);
+            assert!(layout.freeze.is_none());
+            assert_eq!(layout.slide.unwrap().hold(), SlideHold::Off);
+        }
     }
 
     /// Cmd+B in Main View with the area laid out for the new docks: glyphs
@@ -2807,20 +2893,14 @@ mod tests {
             let mut back = Slide::new(hidden, previous.current(), SlideHold::Off, true).after(Some(&previous));
             assert_eq!(back.visual(shown, reverse), Some(displayed));
             let target = if hidden { [0.; 4] } else { shown };
-            let mut last_progress = 0.;
-            for millis in [2, 20] {
+            let path = graffitty_workspace_core::motion::DockSlide::new(displayed, target);
+            for millis in [2, 15] {
                 let now = reverse + Duration::from_millis(millis);
                 let current = back.visual(shown, now).unwrap();
-                let progress = |i: usize| (current[i] - displayed[i]) / (target[i] - displayed[i]);
-                let left = progress(0);
-                assert!(last_progress < left && left < 1.);
-                for i in [1, 3] {
-                    assert!((progress(i) - left).abs() < 1e-5, "edge {i} at {millis} ms: {current:?}");
-                }
-                assert_eq!(current[2], 0.);
+                assert_eq!(current, path.sample(millis as f32 / 1000.));
+                assert_ne!(current, displayed);
                 assert_eq!(back.current().insets(shown), current);
                 assert_eq!(back.visual(shown, now), Some(current));
-                last_progress = left;
             }
         }
     }
@@ -3026,7 +3106,7 @@ mod tests {
     /// Primary screen: on the Cmd+B `capture` path, a
     /// primary-screen shell's `reflowed -> cleared -> redrawn` sequence during
     /// a slide stays covered across clears through landing until the prompt
-    /// returns, and a stuck clear expires at `HOLD_LIMIT`.
+    /// returns, and a stuck clear expires at `REPAINT_LIMIT`.
     #[test]
     fn cmd_b_slide_covers_primary_screen_clear_until_prompt_returns() {
         let reflowed = |columns, resizes| LiveGrid { needs_repaint: false, ..live(columns, 31, resizes, false) };
@@ -3047,11 +3127,14 @@ mod tests {
 
         held.capture(7, [(1, prompt.clone(), None, redrawn(124, 5))]);
         assert!(!held.advance(Some(7), true, now, |_| Some(reflowed(93, 6))));
-        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)), "mid-slide shrinking keeps held on reflow");
+        assert!(held.shown(1).is_none(), "mid-slide shrinking shows the reflow");
+        let wrapped = grid_frame(93, 31);
+        held.remember_reflow(1, &wrapped, &Default::default(), || Some(reflowed(93, 6)));
+        held.remember_reflow(1, &grid_frame(93, 31), &Default::default(), || Some(cleared(93, 6)));
         assert!(!held.advance(Some(7), true, now + STEP, |_| Some(cleared(93, 6))));
-        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)), "mid-slide covers clear");
+        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &wrapped)), "mid-slide covers clear at the new width");
         assert!(held.advance(Some(7), false, now + STEP * 2, |_| Some(cleared(93, 6))), "landed waits for prompt redraw");
-        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)), "never hands off onto cleared snapshot");
+        assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &wrapped)), "never hands off onto cleared snapshot");
         assert!(!held.advance(Some(7), false, now + STEP * 3, |_| Some(redrawn(93, 6))));
         assert!(held.shown(1).is_none(), "hands off once the prompt redraws");
 
@@ -3059,28 +3142,25 @@ mod tests {
         // then a mid-slide clear is covered through landing until the prompt returns.
         let mut held = HeldPanes::default();
         held.capture(7, [(1, prompt.clone(), None, redrawn(93, 6))]);
-        assert!(held.ready(|_| Some(reflowed(124, 7))), "primary-screen reflow never blocks slide start");
-        assert!(!held.ready(|_| Some(cleared(124, 7))), "holds start while primary screen is cleared");
         assert!(!held.advance(Some(7), true, now, |_| Some(reflowed(124, 7))));
         assert!(held.shown(1).is_none(), "growing tile shows reflow live");
         assert!(!held.advance(Some(7), true, now + STEP, |_| Some(cleared(124, 7))));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)), "live slide covers clear");
         assert!(held.advance(Some(7), false, now + STEP * 2, |_| Some(cleared(124, 7))), "landed waits for prompt redraw");
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)), "landed growing tile covers clear");
-        assert!(held.ready(|_| Some(redrawn(124, 7))), "ready once prompt redraws");
         assert!(!held.advance(Some(7), false, now + STEP * 3, |_| Some(redrawn(124, 7))));
         assert!(held.shown(1).is_none(), "shows redrawn prompt live");
 
-        // A clear that never redraws expires at `HOLD_LIMIT` after landing.
+        // A clear that never redraws expires at `REPAINT_LIMIT` after landing.
         let mut held = HeldPanes::default();
         held.capture(7, [(1, prompt.clone(), None, redrawn(124, 5))]);
         let landed_at = now + STEP;
         assert!(held.advance(Some(7), false, landed_at, |_| Some(cleared(93, 6))));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)));
-        assert!(held.advance(Some(7), false, landed_at + HOLD_LIMIT - STEP, |_| Some(cleared(93, 6))));
+        assert!(held.advance(Some(7), false, landed_at + REPAINT_LIMIT - STEP, |_| Some(cleared(93, 6))));
         assert!(held.shown(1).is_some_and(|(frame, _)| Rc::ptr_eq(frame, &prompt)));
-        assert!(!held.advance(Some(7), false, landed_at + HOLD_LIMIT, |_| Some(cleared(93, 6))));
-        assert!(held.shown(1).is_none(), "stuck clear hands off at HOLD_LIMIT");
+        assert!(!held.advance(Some(7), false, landed_at + REPAINT_LIMIT, |_| Some(cleared(93, 6))));
+        assert!(held.shown(1).is_none(), "stuck clear hands off at REPAINT_LIMIT");
     }
 
     /// At 50% progress of a live Cmd+B hide slide (`held == false`), 6 consecutive
@@ -3258,14 +3338,14 @@ mod tests {
 
     /// And `sidebar_slide_curve`: straight Cmd+B `hide` and `show` under 120 Hz
     /// pacing with a 53 ms hitch keep both top-left and bottom-right pane
-    /// corners within `1.0 px` of the analytic `DockSlide` smoothstep curve at
+    /// corners within `1.0 px` of the per-edge `DockSlide` curve at
     /// every frame's `SlideClock` time, move monotonically on both axes,
     /// preserve 1× horizontal and vertical terminal scale (`<= 1.0 px` per 100
     /// px), keep Main View's drawn area synced to the docks' visual edges
     /// (`area_error <= 1.0 px`), bound clock lag within `160 ms`, and show zero
     /// `settle_drift` once the slide ends.
     #[test]
-    fn straight_cmd_b_slide_follows_analytic_smoothstep_curve_with_bounded_clock_and_area_sync() {
+    fn straight_cmd_b_slide_follows_per_edge_curve_with_bounded_clock_and_area_sync() {
         use crate::dock::{Slide, SlideHold, SlideStart};
         use graffitty_scene_core::main_detent::fit_in_insets;
         use graffitty_workspace_core::motion::{DockSlide, SlideClock};
@@ -3378,13 +3458,6 @@ mod tests {
 
             let first = &samples[0];
             let last = samples.last().unwrap();
-            let travel = (0..4).map(|i| (target_insets[i] - start_insets[i]).abs()).fold(0.0_f32, f32::max);
-            let secs = (0.120 + travel * 0.0004).min(0.200);
-            let smooth = |s: f32| {
-                let t = (s / secs).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
-
             let mut settle_seen = false;
             for (i, s) in samples.iter().enumerate() {
                 // 1) Horizontal and vertical 100 px terminal scale stay within 1 px.
@@ -3395,16 +3468,13 @@ mod tests {
                     s.scale,
                     first.scale,
                 );
-                // 2) Both top-left and bottom-right corners sit within 1 px of the analytic smoothstep curve.
-                let e = if s.sliding { smooth(s.clock_s) } else { 1.0 };
-                for (label, got, start_pt, end_pt) in [
-                    ("near", s.near, first.near, last.near),
-                    ("far", s.far, first.far, last.far),
+                // 2) Each corner follows its two edges independently.
+                let edges = path.sample(s.clock_s);
+                let delta = std::array::from_fn::<_, 4, _>(|i| edges[i] - target_insets[i]);
+                for (label, got, expect) in [
+                    ("near", s.near, [last.near[0] + delta[0], last.near[1] + delta[2]]),
+                    ("far", s.far, [last.far[0] - delta[1], last.far[1] - delta[3]]),
                 ] {
-                    let expect = [
-                        start_pt[0] + (end_pt[0] - start_pt[0]) * e,
-                        start_pt[1] + (end_pt[1] - start_pt[1]) * e,
-                    ];
                     let err = (got[0] - expect[0]).hypot(got[1] - expect[1]);
                     assert!(
                         err <= CURVE_TOLERANCE,

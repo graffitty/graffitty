@@ -50,6 +50,8 @@ Selecting another pane also restores it, including from the Agents panel or with
 
 Use the [key binding reference](../customize/keyboard-reference.md) to assign a
 shortcut. **Prefix** then **E** runs `ResizePaneToFitMainView`.
+Finish any pane move or resize first. Graffitty ignores this command while
+a gesture or layout update is in progress.
 
 ## Present a Chromium page
 
@@ -80,8 +82,10 @@ Double-click a title to fit its pane. **View (<img class="menu-icon" src="../ima
   keystroke is enough, and the window sizes Main View again. This survives
   switching tabs.
 - **View (<img class="menu-icon" src="../images/menu/eye.svg" alt="" width="18" height="18">) → Overview**, a pinch, the wheel, or zooming back by hand stays in
-  Overview until **Fit to Main View**. The blue Main View border shows while you
-  are away from Main View.
+  Overview. The blue border marks Main View. Choose **Fit to Main View** to return.
+- When your zoom is close to Main View’s, moving focus to a pane inside it
+  with **Cmd+Ctrl+H/J/K/L** on macOS glides back to Main View and hides the
+  blue border. At other zoom levels, the view pans only as needed.
 - In Overview, this window stops sizing Main View for other devices.
 - If the window or its side panels changed while you were away, returning to
   Main View resizes the panes to fit. The panes grow or shrink in one smooth

@@ -24,6 +24,10 @@ def play(t):
     t.say("Selection Preferences")
     t.menu("Selection Preferences…")
     t.wait(lambda: t.has("editor-panel"), "The form opens")
+    start = t.find("editor-title").at()
+    panel = t.find("editor-panel").bounds
+    t.drag(start, (start[0] + 60, start[1]))
+    t.check(abs(t.find("editor-panel").bounds[0] - panel[0] - 60) < 2, "Dragging the title moves the modal")
     first = text()
     t.keys("cmd+a")
     t.type("Alt")
@@ -82,7 +86,7 @@ def play(t):
     t.window = None
     types("monitor")
 
-    t.say("Give it two windows")
+    t.say("Give it a window for each display, or two")
     t.menu("Multi-Monitor")
     t.wait(lambda: len(t.windows()) == 2, "It opens again", quiet=True)
     t.window = next(w["id"] for w in t.windows() if w["id"] != main)
@@ -91,6 +95,6 @@ def play(t):
     desktops = lambda: sum(w["desktop"] for w in t.windows())
     t.shot("monitors")
     t.click("monitor-apply")
-    t.wait(lambda: desktops() == 2 and len(t.windows()) == 2, "Apply opens the second one and closes the form", 15)
+    t.wait(lambda: desktops() >= 2 and len(t.windows()) == desktops(), "Apply opens the others and closes the form", 15)  # One for each display.
     t.window = main
     t.check(t.pid(pane) == pid, "The shell is the same throughout")

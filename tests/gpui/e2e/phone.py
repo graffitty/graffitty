@@ -122,8 +122,13 @@ def boot():
         if time.monotonic() > deadline:
             raise RuntimeError(f"The emulator did not start; see {FOLDER / f'{DEVICE}.log'}")
         time.sleep(1)
-    adb("root")  # For its touch screen.
-    adb("wait-for-device")
+    for _ in range(10):  # Its `adbd` may still start again.
+        done = adb("root", check=False)  # For its touch screen.
+        adb("wait-for-device")
+        if b"0" == adb("shell", "id", "-u", check=False).strip():
+            return
+        time.sleep(1)
+    raise RuntimeError(f"The emulator gave no root access: {done.decode(errors='replace').strip()}")
 
 
 class Added:
@@ -184,6 +189,7 @@ class Fingers:
     def __init__(self):
         self.width, self.height = map(int, shell("wm", "size").split()[-1].split("x"))
         self.turn, self.down, self.next = 0, {}, 1
+        self.report = None
         self.added = None
         if SERIAL:
             axes = {SLOT: 9, X: 32767, Y: 32767, TOOL: 0, TRACKING: 65535, PRESSURE: 1024}
@@ -194,7 +200,22 @@ class Fingers:
         else:
             self.shell = subprocess.Popen([*ADB, "shell", "-T", "cat > /dev/input/event1"], stdin=subprocess.PIPE)
 
+    @contextmanager
+    def together(self):
+        """One report for every finger inside, as a touch screen sends them.
+        Android guesses where a finger goes next from its last two reports, so
+        fingers reported alone would seem to move apart by half a step."""
+        self.report = []
+        try:
+            yield
+        finally:
+            events, self.report = self.report, None
+            if events:
+                self.send(*events)
+
     def send(self, *events):
+        if self.report is not None:
+            return self.report.extend(events)
         if self.added:
             return self.added.inject(*events, (KEY, BTN_TOUCH, int(bool(self.down))), (SYN, 0, 0))
         self.shell.stdin.write(b"".join(struct.pack("<qqHHi", 0, 0, *event) for event in (*events, (SYN, 0, 0))))
@@ -656,11 +677,12 @@ class Phone(Test):
 
     def send(self, *events):
         """Fingers go through Android; anything else goes straight to the app."""
-        for event in events:
-            if event["type"] == "touch":
-                self.touch(event["phase"], event["x"], event["y"], event["id"])
-            else:
-                super().send(event)
+        with self.fingers.together():
+            for event in events:
+                if event["type"] == "touch":
+                    self.touch(event["phase"], event["x"], event["y"], event["id"])
+                else:
+                    super().send(event)
 
     def gesture(self):
         """One gesture and the pause to use inside it."""

@@ -561,6 +561,8 @@ pub enum ScrollSource {
     /// apart from wheel notches.
     #[default]
     Pointer,
+    /// A wheel configured to scroll by page. Line deltas count page fractions.
+    PageWheel,
     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
     /// momentum GPUI synthesizes after the finger lifts.
     Touch,
@@ -602,6 +604,9 @@ impl Default for ScrollDelta {
 ///
 #[derive(Clone, Debug, Default)]
 pub struct PinchEvent {
+    /// Logical travel of the pinch center from `position` in this sample.
+    #[cfg(target_os = "windows")]
+    pub travel: [f32; 2],
     /// The position of the pinch center on the window.
     pub position: Point<Pixels>,
 

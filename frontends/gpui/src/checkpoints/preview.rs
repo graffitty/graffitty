@@ -969,7 +969,7 @@ mod tests {
     fn fingers_on_the_screen_are_not_also_a_trackpad_pinch() {
         let view = over_a_map();
         let map = &mut view.shown.borrow_mut().map;
-        let pinch = |phase, delta| PinchEvent { position: point(px(300.), px(200.)), delta, modifiers: Default::default(), phase };
+        let pinch = |phase, delta| PinchEvent { #[cfg(target_os = "windows")] travel: [0.; 2], position: point(px(300.), px(200.)), delta, modifiers: Default::default(), phase };
         map.fingers.touch(TouchId(1), TouchPhase::Started, Vec2::ZERO, true);
         assert!(map.pinched(&pinch(TouchPhase::Started, 0.), true) && map.pinched(&pinch(TouchPhase::Moved, 0.5), true));
         assert!(map.camera.is_fitted());

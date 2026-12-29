@@ -704,6 +704,25 @@ impl Mods {
         self.load_module(name, key, format!("gft://mods/{name}/main.js"), source.as_bytes().to_vec(), props)
     }
 
+    /// List offsets in logical pixels, independent of the host's pointer state.
+    pub fn scroll_offsets(&self, id: CopyId) -> Option<HashMap<String, f32>> {
+        Some(self.state.borrow().copies.get(&id)?.interaction.scroll.clone())
+    }
+
+    /// Restore before layout so the new contents determine the scroll limits.
+    pub fn restore_scroll(&mut self, id: CopyId, offsets: HashMap<String, f32>) {
+        let mut state = self.state.borrow_mut();
+        let Some(copy) = state.copies.get_mut(&id) else { return };
+        let input = &mut copy.interaction;
+        input.scroll = offsets;
+        input.bands.clear();
+        input.anchors.clear();
+        input.gesture_list = None;
+        input.thumb = None;
+        copy.thumb_drag = None;
+        copy.layout_dirty = true;
+    }
+
     /// Replaces a copy's props (what `props()` returns) and re-renders it.
     /// Hosts use it for presentation state the dock owns: compact, row, window.
     pub fn set_props(&mut self, id: CopyId, props: Json) -> bool {

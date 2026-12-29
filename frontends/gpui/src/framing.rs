@@ -1324,6 +1324,17 @@ struct DockFrame {
 }
 
 impl DockFrame {
+    /// Send the landing size while the renderer still captures the old layout.
+    fn offer_area(&self, docks: &crate::dock::DockLayout) -> [f32; 4] {
+        if docks.slide.as_ref().is_some_and(|s| s.holding() && s.moves_workspace()) {
+            let insets = if docks.hidden { [0.; 4] } else {
+                docks.shown_insets(self.viewport.width.into(), f32::from(self.viewport.height) - self.tab_bar - self.key_strip)
+            };
+            return Self { insets, ..*self }.area();
+        }
+        self.area()
+    }
+
     fn area(&self) -> [f32; 4] {
         let [left, right, top, bottom] = self.insets;
         [
@@ -1383,6 +1394,7 @@ const MAIN_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 #[derive(Default)]
 pub(super) struct MainSize {
     dock_frame: Option<DockFrame>,
+    pub(super) pending_creates: Vec<serde_json::Value>,
     pub(super) other_owners: std::collections::BTreeSet<u64>,
     pub(super) self_owners: std::collections::BTreeSet<u64>,
     presented: Option<(u64, String)>,
@@ -1651,6 +1663,12 @@ impl MainSize {
         self.dock_frame.as_ref().map(DockFrame::area)
     }
 
+    /// Offering the landing area must not project the captured panes
+    /// through that area. Keep their last arrangement for this one frame.
+    fn capture_area(&self, tab: u64, slide: Option<&crate::dock::Slide>) -> Option<[f32; 4]> {
+        self.arranged.filter(|(id, _)| *id == tab && slide.is_some_and(|s| s.holding())).map(|(_, area)| area)
+    }
+
     pub(super) fn tab_area(&self, tab: u64, server: Option<[f32; 4]>) -> Option<[f32; 4]> {
         if let Some((driven_tab, area)) = self.driven
             && driven_tab == tab
@@ -1763,9 +1781,9 @@ impl IndicatorFade {
 
 /// The fit's clock: the wall clock, which the E2E build can slow down.
 pub(super) fn fit_instant() -> std::time::Instant {
-    #[cfg(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e"))]
     return crate::e2e::animation_now();
-    #[cfg(not(all(any(target_os = "macos", target_os = "android", windows), feature = "e2e")))]
+    #[cfg(not(all(any(target_os = "macos", target_os = "ios", target_os = "android", windows), feature = "e2e")))]
     std::time::Instant::now()
 }
 
@@ -2067,7 +2085,8 @@ impl Desktop {
         {
             return Some(area);
         }
-        self.landing_tab_area(tab)
+        self.main_size.capture_area(tab, self.docks.slide.as_ref())
+            .or_else(|| self.landing_tab_area(tab))
     }
 
     pub(super) fn landing_tab_area(&self, tab: u64) -> Option<[f32; 4]> {
@@ -2109,6 +2128,18 @@ impl Desktop {
         }
     }
 
+    // Creation inherits the server's current tab area. A sidebar drag can
+    // coalesce the last resize behind an earlier claim on a slow connection.
+    pub(super) fn creation_waits_for_resize(&self) -> bool {
+        let Some((tab, _)) = self.main_presented() else { return false };
+        let Some(frame) = &self.main_size.dock_frame else { return false };
+        let area = frame.offer_area(&self.docks);
+        self.main_size.pending_resize_away_from(tab, area)
+            || (self.main_size.driven.is_some_and(|(id, _)| id == tab)
+                && self.offer_due(tab, area)
+                && (self.offer_in_flight() || self.main_size.awaiting_claim(tab)))
+    }
+
     pub(super) fn sync_main_size(&mut self, win: &Window, cx: &App) -> Result<()> {
         // Apply any pending saved view before checking `frames_main()` so a tab
         // restored into Overview never claims or offers Main View on its first frame.
@@ -2125,6 +2156,7 @@ impl Desktop {
         let insets = self.main_size.layout_insets(current_insets, navigated, self.tab);
         let frame = DockFrame { viewport, insets, tab_bar, key_strip };
         let area = frame.area();
+        let offer_area = frame.offer_area(&self.docks);
         self.main_size.dock_frame = Some(frame);
         // A reconnected client must select a workspace and receive its layout
         // before publishing Main View or offering a pane size.
@@ -2173,6 +2205,7 @@ impl Desktop {
         if sidebar_drag && !self.main_size.reflow_settled() {
             return Ok(());
         }
+        let area = offer_area;
         let want_offer = self.main_size.should_offer(
             present.as_ref().map(|p| p.0),
             area,
@@ -3304,8 +3337,18 @@ impl Desktop {
         wall_project_bounds(self.active_flat_surface(), rect)
     }
 
+    pub(super) fn canvas_area(&self) -> Option<[f32; 4]> {
+        if let Some(tab) = self.tab {
+            return self.tab_area(tab);
+        }
+        self.empty_slot?;
+        Some(self.main_size.area()
+            .filter(|r| r[2] >= 1. && r[3] >= 1.)
+            .unwrap_or(graffitty_workspace_core::tiling::AREA))
+    }
+
     fn sheet_to_canvas_point(&self, position: Point<Pixels>, window: &Window) -> Option<[f32; 2]> {
-        let area = self.tab_area(self.tab?)?;
+        let area = self.canvas_area()?;
         let (scale, x, y) = self.sheet_projection(window, area);
         Some([
             area[0] + (f32::from(position.x) - x) / scale,
@@ -3449,9 +3492,9 @@ impl Desktop {
         Some([rect[0] + inset(0, 12.) + col as f32 * cell[0], rect[1] + inset(1, 38.) + row as f32 * cell[1], cell[0], cell[1]])
     }
 
-    /// `WorkspaceView.reveal_navigation_target`: after keyboard navigation, a
-    /// pane inside the main area returns the view to Main; a clipped or
-    /// offscreen one pans (never zooms) into view with its cursor.
+    /// `WorkspaceView.reveal_navigation_target`: after keyboard navigation,
+    /// return to Main for a pane inside it when the zoom is near Main's.
+    /// Otherwise pan only as needed to reveal the pane and cursor.
     /// Cross-session agent arrivals snap without `FitMotion` so the arrival
     /// flight captures the target already framed.
     pub(super) fn reveal_navigation_target(&mut self, id: u64, win: &Window) {
@@ -3461,10 +3504,10 @@ impl Desktop {
             self.tab,
             id,
         );
-        self.reveal_navigation_target_with(id, win, instant);
+        self.reveal_navigation_target_with(id, win, instant, false);
     }
 
-    pub(super) fn reveal_navigation_target_with(&mut self, id: u64, win: &Window, instant: bool) {
+    pub(super) fn reveal_navigation_target_with(&mut self, id: u64, win: &Window, instant: bool, keep_adaptive: bool) {
         let key = pane_id::address(id);
         let (Some(rect), Some(area)) = (
             self.pane_rects.get(&key).copied(),
@@ -3505,7 +3548,7 @@ impl Desktop {
                 self.record_resize_anchor(win);
             }
             RevealPlan::ReturnToMain { animate_from } => {
-                self.adaptive = Default::default();
+                if !keep_adaptive { self.adaptive = Default::default(); }
                 self.framing = FrameMode::Main;
                 self.navigation = Navigation::default();
                 self.main_size.release_layout();
@@ -3520,7 +3563,7 @@ impl Desktop {
             }
             RevealPlan::Pan { navigation, animate_from } => {
                 self.wheel.cancel();
-                self.adaptive = Default::default();
+                if !keep_adaptive { self.adaptive = Default::default(); }
                 self.navigation = navigation;
                 match animate_from {
                     Some(start) => self.fit_motion = Some(FitMotion::new(start)),
@@ -3778,11 +3821,16 @@ impl Desktop {
 
     /// Main framing navigated to show `view` exactly.
     pub(super) fn keep_view(&mut self, win: &Window, area: [f32; 4], view: (f32, f32, f32)) {
+        self.keep_base_view(win, area, view);
+        self.adaptive = Default::default();
+    }
+
+    /// Rebase the deliberate view underneath the moving camera.
+    pub(super) fn keep_base_view(&mut self, win: &Window, area: [f32; 4], view: (f32, f32, f32)) {
         self.take_over_dock_slide(win);
         let pan_only = self.framing == FrameMode::Main && self.navigation.is_pan_only();
         self.cancel_strip_motion();
         self.fit_motion = None;
-        self.adaptive = Default::default();
         self.framing = FrameMode::Main;
         let base = self.fit_projection(win, area, FrameMode::Main);
         let kept = Navigation::preserving(view, base);
@@ -3851,7 +3899,7 @@ impl Desktop {
     /// WorkspaceView.pan_workspace: a right, middle or margin drag pans
     /// through the Main View detent, as pinch and wheel do.
     pub(super) fn drag_pan(&mut self, delta: Point<Pixels>, win: &Window, cx: &App) {
-        if delta == Point::default() || self.tab.is_none() {
+        if delta == Point::default() || self.canvas_area().is_none() {
             return;
         }
         self.rebase_dock_change(win);
@@ -3962,7 +4010,7 @@ impl Desktop {
     fn wheel_zoom(&mut self, notches: f32, at: Point<Pixels>, win: &mut Window, cx: &mut Context<Self>) {
         // The zoom shown now, which this notch scales, and Main View's at
         // rest: a dock slide's motion stops once the zoom takes over.
-        let land = self.tab.and_then(|tab| self.tab_area(tab)).map(|area| {
+        let land = self.canvas_area().map(|area| {
             (self.sheet_projection(win, area).0, self.resting_fit_projection(win, area, FrameMode::Main).0)
         });
         let step = self.wheel.add_toward(notches, at, std::time::Instant::now(), land);
@@ -3975,7 +4023,7 @@ impl Desktop {
         if !self.wheel.active() {
             return false;
         }
-        if self.switching_camera() || self.geometry.is_some() || self.graph.drag.is_some() || self.tab.is_none() {
+        if self.switching_camera() || self.geometry.is_some() || self.graph.drag.is_some() || self.canvas_area().is_none() {
             self.wheel.cancel();
             return false;
         }
@@ -4107,7 +4155,7 @@ impl Desktop {
             || self.geometry.is_some()
             || self.graph.drag.is_some()
             || self.blocks_workspace_gesture()
-            || self.tab.is_none()
+            || self.canvas_area().is_none()
         {
             return;
         }
@@ -4506,8 +4554,12 @@ impl Desktop {
             && self.geometry.is_none()
             && self.graph.drag.is_none()
             && !self.blocks_workspace_gesture()
-            && self.tab.is_some();
+            && self.canvas_area().is_some();
         let now = std::time::Instant::now();
+        #[cfg(target_os = "windows")]
+        let travel = event.travel;
+        #[cfg(not(target_os = "windows"))]
+        let travel = [0.; 2];
         let step = PLATFORM_PINCHES.with(|map| {
             let mut map = map.borrow_mut();
             let pinch = map.entry(window_id).or_default();
@@ -4520,6 +4572,11 @@ impl Desktop {
                 cfg!(target_os = "linux"),
                 now,
             );
+            // A steady finger spacing still moves the midpoint.
+            let result = result.or_else(|| {
+                (event.phase == TouchPhase::Moved && event.delta == 0. && travel != [0.; 2] && pinch.owned)
+                    .then(|| (1., event.position, pinch.anchor.unwrap_or(event.position)))
+            });
             if !pinch.active {
                 map.remove(&window_id);
             }
@@ -4530,7 +4587,7 @@ impl Desktop {
         };
         self.wheel.cancel();
         win.record_native_gesture();
-        self.transform_workspace_from(factor, at, [0., 0.], began, win, cx);
+        self.transform_workspace_from(factor, at, travel, began, win, cx);
         cx.stop_propagation();
     }
 }
@@ -5519,7 +5576,9 @@ fn plan_reveal(
     instant: bool,
 ) -> RevealPlan {
     let grown = [area[0] - 1., area[1] - 1., area[2] + 2., area[3] + 2.];
-    if (stable.0 - main.0).abs() <= main.0 * 1e-4 && encloses(grown, rect) {
+    // Compare sheet scales before world projection and before the readable
+    // pane shortcut. A temporary typing zoom never changes this decision.
+    if graffitty_scene_core::main_detent::near_main_zoom(stable.0, main.0) && encloses(grown, rect) {
         if framing == FrameMode::Main && navigation == Navigation::default() {
             return RevealPlan::Keep;
         }
@@ -6911,7 +6970,7 @@ mod main_claim_tests {
         slide_ms.dock_frame = Some(frame_for(shown, 0.));
         assert!(!slide_ms.should_offer(Some(1), pre_slide, Some(pre_slide), true));
 
-        // Capture frame: DockLayout::insets keeps `shown`, so no offer goes out.
+        // Capture the old geometry and offer the new one in the same frame.
         docks.hidden = true;
         docks.slide = Some(Slide::new(true, SlideStart::Shown, SlideHold::Capture, true));
         let capture_insets = docks.insets(1280., 766.);
@@ -6919,20 +6978,23 @@ mod main_claim_tests {
         let capture_area = frame_for(capture_insets, 0.).area();
         assert_eq!(capture_area, pre_slide);
         assert!(!drives_main_area(true, false, docks.slide.as_ref().map(Slide::hold), capture_area));
-        assert!(!slide_ms.should_offer(Some(1), capture_area, Some(pre_slide), true));
+        let offer = frame_for(capture_insets, 0.).offer_area(&docks);
+        assert_eq!(offer, landing);
+        assert!(slide_ms.should_offer(Some(1), offer, Some(pre_slide), true));
+        slide_ms.arranged = Some((1, pre_slide));
+        slide_ms.record_offer(1, offer, 41);
+        assert_eq!(slide_ms.tab_area(1, Some(pre_slide)), Some(landing));
+        assert_eq!(slide_ms.capture_area(1, docks.slide.as_ref()), Some(pre_slide));
 
-        // Wait frame: DockLayout::insets flips to [0.; 4] so sync_main_size
-        // claims the landing area once while drives_main_area stays false until
-        // ack + topology + LayoutApplied settle.
+        // Waiting must not duplicate the capture frame's offer.
         docks.slide.as_mut().unwrap().set_hold(SlideHold::Wait);
+        assert_eq!(slide_ms.capture_area(1, docks.slide.as_ref()), None);
         let wait_insets = docks.insets(1280., 766.);
         assert_eq!(wait_insets, [0.; 4]);
         let wait_area = frame_for(wait_insets, 0.).area();
         assert_eq!(wait_area, landing);
         assert!(!drives_main_area(true, false, docks.slide.as_ref().map(Slide::hold), wait_area));
-        assert!(slide_ms.should_offer(Some(1), wait_area, Some(pre_slide), true));
         slide_ms.dock_frame = Some(frame_for(wait_insets, 0.));
-        slide_ms.record_offer(1, wait_area, 41);
         assert!(!slide_ms.should_offer(Some(1), wait_area, Some(pre_slide), true));
         assert!(!slide_ms.settled(landing));
         slide_ms.ticket = None;
@@ -9000,6 +9062,52 @@ mod session_reveal_tests {
         rebase_navigation_for_frame,
     };
     use graffitty_scene_core::main_detent::fit_in_insets;
+
+    #[test]
+    fn focus_near_main_fits_before_testing_readability_or_panning() {
+        let area = [0., 0., 800., 600.];
+        let main = (1., 0., 0.);
+        let readable = [100., 100., 200., 160.];
+        let edge = [600.5, 100., 200., 160.];
+        let outside = [850., 100., 200., 160.];
+        for mode in [FrameMode::Main, FrameMode::Pane(7)] {
+            for scale in [0.94, 0.97, 1.03, 1.06] {
+                let stable = (scale, -60., 0.);
+                let nav = if mode == FrameMode::Main {
+                    Navigation::preserving(stable, main).as_chosen()
+                } else {
+                    Navigation::default()
+                };
+                let viewport = [60. / scale, 0., 800. / scale, 600. / scale];
+                let shown = (1.25, -120., -50.);
+                let reveal = |rect, instant| plan_reveal(
+                    mode, nav, area, rect, None, main, stable, shown,
+                    [96., 40., 640., 480.], viewport, instant,
+                );
+                if scale == 0.97 || scale == 1.03 {
+                    assert_eq!(reveal(readable, false), RevealPlan::ReturnToMain { animate_from: Some(shown) });
+                    assert_eq!(reveal(edge, true), RevealPlan::ReturnToMain { animate_from: None });
+                } else {
+                    assert_eq!(reveal(readable, false), RevealPlan::CancelMotion);
+                }
+                assert!(matches!(reveal(outside, false), RevealPlan::Pan { .. }));
+            }
+        }
+    }
+
+    #[test]
+    fn revealing_a_clipped_central_pane_lands_on_main_instead_of_just_recentering() {
+        let area = [0., 0., 800., 600.];
+        let rect = [300., 200., 200., 200.];
+        let main = (1., 0., 0.);
+        let shown = (0.97, -485., 9.);
+        let viewport = [500., -9. / shown.0, 800. / shown.0, 600. / shown.0];
+        let nav = Navigation::preserving(shown, main).as_chosen();
+        assert_eq!(
+            plan_reveal(FrameMode::Main, nav, area, rect, None, main, shown, shown, viewport, viewport, false),
+            RevealPlan::ReturnToMain { animate_from: Some(shown) },
+        );
+    }
 
     #[test]
     fn four_way_reveal_returns_to_main_after_keyboard_pan_or_restored_view() {

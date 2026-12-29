@@ -1,5 +1,6 @@
 //! Present one server subtab slot per work window in the same session.
 use super::*;
+use graffitty_workspace_core::state::Subtabs;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -47,7 +48,8 @@ struct GroupState {
     resize_ticket: Option<(u64, String, u64, usize)>,
     /// Last failed session-switch resize attempt, to avoid tight retry loops.
     failed_resize: Option<(String, u64, usize)>,
-    /// Active family index synchronized across windows in the group.
+    /// The index belongs to this session's newest layout. Peers can be behind.
+    family_layout: Option<(u64, Subtabs)>,
     active_family: usize,
     /// Last primary snapshot revision used to assign slots.
     last_revision: Option<u64>,
@@ -70,6 +72,38 @@ enum SwitchResizeAction {
 }
 
 impl GroupState {
+    /// Whichever window sees a revision first advances the selection once.
+    fn observe_family(&mut self, workspace: &str, revision: u64, next: &Subtabs) -> bool {
+        if self.stopping || self.switching_session || self.workspace != workspace {
+            return false;
+        }
+        if let Some((seen, previous)) = &mut self.family_layout {
+            if revision <= *seen { return true }
+            *seen = revision;
+            if previous.families == next.families { return true }
+            self.active_family = retained_family(self.active_family, previous, next);
+            previous.clone_from(next);
+        } else {
+            self.active_family = self.active_family.min(next.families.len().saturating_sub(1));
+            self.family_layout = Some((revision, next.clone()));
+        }
+        true
+    }
+
+    fn family_for(&self, layout: &Subtabs) -> Option<usize> {
+        let (_, latest) = self.family_layout.as_ref()?;
+        layout.family_from(latest, self.active_family)
+    }
+
+    /// A click can come from an older view. Never publish its ordinal into a newer layout.
+    fn choose_family(&mut self, workspace: &str, revision: u64, layout: &Subtabs, family: usize) -> bool {
+        if !self.observe_family(workspace, revision, layout) { return false }
+        let Some((_, latest)) = &self.family_layout else { return false };
+        let Some(index) = latest.family_from(layout, family) else { return false };
+        self.active_family = index;
+        true
+    }
+
     fn on_connection_changed(&mut self, id: WindowId, primary: bool) {
         self.follow_tickets.remove(&id);
         self.following.remove(&id);
@@ -81,6 +115,9 @@ impl GroupState {
             self.resize_ticket = None;
             self.failed_resize = None;
             self.last_revision = None;
+            if let Some((revision, _)) = &mut self.family_layout {
+                *revision = 0;
+            }
         }
     }
 
@@ -114,6 +151,7 @@ impl GroupState {
 
     fn finalize_switch(&mut self, family: usize, revision: u64) -> Option<u64> {
         self.switching_session = false;
+        self.family_layout = None;
         self.active_family = family;
         self.last_revision = Some(revision);
         self.failed_resize = None;
@@ -310,6 +348,13 @@ impl Member {
         self.group.borrow().switching_session
     }
 
+    fn allows_selection(&self, workspace: &str, revision: u64) -> bool {
+        let group = self.group.borrow();
+        !group.stopping && !group.switching_session && group.workspace == workspace
+            && group.last_revision.is_none_or(|latest| latest <= revision)
+            && group.family_layout.as_ref().is_none_or(|(latest, _)| *latest <= revision)
+    }
+
     pub fn handles(&self) -> Vec<WindowHandle<Desktop>> {
         self.group.borrow().windows.clone()
     }
@@ -372,13 +417,13 @@ impl Member {
 
     /// Synchronize every window in the Multi-Monitor group to `family`
     /// (`MonitorSubtabs.select_family` / `_refresh_slots`).
-    pub(super) fn sync_family(&self, family: usize, cx: &mut App) {
+    fn sync_family(&self, family: usize, source: &Desktop, cx: &mut App) {
+        let Some(layout) = &source.state.subtabs else { return };
         let handles = {
             let mut group = self.group.borrow_mut();
-            if group.stopping || group.switching_session {
+            if !group.choose_family(&source.workspace, source.state.revision, layout, family) {
                 return;
             }
-            group.active_family = family;
             group.windows.clone()
         };
         let group = self.group.clone();
@@ -395,7 +440,7 @@ impl Member {
                         ui.title_state = None;
                         cx.notify();
                     }
-                    ui.show_monitor_family(family, cx);
+                    ui.show_monitor_family(cx);
                 });
             }
         });
@@ -406,11 +451,11 @@ impl Member {
     pub(super) fn sync_family_for_tab(
         &self,
         tab: u64,
-        subtabs: Option<&graffitty_workspace_core::state::Subtabs>,
+        source: &Desktop,
         cx: &mut App,
     ) {
-        if let Some((family, _)) = subtabs.and_then(|layout| layout.address(tab)) {
-            self.sync_family(family, cx);
+        if let Some((family, _)) = source.state.subtabs.as_ref().and_then(|layout| layout.address(tab)) {
+            self.sync_family(family, source, cx);
         }
     }
 
@@ -438,6 +483,8 @@ impl Member {
                 group.resize_ticket = None;
                 group.failed_resize = None;
                 group.last_revision = None;
+                group.family_layout = None;
+                group.active_family = 0;
                 group.cameras.clear();
                 group.camera_workspace = target.clone();
                 let peer_ids: Vec<WindowId> = group
@@ -549,7 +596,9 @@ impl Member {
             for &handle in &handles {
                 let _ = handle.update(cx, |ui, _, _| {
                     let mut group = group_ref.borrow_mut();
-                    collect_window_cameras(ui, &mut group.cameras);
+                    if ui.workspace == group.camera_workspace && ui.workspace_topology_ready {
+                        collect_window_cameras(ui, &mut group.cameras);
+                    }
                 });
             }
             if remaining == 1 {
@@ -577,12 +626,12 @@ impl Member {
                 let order: Vec<WindowId> = handles.iter().map(|h| h.window_id()).collect();
                 group.reconcile_after_close(&order, slot_count, ui.state.revision);
             });
-            let (active_family, cameras, preserved_slots) = {
+            let (cameras, preserved_slots) = {
                 let group = group_ref.borrow();
                 if group.switching_session {
                     return;
                 }
-                (group.active_family, group.cameras.clone(), group.slots.clone())
+                (group.cameras.clone(), group.slots.clone())
             };
             for &handle in &handles {
                 let kept_slot = preserved_slots.get(&handle.window_id()).copied();
@@ -594,7 +643,7 @@ impl Member {
                     for (&tab_id, &view) in &cameras {
                         ui.tab_views.insert(tab_id, view);
                     }
-                    ui.show_monitor_family(active_family, cx);
+                    ui.show_monitor_family(cx);
                     if let Some(tab) = ui.tab {
                         ui.main_size.request_claim(Some(tab));
                     }
@@ -606,6 +655,7 @@ impl Member {
     }
 
     pub fn stop(&self, cx: &mut App) {
+        let assignments = self.active_slots();
         let (windows, stale_tickets) = {
             let mut group = self.group.borrow_mut();
             if group.stopping {
@@ -627,25 +677,34 @@ impl Member {
         cx.defer(move |cx| {
             // Preserve per-tab cameras from secondary windows onto primary before closing.
             let mut cameras = group_ref.borrow().cameras.clone();
+            let mut empty = BTreeMap::new();
             for &handle in &windows {
                 let _ = handle.update(cx, |ui, _, _| {
                     if let Some((stale, _, _)) = stale_tickets.get(&handle.window_id()) {
                         ui.workspace_requests.remove(stale);
                         ui.connection.client.cancel_request(*stale);
                     }
-                    collect_window_cameras(ui, &mut cameras);
+                    if ui.workspace == group_ref.borrow().camera_workspace && ui.workspace_topology_ready {
+                        collect_window_cameras(ui, &mut cameras);
+                        collect_empty_cameras(ui, &mut empty);
+                    }
                 });
             }
             let primary = windows.first().copied();
             for (slot, handle) in windows.into_iter().enumerate() {
                 let _ = handle.update(cx, |ui, window, cx| {
+                    if slot != 0 { ui.placement = None; }
                     ui.monitor = None;
                     ui.title_state = None;
                     if slot == 0 {
-                        for (&tab_id, &view) in &cameras {
-                            ui.tab_views.insert(tab_id, view);
+                        if ui.workspace == group_ref.borrow().workspace {
+                            ui.monitor_assignments = assignments.clone();
+                            if ui.workspace == group_ref.borrow().camera_workspace {
+                                ui.tab_views.extend(cameras.iter().map(|(&tab, &view)| (tab, view)));
+                                ui.empty_views.extend(empty.iter().map(|(&key, &view)| (key, view)));
+                            }
                         }
-                        let result = ui.select(ui.tab.or(ui.state.active));
+                        let result = ui.select(ui.tab.or_else(|| ui.empty_slot.map(|(anchor, _)| anchor)).or(ui.state.active));
                         ui.result(result, cx);
                         ui.sync_active_view_menu(window, cx);
                         cx.notify();
@@ -661,16 +720,32 @@ impl Member {
     }
 }
 
+fn collect_empty_cameras(
+    ui: &Desktop,
+    empty: &mut BTreeMap<(u64, usize), (framing::FrameMode, framing::Navigation)>,
+) {
+    let Some(peer) = &ui.monitor else { return };
+    empty.extend(ui.empty_views.iter().filter(|((_, slot), _)| *slot == peer.slot).map(|(&k, &v)| (k, v)));
+    if let Some(key) = ui.empty_slot { empty.insert(key, (ui.framing, ui.navigation)); }
+}
+
 /// Snapshot a window's active tab camera and stored `tab_views` into `cameras`.
 fn collect_window_cameras(
     ui: &Desktop,
     cameras: &mut BTreeMap<u64, (framing::FrameMode, framing::Navigation)>,
 ) {
-    for (&tab_id, &view) in &ui.tab_views {
-        cameras.insert(tab_id, view);
-    }
-    if let Some(tab) = ui.tab {
-        cameras.insert(tab, (ui.framing, ui.navigation));
+    // Each peer holds replicas. Only the current presenter can publish a view.
+    merge_cameras(&ui.visible_tabs(), ui.tab, (ui.framing, ui.navigation), &ui.tab_views, cameras);
+}
+
+fn merge_cameras<T: Copy>(visible: &[u64], active: Option<u64>, live: T,
+    cached: &BTreeMap<u64, T>, cameras: &mut BTreeMap<u64, T>) {
+    for &tab in visible {
+        if active == Some(tab) {
+            cameras.insert(tab, live);
+        } else if let Some(&view) = cached.get(&tab) {
+            cameras.insert(tab, view);
+        }
     }
 }
 
@@ -699,6 +774,30 @@ pub(super) fn titled_label(family: usize, slot: usize, title: &str) -> String {
     format!("{label}\u{a0}\u{a0}{title}")
 }
 
+/// Only a newly populated slot inherits the preview camera. If the last
+/// pane moved, the old anchor can disappear in the same update.
+fn newly_filled_slot(previous: &Subtabs, next: &Subtabs, anchor: u64, slot: usize) -> Option<u64> {
+    let (family, _) = next.address(anchor).or_else(|| previous.address(anchor))?;
+    let tab = next.families.get(family)?.get(slot).copied().flatten()?;
+    previous.address(tab).is_none().then_some(tab)
+}
+
+/// Follow a surviving member through a reorder or closure of an earlier family.
+fn retained_family(active: usize, previous: &Subtabs, next: &Subtabs) -> usize {
+    next.family_from(previous, active)
+        .unwrap_or_else(|| active.min(next.families.len().saturating_sub(1)))
+}
+
+fn workspace_selection(
+    row: &[Option<u64>], slot: usize, local: Option<u64>, visible: &[u64],
+) -> (Option<u64>, Option<u64>) {
+    if let Some(id) = local.filter(|id| visible.contains(id)) {
+        (Some(id), Some(id))
+    } else {
+        (row.get(slot).copied().flatten(), None)
+    }
+}
+
 impl Desktop {
     /// Save all windows' per-tab cameras into the shared group cache and merge
     /// back so slot swaps preserve every tab's camera (`MonitorSubtabs._store_cameras`).
@@ -708,6 +807,8 @@ impl Desktop {
         };
         let me = self.host_window.downcast::<Desktop>();
         let handles = member.handles();
+        let mut empty = self.empty_views.clone();
+        if let Some(key) = self.empty_slot { empty.insert(key, (self.framing, self.navigation)); }
         let mut cameras = {
             let mut group = member.group.borrow_mut();
             if group.camera_workspace != self.workspace {
@@ -722,9 +823,12 @@ impl Desktop {
                 continue;
             }
             let _ = handle.update(cx, |ui, _, _| {
+                if ui.workspace != self.workspace || !ui.workspace_topology_ready { return; }
                 collect_window_cameras(ui, &mut cameras);
+                collect_empty_cameras(ui, &mut empty);
             });
         }
+        self.empty_views.clone_from(&empty);
         member.group.borrow_mut().cameras = cameras.clone();
         for (&tab_id, &view) in &cameras {
             self.tab_views.insert(tab_id, view);
@@ -734,6 +838,8 @@ impl Desktop {
                 continue;
             }
             let _ = handle.update(cx, |ui, _, _| {
+                if ui.workspace != self.workspace || !ui.workspace_topology_ready { return; }
+                ui.empty_views.clone_from(&empty);
                 for (&tab_id, &view) in &cameras {
                     ui.tab_views.insert(tab_id, view);
                 }
@@ -769,31 +875,48 @@ impl Desktop {
         }
     }
 
-    /// Apply `group.active_family` for this window's assigned slot when
-    /// `Event::Workspace` arrives, without pushing `pending_monitor_family_tab`
-    /// back to peers (so a newly opened or reconnecting secondary never yanks
-    /// the whole group to family 0). Returns `Ok(true)` when handled.
-    pub(super) fn apply_monitor_workspace_sync(&mut self, cx: &mut Context<Self>) -> Result<bool> {
-        let Some(member) = self.monitor.clone() else {
-            return Ok(false);
+    pub(super) fn retain_monitor_view(&mut self, next: &Snapshot) {
+        let (Some(previous), Some(next)) = (&self.state.subtabs, &next.subtabs) else { return };
+        self.empty_views.retain(|&(anchor, slot), _| next.address(anchor).is_some_and(|(family, _)| {
+            slot < next.positions.len() && next.families[family].get(slot).copied().flatten().is_none()
+        }));
+        if let Some((anchor, slot)) = self.empty_slot
+            && let Some(tab) = newly_filled_slot(previous, next, anchor, slot)
+        {
+            self.tab_views.entry(tab).or_insert((self.framing, self.navigation));
+        }
+    }
+
+    /// Refresh geometry and subscriptions even when this slot keeps its tab.
+    /// Only a local selection should change the family in other windows.
+    pub(super) fn apply_monitor_workspace_sync(&mut self, created: Option<u64>) -> Result<bool> {
+        let Some(member) = &self.monitor else { return Ok(false) };
+        let Some(layout) = &self.state.subtabs else { return Ok(false) };
+        if layout.families.is_empty() { return Ok(false) }
+        let active = {
+            let mut group = member.group.borrow_mut();
+            if !group.observe_family(&self.workspace, self.state.revision, layout) {
+                self.pending_monitor_family_tab = None;
+                return Ok(false);
+            }
+            group.family_for(layout)
         };
-        let (active_family, group_workspace, switching) = {
-            let group = member.group.borrow();
-            (group.active_family, group.workspace.clone(), group.switching_session)
-        };
-        if switching || self.workspace != group_workspace {
+        let slot = member.slot;
+        let local = created.or(self.pending_monitor_family_tab);
+        // A lagging window may not have the newly selected family yet.
+        let row = active.map_or(&[][..], |index| layout.families[index].as_slice());
+        let (tab, publish) = workspace_selection(row, slot, local, &self.visible_tabs());
+        if active.is_none() && tab.is_none() {
+            self.select_for_app(self.tab.filter(|id| self.state.tabs.contains_key(id)))?;
             self.pending_monitor_family_tab = None;
-            return Ok(false);
+            return Ok(true);
         }
-        let Some(layout) = self.state.subtabs.clone() else {
-            return Ok(false);
-        };
-        if layout.families.is_empty() {
-            return Ok(false);
-        }
-        let family = active_family.min(layout.families.len() - 1);
-        self.show_monitor_family(family, cx);
-        self.pending_monitor_family_tab = None;
+        let empty = row.iter().flatten().next().map(|&anchor| (anchor, slot));
+        let creations = std::mem::take(&mut self.creations);
+        let result = self.select_view(tab, empty);
+        self.creations = creations;
+        result?;
+        self.pending_monitor_family_tab = publish;
         Ok(true)
     }
 
@@ -851,17 +974,22 @@ impl Desktop {
         }
     }
 
-    /// Show this window's assigned slot in `family` (idempotent; restores saved camera).
-    fn show_monitor_family(&mut self, family: usize, cx: &mut Context<Self>) {
+    /// Deferred callbacks resolve the latest selection against this window's snapshot.
+    pub(super) fn show_monitor_family(&mut self, cx: &mut Context<Self>) {
         let Some(member) = self.monitor.clone() else {
             return;
         };
         let Some(layout) = self.state.subtabs.clone() else {
             return;
         };
-        let Some(row) = layout.families.get(family) else {
-            return;
+        if !self.workspace_topology_ready || self.pending_monitor_family_tab.is_some() { return }
+        let family = {
+            let mut group = member.group.borrow_mut();
+            if !group.observe_family(&self.workspace, self.state.revision, &layout) { return }
+            group.family_for(&layout)
         };
+        let Some(family) = family else { return };
+        let row = &layout.families[family];
         let slot = member.slot;
         match row.get(slot).copied().flatten() {
             Some(id) => {
@@ -877,9 +1005,8 @@ impl Desktop {
                 if let Some(anchor) = row.iter().copied().flatten().next()
                     && (self.tab.is_some() || self.empty_slot != Some((anchor, slot)))
                 {
-                    let result = self.select(None);
+                    let result = self.select_view(None, Some((anchor, slot)));
                     self.pending_monitor_family_tab = None;
-                    self.empty_slot = Some((anchor, slot));
                     self.result(result, cx);
                     cx.notify();
                 }
@@ -1002,27 +1129,13 @@ impl Desktop {
         let Some(member) = self.monitor.clone() else {
             return false;
         };
-        let Some(layout) = self.state.subtabs.as_ref() else {
-            return false;
-        };
-        if layout.families.is_empty() {
-            return false;
-        }
-        let (family, group_ws, handles, entities, slots) = {
+        let (group_ws, handles, entities, slots) = {
             let group = member.group.borrow();
-            if group.stopping || group.switching_session {
+            if group.stopping || group.switching_session || group.workspace != self.workspace {
                 return false;
             }
-            (
-                group.active_family.min(layout.families.len() - 1),
-                group.workspace.clone(),
-                group.windows.clone(),
-                group.entities.clone(),
-                group.slots.clone(),
-            )
+            (group.workspace.clone(), group.windows.clone(), group.entities.clone(), group.slots.clone())
         };
-        let row = &layout.families[family];
-        let anchor = row.iter().copied().flatten().next();
         let my_id = self.host_window.window_id();
         let mut stale = Vec::new();
         for (idx, handle) in handles.into_iter().enumerate() {
@@ -1031,7 +1144,6 @@ impl Desktop {
                 continue;
             }
             let slot = slots.get(&wid).copied().unwrap_or(idx);
-            let expected_tab = row.get(slot).copied().flatten();
             let Some(weak) = entities.get(&wid) else {
                 continue;
             };
@@ -1047,7 +1159,11 @@ impl Desktop {
             {
                 continue;
             }
-            let out_of_sync = match expected_tab {
+            let Some(layout) = &ui.state.subtabs else { continue };
+            let Some(family) = member.group.borrow().family_for(layout) else { continue };
+            let row = &layout.families[family];
+            let anchor = row.iter().copied().flatten().next();
+            let out_of_sync = match row.get(slot).copied().flatten() {
                 Some(id) => ui.tab != Some(id) || ui.empty_slot.is_some(),
                 None => anchor.is_some_and(|a| ui.tab.is_some() || ui.empty_slot != Some((a, slot))),
             };
@@ -1060,7 +1176,7 @@ impl Desktop {
         }
         for handle in stale {
             let _ = handle.update(cx, |ui, _, cx| {
-                ui.show_monitor_family(family, cx);
+                ui.show_monitor_family(cx);
             });
         }
         true
@@ -1096,7 +1212,7 @@ impl Desktop {
             };
             if ready_to_sync {
                 member.group.borrow_mut().pending_initial.remove(&my_id);
-                changed |= self.apply_monitor_workspace_sync(cx)?;
+                changed |= self.apply_monitor_workspace_sync(None)?;
             }
         }
 
@@ -1264,8 +1380,8 @@ impl Desktop {
                         self.connection.client.cancel_request(ticket);
                     }
                     self.title_state = None;
-                    self.show_monitor_family(family, cx);
-                    member.sync_family(family, cx);
+                    member.sync_family(family, self, cx);
+                    self.show_monitor_family(cx);
                     changed = true;
                 }
             }
@@ -1395,6 +1511,11 @@ impl Desktop {
     /// preserves per-tab cameras, transfers area-size ownership, and syncs all
     /// peer windows to `family`; otherwise the slot's tab is selected.
     pub(super) fn choose_subtab_slot(&mut self, tab: u64, slot: usize, cx: &mut Context<Self>) {
+        if !self.workspace_topology_ready || !self.workspace_requests.is_empty()
+            || self.monitor.as_ref().is_some_and(|m| !m.allows_selection(&self.workspace, self.state.revision))
+        {
+            return;
+        }
         let Some(layout) = self.state.subtabs.clone() else {
             return;
         };
@@ -1446,8 +1567,7 @@ impl Desktop {
                                     .flatten()
                                     .next()
                                     .unwrap_or(tab);
-                                let result = ui.select(None);
-                                ui.empty_slot = Some((anchor, old));
+                                let result = ui.select_view(None, Some((anchor, old)));
                                 ui.result(result, cx);
                                 cx.notify();
                             }
@@ -1479,13 +1599,12 @@ impl Desktop {
                         .flatten()
                         .next()
                         .unwrap_or(tab);
-                    let result = self.select(None);
-                    self.empty_slot = Some((anchor, slot));
+                    let result = self.select_view(None, Some((anchor, slot)));
                     self.result(result, cx);
                 }
             }
             // Synchronize every peer window in the group to `family`.
-            member.sync_family(family, cx);
+            member.sync_family(family, self, cx);
             cx.notify();
             return;
         }
@@ -1532,11 +1651,10 @@ impl Desktop {
     /// whose first tab is `anchor`, synchronizing peer Multi-Monitor windows
     /// to that family.
     pub(super) fn show_empty_slot(&mut self, anchor: u64, slot: usize, cx: &mut Context<Self>) {
-        let result = self.select(None);
-        self.empty_slot = Some((anchor, slot));
+        let result = self.select_view(None, Some((anchor, slot)));
         self.result(result, cx);
         if let Some(member) = self.monitor.clone() {
-            member.sync_family_for_tab(anchor, self.state.subtabs.as_ref(), cx);
+            member.sync_family_for_tab(anchor, self, cx);
         }
         cx.notify();
     }
@@ -1652,7 +1770,10 @@ impl Desktop {
         count: usize,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.show_monitor_windows_using(count, cx, Self::new_window)
+        self.show_monitor_windows_using(count, cx, |ui, display, cx| {
+            let (connection, settings) = ui.prepare_workspace_window(ui.workspace.clone())?;
+            open_monitor_peer(connection, settings, display, cx)
+        })
     }
 
     pub(super) fn start_remote_monitor_expansion(&mut self, apply: &monitor_dialog::Apply, cx: &mut Context<Self>) -> Result<bool> {
@@ -1758,7 +1879,8 @@ impl Desktop {
             self.store_monitor_cameras(cx);
         }
         // Preserve primary's existing swapped slot on Apply instead of resetting to 0.
-        let primary_slot = self.monitor.as_ref().map_or(0, |m| m.slot);
+        let saved = if was_active { Vec::new() } else { self.monitor_assignments.clone() };
+        let primary_slot = self.monitor.as_ref().map_or_else(|| saved.first().copied().unwrap_or(0), |m| m.slot);
         let group = self
             .monitor
             .as_ref()
@@ -1787,6 +1909,7 @@ impl Desktop {
                     resize_ticket: None,
                     failed_resize: None,
                     active_family,
+                    family_layout: self.state.subtabs.clone().map(|layout| (self.state.revision, layout)),
                     last_revision: Some(self.state.revision),
                     cameras: BTreeMap::new(),
                     camera_workspace: self.workspace.clone(),
@@ -1807,7 +1930,6 @@ impl Desktop {
             if g.camera_workspace == self.workspace { g.cameras.clone() } else { BTreeMap::new() }
         };
         collect_window_cameras(self, &mut cameras);
-        let active_family = group.borrow().active_family;
         let slot_count = self
             .state
             .subtabs
@@ -1847,7 +1969,8 @@ impl Desktop {
             g.cameras = cameras.clone();
             for (handle, entity) in &peers {
                 let wid = handle.window_id();
-                let slot = (0..slot_count)
+                let slot = saved.get(g.windows.len()).copied().filter(|&slot| slot < slot_count)
+                    .into_iter().chain(0..slot_count)
                     .find(|candidate| !g.slots.values().any(|s| s == candidate))
                     .unwrap_or(g.windows.len());
                 g.windows.push(*handle);
@@ -1883,18 +2006,20 @@ impl Desktop {
             let slot = group.borrow().slots[&handle.window_id()];
             entity.update(cx, |ui, cx| {
                 ui.remote_peer_pending = false;
+                ui.empty_views.clone_from(&self.empty_views);
                 ui.monitor = Some(Member { slot, group: group.clone() });
                 ui.tab_views.extend(cameras.iter().map(|(&tab, &view)| (tab, view)));
                 ui.title_state = None;
                 ui.pending_monitor_family_tab = None;
                 if ui.workspace_topology_ready && ui.state.subtabs.is_some() {
-                    ui.show_monitor_family(active_family, cx);
+                    ui.show_monitor_family(cx);
                 }
                 cx.notify();
             });
         }
         for handle in removed {
             let _ = handle.update(cx, |ui, w, cx| {
+                ui.placement = None;
                 ui.monitor = None;
                 ui.return_panels_to(primary_handle, cx);
                 w.remove_window();
@@ -1969,8 +2094,7 @@ impl Desktop {
             .detach();
         }
         if self.state.subtabs.is_some() {
-            self.show_monitor_family(active_family, cx);
-            member.sync_family(active_family, cx);
+            self.show_monitor_family(cx);
         } else {
             self.select(self.tab.or(self.state.active))?;
         }
@@ -1986,6 +2110,143 @@ mod tests {
     use gpui::WindowId;
     use std::collections::{BTreeMap, BTreeSet};
     use std::time::Instant;
+
+    #[test]
+    fn stale_replicas_cannot_replace_either_presenters_camera() {
+        let stale = BTreeMap::from([(1, 10), (2, 20), (3, 30)]);
+        let mut cameras = BTreeMap::new();
+        super::merge_cameras(&[1, 3], Some(1), 71, &stale, &mut cameras);
+        super::merge_cameras(&[2], Some(2), 82, &stale, &mut cameras);
+        assert_eq!(cameras, BTreeMap::from([(1, 71), (2, 82), (3, 30)]));
+        super::merge_cameras(&[2], Some(2), 62, &stale, &mut cameras);
+        super::merge_cameras(&[1, 3], Some(1), 91, &stale, &mut cameras);
+        assert_eq!(cameras, BTreeMap::from([(1, 91), (2, 62), (3, 30)]));
+    }
+
+    #[test]
+    fn monitor_camera_follows_only_the_filled_slot() {
+        let layout = |families| super::Subtabs { families, ..Default::default() };
+        let before = layout(vec![vec![Some(1), Some(2)], vec![Some(3)]]);
+        let closed = layout(vec![vec![Some(1), Some(2)]]);
+        let moved = layout(vec![vec![Some(1), Some(2)], vec![None, Some(4)]]);
+        let split = layout(vec![vec![Some(1), Some(2)], vec![Some(3), Some(4)]]);
+        assert_eq!(super::newly_filled_slot(&before, &closed, 3, 1), None);
+        assert_eq!(super::newly_filled_slot(&before, &moved, 3, 1), Some(4));
+        assert_eq!(super::newly_filled_slot(&before, &split, 3, 1), Some(4));
+        assert_eq!(super::newly_filled_slot(&before, &split, 1, 1), None);
+        let earlier = layout(vec![vec![Some(3)], vec![Some(1), Some(2)]]);
+        assert_eq!(super::newly_filled_slot(&earlier, &closed, 3, 1), None);
+    }
+
+    #[test]
+    fn monitor_snapshot_arrival_orders() {
+        let layout = |families| super::Subtabs { families, ..Default::default() };
+        let a = vec![Some(1), Some(2)];
+        let b = vec![Some(3)];
+        let c = vec![None, Some(4)];
+        let before = layout(vec![a.clone(), b.clone(), c.clone()]);
+        let reordered = layout(vec![c.clone(), a.clone(), b.clone()]);
+        let closed = layout(vec![a.clone(), c.clone()]);
+        for first in [0, 1] {
+            for after in [&reordered, &closed] {
+                let mut group = test_group("session", 2);
+                assert!(group.choose_family("session", 1, &before, 2));
+                let mut windows = [&before, &before];
+                for index in [first, 1 - first] {
+                    group.observe_family("session", 2, after);
+                    windows[index] = after;
+                    for (window, snapshot) in windows.iter().enumerate() {
+                        let shown = &snapshot.families[group.family_for(snapshot).unwrap()];
+                        assert_eq!(shown, &c, "first {first}, after {index}, window {window}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monitor_selection_between_snapshots_uses_the_senders_layout() {
+        let a = vec![Some(1), Some(2)];
+        let b = vec![Some(3)];
+        let c = vec![None, Some(4)];
+        let before = super::Subtabs {
+            families: vec![a.clone(), b.clone(), c.clone()], ..Default::default()
+        };
+        let reordered = super::Subtabs {
+            families: vec![c.clone(), a.clone(), b.clone()], ..Default::default()
+        };
+        let closed = super::Subtabs {
+            families: vec![a.clone(), c.clone()], ..Default::default()
+        };
+        for next in [&reordered, &closed] {
+            for first in [0, 1] {
+                for sender in [0, 1] {
+                    let mut group = test_group("session", 2);
+                    // Spring-hover selected A. Release restores C while snapshots differ.
+                    assert!(group.choose_family("session", 27, &before, 0));
+                    let mut windows = [(27, &before); 2];
+                    windows[first] = (28, next);
+                    group.observe_family("session", 28, next);
+                    let (revision, layout) = windows[sender];
+                    let (index, _) = layout.address(4).unwrap();
+                    assert!(group.choose_family("session", revision, layout, index));
+                    for (_, layout) in windows {
+                        assert_eq!(layout.families[group.family_for(layout).unwrap()], c);
+                    }
+                    group.observe_family("session", 28, next);
+                    assert_eq!(next.families[group.active_family], c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monitor_selection_skips_missing_families_and_late_session_updates() {
+        let before = super::Subtabs {
+            families: vec![vec![Some(1)], vec![Some(2)]], ..Default::default()
+        };
+        let after = super::Subtabs {
+            families: vec![vec![Some(3)], vec![Some(1)]], ..Default::default()
+        };
+        let mut group = test_group("old", 3);
+        assert!(group.choose_family("old", 25, &before, 1));
+        group.observe_family("old", 26, &after);
+        assert_eq!(group.family_for(&after), Some(1));
+        assert!(!group.choose_family("old", 25, &before, 1), "the chosen family closed");
+        assert!(group.choose_family("old", 26, &after, 0));
+        assert_eq!(group.family_for(&before), None, "a delayed peer cannot show the new tab yet");
+        group.switching_session = true;
+        group.workspace = "new".to_owned();
+        assert!(!group.choose_family("new", 1, &after, 0));
+        group.finalize_switch(1, 1);
+        assert!(group.observe_family("new", 1, &before));
+        assert!(!group.choose_family("old", 27, &after, 0));
+        assert!(!group.observe_family("old", 28, &after));
+        assert_eq!(group.family_for(&before), Some(1));
+    }
+
+    #[test]
+    fn monitor_families_follow_reorder_and_close() {
+        let mut before = super::Subtabs::default();
+        before.families = vec![vec![Some(1)], vec![Some(2), Some(3)], vec![Some(4)]];
+        let mut after = before.clone();
+        after.families.swap(0, 1);
+        assert_eq!(super::retained_family(1, &before, &after), 0);
+        after.families[0][0] = None;
+        assert_eq!(super::retained_family(1, &before, &after), 0);
+        after.families.pop();
+        assert_eq!(super::retained_family(2, &before, &after), 1);
+    }
+
+    #[test]
+    fn monitor_workspace_refresh_and_local_creation() {
+        let row = [Some(7), None];
+        assert_eq!(super::workspace_selection(&row, 0, None, &[7]), (Some(7), None));
+        assert_eq!(super::workspace_selection(&row, 1, None, &[9]), (None, None));
+        assert_eq!(super::workspace_selection(&row, 0, Some(9), &[7]), (Some(7), None));
+        assert_eq!(super::workspace_selection(&row, 1, Some(9), &[9]), (Some(9), Some(9)));
+        assert_eq!(super::workspace_selection(&row, 0, Some(8), &[7, 8]), (Some(8), Some(8)));
+    }
 
     fn test_group(workspace: &str, window_count: usize) -> GroupState {
         GroupState {
@@ -2006,6 +2267,7 @@ mod tests {
             resize_ticket: None,
             failed_resize: None,
             active_family: 0,
+            family_layout: None,
             last_revision: None,
             cameras: BTreeMap::new(),
             camera_workspace: workspace.to_owned(),
@@ -2045,7 +2307,12 @@ mod tests {
         let group = std::rc::Rc::new(std::cell::RefCell::new(test_group("target", 2)));
         let member = super::Member { slot: 1, group: group.clone() };
         assert!(!member.switching());
+        group.borrow_mut().last_revision = Some(4);
+        assert!(member.allows_selection("target", 4));
+        assert!(!member.allows_selection("previous", 4));
+        assert!(!member.allows_selection("target", 3));
         group.borrow_mut().switching_session = true;
+        assert!(!member.allows_selection("target", 4));
         assert!(member.switching());
     }
 

@@ -30,6 +30,11 @@ alpha = 0.85
 | `palette_overrides` | Individual color indices, e.g. `{ "17" = "#123456" }` |
 | `text_outline`, `text_outline_width`, `text_outline_color` | Text outline; width 0–32 |
 
+Applications querying the color scheme receive dark below an OKLab lightness
+of 0.5 and light at or above it. Changing worlds restores any omitted colors
+from the underlying settings or standard palette. A program's own palette
+changes remain until it resets them.
+
 ### Cursor
 
 | Setting | Choices |
@@ -99,6 +104,10 @@ Scrolling with a precision touchpad, or with a finger on a touchscreen, can pull
 the text a little past the first or last row. It springs back when you let go,
 as a page does in a web browser. A mouse wheel stops at the ends, and so do
 full-screen programs such as Vim.
+
+On Windows, choosing one screen at a time for the wheel scrolls a terminal
+by its visible row count per notch at the default multiplier. Graffitty
+picks up changes to the Windows wheel settings while running.
 
 ### Bell
 

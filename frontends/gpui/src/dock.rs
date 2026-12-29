@@ -713,8 +713,7 @@ impl SlideStart {
 }
 
 /// DockVisibilityTransition, on the shared `motion::DockSlide` path:
-/// showing and hiding both ease in and out over a bounded time, every
-/// edge by the same fraction.
+/// each edge accelerates when hiding and slows as it opens.
 pub struct Slide {
     pub hidden: bool,
     start: SlideStart,
@@ -773,22 +772,8 @@ impl Slide {
     }
     /// `play_to`: one sidebar folds to its rail or unfolds. `from`: the
     /// reservation the workspace is laid out for now.
-    pub fn fold(
-        start: SlideStart,
-        from: [f32; 4],
-        moves_workspace: bool,
-    ) -> Self {
-        Self {
-            hidden: false,
-            start,
-            began: None,
-            hold: SlideHold::Off,
-            fold: Some(from),
-            moves_workspace,
-            workspace_released: false,
-            from: Default::default(),
-            last: Default::default(),
-        }
+    fn fold(start: SlideStart, from: [f32; 4], hold: SlideHold, moves_workspace: bool) -> Self {
+        Self { fold: Some(from), ..Self::new(false, start, hold, moves_workspace) }
     }
     /// Reverses `previous`: Main View continues from the placement it
     /// showed last, so nothing jumps.
@@ -1148,6 +1133,10 @@ impl DockLayout {
     }
 
     pub fn new(settings: &graffitty_client_config::config::Resolved, touch: bool) -> Self {
+        Self::for_window(settings, touch, false)
+    }
+
+    pub(super) fn for_window(settings: &graffitty_client_config::config::Resolved, touch: bool, monitor_peer: bool) -> Self {
         let names = panel_names(&settings.mods);
         let count = names.len();
         let mut layout = Self {
@@ -1218,6 +1207,7 @@ impl DockLayout {
             layout.status_natural = spec.size.unwrap_or(28.) as f32;
             layout.show_status(spec.open != Some(false));
         }
+        if monitor_peer { return layout; }
         for (i, name) in names.iter().enumerate() {
             if let Some(spec) = settings.mods.get(name)
                 && spec.open != Some(false)
@@ -1287,7 +1277,7 @@ impl DockLayout {
     }
 
     pub fn insets(&self, width: f32, height: f32) -> [f32; 4] {
-        // A toggle's capture frame still lays out and offers what is on screen.
+        // Capture the old layout. DockFrame::offer_area sends the final size.
         if let Some(slide) = self.slide.as_ref().filter(|s| s.holding())
             && let Some(from) = slide.fold
         {
@@ -1716,6 +1706,18 @@ impl DockLayout {
         self.expanded[side] = expanded;
     }
 
+    /// Capture the old layout before a Flat 2D fold, including a reversal.
+    pub(super) fn start_fold(&mut self, side: usize, from: [f32; 4], moves_workspace: bool, live: bool) {
+        let start = self.slide.as_ref().map_or(SlideStart::At(from), |slide| match slide.current() {
+            SlideStart::Shown => SlideStart::At(from),
+            SlideStart::Collapsed => SlideStart::At([0.; 4]),
+            at => at,
+        });
+        self.toggle_width(side);
+        let hold = super::dock_slide::slide_hold(moves_workspace && !live, &mut self.freeze);
+        self.slide = Some(Slide::fold(start, from, hold, moves_workspace).after(self.slide.as_ref()));
+    }
+
     /// ListDockSpace.rescale: a sidebar collapsed to its rail stays a rail
     /// at the width the new magnification needs; a width the user dragged
     /// to keeps its size.
@@ -1788,6 +1790,31 @@ pub(super) fn focus_owner(
     } else {
         focus.focus(win, cx);
     }
+}
+
+fn above_source<T: PartialEq>(stack: &[T], source: T, target: T) -> bool {
+    let rank = |id| stack.iter().position(|w| *w == id);
+    rank(target).zip(rank(source)).is_some_and(|(a, b)| a < b)
+}
+
+#[core::prelude::v1::test]
+fn floating_drop_checks_the_frontmost_window_including_source() {
+    assert!(above_source(&[3, 2, 1], 1, 2));
+    assert!(!above_source(&[3, 1, 2], 1, 2));
+    assert!(!above_source(&[], 1, 2));
+}
+
+fn title_click(start: Point<Pixels>, end: Point<Pixels>, on_title: bool) -> bool {
+    let d = end - start;
+    on_title && f32::from(d.x).hypot(f32::from(d.y)) < 8.
+}
+
+#[core::prelude::v1::test]
+fn title_release_checks_final_displacement() {
+    let at = |x| point(px(x), px(10.));
+    assert!(title_click(at(1.), at(8.), true));
+    assert!(!title_click(at(1.), at(9.), true));
+    assert!(!title_click(at(1.), at(1.), false));
 }
 
 impl Render for FloatingPanel {
@@ -1925,7 +1952,7 @@ impl Render for FloatingPanel {
                     // A title click without a drag folds (DockableWindow.toggle_fold).
                     let on_title = chrome_hit(width, height, folded, false, [e.position.x.into(), e.position.y.into()])
                         == Some(ChromeHit::Title);
-                    if p.press.take().is_some() && on_title {
+                    if p.press.take().is_some_and(|start| title_click(start, e.position, on_title)) {
                         p.toggle_fold(window, cx);
                     }
                 }),
@@ -2209,6 +2236,28 @@ impl Desktop {
     }
 
     pub fn toggle_panel(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != MESSAGES && index != NOTIFICATIONS && !self.docks.panel_open(index)
+            && let Some(member) = &self.monitor
+        {
+            let name = self.docks.name(index);
+            let owner = member.handles().into_iter().find(|h| {
+                if AnyWindowHandle::from(*h) == self.host_window { return false; }
+                h.read(cx).is_ok_and(|ui| ui.docks.panel_id(name)
+                    .is_some_and(|i| ui.docks.panel_open(i)))
+            }).or_else(|| member.primary());
+            if let Some(owner) = owner.filter(|h| AnyWindowHandle::from(*h) != self.host_window) {
+                let _ = owner.update(cx, |ui, _, cx| {
+                    if let Some(i) = ui.docks.panel_id(name) {
+                        ui.toggle_local_panel(i, cx);
+                    }
+                });
+                return;
+            }
+        }
+        self.toggle_local_panel(index, cx);
+    }
+
+    fn toggle_local_panel(&mut self, index: usize, cx: &mut Context<Self>) {
         // PanelWindow.open: a disabled mod panel never opens; it may still
         // close if a settings reload disabled it while open.
         if refuses_open(self.settings.mods.get(self.docks.name(index)), self.docks.panel_open(index)) {
@@ -2902,11 +2951,6 @@ impl Desktop {
             return;
         }
         let from = self.docks.shown_insets(w, h);
-        let start = self.docks.slide.as_ref().map_or(SlideStart::At(from), |slide| match slide.current() {
-            SlideStart::Shown => SlideStart::At(from),
-            SlideStart::Collapsed => SlideStart::At([0.; 4]),
-            at => at,
-        });
         let moves_workspace = graffitty_scene_core::main_detent::dock_transition_moves_workspace(
             self.frames_main(),
             self.geometry.is_some(),
@@ -2922,17 +2966,13 @@ impl Desktop {
         if moves_workspace {
             self.capture_held_panes();
         }
-        self.docks.toggle_width(side);
-        // Keep terminal content during reflow, but start moving on this frame.
-        self.docks.freeze = None;
-        self.docks.slide = Some(Slide::fold(start, from, moves_workspace).after(self.docks.slide.as_ref()));
+        self.docks.start_fold(side, from, moves_workspace, self.live_dock_view());
         self.save_docks(cx);
         cx.notify();
     }
 
     /// Each terminal's content as a workspace-moving slide (Cmd+B or a
-    /// sidebar fold) begins: a grid the new reservation shrinks keeps showing
-    /// it, clipped, until its tile lands. A reversal keeps what still shows.
+    /// sidebar fold) begins. A reversal keeps the last complete repaint.
     fn capture_held_panes(&mut self) {
         let Some(tab) = self.tab else { return };
         let panes: Vec<_> = self.frames.iter()
@@ -3401,6 +3441,10 @@ impl Desktop {
                         if present {
                             window.focus(&focus, cx);
                         }
+                        cx.observe_window_activation(window, |panel: &mut FloatingPanel, win, _| {
+                            // A started docking drag already consumed this press.
+                            if !win.is_window_active() { panel.press = None; }
+                        }).detach();
                         FloatingPanel {
                             bounds_save: None,
                             parent_window,
@@ -4153,6 +4197,9 @@ impl Desktop {
                 candidates.push(handle);
             }
         }
+        if let Some(stack) = cx.window_stack() {
+            candidates.sort_by_key(|h| stack.iter().position(|w| *w == AnyWindowHandle::from(*h)).unwrap_or(usize::MAX));
+        }
         for handle in candidates {
             let local = handle
                 .update(cx, |_, win, _| {
@@ -4371,13 +4418,17 @@ impl Desktop {
         if self.docks.floating[panel].is_none() || self.docks.drag.is_some() {
             return;
         }
+        let peer = self.desktop_window_at(cursor, cx);
         if let Some(local) = dock_pointer(win, cursor) {
             let view = win.viewport_size();
             let inside = local.x >= px(0.)
                 && local.y >= px(0.)
                 && local.x < view.width
                 && local.y < view.height;
-            if inside {
+            let covered = peer.is_some_and(|(target, _)| cx.window_stack().is_some_and(|stack| {
+                above_source(&stack, self.host_window, target.into())
+            }));
+            if inside && !covered {
                 self.clear_cross_preview(panel, cx);
                 self.preview_floating(panel, local, win, cx);
                 return;
@@ -4387,7 +4438,7 @@ impl Desktop {
             cx.notify();
         }
         // Cross-window docking: hit-test all other Desktop windows (including Multi-Monitor).
-        if let Some((target, local)) = self.desktop_window_at(cursor, cx) {
+        if let Some((target, local)) = peer {
             if self.docks.cross_preview.is_some_and(|prev| prev != target) {
                 self.clear_cross_preview(panel, cx);
             }
@@ -5280,41 +5331,32 @@ mod docking_tests {
         let rail = [60., 0., 0., 36.];
         let t = std::time::Instant::now();
         let step = std::time::Duration::from_millis(20);
-        let mut fold = Slide::fold(SlideStart::At(wide), wide, true);
+        let mut fold = Slide::fold(SlideStart::At(wide), wide, super::SlideHold::Off, true);
         assert!(fold.is_fold() && !fold.holding());
         assert_eq!(fold.visual(rail, t), Some(wide));
         assert!(fold.visual(rail, t + step).unwrap()[0] < wide[0]);
         let path = super::DockSlide::new(wide, rail);
         let (first, second) = (wide[0] - path.sample(0.020)[0], path.sample(0.020)[0] - path.sample(0.040)[0]);
-        assert!(first > 0. && first < second, "easing out of the wide edge, as hiding");
+        assert_eq!((first, second), (1., 2.));
         assert_eq!(path.sample(2.), rail);
         let mid = fold.visual(rail, t + 2 * step + 5 * step).unwrap();
         assert!(mid[0] < wide[0] && mid[0] > rail[0] && mid[3] == 36., "only the folded edge moves");
-        // Reversing mid-way unfolds from where the edge is, eased as hiding.
+        // Reversing mid-way unfolds from where the edge is, using the showing curve.
         let at = fold.current();
         assert_eq!(at, SlideStart::At(mid));
         assert_eq!(fold.visual(rail, t + 2 * step + 60 * step), None, "arrived");
-        let mut unfold = Slide::fold(at, rail, true);
+        let mut unfold = Slide::fold(at, rail, super::SlideHold::Off, true);
         assert_eq!(unfold.visual(wide, t), Some(mid));
         let back = super::DockSlide::new(mid, wide);
         assert_eq!(back.sample(2.), wide);
-        // Opening mirrors closing over the same travel: same bounded time and
-        // curve, so no frame jumps (the old quarter steps moved 117 px in one
-        // 30 fps frame).
-        let close = super::DockSlide::new(wide, mid);
-        for ms in 0..=300u16 {
-            let s = f32::from(ms) / 1000.;
-            let (opened, closed) = (back.sample(s)[0] - mid[0], wide[0] - close.sample(s)[0]);
-            assert!((opened - closed).abs() < 1e-3, "{ms} ms: opened {opened} vs closed {closed}");
-            assert_eq!(back.finished(s), close.finished(s), "{ms} ms");
-        }
+        assert_eq!(unfold.visual(wide, t + step).unwrap()[0], mid[0] + ((wide[0] - mid[0]) / 4.).floor());
         // Compact and wide layouts use the same animated bounds as the workspace.
         let settings = graffitty_client_config::config::resolve_documents(vec![], graffitty_client_config::bindings::Platform::Macos).unwrap();
         let docks = super::DockLayout::new(&settings, true);
         let frame = [0., 32., 1280., 688.];
         for (mut slide, from, to) in [
-            (Slide::fold(SlideStart::At(wide), wide, true), wide, rail),
-            (Slide::fold(SlideStart::At(rail), rail, true), rail, wide),
+            (Slide::fold(SlideStart::At(wide), wide, super::SlideHold::Off, true), wide, rail),
+            (Slide::fold(SlideStart::At(rail), rail, super::SlideHold::Off, true), rail, wide),
         ] {
             let mut last = from[0];
             let mut ms = 0;
@@ -5907,7 +5949,7 @@ mod fold_tests {
             let from = docks.shown_insets(1280., 800.);
             docks.toggle_width(0);
             let target = docks.shown_insets(1280., 800.);
-            docks.slide = Some(Slide::fold(SlideStart::At(from), from, true));
+            docks.slide = Some(Slide::fold(SlideStart::At(from), from, super::SlideHold::Off, true));
             assert!(
                 docks.slide.as_ref().is_some_and(|s| s.is_fold() && !s.holding()),
                 "{label}: fold slides without freeze hold"
@@ -5932,21 +5974,12 @@ mod fold_tests {
                 steps += 1;
                 assert!(steps < 200, "{label}: fold slide finishes");
             }
-            assert!(steps > 1, "{label}: fold slides across multiple frames");
-            assert!(
-                (last_edge[0] - target[0]).abs() <= 2.,
-                "{label}: last fold step {} converges to target {}",
-                last_edge[0],
-                target[0]
-            );
-            let near_rail_strips = docks.strips(0, last_edge[0] - docks.gap);
-            for panel in [0usize, 1] {
-                assert!(
-                    near_rail_strips[0].2 / docks.scales[panel] < COMPACT,
-                    "{label}: panel {panel} enters compact rail mode at animated edge width {}",
-                    near_rail_strips[0].2
-                );
-            }
+            // At 152 ms the 240 point fold is 60% through its last
+            // segment (127 to 240). The 260 point fold needs a ninth
+            // segment and reaches 80% of it at 176 ms.
+            let (count, remaining) = if expected_scale == 1. { (23, 1.) } else { (20, 45.2) };
+            assert_eq!(steps, count, "{label}: fold duration in 8 ms samples");
+            assert!((last_edge[0] - target[0] - remaining).abs() < 0.001, "{label}: {last_edge:?}");
             // Read `Slide::current()` via `on_screen_insets` at completion before clearing `docks.slide`.
             let animated_insets = docks.on_screen_insets(1280., 800.);
             let animated = (docks.widths[0], animated_insets, docks.strips(0, animated_insets[0] - docks.gap));
@@ -5971,7 +6004,7 @@ mod fold_tests {
             let from = docks.shown_insets(1280., 800.);
             docks.toggle_width(0);
             let target = docks.shown_insets(1280., 800.);
-            docks.slide = Some(Slide::fold(SlideStart::At(from), from, true));
+            docks.slide = Some(Slide::fold(SlideStart::At(from), from, super::SlideHold::Off, true));
             let mut unfold_steps = 0usize;
             let mut prev_unfold = from[0];
             let mut last_unfold = from;
@@ -6698,7 +6731,7 @@ mod band_layout_tests {
         docks.toggle_width(0);
         let rail = docks.shown_insets(w, h);
         assert!(rail[0] < wide[0]);
-        let mut slide = Slide::fold(SlideStart::At(wide), wide, true);
+        let mut slide = Slide::fold(SlideStart::At(wide), wide, super::SlideHold::Off, true);
         assert_eq!(slide.visual(rail, t), Some(wide));
         let mid = slide.visual(rail, t + ms(120)).expect("still sliding");
         assert!(mid[0] < wide[0] && mid[0] > rail[0]);
@@ -6714,7 +6747,7 @@ mod band_layout_tests {
         docks.toggle_width(0);
         let back = docks.shown_insets(w, h);
         assert_eq!(back, wide, "unfolds to the width it had");
-        let mut reverse = Slide::fold(start, rail, true).after(Some(&slide));
+        let mut reverse = Slide::fold(start, rail, super::SlideHold::Off, true).after(Some(&slide));
         let mut last = mid[0];
         let mut elapsed = 0;
         while let Some(edge) = reverse.visual(back, t + ms(120 + elapsed)) {
@@ -7416,6 +7449,16 @@ mod place_none_tests {
     fn docked(docks: &DockLayout, name: &str) -> bool {
         let id = docks.panel_id(name).unwrap();
         docks.columns.iter().any(|c| c.contains(&id))
+    }
+
+    #[test]
+    fn monitor_peers_have_the_same_commands_without_duplicate_docks() {
+        let config = settings("");
+        let primary = DockLayout::new(&config, false);
+        let peer = DockLayout::for_window(&config, false, true);
+        assert_eq!(peer.names, primary.names);
+        assert!(docked(&primary, "agents"));
+        assert!(peer.docked_panels().is_empty());
     }
 
     /// PanelWindow.default_dock_side treats built-ins like any mod panel:

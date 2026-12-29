@@ -39,7 +39,7 @@ impl Desktop {
             }).await;
             let _ = ui.update(cx, |ui, cx| {
                 match failed {
-                    None => ui.post_notice(notifications::Level::Success, "Agent setup updated", ui.label("Restart running agents to use it."), 8., None, cx),
+                    None => ui.post_notice(notifications::Level::Success, "Agent setup updated", notifications::NoticeBody::key("Restart running agents to use it."), 8., None, cx),
                     Some(reason) => ui.post_notice(notifications::Level::Error, "Could not update the agent setup", reason, 12., None, cx),
                 }
                 cx.notify();

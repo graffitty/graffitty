@@ -745,6 +745,11 @@ pub(crate) fn keyboard_hidden() {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn content_origin() -> Point<Pixels> {
+    with_screen(|screen| screen.origin)
+}
+
 /// System bars cover the surface above and left of `origin` (logical pixels).
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 pub(crate) fn set_content_origin(origin: Point<Pixels>) {

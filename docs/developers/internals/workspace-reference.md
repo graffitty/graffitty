@@ -85,9 +85,23 @@ After each `workspace_edit` (a claim included), the server sends that client
 ordered stream. It follows the edit's reply and the resized scene of every
 subscribed terminal the edit resized, so its arrival means the client already
 has the reflowed workspace. An edit that resizes nothing gets it at once; a
-refused edit gets none. Cmd+B holds the frame on screen until this message
-for the window's own edit arrives (at most 300 ms), then slides the docks over
-the reflowed workspace. A fit (Cmd+Enter, Fit to Main View, double-click)
+refused edit gets none.
+
+Cmd+B and sidebar folding offer the final area on the first frame. Flat 2D
+holds the captured image for this edit’s reply for up to 100 ms. A live
+world starts moving immediately. Each tile shows its terminal’s new content
+as soon as it is ready, even during the slide. A quiet shell shows its
+reflow right away. A full-screen program keeps its last frame through
+cursor changes, a clear or an unfinished synchronized redraw. This wait
+ends at most 300 ms after landing. Edge
+backgrounds fill temporary gaps while letters stay at normal scale.
+
+Each edge moves linearly between 20 ms positions. Hiding or folding
+moves 1, 2, 4, 8 points and so on. Showing or unfolding moves a quarter of
+the remaining distance rounded down, at least one point, and finishes the
+last three points in one step. Reversing starts at the last painted edges.
+
+A fit (Cmd+Enter, Fit to Main View, double-click)
 that lands on Main View with a new area for this window does the same: it
 claims on its first frame, holds until that claim's `layout_applied`, then
 animates the camera over the reflowed workspace. The camera starts with the

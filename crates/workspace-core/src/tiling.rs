@@ -1236,13 +1236,18 @@ impl Workspace {
         }
         Ok(())
     }
-    pub(crate) fn ensure_tab(&mut self, id: u64) -> &mut TabLayout {
-        self.tabs.entry(id).or_insert_with(|| TabLayout {
+    /// A preview in an empty monitor slot uses the same gap as the created tab.
+    pub fn new_tab_layout(&self) -> TabLayout {
+        TabLayout {
             enabled: self.default_enabled,
             axis: self.default_axis,
             gap: Some(self.default_gap.unwrap_or(8.)),
             ..Default::default()
-        })
+        }
+    }
+    pub(crate) fn ensure_tab(&mut self, id: u64) -> &mut TabLayout {
+        let empty = self.new_tab_layout();
+        self.tabs.entry(id).or_insert(empty)
     }
     pub fn reconcile(&mut self, live: &[(u64, Window)], tabs: &[u64]) {
         self.tabs.retain(|id, _| tabs.contains(id));

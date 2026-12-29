@@ -1,0 +1,6 @@
+name = "tab-search"
+instructions = "tab-search.md"
+goal = "Show All Tabs supports direct editing, scrolling and dismissal."
+verify = "state"
+tool_budget = 70
+turn_timeout_seconds = 240

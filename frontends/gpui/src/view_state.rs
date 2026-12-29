@@ -71,8 +71,6 @@ pub(super) struct State {
     due: Option<Instant>,
     /// Wakes the window when the save is due; a later change replaces it.
     wake: Option<Task<()>>,
-    /// The failure cause already reported for the file.
-    warned: Option<&'static str>,
     /// Pending reveal target that should snap without `FitMotion` (cross-session agent focus).
     instant_reveal: Option<InstantReveal>,
 }
@@ -170,6 +168,42 @@ fn cause(error: &std::io::Error) -> &'static str {
         return "full";
     }
     "other"
+}
+
+use graffitty_client_core::remote_state::PendingViews;
+
+#[derive(Default)]
+struct Saves(BTreeMap<Option<PathBuf>, (PendingViews, bool)>);
+impl Global for Saves {}
+
+/// A single retry timer per file survives both a server swap and a window close.
+pub(super) fn save(cx: &mut App, change: impl FnOnce(&mut PendingViews)) {
+    let key = path();
+    let (pending, _) = cx.default_global::<Saves>().0.entry(key.clone()).or_default();
+    change(pending);
+    flush_pending(key, cx);
+}
+
+fn flush_pending(key: Option<PathBuf>, cx: &mut App) {
+    let (pending, scheduled) = cx.default_global::<Saves>().0.entry(key.clone()).or_default();
+    if !pending.dirty() { return; }
+    let result = key.clone().map_or_else(servers::views_path, Ok)
+        .and_then(|path| Ok(pending.flush(&path)?));
+    if let Err(error) = result {
+        let warn = pending.warn_once(error.downcast_ref::<std::io::Error>().map_or("other", cause));
+        let retry = !*scheduled;
+        *scheduled = true;
+        if warn { servers::show_save_failure(error, cx); }
+        if retry {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = cx.update(|cx| {
+                    cx.default_global::<Saves>().0.entry(key.clone()).or_default().1 = false;
+                    flush_pending(key, cx);
+                });
+            }).detach();
+        }
+    }
 }
 
 /// The cameras and focused panes of a local session whose window shows
@@ -339,6 +373,7 @@ impl Desktop {
     /// Each frame: schedule a save 0.4 s after the view last changed, and
     /// write it once navigation has settled (RemoteClient._save_view).
     pub(super) fn sync_saved_views(&mut self, win: &mut Window, cx: &mut Context<Self>, immediate: bool) {
+        if immediate { save(cx, |_| {}); }
         if !self.workspace_topology_ready || self.session_switching.is_some() || self.restoring_session.is_some() { return; }
         let Some((url, workspace)) = self.view_identity() else { return };
         let Some(epoch) = self.view_state.loaded.as_ref().filter(|l| l.0 == url && l.1 == workspace).map(|l| l.2.clone()) else { return };
@@ -369,11 +404,6 @@ impl Desktop {
         self.view_state.due = None;
         self.view_state.wake = None;
         let mut tabs = serde_json::Map::new();
-        let mut document = read();
-        let key = connection_key(&url, &workspace);
-        if let Some(previous) = entry(&document, &url, &workspace, &epoch) {
-            tabs = previous["tabs"].as_object().cloned().unwrap_or_default();
-        }
         for (&id, layout) in &self.state.layout.tabs {
             let focused = if Some(id) == self.tab { self.pane } else { self.last_pane_by_tab.get(&id).copied() }
                 .or_else(|| pane_id::parse(&layout.focused));
@@ -383,34 +413,8 @@ impl Desktop {
             }
             tabs.insert(id.to_string(), saved);
         }
-        document["connections"][key] = json!({"epoch": epoch, "active": tab, "tabs": tabs});
-        document["sessions"][server_key(&url)] = json!(workspace);
-        let Some(path) = path() else { return };
-        let written = (|| {
-            if let Some(directory) = path.parent() {
-                std::fs::create_dir_all(directory)?;
-            }
-            let temporary = path.with_extension("json.tmp");
-            std::fs::write(&temporary, document.to_string())?;
-            std::fs::rename(&temporary, &path)
-        })();
-        match written {
-            Ok(()) => self.view_state.warned = None,
-            Err(error) => {
-                let cause = cause(&error);
-                if self.view_state.warned == Some(cause) {
-                    return;
-                }
-                self.view_state.warned = Some(cause);
-                // RemoteViewState._save_failed.
-                let (title, body) = match cause {
-                    "full" => ("Storage full", self.label("Free space on this device so Graffitty can save your workspace view.")),
-                    "quota" => ("Storage quota exceeded", self.label("Free space on this device so Graffitty can save your workspace view.")),
-                    _ => ("Workspace layout", self.label("Could not save the workspace view on this device: %s").replacen("%s", &error.to_string(), 1)),
-                };
-                self.post_notice(notifications::Level::Warning, title, body, 8., None, cx);
-            }
-        }
+        save(cx, |pending| pending.view(connection_key(&url, &workspace),
+            json!({"epoch": epoch, "active": tab, "tabs": tabs}), server_key(&url), workspace));
     }
 }
 

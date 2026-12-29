@@ -2,6 +2,34 @@
 /// Match macOS WezTerm's precision-device distance, independent of font size.
 pub const PIXELS_PER_ROW: f64 = 15.0;
 
+/// Resolve discrete notches in the receiving terminal, after hit testing.
+pub fn wheel_distance(delta: f32, page: bool, extent: u16, macos: bool) -> f32 {
+    if page {
+        delta * f32::from(extent)
+    } else if macos && delta != 0. {
+        delta.signum() * delta.abs().max(1.) * 3.
+    } else {
+        delta
+    }
+}
+
+/// Bound PTY expansion per axis after scaling and fractional accumulation.
+pub fn wheel_repeats(lines: f32) -> usize {
+    (lines.abs() as usize).min(1024)
+}
+
+#[test]
+fn page_uses_viewport_and_wheel_output_stays_bounded() {
+    assert_eq!(wheel_distance(-0.5, true, 40, false), -20.);
+    assert_eq!(wheel_distance(1., true, 132, true), 132.);
+    assert_eq!(wheel_distance(3., false, 40, false), 3.);
+    assert_eq!(wheel_distance(1., false, 40, true), 3.);
+    for bad in [u32::MAX as f32, -f32::MAX, f32::INFINITY] {
+        assert_eq!(wheel_repeats(bad), 1024);
+    }
+    assert_eq!(wheel_repeats(-5.), 5);
+}
+
 /// The new top row and fraction, and the rows the viewport could not consume
 /// (positive past the bottom, negative past the top).
 pub fn position(top: usize, fraction: f64, rows_up: f64, max: usize) -> (usize, f64, f64) {

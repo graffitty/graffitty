@@ -2,7 +2,10 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::fd::AsRawFd;
+use std::io::Write;
+use graffitty_chromium_video::surface::SurfaceWait;
 
 const DIAGNOSTIC_TAIL_BYTES: u64 = 64 * 1024;
 
@@ -50,13 +53,17 @@ enum Request {
     Disconnect(u64),
 }
 struct PeerSink {
+    wake: Option<Arc<SurfaceWait>>,
     tx: mpsc::SyncSender<Message>,
     failure: Arc<Mutex<Option<String>>>,
 }
 impl PeerSink {
     fn send(&self, message: Message) -> bool {
         match self.tx.try_send(message) {
-            Ok(()) => true,
+            Ok(()) => {
+                if let Some(w) = &self.wake { w.signal(); }
+                true
+            },
             Err(mpsc::TrySendError::Full(_)) => {
                 *self.failure.lock().unwrap() = Some(
                     "Chromium control reply queue overflowed (1024 pending messages)".into(),
@@ -69,6 +76,7 @@ impl PeerSink {
 }
 
 pub struct Runtime {
+    notify: Option<UnixStream>,
     pub pid: u32,
     pub profile: PathBuf,
     pub directory: PathBuf,
@@ -81,6 +89,7 @@ pub struct Runtime {
     failure: Arc<Mutex<Option<String>>>,
 }
 pub struct Peer {
+    pub idle: Option<(Arc<SurfaceWait>, Instant)>,
     runtime: Arc<Runtime>,
     id: u64,
     rx: mpsc::Receiver<Message>,
@@ -100,7 +109,15 @@ impl Runtime {
         let stopping = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
         let failure = Arc::new(Mutex::new(None));
+        // Never let a full signal pipe block a producer. The bytes only
+        // signal readiness, while the bounded request queue owns the work.
+        let (notify, mut requests) = UnixStream::pair().and_then(|(tx, rx)| {
+            tx.set_nonblocking(true)?;
+            rx.set_nonblocking(true)?;
+            Ok((Some(tx), Some(rx)))
+        }).unwrap_or_default();
         let runtime = Arc::new(Self {
+            notify,
             pid: child.id(),
             profile: profile.clone(),
             directory: session_directory.path.clone(),
@@ -118,10 +135,12 @@ impl Runtime {
             let mut peers = BTreeMap::<u64, PeerSink>::new();
             let mut run = || -> Result<()> {
                 let deadline = Instant::now() + Duration::from_secs(60);
+                let control_fd;
                 let mut control = loop {
                     match listener.accept() {
                         Ok((socket, _)) => {
                             socket.set_nonblocking(true)?;
+                            control_fd = socket.as_raw_fd();
                             break crate::chromium_capture::Control::new(socket)?;
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -140,7 +159,9 @@ impl Runtime {
                 let mut sessions = HashMap::<String, u64>::new();
                 let mut sequence = 0u64;
                 while !stopping.load(Ordering::Relaxed) {
+                    let mut batch = 0;
                     for request in rx.try_iter().take(128) {
+                        batch += 1;
                         match request {
                             Request::Connect(id, sender) => {
                                 peers.insert(id, sender);
@@ -200,7 +221,23 @@ impl Runtime {
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                             ) =>
                         {
-                            thread::sleep(Duration::from_millis(1))
+                            if batch == 128 { continue; }
+                            let Some(signal) = &mut requests else {
+                                thread::sleep(Duration::from_millis(1));
+                                continue;
+                            };
+                            let mut events = libc::POLLIN;
+                            if control.wants_write() { events |= libc::POLLOUT; }
+                            // Control owns the socket until the loop ends.
+                            let mut fds = [
+                                libc::pollfd { fd: control_fd, events, revents: 0 },
+                                libc::pollfd { fd: signal.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                            ];
+                            if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                                let e = std::io::Error::last_os_error();
+                                if e.kind() != std::io::ErrorKind::Interrupted { return Err(e.into()); }
+                            }
+                            if fds[1].revents != 0 { let _ = signal.read(&mut [0; 1024]); }
                         }
                         Err(e) => return Err(e.into()),
                     }
@@ -257,18 +294,26 @@ impl Runtime {
         threads.push(cleanup);
         runtime
     }
-    pub fn connect(self: &Arc<Self>) -> Result<Peer> {
+    fn signal(&self) {
+        if let Some(mut pipe) = self.notify.as_ref() {
+            let _ = pipe.write(&[1]);
+        }
+    }
+    pub fn connect(self: &Arc<Self>, wake: Option<Arc<SurfaceWait>>) -> Result<Peer> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1024);
         let failure = Arc::new(Mutex::new(None));
         self.tx.send(Request::Connect(
             id,
             PeerSink {
+                wake,
                 tx,
                 failure: failure.clone(),
             },
         ))?;
+        self.signal();
         Ok(Peer {
+            idle: None,
             runtime: self.clone(),
             id,
             rx,
@@ -279,6 +324,7 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
+        self.signal();
     }
 }
 impl Peer {
@@ -313,7 +359,7 @@ impl Peer {
         let value = serde_json::from_str(&text)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         match self.runtime.tx.try_send(Request::Send(self.id, value)) {
-            Ok(()) => Ok(()),
+            Ok(()) => { self.runtime.signal(); Ok(()) },
             Err(mpsc::TrySendError::Full(_)) => Err(tungstenite::Error::WriteBufferFull(Box::new(
                 Message::Text(text),
             ))),
@@ -321,6 +367,16 @@ impl Peer {
         }
     }
     pub fn read(&mut self) -> std::result::Result<Message, tungstenite::Error> {
+        if let Some((wake, deadline)) = self.idle.take() {
+            match self.rx.try_recv() {
+                Ok(value) => return Ok(value),
+                Err(mpsc::TryRecvError::Disconnected) => return Err(self.disconnected()),
+                Err(mpsc::TryRecvError::Empty) => {
+                    wake.wait(Some(deadline.saturating_duration_since(Instant::now())));
+                    return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock).into());
+                }
+            }
+        }
         match self.rx.recv_timeout(Duration::from_millis(2)) {
             Ok(value) => Ok(value),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -333,6 +389,7 @@ impl Peer {
 impl Drop for Peer {
     fn drop(&mut self) {
         let _ = self.runtime.tx.try_send(Request::Disconnect(self.id));
+        self.runtime.signal();
     }
 }
 
@@ -344,6 +401,7 @@ mod tests {
         let (tx, requests) = mpsc::sync_channel(1);
         let (messages, rx) = mpsc::sync_channel(1);
         let runtime = Arc::new(Runtime {
+            notify: None,
             pid: 0,
             profile: PathBuf::new(),
             directory: PathBuf::new(),
@@ -357,6 +415,7 @@ mod tests {
         });
         (
             Peer {
+                idle: None,
                 runtime,
                 id: 1,
                 rx,
@@ -423,6 +482,7 @@ mod tests {
     fn slow_window_reply_overflow_is_reported_only_to_that_window() {
         let (mut peer, _requests, messages) = peer();
         let sink = PeerSink {
+            wake: None,
             tx: messages,
             failure: peer.failure.clone(),
         };

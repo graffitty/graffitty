@@ -177,8 +177,10 @@ def free_port():
 class Test:
     listen = None  # The private server's remote address, if it starts with one.
 
-    def __init__(self, name, folder, video=True, client="", server_config=None, args=(), shell=None if os.name == "nt" else "/bin/sh"):
+    def __init__(self, name, folder, video=True, client="", server_config=None, args=(), shell=None if os.name == "nt" else "/bin/sh",
+                 macos_control_click=False):
         self.name, self.folder, self.video = name, Path(folder), video
+        self.macos_control_click = macos_control_click
         self.folder.mkdir(parents=True, exist_ok=True)
         self.client, self.server_config, self.args, self.shell = client, server_config, args, shell
         self.checks, self.shots, self.allowed, self.steps = [], [], [], []
@@ -617,6 +619,8 @@ class Test:
         for event in events:
             if self.mods:
                 event.setdefault("mods", self.mods)
+            if self.macos_control_click and event["type"] in ("down", "move", "up"):
+                event["macos_control_click"] = True
         self.ask("input", events=list(events))
 
     at = (640, 400)
@@ -850,10 +854,18 @@ class Test:
             self.action("ToggleTiling")
             self.wait(lambda: self.tab_layout()["enabled"] == on, f"Tiling turns {'on' if on else 'off'}", quiet=True)
 
-    def open_bistro(self):
-        """Setup: install the Bistro world pack in the private home, and show it.
-        The pack is not in this repository: it comes from GRAFFITTY_BISTRO_PACK
-        or a `bistro-world` checkout beside this one."""
+    @contextmanager
+    def hold_load(self, source):
+        """Delay terrain uploads or the first remote tab while other windows still respond."""
+        self.ask("hold-load", source=source, hold=True)
+        try:
+            yield
+        finally:
+            self.ask("hold-load", source=source, hold=False)
+
+    def bistro_pack(self):
+        """The unpacked Bistro world. The pack is not in this repository: it comes
+        from GRAFFITTY_BISTRO_PACK or a `bistro-world` checkout beside this one."""
         packs = [os.environ.get("GRAFFITTY_BISTRO_PACK"),
                  *sorted((ROOT.parent / "bistro-world/release").glob("*/bistro-world.zip"), reverse=True)]
         pack = next((Path(p) for p in packs if p and Path(p).is_file()), None)
@@ -866,12 +878,25 @@ class Test:
             shutil.unpack_archive(pack, fresh)
             os.replace(next(d for d in fresh.iterdir() if (d / "world.json").is_file()), unpacked)
             shutil.rmtree(fresh)
+        return unpacked
+
+    def open_bistro(self, *, wait=True):
+        """Setup: install the Bistro world pack in the private home, and show it."""
+        unpacked = self.bistro_pack()
         world = self.home / "data/graffitty/worlds/bevy/bistro"
         if not world.exists():
             world.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["cp", "-cR", str(unpacked), str(world)], check=True)  # An APFS clone: no copying.
+        self.show_bistro(wait=wait)
+
+    def show_bistro(self, *, wait=True):
         self.menu("Bistro")
         self.wait(lambda: self.state()["world"] == "bistro" and self.state()["ready"], "Bistro opens", 60)
+        if wait:
+            self.wait_bistro()
+
+    def wait_bistro(self):
+        """Wait for Bistro's picture to settle after the initial load."""
         last, since = None, time.monotonic()
         def drawn():
             # The scene streams in: it is there once its picture has rested for two seconds.

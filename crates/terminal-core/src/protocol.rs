@@ -41,7 +41,10 @@ impl Observer {
     /// Deliver ordered events without an intermediate event list. Storage stays
     /// bounded by the existing per-packet limits; stream consumers must use this
     /// method when a coalesced transport packet can contain more than 64 effects.
-    pub fn feed_each(&mut self, data: &[u8], mut emit: impl FnMut(usize, Event)) {
+    /// Return whether the stream printed or edited cells. Cursor, style
+    /// and title changes alone leave pre-resize cells on the screen.
+    pub fn feed_each(&mut self, data: &[u8], mut emit: impl FnMut(usize, Event)) -> bool {
+        let mut painted = false;
         for (i, &b) in data.iter().enumerate() {
             if matches!(b, 0x18 | 0x1a) {
                 self.mode = 0;
@@ -53,6 +56,8 @@ impl Observer {
                 0 => {
                     if b == 0x1b {
                         self.mode = 1;
+                    } else {
+                        painted |= b >= 0x20 && b != 0x7f;
                     }
                 }
                 1 => {
@@ -61,6 +66,13 @@ impl Observer {
                     }
                     self.escape(b);
                 }
+                // ESC intermediates, including character set selection
+                // (ESC ( B). Consume the final even on a later read.
+                11 => match b {
+                    0x1b => self.mode = 1,
+                    0x30..=0x7e => self.mode = 0,
+                    _ => {}
+                },
                 2 => match b {
                     7 => {
                         event = self.osc(true);
@@ -146,6 +158,9 @@ impl Observer {
                 }
                 6 => {
                     if (0x40..=0x7e).contains(&b) {
+                        // Erase, insert, delete, scroll or repeat.
+                        painted |= matches!(b, b'@' | b'L' | b'M' | b'P' | b'S' | b'T' | b'b')
+                            && !self.overflow && self.bytes.iter().all(u8::is_ascii_digit);
                         if !self.overflow
                             && matches!(b, b'J' | b'K' | b'X')
                             && self.bytes.iter().all(u8::is_ascii_digit)
@@ -157,6 +172,9 @@ impl Observer {
                                     .ok()
                                     .and_then(|s| s.parse().ok())
                             };
+                            // ED 3 clears scrollback only. The old viewport
+                            // can still be visible while a redraw is pending.
+                            painted |= count.is_some_and(|n| b == b'X' || n <= 2);
                             event = count.map(|count| Event::Erase { command: b, count });
                         }
                         if !self.overflow && b == b't' {
@@ -179,11 +197,13 @@ impl Observer {
                 emit(i + 1, event);
             }
         }
+        painted
     }
     fn escape(&mut self, b: u8) {
         self.bytes.clear();
         self.overflow = false;
         self.mode = match b {
+            0x20..=0x2f => 11,
             b']' => 2,
             b'[' => 6,
             b'P' => 7,
@@ -331,6 +351,18 @@ pub fn web_link(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_printed_cells_count_after_split_control_sequences() {
+        let controls = b"\x1b[?25l\x1b(B\x1b[m\x1b%G\x1b[3J\x1b[03J\x1b[?1;1;0S\x1b[H";
+        for split in 0..=controls.len() {
+            let mut observer = Observer::default();
+            for bytes in [&controls[..split], &controls[split..]] {
+                assert!(!observer.feed_each(bytes, |_, _| {}), "split at {split}");
+            }
+            assert!(observer.feed_each(b"B", |_, _| {}));
+        }
+    }
+
     #[test]
     fn clipboard_writes_survive_fragmentation_and_remain_bounded() {
         let payload = "YWFh".repeat(8192);

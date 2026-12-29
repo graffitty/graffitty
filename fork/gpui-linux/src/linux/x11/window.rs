@@ -1783,6 +1783,30 @@ impl PlatformWindow for X11Window {
         state.update_blur(&self.0.xcb, self.0.x_window);
     }
 
+    fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+        use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
+        let xcb = &self.0.xcb;
+        let window = self.0.x_window;
+        let scale = self.0.state.borrow().scale_factor;
+        let request = if let Some(rows) = region {
+            // Round shared boundaries together so fractional scales leave no seams.
+            let rectangles: Vec<_> = rows.iter().map(|row| {
+                let physical = |p: Pixels| (f32::from(p) * scale).round() as i32;
+                let x = physical(row.origin.x);
+                let y = physical(row.origin.y);
+                xproto::Rectangle {
+                    x: x as i16, y: y as i16,
+                    width: (physical(row.origin.x + row.size.width) - x) as u16,
+                    height: (physical(row.origin.y + row.size.height) - y) as u16,
+                }
+            }).collect();
+            xcb.shape_rectangles(SO::SET, SK::INPUT, xproto::ClipOrdering::UNSORTED, window, 0, 0, &rectangles)
+        } else {
+            xcb.shape_mask(SO::SET, SK::INPUT, window, 0, 0, x11rb::NONE)
+        };
+        check_reply(|| "X11 input shape failed", request).log_err();
+    }
+
     fn set_client_corner_radii(&self, radii: gpui::Corners<Pixels>) {
         let mut state = self.0.state.borrow_mut();
         if state.corner_radius == radii.top_left {

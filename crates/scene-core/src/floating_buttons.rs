@@ -126,6 +126,8 @@ pub fn solve<Id: Clone>(homes: &[(Id, Rect)], reference: [f32; 2], canvas: [f32;
         }
         groups.push(Group { members, bounds: merged, affinity });
     }
+    // A centered group has room on both sides, so it makes way for the ones at an edge.
+    groups.sort_by_key(|group| edge(group.bounds.center(), reference)[0] == 0.5);
     let mut result = Vec::with_capacity(homes.len());
     let mut occupied = Vec::new();
     let mut pending = Vec::new();
@@ -186,6 +188,17 @@ mod tests {
         let placed: BTreeMap<_, _> = solve(&homes, [390., 840.], [390., 840.], rect(8., 8., 374., 824.)).into_iter().collect();
         assert_eq!(placed[&0], [330., 780.]);
         assert_eq!(placed[&1], [143., 780.]);
+    }
+
+    #[test]
+    fn a_narrow_phone_keeps_every_default_button_on_the_bottom_row() {
+        // 360 wide: the centered pair is 9.6 from the microphone, less than the gap.
+        let homes = [(0, rect(300., 640., 52., 52.)), (1, rect(128., 640., 104., 52.)), (2, rect(241.6, 640., 52., 52.))];
+        let placed: BTreeMap<_, _> = solve(&homes, [360., 700.], [360., 700.], rect(8., 8., 344., 684.)).into_iter().collect();
+        assert!(placed.values().all(|at| at[1] == 640.), "{placed:?}");
+        for (id, x) in [(0, 300.), (2, 241.6), (1, 125.6)] {
+            assert!((placed[&id][0] - x).abs() < 0.01, "The corner stays and the middle moves over: {placed:?}");
+        }
     }
 
     #[test]

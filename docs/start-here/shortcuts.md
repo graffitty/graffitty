@@ -37,7 +37,13 @@ On macOS and iOS, **Cmd+Ctrl+H/J/K/L** also focuses the pane to the left, below,
 or right, without the prefix.
 
 Press the prefix twice to send that key to the terminal program.
+Programs that request key releases receive both the press and release.
 Text fields keep their normal Select All shortcut.
+
+In **Show All Tabs**, type to search or enter `-` to find empty Main Views.
+Hover a match to read its full title. Click or drag in the query to edit it.
+Drag the scrollbar to move through results and press **Enter** to open the
+highlighted row. On desktop, click outside or resize the window to dismiss the list.
 
 ## View and selection
 

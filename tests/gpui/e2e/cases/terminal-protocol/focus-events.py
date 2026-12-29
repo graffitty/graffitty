@@ -37,6 +37,13 @@ def play(t):
     t.window = window
     t.ask("activate")
     t.wait(lambda: heard(asks) == (OUT + IN) * 2, f"It hears that its window is in front again {heard(asks)}")
+
+    t.say("Leave the tab without a transition and return")
+    t.open_tabs(2)
+    t.wait(lambda: heard(asks) == (OUT + IN) * 2 + OUT, "The departing terminal hears focus-out before it stops streaming")
+    t.select_tab(0)
+    t.wait(lambda: heard(asks) == (OUT + IN) * 3, "The returning terminal hears focus-in once its mode is known")
+    t.check(heard(silent) == b"", "The silent terminal stays silent across tabs")
     t.window = None
     for tty in (asks, silent):
         (tty.folder / "finish").touch()

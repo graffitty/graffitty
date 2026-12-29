@@ -129,6 +129,7 @@ setTimeout(() => { clearInterval(timer); paint("blue"); }, 16000);
     t.need(not blocked, "A Chromium pane opens" + blocked)
     t.wait(lambda: set(t.tab_panes()) - others, "Its pane is there")
     browser = (set(t.tab_panes()) - others).pop()
+    t.wait(lambda: t.elements(f"pane-{browser}"), "It is drawn")
 
     def shows(name):
         x, y, w, h = t.find(f"pane-{browser}").visible

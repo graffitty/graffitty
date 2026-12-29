@@ -6,7 +6,8 @@ Connect to a session containing two populated subtabs with distinct long titles.
 Press and hold a tab and select the other subtab by its full title. Check its
 panes, pan and pinch, switch back, and verify both cameras. With a mouse on
 DeX, right-click the same tab to repeat the selection and hover for the full
-title. Open an empty slot, verify its Main View and tab bar, and switch back to a populated slot.
+title. Open an empty slot, verify its Main View and tab bar, then hold its label to open the subtab menu. Dismiss the menu, tap the selected
+empty label twice to arm and cancel the prefix, and return to a populated slot.
 
 ## Android 15 and later — System bars and keyboard
 

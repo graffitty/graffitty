@@ -115,6 +115,7 @@ def play(t):
     system_quits(t)
     t.wait(lambda: asking() == [second], "It asks again after the earlier Cancel")
     end_video(t)
+    t.wait(lambda: t.has("confirm-close"), "The question is painted", quiet=True)
     t.click("confirm-close")
     quits(t, "The app quits with both its windows")
     t.check(t.server.process.poll() is None and {row["id"] for row in sessions(t).values()} == kept, "The server keeps every session")

@@ -624,7 +624,7 @@ impl Server {
         source: Option<u64>,
         options: Option<spawn::SpawnOptions>,
     ) -> Result<u64, Error> {
-        self.create_with_environment(workspace, tab, source, options, &[], SavedIdentity::default())
+        self.create_with_environment(workspace, tab, source, options, &[], SavedIdentity::default(), None)
     }
     /// Restore a saved terminal ID when free, otherwise use the next terminal number.
     fn pane_identity(&self, saved: SavedIdentity) -> u64 {
@@ -664,16 +664,26 @@ impl Server {
         options: Option<spawn::SpawnOptions>,
         managed_environment: &[(&str, String)],
         saved: SavedIdentity,
+        split_rect: Option<[f32; 4]>,
     ) -> Result<u64, Error> {
         if self.sessions.len() >= graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER {
             return Err(session_management::terminal_limit(self));
         }
         // New tabs inherit the source tab's layout area; splits keep their
         // existing settings. Rendering choices belong to each frontend.
+        let mut initial_rect = split_rect;
         let inherited = if tab.is_none() {
-            source.and_then(|id| self.sessions.get(&id))
+            let state = self.workspace_state.snapshot(workspace);
+            let settings = source.and_then(|id| self.sessions.get(&id))
                 .filter(|session| session.workspace == workspace)
-                .and_then(|session| self.workspace_state.snapshot(workspace).tabs.get(&session.tab).cloned())
+                .and_then(|session| state.tabs.get(&session.tab).cloned())
+                .unwrap_or_else(|| {
+                    let [width, height] = self.settings.terminal.workspace_size;
+                    graffitty_workspace_core::state::TabSettings { area: [0., 34., f32::from(width), f32::from(height)-34.] }
+                });
+            let layout = state.layout.new_tab_layout();
+            initial_rect = layout.enabled.then(|| layout.inner_area(settings.area));
+            Some(settings)
         } else { None };
         let cwd = source.and_then(|id| self.sessions.get(&id)).and_then(Session::cwd);
         let effective = self.settings.spawn_options(options.as_ref());
@@ -695,6 +705,7 @@ impl Server {
             Some(&prepared),
             Some(&stable_shell),
             Some((initial_font, self.fonts.metrics(initial_font), self.settings.terminal.content_insets)),
+            initial_rect.map(|rect| workspace::content_size(rect, self.settings.terminal.content_insets)),
             managed_environment,
             self.holders.as_mut(),
         )?;
@@ -741,19 +752,15 @@ impl Server {
         if self.workspaces.insert(workspace.into()) {
             self.workspace_incarnations.insert(workspace.into(), self.workspaces.info(workspace).id.0);
         }
-        let inherited = if tab.is_none() { Some(inherited.unwrap_or_else(|| {
-            let [width, height] = self.settings.terminal.workspace_size;
-            graffitty_workspace_core::state::TabSettings { area: [0., 34., f32::from(width), f32::from(height)-34.] }
-        })) } else { inherited };
         if let Some(settings) = inherited {
             let applied = (|| -> Result<(), Error> {
-                workspace::sync(self, workspace)?;
+                workspace::reconcile_membership(self, workspace, false)?;
                 let state = self.workspace_state.snapshot(workspace);
                 self.workspace_state.edit(workspace, state.revision,
                     graffitty_workspace_core::state::Edit::Tab {
                         tab: new_tab, layout: state.layout.tabs[&new_tab].clone(), settings: Some(settings),
                     })?;
-                Ok(())
+                workspace::sync_terminal_geometry(self, workspace)
             })();
             if let Err(error) = applied { self.close(id); return Err(error); }
         }
@@ -1017,6 +1024,12 @@ impl Server {
                 self.tab_titles.remove(&tab);
             }
         }
+    }
+    /// `roots` and every terminal [`Self::close`] ends with them.
+    fn closing_with(&self, roots: impl IntoIterator<Item = u64>) -> std::collections::BTreeSet<u64> {
+        let links: Vec<_> = self.sessions.values().filter(|s| s.dies_with_parent)
+            .filter_map(|s| Some((s.id, s.spawned_by?))).collect();
+        graffitty_workspace_core::closing::closing_with(roots, &links)
     }
     fn close(&mut self, id: u64) {
         filetree::closing(self, id);
@@ -1540,7 +1553,7 @@ impl Server {
         let panes: Vec<_> = sessions.iter().map(|s| {
             let rect = state.layout.tabs.get(&s.tab).and_then(|t|t.window(&pane_address(s.id)))
                 .map(|w| w.rect.map(f64::from)).unwrap_or(s.rect);
-            json!({"id":s.id,"tab":s.tab,"title":s.title(),"title_is_fallback":s.pinned_title.is_empty() && s.automatic_title().is_empty(),"pinned_title":s.pinned_title,"builtin_title":s.builtin_title,"automatic_title":s.automatic_title(),"rect":rect,"columns":s.columns,"rows":s.rows,"exited":s.exited,"font_size":s.font_size,"font_metrics":self.fonts.metrics(s.font_size),"content_insets":self.settings.terminal.content_insets,"pid":s.pid(),"shell":s.shell,"app":self.foreground_apps.get(&s.id).cloned().unwrap_or(json!({})),"limits":s.limits,"spawned_by":s.spawned_by,"effect_holds":s.effect_holds.snapshot(),"filetree":filetree::checkpoint(self, s.id),"filetree_owner":filetree::connection_owner(self, s.id),"filetree_open":self.filetrees.active.values().any(|tree| tree.owner == filetree::owner(self, s.id))})
+            json!({"id":s.id,"tab":s.tab,"title":s.title(),"title_is_fallback":s.pinned_title.is_empty() && s.automatic_title().is_empty(),"pinned_title":s.pinned_title,"builtin_title":s.builtin_title,"automatic_title":s.automatic_title(),"rect":rect,"columns":s.columns,"rows":s.rows,"exited":s.exited,"font_size":s.font_size,"font_metrics":self.fonts.metrics(s.font_size),"content_insets":self.settings.terminal.content_insets,"pid":s.pid(),"shell":s.shell,"app":self.foreground_apps.get(&s.id).cloned().unwrap_or(json!({})),"limits":s.limits,"spawned_by":s.spawned_by,"dies_with_parent":s.dies_with_parent,"effect_holds":s.effect_holds.snapshot(),"filetree":filetree::checkpoint(self, s.id),"filetree_owner":filetree::connection_owner(self, s.id),"filetree_open":self.filetrees.active.values().any(|tree| tree.owner == filetree::owner(self, s.id))})
         }).collect();
         let tabs: Vec<_> = state.order.iter().map(|id| {
             let panes: Vec<_> = sessions.iter().filter(|s| s.tab == *id).collect();
@@ -2125,7 +2138,7 @@ impl Server {
                     Some(id)
                 };
                 let saved = SavedIdentity::parse(&value)?;
-                let created = self.create_with_environment(&c.workspace, None, source, options, &[], saved)?;
+                let created = self.create_with_environment(&c.workspace, None, source, options, &[], saved, None)?;
                 return Ok(json!({"created":created,"tab":self.sessions[&created].tab}));
             }
             if kind == "regroup" {
@@ -2179,8 +2192,8 @@ impl Server {
                         return Err("Tab is not in this workspace".into());
                     }
                 }
-                // A single pane's close checks only that terminal and the
-                // chromiums it owns.
+                // A single pane's close checks that terminal, the terminals
+                // that close with it and the chromiums they own.
                 let panes: Vec<u64> = serde_json::from_value(value.get("panes").cloned().unwrap_or(json!([])))?;
                 if panes.len() > graffitty_workspace_core::session::MAX_TERMINALS_PER_SERVER { return Err("Too many panes in close request".into()); }
                 for pane in &panes {
@@ -2188,10 +2201,14 @@ impl Server {
                         return Err("Pane is not in this workspace".into());
                     }
                 }
-                let sessions:Vec<_>=self.sessions.values().filter(|s|s.workspace==c.workspace&&(tabs.contains(&s.tab)||panes.contains(&s.id))).collect();
+                let named:Vec<_>=self.sessions.values().filter(|s|s.workspace==c.workspace&&(tabs.contains(&s.tab)||panes.contains(&s.id))).map(|s|s.id).collect();
+                let closing=self.closing_with(named.iter().copied());
+                // Terminals the request does not name never close unasked.
+                let takes_others=closing.len()>named.len();
+                let sessions:Vec<_>=self.sessions.values().filter(|s|closing.contains(&s.id)).collect();
                 let programs:Vec<_>=sessions.iter().filter(|s|close_policy::has_running_program(s.pid(),s.exited)).map(|s|s.id).collect();
                 let chromiums:Vec<_>=self.chromiums.values().filter(|b|b.workspace==c.workspace&&(tabs.contains(&b.tab)||sessions.iter().any(|s|s.id==b.owner))).map(|b|b.id).collect();
-                return Ok(json!({"confirmation_required":!programs.is_empty()||!chromiums.is_empty(),"programs":programs,"chromiums":chromiums}));
+                return Ok(json!({"confirmation_required":takes_others||!programs.is_empty()||!chromiums.is_empty(),"programs":programs,"chromiums":chromiums}));
             }
             if matches!(kind, "close_group_if_idle" | "close_group") {
                 let tab=value["tab"].as_u64().ok_or("Expected tab")?;
@@ -2205,7 +2222,8 @@ impl Server {
                     let ends_session = !self.sessions.values().any(|s| s.workspace == c.workspace && s.tab != tab)
                         && !self.chromiums.values().any(|b| b.workspace == c.workspace && b.tab != tab && !panes.contains(&b.owner));
                     let closes_chromium = !chromiums.is_empty() || self.chromiums.values().any(|b| panes.contains(&b.owner));
-                    if ends_session || closes_chromium || panes.iter().any(|id| {
+                    let takes_others = self.closing_with(panes.iter().copied()).len() > panes.len();
+                    if ends_session || closes_chromium || takes_others || panes.iter().any(|id| {
                         let session = &self.sessions[id];
                         close_policy::has_running_program(session.pid(), session.exited)
                     }) {

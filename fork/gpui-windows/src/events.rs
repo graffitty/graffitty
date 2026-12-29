@@ -571,8 +571,10 @@ impl WindowsWindowInner {
                 .get(),
         };
 
-        let wheel_distance =
-            (wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_amount as f32;
+        let (wheel_distance, page) = crate::wheel::distance(
+            wparam.signed_hiword() as f32 / WHEEL_DELTA as f32,
+            wheel_scroll_amount,
+        );
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -592,7 +594,7 @@ impl WindowsWindowInner {
             }),
             modifiers,
             touch_phase: TouchPhase::Moved,
-            source: ScrollSource::Pointer,
+            source: if page { ScrollSource::PageWheel } else { ScrollSource::Pointer },
         });
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
@@ -616,8 +618,10 @@ impl WindowsWindowInner {
             .wheel_scroll_chars
             .get();
 
-        let wheel_distance =
-            (-wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_chars as f32;
+        let (wheel_distance, page) = crate::wheel::distance(
+            -wparam.signed_hiword() as f32 / WHEEL_DELTA as f32,
+            wheel_scroll_chars,
+        );
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -631,7 +635,7 @@ impl WindowsWindowInner {
             }),
             modifiers: current_modifiers(),
             touch_phase: TouchPhase::Moved,
-            source: ScrollSource::Pointer,
+            source: if page { ScrollSource::PageWheel } else { ScrollSource::Pointer },
         });
         let handled = !func(event).propagate;
         self.state.callbacks.input.set(Some(func));

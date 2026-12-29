@@ -1,0 +1,41 @@
+# The text above each picture. `glow` is the two colours of light behind the device.
+
+[computers]
+title = "Connect your computers"
+text = "Mac, Windows and Linux in one app"
+glow = ["#7c3aed", "#2563eb"]
+
+[terminals]
+title = "Terminal and browser, side by side"
+text = "Run it, and see it, on one screen"
+glow = ["#f97316", "#db2777"]
+
+[agents]
+title = "Every agent at a glance"
+text = "See who is done on every computer"
+glow = ["#10b981", "#2563eb"]
+
+[terminal]
+title = "A full terminal in your pocket"
+text = "Start an agent, read its answer, reply"
+glow = ["#db2777", "#7c3aed"]
+
+[graph]
+title = "Agents that work together"
+text = "Draw a wire, and one hands work to the next"
+glow = ["#22c55e", "#0ea5e9"]
+
+[world]
+title = "Work inside a 3D world"
+text = "Put your workspace on a street at night"
+glow = ["#f59e0b", "#7c3aed"]
+
+[large]  # A wide picture of the tablet, last in the Android phone's set.
+title = "Optimized for tablets and foldables"
+text = "See every agent at once, in a 3D world"
+glow = ["#0ea5e9", "#7c3aed"]
+
+[feature]  # Google Play's wide banner.
+title = "Your computers and agents, in your hand"
+text = ""
+glow = ["#7c3aed", "#f97316"]

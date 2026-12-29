@@ -108,6 +108,10 @@ Set the fitted target before consuming time; repeated projection/input queries
 must not advance it again. Interpolate lens at sheet-focus depth so lens/dolly
 cannot oppose each other. Input and rendering share the same displayed frame.
 Both renderers use the same filter. Typing ends by easing to rest.
+Closing the focused pane continues adaptive zoom from the displayed scale
+and position toward the nearest survivor in that tab. The idle interval
+starts over without a key shake. Closing the last pane uses the tab transition.
+
 When manual navigation interrupts that motion, it adopts the displayed scale
 and center. The adaptive correction stays neutral until fresh typing. Pane
 titles and Fit to Pane use the resulting navigation frame, and the overview

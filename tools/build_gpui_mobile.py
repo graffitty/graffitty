@@ -121,10 +121,10 @@ def cargo_options(release, e2e=False):
     return flags
 
 
-def ios_cargo(cargo, target, release, link_args):
+def ios_cargo(cargo, target, release, link_args, e2e=False):
     """The app's build: a device build as is, a Simulator build with the
     link arguments, which `cargo rustc` gives the app binary alone."""
-    profile = cargo_options(release)
+    profile = cargo_options(release, e2e)
     if not link_args:
         return [cargo, "build", "-p", "graffitty-gpui", "--target", target, *profile]
     return [cargo, "rustc", "-p", "graffitty-gpui", "--bin", "graffitty-gpui",
@@ -242,9 +242,9 @@ def ios(args):
     link_args = []
     if not args.device:
         link_args = simulator_link_args(*simulator_entitlements(target_dir() / target / "entitlements", env))
-    run(*ios_cargo(cargo, target, args.release, link_args), env=env)
-    binary = target_dir() / target / profile_dir(args.release) / "graffitty-gpui"
-    app = ios_app(args.device)
+    run(*ios_cargo(cargo, target, args.release, link_args, args.e2e), env=env)
+    binary = target_dir() / target / ("e2e" if args.e2e else profile_dir(args.release)) / "graffitty-gpui"
+    app = ios_app(args.device, args.e2e)
     if app.exists():
         shutil.rmtree(app)
     app.mkdir(parents=True)
@@ -261,8 +261,10 @@ def ios(args):
     print(app)
 
 
-def ios_app(device):
+def ios_app(device, e2e=False):
     """The built iOS bundle. `.noindex` keeps Spotlight from listing it as a Mac app."""
+    if e2e:
+        return ROOT / "build/gpui-e2e-ios.noindex/Graffitty.app"
     return OUT / ("ios-device.noindex" if device else "ios-simulator.noindex") / "Graffitty.app"
 
 
@@ -708,11 +710,11 @@ def main():
     parser.add_argument(
         "--e2e",
         action="store_true",
-        help="Android: build the scripted test app, a separate package",
+        help="build the scripted test app: a separate Android package, or a Simulator app",
     )
     args = parser.parse_args()
-    if args.e2e and (args.platform != "android" or args.release):
-        parser.error("--e2e builds the Android test app only")
+    if args.e2e and (args.device or args.release):
+        parser.error("--e2e builds the test app for Android or the iOS Simulator only")
     (ios if args.platform == "ios" else android)(args)
 
 

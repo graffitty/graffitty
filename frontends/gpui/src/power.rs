@@ -66,14 +66,21 @@ pub(super) fn initial_world(settings: &graffitty_client_config::config::Settings
     world_for(settings, cx.try_global::<Power>()?.0?)
 }
 
+fn initial_source(success: bool, stdout: &[u8], watching: bool) -> Option<bool> {
+    if !success || !watching { return None; }
+    parse(String::from_utf8_lossy(stdout).lines().next()?)?
+}
+
 /// PowerMonitor._ready: reads the state once, then follows `--power-monitor`.
 pub(super) fn start(cx: &mut App) {
+    cx.set_global(Power(None));
     let Ok(cli) = cli_binary() else { return };
-    let state = Command::new(&cli).arg("--power-state").output().ok()
-        .and_then(|out| parse(String::from_utf8_lossy(&out.stdout).lines().next()?)).flatten();
-    cx.set_global(Power(state));
-    let Ok(mut child) = Command::new(&cli).arg("--power-monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
-    let Some(stdout) = child.stdout.take() else {
+    let probe = Command::new(&cli).arg("--power-state").output().ok();
+    let mut monitor = Command::new(&cli).arg("--power-monitor").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+    let pipe = monitor.as_mut().and_then(|child| child.stdout.take());
+    cx.set_global(Power(probe.and_then(|out| initial_source(out.status.success(), &out.stdout, pipe.is_some()))));
+    let Some(mut child) = monitor else { return };
+    let Some(stdout) = pipe else {
         let _ = child.kill();
         let _ = child.wait();
         return;
@@ -201,6 +208,14 @@ mod tests {
         std::fs::write(&file, state(2)).unwrap();
         assert!(world_after_change(&on, true, Some(&file)).is_none());
         assert!(world_after_change(&on, false, Some(&file)).is_some(), "the other world still loads");
+    }
+
+    #[test]
+    fn startup_needs_a_successful_probe_and_a_live_pipe() {
+        let battery = br#"{"available":true,"on_battery":true}"#;
+        assert_eq!(super::initial_source(true, battery, true), Some(true));
+        assert_eq!(super::initial_source(false, battery, true), None);
+        assert_eq!(super::initial_source(true, battery, false), None);
     }
 
     #[test]
