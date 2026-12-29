@@ -19,7 +19,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **graph**: a single return wire enters its port level, also when another wire uses the port.
 - **chromium**: a page no longer stays on an old picture after you scroll or click.
 - **sidebar**: terminals show their resized content while the sidebar slides, instead of after it stops.
-- **sidebar**: **Cmd+B** resizes a pane that you fitted to the screen with **Cmd+Enter**. It zoomed the view and cut off the edges instead.
 - **monitors**: drop a pane on another window's tab bar to open it as a tab there, including in a gap between tabs. Shift-drag tears a pane out again.
 - **monitors**: turning Multi-Monitor off and on keeps swapped sessions.
 - **monitors**: each empty subtab keeps its own view when you turn Multi-Monitor off and on.
