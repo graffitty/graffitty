@@ -57,6 +57,8 @@ pub(super) struct State {
     closing_server: bool,
     /// Quitting drops an isolated server owned by one of the workspace windows.
     quit_owns_server: bool,
+    #[cfg(target_os = "macos")]
+    detach_sheet_open: bool,
     /// Close Window's keyboard selection is Kill Server.
     pub(super) server_selected: bool,
     /// An AcceptDialog: title (may be empty) and text.
@@ -186,6 +188,17 @@ impl Desktop {
     }
 
     pub(super) fn request_close_window(&mut self, cx: &mut Context<Self>) {
+        // A second close must still work when the window's last frame is frozen.
+        #[cfg(target_os = "macos")]
+        if let Some(target @ (Target::Window | Target::Application)) = self.pending_close
+            && !self.closes_owned_server(target)
+            && let Some(handle) = self.host_window.downcast::<Desktop>()
+        {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |ui, window, cx| ui.offer_native_detach(target, window, cx));
+            });
+            return;
+        }
         // RemoteClient.request_close_window: an offline server cannot be
         // stopped, but must not trap this window.
         if self.pending_close == Some(Target::Application) { return; }
@@ -210,6 +223,40 @@ impl Desktop {
             self.close_state.server_selected = false;
             cx.notify();
         }
+    }
+
+    /// AppKit can show this sheet independently of the workspace renderer.
+    #[cfg(target_os = "macos")]
+    fn offer_native_detach(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_state.detach_sheet_open || self.pending_close != Some(target) || self.closes_owned_server(target) {
+            return;
+        }
+        self.close_state.detach_sheet_open = true;
+        let (title, message, button, _) = self.close_labels(target, false, cx);
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            &title,
+            Some(&message),
+            &[gpui::PromptButton::ok(self.label(button)), gpui::PromptButton::cancel(self.label("Cancel"))],
+            cx,
+        );
+        cx.spawn(async move |ui, cx| {
+            let detach = matches!(answer.await, Ok(0));
+            let _ = ui.update(cx, |ui, cx| {
+                ui.close_state.detach_sheet_open = false;
+                // Quit can replace a window close while the sheet is open.
+                if ui.pending_close != Some(target) || ui.closes_owned_server(target) {
+                    return;
+                }
+                if detach {
+                    let result = ui.finish_close(target, cx);
+                    ui.result(result, cx);
+                } else {
+                    ui.pending_close = None;
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(super) fn request_conditional_close(&mut self, target: WorkspaceTarget) -> Result<()> {
@@ -495,7 +542,7 @@ impl Desktop {
     }
     /// The close and kill confirmations: title, text, confirm button and the
     /// confirm button's DialogActionStyle colour (and trash icon).
-    fn close_labels(&self, target: Target, cx: &App) -> (String, String, &'static str, Option<(u32, bool)>) {
+    fn close_labels(&self, target: Target, offer_kill_server: bool, cx: &App) -> (String, String, &'static str, Option<(u32, bool)>) {
         let (title, message, button) = match target {
             Target::Application if self.close_state.quit_owns_server => (
                 "Quit Graffitty?",
@@ -504,7 +551,7 @@ impl Desktop {
             ),
             Target::Application => (
                 "Quit Graffitty?",
-                if self.can_close_local_server() {
+                if offer_kill_server {
                     "Detach and Quit keeps every session running for later. Kill Server ends every session on this computer, including detached sessions."
                 } else {
                     "Detach and Quit keeps every session running for later."
@@ -516,7 +563,7 @@ impl Desktop {
                 "Close all workspaces in this window? Running processes and unsaved chromium state will be lost.",
                 "Close Window",
             ),
-            Target::Window if self.can_close_local_server() => (
+            Target::Window if offer_kill_server => (
                 "Close window?",
                 "Detach keeps every session running for later. Kill Server ends every session on this computer, including detached sessions.",
                 "Detach",
@@ -634,9 +681,9 @@ impl Desktop {
     /// Drawn above every deferred popup ([`super::context_menu::MODAL_LAYER`]):
     /// a menu left open under a native close request cannot take a click.
     pub fn close_dialog(&self, target: Target, cx: &mut Context<Self>) -> AnyElement {
-        let (title, message, button, danger) = self.close_labels(target, cx);
-        let pending = self.close_state.kill_pending;
         let server = self.offers_kill_server(target);
+        let (title, message, button, danger) = self.close_labels(target, server, cx);
+        let pending = self.close_state.kill_pending;
         // Close Window is 640 pt with Kill Server, else 420; Close Tab is 480
         // (TerminalHost.request_close_tab); pane and session are 460.
         let width = match target {

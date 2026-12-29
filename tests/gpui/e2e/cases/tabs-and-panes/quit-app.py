@@ -9,7 +9,7 @@ from pathlib import Path
 from harness import free_port
 
 sys.path[:0] = [str(Path(__file__).parents[1] / name) for name in ("sessions", "android-simulated")]
-from _apps import alive, end_video, quits, sessions  # noqa: E402
+from _apps import App, alive, end_video, quits, sessions  # noqa: E402
 from _touch import Relay  # noqa: E402
 
 PORT = free_port()
@@ -85,6 +85,13 @@ def play(t):
     t.shot("system-quit")
     t.click("cancel-close")
     t.wait(lambda: not asking(), "Cancel closes it")
+    system_quits(t)
+    t.wait(lambda: asking() == [second], "macOS can request Quit again")
+    t.action("CloseWindow")
+    t.wait(lambda: not asking(), "Cancelling the native sheet cancels Quit")
+    alerts = [entry for entry in t.ask("guard")["blocked"] if entry.startswith("alert ")]
+    t.check(alerts == ["alert Quit Graffitty?"], f"AppKit received one Quit question ({alerts})")
+    t.check(len(desks()) == 2 and all(map(alive, shells)), "Both windows and shells stay")
     t.keys("ctrl+c")
     t.run("echo STILL-$((40+2))", expect="STILL-42")
 
@@ -110,7 +117,7 @@ def play(t):
     link.close()
     t.check(all(map(alive, shells)), "The shells run on")
 
-    t.say("Detach and Quit, when macOS asks a second time")
+    t.say("Detach and Quit when macOS asks again")
     kept = {row["id"] for row in sessions(t).values()}
     system_quits(t)
     t.wait(lambda: asking() == [second], "It asks again after the earlier Cancel")
@@ -120,3 +127,13 @@ def play(t):
     quits(t, "The app quits with both its windows")
     t.check(t.server.process.poll() is None and {row["id"] for row in sessions(t).values()} == kept, "The server keeps every session")
     t.check(all(map(alive, shells)), "Every shell runs on")
+
+    with App(t, "native-quit") as other:
+        other.say("Choose Detach and Quit in the native sheet")
+        shell = other.pid(other.state()["pane"])
+        system_quits(other)
+        other.wait(lambda: other.state()["closing"], "The app is waiting for confirmation")
+        other.ask("choose-detach")
+        other.action("CloseWindow")
+        quits(other)
+        other.check(other.server.process.poll() is None and alive(shell), "Native Quit keeps the server and shell")

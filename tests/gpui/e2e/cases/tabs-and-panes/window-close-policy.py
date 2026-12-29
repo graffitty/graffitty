@@ -87,6 +87,16 @@ def play(t):
     t.wait(closed, "Tab goes from Detach to Cancel, and Return presses it")
     t.check(desks() == {last} and alive(last_shell), "The window and its shell stay")
 
+    if sys.platform == "darwin":
+        t.say("Repeat Close while the last window is asking")
+        asks(t)
+        t.action("CloseWindow")
+        # The native guard answers the AppKit sheet with Escape.
+        t.wait(closed, "Cancelling the native sheet clears the original question")
+        alerts = [entry for entry in t.ask("guard")["blocked"] if entry.startswith("alert ")]
+        t.check(alerts == ["alert Close window?"], f"AppKit received one question ({alerts})")
+        t.check(desks() == {last} and alive(last_shell), "The last window and shell stay")
+
     t.say("A client on the network may not end the server")
     peer = Peer(t, last_session, url=t.remote()["url"])
     reply = peer.ask("close_server")
@@ -108,6 +118,16 @@ def play(t):
     quits(t, "The app quits with its last window")
     t.check(t.server.process.poll() is None and {home, its_session, last_session} <= ids(), "The server keeps every session")
     t.check(all(map(alive, (shell, its_shell, last_shell))), "Every shell runs on")
+
+    if sys.platform == "darwin":
+        with App(t, "native-detach") as other:
+            other.say("Choose Detach in the native sheet")
+            shell = other.pid(other.state()["pane"])
+            asks(other)
+            other.ask("choose-detach")
+            other.action("CloseWindow")
+            quits(other)
+            other.check(other.server.process.poll() is None and alive(shell), "Native Detach keeps the server and shell")
 
     with App(t, "kill-server") as other:
         other.say("In a fresh app with a detached session, choose Kill Server")

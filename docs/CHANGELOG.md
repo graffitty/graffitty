@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **panes**: when you are close to Main View, moving to a pane inside it with the focus keys (**Cmd+Ctrl+H/J/K/L** on macOS) returns to Main View exactly. It stopped just short, with the blue border showing.
 - **graph**: on macOS, Control-drag cuts wires again, Control+Option-drag pauses or resumes them, and adding Shift reroutes them. Control-click still opens menus.
 - **macos**: clicking or dragging the tab bar brings Graffitty to the front, and you can type in the terminal right away. Hold Command to leave it in the background.
+- **macos**: while a window asks whether to close, closing it again shows the macOS dialog, so a window that stopped redrawing can still be closed.
 - **graph**: a single return wire enters its port level, also when another wire uses the port.
 - **chromium**: a page no longer stays on an old picture after you scroll or click.
 - **sidebar**: terminals show their resized content while the sidebar slides, instead of after it stops.

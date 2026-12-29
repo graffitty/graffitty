@@ -78,6 +78,7 @@ const FLAG: &str = "--e2e-socket=";
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn graffitty_e2e_guard();
+    fn graffitty_e2e_choose_detach();
     fn graffitty_e2e_blocked() -> *mut c_char;
     fn graffitty_e2e_onscreen() -> c_int;
     fn graffitty_e2e_set_active(active: c_int);
@@ -350,6 +351,12 @@ fn handle(body: &Value, cx: &mut App) -> Result<Reply> {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
             }
             plain(json!({ "text": cx.read_from_clipboard().and_then(|item| item.text()) }))
+        }
+        #[cfg(target_os = "macos")]
+        "choose-detach" => {
+            // SAFETY: the test handler and the sheet callback run on the AppKit thread.
+            unsafe { graffitty_e2e_choose_detach() };
+            plain(json!({}))
         }
         #[cfg(target_os = "macos")]
         "guard" => {

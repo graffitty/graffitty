@@ -391,6 +391,10 @@ session-close action reads `세션만 종료` in Korean. Only local desktop wind
 dialogs offer `서버 전체 종료`; remote/mobile connections never stop the remote
 server. Check portrait and landscape, all languages, and keyboard-safe bounds.
 
+On macOS, repeat Close Window while a detachable window is asking to close
+or quit. Verify the native sheet offers only **Detach** (or **Detach and Quit**)
+and **Cancel**. Cancel must dismiss both prompts and preserve each shell.
+
 Graffitty's main menus, pane-title, hyperlink and Chromium context menus, including
 late-created submenus, must use the same rounded popup chrome and opening fade.
 On Android and iOS, hold and release an HTTPS terminal link. Copy Link Address
