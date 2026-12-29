@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **power**: an idle window wakes the processor much less, above all with a browser pane open or a remote server connected.
 - **power**: in Bistro, typing no longer recalculates the scenery's glow for every frame.
 - **power**: the server list on phones redraws 15 times a second while idle instead of 60.
+- **power**: while an agent runs, its turning icon redraws the whole window about once a second instead of 20 times.
 - **ios**: with a hardware keyboard on iPad, the system's shortcut bar no longer covers the bottom of the window.
 - **terminal**: a triple-click selects the line again, and a fourth click starts over.
 - **effects**: typing particles no longer vanish after a short stall.

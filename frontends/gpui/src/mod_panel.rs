@@ -1494,8 +1494,18 @@ fn strip_icon_density(scale_factor: f32, draw_scale: f32) -> f32 {
     if resting && uneven && (1.0..=16.0).contains(&scale_factor) { scale_factor } else { bucket }
 }
 
-/// A decorative icon should not drive the whole workspace at display rate.
-/// Other redraws still sample its current angle from the monotonic clock.
+/// How long spinners turn within one frame before the whole window redraws.
+const SPIN_REDRAW: Duration = Duration::from_secs(1);
+
+/// The angle now of an icon turning once per `period` milliseconds.
+fn spin_angle(period: f32) -> gpui::Radians {
+    let turn = (anim_clock_ms() % f64::from(period)) / f64::from(period);
+    gpui::radians((turn * std::f64::consts::TAU) as f32)
+}
+
+/// A decorative icon should not redraw the whole workspace. Ticks turn the
+/// icons inside the last frame; the window redraws once per [`SPIN_REDRAW`],
+/// or when an icon is in a layer the frame holds as one picture.
 fn spinner_tick(window: &Window, cx: &App) {
     thread_local! {
         static PENDING: std::cell::RefCell<std::collections::HashSet<gpui::WindowId>> = Default::default();
@@ -1504,15 +1514,28 @@ fn spinner_tick(window: &Window, cx: &App) {
     if !window.is_visible() || !PENDING.with_borrow_mut(|pending| pending.insert(id)) {
         return;
     }
-    let delay = Duration::from_millis(if window.is_window_active() { 50 } else { 125 });
+    let delay = |window: &Window| Duration::from_millis(if window.is_window_active() { 50 } else { 125 });
+    let mut wait = delay(window);
     window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(delay).await;
-        PENDING.with_borrow_mut(|pending| pending.remove(&id));
-        let _ = cx.update(|window, _| {
-            if window.is_visible() {
+        let started = Instant::now();
+        loop {
+            cx.background_executor().timer(wait).await;
+            let next = cx.update(|window, _| {
+                if !window.is_visible() || !window.has_spins() {
+                    return None;
+                }
+                if started.elapsed() < SPIN_REDRAW && window.turn_spins(spin_angle) {
+                    return Some(delay(window));
+                }
                 window.refresh();
+                None
+            });
+            match next {
+                Ok(Some(next)) => wait = next,
+                _ => break,
             }
-        });
+        }
+        PENDING.with_borrow_mut(|pending| pending.remove(&id));
     }).detach();
 }
 
@@ -1527,9 +1550,10 @@ fn spinner_visible(icon: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
 /// Paints nothing; asks for the next spinner tick when the icon it overlays
 /// is painted and visible. Replayed or cached frames do not paint it, and the
 /// next live frame resumes the ticks.
-fn spinner_ticker() -> impl IntoElement {
-    canvas(|_, _, _| (), |bounds, _, window, cx| {
+fn spinner_ticker(angle: gpui::Radians, period: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, cx| {
         if spinner_visible(bounds, window.content_mask().bounds) {
+            window.track_spin(bounds, angle, period);
             spinner_tick(window, cx);
         }
     })
@@ -1717,11 +1741,9 @@ fn painted(
                         // `spin(ms)`: one turn per period on the frontend's clock.
                         match spin_ms.filter(|p| *p > 0.) {
                             Some(period) => {
-                                let turn = (anim_clock_ms() % period as f64) / period as f64;
-                                let icon = icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                    (turn * std::f64::consts::TAU) as f32,
-                                )));
-                                slot(rect).child(icon).child(spinner_ticker())
+                                let angle = spin_angle(period);
+                                let icon = icon.with_transformation(gpui::Transformation::rotate(angle));
+                                slot(rect).child(icon).child(spinner_ticker(angle, period))
                             }
                             None => slot(rect).child(icon),
                         }

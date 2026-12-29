@@ -1038,7 +1038,16 @@ pub(crate) struct DeferredDraw {
     accessed_entities: FxHashSet<EntityId>,
 }
 
+/// Graffitty: an icon turning about `center`, as last drawn with `matrix`.
+#[derive(Clone, Copy)]
+pub(crate) struct Spin {
+    center: Point<Pixels>,
+    period_ms: f32,
+    matrix: TransformationMatrix,
+}
+
 pub(crate) struct Frame {
+    pub(crate) spins: Vec<Spin>,
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
@@ -1107,6 +1116,7 @@ impl Frame {
 
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
+            spins: Vec::new(),
             focus: None,
             window_active: false,
             element_states: FxHashMap::default(),
@@ -1139,6 +1149,7 @@ impl Frame {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.spins.clear();
         self.element_states.clear();
         self.accessed_element_states.clear();
         self.mouse_listeners.clear();
@@ -2709,6 +2720,46 @@ impl Window {
             self.refreshing = true;
             self.invalidator.set_dirty(true);
         }
+    }
+
+    /// Graffitty: marks the icon just painted in `bounds`, rotated by `turn`,
+    /// as one that [`Self::turn_spins`] can keep turning.
+    pub fn track_spin(&mut self, bounds: Bounds<Pixels>, turn: crate::Radians, period_ms: f32) {
+        let center = bounds.center();
+        let matrix = crate::Transformation::rotate(turn).into_matrix(center, self.scale_factor());
+        // A layer that falls back to direct drawing paints its content twice.
+        if self.next_frame.spins.iter().all(|spin| spin.matrix != matrix) {
+            self.next_frame.spins.push(Spin { center, period_ms, matrix });
+        }
+    }
+
+    /// Graffitty: the last frame has icons that turn.
+    pub fn has_spins(&self) -> bool {
+        !self.rendered_frame.spins.is_empty()
+    }
+
+    /// Graffitty: turns the tracked icons in the last frame and presents it
+    /// again, without rendering any view. `turn` maps a period in milliseconds
+    /// to the current angle. False when an icon is out of reach, as inside a
+    /// captured layer: the window then needs a full redraw.
+    pub fn turn_spins(&mut self, turn: impl Fn(f32) -> crate::Radians) -> bool {
+        if self.invalidator.is_dirty() {
+            // The coming draw samples the current angle itself.
+            return true;
+        }
+        let scale = self.scale_factor();
+        let frame = &mut self.rendered_frame;
+        for spin in &mut frame.spins {
+            let to = crate::Transformation::rotate(turn(spin.period_ms)).into_matrix(spin.center, scale);
+            if !frame.scene.turn_sprites(spin.matrix, to) {
+                return false;
+            }
+            spin.matrix = to;
+        }
+        self.needs_present.set(true);
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+        true
     }
 
     /// Close this window.
