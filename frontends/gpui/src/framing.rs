@@ -1666,7 +1666,12 @@ impl MainSize {
     /// Offering the landing area must not project the captured panes
     /// through that area. Keep their last arrangement for this one frame.
     fn capture_area(&self, tab: u64, slide: Option<&crate::dock::Slide>) -> Option<[f32; 4]> {
-        self.arranged.filter(|(id, _)| *id == tab && slide.is_some_and(|s| s.holding())).map(|(_, area)| area)
+        self.arranged_area(tab).filter(|_| slide.is_some_and(|s| s.holding()))
+    }
+
+    /// The area the tab's `pane_rects` were last laid out for.
+    fn arranged_area(&self, tab: u64) -> Option<[f32; 4]> {
+        self.arranged.filter(|(id, _)| *id == tab).map(|(_, area)| area)
     }
 
     pub(super) fn tab_area(&self, tab: u64, server: Option<[f32; 4]>) -> Option<[f32; 4]> {
@@ -2657,12 +2662,16 @@ impl Desktop {
                 let Some(&rect) = self.pane_rects.get(&pane_id::address(id)) else {
                     return (area, 1.);
                 };
+                // A new area can arrive a step before the panes are laid out
+                // for it (Cmd+B). Compare the pane with the area it was laid
+                // out for, or one that fills Main View seems to leave it.
+                let laid_out = self.tab.and_then(|t| self.main_size.arranged_area(t)).unwrap_or(area);
                 let main = self
                     .tab
                     .and_then(|t| self.state.layout.tabs.get(&t))
                     .filter(|t| t.enabled)
-                    .map(|t| t.inner_area(area))
-                    .unwrap_or(area);
+                    .map(|t| t.inner_area(laid_out))
+                    .unwrap_or(laid_out);
                 pane_fit_target(rect, main, area)
             }
             FrameMode::All => (
